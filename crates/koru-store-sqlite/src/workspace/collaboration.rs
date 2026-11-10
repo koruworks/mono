@@ -5,6 +5,13 @@ use koru_store_core::collaboration::{
     ActivationCommit, ActivationReceipt, FactId, ResourceDescriptor, ResourceKind,
 };
 
+// Deterministically interleave another real Store after core captured its
+// lifecycle basis, immediately before this repository acquires its writer.
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_ACTIVATION_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(super) fn activation(connection: &Connection) -> Result<Option<ActivationReceipt>> {
     let bytes: Option<Vec<u8>> = connection
         .query_row(
@@ -102,11 +109,23 @@ impl SqliteWorkspace {
     pub(super) fn activate_shared_atomic(
         &mut self,
         commit: &ActivationCommit,
+        recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
     ) -> Result<ActivationReceipt> {
+        #[cfg(test)]
+        BEFORE_ACTIVATION_LOCK.with(|slot| {
+            let hook = slot.borrow_mut().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        });
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(sql_failed)?;
+        // Workspace -> catalog order matches root deletion reservations. This
+        // trusted callback reads fresh lifecycle only; it never reenters Store
+        // or begins a catalog writer while another catalog writer is held.
+        recheck_lifecycle()?;
         if let Some(existing) = activation(&tx)? {
             return if existing == commit.receipt {
                 Ok(existing)

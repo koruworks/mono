@@ -19,6 +19,9 @@ pub struct FirstWorkspace {
 pub struct CreateProfileWithWorkspace {
     pub id: ProfileId,
     pub name: String,
+    /// Confirmed person name from Welcome; independent of the Profile label.
+    #[serde(default)]
+    pub collaboration_display_name: Option<String>,
     #[serde(default)]
     pub locale: Option<String>,
     #[serde(default)]
@@ -36,4 +39,17 @@ pub struct CreateProfileWithWorkspace {
 pub struct CreatedProfile {
     pub profile: Profile,
     pub workspace: Workspace,
+}
+
+/// Own-Profile management state, not a signed foreign identity projection.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CollaborationDisplayName {
+    pub display_name: Option<String>,
+}
+
+/// An explicit confirmation; omission/empty text never invents a legacy name.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmCollaborationDisplayName {
+    pub display_name: String,
 }

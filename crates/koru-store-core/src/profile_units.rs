@@ -22,6 +22,7 @@ use crate::version::{
     PROFILE_IDENTITY_CRDT_SCHEMA_VERSION, PROFILE_PRIVATE_CRDT_SCHEMA_VERSION,
 };
 
+pub mod binding;
 pub(crate) mod content;
 mod identity;
 mod personal;

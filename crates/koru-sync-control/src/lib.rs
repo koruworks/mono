@@ -49,7 +49,9 @@ use koru_store_core::service::JoinUnit;
 /// as an opaque decode error on one request. Bumping makes the same mismatch
 /// surface at the greeting, which is where it was designed to surface and
 /// where it says what it is.
-pub const CONTROL_PROTOCOL_VERSION: u32 = 8;
+/// 9 carries authority-evidence freshness. A stale receiver must not keep an
+/// existing permit alive after proof-path revocation with unchanged peers.
+pub const CONTROL_PROTOCOL_VERSION: u32 = 9;
 pub const CONTROL_FRAME_VERSION: u8 = 1;
 pub mod cloud;
 pub const CONTROL_SERVICE: &str = "koru-store-sync";
@@ -193,6 +195,8 @@ impl<'de> Deserialize<'de> for EndpointSecretBytes {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorizationSnapshot {
+    /// Local authority-input freshness, never a signed binding identity.
+    pub evidence_fingerprint: [u8; 32],
     pub session_id: ControlSessionId,
     pub sequence: u64,
     pub local_device: DeviceId,
@@ -1877,6 +1881,7 @@ impl AuthorizationSnapshot {
                 .collect()
         }
         self.local_device == other.local_device
+            && self.evidence_fingerprint == other.evidence_fingerprint
             && self.local_build == other.local_build
             && grants(self) == grants(other)
     }

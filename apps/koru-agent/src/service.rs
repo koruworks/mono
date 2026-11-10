@@ -402,6 +402,7 @@ fn run_sync_control(
         .map_err(|error| error.to_string())?;
     let mut sequence = 0u64;
     let mut previous: Option<Vec<AuthorizedPeer>> = None;
+    let mut previous_evidence = None;
     let mut next_authorization = std::time::Instant::now();
     // Device-list gossip state: which peer was last sent which trust
     // revision, and when the next unconditional re-send is due.
@@ -526,9 +527,13 @@ fn run_sync_control(
                 )
                 .collect();
 
-            if previous.as_ref() != Some(&peers) {
+            let evidence_fingerprint =
+                koru_device::collaboration::own_profile::authority_fingerprint(&view);
+            if previous.as_ref() != Some(&peers) || previous_evidence != Some(evidence_fingerprint)
+            {
                 sequence += 1;
                 let snapshot = AuthorizationSnapshot {
+                    evidence_fingerprint,
                     session_id,
                     sequence,
                     local_device,
@@ -566,6 +571,7 @@ fn run_sync_control(
                     )?;
                 }
                 previous = Some(peers);
+                previous_evidence = Some(evidence_fingerprint);
             }
 
             // Replicate the device list itself, the same way the data

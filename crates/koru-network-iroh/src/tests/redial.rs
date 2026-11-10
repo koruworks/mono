@@ -78,6 +78,7 @@ fn snapshot_with_peer_on(
     peer_protocol: u32,
 ) -> AuthorizationSnapshot {
     AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: local,

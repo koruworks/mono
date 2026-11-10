@@ -3240,6 +3240,7 @@ fn reconcile_onboarding_commit(
 fn create_onboarding_profile(
     root: Option<&Path>,
     id: koru_core::ProfileId,
+    owner_display_name: &str,
     profile_name: &str,
     workspace_name: &str,
     template: &str,
@@ -3272,6 +3273,7 @@ fn create_onboarding_profile(
     let created = match publish(koru_api_client::CreateProfileWithWorkspace {
         id: koru_store_core::ProfileId::from_uuid(id.as_uuid()),
         name: profile_name.to_owned(),
+        collaboration_display_name: Some(owner_display_name.to_owned()),
         locale: None,
         purpose: None,
         avatar: None,
@@ -3928,8 +3930,11 @@ impl<H: Host> OnboardingApp<H> {
                 } => {
                     self.connect_created_profile = connect_account;
                     self.connected_owner_scope = self.view.account_scope();
-                    self.first_minutes =
-                        Some((owner_display_name, name.clone(), workspace_name.clone()));
+                    self.first_minutes = Some((
+                        owner_display_name.clone(),
+                        name.clone(),
+                        workspace_name.clone(),
+                    ));
                     let tx = self.creation_tx.clone();
                     let proxy = self.proxy.clone();
                     let root = self.gateway_root.clone();
@@ -3939,6 +3944,7 @@ impl<H: Host> OnboardingApp<H> {
                             let result = create_onboarding_profile(
                                 root.as_deref(),
                                 id,
+                                &owner_display_name,
                                 &name,
                                 &workspace_name,
                                 &template,
@@ -9249,6 +9255,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         let result = create_onboarding_profile(
                             root.as_deref(),
                             draft.id,
+                            &draft.owner_display_name,
                             &draft.profile_name,
                             &draft.workspace_name,
                             &draft.template,

@@ -148,6 +148,7 @@ fn a_waiting_document_is_named_from_the_hosts_own_authorization() {
     let local = koru_device::DeviceId::new();
     let pixel = koru_device::DeviceId::new();
     host.install_authorization(koru_sync_control::AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: koru_sync_control::ControlSessionId::new(),
         sequence: 1,
         local_device: local,
@@ -241,6 +242,7 @@ fn a_device_that_advertised_a_copy_is_named_beside_the_origin() {
         build: None,
     };
     host.install_authorization(koru_sync_control::AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: koru_sync_control::ControlSessionId::new(),
         sequence: 1,
         local_device: local,

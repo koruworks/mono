@@ -152,9 +152,97 @@ impl SqliteBackend {
     }
 }
 
+impl SqliteBackend {
+    fn prepare_existing_reader(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
+        SqliteWorkspace::prepare_manifest_inspection(self.prepare_existing_connection(id, false)?)
+    }
+
+    fn prepare_existing_connection(
+        &self,
+        id: WorkspaceId,
+        writable: bool,
+    ) -> Result<rusqlite::Connection> {
+        let connection = if let Some(memory) = &self.memory {
+            let held = memory.held.lock().unwrap_or_else(|e| e.into_inner());
+            let Some((name, _)) = held.get(&id) else {
+                return Err(koru_store_core::Error::new(
+                    koru_store_core::Code::StorageFailed,
+                    "workspace storage is missing",
+                ));
+            };
+            rusqlite::Connection::open_with_flags(
+                format!("file:{}?mode=memory&cache=shared", name.as_str()),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | rusqlite::OpenFlags::SQLITE_OPEN_URI
+                    | rusqlite::OpenFlags::SQLITE_OPEN_SHARED_CACHE,
+            )
+            .map_err(crate::db::sql_failed)?
+        } else {
+            rusqlite::Connection::open_with_flags(
+                self.workspace_db(id),
+                if writable {
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                } else {
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                },
+            )
+            .map_err(crate::db::sql_failed)?
+        };
+        Ok(connection)
+    }
+}
+
 impl Backend for SqliteBackend {
     type Workspace = SqliteWorkspace;
     type Blobs = crate::blobs::SqliteBlobs;
+
+    fn reserve_private_workspace(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<koru_store_core::service::WorkspaceDeletionReservation> {
+        let repo = SqliteWorkspace::prepare_retention_reservation(
+            self.prepare_existing_connection(id, true)?,
+        )?;
+        if !matches!(
+            repo.inspect_retention(id)?,
+            koru_store_core::service::WorkspaceRetentionInspection::Private
+        ) {
+            return Err(koru_store_core::Error::new(
+                koru_store_core::Code::ReadOnly,
+                "shared workspace retained; deletion authority is absent",
+            ));
+        }
+        Ok(koru_store_core::service::WorkspaceDeletionReservation::hold(repo))
+    }
+
+    fn inspect_workspace_retention(
+        &self,
+        id: WorkspaceId,
+    ) -> koru_store_core::service::WorkspaceRetentionInspection {
+        use koru_store_core::service::WorkspaceRetentionInspection;
+        let present = if let Some(memory) = &self.memory {
+            Ok(memory
+                .held
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&id))
+        } else {
+            self.workspace_db(id).try_exists()
+        };
+        match present {
+            Ok(false) => return WorkspaceRetentionInspection::Missing,
+            Err(error) => {
+                return WorkspaceRetentionInspection::Unavailable(koru_store_core::Error::new(
+                    koru_store_core::Code::StorageFailed,
+                    error.to_string(),
+                ));
+            }
+            Ok(true) => {}
+        }
+        self.prepare_existing_reader(id)
+            .and_then(|repo| repo.inspect_retention(id))
+            .unwrap_or_else(WorkspaceRetentionInspection::Unavailable)
+    }
 
     fn inspect_workspace_manifest(
         &self,
@@ -168,33 +256,7 @@ impl Backend for SqliteBackend {
         id: WorkspaceId,
     ) -> Box<dyn FnOnce() -> koru_store_core::service::WorkspaceManifestInspection + Send> {
         use koru_store_core::service::WorkspaceManifestInspection;
-        let prepared = (|| {
-            let connection = if let Some(memory) = &self.memory {
-                // Hold the keeper until the new connection has joined. Unlike
-                // open(), this never inserts a missing entry in the map.
-                let held = memory.held.lock().unwrap_or_else(|e| e.into_inner());
-                let Some((name, _)) = held.get(&id) else {
-                    return Err(koru_store_core::Error::new(
-                        koru_store_core::Code::StorageFailed,
-                        "workspace storage is missing",
-                    ));
-                };
-                rusqlite::Connection::open_with_flags(
-                    format!("file:{}?mode=memory&cache=shared", name.as_str()),
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-                        | rusqlite::OpenFlags::SQLITE_OPEN_URI
-                        | rusqlite::OpenFlags::SQLITE_OPEN_SHARED_CACHE,
-                )
-                .map_err(crate::db::sql_failed)?
-            } else {
-                rusqlite::Connection::open_with_flags(
-                    self.workspace_db(id),
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                )
-                .map_err(crate::db::sql_failed)?
-            };
-            SqliteWorkspace::prepare_manifest_inspection(connection)
-        })();
+        let prepared = self.prepare_existing_reader(id);
         Box::new(move || {
             let span =
                 koru_store_core::stats::Span::start(koru_store_core::stats::names::AUTHORITY_READ);
