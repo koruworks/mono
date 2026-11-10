@@ -57,6 +57,7 @@ use crate::ids::{ProfileId, RestoreId, WorkspaceId};
 use crate::unit_doc::UnitFailure;
 
 mod concurrency;
+mod custody;
 pub mod export;
 mod lifecycle;
 pub mod seed;

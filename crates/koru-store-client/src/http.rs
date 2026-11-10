@@ -627,7 +627,13 @@ impl Client {
         &self,
         request: &koru_store_wire::CreateProfileWithWorkspace,
     ) -> Result<koru_store_wire::CreatedProfile> {
-        self.post("/v1/profiles/with-workspace", request)
+        let path = match request.creation.as_ref() {
+            Some(koru_store_wire::CreationAttempt::RequiredIssuer { .. }) => {
+                "/v1/issued-profile-workspaces"
+            }
+            _ => "/v1/profiles/with-workspace",
+        };
+        self.post(path, request)
     }
 
     /// Content-free active and locally removed Profile inventory for the
@@ -1200,6 +1206,47 @@ impl Client {
         self.post(
             "/v1/workspaces",
             &NewWorkspace {
+                creation: None,
+                owner,
+                name: name.to_owned(),
+            },
+        )
+    }
+
+    /// Read-only local custody context; perform this on the existing UI worker.
+    pub fn workspace_creation_context(&self) -> Result<koru_store_wire::WorkspaceCreationContext> {
+        self.get("/v1/workspace-creation-context")
+    }
+
+    /// Keep this value plus the complete creation body across uncertain HTTP
+    /// responses. Legacy pins mode only; required mode pins one operation.
+    pub fn prepare_workspace_creation(&self) -> Result<koru_store_wire::CreationAttempt> {
+        use koru_store_core::creation::{Mode, Retry};
+        use koru_store_wire::CreationAttempt;
+        let context = self.workspace_creation_context()?;
+        match (context.mode, context.issuer) {
+            (Mode::LegacyUnsealed, None) => Ok(CreationAttempt::LegacyUnsealed),
+            (Mode::RequiredIssuer, Some(issuer)) => Ok(CreationAttempt::RequiredIssuer {
+                retry: Retry::fresh(issuer),
+            }),
+            _ => Err(Error::bare(Code::CreationUnavailable)),
+        }
+    }
+
+    pub fn create_workspace_with_attempt(
+        &self,
+        owner: ProfileId,
+        name: &str,
+        attempt: &koru_store_wire::CreationAttempt,
+    ) -> Result<Workspace> {
+        let path = match attempt {
+            koru_store_wire::CreationAttempt::RequiredIssuer { .. } => "/v1/issued-workspaces",
+            koru_store_wire::CreationAttempt::LegacyUnsealed => "/v1/workspaces",
+        };
+        self.post(
+            path,
+            &NewWorkspace {
+                creation: Some(attempt.clone()),
                 owner,
                 name: name.to_owned(),
             },

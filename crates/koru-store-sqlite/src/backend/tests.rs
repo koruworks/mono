@@ -4,6 +4,8 @@ use super::*;
 use koru_store_core::model::{DocumentKind, Timestamp};
 use koru_store_core::ports::WorkspaceRepo;
 
+mod custody;
+
 fn at() -> Timestamp {
     Timestamp::from_millis(1_770_000_000_000)
 }

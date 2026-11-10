@@ -12,6 +12,109 @@ use uuid::Uuid;
 
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 
+mod publication;
+pub use publication::{Basis, Disposition, NewProfile, Publication, Published, RootBasis};
+
+/// Trusted Store preparation, never an HTTP body. The repository commits the
+/// initial manifest journal and immutable local seal in one transaction. A
+/// replay retains existing bytes rather than applying this candidate again.
+#[derive(Clone, Debug)]
+pub struct Preparation {
+    pub request: Request,
+    pub seal: Seal,
+    pub manifest: crate::ports::UpdateBatch,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreparationStatus {
+    Prepared,
+    Replayed,
+}
+
+impl Preparation {
+    /// Decode and verify outside the repository writer/current-host fence.
+    pub fn validate(&self) -> Result<()> {
+        self.validated_manifest().map(|_| ())
+    }
+
+    pub(crate) fn validated_manifest(&self) -> Result<crate::manifest::Manifest> {
+        self.seal.check_request(&self.request)?;
+        let batch = &self.manifest;
+        let allocation = &self.seal.allocation;
+        if batch.document != allocation.manifest
+            || batch.updates.len() != 1
+            || batch.origins != [crate::ports::UpdateOrigin::Store]
+            || batch.received_at.millis() != allocation.created_at_ms
+        {
+            return Err(invalid());
+        }
+        let doc = loro::LoroDoc::new();
+        let status = doc
+            .import(&batch.updates[0])
+            .map_err(|_| Error::bare(Code::CrdtRejected))?;
+        let version = loro::VersionVector::decode(&batch.version_vector).map_err(|_| invalid())?;
+        let frontiers = loro::Frontiers::decode(&batch.frontiers).map_err(|_| invalid())?;
+        if status.pending.is_some()
+            || doc.is_shallow()
+            || doc.oplog_vv() != version
+            || doc.oplog_frontiers() != frontiers
+        {
+            return Err(Error::bare(Code::CrdtRejected));
+        }
+        let meta = doc.get_map("meta");
+        let allowed = [
+            "workspace_id",
+            "name",
+            "created_at",
+            "schema_version",
+            "pinned",
+            "archived",
+            "workspace_deletions",
+            "icon",
+            "color",
+        ];
+        if meta.keys().any(|key| !allowed.contains(&key.as_str()))
+            || crate::unit_doc::integer(&meta, "created_at") != Some(allocation.created_at_ms)
+            || crate::unit_doc::string(&meta, "workspace_id")
+                != Some(allocation.workspace.to_storage())
+            || !doc.get_tree("documents").nodes().is_empty()
+        {
+            return Err(invalid());
+        }
+        for (key, expected) in [
+            ("icon", &self.request.intent.workspace.icon),
+            ("color", &self.request.intent.workspace.color),
+        ] {
+            match (meta.get(key), expected) {
+                (None, None) => {}
+                // Manifest::set_appearance writes explicit Null for None so
+                // later replicas can distinguish a cleared value from absence.
+                (Some(loro::ValueOrContainer::Value(loro::LoroValue::Null)), None) => {}
+                (
+                    Some(loro::ValueOrContainer::Value(loro::LoroValue::String(actual))),
+                    Some(expected),
+                ) if actual.as_str() == expected => {}
+                _ => return Err(invalid()),
+            }
+        }
+        let manifest = crate::manifest::Manifest::from_activation_doc(doc)?;
+        let fields = &self.request.intent.workspace;
+        if manifest.schema_version() != Some(crate::version::CRDT_SCHEMA_VERSION)
+            || manifest.workspace_id() != Some(allocation.workspace)
+            || manifest.name().as_deref() != Some(fields.name.as_str())
+            || manifest.icon() != fields.icon
+            || manifest.color() != fields.color
+            || !manifest.entries().is_empty()
+            || manifest.archived() != Some(false)
+            || manifest.pinned() != Some(false)
+            || manifest.workspace_deleted_at().is_some()
+        {
+            return Err(invalid());
+        }
+        Ok(manifest)
+    }
+}
+
 /// A host-owned permit for one issued allocation on one live Agent connection.
 /// It is not serializable and never derives authority from a caller's seal.
 /// Prepare workspace bytes before entering this fence. The only effect under
@@ -76,6 +179,15 @@ pub struct Retry {
     pub operation: Uuid,
     pub issuer: DeviceIdentity,
 }
+impl Retry {
+    /// Allocate caller retry identity, never a resource or authority identity.
+    pub fn fresh(issuer: DeviceIdentity) -> Self {
+        Self {
+            operation: Uuid::new_v4(),
+            issuer,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,6 +219,34 @@ pub struct Intent {
 }
 
 impl Intent {
+    /// Apply existing creation field normalization before pinning the semantic
+    /// request. Optional Workspace appearance remains verbatim, as before.
+    pub fn normalized(mut self) -> Result<Self> {
+        self.workspace.name = crate::model::validate_name(self.workspace.name, "workspace name")?;
+        if let Some(profile) = &mut self.welcome {
+            profile.name =
+                crate::model::validate_name(std::mem::take(&mut profile.name), "profile name")?;
+            profile.collaboration_display_name = profile
+                .collaboration_display_name
+                .take()
+                .map(|name| crate::model::validate_name(name, "collaboration display name"))
+                .transpose()?;
+            for value in [
+                &mut profile.purpose,
+                &mut profile.avatar,
+                &mut profile.icon,
+                &mut profile.color,
+            ] {
+                *value = value
+                    .take()
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty());
+            }
+        }
+        self.canonical()?;
+        Ok(self)
+    }
+
     /// Stable fixed-order, length-prefixed v1. None and empty are distinct.
     /// HTTP adapters normalize semantic defaults before constructing this value.
     pub fn canonical(&self) -> Result<Vec<u8>> {

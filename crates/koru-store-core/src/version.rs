@@ -106,7 +106,9 @@ pub const CATALOG_SCHEMA_VERSION: i64 = 14;
 /// the structural no-op migration fences older readers, including private DBs.
 /// Merely upgrading the database does not activate a workspace.
 /// `15` stores immutable initial attachment seals/grants; migration grants nothing.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 15;
+/// `16` retains locally issued creation custody beside the initial manifest.
+/// Existing workspaces receive no seal or new authority from migration.
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 16;
 
 /// The manifest `LoroDoc`'s shape, stored as `meta.schema_version`.
 ///
@@ -143,6 +145,10 @@ pub const PROFILE_PRIVATE_CRDT_SCHEMA_VERSION: i64 = 1;
 /// `placement.current` register. Distinct from the personal versions because
 /// the catalog and the personal data of one Workspace evolve independently.
 pub const CATALOG_UNIT_FORMAT_VERSION: i64 = 1;
+
+/// Fresh Workspace roots carrying immutable Agent creation custody. Profile
+/// roots and legacy unsealed Workspace roots continue to use format 1.
+pub const SEALED_WORKSPACE_CATALOG_UNIT_FORMAT_VERSION: i64 = 2;
 
 /// The `.koru` bundle, stored as `format_version` in its `manifest.json`.
 pub const BUNDLE_FORMAT_VERSION: u32 = 2;

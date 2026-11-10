@@ -109,16 +109,17 @@ pub const CONTROL_SCOPE: &str = "gateway.control";
 pub const EVENTS_READ_SCOPE: &str = "events.read";
 
 pub use koru_store_client::{
-    Ack, BatchId, Connection, CreateProfileWithWorkspace, Created, CreatedProfile, DeletedProfile,
-    DeletedProfileListing, DeletionId, Discovery, DocumentOutline, EnsureLiveWorkspace,
-    EnsuredWorkspace, Event, Failure, FirstWorkspace, ImportQuery, LocalProfileRemoval,
-    LocalProfileRestoration, ManifestRef, Navigation, NewDocument, NewProfile, NewWorkspace,
-    OutlineHeading, ProfileAccountBindingOutcome, ProfileAccountClearOutcome, ProfileAppearance,
-    ProfileDeletionBatch, ProfileDeletionPreview, ProfileLifecycleInventory,
+    Ack, BatchId, Connection, CreateProfileWithWorkspace, Created, CreatedProfile, CreationAttempt,
+    DeletedProfile, DeletedProfileListing, DeletionId, Discovery, DocumentOutline,
+    EnsureLiveWorkspace, EnsuredWorkspace, Event, Failure, FirstWorkspace, ImportQuery,
+    LocalProfileRemoval, LocalProfileRestoration, ManifestRef, Navigation, NewDocument, NewProfile,
+    NewWorkspace, OutlineHeading, ProfileAccountBindingOutcome, ProfileAccountClearOutcome,
+    ProfileAppearance, ProfileDeletionBatch, ProfileDeletionPreview, ProfileLifecycleInventory,
     ProfileLifecycleInventoryItem, ProfileRestoreOutcome, ProvisionAccountProfile, RecentQuery,
     RenameProfile, RenameWorkspace, SearchFacets, SearchHit, SearchPage, SearchQuery,
     SearchRequest, SearchResponse, Status, Stopping, UnassignedReason, UnassignedWorkspace,
     WorkspaceAppearance, WorkspaceAuthority, WorkspaceAuthorityState, WorkspaceAvailabilityIssue,
+    WorkspaceCreationContext,
 };
 pub use koru_store_client::{debug, store_session_debug, sync, sync_debug};
 

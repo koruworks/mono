@@ -616,6 +616,15 @@ pub trait Catalog {
     fn workspace_reminder_due(&self, scope: UserScopeId) -> Result<Vec<WorkspaceReminderDue>>;
 
     fn put_workspace(&mut self, workspace: &Workspace) -> Result<()>;
+    /// Final short creation transaction, called only inside the current host
+    /// attempt fence. Compare captured root/overlay/removal state, then publish
+    /// all rows or return the live exact original identity without rewriting it.
+    fn publish_creation(
+        &mut self,
+        _publication: &crate::creation::Publication,
+    ) -> Result<crate::creation::Published> {
+        Err(crate::Error::bare(crate::Code::CreationUnavailable))
+    }
     /// Publish a prepared workspace, its manifest routing location and its
     /// root Workspace unit (placed under the owner, `None` revision: a row
     /// that must not exist yet) together. Since Plan 1.3 no Workspace is
@@ -1121,6 +1130,15 @@ pub struct SeededDocument {
 
 /// One workspace's Loro state.
 pub trait WorkspaceRepo {
+    /// Atomically plant the private manifest and its exact local creation seal,
+    /// or recognize the already committed same request. No expiry, rewriting,
+    /// migration backfill or cleanup of unknown/pre-existing bytes is allowed.
+    fn prepare_creation(
+        &mut self,
+        _preparation: &crate::creation::Preparation,
+    ) -> Result<crate::creation::PreparationStatus> {
+        Err(crate::Error::bare(crate::Code::CreationUnavailable))
+    }
     fn check_shared_blob(&self, _check: &crate::shared_blobs::BlobCheck) -> Result<()> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }

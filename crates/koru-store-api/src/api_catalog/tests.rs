@@ -331,7 +331,7 @@ fn every_row_builds_and_the_paths_are_grouped() {
     paths.sort_unstable();
     paths.dedup();
     // The combined account/lifecycle, task/reminder, document-version and
-    // Cloud catalog has 115 rows over 92 paths, including the Profile's
+    // Cloud catalog has 118 rows over 95 paths, including the Profile's
     // collaboration-name read/confirmation pair and combined Profile
     // creation, workspace availability/authority, replacing lifecycle and
     // pin-only mutation with explicit listing repair, plus the root
@@ -344,9 +344,10 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // pause, the blob release, the Profile transport mode, the documents
     // waiting on another device and one document's own Cloud coverage
     // (D256, D258, rung 2's space reclaim), as is the Welcome page's
-    // installation-local progress (a query path and a per-row path).
-    assert_eq!(ROUTES.len(), 115, "a row was added or removed");
-    assert_eq!(paths.len(), 92, "a path was added or removed");
+    // installation-local progress (a query path and a per-row path). Creation
+    // custody adds its authenticated context and two protected issued paths.
+    assert_eq!(ROUTES.len(), 118, "a row was added or removed");
+    assert_eq!(paths.len(), 95, "a path was added or removed");
 }
 
 #[test]

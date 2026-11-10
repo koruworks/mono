@@ -3609,6 +3609,31 @@
           }
         ]
       },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "issuer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceIdentity"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Mode"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      },
       "ContextRef": {
         "oneOf": [
           {
@@ -3858,6 +3883,20 @@
             "nullable": true,
             "type": "string"
           },
+          "creation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreationAttempt"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Keep this and the complete body across uncertain responses. Omission\nretains compatibility but has only fresh-invocation creation semantics."
+          },
           "icon": {
             "default": null,
             "nullable": true,
@@ -4090,6 +4129,43 @@
           "workspace"
         ],
         "type": "object"
+      },
+      "CreationAttempt": {
+        "description": "Caller-retained composition choice. Legacy pins only mode; it does not\nclaim exact operation idempotency. Required pins the stable issuer and op.",
+        "oneOf": [
+          {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "legacy_unsealed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "required_issuer"
+                ],
+                "type": "string"
+              },
+              "retry": {
+                "$ref": "#/components/schemas/Retry"
+              }
+            },
+            "required": [
+              "mode",
+              "retry"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "CronExpression": {
         "description": "A canonical expression in Koru's bounded five-field cron dialect.",
@@ -4417,6 +4493,51 @@
       "DeviceId": {
         "format": "uuid",
         "type": "string"
+      },
+      "DeviceIdentity": {
+        "additionalProperties": false,
+        "description": "Only fields covered by the existing signed endpoint binding. Names and\ncreation timestamps are deliberately excluded from the incarnation.",
+        "properties": {
+          "device": {
+            "items": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 16,
+            "minItems": 16,
+            "type": "array"
+          },
+          "endpoint": {
+            "items": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 32,
+            "minItems": 32,
+            "type": "array"
+          },
+          "public_key": {
+            "items": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 32,
+            "minItems": 32,
+            "type": "array"
+          }
+        },
+        "required": [
+          "device",
+          "public_key",
+          "endpoint"
+        ],
+        "type": "object"
       },
       "DictationGesture": {
         "description": "`dictation_toggle=` as a named gesture rather than a bare flag.\n\n**The disk spelling and the API spelling are deliberately different.** On\ndisk it is `0`/`1`, because that is the byte already written in every\n`preferences.conf` and three parsers read it. Over the API it is\n`push_to_talk`/`toggle`, because `\"dictation_gesture\": \"1\"` is a riddle at\nthe call site — and the two parsers that read `dictation_toggle` disagree\nabout `true` (one accepts it, one does not), which is exactly the kind of\nquestion a typed value should stop anybody having to ask.",
@@ -7959,6 +8080,13 @@
         ],
         "type": "object"
       },
+      "Mode": {
+        "enum": [
+          "LegacyUnsealed",
+          "RequiredIssuer"
+        ],
+        "type": "string"
+      },
       "ModelCapabilities": {
         "properties": {
           "context_window": {
@@ -8383,6 +8511,19 @@
       "NewWorkspace": {
         "description": "`POST /v1/workspaces`.",
         "properties": {
+          "creation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreationAttempt"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -11421,6 +11562,24 @@
         },
         "required": [
           "schedule"
+        ],
+        "type": "object"
+      },
+      "Retry": {
+        "additionalProperties": false,
+        "description": "Caller-retained retry metadata, never evidence of authority by itself.",
+        "properties": {
+          "issuer": {
+            "$ref": "#/components/schemas/DeviceIdentity"
+          },
+          "operation": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "issuer"
         ],
         "type": "object"
       },
@@ -25686,6 +25845,116 @@
         "summary": "Take a .koru bundle in. ?mode=restore or ?mode=duplicate, and ?owner=<profile>"
       }
     },
+    "/v1/issued-profile-workspaces": {
+      "post": {
+        "description": "the durable Profile and workspace; never falls back to unsealed creation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProfileWithWorkspace"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedProfile"
+                }
+              }
+            },
+            "description": "the durable Profile and workspace; never falls back to unsealed creation"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Create a Profile and first workspace with required retained issuer context"
+      }
+    },
+    "/v1/issued-workspaces": {
+      "post": {
+        "description": "the durable workspace; never falls back to unsealed creation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewWorkspace"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            },
+            "description": "the durable workspace; never falls back to unsealed creation"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Create a workspace with required retained issuer context"
+      }
+    },
     "/v1/openapi.json": {
       "get": {
         "description": "an OpenAPI 3.1 document",
@@ -25919,7 +26188,7 @@
             ]
           }
         ],
-        "summary": "Create a Profile and its first workspace atomically; retry with the same Profile id"
+        "summary": "Create a Profile and first workspace atomically; retain creation context and complete body for exact issued retry"
       }
     },
     "/v1/profiles/{id}": {
@@ -35310,6 +35579,51 @@
           }
         ],
         "summary": "What is outstanding, across workspaces, from the read model"
+      }
+    },
+    "/v1/workspace-creation-context": {
+      "get": {
+        "description": "mode and issuer; retain the mode and one operation id across creation retries",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Context"
+                }
+              }
+            },
+            "description": "mode and issuer; retain the mode and one operation id across creation retries"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Read current local workspace creation mode and issuer incarnation; allocates nothing"
       }
     },
     "/v1/workspaces": {

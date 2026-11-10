@@ -351,6 +351,56 @@ impl Backend for SqliteBackend {
         })
     }
 
+    fn open_existing_workspace(&self, id: WorkspaceId) -> Result<Self::Workspace> {
+        SqliteWorkspace::from_existing_creation_connection(
+            self.prepare_existing_connection(id, true)?,
+        )
+    }
+
+    fn open_issued_workspace(&self, id: WorkspaceId) -> Result<Self::Workspace> {
+        if let Some(memory) = &self.memory {
+            let mut held = memory.held.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((name, _)) = held.get(&id) {
+                let connection = rusqlite::Connection::open_with_flags(
+                    format!("file:{}?mode=memory&cache=shared", name.as_str()),
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                        | rusqlite::OpenFlags::SQLITE_OPEN_URI
+                        | rusqlite::OpenFlags::SQLITE_OPEN_SHARED_CACHE,
+                )
+                .map_err(crate::db::sql_failed)?;
+                return SqliteWorkspace::from_existing_creation_connection(connection);
+            }
+            let name = koru_sqlite::MemoryName::fresh("issued-workspace.db");
+            let keeper = koru_sqlite::open_memory(&name).map_err(crate::db::sql_failed)?;
+            // Retain the claim even when schema initialization fails. A later
+            // opener must not mistake an abandoned partial DB for absence.
+            held.insert(id, (name.clone(), keeper));
+            return SqliteWorkspace::in_named_memory(&name);
+        }
+        let directory = self.workspace_dir(id);
+        let parent = directory.parent().expect("workspace path has a parent");
+        std::fs::create_dir_all(parent).map_err(|error| {
+            koru_store_core::Error::new(
+                koru_store_core::Code::StorageFailed,
+                format!("prepare workspace parent: {error}"),
+            )
+        })?;
+        match std::fs::create_dir(&directory) {
+            Ok(()) => {
+                // This exact invocation owns absence. Unlike legacy creation,
+                // every failed/partial byte stays in place after issuance.
+                SqliteWorkspace::open(&directory.join(WORKSPACE_FILE))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.open_existing_workspace(id)
+            }
+            Err(error) => Err(koru_store_core::Error::new(
+                koru_store_core::Code::StorageFailed,
+                format!("claim issued workspace: {error}"),
+            )),
+        }
+    }
+
     fn delete_workspace(&self, id: WorkspaceId) -> Result<()> {
         if let Some(memory) = &self.memory {
             memory.forget(id);

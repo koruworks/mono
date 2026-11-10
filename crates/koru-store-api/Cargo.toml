@@ -43,6 +43,8 @@ uuid = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+# Actual protected-key issuance journal in memory for creation route integration.
+koru-account-runtime = { path = "../koru-account-runtime", features = ["test-support"] }
 # Device ids for the authorization snapshot a route test installs; already in
 # the graph through `koru-sync-control`.
 koru-device = { path = "../koru-device" }

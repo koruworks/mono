@@ -503,7 +503,7 @@ fn workspace_fourteen_upgrades_empty_grants_and_older_or_future_readers_refuse()
         .unwrap()];
     db::migrate(&mut connection, "workspace.db", old, 14).unwrap();
     let mut repo = SqliteWorkspace::from_connection(connection).unwrap();
-    assert_eq!(repo.schema_version().unwrap(), 15);
+    assert_eq!(repo.schema_version().unwrap(), WORKSPACE_SCHEMA_VERSION);
     for table in ["shared_attachment_seal", "shared_attachment_grants"] {
         assert_eq!(
             repo.connection
@@ -545,7 +545,7 @@ fn orphan_attachment_rows_and_incomplete_tables_never_become_private_custody() {
         assert!(f.repo.inspect_retention(f.basis.workspace).is_err());
     }
     let f = fixture();
-    f.repo.connection.execute_batch("DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; PRAGMA user_version=14;").unwrap();
+    f.repo.connection.execute_batch("DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; DROP TABLE workspace_creation_custody; PRAGMA user_version=14;").unwrap();
     assert!(!SqliteWorkspace::authority_metadata(&f.repo.connection, f.basis.workspace).unwrap());
     assert!(matches!(
         f.repo.inspect_retention(f.basis.workspace).unwrap(),
@@ -569,7 +569,9 @@ fn existing_v1_shared_upgrade_preserves_identity_but_never_derives_attachment_gr
         .store
         .activate_shared_workspace(&genesis, &Evidence, at())
         .unwrap();
-    f.repo.connection.execute_batch("DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; PRAGMA user_version=14;").unwrap();
+    // Reconstruct schema14, including absence of the later creation table;
+    // relabeling a current schema alone is not an old-database fixture.
+    f.repo.connection.execute_batch("DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; DROP TABLE workspace_creation_custody; PRAGMA user_version=14;").unwrap();
     db::migrate(
         &mut f.repo.connection,
         "workspace.db",
@@ -580,6 +582,7 @@ fn existing_v1_shared_upgrade_preserves_identity_but_never_derives_attachment_gr
     assert_eq!(f.repo.shared_activation().unwrap(), Some(receipt.clone()));
     assert_eq!(count(&f, "shared_attachment_seal"), 0);
     assert_eq!(count(&f, "shared_attachment_grants"), 0);
+    assert_eq!(count(&f, "workspace_creation_custody"), 0);
     assert!(SqliteWorkspace::authority_metadata(&f.repo.connection, f.basis.workspace).unwrap());
     let target = Target {
         workspace: f.basis.workspace,
