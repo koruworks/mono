@@ -19,6 +19,14 @@ fn verify(
             authority.verify_observation(outcome, observation)
         }
         Some(_) => Err(admission::refused()),
+        // A workspace result is only ever accepted from its committed read.
+        None if matches!(
+            outcome.request.invitation.target,
+            admission::Target::Workspace(_)
+        ) =>
+        {
+            Err(admission::refused())
+        }
         None => authority.verify_outcome(outcome),
     }
 }

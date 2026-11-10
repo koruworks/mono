@@ -154,7 +154,7 @@ impl Governance {
                     Action::Issue(policy) => (
                         fact.body.actor.profile,
                         None,
-                        model::Action::Issue(iid(policy.instance)),
+                        model::Action::Issue(iid(policy.instance), to_role(policy.role)),
                     ),
                     Action::Cancel { invitation } => (
                         fact.body.actor.profile,

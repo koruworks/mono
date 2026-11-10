@@ -7,15 +7,53 @@
 
 use super::*;
 use koru_store_core::admission::workspace::{
-    AdmissionCommit, Committed, ResourceFence, WorkspaceResult,
+    AdmissionCommit, Committed, Decided, Deferral, DesignationStanding, ResourceFence,
+    WorkspaceResult,
 };
-use koru_store_core::admission::{Change, ClaimKey, Digest, Slot, Status, Target, Terminal};
-use koru_store_core::collaboration::FactId;
+use koru_store_core::admission::{
+    Change, ClaimKey, Digest, FenceRecord, Slot, Status, Target, Terminal,
+};
+use koru_store_core::collaboration::{Designation, FactId};
 use koru_store_core::ids::AdmissionTransferId;
 
-// Deterministic fault/interleaving points inside the admission transaction.
+/// Restore staging writes this as `last_change` when it fences a copied
+/// fence: a recognizable marker, not the digest of any verified Change.
+const RESTORE_MARKER: &[u8] = b"koru:admission-resource-restore:v1";
+
+/// Judge a designation only from this fence's own state and history.
+fn designation_standing(
+    connection: &Connection,
+    held: &ResourceFence,
+    designation: &Designation,
+) -> Result<DesignationStanding> {
+    if held.status != Status::Active {
+        return Ok(DesignationStanding::Unknown);
+    }
+    if held.generation == designation.generation && held.transfer == Some(designation.transfer) {
+        return Ok(DesignationStanding::Current);
+    }
+    let activated: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM admission_fence_history WHERE generation = ?1
+             AND transfer = ?2)",
+            params![
+                designation.generation,
+                designation.transfer.as_uuid().as_bytes().as_slice()
+            ],
+            |row| row.get(0),
+        )
+        .map_err(sql_failed)?;
+    Ok(if activated && designation.generation < held.generation {
+        DesignationStanding::Superseded
+    } else {
+        DesignationStanding::Unknown
+    })
+}
+
+// Deterministic fault/interleaving points around the admission transaction.
 #[cfg(test)]
 thread_local! {
+    pub(super) static BEFORE_ADMISSION_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(super) static AFTER_ADMISSION_WRITES: std::cell::RefCell<Option<Box<dyn FnOnce(&Connection) -> Result<()>>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -171,7 +209,7 @@ impl SqliteWorkspace {
         change: &Change,
     ) -> Result<ResourceFence> {
         let next = change.next()?;
-        let digest = blake3::hash(&change.canonical());
+        let digest = blake3::hash(&change.canonical_for(FenceRecord::Resource));
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -211,6 +249,62 @@ impl SqliteWorkspace {
         Ok(next)
     }
 
+    pub(super) fn admission_designation_read(
+        &self,
+        designation: &Designation,
+    ) -> Result<DesignationStanding> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(sql_failed)?;
+        match fence(&tx)? {
+            Some((held, _)) => designation_standing(&tx, &held, designation),
+            None => Ok(DesignationStanding::Unknown),
+        }
+    }
+
+    /// Supported restore (Q7): a copied fence is not continuity evidence.
+    /// Move any fence that is not inactive to inactive with `revision + 1` and
+    /// the restore marker, so the copied generation can never resume
+    /// (reactivation already needs a higher generation), then checkpoint so
+    /// the change is in the main database file before staging is renamed.
+    /// Retained results, closures and outbox rows are untouched.
+    pub fn admission_fence_recovery(&mut self) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_failed)?;
+        let exhausted: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM admission_resource_fence WHERE status != 'inactive'
+                 AND revision = 9223372036854775807)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sql_failed)?;
+        if exhausted {
+            return Err(conflict());
+        }
+        tx.execute(
+            "UPDATE admission_resource_fence SET status = 'inactive', revision = revision + 1,
+             last_change = ?1 WHERE status != 'inactive'",
+            [blake3::hash(RESTORE_MARKER).as_bytes().as_slice()],
+        )
+        .map_err(sql_failed)?;
+        tx.commit().map_err(sql_failed)?;
+        let busy: i64 = self
+            .connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .map_err(sql_failed)?;
+        if busy != 0 {
+            return Err(Error::new(
+                Code::StorageFailed,
+                "restore staging could not checkpoint the fenced workspace",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn admission_fence_read(&self) -> Result<Option<ResourceFence>> {
         Ok(fence(&self.connection)?.map(|(fence, _)| fence))
     }
@@ -225,11 +319,22 @@ impl SqliteWorkspace {
         &mut self,
         commit: &AdmissionCommit,
         now: &mut dyn FnMut() -> Result<i64>,
+        recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
     ) -> Result<Committed> {
+        #[cfg(test)]
+        BEFORE_ADMISSION_LOCK.with(|slot| {
+            let hook = slot.borrow_mut().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        });
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(sql_failed)?;
+        // Workspace -> catalog order, as activation: fresh lifecycle reads
+        // only, never a catalog writer or a Store re-entry.
+        recheck_lifecycle()?;
         let receipt = super::collaboration::activation(&tx)?.ok_or_else(forbidden)?;
         let Target::Workspace(workspace) = commit.request.invitation.target else {
             return Err(forbidden());
@@ -270,22 +375,29 @@ impl SqliteWorkspace {
         if changed {
             return Err(conflict());
         }
-        // The designated, currently active resource authority only.
+        // Only the currently active resource authority writes. A designation
+        // it transferred away from may still be closed terminally; a foreign
+        // or fabricated one writes nothing.
         let (held, genesis) = fence(&tx)?.ok_or_else(forbidden)?;
-        if genesis != receipt.genesis_id
-            || held.target != commit.request.invitation.target
-            || held.status != Status::Active
-            || held.generation != commit.designation.generation
-            || held.transfer != Some(commit.designation.transfer)
-        {
+        if genesis != receipt.genesis_id || held.target != commit.request.invitation.target {
             return Err(forbidden());
         }
+        let standing = designation_standing(&tx, &held, &commit.designation)?;
         // The durable policy/cancellation/membership basis: any governance
         // commit since preparation (Cancel, role change, another Grant)
         // retries preparation rather than deciding on a stale cut.
-        super::collaboration::same_position(&tx, commit.governance, &commit.basis)?;
+        match super::collaboration::same_position(&tx, commit.governance, &commit.basis) {
+            Ok(()) => {}
+            Err(error) if error.code() == Code::IdempotencyConflict => {
+                return Ok(Committed::Deferred(Deferral::StaleCut));
+            }
+            Err(error) => return Err(error),
+        }
         // Authority time after every wait: signing, writer and final checks.
-        let decided = commit.decide(now()?, &held)?;
+        let decided = match commit.decide(now()?, &held, standing)? {
+            Decided::Result(result) => result,
+            Decided::Deferred(reason) => return Ok(Committed::Deferred(reason)),
+        };
         if let Some(batch) = commit.grant_batch(&decided) {
             if batch.document != commit.governance {
                 return Err(Error::bare(Code::InvalidRequest));

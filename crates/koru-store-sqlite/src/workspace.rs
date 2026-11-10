@@ -534,8 +534,15 @@ impl WorkspaceRepo for SqliteWorkspace {
         &mut self,
         commit: &koru_store_core::admission::workspace::AdmissionCommit,
         now: &mut dyn FnMut() -> Result<i64>,
+        recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
     ) -> Result<koru_store_core::admission::workspace::Committed> {
-        self.commit_admission_atomic(commit, now)
+        self.commit_admission_atomic(commit, now, recheck_lifecycle)
+    }
+    fn admission_designation(
+        &self,
+        designation: &koru_store_core::collaboration::Designation,
+    ) -> Result<koru_store_core::admission::workspace::DesignationStanding> {
+        self.admission_designation_read(designation)
     }
     fn admission_outbox(
         &self,

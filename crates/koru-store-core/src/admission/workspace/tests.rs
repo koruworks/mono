@@ -54,20 +54,33 @@ fn closures_decide_cancellation_then_strict_deadline_then_membership() {
         (Closure::Expired, 99, None),
     ];
     for (reason, now, expected) in cases {
-        let decided = commit(Plan::Close(reason, member), 100).decide(now, &fence());
-        match expected {
-            Some(expected) => {
-                let result = decided.unwrap();
-                assert!(matches!(
-                    result.decision,
-                    Decision::Closed { reason, .. } if reason == expected
-                ));
-                assert_eq!(result.decided_at_ms, now);
-                assert_eq!(result.resource_generation, 3);
-                assert_eq!(result.outcome().unwrap().terminal, Terminal::Closed);
+        for standing in [
+            DesignationStanding::Current,
+            DesignationStanding::Superseded,
+        ] {
+            let decided = commit(Plan::Close(reason, member), 100).decide(now, &fence(), standing);
+            match expected {
+                Some(expected) => {
+                    let Ok(Decided::Result(result)) = decided else {
+                        panic!("closure")
+                    };
+                    assert!(matches!(
+                        result.decision,
+                        Decision::Closed { reason, .. } if reason == expected
+                    ));
+                    assert_eq!(result.decided_at_ms, now);
+                    assert_eq!(result.resource_generation, 3);
+                    assert_eq!(result.outcome().unwrap().terminal, Terminal::Closed);
+                }
+                None => assert!(matches!(decided, Ok(Decided::Deferred(Deferral::StaleCut)))),
             }
-            None => assert_eq!(decided.unwrap_err().code(), Code::IdempotencyConflict),
         }
+        // A foreign or fabricated designation writes nothing at all.
+        assert!(
+            commit(Plan::Close(reason, member), 100)
+                .decide(now, &fence(), DesignationStanding::Unknown)
+                .is_err()
+        );
     }
 }
 
@@ -77,8 +90,11 @@ fn retained_bytes_are_strict_and_bind_every_envelope_field() {
         Plan::Close(Closure::AlreadyMember, Some(Generation::Initial)),
         100,
     )
-    .decide(50, &fence())
+    .decide(50, &fence(), DesignationStanding::Current)
     .unwrap();
+    let Decided::Result(result) = result else {
+        panic!("closure")
+    };
     let bytes = result.canonical().unwrap();
     assert_eq!(WorkspaceResult::decode(&bytes).unwrap(), result);
     let outcome = result.outcome().unwrap();
@@ -163,4 +179,64 @@ fn conversation_targets_and_absent_providers_refuse() {
             .is_err()
     );
     assert!(CurrentEvidence::now_ms(&Unavailable).is_err());
+}
+
+/// Compares under the guard, then releases it before the effect: the race
+/// the trait rules forbid. The conformance check must catch it.
+struct Racy {
+    revoked: std::sync::RwLock<Vec<[u8; 16]>>,
+    hold: bool,
+}
+impl CurrentEvidence for Racy {
+    fn with_batch(
+        &self,
+        _: Target,
+        actors: &[(Standing, &Actor)],
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let guard = self.revoked.read().unwrap();
+        if actors
+            .iter()
+            .any(|(_, actor)| guard.contains(&actor.device))
+        {
+            return Err(refused());
+        }
+        if !self.hold {
+            drop(guard);
+            return effect();
+        }
+        let result = effect();
+        drop(guard);
+        result
+    }
+    fn now_ms(&self) -> Result<i64> {
+        Ok(1)
+    }
+}
+
+#[test]
+fn conformance_rejects_a_provider_that_drops_its_guard_before_the_effect() {
+    let actor = Actor {
+        profile: ProfileId::new(),
+        device: [7; 16],
+        binding: crate::collaboration::BindingEvidenceId([7; 32]),
+    };
+    let target = Target::Workspace(WorkspaceId::new());
+    for hold in [false, true] {
+        let provider = Racy {
+            revoked: std::sync::RwLock::new(vec![]),
+            hold,
+        };
+        let result = conformance(&provider, target, &actor, &|| {
+            provider.revoked.write().unwrap().push(actor.device)
+        });
+        if hold {
+            assert_eq!(result, Ok(()));
+        } else {
+            assert_eq!(
+                result,
+                Err("revocation returned while an admitted effect was running")
+            );
+        }
+    }
 }

@@ -166,12 +166,50 @@ pub struct AdmissionCommit {
     pub plan: Plan,
 }
 
+/// How the resource's own fence history sees an invitation's designation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DesignationStanding {
+    /// The fence is active at exactly this generation and transfer.
+    Current,
+    /// A generation this fence itself activated and later transferred away
+    /// from. Derived from the fence's retained history, never from a caller.
+    Superseded,
+    /// Neither: inactive, fenced, foreign or fabricated. Writes refuse.
+    Unknown,
+}
+
+/// A typed, non-terminal reason to leave the coordinator claim Pending.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Deferral {
+    /// The governance cut moved since preparation: prepare again.
+    StaleCut,
+    /// A new admission under a designation this resource transferred away
+    /// from. No reviewed re-designation exists yet, so it waits; terminal
+    /// closures (cancel, expiry, AlreadyMember) still write, and the slot
+    /// closes at its finite expiry.
+    SupersededDesignation,
+}
+
+pub enum Decided {
+    Result(WorkspaceResult),
+    Deferred(Deferral),
+}
+
 impl AdmissionCommit {
     /// The serialized decision after every wait. Cancellation wins first,
     /// then the strict deadline `now < expires_at` (equality refuses), then
     /// AlreadyMember or the signed admission. A closure prepared as Expired
-    /// cannot admit if the clock now says otherwise: that retries.
-    pub fn decide(&self, now_ms: i64, fence: &ResourceFence) -> Result<WorkspaceResult> {
+    /// cannot admit if the clock now says otherwise: that retries. Under a
+    /// superseded designation only terminal closures are written.
+    pub fn decide(
+        &self,
+        now_ms: i64,
+        fence: &ResourceFence,
+        standing: DesignationStanding,
+    ) -> Result<Decided> {
+        if fence.status != Status::Active || standing == DesignationStanding::Unknown {
+            return Err(refused());
+        }
         let transfer = fence.transfer.ok_or_else(refused)?;
         let decision = match &self.plan {
             Plan::Close(Closure::Cancelled, _) => Decision::Closed {
@@ -182,13 +220,14 @@ impl AdmissionCommit {
                 reason: Closure::Expired,
                 membership: None,
             },
-            Plan::Close(Closure::Expired, _) => {
-                return Err(Error::bare(Code::IdempotencyConflict));
-            }
+            Plan::Close(Closure::Expired, _) => return Ok(Decided::Deferred(Deferral::StaleCut)),
             Plan::Close(Closure::AlreadyMember, membership) => Decision::Closed {
                 reason: Closure::AlreadyMember,
                 membership: *membership,
             },
+            Plan::Admit { .. } if standing == DesignationStanding::Superseded => {
+                return Ok(Decided::Deferred(Deferral::SupersededDesignation));
+            }
             Plan::Admit { fact, .. } => Decision::Admitted {
                 fact: fact.clone(),
                 generation: Generation::Granted(fact.id()?),
@@ -204,7 +243,7 @@ impl AdmissionCommit {
             decided_at_ms: now_ms,
         };
         result.validate()?;
-        Ok(result)
+        Ok(Decided::Result(result))
     }
     /// The governance append, only when the decision admitted.
     pub fn grant_batch(&self, result: &WorkspaceResult) -> Option<&crate::ports::UpdateBatch> {
@@ -219,14 +258,15 @@ pub enum Committed {
     New(WorkspaceResult),
     /// A lost reply: the original immutable result, even after expiry.
     Existing(WorkspaceResult),
+    /// Nothing written; the claim stays Pending for this typed reason.
+    Deferred(Deferral),
 }
 
-impl Committed {
-    pub fn result(&self) -> &WorkspaceResult {
-        match self {
-            Self::New(result) | Self::Existing(result) => result,
-        }
-    }
+/// What one commit attempt answers to the adapter.
+#[derive(Debug)]
+pub enum CommitReply {
+    Outcome(Outcome),
+    Deferred(Deferral),
 }
 
 /// Which standing each Actor in one batch fence holds.
@@ -238,15 +278,25 @@ pub enum Standing {
     Custodian,
 }
 
-/// Host-owned batch current-evidence fence and authority clock. Bounded
-/// local checks over host evidence only: no Agent, proof, network or signing
-/// wait. Production providers do not exist yet; absence refuses.
+/// Host-owned batch current-evidence fence and authority clock. Production
+/// providers do not exist yet; absence refuses. The trait cannot enforce its
+/// own guarantee, so every provider MUST obey these rules and pass
+/// [`conformance`]:
+///
+/// 1. `with_batch` takes ONE authorization snapshot, compares every listed
+///    Actor's exact binding against it, and runs the effect exactly once
+///    while STILL holding that snapshot's shared guard. Comparing, releasing
+///    and then running the effect races revocation and is not conforming.
+///    Revocation takes the exclusive guard, so it cannot complete while an
+///    effect admitted under the old snapshot is still running.
+/// 2. A revocation that holds the exclusive guard must never wait on a Store
+///    command or the Store worker: the worker holds the Store mutex while it
+///    waits for the shared guard, so that wait deadlocks.
+/// 3. `now_ms` is called inside the guard and must not lock, block or wait.
+///
+/// The effect itself must not call any nested `with_current`, re-locking
+/// verifier, Agent, proof, network or signing wait.
 pub trait CurrentEvidence: Send + Sync {
-    /// Take ONE authorization snapshot, compare every listed Actor's exact
-    /// binding against it, and run the effect exactly once while holding that
-    /// snapshot's shared guard. Revocation takes the exclusive guard, so it
-    /// cannot complete while an old effect is still running. The effect must
-    /// not call any nested `with_current` or re-locking verifier.
     fn with_batch(
         &self,
         target: Target,
@@ -271,12 +321,80 @@ impl CurrentEvidence for Unavailable {
     }
 }
 
-/// Raw committed-read access to one retained result, prepared by the actual
-/// Backend for existing storage (no CREATE or migration). Backend
-/// implementations construct it; callers can only run it once.
+/// Reusable conformance check for a [`CurrentEvidence`] provider. `revoke`
+/// must revoke `actor` through the provider's real revocation path. The check
+/// blocks an effect, revokes from another thread, and fails if revocation
+/// returns before the effect drains, if `now_ms` blocks under the guard, or if
+/// the revoked actor is still admitted afterwards. Blocking only in the effect
+/// and in `revoke`; nothing here touches a Store.
+pub fn conformance(
+    provider: &dyn CurrentEvidence,
+    target: Target,
+    actor: &Actor,
+    revoke: &(dyn Fn() + Sync),
+) -> std::result::Result<(), &'static str> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let revoked = AtomicBool::new(false);
+    let (entered, entered_rx) = channel();
+    let (release, release_rx) = channel::<()>();
+    let revoked = &revoked;
+    std::thread::scope(|scope| {
+        let effect = scope.spawn(move || {
+            provider.with_batch(target, &[(Standing::Claimant, actor)], &mut || {
+                let _ = entered.send(provider.now_ms().is_ok());
+                let _ = release_rx.recv_timeout(Duration::from_secs(10));
+                Ok(())
+            })
+        });
+        let fail = |message| {
+            let _ = release.send(());
+            Err(message)
+        };
+        match entered_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(true) => {}
+            Ok(false) => return fail("now_ms failed under the guard"),
+            Err(_) => return fail("the effect never ran, or now_ms blocked under the guard"),
+        }
+        let revoker = scope.spawn(move || {
+            revoke();
+            revoked.store(true, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        if revoked.load(Ordering::SeqCst) {
+            return fail("revocation returned while an admitted effect was running");
+        }
+        let _ = release.send(());
+        if !matches!(effect.join(), Ok(Ok(()))) {
+            return Err("the admitted effect did not complete");
+        }
+        let _ = revoker.join();
+        if !revoked.load(Ordering::SeqCst) {
+            return Err("revocation never completed");
+        }
+        if provider
+            .with_batch(target, &[(Standing::Claimant, actor)], &mut || Ok(()))
+            .is_ok()
+        {
+            return Err("a revoked actor is still admitted");
+        }
+        Ok(())
+    })
+}
+
+/// The Backend's raw read of one retained result over its own
+/// committed-isolation connection. It only becomes an [`OutcomeProbe`]
+/// inside the Store that owns that Backend.
+pub type AdmissionReader = Box<dyn FnOnce(&ClaimKey) -> Result<Option<Vec<u8>>> + Send>;
+
+/// Committed-read access to one retained result, prepared by the Store's own
+/// Backend for existing storage (no CREATE or migration). Sealed: only
+/// `Store::prepare_admission_probe` constructs it, so no caller can wrap a
+/// hand-made reader into a probe; it runs once.
 pub struct OutcomeProbe {
     workspace: crate::WorkspaceId,
-    read: Box<dyn FnOnce(&ClaimKey) -> Result<Option<Vec<u8>>> + Send>,
+    read: AdmissionReader,
 }
 
 /// A verified, one-operation local observation of a durable resource result.
@@ -299,12 +417,7 @@ impl Observation {
 }
 
 impl OutcomeProbe {
-    /// For Backend implementations: `read` must use its own committed-isolation
-    /// connection and fail busy rather than wait for or read an uncommitted row.
-    pub fn new(
-        workspace: crate::WorkspaceId,
-        read: Box<dyn FnOnce(&ClaimKey) -> Result<Option<Vec<u8>>> + Send>,
-    ) -> Self {
+    pub(crate) fn new(workspace: crate::WorkspaceId, read: AdmissionReader) -> Self {
         Self { workspace, read }
     }
     /// Read the exact immutable result and compare the whole envelope. Missing,
@@ -326,6 +439,14 @@ impl OutcomeProbe {
             outcome: observed,
         })
     }
+}
+
+/// Host-installed workspace admission authority: the batch evidence fence
+/// and clock, and the coordinator custodian's own device binding. Callers
+/// never supply either; absence refuses.
+pub struct Host {
+    pub evidence: std::sync::Arc<dyn CurrentEvidence>,
+    pub custodian: Actor,
 }
 
 /// Exact Request fields for one signed definition: policy reference, full

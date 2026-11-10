@@ -275,12 +275,12 @@ impl SqliteWorkspace {
 fn attachment_remnants(connection: &Connection) -> Result<bool> {
     let version = db::user_version(connection)?;
     // Admission rows exist only beside a shared activation (schema 17).
-    let admission: i64 = connection.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('admission_resource_fence','admission_results','admission_outbox')", [], |r| r.get(0)).map_err(sql_failed)?;
-    if admission != if version >= 17 { 3 } else { 0 } {
+    let admission: i64 = connection.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('admission_resource_fence','admission_fence_history','admission_results','admission_outbox')", [], |r| r.get(0)).map_err(sql_failed)?;
+    if admission != if version >= 17 { 4 } else { 0 } {
         return Err(Error::bare(Code::CorruptState));
     }
     if admission != 0
-        && connection.query_row("SELECT EXISTS(SELECT 1 FROM admission_resource_fence) OR EXISTS(SELECT 1 FROM admission_results) OR EXISTS(SELECT 1 FROM admission_outbox)", [], |r| r.get::<_, bool>(0)).map_err(sql_failed)?
+        && connection.query_row("SELECT EXISTS(SELECT 1 FROM admission_resource_fence) OR EXISTS(SELECT 1 FROM admission_results) OR EXISTS(SELECT 1 FROM admission_outbox) OR EXISTS(SELECT 1 FROM admission_fence_history)", [], |r| r.get::<_, bool>(0)).map_err(sql_failed)?
     {
         return Ok(true);
     }

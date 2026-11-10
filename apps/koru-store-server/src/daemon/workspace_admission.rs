@@ -4,13 +4,14 @@
 //! the real workspace transaction. Each command is one bounded worker turn;
 //! signing, the committed-read probe and coordinator finalization all happen
 //! between turns. Conversation targets are refused. No HTTP route, token codec
-//! or production authority is installed here; an absent authority refuses.
+//! or production authority is installed here. The evidence fence, authority
+//! clock and coordinator custodian come from host state; absence refuses.
 
 use super::admission::{Command as JournalCommand, Reply as JournalReply};
 use super::admission::{ResourceOwner, ResourceReply};
 use super::{StoreWorkerClient, WorkerCommand, WorkerError, map_admission_error};
 use koru_store_core::admission::workspace::{
-    CurrentEvidence, Observation, OutcomeProbe, ResourceFence,
+    CommitReply, Observation, OutcomeProbe, ResourceFence,
 };
 use koru_store_core::admission::{Change, Coordinator, Digest, Outcome, Request, Status, Target};
 use koru_store_core::collaboration::{Actor, FactBody, Generation, SignedFact};
@@ -25,10 +26,12 @@ pub enum Command {
         request: Request,
         signer: Actor,
     },
+    /// Bound to the exact active coordinator record the claim was reserved
+    /// against; the custodian is the host's own, never named by the caller.
     Commit {
         request: Request,
         signed: Option<SignedFact>,
-        custodian: Actor,
+        coordinator: Coordinator,
     },
     Probe(WorkspaceId),
     Outbox {
@@ -45,6 +48,7 @@ pub enum Reply {
     Outcome(Option<Outcome>),
     Preflight(Option<Generation>),
     Prepared(AdmissionPreparation),
+    Committed(CommitReply),
     Probe(OutcomeProbe),
     Outbox(Vec<Outcome>),
     Fence(ResourceFence),
@@ -62,7 +66,6 @@ pub(super) fn run(
     state: &koru_store_api::AppState,
     command: Command,
     actor: &Actor,
-    evidence: &dyn CurrentEvidence,
 ) -> Result<Reply> {
     let collaboration = state
         .collaboration_authority()
@@ -70,6 +73,10 @@ pub(super) fn run(
     let admission = state
         .admission_authority()
         .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    let host = state
+        .workspace_admission()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    let evidence = host.evidence.as_ref();
     let mut store = state
         .store
         .lock()
@@ -105,17 +112,17 @@ pub(super) fn run(
         Command::Commit {
             request,
             signed,
-            custodian,
-        } => Reply::Outcome(Some(store.workspace_admission_commit(
+            coordinator,
+        } => Reply::Committed(store.workspace_admission_commit(
             &request,
             actor,
-            &custodian,
+            &coordinator,
             signed.as_ref(),
             now()?,
             collaboration.as_ref(),
             admission.as_ref(),
-            evidence,
-        )?)),
+            &host,
+        )?),
         Command::Probe(workspace) => Reply::Probe(store.prepare_admission_probe(workspace)?),
         Command::Outbox {
             workspace,
@@ -155,19 +162,18 @@ impl Drop for Clear {
 
 impl StoreWorkerClient {
     /// One bounded worker turn. Cancellation drops reply interest, never an
-    /// accepted operation or a durable result.
+    /// accepted operation or a durable result. The caller supplies no
+    /// evidence, clock or custodian: the worker reads them from host state.
     pub async fn workspace_admission(
         &self,
         command: Command,
         actor: Actor,
-        evidence: Arc<dyn CurrentEvidence>,
     ) -> std::result::Result<Result<Reply>, WorkerError> {
         let (reply, response) = tokio::sync::oneshot::channel();
         self.requests
             .try_send(WorkerCommand::WorkspaceAdmission {
                 command,
                 actor,
-                evidence,
                 reply,
             })
             .map_err(map_admission_error)?;
@@ -186,17 +192,15 @@ pub trait AdmissionSigner: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<SignedFact>> + Send + 'a>>;
 }
 
-/// Host composition of the workspace adapter. The custodian is the
-/// coordinator's own device binding, checked in the same batch fence.
+/// Host composition of the workspace adapter.
 pub struct WorkspaceOwner {
     client: StoreWorkerClient,
-    evidence: Arc<dyn CurrentEvidence>,
     signer: Arc<dyn AdmissionSigner>,
-    custodian: Actor,
 }
 
 /// Stale governance cuts retry preparation this many times, then the claim
-/// stays Pending: a moving cut is never success or a terminal refusal.
+/// stays Pending: a moving cut is never success or a terminal refusal. A
+/// genuine conflict is never retried.
 const ATTEMPTS: usize = 3;
 
 fn worker(error: WorkerError) -> Error {
@@ -215,23 +219,13 @@ fn run_probe(probe: OutcomeProbe, outcome: &Outcome) -> Result<Observation> {
 }
 
 impl WorkspaceOwner {
-    pub fn new(
-        client: StoreWorkerClient,
-        evidence: Arc<dyn CurrentEvidence>,
-        signer: Arc<dyn AdmissionSigner>,
-        custodian: Actor,
-    ) -> Self {
-        Self {
-            client,
-            evidence,
-            signer,
-            custodian,
-        }
+    pub fn new(client: StoreWorkerClient, signer: Arc<dyn AdmissionSigner>) -> Self {
+        Self { client, signer }
     }
 
     async fn turn(&self, command: Command, actor: &Actor) -> Result<Reply> {
         self.client
-            .workspace_admission(command, actor.clone(), self.evidence.clone())
+            .workspace_admission(command, actor.clone())
             .await
             .map_err(worker)?
     }
@@ -276,7 +270,7 @@ impl WorkspaceOwner {
         };
         // Preparation is a worker turn; the read itself runs after it ends.
         let probe = match self
-            .turn(Command::Probe(workspace), &self.custodian)
+            .turn(Command::Probe(workspace), &self.signer.actor())
             .await?
         {
             Reply::Probe(probe) => probe,
@@ -335,7 +329,7 @@ impl WorkspaceOwner {
                     Ok(JournalReply::Claim(Some(claim)))
                         if claim.outcome.as_ref() == Some(&outcome) =>
                     {
-                        self.turn(Command::Acknowledge(outcome), &self.custodian)
+                        self.turn(Command::Acknowledge(outcome), administrator)
                             .await?;
                         drained.delivered += 1;
                     }
@@ -369,6 +363,7 @@ impl ResourceOwner for WorkspaceOwner {
             {
                 return Err(Error::bare(Code::Forbidden));
             }
+            let mut last = koru_store_core::admission::workspace::Deferral::StaleCut;
             for _ in 0..ATTEMPTS {
                 let prepared = match self
                     .turn(
@@ -387,6 +382,9 @@ impl ResourceOwner for WorkspaceOwner {
                     AdmissionPreparation::Replay(outcome) => {
                         return Ok(ResourceReply::Outcome(outcome));
                     }
+                    AdmissionPreparation::Deferred(reason) => {
+                        return Ok(ResourceReply::Deferred(reason));
+                    }
                     AdmissionPreparation::Close => None,
                     // Between turns: no Store, SQL or evidence guard is held.
                     AdmissionPreparation::Sign(body) => Some(self.signer.sign(body).await?),
@@ -396,21 +394,26 @@ impl ResourceOwner for WorkspaceOwner {
                         Command::Commit {
                             request: request.clone(),
                             signed,
-                            custodian: self.custodian.clone(),
+                            coordinator: coordinator.clone(),
                         },
                         actor,
                     )
-                    .await
+                    .await?
                 {
-                    Ok(Reply::Outcome(Some(outcome))) => {
+                    Reply::Committed(CommitReply::Outcome(outcome)) => {
                         return Ok(ResourceReply::Outcome(outcome));
                     }
-                    Ok(_) => return Err(Error::bare(Code::Internal)),
-                    Err(error) if error.code() == Code::IdempotencyConflict => continue,
-                    Err(error) => return Err(error),
+                    // Only a moved cut is worth preparing again.
+                    Reply::Committed(CommitReply::Deferred(
+                        reason @ koru_store_core::admission::workspace::Deferral::StaleCut,
+                    )) => last = reason,
+                    Reply::Committed(CommitReply::Deferred(reason)) => {
+                        return Ok(ResourceReply::Deferred(reason));
+                    }
+                    _ => return Err(Error::bare(Code::Internal)),
                 }
             }
-            Ok(ResourceReply::Unknown)
+            Ok(ResourceReply::Deferred(last))
         })
     }
 
@@ -428,7 +431,7 @@ impl ResourceOwner for WorkspaceOwner {
         Box::pin(async move {
             // Best effort: a failure leaves the row for outbox recovery.
             if let Err(error) = self
-                .turn(Command::Acknowledge(outcome.clone()), &self.custodian)
+                .turn(Command::Acknowledge(outcome.clone()), &self.signer.actor())
                 .await
             {
                 tracing::debug!(code = ?error.code(), "admission outbox stays pending");

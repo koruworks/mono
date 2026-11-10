@@ -34,6 +34,27 @@ WHEN NEW.singleton IS NOT OLD.singleton OR NEW.workspace_id IS NOT OLD.workspace
   OR (NEW.status = 'fenced' AND (OLD.status != 'active' OR NEW.generation != OLD.generation))
 BEGIN SELECT RAISE(ABORT, 'invalid admission fence transition'); END;
 
+-- Every (generation, transfer) this fence was ever activated at, written by
+-- the fence's own transition and never by a caller. It lets the resource
+-- tell a designation it transferred away from from a foreign or fabricated
+-- one. Activation generations strictly increase, so one row per generation.
+CREATE TABLE admission_fence_history (
+    generation INTEGER PRIMARY KEY NOT NULL CHECK (generation > 0),
+    transfer BLOB NOT NULL CHECK (length(transfer) = 16)
+) STRICT;
+CREATE TRIGGER admission_fence_history_record AFTER UPDATE ON admission_resource_fence
+WHEN NEW.status = 'active'
+BEGIN INSERT INTO admission_fence_history (generation, transfer) VALUES (NEW.generation, NEW.transfer); END;
+CREATE TRIGGER admission_fence_history_no_replace BEFORE INSERT ON admission_fence_history
+WHEN EXISTS (SELECT 1 FROM admission_fence_history WHERE generation = NEW.generation)
+  OR NOT EXISTS (SELECT 1 FROM admission_resource_fence WHERE status = 'active'
+    AND generation = NEW.generation AND transfer = NEW.transfer)
+BEGIN SELECT RAISE(ABORT, 'admission fence history is written by activation only'); END;
+CREATE TRIGGER admission_fence_history_no_update BEFORE UPDATE ON admission_fence_history
+BEGIN SELECT RAISE(ABORT, 'immutable admission fence history'); END;
+CREATE TRIGGER admission_fence_history_no_delete BEFORE DELETE ON admission_fence_history
+BEGIN SELECT RAISE(ABORT, 'retained admission fence history'); END;
+
 -- One immutable result or closure per logical slot: the same key as the
 -- catalog's Request::key(), namespaced by target kind. OneOff uses an empty,
 -- non-NULL slot profile so SQLite's NULL uniqueness cannot open a gap.
@@ -65,10 +86,13 @@ BEGIN SELECT RAISE(ABORT, 'immutable admission result'); END;
 CREATE TRIGGER admission_results_no_delete BEFORE DELETE ON admission_results
 BEGIN SELECT RAISE(ABORT, 'retained admission result'); END;
 -- BEFORE INSERT blocks REPLACE even when recursive delete triggers are off.
+-- It must cover EVERY uniqueness constraint: REPLACE on the result_id UNIQUE
+-- column alone would otherwise delete another slot's retained row.
 CREATE TRIGGER admission_results_no_replace BEFORE INSERT ON admission_results
-WHEN EXISTS (SELECT 1 FROM admission_results WHERE target_kind = NEW.target_kind
+WHEN EXISTS (SELECT 1 FROM admission_results WHERE (target_kind = NEW.target_kind
   AND target_id = NEW.target_id AND invitation_id = NEW.invitation_id
   AND slot_kind = NEW.slot_kind AND slot_profile = NEW.slot_profile)
+  OR result_id = NEW.result_id)
 BEGIN SELECT RAISE(ABORT, 'immutable admission result'); END;
 -- One invitation instance cannot become a different mode/definition per slot.
 CREATE TRIGGER admission_results_invitation_immutable BEFORE INSERT ON admission_results

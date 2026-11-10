@@ -297,6 +297,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
 
     /// The local signed authority path. Imported reader-carried facts will use
     /// the separate staged ingress contract in P02b; no ordinary route reaches it.
+    ///
+    /// Known seam, deliberately not guarded here: this also accepts the exact
+    /// Grant body prepared for an invitation admission. Committed this way it
+    /// creates a membership with no admission result, and that admission then
+    /// closes as AlreadyMember, consuming a OneOff slot. There is no
+    /// production caller; any future caller that carries admission Grants must
+    /// go through `workspace_admission_commit` instead. Telling an admission
+    /// Grant apart would need a marker in the signed fact, which this slice
+    /// does not freeze.
     pub fn apply_governance_fact(
         &mut self,
         fact: &SignedFact,

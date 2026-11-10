@@ -53,11 +53,9 @@ pub(crate) async fn serve(
             WorkerCommand::WorkspaceAdmission {
                 command,
                 actor,
-                evidence,
                 reply,
             } => {
-                let result =
-                    super::workspace_admission::run(&state, command, &actor, evidence.as_ref());
+                let result = super::workspace_admission::run(&state, command, &actor);
                 let _ = reply.send(result);
             }
             WorkerCommand::CommitSharedContent {

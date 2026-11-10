@@ -1249,12 +1249,23 @@ pub trait WorkspaceRepo {
     /// signed fact (when admitting), the exact result and its outbox row. An
     /// existing result for the same request returns unchanged. Trusted port:
     /// the candidate was replayed and projected under the host's authority.
+    /// After acquiring the writer, invoke `recheck_lifecycle` against fresh
+    /// catalog state before any write (workspace then catalog, as activation;
+    /// it must not reenter Store or take a catalog writer).
     fn commit_admission(
         &mut self,
         _commit: &crate::admission::workspace::AdmissionCommit,
         _now: &mut dyn FnMut() -> Result<i64>,
+        _recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
     ) -> Result<crate::admission::workspace::Committed> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    /// How this fence's own retained history sees a designation.
+    fn admission_designation(
+        &self,
+        _designation: &crate::collaboration::Designation,
+    ) -> Result<crate::admission::workspace::DesignationStanding> {
+        Ok(crate::admission::workspace::DesignationStanding::Unknown)
     }
     /// Bounded keyset page of undelivered results, from durable rows.
     fn admission_outbox(

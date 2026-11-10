@@ -250,10 +250,11 @@ pub trait Backend {
     /// CREATE or migration). Its own connection uses committed isolation and
     /// fails busy rather than wait for, or read, an uncommitted row. Run it
     /// outside every Store turn, writer guard and catalog transaction.
-    fn prepare_admission_probe(
+    /// Only `Store::prepare_admission_probe` turns this reader into a probe.
+    fn prepare_admission_reader(
         &self,
         _id: WorkspaceId,
-    ) -> Result<crate::admission::workspace::OutcomeProbe> {
+    ) -> Result<crate::admission::workspace::AdmissionReader> {
         Err(Error::bare(Code::Forbidden))
     }
 

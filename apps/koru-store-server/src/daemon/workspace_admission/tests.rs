@@ -10,6 +10,7 @@ use super::*;
 use koru_store_api::AppState;
 use koru_store_core::DocumentId;
 use koru_store_core::admission::Outcome;
+use koru_store_core::admission::workspace::{CurrentEvidence, Host};
 use koru_store_core::admission::{self as journal, Invitation, Mode};
 use koru_store_core::collaboration::*;
 use koru_store_core::ids::{AdmissionInvitationId, AdmissionTransferId};
@@ -80,6 +81,9 @@ impl journal::Authority for Journal {
         }
     }
     fn verify_change(&self, _: &Change) -> Result<()> {
+        Ok(())
+    }
+    fn verify_resource_change(&self, _: &Change) -> Result<()> {
         Ok(())
     }
     fn verify_recovery(&self, _: Target, actor: &Actor) -> Result<()> {
@@ -215,7 +219,10 @@ struct Fixture {
     workspace: WorkspaceId,
     genesis: SignedGenesis,
     owner_actor: Actor,
+    /// A second Owner who issues: the issuer and the signer are distinct.
+    issuer: Actor,
     custodian: Actor,
+    host: Arc<Host>,
     transfer: AdmissionTransferId,
     coordinator: Coordinator,
 }
@@ -239,6 +246,7 @@ fn at() -> Timestamp {
 fn serve(
     store: crate::WorkerStore,
     journal: &Arc<Journal>,
+    host: &Arc<Host>,
 ) -> (
     Arc<AppState>,
     StoreWorkerClient,
@@ -247,6 +255,8 @@ fn serve(
     let state = Arc::new(AppState::new(store, "memory".into(), "test".into(), 1));
     assert!(state.set_collaboration_authority(Arc::new(Signatures)));
     assert!(state.set_admission_authority(journal.clone()));
+    // The evidence fence, clock and custodian come from host state only.
+    assert!(state.set_workspace_admission(host.clone()));
     let (requests, receiver) = tokio::sync::mpsc::channel(crate::daemon::WORKER_COMMAND_CAPACITY);
     let worker = tokio::spawn(crate::daemon::dispatch::serve(receiver, state.clone()));
     (state, StoreWorkerClient { requests }, worker)
@@ -307,7 +317,12 @@ async fn fixture() -> Fixture {
         guards,
         batches: AtomicUsize::new(0),
     });
-    let (state, client, worker) = serve(store, &journal);
+    let custodian = actor(ProfileId::new(), 7);
+    let host = Arc::new(Host {
+        evidence: evidence.clone(),
+        custodian: custodian.clone(),
+    });
+    let (state, client, worker) = serve(store, &journal, &host);
     let signer = Arc::new(Signer {
         actor: owner_actor.clone(),
         evidence: evidence.clone(),
@@ -316,13 +331,7 @@ async fn fixture() -> Fixture {
         release: tokio::sync::Notify::new(),
         pause: AtomicBool::new(false),
     });
-    let custodian = actor(ProfileId::new(), 7);
-    let owner = Arc::new(WorkspaceOwner::new(
-        client.clone(),
-        evidence.clone(),
-        signer.clone(),
-        custodian.clone(),
-    ));
+    let owner = Arc::new(WorkspaceOwner::new(client.clone(), signer.clone()));
     let administrator = journal.administrator.clone();
     let transfer = AdmissionTransferId::new();
     let inactive = owner.initialize(workspace, &administrator).await.unwrap();
@@ -361,7 +370,7 @@ async fn fixture() -> Fixture {
     else {
         panic!()
     };
-    Fixture {
+    let f = Fixture {
         name,
         _keeper: keeper,
         catalog,
@@ -375,10 +384,23 @@ async fn fixture() -> Fixture {
         workspace,
         genesis,
         owner_actor,
+        issuer: actor(ProfileId::new(), 3),
         custodian,
+        host,
         transfer,
         coordinator,
-    }
+    };
+    let grant = f.sign(
+        &f.owner_actor,
+        &[],
+        Action::Grant {
+            target: f.issuer.profile,
+            expected: None,
+            role: Role::Owner,
+        },
+    );
+    f.apply(&grant);
+    f
 }
 
 impl Fixture {
@@ -435,7 +457,8 @@ impl Fixture {
                 transfer: self.transfer,
             },
         };
-        let fact = self.sign(&self.owner_actor, &[], Action::Issue(policy.clone()));
+        let known = self.projection().order;
+        let fact = self.sign(&self.issuer, &known, Action::Issue(policy.clone()));
         self.apply(&fact);
         (policy, fact.id().unwrap())
     }
@@ -662,6 +685,7 @@ async fn exact_replay_survives_expiry_and_issuer_revocation() {
         panic!()
     };
     f.evidence.now.store(EXPIRES + 1_000, Ordering::SeqCst);
+    f.evidence.revoke(&f.issuer);
     f.evidence.revoke(&f.owner_actor);
     let replay = f
         .owner
@@ -745,16 +769,11 @@ async fn resource_first_then_reopen_and_drain_finishes_once() {
     };
     let backend = state.store.into_inner().unwrap().into_backend();
     let store = Store::open(SqliteCatalog::in_named_memory(&f.name).unwrap(), backend).unwrap();
-    let (state, client, worker) = serve(store, &f.journal);
+    let (state, client, worker) = serve(store, &f.journal, &f.host);
     f.state = state;
     f.client = client.clone();
     f.worker = worker;
-    let owner = Arc::new(WorkspaceOwner::new(
-        client,
-        f.evidence.clone(),
-        f.signer.clone(),
-        f.custodian.clone(),
-    ));
+    let owner = Arc::new(WorkspaceOwner::new(client, f.signer.clone()));
     f.owner = owner.clone();
 
     // A revoked claimant cannot block administrator recovery.
@@ -784,7 +803,7 @@ async fn resource_first_then_reopen_and_drain_finishes_once() {
 }
 
 #[tokio::test]
-async fn coordinator_change_between_commits_retains_outbox_until_recovery() {
+async fn coordinator_handoff_during_signing_writes_nothing_and_the_new_generation_finishes() {
     let f = fixture().await;
     let (policy, fact) = f.issue(Mode::OneOff);
     let claimant = actor(ProfileId::new(), 11);
@@ -838,22 +857,30 @@ async fn coordinator_change_between_commits_retains_outbox_until_recovery() {
     else {
         panic!()
     };
+    f.signer.pause.store(false, Ordering::SeqCst);
     f.signer.release.notify_one();
-    // The resource committed; the stale coordinator finish refuses.
+    // The resource commit is bound to the exact coordinator record it was
+    // reserved against: after the handoff it writes nothing at all.
     assert!(task.await.unwrap().unwrap().is_err());
     assert!(f.claim(&request).unwrap().outcome.is_none());
-    assert_eq!(f.pending_outbox().await, 1);
-    let drained = f
-        .owner
-        .drain_outbox(f.workspace, &administrator, &next, 8)
+    assert_eq!(f.pending_outbox().await, 0);
+    assert!(f.projection().active_role(claimant.profile).is_none());
+    // The new coordinator generation finishes the same logical slot once.
+    let Resolution::Recorded(claim) = f
+        .client
+        .resolve_admission(request.clone(), claimant.clone(), next, f.owner.as_ref())
         .await
-        .unwrap();
-    assert_eq!(drained.delivered, 1);
-    let recorded = f.claim(&request).unwrap().outcome.unwrap();
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("recorded")
+    };
+    let recorded = claim.outcome.unwrap();
     assert_eq!(
         recorded.authority_generation, 1,
         "the resource authority generation is retained, never synthesized"
     );
+    assert_eq!(f.pending_outbox().await, 0);
 }
 
 #[tokio::test]
@@ -923,4 +950,178 @@ async fn cancellation_during_signing_retries_into_a_durable_cancel_closure() {
     );
     assert!(f.projection().active_role(claimant.profile).is_none());
     assert_eq!(f.pending_outbox().await, 0);
+}
+
+/// Read the current resource fence through the worker's Store.
+async fn fence_read(f: &Fixture) -> Change {
+    let active = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .admission_fence(f.workspace)
+        .unwrap()
+        .unwrap();
+    Change::Fence {
+        expected: active,
+        transfer: AdmissionTransferId::new(),
+    }
+}
+
+async fn handoff_to_generation_two(f: &Fixture) {
+    let administrator = f.journal.administrator.clone();
+    let fence = fence_read(f).await;
+    let Change::Fence { transfer, .. } = &fence else {
+        unreachable!()
+    };
+    let transfer = *transfer;
+    let fenced = f.owner.change(fence, &administrator).await.unwrap();
+    f.owner
+        .change(
+            Change::Activate {
+                expected: fenced,
+                generation: 2,
+                transfer,
+            },
+            &administrator,
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn resource_handoff_during_signing_defers_then_expiry_or_cancel_closes_the_slot() {
+    // (c) An admission under the old designation refuses before expiry,
+    // typed, without a closure and without consuming the slot, including
+    // when the handoff lands while the Grant is being signed.
+    let f = fixture().await;
+    let (policy, fact) = f.issue(Mode::OneOff);
+    let claimant = actor(ProfileId::new(), 11);
+    let request = f.request(&policy, fact, claimant.profile);
+    f.signer.pause.store(true, Ordering::SeqCst);
+    let task = {
+        let (client, owner, request, claimant, coordinator) = (
+            f.client.clone(),
+            f.owner.clone(),
+            request.clone(),
+            claimant.clone(),
+            f.coordinator.clone(),
+        );
+        tokio::spawn(async move {
+            client
+                .resolve_admission(request, claimant, coordinator, owner.as_ref())
+                .await
+        })
+    };
+    f.signer.entered.notified().await;
+    handoff_to_generation_two(&f).await;
+    f.signer.pause.store(false, Ordering::SeqCst);
+    f.signer.release.notify_one();
+    let Resolution::Deferred { claim, reason } = task.await.unwrap().unwrap().unwrap() else {
+        panic!("deferred")
+    };
+    assert_eq!(
+        reason,
+        koru_store_core::admission::workspace::Deferral::SupersededDesignation
+    );
+    assert!(claim.outcome.is_none(), "Pending, slot not consumed");
+    assert_eq!(f.pending_outbox().await, 0);
+    assert!(f.projection().active_role(claimant.profile).is_none());
+    // A retry before expiry still refuses without asking for a signature.
+    let calls = f.signer.calls.load(Ordering::SeqCst);
+    assert!(matches!(
+        f.resolve(&request, &claimant).await.unwrap(),
+        Resolution::Deferred { .. }
+    ));
+    assert_eq!(f.signer.calls.load(Ordering::SeqCst), calls);
+    // (a) At its finite expiry the current generation closes the slot.
+    f.evidence.now.store(EXPIRES, Ordering::SeqCst);
+    let Resolution::Recorded(closed) = f.resolve(&request, &claimant).await.unwrap() else {
+        panic!("recorded")
+    };
+    let outcome = closed.outcome.unwrap();
+    assert_eq!(outcome.terminal, journal::Terminal::Closed);
+    assert_eq!(outcome.authority_generation, 2);
+
+    // (b) Cancellation closes a slot named by the superseded designation.
+    let f = fixture().await;
+    let (policy, fact) = f.issue(Mode::OneOff);
+    let request = f.request(&policy, fact, claimant.profile);
+    assert!(matches!(
+        f.resolve(&request, &claimant).await.unwrap(),
+        Resolution::Recorded(_)
+    ));
+    let (policy, fact) = f.issue(Mode::OneOff);
+    let other = actor(ProfileId::new(), 12);
+    let request = f.request(&policy, fact, other.profile);
+    handoff_to_generation_two(&f).await;
+    let cancel = f.sign(
+        &f.issuer,
+        &f.projection().order,
+        Action::Cancel {
+            invitation: policy.instance,
+        },
+    );
+    f.apply(&cancel);
+    let Resolution::Recorded(closed) = f.resolve(&request, &other).await.unwrap() else {
+        panic!("recorded")
+    };
+    assert_eq!(closed.outcome.unwrap().terminal, journal::Terminal::Closed);
+    assert!(f.projection().active_role(other.profile).is_none());
+}
+
+#[tokio::test]
+async fn the_test_evidence_provider_passes_the_batch_fence_conformance_check() {
+    let f = fixture().await;
+    let device = actor(ProfileId::new(), 61);
+    let evidence = f.evidence.clone();
+    let revoke_target = device.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        koru_store_core::admission::workspace::conformance(
+            evidence.as_ref(),
+            Target::Workspace(WorkspaceId::new()),
+            &device,
+            &|| evidence.revoke(&revoke_target),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(result, Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn issuer_revocation_racing_the_effect_is_either_before_it_or_after_it() {
+    let f = fixture().await;
+    let (policy, fact) = f.issue(Mode::Open);
+    let first = actor(ProfileId::new(), 11);
+    let request = f.request(&policy, fact, first.profile);
+    let evidence = f.evidence.clone();
+    let issuer = f.issuer.clone();
+    let revoker = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        evidence.revoke(&issuer);
+    });
+    let resolved = f.resolve(&request, &first).await;
+    revoker.join().unwrap();
+    match resolved {
+        // Revocation lost the race: the effect committed under the snapshot
+        // taken before it, as a whole.
+        Ok(Resolution::Recorded(claim)) => {
+            assert_eq!(
+                claim.outcome.unwrap().terminal,
+                journal::Terminal::Completed
+            );
+            assert!(f.projection().active_role(first.profile).is_some());
+        }
+        // Revocation won: nothing was written at all.
+        _ => {
+            assert!(f.projection().active_role(first.profile).is_none());
+            assert_eq!(f.pending_outbox().await, 0);
+        }
+    }
+    // Either way, no NEW admission redeems the revoked issuer's invitation.
+    let second = actor(ProfileId::new(), 12);
+    let next = f.request(&policy, fact, second.profile);
+    assert!(f.resolve(&next, &second).await.is_err());
+    assert!(f.projection().active_role(second.profile).is_none());
 }

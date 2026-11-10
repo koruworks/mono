@@ -132,11 +132,21 @@ impl InvitationPolicy {
     }
 }
 
-/// The one invitation capability rule (issue, cancel, keep redeemable, sign the
-/// redeeming fact), delegated to the governance model so the reducer and every
-/// Store layer share it. Never compare a role inline for these decisions.
+/// Store-role view of the governance model's invitation capability rule:
+/// who may issue or cancel, and which role the Store accepts as the signer of
+/// a redeeming Grant. It does not decide whether that Grant applies; the
+/// reducer's own membership rule does. Never compare a role inline for these.
 pub fn can_manage_invitations(role: Role) -> bool {
     koru_collab_governance::can_manage_invitations(projection::to_role(role))
+}
+
+/// Store-role view of the model's rule for which role an invitation may
+/// offer; the reducer applies it at the Issue's basis and at redemption.
+pub fn can_offer_role(issuer: Role, offered: Role) -> bool {
+    koru_collab_governance::can_offer_role(
+        projection::to_role(issuer),
+        projection::to_role(offered),
+    )
 }
 
 /// `Request.effect` for a Workspace target: requested role plus explicit

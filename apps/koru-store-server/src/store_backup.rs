@@ -252,7 +252,13 @@ pub fn restore(root: &Path, source: &Path) -> Result<Option<PathBuf>> {
                 .path()
                 .join(koru_store_sqlite::backend::WORKSPACE_FILE);
             if database.exists() {
-                let _ = koru_store_sqlite::SqliteWorkspace::open(&database)?;
+                // Q7: a copied workspace admission fence must start inactive
+                // before anything restored is published. The recovery write
+                // is checkpointed into the main file before the rename, so no
+                // staged -wal can carry the un-fenced row past it.
+                let mut repo = koru_store_sqlite::SqliteWorkspace::open(&database)?;
+                repo.admission_fence_recovery()?;
+                drop(repo);
             }
         }
     }
@@ -416,5 +422,166 @@ mod tests {
         let mut store = open(&restored);
         assert_eq!(store.workspaces().unwrap()[0].name, "Kept");
         assert_eq!(store.get_blob(workspace, &hash).unwrap(), b"image bytes");
+    }
+
+    mod admission_fence {
+        use koru_store_core::admission::{self, Change, Outcome, Request, Status, Target};
+        use koru_store_core::collaboration::*;
+        use koru_store_core::ids::AdmissionTransferId;
+        use koru_store_core::{Code, DocumentId, Error, Result, WorkspaceId};
+
+        fn signature(bytes: &[u8]) -> Vec<u8> {
+            blake3::hash(bytes).as_bytes().repeat(2)
+        }
+        struct Signatures;
+        impl Authority for Signatures {
+            fn verify_history(&self, _: WorkspaceId, _: &Actor, m: &[u8], s: &[u8]) -> Result<()> {
+                if signature(m) == s {
+                    Ok(())
+                } else {
+                    Err(Error::bare(Code::Forbidden))
+                }
+            }
+            fn check_current(&self, _: WorkspaceId, _: &Actor) -> Result<()> {
+                Ok(())
+            }
+            fn check_activation(&self, _: &ActivationBasis) -> Result<()> {
+                Ok(())
+            }
+            fn with_current(
+                &self,
+                _: WorkspaceId,
+                _: &Actor,
+                effect: &mut dyn FnMut() -> Result<()>,
+            ) -> Result<()> {
+                effect()
+            }
+        }
+        struct Administrator;
+        impl admission::Authority for Administrator {
+            fn verify_request(&self, _: &Request) -> Result<()> {
+                Err(Error::bare(Code::Forbidden))
+            }
+            fn verify_outcome(&self, _: &Outcome) -> Result<()> {
+                Err(Error::bare(Code::Forbidden))
+            }
+            fn verify_change(&self, _: &Change) -> Result<()> {
+                Ok(())
+            }
+            fn verify_resource_change(&self, _: &Change) -> Result<()> {
+                Ok(())
+            }
+            fn verify_recovery(&self, _: Target, _: &Actor) -> Result<()> {
+                Ok(())
+            }
+            fn with_current(
+                &self,
+                _: Target,
+                _: &Actor,
+                effect: &mut dyn FnMut() -> Result<()>,
+            ) -> Result<()> {
+                effect()
+            }
+        }
+
+        // Q7: a supported restore never resumes a copied active workspace
+        // admission fence, and leaves no staged -wal holding the old row.
+        #[test]
+        fn restore_starts_a_copied_workspace_admission_fence_inactive() {
+            let source = tempfile::tempdir().unwrap();
+            let archive_dir = tempfile::tempdir().unwrap();
+            let archive = archive_dir.path().join("shared.koru-store");
+            let restored = archive_dir.path().join("restored-store");
+            let at = super::Timestamp::from_millis(1_770_000_000_000);
+            let administrator = Actor {
+                profile: koru_store_core::ProfileId::new(),
+                device: [9; 16],
+                binding: BindingEvidenceId([9; 32]),
+            };
+            let (workspace, active) = {
+                let mut store = super::open(source.path());
+                let profile = store
+                    .create_profile("Owner", None, None, super::Locale::parse("en").unwrap(), at)
+                    .unwrap();
+                let workspace = store.create_workspace(profile.id, "Shared", at).unwrap().id;
+                let mut prep = store
+                    .begin_sealed_activation(
+                        ActivationBasis {
+                            workspace,
+                            authority_id: [1; 32],
+                            actor: Actor {
+                                profile: profile.id,
+                                device: [2; 16],
+                                binding: BindingEvidenceId([2; 32]),
+                            },
+                        },
+                        [4; 16],
+                        DocumentId::new(),
+                        &Signatures,
+                        at,
+                    )
+                    .unwrap()
+                    .decode()
+                    .unwrap();
+                prep.enable_invitations();
+                let body = prep.signing_body().unwrap();
+                let genesis = SignedGenesis {
+                    signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
+                    body,
+                };
+                let sealed = prep.stage(genesis, &Signatures, at).unwrap();
+                store
+                    .commit_sealed_activation(&sealed, &Signatures)
+                    .unwrap();
+                let inactive = store
+                    .initialize_workspace_admission(
+                        workspace,
+                        &administrator,
+                        &Signatures,
+                        &Administrator,
+                    )
+                    .unwrap();
+                let active = store
+                    .change_workspace_admission(
+                        &Change::Activate {
+                            expected: inactive,
+                            generation: 1,
+                            transfer: AdmissionTransferId::new(),
+                        },
+                        &administrator,
+                        &Administrator,
+                    )
+                    .unwrap();
+                (workspace, active)
+            };
+            assert_eq!(active.status, Status::Active);
+            super::create(source.path(), &archive).unwrap();
+            super::restore(&restored, &archive).unwrap();
+            let directory = restored.join("workspaces").join(workspace.to_storage());
+            let wal = directory.join("workspace.db-wal");
+            assert!(
+                !wal.exists() || std::fs::metadata(&wal).unwrap().len() == 0,
+                "the fence write is in the main database file"
+            );
+            let mut store = super::open(&restored);
+            let fence = store.admission_fence(workspace).unwrap().unwrap();
+            assert_eq!(fence.status, Status::Inactive);
+            assert_eq!(fence.generation, active.generation);
+            assert_eq!(fence.revision, active.revision + 1);
+            // The copied generation cannot simply be reactivated.
+            assert!(
+                store
+                    .change_workspace_admission(
+                        &Change::Activate {
+                            expected: fence.clone(),
+                            generation: fence.generation,
+                            transfer: AdmissionTransferId::new(),
+                        },
+                        &administrator,
+                        &Administrator,
+                    )
+                    .is_err()
+            );
+        }
     }
 }

@@ -5,7 +5,7 @@
 use super::*;
 use koru_store_api::AppState;
 use koru_store_core::collaboration::BindingEvidenceId;
-use koru_store_core::ids::{AdmissionInvitationId, AdmissionTransferId};
+use koru_store_core::ids::{AdmissionInvitationId, AdmissionTransferId, ConversationId};
 use koru_store_core::{Locale, ProfileId, Timestamp, WorkspaceId, ports::Catalog};
 use koru_store_sqlite::{SqliteBackend, SqliteCatalog};
 use std::sync::{
@@ -110,7 +110,9 @@ fn fixture(install: bool) -> Fixture {
         binding: BindingEvidenceId([9; 32]),
     };
     let invitation = Invitation {
-        target: Target::Workspace(WorkspaceId::new()),
+        // Resource-neutral journal behavior with an opaque resource result: a
+        // Workspace outcome is only ever finished from its committed read.
+        target: Target::Conversation(ConversationId::new()),
         instance: AdmissionInvitationId::new(),
         mode: Mode::OneOff,
         policy: Digest([3; 32]),

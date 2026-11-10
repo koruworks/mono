@@ -8,10 +8,10 @@
 
 use super::*;
 use crate::admission::workspace::{
-    AdmissionCommit, Committed, CurrentEvidence, OutcomeProbe, Plan, ResourceFence, Standing,
-    WorkspaceResult, request_matches,
+    AdmissionCommit, CommitReply, Committed, CurrentEvidence, Deferral, DesignationStanding, Host,
+    OutcomeProbe, Plan, ResourceFence, Standing, WorkspaceResult, request_matches,
 };
-use crate::admission::{self, Change, Digest, Outcome, Request, Target};
+use crate::admission::{self, Change, Coordinator, Digest, Outcome, Request, Status, Target};
 use crate::collaboration::*;
 
 /// What the worker answers before any signature exists.
@@ -23,6 +23,8 @@ pub enum AdmissionPreparation {
     Sign(FactBody),
     /// Expired, cancelled or AlreadyMember: commit a closure, no signature.
     Close,
+    /// Nothing to sign or write now; the claim stays Pending.
+    Deferred(Deferral),
 }
 
 /// Every input of the final decision, derived from one governance cut.
@@ -32,6 +34,7 @@ struct Assessment {
     held: Governance,
     basis: loro::VersionVector,
     issued: IssuedInvitation,
+    standing: DesignationStanding,
     kind: Kind,
 }
 
@@ -216,12 +219,20 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 }
             }
         };
+        // The designation is judged from the fence's own retained history.
+        let standing = self
+            .admission_repo(workspace)?
+            .admission_designation(&issued.policy.redeemer)?;
+        if standing == DesignationStanding::Unknown {
+            return Err(admission::refused());
+        }
         Ok(Assessment {
             workspace,
             governance: receipt.genesis.body.governance,
             basis: held.version(),
             held,
             issued,
+            standing,
             kind,
         })
     }
@@ -274,6 +285,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let now = evidence.now_ms()?;
         let assessment = self.assess(request, Some(signer), now, authority)?;
         Ok(match Self::grant_body(&assessment, request, signer)? {
+            // No signature for an admission this resource cannot write now.
+            Some(_) if assessment.standing == DesignationStanding::Superseded => {
+                AdmissionPreparation::Deferred(Deferral::SupersededDesignation)
+            }
             Some(body) => AdmissionPreparation::Sign(body),
             None => AdmissionPreparation::Close,
         })
@@ -281,23 +296,37 @@ impl<C: Catalog, B: Backend> Store<C, B> {
 
     /// The owning transaction. Proof walks, replay and projection happen here,
     /// before the single batch fence; inside it only the bounded SQL runs.
+    /// The custodian and evidence come from the host, and the commit is bound
+    /// to the exact active coordinator record the caller reserved against.
     #[allow(clippy::too_many_arguments)]
     pub fn workspace_admission_commit(
         &mut self,
         request: &Request,
         claimant: &Actor,
-        custodian: &Actor,
+        coordinator: &Coordinator,
         signed: Option<&SignedFact>,
         at: Timestamp,
         authority: &dyn Authority,
         admission_authority: &dyn admission::Authority,
-        evidence: &dyn CurrentEvidence,
-    ) -> Result<Outcome> {
+        host: &Host,
+    ) -> Result<CommitReply> {
         let workspace = workspace_of(request)?;
         if request.claimant != claimant.profile {
             return Err(admission::refused());
         }
         admission_authority.verify_request(request)?;
+        if coordinator.target != request.invitation.target
+            || coordinator.status != Status::Active
+            || self
+                .catalog
+                .admission_coordinator(coordinator.target)?
+                .as_ref()
+                != Some(coordinator)
+        {
+            return Err(admission::refused());
+        }
+        let custodian = &host.custodian;
+        let evidence = host.evidence.as_ref();
         let signer = signed.map(|fact| &fact.body.actor);
         let now = evidence.now_ms()?;
         let assessment = self.assess(request, signer, now, authority)?;
@@ -308,7 +337,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             (Some(body), Some(fact)) => {
                 // A changed cut changes the body: retry preparation.
                 if fact.body != body {
-                    return Err(Error::bare(Code::IdempotencyConflict));
+                    return Ok(CommitReply::Deferred(Deferral::StaleCut));
                 }
                 let candidate = assessment.held.with_fact(fact, authority)?;
                 let id = fact.id()?;
@@ -335,11 +364,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             }
             (None, None) => match assessment.kind {
                 Kind::Close(reason, membership) => Plan::Close(reason, membership),
-                Kind::Admit { .. } => return Err(Error::bare(Code::IdempotencyConflict)),
+                Kind::Admit { .. } => return Ok(CommitReply::Deferred(Deferral::StaleCut)),
             },
             // A fresh admission without a signature, or a signature for a
             // decision that is now a closure: prepare again.
-            _ => return Err(Error::bare(Code::IdempotencyConflict)),
+            _ => return Ok(CommitReply::Deferred(Deferral::StaleCut)),
         };
         let commit = AdmissionCommit {
             request: request.clone(),
@@ -358,26 +387,46 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             actors.push((Standing::Signer, &fact.body.actor));
             actors.push((Standing::Issuer, &issuer));
         }
-        let repo = self.admission_repo(workspace)?;
+        self.open_workspace_state(workspace, false)?;
+        let peer = self.peer_id;
+        let catalog = &self.catalog;
+        let repo = &mut self.open.get_mut(&workspace).expect("opened").repo;
         let mut committed = None;
         evidence.with_batch(request.invitation.target, &actors, &mut || {
-            committed = Some(repo.commit_admission(&commit, &mut || evidence.now_ms())?);
+            committed = Some(repo.commit_admission(
+                &commit,
+                &mut || evidence.now_ms(),
+                // Fresh lifecycle under the workspace writer, as activation:
+                // a workspace deleted or moved to Trash meanwhile writes nothing.
+                &mut || {
+                    super::collaboration::activation_lifecycle(catalog, workspace, peer)?;
+                    Ok(())
+                },
+            )?);
             Ok(())
         })?;
-        let committed = committed.ok_or_else(admission::refused)?;
-        if matches!(committed, Committed::New(_)) {
-            // The live governance view reloads from the committed rows; a
-            // cached open state must not outlive the membership change.
-            self.open.remove(&workspace);
+        match committed.ok_or_else(admission::refused)? {
+            Committed::New(result) => {
+                // The live governance view reloads from the committed rows; a
+                // cached open state must not outlive the membership change.
+                // Subscriber invalidation is not wired here (see the report).
+                self.open.remove(&workspace);
+                Ok(CommitReply::Outcome(result.outcome()?))
+            }
+            Committed::Existing(result) => Ok(CommitReply::Outcome(result.outcome()?)),
+            Committed::Deferred(reason) => Ok(CommitReply::Deferred(reason)),
         }
-        committed.result().outcome()
     }
 
     /// Prepared in this turn, run outside it: an existing-only committed
     /// reader for one workspace. It opens no writer and migrates nothing.
+    /// The only constructor of a probe: this Store's own Backend reader.
     pub fn prepare_admission_probe(&mut self, workspace: WorkspaceId) -> Result<OutcomeProbe> {
         self.workspace(workspace)?;
-        self.backend.prepare_admission_probe(workspace)
+        Ok(OutcomeProbe::new(
+            workspace,
+            self.backend.prepare_admission_reader(workspace)?,
+        ))
     }
 
     /// Bounded page of durable undelivered outcomes, for administrator
@@ -460,13 +509,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             Target::Workspace(workspace) => workspace,
             Target::Conversation(_) => return Err(admission::refused()),
         };
-        admission_authority.verify_change(change)?;
+        // The resource fence's own canonical domain: a transition verified
+        // for the catalog coordinator does not authorize this record.
+        admission_authority.verify_resource_change(change)?;
         self.workspace(workspace)?;
         let repo = self.admission_repo(workspace)?;
         let mut result = None;
         admission_authority.with_current(change.expected().target, administrator, &mut || {
             admission_authority.verify_recovery(change.expected().target, administrator)?;
-            admission_authority.verify_change(change)?;
+            admission_authority.verify_resource_change(change)?;
             result = Some(repo.change_admission_fence(change)?);
             Ok(())
         })?;

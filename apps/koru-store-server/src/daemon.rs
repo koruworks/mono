@@ -410,7 +410,6 @@ enum WorkerCommand {
     WorkspaceAdmission {
         command: workspace_admission::Command,
         actor: koru_store_core::collaboration::Actor,
-        evidence: Arc<dyn koru_store_core::admission::workspace::CurrentEvidence>,
         reply: tokio::sync::oneshot::Sender<koru_store_core::Result<workspace_admission::Reply>>,
     },
     CommitSharedContent {

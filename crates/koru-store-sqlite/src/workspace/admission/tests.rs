@@ -5,20 +5,42 @@
 //! repository is the production one.
 use super::*;
 use koru_store_core::admission::workspace::*;
-use koru_store_core::admission::{self as journal, Change, Invitation, Mode, Outcome, Request};
+use koru_store_core::admission::{
+    self as journal, Change, Coordinator, Invitation, Mode, Outcome, Request,
+};
 use koru_store_core::collaboration::*;
 use koru_store_core::ids::{AdmissionInvitationId, AdmissionTransferId};
 use koru_store_core::service::{AdmissionPreparation, Backend, Store};
 use koru_store_core::{Locale, ProfileId, WorkspaceId};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
-struct Memory(koru_sqlite::MemoryName);
+/// A named in-memory workspace. With `memdb`, the rollback-locking memdb VFS
+/// instead of the shared cache, so a second connection's writer makes this
+/// one genuinely WAIT on its busy timeout (the shared cache fails at once).
+struct Memory(koru_sqlite::MemoryName, bool);
+impl Memory {
+    fn connect(&self) -> Result<Connection> {
+        if !self.1 {
+            return koru_sqlite::open_memory(&self.0).map_err(sql_failed);
+        }
+        let connection = Connection::open_with_flags(
+            format!("file:{}?vfs=memdb", self.0.as_str()),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+                | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .map_err(sql_failed)?;
+        koru_sqlite::configure("store", &connection)
+            .map_err(|error| Error::new(Code::StorageFailed, error.to_string()))?;
+        Ok(connection)
+    }
+}
 impl Backend for Memory {
     type Workspace = SqliteWorkspace;
     type Blobs = crate::blobs::SqliteBlobs;
     fn open_workspace(&self, _: WorkspaceId) -> Result<SqliteWorkspace> {
-        SqliteWorkspace::in_named_memory(&self.0)
+        SqliteWorkspace::from_connection(self.connect()?)
     }
     fn create_workspace(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
         self.open_workspace(id)
@@ -29,14 +51,13 @@ impl Backend for Memory {
     fn objects(&self) -> Result<Self::Blobs> {
         panic!("no objects in SQL fixtures")
     }
-    fn prepare_admission_probe(&self, id: WorkspaceId) -> Result<OutcomeProbe> {
-        // Deliberately the dirty-read memory opener: the probe must switch
+    fn prepare_admission_reader(&self, _: WorkspaceId) -> Result<AdmissionReader> {
+        // Deliberately the dirty-read memory opener: the reader must switch
         // its own connection to committed isolation.
-        let connection = koru_sqlite::open_memory(&self.0).map_err(sql_failed)?;
-        Ok(OutcomeProbe::new(
-            id,
-            Box::new(move |key| SqliteWorkspace::probe_admission_result(connection, key)),
-        ))
+        let connection = self.connect()?;
+        Ok(Box::new(move |key| {
+            SqliteWorkspace::probe_admission_result(connection, key)
+        }))
     }
 }
 
@@ -92,6 +113,9 @@ impl journal::Authority for Journal {
         }
     }
     fn verify_change(&self, _: &Change) -> Result<()> {
+        Ok(())
+    }
+    fn verify_resource_change(&self, _: &Change) -> Result<()> {
         Ok(())
     }
     fn verify_recovery(&self, _: journal::Target, actor: &Actor) -> Result<()> {
@@ -163,23 +187,34 @@ const EXPIRES: i64 = 10_000;
 
 struct Fixture {
     name: koru_sqlite::MemoryName,
+    memdb: bool,
+    catalog_name: koru_sqlite::MemoryName,
+    _catalog_keeper: Connection,
     repo: SqliteWorkspace,
     store: Store<crate::SqliteCatalog, Memory>,
     workspace: WorkspaceId,
     genesis: SignedGenesis,
     owner: Actor,
-    custodian: Actor,
     journal: Journal,
-    evidence: Evidence,
+    evidence: Arc<Evidence>,
+    host: Host,
+    coordinator: Coordinator,
     transfer: AdmissionTransferId,
 }
 
 fn fixture_with(invitations: bool) -> Fixture {
+    fixture_on(invitations, false)
+}
+
+fn fixture_on(invitations: bool, memdb: bool) -> Fixture {
     let name = koru_sqlite::MemoryName::fresh("workspace-admission");
-    let repo = SqliteWorkspace::in_named_memory(&name).unwrap();
+    let repo =
+        SqliteWorkspace::from_connection(Memory(name.clone(), memdb).connect().unwrap()).unwrap();
+    let catalog_name = koru_sqlite::MemoryName::fresh("workspace-admission-catalog");
+    let catalog_keeper = koru_sqlite::open_memory(&catalog_name).unwrap();
     let mut store = Store::open(
-        crate::SqliteCatalog::in_memory().unwrap(),
-        Memory(name.clone()),
+        crate::SqliteCatalog::in_named_memory(&catalog_name).unwrap(),
+        Memory(name.clone(), memdb),
     )
     .unwrap();
     let profile = store
@@ -213,29 +248,56 @@ fn fixture_with(invitations: bool) -> Fixture {
     store
         .commit_sealed_activation(&sealed, &Signatures)
         .unwrap();
+    let journal = Journal {
+        administrator: actor(ProfileId::new(), 9),
+    };
+    let target = journal::Target::Workspace(workspace);
+    let inactive = store
+        .initialize_admission(target, &journal.administrator, &journal)
+        .unwrap();
+    let coordinator = store
+        .change_admission(
+            &Change::Activate {
+                expected: inactive,
+                generation: 1,
+                transfer: AdmissionTransferId::new(),
+            },
+            &journal.administrator,
+            &journal,
+        )
+        .unwrap();
+    let evidence = Arc::new(Evidence {
+        now: AtomicI64::new(EXPIRES - 5_000),
+        revoked: Mutex::new(vec![]),
+        held: AtomicBool::new(false),
+        batches: AtomicI64::new(0),
+    });
     Fixture {
         name,
+        memdb,
+        catalog_name,
+        _catalog_keeper: catalog_keeper,
         repo,
         store,
         workspace,
         genesis,
         owner,
-        custodian: actor(ProfileId::new(), 7),
-        journal: Journal {
-            administrator: actor(ProfileId::new(), 9),
+        journal,
+        host: Host {
+            evidence: evidence.clone(),
+            custodian: actor(ProfileId::new(), 7),
         },
-        evidence: Evidence {
-            now: AtomicI64::new(EXPIRES - 5_000),
-            revoked: Mutex::new(vec![]),
-            held: AtomicBool::new(false),
-            batches: AtomicI64::new(0),
-        },
+        evidence,
+        coordinator,
         transfer: AdmissionTransferId::new(),
     }
 }
 
 fn fixture() -> Fixture {
-    let mut f = fixture_with(true);
+    activate(fixture_with(true))
+}
+
+fn activate(mut f: Fixture) -> Fixture {
     let inactive = f
         .store
         .initialize_workspace_admission(
@@ -305,6 +367,18 @@ impl Fixture {
             .unwrap();
     }
     fn issue(&mut self, mode: Mode, issuer: &Actor) -> (InvitationPolicy, FactId) {
+        let designation = Designation {
+            generation: 1,
+            transfer: self.transfer,
+        };
+        self.issue_for(mode, issuer, designation)
+    }
+    fn issue_for(
+        &mut self,
+        mode: Mode,
+        issuer: &Actor,
+        redeemer: Designation,
+    ) -> (InvitationPolicy, FactId) {
         let policy = InvitationPolicy {
             instance: AdmissionInvitationId::new(),
             mode,
@@ -315,10 +389,7 @@ impl Fixture {
             },
             expires_at_ms: EXPIRES,
             secret_digest: [3; 32],
-            redeemer: Designation {
-                generation: 1,
-                transfer: self.transfer,
-            },
+            redeemer,
         };
         // The Issue observes the whole held cut, so its causal basis knows
         // every issuer granted so far.
@@ -349,7 +420,7 @@ impl Fixture {
             &owner,
             &Signatures,
             &self.journal,
-            &self.evidence,
+            &*self.evidence,
         )
     }
     fn commit(
@@ -357,36 +428,46 @@ impl Fixture {
         request: &Request,
         claimant: &Actor,
         signed: Option<&SignedFact>,
-    ) -> Result<Outcome> {
-        let custodian = self.custodian.clone();
+    ) -> Result<CommitReply> {
+        let coordinator = self.coordinator.clone();
         self.store.workspace_admission_commit(
             request,
             claimant,
-            &custodian,
+            &coordinator,
             signed,
             at(),
             &Signatures,
             &self.journal,
-            &self.evidence,
+            &self.host,
         )
     }
-    /// The adapter's prepare/sign/commit loop with a fake signer.
-    fn admit(&mut self, request: &Request, claimant: &Actor) -> Result<Outcome> {
+    /// The adapter's prepare/sign/commit loop with a fake signer. Only a
+    /// stale cut retries; a genuine conflict is returned at once.
+    fn attempt(&mut self, request: &Request, claimant: &Actor) -> Result<CommitReply> {
         for _ in 0..3 {
             let signed = match self.prepare(request, claimant)? {
-                AdmissionPreparation::Replay(outcome) => return Ok(outcome),
+                AdmissionPreparation::Replay(outcome) => return Ok(CommitReply::Outcome(outcome)),
+                AdmissionPreparation::Deferred(reason) => {
+                    return Ok(CommitReply::Deferred(reason));
+                }
                 AdmissionPreparation::Close => None,
                 AdmissionPreparation::Sign(body) => Some(SignedFact {
                     signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
                     body,
                 }),
             };
-            match self.commit(request, claimant, signed.as_ref()) {
-                Err(error) if error.code() == Code::IdempotencyConflict => continue,
-                other => return other,
+            match self.commit(request, claimant, signed.as_ref())? {
+                CommitReply::Deferred(Deferral::StaleCut) => continue,
+                other => return Ok(other),
             }
         }
-        Err(Error::bare(Code::IdempotencyConflict))
+        Ok(CommitReply::Deferred(Deferral::StaleCut))
+    }
+    fn admit(&mut self, request: &Request, claimant: &Actor) -> Result<Outcome> {
+        match self.attempt(request, claimant)? {
+            CommitReply::Outcome(outcome) => Ok(outcome),
+            CommitReply::Deferred(_) => Err(Error::new(Code::Forbidden, "deferred")),
+        }
     }
     fn count(&self, table: &str) -> i64 {
         self.repo
@@ -490,12 +571,10 @@ fn deadline_equality_closes_and_a_pre_deadline_decision_survives_a_late_commit()
     };
     // Signing delay crosses the deadline: the signed candidate cannot commit.
     f.evidence.now.store(EXPIRES, Ordering::SeqCst);
-    assert_eq!(
-        f.commit(&request, &claimant, Some(&signed))
-            .unwrap_err()
-            .code(),
-        Code::IdempotencyConflict
-    );
+    assert!(matches!(
+        f.commit(&request, &claimant, Some(&signed)).unwrap(),
+        CommitReply::Deferred(Deferral::StaleCut)
+    ));
     let governance = f.governance_rows();
     let closed = f.admit(&request, &claimant).unwrap();
     assert_eq!(closed.terminal, journal::Terminal::Closed);
@@ -512,16 +591,16 @@ fn deadline_equality_closes_and_a_pre_deadline_decision_survives_a_late_commit()
     let (policy, fact) = f.issue(Mode::OneOff, &f.owner.clone());
     let request = f.request(&policy, fact, claimant.profile);
     f.evidence.now.store(EXPIRES - 1, Ordering::SeqCst);
-    let late = std::sync::Arc::new(AtomicI64::new(0));
-    let clock = late.clone();
+    // The decision is taken; the commit itself completes after the deadline.
+    let clock = f.evidence.clone();
     AFTER_ADMISSION_WRITES.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move |_| {
-            clock.store(1, Ordering::SeqCst);
+            clock.now.store(EXPIRES + 30_000, Ordering::SeqCst);
             Ok(())
         }))
     });
     let outcome = f.admit(&request, &claimant).unwrap();
-    assert_eq!(late.load(Ordering::SeqCst), 1);
+    assert_eq!(f.evidence.now.load(Ordering::SeqCst), EXPIRES + 30_000);
     assert_eq!(outcome.terminal, journal::Terminal::Completed);
     assert_eq!(outcome.decided_at_ms, EXPIRES - 1);
     // A lost reply after expiry returns exactly the original result.
@@ -582,11 +661,11 @@ fn membership_active_after_reserve_closes_oneoff_and_only_that_open_profile() {
             signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
             body,
         };
-        assert_eq!(
-            f.commit(&request, &claimant, Some(&signed))
-                .unwrap_err()
-                .code(),
-            Code::IdempotencyConflict,
+        assert!(
+            matches!(
+                f.commit(&request, &claimant, Some(&signed)).unwrap(),
+                CommitReply::Deferred(Deferral::StaleCut)
+            ),
             "a stale cut retries, never burns the slot"
         );
         let governance = f.governance_rows();
@@ -624,6 +703,26 @@ fn membership_active_after_reserve_closes_oneoff_and_only_that_open_profile() {
             },
         );
         f.apply(&remove);
+        assert_eq!(f.admit(&request, &claimant).unwrap(), closed);
+        // Nor does a regrant into a new generation.
+        let regrant = sign_fact(
+            &f,
+            &owner,
+            &[remove.id().unwrap()],
+            Action::Grant {
+                target: claimant.profile,
+                expected: Some(Expected {
+                    generation: Generation::Granted(direct.id().unwrap()),
+                    predecessor: Some(remove.id().unwrap()),
+                }),
+                role: Role::Editor,
+            },
+        );
+        f.apply(&regrant);
+        assert_eq!(
+            f.store_projection().members[&claimant.profile].0,
+            Generation::Granted(regrant.id().unwrap())
+        );
         assert_eq!(f.admit(&request, &claimant).unwrap(), closed);
         // OneOff is consumed for everyone; Open only for that Profile.
         let other = actor(ProfileId::new(), 12);
@@ -808,7 +907,7 @@ fn wrong_signer_claimant_effect_digest_and_target_create_nothing() {
                     &signer,
                     &Signatures,
                     &f.journal,
-                    &f.evidence
+                    &*f.evidence
                 )
                 .is_err()
         );
@@ -840,7 +939,10 @@ fn wrong_signer_claimant_effect_digest_and_target_create_nothing() {
         signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
         body,
     };
-    assert!(f.commit(&request, &claimant, Some(&forged)).is_err());
+    assert!(!matches!(
+        f.commit(&request, &claimant, Some(&forged)),
+        Ok(CommitReply::Outcome(_))
+    ));
     assert_eq!(f.count("admission_results"), 0);
     assert_eq!(f.count("admission_outbox"), 0);
     assert!(f.store_projection().active_role(claimant.profile).is_none());
@@ -1009,52 +1111,49 @@ fn committed_probe_fails_busy_on_a_held_transaction_and_coordinator_stays_pendin
     let (policy, fact) = f.issue(Mode::OneOff, &owner);
     let claimant = actor(ProfileId::new(), 11);
     let request = f.request(&policy, fact, claimant.profile);
-    let target = request.invitation.target;
-    let administrator = f.journal.administrator.clone();
-    let coordinator = f
-        .store
-        .initialize_admission(target, &administrator, &f.journal)
-        .unwrap();
-    let coordinator = f
-        .store
-        .change_admission(
-            &Change::Activate {
-                expected: coordinator,
-                generation: 1,
-                transfer: AdmissionTransferId::new(),
-            },
-            &administrator,
-            &f.journal,
-        )
-        .unwrap();
+    let coordinator = f.coordinator.clone();
     f.store
         .reserve_admission(&request, &claimant, &coordinator, &f.journal)
         .unwrap();
     let workspace = f.workspace;
     let name = f.name.clone();
-    let candidate = request.clone();
-    let observed = std::sync::Arc::new(Mutex::new(None));
-    let probe_result = observed.clone();
+    let key = request.key();
+    let seen = Arc::new(Mutex::new(None));
+    let record = seen.clone();
     AFTER_ADMISSION_WRITES.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(move |_| {
-            // The result/outbox candidate exists only in this uncommitted tx.
-            let probe = Memory(name).prepare_admission_probe(workspace).unwrap();
-            let fake = Outcome {
-                request: candidate,
-                terminal: journal::Terminal::Completed,
-                authority_generation: 1,
-                decided_at_ms: 1,
-                result_id: journal::Digest([0; 32]),
-                result_digest: journal::Digest([0; 32]),
-            };
-            *probe_result.lock().unwrap() = Some(probe.observe(&fake).is_err());
+        *slot.borrow_mut() = Some(Box::new(move |tx| {
+            // The real candidate result and outbox exist only in this
+            // uncommitted transaction.
+            let payload = result_bytes(tx, &key)?.expect("candidate row");
+            let pending = WorkspaceResult::decode(&payload)?.outcome()?;
+            let read = Memory(name, false).prepare_admission_reader(workspace)?;
+            let error = read(&key).expect_err("must not read an uncommitted row");
+            *record.lock().unwrap() = Some((pending, error));
             Err(Error::bare(Code::StorageFailed))
         }))
     });
     assert!(f.admit(&request, &claimant).is_err());
-    assert_eq!(*observed.lock().unwrap(), Some(true), "probe fails busy");
+    let (pending, error) = seen.lock().unwrap().take().unwrap();
+    // Busy specifically: SQLite's shared-cache table lock, not a refusal.
+    assert_eq!(error.code(), Code::StorageFailed);
+    assert!(
+        error.message().contains("locked"),
+        "expected a lock failure, got {error:?}"
+    );
     assert_eq!(f.count("admission_results"), 0);
-    // No observation exists, so finalization cannot record anything.
+    // After the rollback nothing can be observed, so finish cannot record.
+    assert!(
+        f.store
+            .prepare_admission_probe(f.workspace)
+            .unwrap()
+            .observe(&pending)
+            .is_err()
+    );
+    assert!(
+        f.store
+            .finish_admission(&pending, &claimant, &coordinator, None, &f.journal)
+            .is_err()
+    );
     let claim = f
         .store
         .read_admission(&request, &claimant, &f.journal)
@@ -1063,17 +1162,13 @@ fn committed_probe_fails_busy_on_a_held_transaction_and_coordinator_stays_pendin
     assert!(claim.outcome.is_none(), "coordinator remains Pending");
     // Commit and retry: the probe observes the committed row and finishes.
     let outcome = f.admit(&request, &claimant).unwrap();
-    let observation = Memory(f.name.clone())
+    assert_eq!(outcome, pending, "same clock, same decision");
+    let observation = f
+        .store
         .prepare_admission_probe(f.workspace)
         .unwrap()
         .observe(&outcome)
         .unwrap();
-    assert!(
-        f.store
-            .finish_admission(&outcome, &claimant, &coordinator, None, &f.journal)
-            .is_err(),
-        "an unobserved outcome refuses"
-    );
     let claim = f
         .store
         .finish_admission(
@@ -1214,5 +1309,586 @@ fn removed_claimant_is_regranted_against_its_exact_closed_generation() {
     assert_eq!(
         f.store_projection().members[&claimant.profile].0,
         generation
+    );
+}
+
+#[test]
+fn cross_key_replace_cannot_displace_a_retained_result_under_either_trigger_setting() {
+    for recursive in ["OFF", "ON"] {
+        let mut f = fixture();
+        let owner = f.owner.clone();
+        let (policy, fact) = f.issue(Mode::Open, &owner);
+        let claimant = actor(ProfileId::new(), 11);
+        let victim = f.request(&policy, fact, claimant.profile);
+        f.admit(&victim, &claimant).unwrap();
+        let before = f.result(&victim).unwrap();
+        let connection = &f.repo.connection;
+        connection
+            .execute_batch(&format!("PRAGMA recursive_triggers={recursive}"))
+            .unwrap();
+        // Same result_id as the victim under a DIFFERENT primary key: another
+        // invitation, and another Open profile of the same invitation.
+        for sql in [
+            "INSERT OR REPLACE INTO admission_results SELECT target_kind, target_id, randomblob(16), slot_kind, slot_profile, claimant, policy_digest, invitation_digest, expires_at_ms, request_bytes, request_digest, terminal, resource_generation, decided_at_ms, result_id, x'00', result_digest FROM admission_results",
+            "INSERT OR REPLACE INTO admission_results SELECT target_kind, target_id, invitation_id, slot_kind, randomblob(16), claimant, policy_digest, invitation_digest, expires_at_ms, request_bytes, request_digest, terminal, resource_generation, decided_at_ms, result_id, x'00', result_digest FROM admission_results",
+            "INSERT OR IGNORE INTO admission_results SELECT target_kind, target_id, randomblob(16), slot_kind, slot_profile, claimant, policy_digest, invitation_digest, expires_at_ms, request_bytes, request_digest, terminal, resource_generation, decided_at_ms, result_id, x'00', result_digest FROM admission_results",
+            "INSERT OR REPLACE INTO admission_outbox SELECT result_id, NULL FROM admission_outbox",
+            "INSERT OR REPLACE INTO admission_fence_history SELECT generation, randomblob(16) FROM admission_fence_history",
+            "UPDATE OR REPLACE admission_fence_history SET generation = generation + 1",
+            "DELETE FROM admission_fence_history",
+            "UPDATE OR REPLACE admission_outbox SET result_id = randomblob(32)",
+        ] {
+            assert!(connection.execute_batch(sql).is_err(), "{recursive}: {sql}");
+        }
+        assert_eq!(f.result(&victim).unwrap(), before, "{recursive}");
+        assert_eq!(f.count("admission_results"), 1);
+        assert_eq!(f.count("admission_outbox"), 1);
+        assert_eq!(f.count("admission_fence_history"), 1);
+    }
+}
+
+fn hand_off(f: &mut Fixture) -> AdmissionTransferId {
+    let administrator = f.journal.administrator.clone();
+    let active = f.store.admission_fence(f.workspace).unwrap().unwrap();
+    let transfer = AdmissionTransferId::new();
+    let fenced = f
+        .store
+        .change_workspace_admission(
+            &Change::Fence {
+                expected: active,
+                transfer,
+            },
+            &administrator,
+            &f.journal,
+        )
+        .unwrap();
+    f.store
+        .change_workspace_admission(
+            &Change::Activate {
+                expected: fenced,
+                generation: 2,
+                transfer,
+            },
+            &administrator,
+            &f.journal,
+        )
+        .unwrap();
+    transfer
+}
+
+#[test]
+fn after_handoff_the_current_generation_closes_but_never_admits_an_old_designation() {
+    for case in ["expiry", "cancel", "admission"] {
+        let mut f = fixture();
+        let owner = f.owner.clone();
+        let (policy, fact) = f.issue(Mode::OneOff, &owner);
+        let claimant = actor(ProfileId::new(), 11);
+        let request = f.request(&policy, fact, claimant.profile);
+        hand_off(&mut f);
+        let governance = f.governance_rows();
+        match case {
+            "expiry" => {
+                f.evidence.now.store(EXPIRES, Ordering::SeqCst);
+                let closed = f.admit(&request, &claimant).unwrap();
+                assert_eq!(closed.terminal, journal::Terminal::Closed);
+                assert_eq!(
+                    closed.authority_generation, 2,
+                    "the current authority closes"
+                );
+                assert_eq!(reason(&f.result(&request).unwrap()), Some(Closure::Expired));
+            }
+            "cancel" => {
+                let cancel = sign_fact(
+                    &f,
+                    &owner,
+                    &[fact],
+                    Action::Cancel {
+                        invitation: policy.instance,
+                    },
+                );
+                f.apply(&cancel);
+                f.admit(&request, &claimant).unwrap();
+                assert_eq!(
+                    reason(&f.result(&request).unwrap()),
+                    Some(Closure::Cancelled)
+                );
+            }
+            _ => {
+                // Before expiry a new admission refuses, typed and without a
+                // closure: the slot is not consumed and nothing is signed.
+                assert!(matches!(
+                    f.prepare(&request, &claimant).unwrap(),
+                    AdmissionPreparation::Deferred(Deferral::SupersededDesignation)
+                ));
+                assert!(matches!(
+                    f.attempt(&request, &claimant).unwrap(),
+                    CommitReply::Deferred(Deferral::SupersededDesignation)
+                ));
+                assert!(f.result(&request).is_none());
+                assert_eq!(f.count("admission_outbox"), 0);
+                assert!(f.store_projection().active_role(claimant.profile).is_none());
+                // The slot still closes at its finite expiry.
+                f.evidence.now.store(EXPIRES + 1, Ordering::SeqCst);
+                f.admit(&request, &claimant).unwrap();
+                assert_eq!(reason(&f.result(&request).unwrap()), Some(Closure::Expired));
+            }
+        }
+        assert_eq!(
+            f.governance_rows(),
+            governance + u64::from(case == "cancel") as i64,
+            "no membership under a superseded designation"
+        );
+    }
+    // A designation this fence never activated is foreign: nothing at all.
+    let mut f = fixture();
+    let owner = f.owner.clone();
+    let foreign = Designation {
+        generation: 7,
+        transfer: AdmissionTransferId::new(),
+    };
+    let (policy, fact) = f.issue_for(Mode::OneOff, &owner, foreign);
+    let claimant = actor(ProfileId::new(), 11);
+    let request = f.request(&policy, fact, claimant.profile);
+    f.evidence.now.store(EXPIRES, Ordering::SeqCst);
+    assert_eq!(
+        f.admit(&request, &claimant).unwrap_err().code(),
+        Code::Forbidden
+    );
+    assert!(f.result(&request).is_none());
+}
+
+/// Approves exactly the canonical bytes it was given, per record.
+struct Approved {
+    journal: Journal,
+    coordinator: Mutex<Vec<Vec<u8>>>,
+    resource: Mutex<Vec<Vec<u8>>>,
+}
+impl journal::Authority for Approved {
+    fn verify_request(&self, request: &Request) -> Result<()> {
+        self.journal.verify_request(request)
+    }
+    fn verify_outcome(&self, outcome: &Outcome) -> Result<()> {
+        self.journal.verify_outcome(outcome)
+    }
+    fn verify_change(&self, change: &Change) -> Result<()> {
+        if self
+            .coordinator
+            .lock()
+            .unwrap()
+            .contains(&change.canonical())
+        {
+            Ok(())
+        } else {
+            Err(Error::bare(Code::Forbidden))
+        }
+    }
+    fn verify_resource_change(&self, change: &Change) -> Result<()> {
+        if self
+            .resource
+            .lock()
+            .unwrap()
+            .contains(&change.canonical_for(journal::FenceRecord::Resource))
+        {
+            Ok(())
+        } else {
+            Err(Error::bare(Code::Forbidden))
+        }
+    }
+    fn verify_recovery(&self, target: journal::Target, actor: &Actor) -> Result<()> {
+        self.journal.verify_recovery(target, actor)
+    }
+    fn with_current(
+        &self,
+        target: journal::Target,
+        actor: &Actor,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.journal.with_current(target, actor, effect)
+    }
+}
+
+#[test]
+fn a_change_verified_for_one_fence_record_refuses_on_the_other() {
+    let mut f = fixture_with(true);
+    let administrator = f.journal.administrator.clone();
+    let inactive = f
+        .store
+        .initialize_workspace_admission(f.workspace, &administrator, &Signatures, &f.journal)
+        .unwrap();
+    // The catalog coordinator and this resource fence hold equal values, so
+    // one Change value is byte-identical apart from its record domain.
+    let mut coordinator = f.coordinator.clone();
+    coordinator.status = journal::Status::Inactive;
+    coordinator.generation = 0;
+    coordinator.revision = 0;
+    coordinator.transfer = None;
+    assert_eq!(coordinator, inactive);
+    let change = Change::Activate {
+        expected: inactive,
+        generation: 1,
+        transfer: f.transfer,
+    };
+    assert_ne!(
+        change.canonical(),
+        change.canonical_for(journal::FenceRecord::Resource)
+    );
+    let approved = Approved {
+        journal: Journal {
+            administrator: administrator.clone(),
+        },
+        coordinator: Mutex::new(vec![change.canonical()]),
+        resource: Mutex::new(vec![]),
+    };
+    assert_eq!(
+        f.store
+            .change_workspace_admission(&change, &administrator, &approved)
+            .unwrap_err()
+            .code(),
+        Code::Forbidden,
+        "a coordinator approval does not move the resource fence"
+    );
+    assert_eq!(
+        f.store
+            .admission_fence(f.workspace)
+            .unwrap()
+            .unwrap()
+            .status,
+        journal::Status::Inactive
+    );
+    approved
+        .resource
+        .lock()
+        .unwrap()
+        .push(change.canonical_for(journal::FenceRecord::Resource));
+    approved.coordinator.lock().unwrap().clear();
+    f.store
+        .change_workspace_admission(&change, &administrator, &approved)
+        .unwrap();
+    // And the resource approval moves nothing on the catalog coordinator.
+    let fence = Change::Fence {
+        expected: f.coordinator.clone(),
+        transfer: AdmissionTransferId::new(),
+    };
+    approved
+        .resource
+        .lock()
+        .unwrap()
+        .push(fence.canonical_for(journal::FenceRecord::Resource));
+    assert!(
+        f.store
+            .change_admission(&fence, &administrator, &approved)
+            .is_err()
+    );
+}
+
+#[test]
+fn authority_time_is_sampled_after_the_writer_lock_including_a_waited_one() {
+    // A deadline that passes right before BEGIN IMMEDIATE closes the slot:
+    // the decision time cannot be taken before the writer is held.
+    let mut f = fixture();
+    let owner = f.owner.clone();
+    let (policy, fact) = f.issue(Mode::OneOff, &owner);
+    let claimant = actor(ProfileId::new(), 11);
+    let request = f.request(&policy, fact, claimant.profile);
+    f.evidence.now.store(EXPIRES - 1, Ordering::SeqCst);
+    let AdmissionPreparation::Sign(body) = f.prepare(&request, &claimant).unwrap() else {
+        panic!("sign")
+    };
+    let signed = SignedFact {
+        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        body,
+    };
+    let clock = f.evidence.clone();
+    BEFORE_ADMISSION_LOCK.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            clock.now.store(EXPIRES, Ordering::SeqCst);
+        }))
+    });
+    let governance = f.governance_rows();
+    let CommitReply::Outcome(closed) = f.commit(&request, &claimant, Some(&signed)).unwrap() else {
+        panic!("decided")
+    };
+    assert_eq!(closed.terminal, journal::Terminal::Closed);
+    assert_eq!(closed.decided_at_ms, EXPIRES);
+    assert_eq!(f.governance_rows(), governance);
+
+    // Q5's linearization point across a real wait: another connection holds
+    // the writer; while this commit waits on its busy timeout, the deadline
+    // passes; the decision samples time only once the lock is acquired.
+    let mut f = activate(fixture_on(true, true));
+    assert!(f.memdb);
+    let owner = f.owner.clone();
+    let (policy, fact) = f.issue(Mode::OneOff, &owner);
+    let request = f.request(&policy, fact, claimant.profile);
+    f.evidence.now.store(EXPIRES - 1, Ordering::SeqCst);
+    let AdmissionPreparation::Sign(body) = f.prepare(&request, &claimant).unwrap() else {
+        panic!("sign")
+    };
+    let signed = SignedFact {
+        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        body,
+    };
+    // Another connection takes the writer right before this commit's BEGIN
+    // IMMEDIATE, after every pre-transaction check, and holds it while the
+    // deadline passes.
+    let name = f.name.clone();
+    let clock = f.evidence.clone();
+    let holder: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+    let handle = holder.clone();
+    BEFORE_ADMISSION_LOCK.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            let writer = Memory(name, true).connect().unwrap();
+            writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+            *handle.lock().unwrap() = Some(std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                clock.now.store(EXPIRES + 1, Ordering::SeqCst);
+                writer.execute_batch("COMMIT").unwrap();
+            }));
+        }))
+    });
+    let started = std::time::Instant::now();
+    let governance = f.governance_rows();
+    let reply = f.commit(&request, &claimant, Some(&signed)).unwrap();
+    holder.lock().unwrap().take().unwrap().join().unwrap();
+    let CommitReply::Outcome(closed) = reply else {
+        panic!("decided: {reply:?}, after {:?}", started.elapsed())
+    };
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(300),
+        "the commit really waited for the other writer"
+    );
+    assert_eq!(closed.terminal, journal::Terminal::Closed);
+    assert_eq!(closed.decided_at_ms, EXPIRES + 1);
+    assert_eq!(reason(&f.result(&request).unwrap()), Some(Closure::Expired));
+    assert_eq!(
+        f.governance_rows(),
+        governance,
+        "no admission after the wait"
+    );
+}
+
+#[test]
+fn workspace_trashed_inside_the_writer_discards_the_signed_grant_and_writes_nothing() {
+    let mut f = fixture();
+    let owner = f.owner.clone();
+    let (policy, fact) = f.issue(Mode::OneOff, &owner);
+    let claimant = actor(ProfileId::new(), 11);
+    let request = f.request(&policy, fact, claimant.profile);
+    let coordinator = f.coordinator.clone();
+    f.store
+        .reserve_admission(&request, &claimant, &coordinator, &f.journal)
+        .unwrap();
+    let AdmissionPreparation::Sign(body) = f.prepare(&request, &claimant).unwrap() else {
+        panic!("sign")
+    };
+    let signed = SignedFact {
+        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        body,
+    };
+    // Lands after every pre-transaction check, just before the writer.
+    let catalog = f.catalog_name.clone();
+    let workspace = f.workspace;
+    BEFORE_ADMISSION_LOCK.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            use koru_store_core::ports::Catalog as _;
+            crate::SqliteCatalog::in_named_memory(&catalog)
+                .unwrap()
+                .set_workspace_deleted(workspace, Some(at()), &[])
+                .unwrap();
+        }))
+    });
+    let governance = f.governance_rows();
+    assert!(f.commit(&request, &claimant, Some(&signed)).is_err());
+    assert_eq!(
+        f.governance_rows(),
+        governance,
+        "the signed Grant is discarded"
+    );
+    assert_eq!(f.count("admission_results"), 0);
+    assert_eq!(f.count("admission_outbox"), 0);
+    let claim = f
+        .store
+        .read_admission(&request, &claimant, &f.journal)
+        .unwrap()
+        .unwrap();
+    assert!(claim.outcome.is_none(), "the catalog claim stays Pending");
+}
+
+#[test]
+fn restore_recovery_fences_a_copied_active_fence_and_keeps_its_results() {
+    let mut f = fixture();
+    let owner = f.owner.clone();
+    let (policy, fact) = f.issue(Mode::OneOff, &owner);
+    let claimant = actor(ProfileId::new(), 11);
+    let request = f.request(&policy, fact, claimant.profile);
+    let admitted = f.admit(&request, &claimant).unwrap();
+    let before = f.store.admission_fence(f.workspace).unwrap().unwrap();
+    assert_eq!(before.status, journal::Status::Active);
+    let mut copy =
+        SqliteWorkspace::from_connection(Memory(f.name.clone(), false).connect().unwrap()).unwrap();
+    copy.admission_fence_recovery().unwrap();
+    let after = copy.admission_fence_read().unwrap().unwrap();
+    assert_eq!(after.status, journal::Status::Inactive);
+    assert_eq!(after.generation, before.generation);
+    assert_eq!(after.revision, before.revision + 1);
+    // Idempotent, and results/closures/outbox are untouched.
+    copy.admission_fence_recovery().unwrap();
+    assert_eq!(copy.admission_fence_read().unwrap().unwrap(), after);
+    assert_eq!(f.count("admission_results"), 1);
+    assert_eq!(f.count("admission_outbox"), 1);
+    // The copied generation can never resume: reactivation needs a higher
+    // one, and a new admission refuses until that explicit transition.
+    let (second, second_fact) = f.issue(Mode::OneOff, &owner);
+    let other = actor(ProfileId::new(), 12);
+    let next = f.request(&second, second_fact, other.profile);
+    assert_eq!(f.admit(&next, &other).unwrap_err().code(), Code::Forbidden);
+    let administrator = f.journal.administrator.clone();
+    assert!(
+        f.store
+            .change_workspace_admission(
+                &Change::Activate {
+                    expected: after.clone(),
+                    generation: after.generation,
+                    transfer: f.transfer,
+                },
+                &administrator,
+                &f.journal
+            )
+            .is_err()
+    );
+    // Exact replay of the retained result is still available.
+    let AdmissionPreparation::Replay(replayed) = f.prepare(&request, &claimant).unwrap() else {
+        panic!("replay")
+    };
+    assert_eq!(replayed, admitted);
+}
+
+#[test]
+fn bundle_import_cannot_carry_governance_a_fence_or_a_genesis() {
+    use koru_store_core::bundle::*;
+    let mut f = fixture();
+    let receipt = super::super::collaboration::activation(&f.repo.connection)
+        .unwrap()
+        .unwrap();
+    let state =
+        koru_store_core::recovery::open_document(&f.repo, receipt.genesis.body.governance).unwrap();
+    let koru_store_core::ports::Opened::Normal(live) = state else {
+        panic!("governance")
+    };
+    let governance = live.export_snapshot().unwrap();
+    let manifest = koru_store_core::Manifest::create(f.workspace, "W", at())
+        .unwrap()
+        .export_snapshot()
+        .unwrap();
+    let manifest_id = DocumentId::new();
+    let bundle = Bundle {
+        manifest: BundleManifest {
+            format_version: koru_store_core::version::BUNDLE_FORMAT_VERSION,
+            workspace: f.workspace,
+            name: "W".into(),
+            created_at: at(),
+            exported_at: at(),
+            lineage: Vec::new(),
+            documents: vec![
+                BundleDocument {
+                    id: manifest_id,
+                    kind: DocumentKind::Manifest,
+                    checksum: koru_store_core::lifecycle::checksum(&manifest),
+                },
+                BundleDocument {
+                    id: receipt.genesis.body.governance,
+                    kind: DocumentKind::Governance,
+                    checksum: koru_store_core::lifecycle::checksum(&governance),
+                },
+            ],
+            history_versions: Vec::new(),
+            history_entries: Vec::new(),
+            blobs: Vec::new(),
+        },
+        snapshots: vec![
+            (manifest_id, manifest),
+            (receipt.genesis.body.governance, governance),
+        ],
+        history_snapshots: Vec::new(),
+        blobs: Vec::new(),
+    };
+    assert_eq!(bundle.validate().unwrap_err().code(), Code::Forbidden);
+    let owner = f.store.workspaces().unwrap()[0].owner;
+    for mode in [ImportMode::Restore, ImportMode::Duplicate] {
+        let fence_rows = f.count("admission_resource_fence");
+        assert_eq!(
+            f.store
+                .import_workspace(&bundle, mode, owner, at())
+                .unwrap_err()
+                .code(),
+            Code::Forbidden,
+            "{mode:?}"
+        );
+        assert_eq!(f.count("admission_resource_fence"), fence_rows);
+    }
+    // The bundle format has no field for admission rows at all: export never
+    // writes the fence, genesis receipt, results or outbox.
+    let encoded = serde_json::to_string(&bundle.manifest).unwrap();
+    assert!(!encoded.contains("admission"));
+}
+
+/// Would accept any outcome; a Workspace result must still be observed.
+struct Permissive(Journal);
+impl journal::Authority for Permissive {
+    fn verify_request(&self, request: &Request) -> Result<()> {
+        self.0.verify_request(request)
+    }
+    fn verify_outcome(&self, _: &Outcome) -> Result<()> {
+        Ok(())
+    }
+    fn verify_change(&self, change: &Change) -> Result<()> {
+        self.0.verify_change(change)
+    }
+    fn with_current(
+        &self,
+        target: journal::Target,
+        actor: &Actor,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.0.with_current(target, actor, effect)
+    }
+    fn verify_recovery(&self, target: journal::Target, actor: &Actor) -> Result<()> {
+        self.0.verify_recovery(target, actor)
+    }
+}
+
+#[test]
+fn a_workspace_outcome_without_an_observation_refuses_even_for_a_permissive_host() {
+    let mut f = fixture();
+    let owner = f.owner.clone();
+    let (policy, fact) = f.issue(Mode::OneOff, &owner);
+    let claimant = actor(ProfileId::new(), 11);
+    let request = f.request(&policy, fact, claimant.profile);
+    let coordinator = f.coordinator.clone();
+    f.store
+        .reserve_admission(&request, &claimant, &coordinator, &f.journal)
+        .unwrap();
+    let outcome = f.admit(&request, &claimant).unwrap();
+    let permissive = Permissive(Journal {
+        administrator: f.journal.administrator.clone(),
+    });
+    assert!(
+        f.store
+            .finish_admission(&outcome, &claimant, &coordinator, None, &permissive)
+            .is_err()
+    );
+    let administrator = f.journal.administrator.clone();
+    assert!(
+        f.store
+            .recover_admission(&outcome, &administrator, &coordinator, None, &permissive)
+            .is_err()
+    );
+    assert!(
+        f.store
+            .read_admission(&request, &claimant, &f.journal)
+            .unwrap()
+            .unwrap()
+            .outcome
+            .is_none()
     );
 }

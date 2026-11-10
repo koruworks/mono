@@ -157,6 +157,17 @@ impl StoreWorkerClient {
                     Err(error) => Err(error),
                 });
             }
+            Ok(ResourceReply::Deferred(reason)) => {
+                // Typed and non-terminal: the claim stays Pending.
+                return Ok(match self.admission(Command::Read(request), actor).await? {
+                    Ok(Reply::Claim(Some(claim))) if claim.outcome.is_some() => {
+                        Ok(Resolution::Recorded(claim))
+                    }
+                    Ok(Reply::Claim(Some(claim))) => Ok(Resolution::Deferred { claim, reason }),
+                    Ok(_) => Err(Error::bare(Code::Internal)),
+                    Err(error) => Err(error),
+                });
+            }
             Ok(ResourceReply::Outcome(outcome)) => outcome,
             Err(error) => return Ok(Err(error)),
         };
@@ -196,10 +207,17 @@ impl StoreWorkerClient {
 #[derive(Debug)]
 pub enum Resolution {
     Pending(Claim),
+    /// Still Pending, for a typed resource-owned reason.
+    Deferred {
+        claim: Claim,
+        reason: workspace::Deferral,
+    },
     Recorded(Claim),
 }
 pub enum ResourceReply {
     Unknown,
+    /// Nothing was written; the claim stays Pending for this typed reason.
+    Deferred(workspace::Deferral),
     Outcome(Outcome),
 }
 

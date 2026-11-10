@@ -41,7 +41,7 @@ fn authority_metadata_inspection_never_creates_or_migrates_missing_or_old_storag
     let connection = backend.prepare_existing_connection(id, true).unwrap();
     connection
         .execute_batch(
-            "DROP TABLE admission_outbox; DROP TABLE admission_results; DROP TABLE admission_resource_fence; DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; DROP TABLE resource_descriptors; DROP TABLE shared_activation; DROP INDEX loro_documents_kind; PRAGMA user_version=12",
+            "DROP TABLE admission_outbox; DROP TABLE admission_results; DROP TABLE admission_fence_history; DROP TABLE admission_resource_fence; DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; DROP TABLE resource_descriptors; DROP TABLE shared_activation; DROP INDEX loro_documents_kind; PRAGMA user_version=12",
         )
         .unwrap();
     assert!(!backend.inspect_workspace_authority(id).unwrap());
