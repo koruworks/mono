@@ -5674,6 +5674,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-collab-governance"
+version = "0.0.3"
+
+[[package]]
 name = "koru-com-notification"
 version = "0.0.3"
 dependencies = [

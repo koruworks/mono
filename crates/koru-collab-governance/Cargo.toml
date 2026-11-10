@@ -1,0 +1,8 @@
+[package]
+name = "koru-collab-governance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Pure finite model of workspace membership governance and its adversarial evidence"
