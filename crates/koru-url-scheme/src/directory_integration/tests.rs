@@ -309,7 +309,7 @@ fn explicit_root_refuses_before_any_platform_or_path_work() {
 }
 
 #[test]
-fn quoted_lossless_folder_commands_are_single_selection_and_have_no_file_handler() {
+fn quoted_lossless_commands_are_single_selection_without_default_associations() {
     let mut exe: Vec<_> = "D:\\Koru 日 & space\\".encode_utf16().collect();
     exe.push(0xd800);
     exe.extend("\\koru.exe".encode_utf16());
@@ -334,6 +334,25 @@ fn quoted_lossless_folder_commands_are_single_selection_and_have_no_file_handler
         );
         assert_eq!(installation.fields(index)[1].1, RawValue::string("Single"));
     }
+    assert!(
+        installation
+            .handler_command(2)
+            .units()
+            .unwrap()
+            .0
+            .ends_with(&"\" -- \"%1\"".encode_utf16().collect::<Vec<_>>())
+    );
+    assert_eq!(
+        installation.fields(2)[0].1,
+        RawValue::string("Open with Koru")
+    );
+    assert_eq!(installation.fields(2)[1].1, RawValue::string("Single"));
+    assert!(
+        installation
+            .fields(2)
+            .iter()
+            .all(|(at, _)| at.key.starts_with(FILES))
+    );
 }
 
 #[test]
@@ -348,6 +367,131 @@ fn drive_root_installations_do_not_become_drive_relative_path_components() {
         normalized(&installation.directory),
         normalized(&"C:".encode_utf16().collect::<Vec<_>>())
     );
+}
+
+#[test]
+fn file_verb_preserves_default_associations_and_another_channels_ownership() {
+    let mut registry = Memory::default();
+    let association = location("Software\\Classes\\.txt", "");
+    let user_choice = location(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.txt\\UserChoice",
+        "ProgId",
+    );
+    registry
+        .values
+        .insert(association.clone(), RawValue::string("OtherEditor.Text"));
+    registry
+        .values
+        .insert(user_choice.clone(), RawValue::string("OtherEditor.Text"));
+    let stable = install("stable");
+    let beta = install("beta");
+    apply(&mut registry, &stable, true).unwrap();
+    assert_eq!(
+        Snapshot::capture(&registry, &stable)
+            .unwrap()
+            .state(&stable)
+            .unwrap()
+            .file,
+        Handler::ThisBuild
+    );
+    apply(&mut registry, &beta, true).unwrap();
+    Plan::prepare_cleanup(
+        &Snapshot::capture(&registry, &stable).unwrap(),
+        &stable,
+        true,
+    )
+    .unwrap()
+    .apply(&mut registry)
+    .unwrap();
+    assert_eq!(
+        Snapshot::capture(&registry, &beta)
+            .unwrap()
+            .state(&beta)
+            .unwrap()
+            .file,
+        Handler::ThisBuild
+    );
+    Plan::prepare_cleanup(&Snapshot::capture(&registry, &beta).unwrap(), &beta, true)
+        .unwrap()
+        .apply(&mut registry)
+        .unwrap();
+    assert!(
+        registry
+            .read(&location(&format!("{FILES}\\command"), ""))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        registry.values[&association],
+        RawValue::string("OtherEditor.Text")
+    );
+    assert_eq!(
+        registry.values[&user_choice],
+        RawValue::string("OtherEditor.Text")
+    );
+}
+
+#[test]
+fn a_foreign_file_verb_is_never_replaced_even_when_folder_integration_is_owned() {
+    let mut registry = Memory::default();
+    let installation = install("stable");
+    apply(&mut registry, &installation, true).unwrap();
+    let command = location(&format!("{FILES}\\command"), "");
+    let foreign = RawValue::string("other.exe --file");
+    registry.values.insert(command.clone(), foreign.clone());
+    let before = registry.values.clone();
+    assert!(apply(&mut registry, &installation, true).is_err());
+    assert_eq!(registry.values, before);
+    Plan::prepare_cleanup(
+        &Snapshot::capture(&registry, &installation).unwrap(),
+        &installation,
+        true,
+    )
+    .unwrap()
+    .apply(&mut registry)
+    .unwrap();
+    assert_eq!(registry.values[&command], foreign);
+}
+
+#[cfg(windows)]
+#[test]
+fn file_command_preserves_one_lossless_argument_without_a_shell() {
+    use windows_sys::Win32::{Foundation::LocalFree, UI::Shell::CommandLineToArgvW};
+    let installation = install("stable");
+    for target in [
+        "C:\\notes & more\\-file.txt",
+        "C:\\日本語 α\\100%.txt",
+        "C:\\line\nname.txt",
+    ] {
+        let mut target: Vec<u16> = target.encode_utf16().collect();
+        target.push(0xd800);
+        let template = installation.handler_command(2).units().unwrap().0;
+        let start = template.windows(2).position(|w| w == [37, 49]).unwrap();
+        let mut expanded = template[..start].to_vec();
+        expanded.extend(&target);
+        expanded.extend(&template[start + 2..]);
+        expanded.push(0);
+        let mut count = 0;
+        // SAFETY: only parses a terminated memory buffer; no command is run.
+        let argv = unsafe { CommandLineToArgvW(expanded.as_ptr(), &mut count) };
+        assert!(!argv.is_null());
+        let args = unsafe {
+            std::slice::from_raw_parts(argv, count as usize)
+                .iter()
+                .map(|arg| {
+                    let mut len = 0;
+                    while *arg.add(len) != 0 {
+                        len += 1;
+                    }
+                    std::slice::from_raw_parts(*arg, len).to_vec()
+                })
+                .collect::<Vec<_>>()
+        };
+        unsafe {
+            LocalFree(argv.cast());
+        }
+        assert_eq!(args, vec![installation.exe.clone(), vec![45, 45], target]);
+    }
 }
 
 /// CommandLineToArgvW only parses this memory buffer; no process is launched.

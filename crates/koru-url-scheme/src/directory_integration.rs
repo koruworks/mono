@@ -4,6 +4,7 @@
 //! decision layer accepts captured raw values; it never opens a file/registry.
 //! PATH order and every unrelated UTF-16 code unit are preserved. Folder menu
 //! ownership is independent of whether another PATH component precedes ours.
+//! The file verb is an explicit action, never a default file association.
 
 use std::{collections::BTreeMap, io, path::Path};
 
@@ -13,6 +14,10 @@ const FOLDERS: [&str; 2] = [
     "Software\\Classes\\Directory\\shell\\Koru.OpenFolder",
     "Software\\Classes\\Directory\\Background\\shell\\Koru.OpenFolder",
 ];
+const FILES: &str = "Software\\Classes\\*\\shell\\Koru.OpenFile";
+fn handler_key(index: usize) -> &'static str {
+    if index == 2 { FILES } else { FOLDERS[index] }
+}
 const SZ: u32 = 1;
 const EXPAND_SZ: u32 = 2;
 const BINARY: u32 = 3;
@@ -168,9 +173,16 @@ impl Installation {
         RawValue::text(&command)
     }
     fn fields(&self, index: usize) -> Vec<(Location, RawValue)> {
-        let root = FOLDERS[index];
+        let root = handler_key(index);
         vec![
-            (location(root, ""), RawValue::string("Open in Koru")),
+            (
+                location(root, ""),
+                RawValue::string(if index == 2 {
+                    "Open with Koru"
+                } else {
+                    "Open in Koru"
+                }),
+            ),
             (
                 location(root, "MultiSelectModel"),
                 RawValue::string("Single"),
@@ -182,9 +194,20 @@ impl Installation {
             ),
             (
                 location(&format!("{root}\\command"), ""),
-                self.command(index == 1),
+                self.handler_command(index),
             ),
         ]
+    }
+    fn handler_command(&self, index: usize) -> RawValue {
+        if index != 2 {
+            return self.command(index == 1);
+        }
+        // A regular file cannot end in a separator. Unlike folder commands it
+        // needs no appended dot, which would change the target's meaning.
+        let mut command = vec![34];
+        command.extend(&self.exe);
+        command.extend("\" -- \"%1\"".encode_utf16());
+        RawValue::text(&command)
     }
     fn locations(&self) -> Vec<Location> {
         let mut locations = vec![
@@ -192,7 +215,7 @@ impl Installation {
             self.receipt.clone(),
             location(PREFERENCES, &self.channel),
         ];
-        for index in 0..2 {
+        for index in 0..3 {
             locations.extend(self.fields(index).into_iter().map(|(at, _)| at));
         }
         locations
@@ -211,6 +234,7 @@ pub struct State {
     pub path_present: bool,
     pub path_owned: bool,
     pub folders: [Handler; 2],
+    pub file: Handler,
 }
 impl State {
     pub fn enabled(&self) -> bool {
@@ -219,9 +243,15 @@ impl State {
                 .folders
                 .iter()
                 .all(|owner| *owner == Handler::ThisBuild)
+            && self.file == Handler::ThisBuild
     }
     pub fn owns_anything(&self) -> bool {
-        self.path_owned || self.folders.contains(&Handler::ThisBuild)
+        self.path_owned
+            || self.folders.contains(&Handler::ThisBuild)
+            || self.file == Handler::ThisBuild
+    }
+    pub fn handlers(&self) -> [&Handler; 3] {
+        [&self.folders[0], &self.folders[1], &self.file]
     }
 }
 
@@ -274,8 +304,8 @@ impl Snapshot {
             .split(|unit| *unit == 59)
             .any(|part| normalized(part) == normalized(&installation.directory));
         let path_owned = self.receipt(installation)?.is_some() && path_present;
-        let folders = std::array::from_fn(|index| {
-            let root = FOLDERS[index];
+        let handler = |index| {
+            let root = handler_key(index);
             let command = self.get(&location(&format!("{root}\\command"), ""));
             if command.is_none() {
                 return Handler::Absent;
@@ -293,7 +323,7 @@ impl Snapshot {
             else {
                 return Handler::Foreign;
             };
-            if command != Some(&other.command(index == 1)) {
+            if command != Some(&other.handler_command(index)) {
                 return Handler::Foreign;
             }
             if normalized(&owner) == normalized(&installation.exe)
@@ -306,11 +336,12 @@ impl Snapshot {
                     executable: String::from_utf16_lossy(&owner),
                 }
             }
-        });
+        };
         Ok(State {
             path_present,
             path_owned,
-            folders,
+            folders: std::array::from_fn(handler),
+            file: handler(2),
         })
     }
 }
@@ -366,10 +397,10 @@ impl Plan {
             }
         };
         if enabled {
-            if state.folders.contains(&Handler::Foreign) {
+            if state.handlers().contains(&&Handler::Foreign) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "a folder menu entry was changed outside Koru; it was left untouched",
+                    "a right-click menu entry was changed outside Koru; it was left untouched",
                 ));
             }
             if !state.path_present {
@@ -396,7 +427,7 @@ impl Plan {
                     }),
                 );
             }
-            for index in 0..2 {
+            for index in 0..3 {
                 for (at, value) in installation.fields(index) {
                     change(at, Some(value));
                 }
@@ -432,7 +463,7 @@ impl Plan {
                 }
                 change(installation.receipt.clone(), None);
             }
-            for (index, owner) in state.folders.iter().enumerate() {
+            for (index, owner) in state.handlers().into_iter().enumerate() {
                 if *owner == Handler::ThisBuild {
                     for (at, expected) in installation.fields(index) {
                         // Preserve a label/metadata value somebody edited independently.

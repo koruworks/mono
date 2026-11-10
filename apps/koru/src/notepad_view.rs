@@ -80,6 +80,7 @@ pub struct NotepadView {
     buffer: Option<Buffer>,
     engine: TextEngine,
     status: FileStatus,
+    root_removed: bool,
     next_request: u64,
     pending_read: Option<ReadTicket>,
     pending_copy: Option<u64>,
@@ -140,6 +141,7 @@ impl NotepadView {
             buffer: None,
             engine,
             status: FileStatus::Loading,
+            root_removed: false,
             next_request: 0,
             pending_read: None,
             pending_copy: None,
@@ -247,7 +249,7 @@ impl NotepadView {
     }
 
     pub fn focus_editor(&mut self) {
-        self.focus_action = if self.buffer.is_some() {
+        self.focus_action = if self.buffer.is_some() || self.root_removed {
             None
         } else {
             Some(Action::Reload)
@@ -259,9 +261,9 @@ impl NotepadView {
             Action::Save => {
                 self.status == FileStatus::Ready && self.is_dirty() && !self.is_saving()
             }
-            Action::Reload => !self.is_saving(),
+            Action::Reload => !self.root_removed && !self.is_saving(),
             Action::SaveCopy => self.buffer.is_some() && self.pending_copy.is_none(),
-            Action::OpenInApp => true,
+            Action::OpenInApp => !self.root_removed,
         }
     }
 
@@ -316,7 +318,11 @@ impl NotepadView {
     }
 
     pub fn request_save(&mut self) {
-        if self.status != FileStatus::Ready || !self.is_dirty() || self.is_saving() {
+        if self.root_removed
+            || self.status != FileStatus::Ready
+            || !self.is_dirty()
+            || self.is_saving()
+        {
             return;
         }
         let id = self.request_id();
@@ -395,8 +401,12 @@ impl NotepadView {
             return false;
         }
         self.record_recovery(recovery_paths);
-        self.status = FileStatus::Ready;
-        self.notice = None;
+        if self.root_removed {
+            self.root_removed();
+        } else {
+            self.status = FileStatus::Ready;
+            self.notice = None;
+        }
         true
     }
 
@@ -414,10 +424,16 @@ impl NotepadView {
         }
         self.record_recovery(recovery_paths);
         self.failure(failure);
+        if self.root_removed {
+            self.root_removed();
+        }
         true
     }
 
     pub fn request_check(&mut self) {
+        if self.root_removed {
+            return;
+        }
         // Repeated focus events coalesce, but never delay editing.
         if self.pending_read.is_none() && !self.is_saving() {
             self.read(ReadIntent::Check);
@@ -425,6 +441,9 @@ impl NotepadView {
     }
 
     pub fn request_reload(&mut self, discard_changes: bool) {
+        if self.root_removed {
+            return;
+        }
         if self.is_saving() {
             return;
         }
@@ -433,6 +452,25 @@ impl NotepadView {
             return;
         }
         self.read(ReadIntent::Reload { discard_changes });
+    }
+
+    pub fn root_removed(&mut self) {
+        self.root_removed = true;
+        self.pending_read = None;
+        self.requests.retain(|request| {
+            !matches!(
+                request,
+                NotepadRequest::Read { .. } | NotepadRequest::ConfirmReload
+            )
+        });
+        self.status = FileStatus::Unavailable;
+        self.notice = Some(label(koru_i18n::Key::DirectoryRootRemoved).into());
+        if self
+            .focus_action
+            .is_some_and(|action| !self.enabled(action))
+        {
+            self.focus_action = None;
+        }
     }
 
     fn read(&mut self, intent: ReadIntent) {

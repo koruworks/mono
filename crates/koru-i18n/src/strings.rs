@@ -67,6 +67,10 @@ impl Row {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 #[repr(usize)]
 pub enum Key {
+    DirectoryRemove,
+    DirectoryRemoveHint,
+    DirectoryRemovalBusy,
+    DirectoryRootRemoved,
     // ------------------------------------------------------------- shared
     Language,
     Back,
@@ -3238,7 +3242,11 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2281] = [
+    pub const ALL: [Key; 2285] = [
+        Key::DirectoryRemove,
+        Key::DirectoryRemoveHint,
+        Key::DirectoryRemovalBusy,
+        Key::DirectoryRootRemoved,
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -5533,6 +5541,10 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
 /// The table.
 #[rustfmt::skip]
 pub const ROWS: &[Row] = &[
+    Row { key: Key::DirectoryRemove, en: "Remove from workspace", es: "Quitar del espacio de trabajo", pt_br: "Remover do espaço de trabalho", de: "Aus Arbeitsbereich entfernen", fr: "Retirer de l’espace de travail", ar: "إزالة من مساحة العمل", zh_hans: "从工作区移除", ja: "ワークスペースから削除" },
+    Row { key: Key::DirectoryRemoveHint, en: "Files stay on this device", es: "Los archivos permanecen en este dispositivo", pt_br: "Os arquivos permanecem neste dispositivo", de: "Dateien bleiben auf diesem Gerät", fr: "Les fichiers restent sur cet appareil", ar: "تبقى الملفات على هذا الجهاز", zh_hans: "文件仍保留在此设备上", ja: "ファイルはこのデバイスに残ります" },
+    Row { key: Key::DirectoryRemovalBusy, en: "A folder is being removed. Try again when it finishes.", es: "Se está quitando una carpeta. Vuelve a intentarlo cuando termine.", pt_br: "Uma pasta está sendo removida. Tente novamente quando terminar.", de: "Ein Ordner wird entfernt. Versuche es danach erneut.", fr: "Un dossier est en cours de retrait. Réessayez ensuite.", ar: "تجري إزالة مجلد. حاول مجددًا عند الانتهاء.", zh_hans: "正在移除文件夹。完成后请重试。", ja: "フォルダーを削除中です。完了後にもう一度お試しください。" },
+    Row { key: Key::DirectoryRootRemoved, en: "This folder was removed from the workspace. Your edits are still here; use Save a copy to keep them.", es: "Esta carpeta se quitó del espacio de trabajo. Tus cambios siguen aquí; usa Guardar una copia para conservarlos.", pt_br: "Esta pasta foi removida do espaço de trabalho. Suas alterações continuam aqui; use Salvar uma cópia para mantê-las.", de: "Dieser Ordner wurde aus dem Arbeitsbereich entfernt. Deine Änderungen sind noch vorhanden; speichere eine Kopie, um sie zu behalten.", fr: "Ce dossier a été retiré de l’espace de travail. Vos modifications sont conservées ici ; utilisez Enregistrer une copie pour les garder.", ar: "أُزيل هذا المجلد من مساحة العمل. ما زالت تعديلاتك هنا؛ استخدم حفظ نسخة للاحتفاظ بها.", zh_hans: "此文件夹已从工作区移除。您的编辑仍在此处；请使用“保存副本”保留它们。", ja: "このフォルダーはワークスペースから削除されました。編集内容は残っています。「コピーを保存」で保持してください。" },
     // --------------------------------------------------------------- shared
     Row {
         key: Key::Language,
@@ -16893,16 +16905,16 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::DirectoryUnsavedBody, en: "{file} has unsaved changes.", es: "{file} tiene cambios sin guardar.", pt_br: "{file} tem alterações não salvas.", de: "{file} enthält ungespeicherte Änderungen.", fr: "{file} contient des modifications non enregistrées.", ar: "يحتوي {file} على تغييرات غير محفوظة.", zh_hans: "{file} 有未保存的更改。", ja: "{file} に未保存の変更があります。" },
     Row { key: Key::DirectorySavingBody, en: "A save is still in progress. Wait for it to finish or cancel leaving.", es: "Todavía se está guardando. Espera a que termine o cancela la salida.", pt_br: "O salvamento ainda está em andamento. Aguarde a conclusão ou cancele a saída.", de: "Ein Speichervorgang läuft noch. Warte, bis er abgeschlossen ist, oder brich das Verlassen ab.", fr: "Un enregistrement est en cours. Attendez la fin ou annulez la fermeture.", ar: "لا يزال الحفظ جاريًا. انتظر حتى ينتهي أو ألغِ المغادرة.", zh_hans: "仍在保存。请等待保存完成，或取消离开。", ja: "保存中です。完了を待つか、終了をキャンセルしてください。" },
     Row { key: Key::DirectoryReloadBody, en: "Reload {file} from disk and discard your unsaved changes?", es: "¿Volver a cargar {file} desde el disco y descartar los cambios sin guardar?", pt_br: "Recarregar {file} do disco e descartar as alterações não salvas?", de: "{file} vom Datenträger neu laden und ungespeicherte Änderungen verwerfen?", fr: "Recharger {file} depuis le disque et abandonner les modifications non enregistrées ?", ar: "هل تريد إعادة تحميل {file} من القرص وتجاهل التغييرات غير المحفوظة؟", zh_hans: "从磁盘重新加载 {file} 并放弃未保存的更改？", ja: "ディスクから {file} を再読み込みし、未保存の変更を破棄しますか？" },
-    Row { key: Key::DirectoryIntegrationTitle, en: "Terminal and folder menus", es: "Terminal y menús de carpetas", pt_br: "Terminal e menus de pastas", de: "Terminal und Ordnermenüs", fr: "Terminal et menus des dossiers", ar: "الطرفية وقوائم المجلدات", zh_hans: "终端和文件夹菜单", ja: "ターミナルとフォルダーメニュー" },
+    Row { key: Key::DirectoryIntegrationTitle, en: "Terminal and right-click menus", es: "Terminal y menús contextuales", pt_br: "Terminal e menus de contexto", de: "Terminal und Kontextmenüs", fr: "Terminal et menus contextuels", ar: "الطرفية وقوائم النقر بزر الفأرة الأيمن", zh_hans: "终端和右键菜单", ja: "ターミナルと右クリックメニュー" },
     Row { key: Key::DirectoryIntegrationEnable, en: "Enable for this installation", es: "Activar para esta instalación", pt_br: "Ativar para esta instalação", de: "Für diese Installation aktivieren", fr: "Activer pour cette installation", ar: "تفعيل لهذا التثبيت", zh_hans: "为此安装启用", ja: "このインストールで有効にする" },
     Row { key: Key::DirectoryIntegrationDisable, en: "Disable for this installation", es: "Desactivar para esta instalación", pt_br: "Desativar para esta instalação", de: "Für diese Installation deaktivieren", fr: "Désactiver pour cette installation", ar: "تعطيل لهذا التثبيت", zh_hans: "为此安装禁用", ja: "このインストールで無効にする" },
     Row { key: Key::DirectoryIntegrationPathPresent, en: "Terminal PATH: this installation is included", es: "PATH del terminal: incluye esta instalación", pt_br: "PATH do terminal: inclui esta instalação", de: "Terminal-PATH: diese Installation ist enthalten", fr: "PATH du terminal : cette installation est incluse", ar: "PATH الطرفية: يتضمن هذا التثبيت", zh_hans: "终端 PATH：已包含此安装", ja: "ターミナルの PATH：このインストールを含む" },
     Row { key: Key::DirectoryIntegrationPathAbsent, en: "Terminal PATH: this installation is not included", es: "PATH del terminal: no incluye esta instalación", pt_br: "PATH do terminal: não inclui esta instalação", de: "Terminal-PATH: diese Installation ist nicht enthalten", fr: "PATH du terminal : cette installation est absente", ar: "PATH الطرفية: لا يتضمن هذا التثبيت", zh_hans: "终端 PATH：未包含此安装", ja: "ターミナルの PATH：このインストールを含まない" },
-    Row { key: Key::DirectoryIntegrationThisBuild, en: "Folder menus: this installation", es: "Menús de carpetas: esta instalación", pt_br: "Menus de pastas: esta instalação", de: "Ordnermenüs: diese Installation", fr: "Menus des dossiers : cette installation", ar: "قوائم المجلدات: هذا التثبيت", zh_hans: "文件夹菜单：此安装", ja: "フォルダーメニュー：このインストール" },
-    Row { key: Key::DirectoryIntegrationOther, en: "Folder menus: {}", es: "Menús de carpetas: {}", pt_br: "Menus de pastas: {}", de: "Ordnermenüs: {}", fr: "Menus des dossiers : {}", ar: "قوائم المجلدات: {}", zh_hans: "文件夹菜单：{}", ja: "フォルダーメニュー：{}" },
-    Row { key: Key::DirectoryIntegrationAbsent, en: "Folder menus: not registered", es: "Menús de carpetas: sin registrar", pt_br: "Menus de pastas: não registrados", de: "Ordnermenüs: nicht registriert", fr: "Menus des dossiers : non enregistrés", ar: "قوائم المجلدات: غير مسجلة", zh_hans: "文件夹菜单：未注册", ja: "フォルダーメニュー：未登録" },
-    Row { key: Key::DirectoryIntegrationForeign, en: "Folder menus: changed outside Koru", es: "Menús de carpetas: modificados fuera de Koru", pt_br: "Menus de pastas: alterados fora do Koru", de: "Ordnermenüs: außerhalb von Koru geändert", fr: "Menus des dossiers : modifiés hors de Koru", ar: "قوائم المجلدات: عُدّلت خارج Koru", zh_hans: "文件夹菜单：已在 Koru 外更改", ja: "フォルダーメニュー：Koru 以外で変更済み" },
-    Row { key: Key::DirectoryIntegrationMixed, en: "Folder menus: different installations", es: "Menús de carpetas: distintas instalaciones", pt_br: "Menus de pastas: instalações diferentes", de: "Ordnermenüs: verschiedene Installationen", fr: "Menus des dossiers : installations différentes", ar: "قوائم المجلدات: تثبيتات مختلفة", zh_hans: "文件夹菜单：不同安装", ja: "フォルダーメニュー：異なるインストール" },
+    Row { key: Key::DirectoryIntegrationThisBuild, en: "Right-click menus: this installation", es: "Menús contextuales: esta instalación", pt_br: "Menus de contexto: esta instalação", de: "Kontextmenüs: diese Installation", fr: "Menus contextuels : cette installation", ar: "قوائم النقر بزر الفأرة الأيمن: هذا التثبيت", zh_hans: "右键菜单：此安装", ja: "右クリックメニュー：このインストール" },
+    Row { key: Key::DirectoryIntegrationOther, en: "Right-click menus: {}", es: "Menús contextuales: {}", pt_br: "Menus de contexto: {}", de: "Kontextmenüs: {}", fr: "Menus contextuels : {}", ar: "قوائم النقر بزر الفأرة الأيمن: {}", zh_hans: "右键菜单：{}", ja: "右クリックメニュー：{}" },
+    Row { key: Key::DirectoryIntegrationAbsent, en: "Right-click menus: not registered", es: "Menús contextuales: sin registrar", pt_br: "Menus de contexto: não registrados", de: "Kontextmenüs: nicht registriert", fr: "Menus contextuels : non enregistrés", ar: "قوائم النقر بزر الفأرة الأيمن: غير مسجلة", zh_hans: "右键菜单：未注册", ja: "右クリックメニュー：未登録" },
+    Row { key: Key::DirectoryIntegrationForeign, en: "Right-click menus: changed outside Koru", es: "Menús contextuales: modificados fuera de Koru", pt_br: "Menus de contexto: alterados fora do Koru", de: "Kontextmenüs: außerhalb von Koru geändert", fr: "Menus contextuels : modifiés hors de Koru", ar: "قوائم النقر بزر الفأرة الأيمن: عُدّلت خارج Koru", zh_hans: "右键菜单：已在 Koru 外更改", ja: "右クリックメニュー：Koru 以外で変更済み" },
+    Row { key: Key::DirectoryIntegrationMixed, en: "Right-click menus: different installations", es: "Menús contextuales: distintas instalaciones", pt_br: "Menus de contexto: instalações diferentes", de: "Kontextmenüs: verschiedene Installationen", fr: "Menus contextuels : installations différentes", ar: "قوائم النقر بزر الفأرة الأيمن: تثبيتات مختلفة", zh_hans: "右键菜单：不同安装", ja: "右クリックメニュー：異なるインストール" },
     Row { key: Key::DirectoryIntegrationUnavailable, en: "Integration unavailable: {}", es: "Integración no disponible: {}", pt_br: "Integração indisponível: {}", de: "Integration nicht verfügbar: {}", fr: "Intégration indisponible : {}", ar: "التكامل غير متاح: {}", zh_hans: "集成不可用：{}", ja: "連携を利用できません：{}" },
     Row { key: Key::DirectoryIntegrationFailed, en: "Could not change directory integration", es: "No se pudo cambiar la integración de carpetas", pt_br: "Não foi possível alterar a integração de pastas", de: "Ordnerintegration konnte nicht geändert werden", fr: "Impossible de modifier l’intégration des dossiers", ar: "تعذّر تغيير تكامل المجلدات", zh_hans: "无法更改文件夹集成", ja: "フォルダー連携を変更できませんでした" },
     Row { key: Key::DirectoryIntegrationIsolated, en: "Unavailable for an isolated data root", es: "No disponible con una raíz de datos aislada", pt_br: "Indisponível para uma raiz de dados isolada", de: "Für ein isoliertes Datenverzeichnis nicht verfügbar", fr: "Indisponible avec un dossier de données isolé", ar: "غير متاح لجذر بيانات معزول", zh_hans: "隔离的数据根目录无法使用", ja: "分離されたデータルートでは利用できません" },

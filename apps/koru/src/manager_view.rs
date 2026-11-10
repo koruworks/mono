@@ -2421,6 +2421,8 @@ impl View for ManagerView {
         fn ai_computer_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
         fn directory_path_requested(&mut self, path: std::path::PathBuf) -> bool;
         fn open_directory_target(&mut self, workspace: koru_core::WorkspaceId, target: koru_api_client::directory_roots::DirectoryTarget, kind: koru_api_client::directory_roots::DirectoryEntryKind) -> bool;
+        fn prepare_directory_removal(&mut self, operation: u64, root: koru_api_client::directory_roots::DirectoryRootId);
+        fn finish_directory_removal(&mut self, operation: u64, root: koru_api_client::directory_roots::DirectoryRootId, snapshot: Option<koru_api_client::directory_roots::DirectoryRootsSnapshot>);
         fn directory_root_chosen(&mut self, path: std::path::PathBuf) -> bool;
         fn directory_copy_chosen(&mut self, tab:u64, request:u64, path:Option<std::path::PathBuf>) -> bool;
         fn directory_workspace_created(&mut self, intent:u64, workspace: Result<koru_core::WorkspaceId, String>, path: std::path::PathBuf) -> bool;

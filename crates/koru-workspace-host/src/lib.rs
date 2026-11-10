@@ -1029,6 +1029,23 @@ pub trait View {
     /// Withdraw all revision-scoped approvals when any window cancels leaving.
     fn cancel_runtime_transition(&mut self) {}
 
+    /// Capture exact file revisions after all windows have approved removal.
+    fn prepare_directory_removal(
+        &mut self,
+        _operation: u64,
+        _root: koru_api_client::directory_roots::DirectoryRootId,
+    ) {
+    }
+
+    /// A registry result never authorizes discarding edits made after dispatch.
+    fn finish_directory_removal(
+        &mut self,
+        _operation: u64,
+        _root: koru_api_client::directory_roots::DirectoryRootId,
+        _snapshot: Option<koru_api_client::directory_roots::DirectoryRootsSnapshot>,
+    ) {
+    }
+
     /// Whether this view is a tab container (the thing a popped-out document
     /// restores *into*). Default `false`. The shell asks so a "restore as tab"
     /// request reaches a container rather than another document window.
@@ -2513,6 +2530,10 @@ impl RecordingEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeTransition {
+    RemoveDirectoryRoot {
+        operation: u64,
+        root: koru_api_client::directory_roots::DirectoryRootId,
+    },
     Workspace(WorkspaceId),
     Profile {
         profile: ProfileId,
@@ -2541,6 +2562,11 @@ pub enum RuntimeTransition {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PaneRequest {
+    RemoveDirectoryRoot {
+        workspace: WorkspaceId,
+        root: koru_api_client::directory_roots::DirectoryRootId,
+        expected_revision: u64,
+    },
     ResumeRuntimeTransition(RuntimeTransition),
     CancelRuntimeTransition(RuntimeTransition),
     /// Send an account operation to Agent; no IPC or browser work runs in a view.
@@ -3130,6 +3156,7 @@ impl PaneRequest {
             Self::MoveSelectionToDocument { .. } => "request.move_selection",
             Self::Switch(..) => "request.switch_workspace",
             Self::ResumeRuntimeTransition(..) => "request.resume_runtime_transition",
+            Self::RemoveDirectoryRoot { .. } => "request.remove_directory_root",
             Self::CancelRuntimeTransition(..) => "request.cancel_runtime_transition",
             Self::OpenInNewWindow(..) => "request.new_window",
             Self::NewWorkspace { .. } => "request.new_workspace",

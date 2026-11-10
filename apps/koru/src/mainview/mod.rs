@@ -79,6 +79,7 @@ mod delegate;
 pub(crate) mod dictation;
 mod directory_file_close;
 mod directory_files;
+mod directory_removal;
 mod directory_roots;
 mod document_appearance;
 pub(crate) mod draw;
@@ -900,6 +901,7 @@ pub struct MainView {
     move_to: Option<move_to::MoveToSurface>,
     directory_ui: directory_roots::DirectoryUi,
     directory_files: directory_files::DirectoryFiles,
+    directory_removal: directory_removal::State,
     directory_file_close: directory_file_close::DirectoryFileClose,
     /// The terminal font picker, and whose font it is choosing.
     font_picker: Option<font_picker::Open>,
@@ -1938,6 +1940,7 @@ impl MainView {
             move_to: None,
             directory_ui: directory_roots::DirectoryUi::default(),
             directory_files: directory_files::DirectoryFiles::default(),
+            directory_removal: directory_removal::State::default(),
             directory_file_close: directory_file_close::DirectoryFileClose::default(),
             font_picker: None,
             actor: None,
@@ -11032,6 +11035,18 @@ impl View for MainView {
         {
             return true;
         }
+        if self.directory_modal_open() {
+            return true;
+        }
+        if self.sidebar.is_open() {
+            let band = self.explore.directory_band(self.explore_area());
+            if band.contains(x, y) {
+                if let Some(action) = self.explore.directory_tree.context(band, x, y) {
+                    self.directory_action(action);
+                }
+                return true;
+            }
+        }
         // **A right-click on a running session in the + menu's *Active* list**
         // is that session's own menu — Terminate among its rows, behind the
         // same confirmation the Agents navigator asks.
@@ -12382,6 +12397,23 @@ impl View for MainView {
         kind: koru_api_client::directory_roots::DirectoryEntryKind,
     ) -> bool {
         self.open_directory_search_target(workspace, target, kind)
+    }
+
+    fn prepare_directory_removal(
+        &mut self,
+        operation: u64,
+        root: koru_api_client::directory_roots::DirectoryRootId,
+    ) {
+        self.prepare_root_removal(operation, root);
+    }
+
+    fn finish_directory_removal(
+        &mut self,
+        operation: u64,
+        root: koru_api_client::directory_roots::DirectoryRootId,
+        snapshot: Option<koru_api_client::directory_roots::DirectoryRootsSnapshot>,
+    ) {
+        self.finish_root_removal(operation, root, snapshot);
     }
 
     fn directory_root_chosen(&mut self, path: std::path::PathBuf) -> bool {
@@ -15827,6 +15859,9 @@ impl MainView {
         // the chat's *Previous / Next chat* or an editor's line move is
         // reached, and only while `F6` has put the keyboard on the rail.
         if self.chrome_focus.is_some() && self.chrome_focus_key(ws, key, text, mods) {
+            return true;
+        }
+        if self.directory_context_key(key, text, mods) {
             return true;
         }
         // An open popover takes Esc, the arrows and Enter — and **lets

@@ -247,6 +247,8 @@ pub enum ShortcutId {
     /// Save a local text file from the notepad pane. The container yields its
     /// snapshot action while this pane owns keyboard focus.
     SaveDirectoryFile,
+    DirectoryRootMenu,
+    DirectoryRootMenuKey,
     /// Open the **Move to…** picker. Resolved from the **physical** `KeyM` in
     /// the shell: on Windows Ctrl+M is the same ASCII byte as Enter (`0x0D`),
     /// so a logical-key binding would steal Ctrl+Enter.
@@ -808,6 +810,18 @@ pub const REGISTRY: &[Shortcut] = &[
             Chord::new(On::Letter('s'), PRIMARY),
         )
     },
+    s(
+        ShortcutId::DirectoryRootMenu,
+        Layer::View,
+        "Local folder context menu",
+        Chord::new(named(NamedKey::F10), SHIFT),
+    ),
+    s(
+        ShortcutId::DirectoryRootMenuKey,
+        Layer::View,
+        "Local folder context menu",
+        Chord::new(named(NamedKey::ContextMenu), NONE),
+    ),
     s(
         ShortcutId::MoveDocument,
         Layer::Container,

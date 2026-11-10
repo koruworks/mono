@@ -47,6 +47,27 @@ fn typed_search_reveal_waits_for_row_then_focuses_and_scrolls_it() {
 }
 
 #[test]
+fn unavailable_root_context_action_is_typed_and_never_applies_to_child_files() {
+    let mut tree = Tree::default();
+    tree.enabled = true;
+    let mut root = file(0);
+    root.depth = 0;
+    root.kind = DirectoryEntryKind::Directory;
+    root.available = false;
+    let target = root.target.clone();
+    tree.set_rows(vec![root, file(1)]);
+    let band = Rect::new(0., 0., 300., 260.);
+    assert!(tree.reveal(&target, band));
+    assert!(matches!(tree.root_menu(band), Some(Action::RootMenu(found, _)) if found == target));
+    let row = tree.row_rect(band, 1);
+    assert!(
+        matches!(tree.context(band, row.x + 1., row.y + 1.), Some(Action::RootMenu(found, _)) if found == target)
+    );
+    tree.list.selected = 2;
+    assert!(tree.root_menu(band).is_none());
+}
+
+#[test]
 fn unavailable_capability_cannot_add_and_links_only_open_externally() {
     let mut tree = Tree::default();
     tree.enabled = true;

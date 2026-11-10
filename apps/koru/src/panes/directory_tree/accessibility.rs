@@ -61,6 +61,9 @@ impl Tree {
             if self.action(index + 1).is_some() {
                 node = node.with_action(A11yAction::Click);
             }
+            if row.depth == 0 && row.kind == DirectoryEntryKind::Directory {
+                node = node.with_action(A11yAction::ShowContextMenu);
+            }
             if row.available && row.kind == DirectoryEntryKind::Directory {
                 // See Explore's native tree: expanded/selected flags remove the
                 // Windows Invoke pattern, so publish the working fold action.
@@ -122,6 +125,10 @@ impl Tree {
         self.list
             .ensure_visible(self.rows.len() + 1, (band.h - self.list.row_height).max(0.));
         match action {
+            A11yAction::ShowContextMenu => {
+                self.focused = true;
+                self.root_menu(band).map(Some)
+            }
             A11yAction::ScrollIntoView => Some(None),
             A11yAction::Focus => {
                 self.focused = true;

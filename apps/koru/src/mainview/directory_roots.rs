@@ -73,6 +73,7 @@ enum Selection {
     Create,
     Attach(WorkspaceId),
     Heading,
+    Remove(DirectoryRootId, u64),
 }
 #[derive(Clone)]
 struct OptionRow {
@@ -88,6 +89,7 @@ impl MenuItem for OptionRow {
     }
 }
 struct Choosing {
+    title: String,
     intent: u64,
     path: PathBuf,
     menu: Menu<OptionRow>,
@@ -553,6 +555,12 @@ impl MainView {
 
     pub(super) fn directory_action(&mut self, action: Action) -> bool {
         match action {
+            Action::RootMenu(target, at) => {
+                self.chrome_focus = None;
+                self.ai_focused = false;
+                self.open_directory_root_menu(target.root, at);
+                true
+            }
             Action::Add => self.ask_pane(PaneRequest::ChooseDirectoryRoot {
                 title: label(koru_i18n::Key::DirectoryAddFolder).into(),
                 start: None,
@@ -721,6 +729,7 @@ impl MainView {
         );
         menu.hover = Some(0);
         self.directory_ui.chooser = Some(Choosing {
+            title: label(koru_i18n::Key::DirectoryChooseWorkspace).into(),
             intent,
             path,
             menu,
@@ -745,6 +754,17 @@ impl MainView {
             return;
         };
         match row.selection {
+            Selection::Remove(root, expected_revision) => {
+                let workspace = self.current_workspace();
+                self.cancel_directory_launch();
+                if let Some(workspace) = workspace {
+                    self.ask_pane(PaneRequest::RemoveDirectoryRoot {
+                        workspace,
+                        root,
+                        expected_revision,
+                    });
+                }
+            }
             Selection::Create => {
                 let name = choosing
                     .path
@@ -1086,11 +1106,125 @@ impl MainView {
         true
     }
 
+    pub(super) fn open_directory_root_menu(&mut self, root: DirectoryRootId, at: (f32, f32)) {
+        if self.directory_modal_open() {
+            return;
+        }
+        let Some(workspace) = self.current_workspace() else {
+            return;
+        };
+        let Some(snapshot) = self.directory_ui.snapshot.as_ref() else {
+            return;
+        };
+        let Some(binding) = snapshot
+            .roots
+            .iter()
+            .find(|state| state.root.id == root && state.root.workspace == store_id(workspace))
+        else {
+            return;
+        };
+        let path = binding.root.path.to_path_buf().unwrap_or_default();
+        let title = path.to_string_lossy().into_owned();
+        let rows = vec![
+            OptionRow {
+                name: title.clone(),
+                selection: Selection::Heading,
+            },
+            OptionRow {
+                name: label(koru_i18n::Key::DirectoryRemoveHint).into(),
+                selection: Selection::Heading,
+            },
+            OptionRow {
+                name: label(koru_i18n::Key::DirectoryRemove).into(),
+                selection: Selection::Remove(root, snapshot.revision),
+            },
+        ];
+        let intent = self.directory_ui.generations.begin_launch();
+        let enabled = rows.iter().map(MenuItem::selectable).collect();
+        let a11y_ids = rows
+            .iter()
+            .map(|_| self.directory_ui.generations.presentation_id())
+            .collect();
+        let mut menu = Menu::new(&mut self.engine, at, rows);
+        menu.hover = Some(2);
+        self.directory_ui.chooser = Some(Choosing {
+            title,
+            intent,
+            path,
+            menu,
+            enabled,
+            a11y_ids,
+            scroll: 0.,
+        });
+    }
+
+    pub(super) fn directory_context_key(
+        &mut self,
+        key: &Key,
+        text: Option<&str>,
+        mods: ModifiersState,
+    ) -> bool {
+        if !self.sidebar.is_open()
+            || !self.explore.directory_tree.has_focus()
+            || self.directory_modal_open()
+        {
+            return false;
+        }
+        if ![
+            koru_keys::ShortcutId::DirectoryRootMenu,
+            koru_keys::ShortcutId::DirectoryRootMenuKey,
+        ]
+        .iter()
+        .any(|id| koru_keys::registry::get(*id).chord.matches(key, text, mods))
+        {
+            return false;
+        }
+        let band = self.explore.directory_band(self.explore_area());
+        if let Some(action) = self.explore.directory_tree.root_menu(band) {
+            self.directory_action(action);
+        }
+        true
+    }
+
+    pub(super) fn apply_removed_root_snapshot(
+        &mut self,
+        root: DirectoryRootId,
+        snapshot: DirectoryRootsSnapshot,
+    ) {
+        let ticket = self.directory_ui.generations.issue(RequestKind::External);
+        self.directory_ui.install_snapshot(&ticket, snapshot);
+        self.directory_ui.generations.invalidate_root(root);
+        if self
+            .directory_ui
+            .search_reveal
+            .as_ref()
+            .is_some_and(|target| target.root == root)
+        {
+            self.directory_ui.search_reveal = None;
+        }
+        self.refresh_directory_tree();
+    }
+
     fn refresh_directory_tree(&mut self) {
         let mut rows = Vec::new();
         if let (Some(workspace), Some(snapshot)) =
             (self.current_workspace(), &self.directory_ui.snapshot)
         {
+            let mut names = std::collections::HashMap::<String, usize>::new();
+            for state in snapshot
+                .roots
+                .iter()
+                .filter(|state| state.root.workspace == store_id(workspace))
+            {
+                if let Ok(path) = state.root.path.to_path_buf() {
+                    let name = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .to_lowercase();
+                    *names.entry(name).or_default() += 1;
+                }
+            }
             for state in snapshot
                 .roots
                 .iter()
@@ -1107,6 +1241,12 @@ impl MainView {
                             .into_owned()
                     })
                     .unwrap_or_else(|| label(koru_i18n::Key::DirectoryUnavailable).into());
+                let name = if names.get(&name.to_lowercase()).copied().unwrap_or(0) > 1 {
+                    path.as_ref()
+                        .map_or(name.clone(), |path| format!("{name} — {}", path.display()))
+                } else {
+                    name
+                };
                 self.directory_rows(
                     &mut rows,
                     target(root.id, Path::new("")),
@@ -1170,5 +1310,7 @@ impl MainView {
     }
 }
 
+#[cfg(test)]
+mod launch_tests;
 #[cfg(test)]
 mod tests;

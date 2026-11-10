@@ -82,7 +82,7 @@ impl MainView {
             .collect();
         Some(
             SemanticNode::new(cx.instance(CHOOSER, intent, ControlPart::ROOT), Role::Menu)
-                .with_label(label(koru_i18n::Key::DirectoryChooseWorkspace))
+                .with_label(&chooser.title)
                 .with_bounds(chooser.band(cx.viewport))
                 .with_children(children)
                 .modal(),

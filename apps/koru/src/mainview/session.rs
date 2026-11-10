@@ -644,6 +644,11 @@ impl MainView {
     /// pin are written from — it was written out twice, and a pin had a
     /// third, shorter vocabulary that could say only *document* or *chat*.
     fn saved_tab_ref(&self, t: &Tab) -> Option<TabRef> {
+        if t.notepad_view()
+            .is_some_and(|file| self.directory_root_was_removed(file.target().root))
+        {
+            return None;
+        }
         // A draft names nothing in this document, so it comes back as an
         // empty draft rather than as a node that will not parse. What it
         // *was* is a blank page, and a blank page restores perfectly.

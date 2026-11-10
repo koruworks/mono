@@ -5,6 +5,7 @@
 
 mod state;
 use super::*;
+#[cfg(test)]
 use koru_api_client::directory_roots::DirectoryRootId;
 use koru_workspace_host::RuntimeTransition;
 use state::{Guard, Next, Snapshot};
@@ -15,7 +16,6 @@ enum Intent {
     Window,
     Reload { tab: u64, revision: u64 },
     Replacement(RuntimeTransition),
-    RemoveRoot(DirectoryRootId),
 }
 
 struct Flow {
@@ -34,7 +34,6 @@ pub(super) struct DirectoryFileClose {
     replaying: bool,
     window_approval: Option<Guard>,
     replacement_approval: Option<(RuntimeTransition, Guard)>,
-    root_approval: Option<(DirectoryRootId, Guard)>,
 }
 
 fn label(key: koru_i18n::Key) -> &'static str {
@@ -114,7 +113,20 @@ impl MainView {
     }
 
     pub(super) fn file_runtime_transition_veto(&mut self, target: RuntimeTransition) -> bool {
-        let snapshots = self.file_snapshots();
+        let mut snapshots = self.file_snapshots();
+        if let RuntimeTransition::RemoveDirectoryRoot { root, .. } = target {
+            let ids: Vec<_> = self
+                .panes
+                .iter_groups()
+                .flat_map(|(_, group)| group.tabs().iter())
+                .filter(|tab| {
+                    tab.notepad_view()
+                        .is_some_and(|view| view.target().root == root)
+                })
+                .map(|tab| tab.id)
+                .collect();
+            snapshots.retain(|snapshot| ids.contains(&snapshot.tab));
+        }
         if self
             .directory_file_close
             .replacement_approval
@@ -140,35 +152,6 @@ impl MainView {
         {
             self.directory_file_close.flow = None;
         }
-    }
-
-    /// Root-removal callers must get a false veto before removing the binding.
-    /// A completed prompt records revision-scoped consent; it never removes it.
-    pub(super) fn file_root_removal_veto(&mut self, root: DirectoryRootId) -> bool {
-        let ids: Vec<_> = self
-            .panes
-            .iter_groups()
-            .flat_map(|(_, group)| group.tabs().iter())
-            .filter(|tab| {
-                tab.notepad_view()
-                    .is_some_and(|view| view.target().root == root)
-            })
-            .map(|tab| tab.id)
-            .collect();
-        let snapshots: Vec<_> = self
-            .file_snapshots()
-            .into_iter()
-            .filter(|s| ids.contains(&s.tab))
-            .collect();
-        if self
-            .directory_file_close
-            .root_approval
-            .as_ref()
-            .is_some_and(|(approved, guard)| *approved == root && guard.covers(&snapshots))
-        {
-            return false;
-        }
-        self.start_file_close(Intent::RemoveRoot(root), ids)
     }
 
     fn start_file_close(&mut self, intent: Intent, ids: Vec<u64>) -> bool {
@@ -283,9 +266,6 @@ impl MainView {
             Intent::Replacement(target) => {
                 self.directory_file_close.replacement_approval = Some((target, flow.guard));
                 self.ask_pane(PaneRequest::ResumeRuntimeTransition(target));
-            }
-            Intent::RemoveRoot(root) => {
-                self.directory_file_close.root_approval = Some((root, flow.guard))
             }
             Intent::Tabs { ids, requested } => {
                 self.directory_file_close.replaying = true;

@@ -8,6 +8,7 @@
 
 mod delegate_folder;
 mod directory_navigation;
+mod directory_removal;
 mod inspector_window;
 mod key_release;
 mod modifiers;
@@ -2566,6 +2567,7 @@ struct App<H: Host> {
     profile_waits: profile_wait::Waits,
     profile_opening: Option<profile_switch::Opening>,
     pending_runtime_transition: Option<crate::RuntimeTransition>,
+    directory_removal: directory_removal::State,
     pending_connected_profile_creation: Option<PendingConnectedProfileCreation>,
     embedded_profile_restore_tx: mpsc::Sender<EmbeddedProfileRestore>,
     embedded_profile_restore_rx: mpsc::Receiver<EmbeddedProfileRestore>,
@@ -5847,6 +5849,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             profile_waits: profile_wait::Waits::default(),
             profile_opening: None,
             pending_runtime_transition: None,
+            directory_removal: directory_removal::State::default(),
             pending_connected_profile_creation: None,
             embedded_profile_restore_tx,
             embedded_profile_restore_rx,
@@ -9485,9 +9488,19 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 self.open_documents_in_new_window(event_loop, source, documents);
             }
             PaneRequest::Switch(id) => self.switch_workspace(id),
+            PaneRequest::RemoveDirectoryRoot {
+                workspace,
+                root,
+                expected_revision,
+            } => {
+                self.request_directory_removal(source, workspace, root, expected_revision);
+            }
             PaneRequest::ResumeRuntimeTransition(target) => {
                 if self.pending_runtime_transition == Some(target) {
                     match target {
+                        crate::RuntimeTransition::RemoveDirectoryRoot { operation, root } => {
+                            self.resume_directory_removal(operation, root);
+                        }
                         crate::RuntimeTransition::Workspace(workspace) => {
                             self.switch_workspace(workspace)
                         }
@@ -9527,6 +9540,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             }
             PaneRequest::CancelRuntimeTransition(target) => {
                 if self.pending_runtime_transition == Some(target) {
+                    self.cancel_directory_removal(target);
                     self.cancel_directory_transition(target);
                     self.cancel_native_navigation(target);
                     if let crate::RuntimeTransition::RetiredWorkspace { profile, workspace } =
@@ -19441,6 +19455,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         {
             let _phase = timing::Watch::start("maintenance.poll_settings");
             self.poll_settings();
+            self.poll_directory_removal();
         }
         // After the poll, whichever way it returned: an answer that changed
         // nothing still ends the wait, or a default-configured install would
@@ -19589,6 +19604,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // now mean what they say.
         if let Some(due) = self.runtime.workspace.next_due() {
             deadline = deadline.min(due);
+        }
+        if self.directory_removal.running() {
+            deadline = deadline.min(now + Duration::from_millis(30));
         }
         if let Some(due) = self.import_cancel_hide_due {
             deadline = deadline.min(due);

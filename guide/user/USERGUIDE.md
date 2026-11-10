@@ -5546,14 +5546,15 @@ Setup offers **Add Koru to PATH and the right-click menu**, checked on the
 first installation. It remembers the last choice for that channel on upgrades
 and reinstalls; uninstall removes owned integration without changing that choice.
 With integration enabled, open a new terminal and use `koru .`, or right-click
-one folder (or its background) and choose **Open in Koru**. This does not change
-file associations or offer multi-folder opening.
+one folder (or its background) and choose **Open in Koru**. For an individual
+file, choose **Open with Koru**. This does not change default file associations
+or offer multiple-selection opening.
 
 You can enable or disable it later in the Agent tray's **Links → Terminal and
-folder menus** section. The tray shows whether this installation is in PATH and
-which installation owns the folder menu. Existing PATH entries keep their order,
+right-click menus** section. The tray shows whether this installation is in PATH and
+which installation owns the file and folder menus. Existing PATH entries keep their order,
 so an earlier entry can still decide which `koru` a terminal runs. Enabling a
-different installation changes the folder-menu owner; disabling or uninstalling
+different installation changes the menu owner; disabling or uninstalling
 one removes only the entries it still owns, preserving other channels and PATH
 entries you added yourself. An isolated development `--root` cannot change this
 integration. If cleanup cannot complete safely, uninstall keeps the installed
@@ -5797,6 +5798,14 @@ copies or sync its contents. The local tree stays below native content in every
 Explore view, with its own scrolling. It respects the folder's `.gitignore`
 rules and hides dot-prefixed files and folders. Linked folders are shown as
 links and open in their app instead of being expanded.
+
+Right-click a root folder, or focus it and press **Shift+F10**, to choose
+**Remove from workspace**. This leaves the folder and its files on disk. Koru
+asks about unsaved edits from that folder across open windows, then removes
+its file tabs and recent-file entries. Other attached folders stay in place.
+If you edit a file while removal finishes, Koru keeps that newer buffer visible
+with **Save a copy**; it does not reopen that detached file on the next launch.
+Empty split panes return to Welcome while preserving your split layout.
 
 Workspace search shows a separate **Local files** group with each result's
 folder and relative path. It searches included file and folder names, plus

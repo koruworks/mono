@@ -185,6 +185,7 @@ fn directory_rows_preserve_unknown_state_and_disable_isolated_roots() {
         path_present: true,
         path_owned: false,
         folders: [Handler::Absent, Handler::Absent],
+        file: Handler::Absent,
     });
     let isolated = directory_integration_rows(koru_i18n::Lang::En, false, &state);
     assert!(!isolated.enable && !isolated.disable);
@@ -199,6 +200,7 @@ fn directory_rows_preserve_unknown_state_and_disable_isolated_roots() {
         path_present: true,
         path_owned: true,
         folders: [Handler::ThisBuild, Handler::ThisBuild],
+        file: Handler::ThisBuild,
     });
     let owned = directory_integration_rows(koru_i18n::Lang::En, true, &owned);
     assert!(!owned.enable && owned.disable);

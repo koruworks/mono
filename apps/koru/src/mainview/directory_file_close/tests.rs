@@ -25,6 +25,29 @@ fn dirty_file(view: &mut MainView) -> u64 {
 }
 
 #[test]
+fn root_removal_reuses_each_windows_guard_and_ignores_unrelated_dirty_files() {
+    let (mut first, _) = super::super::harness::container();
+    let (mut second, _) = super::super::harness::container();
+    let affected = dirty_file(&mut first);
+    let unrelated = dirty_file(&mut second);
+    let root = first.file_view_mut(affected).unwrap().target().root;
+    let transition = RuntimeTransition::RemoveDirectoryRoot {
+        operation: 18,
+        root,
+    };
+    assert!(first.file_runtime_transition_veto(transition));
+    assert!(!second.file_runtime_transition_veto(transition));
+    first.file_close_answer(koru_ui::ChoiceOutcome::Chosen(2));
+    assert!(first.file_view_mut(affected).unwrap().is_dirty());
+    assert!(first.file_runtime_transition_veto(transition));
+    first.file_close_answer(koru_ui::ChoiceOutcome::Chosen(1));
+    assert!(!first.file_runtime_transition_veto(transition));
+    assert!(second.file_view_mut(unrelated).unwrap().is_dirty());
+    first.file_view_mut(affected).unwrap().paste_text("later");
+    assert!(first.file_runtime_transition_veto(transition));
+}
+
+#[test]
 fn tab_cancel_keeps_every_buffer_and_discard_cannot_accept_a_later_revision() {
     let (mut view, _) = super::super::harness::container();
     let id = dirty_file(&mut view);

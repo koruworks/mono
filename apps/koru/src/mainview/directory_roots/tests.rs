@@ -21,6 +21,110 @@ fn state() -> DirectoryRootState {
 }
 
 #[test]
+fn root_menu_is_keyboard_accessible_and_emits_only_typed_removal() {
+    let (mut view, _) = crate::mainview::harness::container();
+    let mut root = state();
+    root.root.workspace = store_id(view.current_workspace().unwrap());
+    root.status = DirectoryRootStatus::Unavailable;
+    let item = target(root.root.id, Path::new(""));
+    view.directory_ui.snapshot = Some(DirectoryRootsSnapshot {
+        revision: 7,
+        roots: vec![root.clone()],
+    });
+    view.refresh_directory_tree();
+    if !view.sidebar.is_open() {
+        view.toggle_sidebar();
+    }
+    let band = view.explore.directory_band(view.explore_area());
+    assert!(view.explore.directory_tree.reveal(&item, band));
+    assert!(view.directory_context_key(&Key::Named(NamedKey::F10), None, koru_keys::SHIFT));
+    let chooser = view.directory_ui.chooser.as_ref().unwrap();
+    assert!(
+        matches!(chooser.menu.items()[2].selection, Selection::Remove(id, 7) if id == root.root.id)
+    );
+    assert!(view.directory_ui.jobs.is_empty());
+    view.directory_modal_key(&Key::Named(NamedKey::Enter));
+    assert!(
+        matches!(view.pane_requests.pop_back(), Some(PaneRequest::RemoveDirectoryRoot { root: id, expected_revision: 7, .. }) if id == root.root.id)
+    );
+    assert!(!view.directory_modal_open());
+}
+
+#[test]
+fn same_named_roots_have_distinct_path_qualified_labels() {
+    let (mut view, _) = crate::mainview::harness::container();
+    let mut first = state();
+    first.root.workspace = store_id(view.current_workspace().unwrap());
+    first.root.path = DirectoryPath::from_path(Path::new("first/shared"));
+    let mut second = first.clone();
+    second.root.id = DirectoryRootId::new();
+    second.root.path = DirectoryPath::from_path(Path::new("second/shared"));
+    view.directory_ui.snapshot = Some(DirectoryRootsSnapshot {
+        revision: 1,
+        roots: vec![first, second],
+    });
+    view.refresh_directory_tree();
+    let rows = &view.explore.directory_tree.rows;
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0].name, rows[1].name);
+    assert!(rows[0].name.contains("first"));
+    assert!(rows[1].name.contains("second"));
+}
+
+#[test]
+fn root_menu_assistive_action_uses_the_same_choice_and_retires_after_selection() {
+    use koru_workspace_host::accessibility::{ViewSlot, WindowSlot};
+    let (mut view, mut workspace) = crate::mainview::harness::container();
+    let mut root = state();
+    root.root.workspace = store_id(view.current_workspace().unwrap());
+    view.directory_ui.snapshot = Some(DirectoryRootsSnapshot {
+        revision: 5,
+        roots: vec![root],
+    });
+    view.refresh_directory_tree();
+    if !view.sidebar.is_open() {
+        view.toggle_sidebar();
+    }
+    let window = WindowSlot::from_raw(1);
+    let slot = ViewSlot::from_raw(1);
+    view.seat_accessibility(window);
+    let cx = crate::panes::explore::accessibility::Context {
+        window,
+        view: slot,
+        area: view.explore_area(),
+        rail: Rect::new(0., 0., 0., 0.),
+        viewport: view.viewport,
+        lang: koru_i18n::Lang::En,
+    };
+    let row = view
+        .explore
+        .directory_tree
+        .semantics(&cx, view.explore.directory_band(cx.area))
+        .children[1]
+        .occurrence;
+    assert!(view.accessibility_action(
+        &mut workspace.ws,
+        row,
+        accesskit::Action::ShowContextMenu,
+        None
+    ));
+    let shell = crate::mainview::accessibility::Shell {
+        window,
+        view: slot,
+        viewport: view.viewport,
+        lang: koru_i18n::Lang::En,
+    };
+    let action = view.directory_modal_semantics(&shell).unwrap().children[2].occurrence;
+    assert!(view.accessibility_action(&mut workspace.ws, action, accesskit::Action::Click, None));
+    assert!(!view.directory_modal_open());
+    assert!(!view.accessibility_action(&mut workspace.ws, action, accesskit::Action::Click, None));
+    assert!(matches!(
+        view.pane_requests.pop_back(),
+        Some(PaneRequest::RemoveDirectoryRoot { .. })
+    ));
+}
+
+#[test]
 fn local_search_refuses_stale_workspace_and_reveals_the_typed_active_root() {
     let (mut view, _) = crate::mainview::harness::container();
     let workspace = view.current_workspace().unwrap();

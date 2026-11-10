@@ -78,6 +78,18 @@ fn main() -> std::io::Result<()> {
         bytes: vec![0, 255, 19],
     };
     registry.write(&sentinel, Some(&bytes))?;
+    let association = Location {
+        key: r"Software\Classes\.txt".into(),
+        name: String::new(),
+    };
+    let association_value = RawValue {
+        kind: 1,
+        bytes: wide("OtherEditor.Text")
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    };
+    registry.write(&association, Some(&association_value))?;
     let stable = Installation::new(
         r"C:\fixture Koru 日\stable\koru.exe"
             .encode_utf16()
@@ -100,6 +112,22 @@ fn main() -> std::io::Result<()> {
             .enabled()
     );
     let after = registry.read(&path)?;
+    assert_eq!(
+        Snapshot::capture(&registry, &stable)?.state(&stable)?.file,
+        directory_integration::Handler::ThisBuild
+    );
+    let file_command = Location {
+        key: r"Software\Classes\*\shell\Koru.OpenFile\command".into(),
+        name: String::new(),
+    };
+    let expected = RawValue {
+        kind: 1,
+        bytes: wide("\"C:\\fixture Koru 日\\stable\\koru.exe\" -- \"%1\"")
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    };
+    assert_eq!(registry.read(&file_command)?, Some(expected));
     apply(&mut registry, &stable, true)?;
     assert_eq!(registry.read(&path)?, after, "repeat enable is idempotent");
     apply(&mut registry, &beta, true)?;
@@ -123,6 +151,8 @@ fn main() -> std::io::Result<()> {
     }
     assert_eq!(registry.read(&path)?, Some(original.clone()));
     assert_eq!(registry.read(&sentinel)?, Some(bytes));
+    assert_eq!(registry.read(&association)?, Some(association_value));
+    assert!(registry.read(&file_command)?.is_none());
     let bad = RawValue {
         kind: 3,
         bytes: vec![1, 2, 3],

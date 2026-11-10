@@ -106,3 +106,45 @@ fn deferred_directory_navigation_keeps_exact_path_and_finishes_after_consent() {
         Outcome::Ready
     );
 }
+
+#[test]
+fn cross_profile_open_then_dirty_consent_preserves_the_original_attempt_and_file() {
+    let mut pending = pending();
+    let original = pending.path.clone();
+    let attempt = WaitAttempt {
+        window: pending.source,
+        profile: pending.profile,
+        sequence: 42,
+    };
+    // begin_profile_switch starts the asynchronous open before adoption asks
+    // dirty panes for consent. The launch captures this actual attempt.
+    pending.attempt = Some(attempt);
+    assert_eq!(pending.outcome(None, None, Some(attempt)), Outcome::Waiting);
+    let transition = crate::RuntimeTransition::Profile {
+        profile: pending.profile,
+        workspace: Some(pending.workspace),
+        persist_outgoing: true,
+    };
+    // The opening is consumed at adoption, but the exact pending transition
+    // keeps the launch waiting while its old workspace is still on screen.
+    assert!(pending.matches_transition(transition, None));
+    assert_eq!(pending.attempt, Some(attempt));
+    // Resume uses synchronous switch_profile_inner; it creates no new attempt.
+    assert_eq!(
+        pending.outcome(Some(pending.profile), Some(pending.workspace), None),
+        Outcome::Ready
+    );
+    assert_eq!(pending.path, original);
+    let unrelated = WaitAttempt {
+        sequence: 43,
+        ..attempt
+    };
+    assert_eq!(
+        pending.outcome(
+            Some(pending.profile),
+            Some(pending.workspace),
+            Some(unrelated)
+        ),
+        Outcome::Failed
+    );
+}

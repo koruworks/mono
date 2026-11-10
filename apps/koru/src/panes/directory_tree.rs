@@ -17,6 +17,7 @@ pub enum Action {
     Toggle(DirectoryTarget),
     Open(DirectoryTarget),
     OpenInApp(DirectoryTarget),
+    RootMenu(DirectoryTarget, (f32, f32)),
 }
 
 #[derive(Clone, Debug)]
@@ -114,6 +115,30 @@ impl Tree {
     }
     pub fn has_focus(&self) -> bool {
         self.focused
+    }
+    pub fn root_menu(&self, band: Rect) -> Option<Action> {
+        let row = self.rows.get(self.list.selected.checked_sub(1)?)?;
+        if row.depth != 0 || row.kind != DirectoryEntryKind::Directory {
+            return None;
+        }
+        let rect = self.row_rect(band, self.list.selected);
+        Some(Action::RootMenu(
+            row.target.clone(),
+            (rect.x + theme::NAV_PAD, rect.y + rect.h),
+        ))
+    }
+    pub fn context(&mut self, band: Rect, x: f32, y: f32) -> Option<Action> {
+        if !self.enabled || !band.contains(x, y) {
+            return None;
+        }
+        self.list.selected =
+            self.list
+                .row_at(band.y + self.list.row_height, y, self.rows.len() + 1)?;
+        self.focused = true;
+        self.root_menu(band).map(|action| match action {
+            Action::RootMenu(target, _) => Action::RootMenu(target, (x, y)),
+            other => other,
+        })
     }
     pub fn clear_focus(&mut self) -> bool {
         std::mem::take(&mut self.focused)

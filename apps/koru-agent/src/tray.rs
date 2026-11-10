@@ -1853,16 +1853,17 @@ fn directory_integration_rows(
             },
         )
         .into(),
-        owner: if state.folders[0] == state.folders[1] {
+        owner: if state.handlers().iter().all(|h| **h == state.folders[0]) {
             owner(&state.folders[0])
         } else {
             format!(
-                "{} / {}",
+                "{} / {} / {}",
                 owner(&state.folders[0]),
-                owner(&state.folders[1])
+                owner(&state.folders[1]),
+                owner(&state.file)
             )
         },
-        enable: !state.enabled() && !state.folders.contains(&Handler::Foreign),
+        enable: !state.enabled() && !state.handlers().contains(&&Handler::Foreign),
         disable: state.owns_anything(),
     }
 }

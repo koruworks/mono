@@ -108,7 +108,7 @@ Function DirectoryIntegrationPage
   ${NSD_CreateCheckbox} 0 8u 100% 16u "Add Koru to PATH and the right-click menu"
   Pop $DirectoryIntegrationCheckbox
   ${NSD_SetState} $DirectoryIntegrationCheckbox $DirectoryIntegration
-  ${NSD_CreateLabel} 0 34u 100% 40u "Use koru . in a new terminal, or right-click a folder and choose Open in Koru. Existing PATH entries keep their order. You can change this later from Koru Agent's tray menu."
+  ${NSD_CreateLabel} 0 34u 100% 40u "Use koru . in a new terminal, choose Open in Koru for a folder, or Open with Koru for a file. Default file associations and existing PATH order stay unchanged. You can change this later from Koru Agent's tray menu."
   Pop $0
   nsDialogs::Show
 FunctionEnd
@@ -278,9 +278,9 @@ Section "Install"
     StrCpy $0 -1
   ${EndIf}
   ${If} $0 != 0
-    DetailPrint "Koru was installed, but PATH/folder integration could not be updated. Retry from the Agent tray."
+    DetailPrint "Koru was installed, but PATH/menu integration could not be updated. Retry from the Agent tray."
     IfSilent +2
-    MessageBox MB_ICONEXCLAMATION|MB_OK "Koru was installed, but PATH or folder-menu integration could not be updated. Retry from Koru Agent's tray menu."
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Koru was installed, but PATH or right-click menu integration could not be updated. Retry from Koru Agent's tray menu."
   ${EndIf}
 
   CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\koru.exe" "" "$INSTDIR\koru.exe" 0
@@ -319,9 +319,9 @@ Section "Uninstall"
       StrCpy $0 -1
     ${EndIf}
     ${If} $0 != 0
-      DetailPrint "PATH/folder integration cleanup failed; installed programs were preserved."
+      DetailPrint "PATH/menu integration cleanup failed; installed programs were preserved."
       IfSilent +2
-      MessageBox MB_ICONEXCLAMATION|MB_OK "Koru could not remove its PATH or folder-menu integration safely. The installed programs have been kept. Resolve the integration error from the Agent tray, then retry uninstalling."
+      MessageBox MB_ICONEXCLAMATION|MB_OK "Koru could not remove its PATH or right-click menu integration safely. The installed programs have been kept. Resolve the integration error from the Agent tray, then retry uninstalling."
       Abort
     ${EndIf}
   ${EndIf}

@@ -152,3 +152,73 @@ fn reload_retires_all_older_read_generations() {
     );
     assert!(!state.dirty("external bytes"));
 }
+
+#[test]
+fn root_removal_retires_reads_but_retains_save_ack_copy_and_later_edits() {
+    use super::*;
+    use koru_api_client::directory_roots::{
+        DirectoryFile, DirectoryPath, DirectoryRootId, DirectoryTarget,
+    };
+    let mut view = NotepadView::new(
+        DirectoryTarget {
+            root: DirectoryRootId::new(),
+            relative: DirectoryPath::UnixBytes(b"file.txt".to_vec()),
+        },
+        DirectoryFile {
+            bytes: b"before".to_vec(),
+            fingerprint: "old".into(),
+        },
+        "file.txt".into(),
+    )
+    .unwrap();
+    view.request_check();
+    let check = view
+        .take_requests()
+        .into_iter()
+        .find_map(|r| {
+            if let NotepadRequest::Read { ticket, .. } = r {
+                Some(ticket)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    view.paste_text("save");
+    view.request_save();
+    let save = view
+        .take_requests()
+        .into_iter()
+        .find_map(|r| {
+            if let NotepadRequest::Save { request_id, .. } = r {
+                Some(request_id)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    view.paste_text("later");
+    let text = view.raw_text().unwrap().to_string();
+    view.focus_action = Some(Action::Reload);
+    view.root_removed();
+    assert!(!view.enabled(Action::Reload));
+    assert!(!view.enabled(Action::OpenInApp));
+    assert!(view.focus_action.is_none());
+    assert!(!view.apply_read(
+        check,
+        DirectoryFile {
+            bytes: b"stale".to_vec(),
+            fingerprint: "stale".into()
+        }
+    ));
+    assert!(view.apply_saved(save, "saved".into(), vec![]));
+    assert_eq!(view.status(), FileStatus::Unavailable);
+    assert_eq!(view.raw_text(), Some(text.as_str()));
+    assert!(view.is_dirty());
+    view.request_check();
+    assert!(view.take_requests().is_empty());
+    view.request_save_copy();
+    assert!(matches!(
+        view.take_requests().as_slice(),
+        [NotepadRequest::SaveCopy { .. }]
+    ));
+}
