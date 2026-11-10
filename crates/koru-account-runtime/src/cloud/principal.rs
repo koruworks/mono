@@ -58,9 +58,10 @@ fn positive(value: i64) -> Result<u64, Failure> {
 /// the principal's `profile_id` is the claims' — a placement hint the v1
 /// credential shape still carries, never an admission input. For a
 /// Profile-units permit the claims must name the permit's Profile, and the
-/// authorizing Workspace fields are the claims', because the permit names
-/// none: the v1 principal shape requires them and the credential is the
-/// one place they are stated.
+/// authorizing Workspace fields come from the verified claims. The permit's
+/// optional `authority_workspace_id` supplies carrier addressing only; it does
+/// not establish Profile eligibility or admission. The v1 principal shape also
+/// requires the Workspace incarnation, which the verified credential supplies.
 pub fn build_principal(
     permit: &CloudPermitV2,
     claims: &SyncCredentialClaimsV1,
