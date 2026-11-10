@@ -446,8 +446,9 @@ impl WorkspaceRepo for SqliteWorkspace {
     fn activate_shared(
         &mut self,
         commit: &koru_store_core::collaboration::ActivationCommit,
+        recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
     ) -> Result<koru_store_core::collaboration::ActivationReceipt> {
-        self.activate_shared_atomic(commit)
+        self.activate_shared_atomic(commit, recheck_lifecycle)
     }
     fn commit_governance(
         &mut self,

@@ -18,6 +18,7 @@ fn snapshot(
     workspace: WorkspaceId,
 ) -> AuthorizationSnapshot {
     AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: hello.session_id,
         sequence,
         local_device: hello.local_device,
@@ -407,6 +408,11 @@ fn what_is_authorized_is_part_of_the_grant() {
     let mut elsewhere = first.clone();
     elsewhere.local_device = DeviceId::new();
     assert!(!first.same_grant(&elsewhere));
+
+    let mut changed_evidence = first.clone();
+    changed_evidence.evidence_fingerprint[0] = 1;
+    assert_eq!(first.peers, changed_evidence.peers);
+    assert!(!first.same_grant(&changed_evidence));
 }
 
 /// Adding or revoking a peer is the case the whole safety argument rests on.
@@ -496,8 +502,8 @@ fn host_on(session_id: ControlSessionId) -> ControlHost {
 }
 
 #[test]
-fn the_control_protocol_is_seven_and_the_greeting_refuses_every_other_number() {
-    assert_eq!(CONTROL_PROTOCOL_VERSION, 8);
+fn the_control_protocol_is_nine_and_the_greeting_refuses_every_other_number() {
+    assert_eq!(CONTROL_PROTOCOL_VERSION, 9);
     assert_eq!(CONTROL_FRAME_VERSION, 1);
     // A different number, and its own: the peer protocol went 5 -> 6 for the
     // root-catalog exchange while the control protocol stayed 7.

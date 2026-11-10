@@ -243,6 +243,10 @@ pub struct RootPublication<'a> {
 /// not authorized to retire. The hold is reported, never deleted around.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PurgeHold {
+    /// Profile/root placement is not authority to erase a shared workspace.
+    SharedAuthority,
+    /// Missing or unreadable authority cannot be classified as private.
+    UnknownAuthority,
     /// A `workspace_personal_crdts` row under another user scope. This
     /// device's purge retires only its own scope's unit; a foreign one is
     /// another user's data and waits for that user's retirement.
@@ -1093,9 +1097,14 @@ pub trait WorkspaceRepo {
     /// Trusted service port: signed units and their complete positions have
     /// already been validated under the host's current-authority fence. Never
     /// deserialize caller-provided UpdateBatch values directly into this port.
+    /// After acquiring the workspace writer, invoke the trusted lifecycle
+    /// recheck against fresh catalog/root state before any receipt shortcut or
+    /// mutation. Lock order is workspace then catalog. The callback must not
+    /// reenter Store or acquire a conflicting catalog writer.
     fn activate_shared(
         &mut self,
         _commit: &crate::collaboration::ActivationCommit,
+        _recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
     ) -> Result<crate::collaboration::ActivationReceipt> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
     }

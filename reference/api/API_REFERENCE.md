@@ -62,6 +62,18 @@ Create a Profile and its first workspace atomically; retry with the same Profile
 
 Returns: profile and workspace; ProfileExists on conflicting or retired identity
 
+## GET `/v1/profiles/{id}/collaboration-name`
+
+Read the saved person name for an own Profile; not a foreign identity proof
+
+Returns: display_name, or null when the legacy Profile has no confirmed name
+
+## PUT `/v1/profiles/{id}/collaboration-name`
+
+Confirm an own Profile's person name independently of its organizational label
+
+Returns: the confirmed display_name; empty or overlong names are refused
+
 ## POST `/v1/profiles/{owner}/workspaces/ensure-live`
 
 Resolve verified live content or prepare a workspace after confirming none is available

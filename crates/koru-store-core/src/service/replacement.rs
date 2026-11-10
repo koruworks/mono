@@ -163,6 +163,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         at: Timestamp,
     ) -> Result<RemovedWorkspace> {
         let owner = self.workspace_including_deleted(workspace)?.owner;
+        self.require_private_workspace_deletion(workspace)?;
         if let Some(attempt) = removal_attempt {
             self.removal_step(owner, attempt, at)?;
         } else {

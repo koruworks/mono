@@ -230,6 +230,54 @@ impl Backend for SqliteBackend {
         }))
     }
 
+    fn reserve_private_workspace(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<koru_store_core::service::WorkspaceDeletionReservation> {
+        let repo = SqliteWorkspace::prepare_retention_reservation(
+            self.prepare_existing_connection(id, true)?,
+        )?;
+        if !matches!(
+            repo.inspect_retention(id)?,
+            koru_store_core::service::WorkspaceRetentionInspection::Private
+        ) {
+            return Err(koru_store_core::Error::new(
+                koru_store_core::Code::ReadOnly,
+                "shared workspace retained; deletion authority is absent",
+            ));
+        }
+        Ok(koru_store_core::service::WorkspaceDeletionReservation::hold(repo))
+    }
+
+    fn inspect_workspace_retention(
+        &self,
+        id: WorkspaceId,
+    ) -> koru_store_core::service::WorkspaceRetentionInspection {
+        use koru_store_core::service::WorkspaceRetentionInspection;
+        let present = if let Some(memory) = &self.memory {
+            Ok(memory
+                .held
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&id))
+        } else {
+            self.workspace_db(id).try_exists()
+        };
+        match present {
+            Ok(false) => return WorkspaceRetentionInspection::Missing,
+            Err(error) => {
+                return WorkspaceRetentionInspection::Unavailable(koru_store_core::Error::new(
+                    koru_store_core::Code::StorageFailed,
+                    error.to_string(),
+                ));
+            }
+            Ok(true) => {}
+        }
+        self.prepare_existing_reader(id)
+            .and_then(|repo| repo.inspect_retention(id))
+            .unwrap_or_else(WorkspaceRetentionInspection::Unavailable)
+    }
+
     fn inspect_workspace_manifest(
         &self,
         id: WorkspaceId,

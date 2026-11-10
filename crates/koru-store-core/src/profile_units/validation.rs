@@ -30,11 +30,12 @@ pub(super) fn validate(doc: &LoroDoc, unit: ProfileUnitRef) -> Result<Compatibil
     }
     let (roots, keys): (&[&str], &[&str]) = match unit {
         ProfileUnitRef::Identity { .. } => (
-            &["meta"],
+            &["meta", "binding_references"],
             &[
                 "schema_version",
                 "profile_id",
                 "name",
+                "collaboration_display_name",
                 "purpose",
                 "avatar",
                 "icon",
@@ -66,6 +67,18 @@ pub(super) fn validate(doc: &LoroDoc, unit: ProfileUnitRef) -> Result<Compatibil
     allowed_keys(&meta, keys)?;
     match unit {
         ProfileUnitRef::Identity { .. } => {
+            super::binding::validate_history(doc, expected, schema)?;
+            if meta.get("collaboration_display_name").is_some() {
+                let name = string(&meta, "collaboration_display_name")
+                    .ok_or_else(|| corrupt("invalid collaboration display name"))?;
+                if schema < 2
+                    || crate::model::validate_name(name.clone(), "collaboration display name")
+                        .map_err(|_| corrupt("invalid collaboration display name"))?
+                        != name
+                {
+                    return Err(corrupt("invalid collaboration display name"));
+                }
+            }
             for key in ["purpose", "avatar", "icon", "color", "account"] {
                 if meta.get(key).is_some() && string(&meta, key).is_none() {
                     return Err(corrupt("invalid optional identity field"));

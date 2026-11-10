@@ -97,6 +97,7 @@ pub use root_repair::{
 };
 mod profile_projection;
 pub use preparation::{CreateProfileWithWorkspace, CreatedProfile, FirstWorkspace};
+mod profile_identity;
 mod profile_units;
 mod root_sync;
 pub use root_sync::{
@@ -162,8 +163,28 @@ fn history_marker_present<R: WorkspaceRepo>(
     Ok(false)
 }
 
-/// Where a workspace's own storage comes from.
-///
+/// Destructive-action classification, never a read or membership grant.
+pub enum WorkspaceRetentionInspection {
+    Private,
+    Shared,
+    Missing,
+    Unavailable(Error),
+}
+
+/// Owns the backend's destructive-action reservation until drop. It has no
+/// mutation API and is not serializable. SQLite holds BEGIN IMMEDIATE here.
+pub struct WorkspaceDeletionReservation {
+    _guard: Box<dyn Send>,
+}
+
+impl WorkspaceDeletionReservation {
+    pub fn hold(guard: impl Send + 'static) -> Self {
+        Self {
+            _guard: Box::new(guard),
+        }
+    }
+}
+
 /// Owns a private workspace's publication reservation until drop. This grants
 /// no shared access and carries no mutation API. Acquire outside the Store lock.
 pub struct WorkspaceReadReservation {
@@ -204,6 +225,25 @@ pub trait Backend {
     /// operation reserves the writer and verifies private metadata at publication.
     fn prepare_private_workspace_read(&self, _id: WorkspaceId) -> Result<PreparedWorkspaceRead> {
         Err(Error::bare(Code::ReadOnly))
+    }
+
+    /// Destructive-action classification of existing committed storage only.
+    /// It grants no access and must not create, migrate or repair a repository.
+    /// Unsupported/uncertain storage is retained, never presumed private.
+    fn inspect_workspace_retention(&self, _id: WorkspaceId) -> WorkspaceRetentionInspection {
+        WorkspaceRetentionInspection::Unavailable(Error::new(
+            Code::StorageFailed,
+            "workspace retention classification is unavailable",
+        ))
+    }
+
+    /// Classify current storage under a reservation held through lifecycle
+    /// publication. Default refusal is intentional; a stale read is no guard.
+    fn reserve_private_workspace(&self, _id: WorkspaceId) -> Result<WorkspaceDeletionReservation> {
+        Err(Error::new(
+            Code::ReadOnly,
+            "workspace deletion reservation is unavailable",
+        ))
     }
 
     /// Inspect only existing, committed bytes. This must never create storage,

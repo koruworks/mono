@@ -131,6 +131,7 @@ fn embedded_profile_publication_runs_on_the_window_link_with_manage_closed() {
         koru_api_client::CreateProfileWithWorkspace {
             id,
             name: "Owner".into(),
+            collaboration_display_name: None,
             locale: None,
             purpose: None,
             avatar: None,

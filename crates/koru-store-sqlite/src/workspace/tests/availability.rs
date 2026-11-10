@@ -17,6 +17,18 @@ struct Memory(Rc<SqliteBackend>);
 impl Backend for Memory {
     type Workspace = SqliteWorkspace;
     type Blobs = crate::SqliteBlobs;
+    fn inspect_workspace_retention(
+        &self,
+        id: WorkspaceId,
+    ) -> koru_store_core::service::WorkspaceRetentionInspection {
+        self.0.inspect_workspace_retention(id)
+    }
+    fn reserve_private_workspace(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<koru_store_core::service::WorkspaceDeletionReservation> {
+        self.0.reserve_private_workspace(id)
+    }
     fn open_workspace(&self, id: WorkspaceId) -> Result<Self::Workspace> {
         self.0.open_workspace(id)
     }

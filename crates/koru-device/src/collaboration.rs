@@ -10,6 +10,8 @@ use koru_store_core::collaboration::{
 };
 use koru_store_core::{Code, Error, Result, WorkspaceId};
 
+pub mod own_profile;
+
 pub trait TrustedBindings {
     /// Retained authenticated historical key for this exact scoped incarnation.
     /// A current revocation must not erase evidence for earlier signed facts.

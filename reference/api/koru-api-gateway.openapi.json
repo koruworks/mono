@@ -3505,6 +3505,16 @@
         ],
         "type": "string"
       },
+      "CollaborationDisplayName": {
+        "description": "Own-Profile management state, not a signed foreign identity projection.",
+        "properties": {
+          "display_name": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CommandReceipt": {
         "properties": {
           "idempotency_key": {
@@ -3570,6 +3580,19 @@
             "type": "object"
           }
         ]
+      },
+      "ConfirmCollaborationDisplayName": {
+        "additionalProperties": false,
+        "description": "An explicit confirmation; omission/empty text never invents a legacy name.",
+        "properties": {
+          "display_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "display_name"
+        ],
+        "type": "object"
       },
       "ContentEncoding": {
         "description": "How `read` spells the bytes it returns.",
@@ -3821,6 +3844,12 @@
         "properties": {
           "avatar": {
             "default": null,
+            "nullable": true,
+            "type": "string"
+          },
+          "collaboration_display_name": {
+            "default": null,
+            "description": "Confirmed person name from Welcome; independent of the Profile label.",
             "nullable": true,
             "type": "string"
           },
@@ -26202,6 +26231,124 @@
           }
         ],
         "summary": "Set a profile's switcher icon and named colour"
+      }
+    },
+    "/v1/profiles/{id}/collaboration-name": {
+      "get": {
+        "description": "display_name, or null when the legacy Profile has no confirmed name",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationDisplayName"
+                }
+              }
+            },
+            "description": "display_name, or null when the legacy Profile has no confirmed name"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Read the saved person name for an own Profile; not a foreign identity proof"
+      },
+      "put": {
+        "description": "the confirmed display_name; empty or overlong names are refused",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmCollaborationDisplayName"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollaborationDisplayName"
+                }
+              }
+            },
+            "description": "the confirmed display_name; empty or overlong names are refused"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Confirm an own Profile's person name independently of its organizational label"
       }
     },
     "/v1/profiles/{id}/delete": {

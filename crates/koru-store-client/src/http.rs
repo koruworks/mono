@@ -818,6 +818,27 @@ impl Client {
         self.decode(response)
     }
 
+    /// Own-Profile confirmed person name; this grants no collaboration authority.
+    pub fn profile_collaboration_display_name(
+        &self,
+        id: ProfileId,
+    ) -> Result<koru_store_wire::CollaborationDisplayName> {
+        self.get(&format!("/v1/profiles/{id}/collaboration-name"))
+    }
+
+    pub fn confirm_profile_collaboration_display_name(
+        &self,
+        id: ProfileId,
+        display_name: &str,
+    ) -> Result<koru_store_wire::CollaborationDisplayName> {
+        self.put(
+            &format!("/v1/profiles/{id}/collaboration-name"),
+            &koru_store_wire::ConfirmCollaborationDisplayName {
+                display_name: display_name.to_owned(),
+            },
+        )
+    }
+
     pub fn set_profile_appearance(
         &self,
         id: ProfileId,

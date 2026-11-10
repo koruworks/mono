@@ -53,6 +53,7 @@ use crate::state::AppState;
 
 pub mod pins;
 pub(crate) mod profile_deletion;
+pub mod profile_identity;
 pub(crate) mod profile_removal;
 mod replacement;
 pub use replacement::{archive_replacing, delete_replacing, move_replacing};
@@ -141,6 +142,7 @@ pub async fn create_profile_with_workspace(
         &koru_store_core::service::CreateProfileWithWorkspace {
             id: body.id,
             name: body.name,
+            collaboration_display_name: body.collaboration_display_name,
             locale,
             purpose: body.purpose,
             avatar: body.avatar,

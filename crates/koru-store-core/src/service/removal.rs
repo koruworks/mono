@@ -16,6 +16,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         attempt: Option<RemovalAttemptId>,
     ) -> Result<()> {
         let owner = self.workspace_including_deleted(workspace)?.owner;
+        self.require_private_workspace_deletion(workspace)?;
         match attempt {
             Some(attempt) => {
                 let mark = self.profile_removal(owner)?;

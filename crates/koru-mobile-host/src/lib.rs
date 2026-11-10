@@ -2598,6 +2598,7 @@ impl MobileHost {
             Err(_) => {
                 if let Ok(descriptor) = trust.local_descriptor() {
                     self.install_authorization(koru_sync_control::AuthorizationSnapshot {
+                        evidence_fingerprint: [0; 32],
                         session_id: koru_sync_control::ControlSessionId::new(),
                         sequence: 1,
                         local_device: descriptor.device_id,
@@ -2658,6 +2659,9 @@ impl MobileHost {
             })
             .collect::<Vec<_>>();
         self.install_authorization(koru_sync_control::AuthorizationSnapshot {
+            evidence_fingerprint: koru_device::collaboration::own_profile::authority_fingerprint(
+                &view,
+            ),
             session_id: koru_sync_control::ControlSessionId::new(),
             sequence: view.effective_revision.max(1),
             local_device: view.local_device.device_id,
@@ -5953,6 +5957,7 @@ mod tests {
         .await
         .expect("isolated endpoints were not ready");
         a.replace_authorization(koru_sync_control::AuthorizationSnapshot {
+            evidence_fingerprint: [0; 32],
             session_id: koru_sync_control::ControlSessionId::new(),
             sequence: 1,
             local_device: a_id,
@@ -5973,6 +5978,7 @@ mod tests {
             local_build: None,
         });
         b.replace_authorization(koru_sync_control::AuthorizationSnapshot {
+            evidence_fingerprint: [0; 32],
             session_id: koru_sync_control::ControlSessionId::new(),
             sequence: 1,
             local_device: b_id,

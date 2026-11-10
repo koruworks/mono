@@ -6,6 +6,51 @@
 use super::*;
 use crate::collaboration::*;
 
+#[derive(PartialEq)]
+struct ActivationLifecycleBasis {
+    scope: crate::ids::UserScopeId,
+    workspace: WorkspaceId,
+    root: Option<(
+        BTreeMap<crate::ids::DeletionId, crate::root_catalog::DeletionRecord>,
+        BTreeMap<crate::ids::RestoreId, crate::root_catalog::RestoreRecord>,
+        BTreeMap<crate::ids::DeletionId, crate::root_catalog::PurgeRecord>,
+    )>,
+}
+
+fn activation_lifecycle<C: Catalog>(
+    catalog: &C,
+    workspace: WorkspaceId,
+    peer: u64,
+) -> Result<ActivationLifecycleBasis> {
+    let row = catalog
+        .workspace(workspace)?
+        .ok_or_else(|| Error::bare(Code::WorkspaceNotFound))?;
+    if row.deleted_at.is_some() {
+        return Err(Error::bare(Code::WorkspaceNotFound));
+    }
+    let scope = catalog.local_user_scope()?;
+    let address = crate::root_catalog::CatalogUnitRef::Workspace { workspace };
+    let unit = super::root_move::effective_unit::<crate::root_catalog::WorkspaceCatalogUnit>(
+        address,
+        catalog.root_catalog_unit(scope, address)?.as_ref(),
+        catalog.root_catalog_overlay(scope, address)?.as_ref(),
+        peer,
+    )?;
+    let root = unit
+        .map(|unit| {
+            if !unit.is_live() || !unit.compatibility().writable() {
+                return Err(Error::bare(Code::WorkspaceNotFound));
+            }
+            Ok((unit.deletions(), unit.restores(), unit.purged()))
+        })
+        .transpose()?;
+    Ok(ActivationLifecycleBasis {
+        scope,
+        workspace,
+        root,
+    })
+}
+
 impl<C: Catalog, B: Backend> Store<C, B> {
     /// Internal legacy-adapter fence. Only the durable authority receipt marks
     /// sharing; private header text never does. This grants no reader access.
@@ -37,6 +82,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         authority.check_activation(&basis)?;
         authority.check_current(basis.workspace, &basis.actor)?;
         self.workspace(basis.workspace)?;
+        activation_lifecycle(&self.catalog, basis.workspace, self.peer_id)?;
         self.ensure_open(basis.workspace)?;
         let pending: Vec<_> = self.open[&basis.workspace]
             .windows
@@ -87,6 +133,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             authority.check_activation(&genesis.body.basis)?;
             // Recheck lifecycle after the signing wait, before returning a retry.
             self.workspace(workspace)?;
+            activation_lifecycle(&self.catalog, workspace, self.peer_id)?;
             self.open_workspace_state(workspace, false)?;
             if let Some(existing) = self.open[&workspace].repo.shared_activation()? {
                 if existing.genesis != *genesis {
@@ -160,12 +207,23 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     at,
                 ),
             };
+            let lifecycle = activation_lifecycle(&self.catalog, workspace, self.peer_id)?;
+            let catalog = &self.catalog;
+            let peer = self.peer_id;
             result = Some(
                 self.open
                     .get_mut(&workspace)
                     .expect("opened")
                     .repo
-                    .activate_shared(&commit)?,
+                    .activate_shared(&commit, &mut || {
+                        // Fresh catalog reads after SQLite owns the workspace
+                        // write reservation. No Store mutex re-entry or catalog
+                        // writer. Cosmetic placement is not authority input.
+                        if activation_lifecycle(catalog, workspace, peer)? != lifecycle {
+                            return Err(Error::bare(Code::IdempotencyConflict));
+                        }
+                        Ok(())
+                    })?,
             );
             Ok(())
         })?;
