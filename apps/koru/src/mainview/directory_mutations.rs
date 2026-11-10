@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Typed local file prompts, rename receipts, and native-result presentation.
+use super::*;
+use crate::notepad_view::RenameOutcome;
+use koru_api_client::directory_roots::*;
+use koru_core::WorkspaceId;
+use koru_workspace_host::directory_roots::rename::{
+    Mutation, MutationFailure, MutationRequest, MutationResult, remap,
+};
+use std::sync::mpsc::{self, Receiver};
+mod accessibility;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EntryAction {
+    NewFile,
+    NewFolder,
+    Rename,
+}
+struct Draft {
+    workspace: WorkspaceId,
+    request: u64,
+    target: DirectoryTarget,
+    action: EntryAction,
+    identity: Option<String>,
+    subtree: bool,
+    original_name: String,
+    submitted_name: Option<String>,
+    failed: bool,
+}
+struct Inspect {
+    workspace: WorkspaceId,
+    request: u64,
+    target: DirectoryTarget,
+    receive: Receiver<Result<DirectoryEntryInfo, String>>,
+    retry_name: Option<String>,
+}
+struct Rename {
+    operation: u64,
+    source: DirectoryTarget,
+    subtree: bool,
+    captured: std::collections::HashMap<u64, DirectoryTarget>,
+}
+#[derive(Default)]
+pub(super) struct State {
+    origin: Option<uuid::Uuid>,
+    next: u64,
+    draft: Option<Draft>,
+    inspect: Option<Inspect>,
+    pub(super) supported: Option<bool>,
+    capability: Option<Receiver<bool>>,
+    probed: bool,
+    rename: Option<Rename>,
+    pending_error: Option<String>,
+}
+impl State {
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        (self.inspect.is_some() || self.capability.is_some())
+            .then(|| Instant::now() + std::time::Duration::from_millis(30))
+    }
+}
+fn label(key: koru_i18n::Key) -> &'static str {
+    koru_i18n::t(crate::format::lang(), key)
+}
+fn client() -> Result<koru_api_client::Client, String> {
+    if cfg!(test) {
+        return Err(label(koru_i18n::Key::DirectoryUnavailable).into());
+    }
+    match crate::search::gateway_root() {
+        Some(root) => koru_api_client::Client::connect_at_first_party(
+            koru_channel::segment(),
+            root,
+            &[READ_SCOPE, WRITE_SCOPE],
+        ),
+        None => koru_api_client::Client::connect_first_party(
+            koru_channel::segment(),
+            &[READ_SCOPE, WRITE_SCOPE],
+        ),
+    }
+    .map_err(|e| e.to_string())
+}
+fn destination(target: &DirectoryTarget, name: &str, rename: bool) -> Option<DirectoryTarget> {
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.chars().any(|c| matches!(c, '/' | '\\' | '\0'))
+    {
+        return None;
+    }
+    let path = target.relative.to_path_buf().ok()?;
+    let parent = if rename {
+        path.parent()?
+    } else {
+        path.as_path()
+    };
+    Some(DirectoryTarget {
+        root: target.root,
+        relative: DirectoryPath::from_path(&parent.join(name)),
+    })
+}
+impl MainView {
+    pub(super) fn cancel_directory_entry_prompt(&mut self) {
+        self.directory_mutations.draft = None;
+        self.directory_mutations.inspect = None;
+    }
+    pub(super) fn start_directory_entry_prompt(
+        &mut self,
+        target: DirectoryTarget,
+        action: EntryAction,
+    ) {
+        if self.directory_mutations.supported != Some(true) {
+            return;
+        }
+        let Some(workspace) = self.current_workspace() else {
+            return;
+        };
+        let retry_name = self
+            .directory_mutations
+            .draft
+            .as_ref()
+            .filter(|draft| {
+                draft.failed
+                    && draft.workspace == workspace
+                    && draft.target == target
+                    && draft.action == action
+            })
+            .and_then(|draft| draft.submitted_name.clone());
+        self.directory_mutations.pending_error = None;
+        self.directory_mutations
+            .origin
+            .get_or_insert_with(uuid::Uuid::new_v4);
+        self.directory_mutations.next = self
+            .directory_mutations
+            .next
+            .checked_add(1)
+            .expect("directory prompt IDs exhausted");
+        let request = self.directory_mutations.next;
+        if matches!(action, EntryAction::Rename) {
+            let (send, receive) = mpsc::channel();
+            let path = target.clone();
+            if !cfg!(test) {
+                let _ = std::thread::Builder::new()
+                    .name("directory-inspect".into())
+                    .spawn(move || {
+                        let result = client().and_then(|client| {
+                            client
+                                .directory_roots()
+                                .inspect_entry(&path)
+                                .map_err(|e| e.to_string())
+                        });
+                        let _ = send.send(result);
+                    });
+            }
+            self.directory_mutations.inspect = Some(Inspect {
+                workspace,
+                request,
+                target,
+                receive,
+                retry_name,
+            });
+        } else {
+            self.directory_mutations.draft = Some(Draft {
+                workspace,
+                request,
+                target,
+                action,
+                identity: None,
+                subtree: false,
+                original_name: String::new(),
+                submitted_name: None,
+                failed: false,
+            });
+            self.show_directory_name_prompt(retry_name.as_deref().unwrap_or(""));
+        }
+    }
+    fn show_directory_name_prompt(&mut self, seed: &str) {
+        let Some(draft) = &self.directory_mutations.draft else {
+            return;
+        };
+        let purpose = match draft.action {
+            EntryAction::NewFile => new_document::Purpose::DirectoryFile,
+            EntryAction::NewFolder => new_document::Purpose::DirectoryFolder,
+            EntryAction::Rename => new_document::Purpose::DirectoryRename,
+        };
+        self.new_document = Some(new_document::NewDocument::directory(
+            &mut self.engine,
+            purpose,
+            seed,
+        ));
+    }
+    pub(super) fn submit_directory_entry_name(&mut self, name: String) {
+        let Some(draft) = &self.directory_mutations.draft else {
+            return;
+        };
+        if self.current_workspace() != Some(draft.workspace) {
+            self.new_document = None;
+            self.directory_mutations.draft = None;
+            return;
+        }
+        let rename = matches!(draft.action, EntryAction::Rename);
+        if rename && name == draft.original_name {
+            self.new_document = None;
+            self.directory_mutations.draft = None;
+            return;
+        }
+        let Some(target) = destination(&draft.target, &name, rename) else {
+            if let Some(prompt) = &mut self.new_document {
+                prompt.set_hint(Some(label(koru_i18n::Key::DirectoryEntryName).into()));
+            }
+            return;
+        };
+        let mutation = match draft.action {
+            EntryAction::Rename => Mutation::Rename {
+                entry: RenameDirectoryEntry {
+                    source: draft.target.clone(),
+                    destination: target,
+                    expected_identity: draft.identity.clone().expect("inspected before prompt"),
+                },
+                subtree: draft.subtree,
+            },
+            EntryAction::NewFile | EntryAction::NewFolder => {
+                Mutation::Create(CreateDirectoryEntry {
+                    target,
+                    kind: if matches!(draft.action, EntryAction::NewFile) {
+                        DirectoryCreateKind::File
+                    } else {
+                        DirectoryCreateKind::Directory
+                    },
+                })
+            }
+        };
+        let request = MutationRequest {
+            origin: self.directory_mutations.origin.unwrap(),
+            request: draft.request,
+            workspace: draft.workspace,
+            mutation,
+        };
+        if let Some(draft) = &mut self.directory_mutations.draft {
+            draft.submitted_name = Some(name);
+            draft.failed = false;
+        }
+        self.new_document = None;
+        self.ask_pane(PaneRequest::MutateDirectoryEntry(request));
+    }
+    pub(super) fn maintain_directory_mutations(&mut self) -> bool {
+        let mut changed = false;
+        if !self.blockers().is_blocking()
+            && let Some(message) = self.directory_mutations.pending_error.take()
+        {
+            changed |= self.report_error(koru_workspace_host::ErrorReport::new(
+                label(koru_i18n::Key::DirectoryError),
+                message,
+            ));
+        }
+        if !self.directory_mutations.probed
+            && self.current_workspace().is_some()
+            && !self.search_only
+        {
+            self.directory_mutations.probed = true;
+            let (send, receive) = mpsc::channel();
+            if !cfg!(test) {
+                let _ = std::thread::Builder::new()
+                    .name("directory-capability".into())
+                    .spawn(move || {
+                        let _ = send.send(client().is_ok_and(|client| {
+                            client
+                                .capabilities()
+                                .iter()
+                                .any(|cap| cap == "directory-mutations")
+                        }));
+                    });
+            }
+            self.directory_mutations.capability = Some(receive);
+        }
+        if let Some(receive) = &self.directory_mutations.capability {
+            let result = match receive.try_recv() {
+                Ok(value) => Some(value),
+                Err(mpsc::TryRecvError::Disconnected) => Some(false),
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+            if let Some(value) = result {
+                self.directory_mutations.supported = Some(value);
+                self.explore.directory_tree.can_mutate = value;
+                self.directory_mutations.capability = None;
+                changed = true;
+            }
+        }
+        if let Some(pending) = &self.directory_mutations.inspect {
+            let result = match pending.receive.try_recv() {
+                Ok(value) => Some(value),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err(label(koru_i18n::Key::DirectoryUnavailable).into()))
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+            if let Some(result) = result {
+                let pending = self.directory_mutations.inspect.take().unwrap();
+                if self.current_workspace() == Some(pending.workspace)
+                    && self.directory_mutations.next == pending.request
+                    && self.new_document.is_none()
+                    && !self.blockers().is_blocking()
+                {
+                    match result {
+                        Ok(info) => {
+                            let seed = info.entry.name.clone();
+                            self.directory_mutations.draft = Some(Draft {
+                                workspace: pending.workspace,
+                                request: pending.request,
+                                target: DirectoryTarget {
+                                    root: pending.target.root,
+                                    relative: info.entry.relative,
+                                },
+                                action: EntryAction::Rename,
+                                identity: Some(info.identity),
+                                subtree: info.entry.kind == DirectoryEntryKind::Directory,
+                                original_name: seed.clone(),
+                                submitted_name: None,
+                                failed: false,
+                            });
+                            self.show_directory_name_prompt(
+                                pending.retry_name.as_deref().unwrap_or(&seed),
+                            );
+                        }
+                        Err(message) => {
+                            self.report_error(koru_workspace_host::ErrorReport::new(
+                                label(koru_i18n::Key::DirectoryError),
+                                message,
+                            ));
+                        }
+                    }
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+    pub(super) fn prepare_entry_rename(
+        &mut self,
+        operation: u64,
+        source: &DirectoryTarget,
+        subtree: bool,
+        capture: bool,
+    ) -> bool {
+        if self
+            .directory_mutations
+            .rename
+            .as_ref()
+            .is_some_and(|old| old.operation != operation)
+        {
+            return false;
+        }
+        let mut captured = std::collections::HashMap::new();
+        let mut accepted = true;
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                let id = tab.id;
+                if let Some(file) = tab.notepad_view_mut() {
+                    if remap(file.target(), source, source, subtree).is_some() {
+                        accepted &= file.begin_rename(operation);
+                        if capture {
+                            captured.insert(id, file.target().clone());
+                        }
+                    }
+                }
+            }
+        }
+        self.directory_mutations.rename = Some(Rename {
+            operation,
+            source: source.clone(),
+            subtree,
+            captured,
+        });
+        accepted
+    }
+    pub(super) fn join_directory_rename(&self, tab: &mut Tab) {
+        if let (Some(rename), Some(file)) =
+            (&self.directory_mutations.rename, tab.notepad_view_mut())
+        {
+            if remap(
+                file.target(),
+                &rename.source,
+                &rename.source,
+                rename.subtree,
+            )
+            .is_some()
+            {
+                file.begin_rename(rename.operation);
+            }
+        }
+    }
+    pub(super) fn finish_entry_mutation(
+        &mut self,
+        operation: u64,
+        request: &MutationRequest,
+        result: &Result<MutationResult, MutationFailure>,
+    ) {
+        if let (Mutation::Rename { entry, subtree }, Err(failure)) = (&request.mutation, result) {
+            if failure.unconfirmed {
+                self.directory_files
+                    .recents
+                    .forget_entry(&entry.source, *subtree);
+                self.recents_stale = true;
+            }
+        }
+        let matching = self
+            .directory_mutations
+            .rename
+            .as_ref()
+            .is_some_and(|rename| rename.operation == operation);
+        let receipt = matching.then(|| self.directory_mutations.rename.take().unwrap());
+        if let Some(receipt) = receipt {
+            for (_, group) in self.panes.iter_groups_mut() {
+                for tab in group.tabs_mut().iter_mut() {
+                    let id = tab.id;
+                    if let Some(file) = tab.notepad_view_mut() {
+                        let outcome = match result {
+                            Ok(MutationResult::Renamed(renamed)) => {
+                                let target = DirectoryTarget {
+                                    root: renamed.source.root,
+                                    relative: renamed.entry.entry.relative.clone(),
+                                };
+                                if receipt.captured.get(&id) == Some(file.target()) {
+                                    remap(file.target(), &renamed.source, &target, receipt.subtree)
+                                        .map_or(RenameOutcome::Detached, RenameOutcome::Moved)
+                                } else {
+                                    RenameOutcome::Detached
+                                }
+                            }
+                            Err(failure) if failure.unconfirmed => RenameOutcome::Unconfirmed,
+                            _ => RenameOutcome::Unchanged,
+                        };
+                        file.finish_rename(operation, outcome);
+                        if file.target().root == receipt.source.root {
+                            file.request_check();
+                        }
+                        tab.label = file.name().to_owned();
+                    }
+                }
+            }
+        }
+        if let Ok(MutationResult::Renamed(renamed)) = result {
+            let target = DirectoryTarget {
+                root: renamed.source.root,
+                relative: renamed.entry.entry.relative.clone(),
+            };
+            let subtree = matches!(&request.mutation, Mutation::Rename { subtree: true, .. });
+            self.directory_files
+                .recents
+                .remap(&renamed.source, &target, subtree);
+            self.recents_stale = true;
+            self.directory_entry_changed(&renamed.source, Some(&target), subtree);
+        } else if let Mutation::Create(entry) = &request.mutation {
+            if result.is_ok() {
+                self.directory_entry_changed(&entry.target, None, false);
+            }
+        }
+        if self.directory_mutations.origin == Some(request.origin)
+            && self
+                .directory_mutations
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.request == request.request)
+        {
+            match result {
+                Ok(answer) => {
+                    self.directory_mutations.draft = None;
+                    if self.current_workspace() == Some(request.workspace)
+                        && !self.blockers().is_blocking()
+                    {
+                        match answer {
+                            MutationResult::Created(info) => {
+                                let root = match &request.mutation {
+                                    Mutation::Create(entry) => entry.target.root,
+                                    _ => unreachable!(),
+                                };
+                                self.open_directory_search_target(
+                                    request.workspace,
+                                    DirectoryTarget {
+                                        root,
+                                        relative: info.entry.relative.clone(),
+                                    },
+                                    info.entry.kind,
+                                );
+                            }
+                            MutationResult::Renamed(_) => {}
+                        }
+                    }
+                }
+                Err(failure) => {
+                    if let Some(draft) = &mut self.directory_mutations.draft {
+                        draft.failed = true;
+                    }
+                    self.directory_mutations.pending_error = Some(failure.message.clone());
+                }
+            }
+        }
+        self.mark_tab_widths_stale();
+        self.size_visible_groups();
+    }
+}

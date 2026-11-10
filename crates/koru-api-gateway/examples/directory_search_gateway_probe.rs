@@ -223,6 +223,355 @@ fn passed(check: &str) {
     println!("{}", json!({"check":check,"status":"passed"}));
 }
 
+fn local_target(root: DirectoryRootId, relative: &str) -> DirectoryTarget {
+    DirectoryTarget {
+        root,
+        relative: DirectoryPath::from_path(Path::new(relative)),
+    }
+}
+async fn create_item(
+    host: &Host,
+    target: DirectoryTarget,
+    kind: DirectoryCreateKind,
+) -> Result<DirectoryEntryInfo> {
+    Ok(serde_json::from_value(
+        host.ok(
+            "POST",
+            "/v1/directory-roots/create-entry",
+            Some(json!(CreateDirectoryEntry { target, kind })),
+        )
+        .await?,
+    )?)
+}
+async fn inspect_item(host: &Host, target: &DirectoryTarget) -> Result<DirectoryEntryInfo> {
+    Ok(serde_json::from_value(
+        host.ok(
+            "POST",
+            "/v1/directory-roots/inspect-entry",
+            Some(json!(target)),
+        )
+        .await?,
+    )?)
+}
+async fn read_item(host: &Host, target: &DirectoryTarget) -> Result<DirectoryFile> {
+    Ok(serde_json::from_value(
+        host.ok("POST", "/v1/directory-roots/read-file", Some(json!(target)))
+            .await?,
+    )?)
+}
+async fn save_item(
+    host: &Host,
+    target: &DirectoryTarget,
+    baseline: &str,
+    bytes: &[u8],
+) -> Result<DirectoryWriteResult> {
+    Ok(serde_json::from_value(
+        host.ok(
+            "POST",
+            "/v1/directory-roots/save-file",
+            Some(json!(SaveDirectoryFile {
+                target: target.clone(),
+                expected_fingerprint: baseline.into(),
+                bytes: bytes.to_vec(),
+            })),
+        )
+        .await?,
+    )?)
+}
+async fn write_item(host: &Host, target: &DirectoryTarget, bytes: &[u8]) -> Result<DirectoryFile> {
+    let before = read_item(host, target).await?;
+    Ok(save_item(host, target, &before.fingerprint, bytes)
+        .await?
+        .file)
+}
+
+/// No explicit Refresh is called here: successful native operations notify the
+/// existing index worker, and the known directory rename scans its subtree.
+async fn mutation_journey(
+    host: &Host,
+    workspace: WorkspaceId,
+    root: &DirectoryRoot,
+    disk: &Path,
+) -> Result {
+    let folder = local_target(root.id, "i4-old");
+    let source = local_target(root.id, "i4-old/Source日.txt");
+    let denied = local_target(root.id, "i4-denied.txt");
+    let requests = [
+        ("/v1/directory-roots/inspect-entry", json!(&source)),
+        (
+            "/v1/directory-roots/create-entry",
+            json!(CreateDirectoryEntry {
+                target: denied.clone(),
+                kind: DirectoryCreateKind::File
+            }),
+        ),
+        (
+            "/v1/directory-roots/rename-entry",
+            json!(RenameDirectoryEntry {
+                source: source.clone(),
+                destination: denied.clone(),
+                expected_identity: "denied-before-io".into()
+            }),
+        ),
+    ];
+    for admission in [Admission::Ordinary, Admission::Vouched] {
+        let grants = if matches!(admission, Admission::Ordinary) {
+            vec![READ_SCOPE.into(), WRITE_SCOPE.into()]
+        } else {
+            vec![]
+        };
+        let (token, _) =
+            host.state
+                .sessions
+                .mint_admitted("I4 denied probe", &grants, admission, now_millis());
+        for (uri, body) in &requests {
+            assert_eq!(
+                host.call(&token, "POST", uri, Some(body.clone())).await?.0,
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+    let (read_only, _) = host.state.sessions.mint_admitted(
+        "I4 read only",
+        &[READ_SCOPE.into()],
+        Admission::Vouched,
+        now_millis(),
+    );
+    for (uri, body) in &requests[1..] {
+        assert_eq!(
+            host.call(&read_only, "POST", uri, Some(body.clone()))
+                .await?
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert!(!disk.join("i4-denied.txt").exists());
+    let created_folder = create_item(host, folder.clone(), DirectoryCreateKind::Directory).await?;
+    assert_eq!(created_folder.entry.kind, DirectoryEntryKind::Directory);
+    assert!(!created_folder.identity.is_empty());
+    let created_file = create_item(host, source.clone(), DirectoryCreateKind::File).await?;
+    assert_eq!(created_file.entry.bytes, 0);
+    assert!(fs::read(disk.join("i4-old/Source日.txt"))?.is_empty());
+    assert!(fs::read_dir(disk.join("i4-old"))?.count() == 1);
+    assert_eq!(
+        host.call(&read_only, "POST", requests[0].0, Some(json!(&source)))
+            .await?
+            .0,
+        StatusCode::OK
+    );
+    for (target, kind) in [
+        (source.clone(), DirectoryCreateKind::File),
+        (folder.clone(), DirectoryCreateKind::Directory),
+    ] {
+        let (status, failure) = host
+            .call(
+                &host.token,
+                "POST",
+                "/v1/directory-roots/create-entry",
+                Some(json!(CreateDirectoryEntry { target, kind })),
+            )
+            .await?;
+        assert!(status.is_client_error());
+        assert_eq!(failure["code"], "already_exists");
+    }
+    assert!(fs::read(disk.join("i4-old/Source日.txt"))?.is_empty());
+    passed(
+        "I4 inspect requires explicit read admission; create/rename require explicit write; empty creation and collisions preserve existing items",
+    );
+
+    let before = write_item(host, &source, b"i4orbit original file").await?;
+    let inspected = inspect_item(host, &source).await?;
+    let destination = local_target(root.id, "I4-OLD/Renamed日.txt");
+    let receipt: DirectoryRenameResult = serde_json::from_value(
+        host.ok(
+            "POST",
+            "/v1/directory-roots/rename-entry",
+            Some(json!(RenameDirectoryEntry {
+                source: local_target(root.id, "I4-OLD/source日.TXT"),
+                destination,
+                expected_identity: inspected.identity.clone(),
+            })),
+        )
+        .await?,
+    )?;
+    assert_eq!(
+        receipt.source.relative.to_path_buf()?,
+        Path::new("i4-old").join("Source日.txt")
+    );
+    assert_eq!(
+        receipt.entry.entry.relative.to_path_buf()?,
+        Path::new("i4-old").join("Renamed日.txt")
+    );
+    assert_eq!(receipt.entry.identity, inspected.identity);
+    let renamed = DirectoryTarget {
+        root: root.id,
+        relative: receipt.entry.entry.relative.clone(),
+    };
+    let after = read_item(host, &renamed).await?;
+    assert_eq!(after.bytes, before.bytes);
+    assert_eq!(
+        after.fingerprint, before.fingerprint,
+        "a pure rename preserves the original save baseline"
+    );
+    let saved = save_item(
+        host,
+        &renamed,
+        &before.fingerprint,
+        b"i4orbit prior alias update",
+    )
+    .await?;
+    let updated = b"i4orbit updated file";
+    let case_alias = local_target(root.id, "I4-OLD/renamed日.TXT");
+    save_item(host, &case_alias, &saved.file.fingerprint, updated).await?;
+    host.ready(workspace).await?;
+    let alias_hits = host.query(workspace, "i4orbit").await?.hits;
+    assert_eq!(alias_hits.len(), 1);
+    assert_eq!(alias_hits[0].target, renamed);
+    assert_eq!(fs::read(disk.join("i4-old/Renamed日.txt"))?, updated);
+    assert!(!disk.join("i4-old/Source日.txt").exists());
+    passed(
+        "I4 canonical file rename retains native identity and exact save baseline; Save with the original baseline succeeds at the new target",
+    );
+
+    let stale_destination = local_target(root.id, "i4-old/stale.txt");
+    let (status, failure) = host
+        .call(
+            &host.token,
+            "POST",
+            "/v1/directory-roots/rename-entry",
+            Some(json!(RenameDirectoryEntry {
+                source: renamed.clone(),
+                destination: stale_destination,
+                expected_identity: inspected.identity,
+            })),
+        )
+        .await?;
+    assert!(
+        status.is_client_error(),
+        "Save replaced the prior native object, so its old identity must be refused"
+    );
+    assert_eq!(failure["code"], "changed_on_disk");
+    assert!(!disk.join("i4-old/stale.txt").exists());
+    let collision = local_target(root.id, "i4-old/collision.txt");
+    create_item(host, collision.clone(), DirectoryCreateKind::File).await?;
+    write_item(host, &collision, b"i4 collision guard").await?;
+    let current = inspect_item(host, &renamed).await?;
+    let (status, failure) = host
+        .call(
+            &host.token,
+            "POST",
+            "/v1/directory-roots/rename-entry",
+            Some(json!(RenameDirectoryEntry {
+                source: renamed.clone(),
+                destination: collision.clone(),
+                expected_identity: current.identity,
+            })),
+        )
+        .await?;
+    assert!(status.is_client_error());
+    assert_eq!(failure["code"], "already_exists");
+    assert_eq!(fs::read(disk.join("i4-old/Renamed日.txt"))?, updated);
+    assert_eq!(
+        fs::read(disk.join("i4-old/collision.txt"))?,
+        b"i4 collision guard"
+    );
+    passed(
+        "I4 stale rename identity and occupied destination refuse without changing either file's bytes",
+    );
+
+    create_item(
+        host,
+        local_target(root.id, "i4-keep"),
+        DirectoryCreateKind::Directory,
+    )
+    .await?;
+    let keep = local_target(root.id, "i4-keep/keep.txt");
+    create_item(host, keep.clone(), DirectoryCreateKind::File).await?;
+    write_item(host, &keep, b"i4orbit unrelated sibling").await?;
+    create_item(
+        host,
+        local_target(root.id, "i4-old/nested"),
+        DirectoryCreateKind::Directory,
+    )
+    .await?;
+    let leaf = local_target(root.id, "i4-old/nested/leaf.txt");
+    create_item(host, leaf.clone(), DirectoryCreateKind::File).await?;
+    write_item(host, &leaf, b"i4orbit nested descendant").await?;
+    host.ready(workspace).await?;
+    let before_rows = host.stats(workspace).await?.rows;
+    let before_hits = host.query(workspace, "i4orbit").await?.hits;
+    assert_eq!(before_hits.len(), 3);
+    // The renamed prefix changes matching of an ancestor ignore rule. This
+    // uncached descendant must be discovered, not just remapped from cache.
+    fs::write(
+        disk.join(".gitignore"),
+        "ignored.txt\ni4-old/newly-included.txt\n",
+    )?;
+    fs::write(disk.join("i4-old/newly-included.txt"), b"i4freshpolicy")?;
+    assert!(
+        host.query(workspace, "i4freshpolicy")
+            .await?
+            .hits
+            .is_empty()
+    );
+    let folder_info = inspect_item(host, &folder).await?;
+    let rename_started = Instant::now();
+    let receipt: DirectoryRenameResult = serde_json::from_value(
+        host.ok(
+            "POST",
+            "/v1/directory-roots/rename-entry",
+            Some(json!(RenameDirectoryEntry {
+                source: folder.clone(),
+                destination: local_target(root.id, "i4-new"),
+                expected_identity: folder_info.identity,
+            })),
+        )
+        .await?,
+    )?;
+    assert_eq!(receipt.source.relative.to_path_buf()?, Path::new("i4-old"));
+    let final_stats = host.ready(workspace).await?;
+    assert_eq!(
+        final_stats.rows,
+        before_rows + 1,
+        "old subtree rows retire; newly included file contributes one row"
+    );
+    let hits = host.query(workspace, "i4orbit").await?.hits;
+    assert_eq!(hits.len(), 3);
+    assert!(hits.iter().any(|hit| {
+        hit.target
+            .relative
+            .to_path_buf()
+            .is_ok_and(|path| path == Path::new("i4-new").join("nested/leaf.txt"))
+    }));
+    assert!(hits.iter().any(|hit| {
+        hit.target
+            .relative
+            .to_path_buf()
+            .is_ok_and(|path| path == Path::new("i4-keep").join("keep.txt"))
+    }));
+    assert!(hits.iter().all(|hit| {
+        hit.target
+            .relative
+            .to_path_buf()
+            .is_ok_and(|path| !path.starts_with("i4-old"))
+    }));
+    assert!(host.query(workspace, "i4-old").await?.hits.is_empty());
+    assert_eq!(host.query(workspace, "i4freshpolicy").await?.hits.len(), 1);
+    assert_eq!(
+        fs::read(disk.join("i4-keep/keep.txt"))?,
+        b"i4orbit unrelated sibling"
+    );
+    assert_eq!(fs::read(disk.join("i4-new/Renamed日.txt"))?, updated);
+    println!(
+        "{}",
+        json!({"known_directory_rename_index_ms":rename_started.elapsed().as_millis(),"rows_before":before_rows,"rows_after":final_stats.rows})
+    );
+    passed(
+        "I4 known directory rename updates descendant body/name paths and newly included files without Refresh; old rows retire and unrelated sibling results/bytes survive",
+    );
+    Ok(())
+}
+
 async fn journey(root: &Path) -> Result {
     let a = root.join("alpha");
     let b = root.join("beta");
@@ -437,6 +786,8 @@ async fn journey(root: &Path) -> Result {
     passed(
         "fresh ignore checks suppress cached hits immediately; refresh reconciles external rename without stale-path revival",
     );
+
+    mutation_journey(&host, wa, &ra, &a).await?;
 
     let bulk = a.join("bulk");
     fs::create_dir(&bulk)?;

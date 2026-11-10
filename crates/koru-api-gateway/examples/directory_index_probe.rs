@@ -63,6 +63,130 @@ fn main() {
         blocked_by: None,
     };
     let relative = |path: &str| DirectoryPath::from_path(Path::new(path));
+    fs::create_dir(root_path.join("ActualParent")).unwrap();
+    fs::create_dir(root_path.join("ActualParent/NestedCase")).unwrap();
+    fs::write(
+        root_path.join("ActualParent/NestedCase/Visible.txt"),
+        b"visible",
+    )
+    .unwrap();
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let raw_name = std::ffi::OsString::from_wide(&[0x61, 0xd800, 0x62]);
+        fs::write(
+            root_path.join("ActualParent/NestedCase").join(&raw_name),
+            b"raw",
+        )
+        .unwrap();
+        let canonical = port
+            .entries(&root, &relative("ActualParent/NestedCase"))
+            .unwrap();
+        let alias = port
+            .entries(&root, &relative("actualparent/nestedcase"))
+            .unwrap();
+        let paths = |listing: DirectoryListing| {
+            listing
+                .entries
+                .into_iter()
+                .map(|entry| entry.relative)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paths(canonical), paths(alias.clone()));
+        assert!(alias.entries.iter().any(|entry| entry.relative
+            == DirectoryPath::from_path(
+                &Path::new("ActualParent").join("NestedCase").join(&raw_name)
+            )));
+        assert!(alias.entries.iter().any(|entry| {
+            entry.relative
+                == DirectoryPath::from_path(
+                    &Path::new("ActualParent")
+                        .join("NestedCase")
+                        .join("Visible.txt"),
+                )
+        }));
+    }
+    assert_eq!(
+        port.entries(&root, &relative("ActualParent/NestedCase/Visible.txt"))
+            .unwrap_err()
+            .code,
+        "directory_unavailable"
+    );
+    fs::create_dir(root_path.join("BlockedCase")).unwrap();
+    fs::write(root_path.join("BlockedCase/Child.txt"), b"excluded child").unwrap();
+    fs::write(root_path.join("SecretCase.txt"), b"excluded file").unwrap();
+    let secret = port.read_file(&root, &relative("SecretCase.txt")).unwrap();
+    let child = port
+        .read_file(&root, &relative("BlockedCase/Child.txt"))
+        .unwrap();
+    fs::write(
+        root_path.join(".gitignore"),
+        b"BlockedCase/\nSecretCase.txt\n",
+    )
+    .unwrap();
+    assert_eq!(
+        port.entries(&root, &relative("blockedcase"))
+            .unwrap_err()
+            .code,
+        "not_found"
+    );
+    println!("canonical_listing_aliases=passed canonical_ignore=passed file_parent_refused=passed");
+    for (name, fingerprint, save_error) in [
+        ("secretcase.TXT", secret.fingerprint, "changed_on_disk"),
+        ("blockedcase/child.TXT", child.fingerprint, "not_found"),
+    ] {
+        let aliased = relative(name);
+        assert_eq!(
+            port.read_file(&root, &aliased).unwrap_err().code,
+            "not_found"
+        );
+        assert_eq!(
+            port.check_file(&root, &aliased).unwrap_err().code,
+            "not_found"
+        );
+        assert_eq!(
+            port.read_index_text(&root, &aliased).unwrap_err().code,
+            "not_found"
+        );
+        assert_eq!(
+            port.index_revision(&root, &aliased).unwrap_err().code,
+            "not_found"
+        );
+        assert_eq!(
+            port.save_file(
+                &root,
+                &SaveDirectoryFile {
+                    target: DirectoryTarget {
+                        root: root.id,
+                        relative: aliased
+                    },
+                    expected_fingerprint: fingerprint,
+                    bytes: b"must not be written".to_vec(),
+                }
+            )
+            .unwrap_err()
+            .code,
+            save_error
+        );
+    }
+    assert_eq!(
+        fs::read(root_path.join("SecretCase.txt")).unwrap(),
+        b"excluded file"
+    );
+    assert_eq!(
+        fs::read(root_path.join("BlockedCase/Child.txt")).unwrap(),
+        b"excluded child"
+    );
+    let included = relative("actualparent/nestedcase/visible.TXT");
+    assert_eq!(port.read_file(&root, &included).unwrap().bytes, b"visible");
+    assert_eq!(port.check_file(&root, &included).unwrap().bytes, b"visible");
+    assert_eq!(
+        port.read_index_text(&root, &included)
+            .unwrap()
+            .unwrap()
+            .bytes,
+        b"visible"
+    );
+    println!("direct_alias_inclusion_read_check_index_save=passed included_alias_reads=passed");
     let budget = directory_fs::indexing::MAX_INDEX_BYTES as usize;
     let mut rows = Vec::new();
     for (name, size, expected) in [
@@ -214,6 +338,10 @@ fn main() {
                         .code,
                     "unsupported_file"
                 );
+                assert_eq!(
+                    port.external_path(&root, &relative(link)).unwrap(),
+                    DirectoryPath::from_path(&root_path.canonicalize().unwrap().join(link))
+                );
                 links_verified += 1;
             }
             Err(error) => println!("pending_{link}={error}"),
@@ -224,7 +352,9 @@ fn main() {
         "timings":rows,"symlink_cases_verified":links_verified,
         "checks":["raw UTF-8/BOM","extensionless Unicode","no editor line limit","binary name-only",
             "dotfile exclusion","missing explicit error","escape refusal","ignore change before publication",
-            "metadata change before publication","deny write/delete while reading"],
+            "metadata change before publication","deny write/delete while reading",
+            "canonical listing aliases and raw UTF-16","canonical ignored file/ancestor aliases refused for read/check/index/save",
+            "included aliases remain readable","file-as-directory refusal","final links retain Open-in-app path"],
         "provider_no_hydration":"pending real-provider human proof; no provider configuration changed"
     });
     fs::write(

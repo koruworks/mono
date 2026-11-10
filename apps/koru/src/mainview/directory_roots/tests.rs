@@ -51,6 +51,68 @@ fn root_menu_is_keyboard_accessible_and_emits_only_typed_removal() {
 }
 
 #[test]
+fn create_actions_require_mutation_capability_and_reuse_the_name_prompt() {
+    use super::super::directory_mutations::EntryAction;
+    let (mut view, _) = crate::mainview::harness::container();
+    let mut root = state();
+    root.root.workspace = store_id(view.current_workspace().unwrap());
+    let item = target(root.root.id, Path::new(""));
+    view.directory_ui.snapshot = Some(DirectoryRootsSnapshot {
+        revision: 1,
+        roots: vec![root],
+    });
+    view.refresh_directory_tree();
+    view.directory_mutations.supported = Some(false);
+    view.open_directory_entry_menu(item.clone(), (1., 1.));
+    assert!(
+        !view
+            .directory_ui
+            .chooser
+            .as_ref()
+            .unwrap()
+            .menu
+            .items()
+            .iter()
+            .any(|row| matches!(row.selection, Selection::Entry(..)))
+    );
+    view.cancel_directory_launch();
+    view.directory_mutations.supported = Some(true);
+    view.open_directory_entry_menu(item.clone(), (1., 1.));
+    let index = view
+        .directory_ui
+        .chooser
+        .as_ref()
+        .unwrap()
+        .menu
+        .items()
+        .iter()
+        .position(|row| matches!(row.selection, Selection::Entry(_, EntryAction::NewFile)))
+        .unwrap();
+    view.apply_directory_selection(index);
+    assert_eq!(
+        view.new_document.as_ref().unwrap().purpose(),
+        super::super::new_document::Purpose::DirectoryFile
+    );
+    view.submit_directory_entry_name("note.txt".into());
+    let Some(PaneRequest::MutateDirectoryEntry(request)) = view.pane_requests.pop_back() else {
+        panic!("typed create");
+    };
+    let koru_workspace_host::directory_roots::rename::Mutation::Create(create) = request.mutation
+    else {
+        panic!("create");
+    };
+    assert_eq!(create.target.root, item.root);
+    assert_eq!(
+        create.kind,
+        koru_api_client::directory_roots::DirectoryCreateKind::File
+    );
+    assert_eq!(
+        create.target.relative,
+        DirectoryPath::from_path(Path::new("note.txt"))
+    );
+}
+
+#[test]
 fn same_named_roots_have_distinct_path_qualified_labels() {
     let (mut view, _) = crate::mainview::harness::container();
     let mut first = state();

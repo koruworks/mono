@@ -4,8 +4,10 @@
 //! worker; this view owns only text, selection and explicit-save state.
 
 pub(crate) mod accessibility;
+mod rename;
 mod state;
 mod text_access;
+pub use rename::RenameOutcome;
 use state::{ReadDecision, SaveState};
 pub use state::{ReadIntent, ReadTicket};
 
@@ -81,6 +83,8 @@ pub struct NotepadView {
     engine: TextEngine,
     status: FileStatus,
     root_removed: bool,
+    target_unconfirmed: bool,
+    rename: Option<rename::Pending>,
     next_request: u64,
     pending_read: Option<ReadTicket>,
     pending_copy: Option<u64>,
@@ -142,6 +146,8 @@ impl NotepadView {
             engine,
             status: FileStatus::Loading,
             root_removed: false,
+            target_unconfirmed: false,
+            rename: None,
             next_request: 0,
             pending_read: None,
             pending_copy: None,
@@ -200,6 +206,9 @@ impl NotepadView {
     pub fn requires_close_guard(&self) -> bool {
         self.is_dirty() || self.is_saving()
     }
+    pub fn can_restore_target(&self) -> bool {
+        !self.root_removed && !self.target_unconfirmed
+    }
     pub fn is_dragging(&self) -> bool {
         self.dragging
     }
@@ -249,7 +258,7 @@ impl NotepadView {
     }
 
     pub fn focus_editor(&mut self) {
-        self.focus_action = if self.buffer.is_some() || self.root_removed {
+        self.focus_action = if self.buffer.is_some() || self.root_removed || self.is_renaming() {
             None
         } else {
             Some(Action::Reload)
@@ -257,13 +266,16 @@ impl NotepadView {
     }
 
     fn enabled(&self, action: Action) -> bool {
+        if self.is_renaming() {
+            return false;
+        }
         match action {
             Action::Save => {
                 self.status == FileStatus::Ready && self.is_dirty() && !self.is_saving()
             }
             Action::Reload => !self.root_removed && !self.is_saving(),
             Action::SaveCopy => self.buffer.is_some() && self.pending_copy.is_none(),
-            Action::OpenInApp => !self.root_removed,
+            Action::OpenInApp => !self.root_removed && !self.target_unconfirmed,
         }
     }
 
@@ -319,6 +331,7 @@ impl NotepadView {
 
     pub fn request_save(&mut self) {
         if self.root_removed
+            || self.target_unconfirmed
             || self.status != FileStatus::Ready
             || !self.is_dirty()
             || self.is_saving()
@@ -332,20 +345,26 @@ impl NotepadView {
                 if !b.saved.begin_save(id, b.editor.raw_text()) {
                     return;
                 }
-                self.notice = None;
-                self.requests.push(NotepadRequest::Save {
+                let request = NotepadRequest::Save {
                     request_id: id,
                     target: self.target.clone(),
                     expected_fingerprint: b.saved.fingerprint.clone(),
                     bytes,
-                });
+                };
+                if let Some(rename) = &mut self.rename {
+                    rename.queued_save = Some(request);
+                    self.notice = Some(label(koru_i18n::Key::DirectoryRenaming).into());
+                } else {
+                    self.notice = None;
+                    self.requests.push(request);
+                }
             }
             Err(_) => self.notice = Some(label(koru_i18n::Key::DirectoryEditLimit).into()),
         }
     }
 
     pub fn request_save_copy(&mut self) {
-        if self.buffer.is_none() || self.pending_copy.is_some() {
+        if self.buffer.is_none() || self.pending_copy.is_some() || self.is_renaming() {
             return;
         }
         let id = self.request_id();
@@ -431,7 +450,7 @@ impl NotepadView {
     }
 
     pub fn request_check(&mut self) {
-        if self.root_removed {
+        if self.root_removed || self.target_unconfirmed || self.is_renaming() {
             return;
         }
         // Repeated focus events coalesce, but never delay editing.
@@ -441,7 +460,7 @@ impl NotepadView {
     }
 
     pub fn request_reload(&mut self, discard_changes: bool) {
-        if self.root_removed {
+        if self.root_removed || self.is_renaming() {
             return;
         }
         if self.is_saving() {
@@ -455,6 +474,7 @@ impl NotepadView {
     }
 
     pub fn root_removed(&mut self) {
+        self.abandon_rename();
         self.root_removed = true;
         self.pending_read = None;
         self.requests.retain(|request| {
@@ -590,6 +610,7 @@ impl NotepadView {
     }
 
     fn install(&mut self, source: FileText, fingerprint: String) {
+        self.target_unconfirmed = false;
         self.layout_revision = self.layout_revision.wrapping_add(1);
         if let Some(b) = &mut self.buffer {
             b.editor.set_text(&mut self.engine, source.text());

@@ -13,12 +13,19 @@ struct FakeFs {
     listing_calls: AtomicUsize,
     after_read: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     after_revision: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    identities: Mutex<HashMap<DirectoryPath, String>>,
+    listed_paths: Mutex<Vec<DirectoryPath>>,
+    aliases: Mutex<HashMap<DirectoryPath, DirectoryPath>>,
 }
 fn relative(path: &str) -> DirectoryPath {
     DirectoryPath::from_path(Path::new(path))
 }
 impl FakeFs {
     fn add(&self, path: &str, kind: DirectoryEntryKind, local: bool, body: &str) {
+        self.identities
+            .lock()
+            .unwrap()
+            .insert(relative(path), format!("object:{path}"));
         let native = Path::new(path);
         let parent = DirectoryPath::from_path(native.parent().unwrap_or(Path::new("")));
         self.listings
@@ -49,6 +56,33 @@ impl FakeFs {
     }
 }
 impl DirectoryFs for FakeFs {
+    fn inspect_entry(
+        &self,
+        root: &DirectoryRoot,
+        path: &DirectoryPath,
+    ) -> DirectoryResult<DirectoryEntryInfo> {
+        let mut canonical = path.clone();
+        if let DirectoryPath::WindowsWide(units) = &mut canonical {
+            for unit in units {
+                if *unit == 92 {
+                    *unit = 47;
+                }
+            }
+        }
+        let path = &canonical;
+        self.external_path(root, path)?;
+        let entry = self
+            .listings
+            .lock()
+            .unwrap()
+            .values()
+            .flatten()
+            .find(|entry| entry.relative == *path)
+            .cloned()
+            .ok_or_else(|| DirectoryError::new("not_found", "fixture"))?;
+        let identity = self.identities.lock().unwrap().get(path).cloned().unwrap();
+        Ok(DirectoryEntryInfo { entry, identity })
+    }
     fn external_path(
         &self,
         _: &DirectoryRoot,
@@ -56,6 +90,9 @@ impl DirectoryFs for FakeFs {
     ) -> DirectoryResult<DirectoryPath> {
         if self.unavailable.load(Ordering::Relaxed) || self.hidden.lock().unwrap().contains(path) {
             return Err(DirectoryError::new("not_found", "fixture"));
+        }
+        if let Some(canonical) = self.aliases.lock().unwrap().get(path) {
+            return Ok(canonical.clone());
         }
         if path == &relative("")
             || self
@@ -90,13 +127,19 @@ impl DirectoryFs for FakeFs {
         path: &DirectoryPath,
     ) -> DirectoryResult<DirectoryListing> {
         self.listing_calls.fetch_add(1, Ordering::Relaxed);
+        self.listed_paths.lock().unwrap().push(path.clone());
         self.external_path(root, path)?;
         self.listings
             .lock()
             .unwrap()
             .get(path)
             .cloned()
-            .map(|entries| DirectoryListing { entries })
+            .map(|entries| DirectoryListing {
+                entries: entries
+                    .into_iter()
+                    .filter(|entry| !self.hidden.lock().unwrap().contains(&entry.relative))
+                    .collect(),
+            })
             .ok_or_else(|| DirectoryError::new("directory_unavailable", "fixture"))
     }
     fn read_file(&self, _: &DirectoryRoot, _: &DirectoryPath) -> DirectoryResult<DirectoryFile> {
@@ -216,10 +259,143 @@ fn drain(service: &DirectorySearchService) {
             let Some(id) = queue.order.pop_front() else {
                 break;
             };
-            queue.jobs.remove(&id).unwrap()
+            let job = queue.jobs.remove(&id).unwrap();
+            queue.running.insert(id);
+            queue.running_work.insert(id, job.work.clone());
+            job
         };
         service.shared.perform(job);
     }
+}
+
+#[path = "tests/renames.rs"]
+mod rename_tests;
+
+#[cfg(windows)]
+#[test]
+fn slash_observation_matches_canonical_windows_entry_and_missing_alias_evicts_it() {
+    let (service, fs, root, lookup) = setup();
+    fs.add("folder", DirectoryEntryKind::Directory, true, "");
+    fs.add("folder\\file.txt", DirectoryEntryKind::File, true, "needle");
+    service
+        .refresh(snapshot(&root), root.workspace, lookup.clone())
+        .unwrap();
+    drain(&service);
+    fs.bodies
+        .lock()
+        .unwrap()
+        .insert(relative("folder\\file.txt"), b"updated needle".to_vec());
+    service.observe(
+        root.clone(),
+        vec![relative("folder/file.txt")],
+        lookup.clone(),
+    );
+    drain(&service);
+    assert_eq!(
+        query(&service, &root, lookup.clone(), "updated").hits.len(),
+        1
+    );
+    assert_eq!(
+        service.statuses(root.workspace).unwrap()[0].phase,
+        DirectoryIndexPhase::Ready
+    );
+    fs.listings
+        .lock()
+        .unwrap()
+        .get_mut(&relative("folder"))
+        .unwrap()
+        .clear();
+    service.observe(root.clone(), vec![relative("folder/file.txt")], lookup);
+    drain(&service);
+    assert!(
+        service
+            .shared
+            .reader
+            .lock()
+            .unwrap()
+            .query(root.workspace, "updated", 10)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+}
+
+#[test]
+fn unmatched_existing_spelling_is_incomplete_not_a_deletion_signal() {
+    let (service, fs, root, lookup) = setup();
+    fs.add("Exact.txt", DirectoryEntryKind::File, true, "needle");
+    service
+        .refresh(snapshot(&root), root.workspace, lookup.clone())
+        .unwrap();
+    drain(&service);
+    fs.aliases
+        .lock()
+        .unwrap()
+        .insert(relative("exact.txt"), relative("Exact.txt"));
+    service.observe(root.clone(), vec![relative("exact.txt")], lookup.clone());
+    drain(&service);
+    assert_eq!(
+        service.statuses(root.workspace).unwrap()[0].phase,
+        DirectoryIndexPhase::Failed
+    );
+    assert_eq!(query(&service, &root, lookup, "needle").hits.len(), 1);
+    assert_eq!(
+        service
+            .shared
+            .reader
+            .lock()
+            .unwrap()
+            .stats()
+            .unwrap()
+            .published_entries,
+        1
+    );
+}
+
+#[test]
+fn canonical_metadata_address_resolves_alias_without_casefold_or_second_listing() {
+    let (service, fs, mut root, _) = setup();
+    let base = if cfg!(windows) {
+        Path::new("C:/fixture")
+    } else {
+        Path::new("/fixture")
+    };
+    root.path = DirectoryPath::from_path(base);
+    let current = root.clone();
+    let lookup: RootLookup = Arc::new(move |_| Ok(current.clone()));
+    service.reconcile(snapshot(&root)).unwrap();
+    fs.add("Exact.txt", DirectoryEntryKind::File, true, "needle");
+    service
+        .refresh(snapshot(&root), root.workspace, lookup.clone())
+        .unwrap();
+    drain(&service);
+    fs.aliases.lock().unwrap().insert(
+        relative("exact.txt"),
+        DirectoryPath::from_path(&base.join("Exact.txt")),
+    );
+    fs.bodies
+        .lock()
+        .unwrap()
+        .insert(relative("Exact.txt"), b"updated needle".to_vec());
+    fs.listing_calls.store(0, Ordering::Relaxed);
+    service.observe(root.clone(), vec![relative("exact.txt")], lookup.clone());
+    drain(&service);
+    assert_eq!(fs.listing_calls.load(Ordering::Relaxed), 1);
+    let page = query(&service, &root, lookup, "updated");
+    assert_eq!(page.hits.len(), 1);
+    assert_eq!(page.hits[0].target.relative, relative("Exact.txt"));
+    assert_eq!(page.roots[0].phase, DirectoryIndexPhase::Ready);
+    assert_eq!(
+        service
+            .shared
+            .reader
+            .lock()
+            .unwrap()
+            .stats()
+            .unwrap()
+            .published_entries,
+        1
+    );
 }
 fn query(
     service: &DirectorySearchService,

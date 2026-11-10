@@ -142,7 +142,8 @@ impl MainView {
         relative: DirectoryPath,
     ) -> Tab {
         let target = DirectoryTarget { root, relative };
-        let tab = Tab::notepad(NotepadView::loading(target.clone(), file_name(&target)));
+        let mut tab = Tab::notepad(NotepadView::loading(target.clone(), file_name(&target)));
+        self.join_directory_rename(&mut tab);
         self.directory_files.restored.push(tab.id);
         tab
     }
@@ -173,7 +174,8 @@ impl MainView {
             self.select(index);
             return true;
         }
-        let tab = Tab::notepad(NotepadView::loading(target.clone(), file_name(&target)));
+        let mut tab = Tab::notepad(NotepadView::loading(target.clone(), file_name(&target)));
+        self.join_directory_rename(&mut tab);
         self.directory_files.explicit_loads.insert(tab.id);
         self.tabs_mut().push(tab);
         self.slides_mut().clear();

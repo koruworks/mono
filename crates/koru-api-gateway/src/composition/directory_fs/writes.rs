@@ -9,11 +9,11 @@ use super::*;
 use std::sync::Mutex;
 
 #[path = "writes/handles.rs"]
-mod handles;
+pub(super) mod handles;
 #[path = "writes/staging.rs"]
 mod staging;
 
-static WRITER: Mutex<()> = Mutex::new(());
+pub(super) static WRITER: Mutex<()> = Mutex::new(());
 
 pub(crate) struct Saved {
     pub file: DirectoryFile,
@@ -276,7 +276,7 @@ pub(crate) fn copy_observed(
 }
 
 #[cfg(windows)]
-fn invalid_new_name(name: &std::ffi::OsStr) -> bool {
+pub(super) fn invalid_new_name(name: &std::ffi::OsStr) -> bool {
     use std::os::windows::ffi::OsStrExt;
     let units: Vec<_> = name.encode_wide().collect();
     unsafe_windows_component(name)

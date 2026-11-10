@@ -23,7 +23,7 @@ pub(super) fn open_original(_path: &Path) -> DirectoryResult<File> {
 }
 
 #[cfg(windows)]
-pub(super) fn rename_exclusive(file: &File, destination: &Path) -> DirectoryResult<()> {
+pub(in super::super) fn rename_exclusive(file: &File, destination: &Path) -> DirectoryResult<()> {
     use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
@@ -76,7 +76,7 @@ pub(super) fn rename_exclusive(file: &File, destination: &Path) -> DirectoryResu
 }
 
 #[cfg(not(windows))]
-pub(super) fn rename_exclusive(_file: &File, _destination: &Path) -> DirectoryResult<()> {
+pub(in super::super) fn rename_exclusive(_file: &File, _destination: &Path) -> DirectoryResult<()> {
     Err(unavailable())
 }
 

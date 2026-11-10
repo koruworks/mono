@@ -10,6 +10,7 @@ pub const READ_SCOPE: &str = "directory_roots.read";
 pub const WRITE_SCOPE: &str = "directory_roots.write";
 pub const CAPABILITY: &str = "directory-roots";
 pub const SEARCH_CAPABILITY: &str = "directory-search";
+pub const MUTATION_CAPABILITY: &str = "directory-mutations";
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct AttachDirectory {
@@ -86,6 +87,42 @@ pub struct DirectoryWriteResult {
     /// Original recovery files deliberately retained after Save, or candidates
     /// retained after an ambiguous native outcome. No automatic pruning.
     pub recovery_paths: Vec<DirectoryPath>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectoryCreateKind {
+    File,
+    Directory,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CreateDirectoryEntry {
+    pub target: DirectoryTarget,
+    pub kind: DirectoryCreateKind,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DirectoryEntryInfo {
+    pub entry: DirectoryEntry,
+    /// Native object identity used to reject a replaced rename source.
+    pub identity: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RenameDirectoryEntry {
+    pub source: DirectoryTarget,
+    /// A new basename in the same root and containing folder.
+    pub destination: DirectoryTarget,
+    pub expected_identity: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DirectoryRenameResult {
+    /// Canonical pre-rename spelling observed from the held native object.
+    pub source: DirectoryTarget,
+    /// Canonical acknowledged destination and the same native object identity.
+    pub entry: DirectoryEntryInfo,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

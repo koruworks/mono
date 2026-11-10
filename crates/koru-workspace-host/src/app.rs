@@ -7,6 +7,7 @@
 //! knows what a row is.
 
 mod delegate_folder;
+mod directory_mutations;
 mod directory_navigation;
 mod directory_removal;
 mod inspector_window;
@@ -2568,6 +2569,7 @@ struct App<H: Host> {
     profile_opening: Option<profile_switch::Opening>,
     pending_runtime_transition: Option<crate::RuntimeTransition>,
     directory_removal: directory_removal::State,
+    directory_mutations: directory_mutations::State,
     pending_connected_profile_creation: Option<PendingConnectedProfileCreation>,
     embedded_profile_restore_tx: mpsc::Sender<EmbeddedProfileRestore>,
     embedded_profile_restore_rx: mpsc::Receiver<EmbeddedProfileRestore>,
@@ -5850,6 +5852,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             profile_opening: None,
             pending_runtime_transition: None,
             directory_removal: directory_removal::State::default(),
+            directory_mutations: directory_mutations::State::default(),
             pending_connected_profile_creation: None,
             embedded_profile_restore_tx,
             embedded_profile_restore_rx,
@@ -7431,6 +7434,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     /// Open a window showing `editor`, and return its id.
     fn open_pane(&mut self, event_loop: &ActiveEventLoop, mut view: H::V, title: &str) -> WindowId {
+        if let Some((operation, source, subtree)) = self.directory_mutations.rename() {
+            view.prepare_directory_rename(operation, source, subtree, false);
+        }
         // No OS titlebar: the view draws the caption row itself, so the tabs can
         // share it with the window buttons.
         //
@@ -9495,48 +9501,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             } => {
                 self.request_directory_removal(source, workspace, root, expected_revision);
             }
+            PaneRequest::MutateDirectoryEntry(request) => self.mutate_directory_entry(request),
             PaneRequest::ResumeRuntimeTransition(target) => {
-                if self.pending_runtime_transition == Some(target) {
-                    match target {
-                        crate::RuntimeTransition::RemoveDirectoryRoot { operation, root } => {
-                            self.resume_directory_removal(operation, root);
-                        }
-                        crate::RuntimeTransition::Workspace(workspace) => {
-                            self.switch_workspace(workspace)
-                        }
-                        crate::RuntimeTransition::Profile {
-                            profile,
-                            workspace,
-                            persist_outgoing,
-                        } => {
-                            self.switch_profile_inner(profile, workspace, persist_outgoing);
-                        }
-                        crate::RuntimeTransition::Quit => self.deliberate_exit(event_loop, false),
-                        crate::RuntimeTransition::Relaunch => {
-                            self.deliberate_exit(event_loop, true)
-                        }
-                        crate::RuntimeTransition::ArchiveWorkspace {
-                            workspace,
-                            archived,
-                        } => self.archive_workspace(workspace, archived),
-                        crate::RuntimeTransition::DeleteWorkspace(workspace) => {
-                            self.delete_workspace_confirmed(workspace)
-                        }
-                        crate::RuntimeTransition::NativeNavigation(intent) => {
-                            self.resume_native_navigation(intent, event_loop)
-                        }
-                        crate::RuntimeTransition::ProfileLanding { workspace, attempt } => {
-                            self.land_in_profile_workspace(workspace, attempt)
-                        }
-                        crate::RuntimeTransition::RetiredWorkspace { profile, workspace } => {
-                            if self.runtime.profile.id() == Some(profile)
-                                && self.runtime.current == workspace
-                            {
-                                self.leave_retired_workspace();
-                            }
-                        }
-                    }
-                }
+                self.resume_runtime_transition(target, event_loop)
             }
             PaneRequest::CancelRuntimeTransition(target) => {
                 if self.pending_runtime_transition == Some(target) {
@@ -14068,6 +14035,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// No window is replaced until every view has approved its exact buffer
     /// revisions. A view resumes this operation after its asynchronous saves.
     fn defer_runtime_transition(&mut self, target: crate::RuntimeTransition) -> bool {
+        if self
+            .directory_mutations
+            .defer_transition(target, &mut self.pending_runtime_transition)
+        {
+            return true;
+        }
         for pane in self.panes.values_mut() {
             if pane.view.request_runtime_transition(target) {
                 self.pending_runtime_transition = Some(target);
@@ -14078,6 +14051,53 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
         self.pending_runtime_transition = None;
         false
+    }
+
+    fn resume_runtime_transition(
+        &mut self,
+        target: crate::RuntimeTransition,
+        event_loop: &ActiveEventLoop,
+    ) {
+        if self.pending_runtime_transition != Some(target) {
+            return;
+        }
+        match target {
+            crate::RuntimeTransition::CloseWindow(window) => {
+                self.pending_runtime_transition = None;
+                if self.panes.contains_key(&window) {
+                    self.initiate_close(event_loop, window);
+                }
+            }
+            crate::RuntimeTransition::RemoveDirectoryRoot { operation, root } => {
+                self.resume_directory_removal(operation, root)
+            }
+            crate::RuntimeTransition::Workspace(workspace) => self.switch_workspace(workspace),
+            crate::RuntimeTransition::Profile {
+                profile,
+                workspace,
+                persist_outgoing,
+            } => self.switch_profile_inner(profile, workspace, persist_outgoing),
+            crate::RuntimeTransition::Quit => self.deliberate_exit(event_loop, false),
+            crate::RuntimeTransition::Relaunch => self.deliberate_exit(event_loop, true),
+            crate::RuntimeTransition::ArchiveWorkspace {
+                workspace,
+                archived,
+            } => self.archive_workspace(workspace, archived),
+            crate::RuntimeTransition::DeleteWorkspace(workspace) => {
+                self.delete_workspace_confirmed(workspace)
+            }
+            crate::RuntimeTransition::NativeNavigation(intent) => {
+                self.resume_native_navigation(intent, event_loop)
+            }
+            crate::RuntimeTransition::ProfileLanding { workspace, attempt } => {
+                self.land_in_profile_workspace(workspace, attempt)
+            }
+            crate::RuntimeTransition::RetiredWorkspace { profile, workspace } => {
+                if self.runtime.profile.id() == Some(profile) && self.runtime.current == workspace {
+                    self.leave_retired_workspace();
+                }
+            }
+        }
     }
 
     fn deliberate_exit(&mut self, event_loop: &ActiveEventLoop, relaunch: bool) {
@@ -14803,6 +14823,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn close_pane(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        if self.panes.len() == 1
+            && self.directory_mutations.defer_transition(
+                crate::RuntimeTransition::CloseWindow(id),
+                &mut self.pending_runtime_transition,
+            )
+        {
+            return;
+        }
         self.profile_waits.leave(id);
         if self
             .panes
@@ -14865,6 +14893,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// and the honest thing to tell the agent is that this build was declined
     /// rather than to close over the top of the answer.
     fn close_for_update(&mut self, event_loop: &ActiveEventLoop) {
+        if self.directory_mutations.rename().is_some() {
+            self.host.update_close_refused();
+            return;
+        }
         self.closing_for_update = true;
         let ids: Vec<WindowId> = self.panes.keys().copied().collect();
         let asked = ids.len();
@@ -14890,6 +14922,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// points (the ✕ the view drew, and the OS's `CloseRequested`) both come
     /// here, so the dialog is shown either way.
     fn initiate_close(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        if self.panes.len() == 1
+            && self.directory_mutations.defer_transition(
+                crate::RuntimeTransition::CloseWindow(id),
+                &mut self.pending_runtime_transition,
+            )
+        {
+            return;
+        }
         // Before the veto question, deliberately: whether the window survives
         // or not, nothing may commit into a document somebody is closing.
         if self.dictation_pane == Some(id) {
@@ -19456,6 +19496,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _phase = timing::Watch::start("maintenance.poll_settings");
             self.poll_settings();
             self.poll_directory_removal();
+            self.poll_directory_mutations(event_loop);
         }
         // After the poll, whichever way it returned: an answer that changed
         // nothing still ends the wait, or a default-configured install would
@@ -19605,7 +19646,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         if let Some(due) = self.runtime.workspace.next_due() {
             deadline = deadline.min(due);
         }
-        if self.directory_removal.running() {
+        if self.directory_removal.running() || self.directory_mutations.running() {
             deadline = deadline.min(now + Duration::from_millis(30));
         }
         if let Some(due) = self.import_cancel_hide_due {

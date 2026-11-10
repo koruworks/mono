@@ -79,6 +79,7 @@ mod delegate;
 pub(crate) mod dictation;
 mod directory_file_close;
 mod directory_files;
+mod directory_mutations;
 mod directory_removal;
 mod directory_roots;
 mod document_appearance;
@@ -902,6 +903,7 @@ pub struct MainView {
     directory_ui: directory_roots::DirectoryUi,
     directory_files: directory_files::DirectoryFiles,
     directory_removal: directory_removal::State,
+    directory_mutations: directory_mutations::State,
     directory_file_close: directory_file_close::DirectoryFileClose,
     /// The terminal font picker, and whose font it is choosing.
     font_picker: Option<font_picker::Open>,
@@ -1941,6 +1943,7 @@ impl MainView {
             directory_ui: directory_roots::DirectoryUi::default(),
             directory_files: directory_files::DirectoryFiles::default(),
             directory_removal: directory_removal::State::default(),
+            directory_mutations: directory_mutations::State::default(),
             directory_file_close: directory_file_close::DirectoryFileClose::default(),
             font_picker: None,
             actor: None,
@@ -3624,7 +3627,26 @@ impl MainView {
         match action {
             NewDocumentAction::Keep => true,
             NewDocumentAction::Cancel => {
+                if matches!(
+                    purpose,
+                    PromptPurpose::DirectoryFile
+                        | PromptPurpose::DirectoryFolder
+                        | PromptPurpose::DirectoryRename
+                ) {
+                    self.cancel_directory_entry_prompt();
+                }
                 self.new_document = None;
+                true
+            }
+            NewDocumentAction::CreateDocument(name)
+                if matches!(
+                    purpose,
+                    PromptPurpose::DirectoryFile
+                        | PromptPurpose::DirectoryFolder
+                        | PromptPurpose::DirectoryRename
+                ) =>
+            {
+                self.submit_directory_entry_name(name);
                 true
             }
             // The Agents tree's asks: the committed name becomes a typed
@@ -12420,6 +12442,27 @@ impl View for MainView {
         self.begin_directory_launch(path)
     }
 
+    fn prepare_directory_rename(
+        &mut self,
+        operation: u64,
+        source: &koru_api_client::directory_roots::DirectoryTarget,
+        subtree: bool,
+        capture: bool,
+    ) -> bool {
+        self.prepare_entry_rename(operation, source, subtree, capture)
+    }
+    fn directory_mutation_finished(
+        &mut self,
+        operation: u64,
+        request: &koru_workspace_host::directory_roots::rename::MutationRequest,
+        result: &Result<
+            koru_workspace_host::directory_roots::rename::MutationResult,
+            koru_workspace_host::directory_roots::rename::MutationFailure,
+        >,
+    ) {
+        self.finish_entry_mutation(operation, request, result);
+    }
+
     fn directory_copy_chosen(
         &mut self,
         tab: u64,
@@ -15042,6 +15085,7 @@ impl View for MainView {
         [
             self.directory_ui.deadline(),
             self.directory_files.deadline(),
+            self.directory_mutations.deadline(),
             self.file_preview
                 .as_ref()
                 .and_then(file_preview::FilePreview::maintenance_deadline),

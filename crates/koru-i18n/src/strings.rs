@@ -67,6 +67,17 @@ impl Row {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 #[repr(usize)]
 pub enum Key {
+    DirectoryRenaming,
+    DirectoryRenameBusy,
+    DirectoryRenameUnconfirmed,
+    DirectoryRenamedElsewhere,
+    DirectoryNewFile,
+    DirectoryNewFolder,
+    DirectoryRenameEntry,
+    DirectoryEntryName,
+    DirectoryMutationUnavailable,
+    DirectoryMutationBusy,
+    DirectoryEntryHint,
     DirectoryRemove,
     DirectoryRemoveHint,
     DirectoryRemovalBusy,
@@ -3242,7 +3253,18 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2285] = [
+    pub const ALL: [Key; 2296] = [
+        Key::DirectoryRenaming,
+        Key::DirectoryRenameBusy,
+        Key::DirectoryRenameUnconfirmed,
+        Key::DirectoryRenamedElsewhere,
+        Key::DirectoryNewFile,
+        Key::DirectoryNewFolder,
+        Key::DirectoryRenameEntry,
+        Key::DirectoryEntryName,
+        Key::DirectoryMutationUnavailable,
+        Key::DirectoryMutationBusy,
+        Key::DirectoryEntryHint,
         Key::DirectoryRemove,
         Key::DirectoryRemoveHint,
         Key::DirectoryRemovalBusy,
@@ -5541,6 +5563,17 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
 /// The table.
 #[rustfmt::skip]
 pub const ROWS: &[Row] = &[
+    Row {key:Key::DirectoryRenaming,en:"Renaming… You can keep editing.",es:"Cambiando el nombre… Puedes seguir editando.",pt_br:"Renomeando… Você pode continuar editando.",de:"Wird umbenannt… Sie können weiter bearbeiten.",fr:"Renommage… Vous pouvez continuer à modifier.",ar:"جارٍ تغيير الاسم… يمكنك متابعة التحرير.",zh_hans:"正在重命名…你可以继续编辑。",ja:"名前を変更中…編集は続けられます。"},
+    Row {key:Key::DirectoryRenameBusy,en:"Wait for the current save to finish, then try renaming again.",es:"Espera a que termine el guardado y vuelve a cambiar el nombre.",pt_br:"Aguarde o salvamento terminar e tente renomear novamente.",de:"Warten Sie, bis das Speichern abgeschlossen ist, und versuchen Sie es erneut.",fr:"Attendez la fin de l’enregistrement, puis réessayez de renommer.",ar:"انتظر انتهاء الحفظ ثم حاول تغيير الاسم مجددًا.",zh_hans:"请等待当前保存完成后再尝试重命名。",ja:"保存が完了してから、もう一度名前を変更してください。"},
+    Row {key:Key::DirectoryRenameUnconfirmed,en:"The rename could not be confirmed. Your edits are kept here; save a copy to keep them elsewhere.",es:"No se pudo confirmar el cambio de nombre. Tus cambios siguen aquí; guarda una copia en otro lugar.",pt_br:"Não foi possível confirmar a renomeação. Suas edições continuam aqui; salve uma cópia em outro local.",de:"Die Umbenennung konnte nicht bestätigt werden. Ihre Änderungen bleiben hier; speichern Sie eine Kopie an einem anderen Ort.",fr:"Le renommage n’a pas pu être confirmé. Vos modifications sont conservées ici ; enregistrez une copie ailleurs.",ar:"تعذر تأكيد تغيير الاسم. تعديلاتك محفوظة هنا؛ احفظ نسخة في مكان آخر.",zh_hans:"无法确认重命名。你的编辑保留在此处；请另存副本。",ja:"名前の変更を確認できませんでした。編集内容はここに保持されています。別の場所にコピーを保存してください。"},
+    Row {key:Key::DirectoryRenamedElsewhere,en:"This file was renamed while this tab was opening. Your edits are kept here; use Save a copy.",es:"El archivo cambió de nombre al abrir esta pestaña. Tus cambios siguen aquí; usa Guardar una copia.",pt_br:"O arquivo foi renomeado durante a abertura desta aba. Suas edições continuam aqui; use Salvar uma cópia.",de:"Diese Datei wurde beim Öffnen des Tabs umbenannt. Ihre Änderungen bleiben hier; speichern Sie eine Kopie.",fr:"Ce fichier a été renommé pendant l’ouverture de cet onglet. Vos modifications sont conservées ici ; enregistrez une copie.",ar:"تغير اسم الملف أثناء فتح هذا التبويب. تعديلاتك محفوظة هنا؛ استخدم حفظ نسخة.",zh_hans:"打开此标签页时文件已被重命名。你的编辑保留在此处；请保存副本。",ja:"このタブを開く間にファイル名が変更されました。編集内容はここに保持されています。コピーを保存してください。"},
+    Row {key:Key::DirectoryNewFile,en:"New file",es:"Nuevo archivo",pt_br:"Novo arquivo",de:"Neue Datei",fr:"Nouveau fichier",ar:"ملف جديد",zh_hans:"新建文件",ja:"新しいファイル"},
+    Row {key:Key::DirectoryNewFolder,en:"New folder",es:"Nueva carpeta",pt_br:"Nova pasta",de:"Neuer Ordner",fr:"Nouveau dossier",ar:"مجلد جديد",zh_hans:"新建文件夹",ja:"新しいフォルダー"},
+    Row {key:Key::DirectoryRenameEntry,en:"Rename",es:"Cambiar nombre",pt_br:"Renomear",de:"Umbenennen",fr:"Renommer",ar:"تغيير الاسم",zh_hans:"重命名",ja:"名前を変更"},
+    Row {key:Key::DirectoryEntryName,en:"File or folder name",es:"Nombre del archivo o carpeta",pt_br:"Nome do arquivo ou pasta",de:"Datei- oder Ordnername",fr:"Nom du fichier ou du dossier",ar:"اسم الملف أو المجلد",zh_hans:"文件或文件夹名称",ja:"ファイルまたはフォルダー名"},
+    Row {key:Key::DirectoryMutationUnavailable,en:"Creating and renaming local files is unavailable on this connection.",es:"No se pueden crear archivos locales ni cambiarles el nombre en esta conexión.",pt_br:"Não é possível criar ou renomear arquivos locais nesta conexão.",de:"Lokale Dateien können über diese Verbindung nicht erstellt oder umbenannt werden.",fr:"La création et le renommage de fichiers locaux sont indisponibles sur cette connexion.",ar:"إنشاء الملفات المحلية وتغيير أسمائها غير متاحين عبر هذا الاتصال.",zh_hans:"此连接无法创建或重命名本地文件。",ja:"この接続ではローカルファイルの作成や名前の変更はできません。"},
+    Row {key:Key::DirectoryMutationBusy,en:"Wait for the current folder operation to finish, then try again.",es:"Espera a que termine la operación de carpeta y vuelve a intentarlo.",pt_br:"Aguarde a operação de pasta terminar e tente novamente.",de:"Warten Sie, bis der aktuelle Ordnervorgang abgeschlossen ist, und versuchen Sie es erneut.",fr:"Attendez la fin de l’opération en cours, puis réessayez.",ar:"انتظر انتهاء عملية المجلد الحالية ثم حاول مجددًا.",zh_hans:"请等待当前文件夹操作完成后再试。",ja:"現在のフォルダー操作が完了してから、もう一度お試しください。"},
+    Row {key:Key::DirectoryEntryHint,en:"Enter to confirm · Esc to cancel",es:"Intro para confirmar · Esc para cancelar",pt_br:"Enter para confirmar · Esc para cancelar",de:"Eingabetaste zum Bestätigen · Esc zum Abbrechen",fr:"Entrée pour confirmer · Échap pour annuler",ar:"Enter للتأكيد · Esc للإلغاء",zh_hans:"Enter 确认 · Esc 取消",ja:"Enter で確定 · Esc でキャンセル"},
     Row { key: Key::DirectoryRemove, en: "Remove from workspace", es: "Quitar del espacio de trabajo", pt_br: "Remover do espaço de trabalho", de: "Aus Arbeitsbereich entfernen", fr: "Retirer de l’espace de travail", ar: "إزالة من مساحة العمل", zh_hans: "从工作区移除", ja: "ワークスペースから削除" },
     Row { key: Key::DirectoryRemoveHint, en: "Files stay on this device", es: "Los archivos permanecen en este dispositivo", pt_br: "Os arquivos permanecem neste dispositivo", de: "Dateien bleiben auf diesem Gerät", fr: "Les fichiers restent sur cet appareil", ar: "تبقى الملفات على هذا الجهاز", zh_hans: "文件仍保留在此设备上", ja: "ファイルはこのデバイスに残ります" },
     Row { key: Key::DirectoryRemovalBusy, en: "A folder is being removed. Try again when it finishes.", es: "Se está quitando una carpeta. Vuelve a intentarlo cuando termine.", pt_br: "Uma pasta está sendo removida. Tente novamente quando terminar.", de: "Ein Ordner wird entfernt. Versuche es danach erneut.", fr: "Un dossier est en cours de retrait. Réessayez ensuite.", ar: "تجري إزالة مجلد. حاول مجددًا عند الانتهاء.", zh_hans: "正在移除文件夹。完成后请重试。", ja: "フォルダーを削除中です。完了後にもう一度お試しください。" },

@@ -22,6 +22,7 @@
 
 use crate::directory_roots::session::{FileTabRef, RecentFiles};
 mod directory_cleanup;
+mod directory_rename;
 use koru_settings::FontSetting;
 use koru_store_core::directory_roots::{DirectoryPath, DirectoryRootId};
 use std::fs;

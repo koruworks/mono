@@ -7,9 +7,11 @@
 
 mod paths;
 mod query;
+mod scoped;
 mod storage;
 mod types;
 
+pub use paths::{replace_prefix, within as path_within};
 pub use storage::DirectoryIndex;
 pub use types::*;
 

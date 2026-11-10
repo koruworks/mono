@@ -31,6 +31,15 @@ pub trait DirectorySearch: Send + Sync {
     /// Incremental observations from opened/checked files and visible folders.
     /// The callback must return promptly; physical work belongs in its queue.
     fn observe(&self, root: DirectoryRoot, paths: Vec<DirectoryPath>, lookup: RootLookup);
+    /// Acknowledged native rename, delivered in mutation order. The native
+    /// service overrides this with scoped subtree work for directory receipts.
+    fn renamed(&self, root: DirectoryRoot, receipt: DirectoryRenameResult, lookup: RootLookup) {
+        self.observe(
+            root,
+            vec![receipt.source.relative, receipt.entry.entry.relative],
+            lookup,
+        );
+    }
     fn reconcile(&self, snapshot: DirectoryRootsSnapshot) -> DirectoryResult<()>;
 }
 

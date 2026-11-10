@@ -31,6 +31,7 @@ pub struct Row {
 }
 
 pub struct Tree {
+    pub can_mutate: bool,
     pub enabled: bool,
     pub available: bool,
     pub rows: Vec<Row>,
@@ -44,6 +45,7 @@ pub struct Tree {
 impl Default for Tree {
     fn default() -> Self {
         Self {
+            can_mutate: false,
             enabled: false,
             available: false,
             rows: Vec::new(),
@@ -118,7 +120,7 @@ impl Tree {
     }
     pub fn root_menu(&self, band: Rect) -> Option<Action> {
         let row = self.rows.get(self.list.selected.checked_sub(1)?)?;
-        if row.depth != 0 || row.kind != DirectoryEntryKind::Directory {
+        if row.depth != 0 && !(self.can_mutate && row.available) {
             return None;
         }
         let rect = self.row_rect(band, self.list.selected);

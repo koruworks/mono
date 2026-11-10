@@ -99,8 +99,45 @@ impl RecentFiles {
         self.0.retain(|file| file.root != root);
     }
 
+    pub fn remap(
+        &mut self,
+        source: &koru_api_client::directory_roots::DirectoryTarget,
+        destination: &koru_api_client::directory_roots::DirectoryTarget,
+        subtree: bool,
+    ) {
+        let mut seen = std::collections::HashSet::new();
+        for file in &mut self.0 {
+            let target = koru_api_client::directory_roots::DirectoryTarget {
+                root: file.root,
+                relative: file.relative_path.clone(),
+            };
+            if let Some(mapped) = super::rename::remap(&target, source, destination, subtree) {
+                file.relative_path = mapped.relative;
+            }
+        }
+        self.0.retain(|file| seen.insert(file.clone()));
+    }
+
     pub fn retain_known_roots(&mut self, mut known: impl FnMut(DirectoryRootId) -> bool) {
         self.0.retain(|file| known(file.root));
+    }
+    pub fn forget_entry(
+        &mut self,
+        source: &koru_api_client::directory_roots::DirectoryTarget,
+        subtree: bool,
+    ) {
+        self.0.retain(|file| {
+            super::rename::remap(
+                &koru_api_client::directory_roots::DirectoryTarget {
+                    root: file.root,
+                    relative: file.relative_path.clone(),
+                },
+                source,
+                source,
+                subtree,
+            )
+            .is_none()
+        });
     }
 
     pub fn to_storage(&self) -> String {

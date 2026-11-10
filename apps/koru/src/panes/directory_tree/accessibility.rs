@@ -61,7 +61,7 @@ impl Tree {
             if self.action(index + 1).is_some() {
                 node = node.with_action(A11yAction::Click);
             }
-            if row.depth == 0 && row.kind == DirectoryEntryKind::Directory {
+            if row.depth == 0 || (self.can_mutate && row.available) {
                 node = node.with_action(A11yAction::ShowContextMenu);
             }
             if row.available && row.kind == DirectoryEntryKind::Directory {
@@ -94,6 +94,7 @@ impl Tree {
     }
     pub(crate) fn revise(&self, rev: &mut Revision) {
         rev.bool(self.enabled)
+            .bool(self.can_mutate)
             .bool(self.available)
             .bool(self.focused)
             .u64(self.list.selected as u64)

@@ -1029,6 +1029,29 @@ pub trait View {
     /// Withdraw all revision-scoped approvals when any window cancels leaving.
     fn cancel_runtime_transition(&mut self) {}
 
+    /// Install a write barrier before a native rename. New panes do not join
+    /// the captured receipt. Returning false refuses dispatch, never typing.
+    fn prepare_directory_rename(
+        &mut self,
+        _operation: u64,
+        _source: &koru_api_client::directory_roots::DirectoryTarget,
+        _subtree: bool,
+        _capture: bool,
+    ) -> bool {
+        true
+    }
+
+    fn directory_mutation_finished(
+        &mut self,
+        _operation: u64,
+        _request: &directory_roots::rename::MutationRequest,
+        _result: &Result<
+            directory_roots::rename::MutationResult,
+            directory_roots::rename::MutationFailure,
+        >,
+    ) {
+    }
+
     /// Capture exact file revisions after all windows have approved removal.
     fn prepare_directory_removal(
         &mut self,
@@ -2530,6 +2553,8 @@ impl RecordingEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeTransition {
+    /// A last-window close delayed by a native rename, retaining tray behavior.
+    CloseWindow(winit::window::WindowId),
     RemoveDirectoryRoot {
         operation: u64,
         root: koru_api_client::directory_roots::DirectoryRootId,
@@ -2562,6 +2587,7 @@ pub enum RuntimeTransition {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PaneRequest {
+    MutateDirectoryEntry(directory_roots::rename::MutationRequest),
     RemoveDirectoryRoot {
         workspace: WorkspaceId,
         root: koru_api_client::directory_roots::DirectoryRootId,
@@ -3165,6 +3191,7 @@ impl PaneRequest {
             Self::NewWorkspaceIn(..) => "request.new_workspace_in",
             Self::CreateDocument { .. } => "request.create_document",
             Self::RenameDocument { .. } => "request.rename_document",
+            Self::MutateDirectoryEntry(..) => "request.mutate_directory_entry",
             Self::CreateDocumentIn { .. } => "request.create_document_in",
             Self::CreateCanvas(..) => "request.create_canvas",
             Self::CopyDocument { .. } => "request.copy_document",

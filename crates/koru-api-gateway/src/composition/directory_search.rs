@@ -13,6 +13,8 @@ use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard},
 };
 
+#[path = "directory_search/renames.rs"]
+mod renames;
 #[cfg(test)]
 #[path = "directory_search/tests.rs"]
 mod tests;
@@ -56,6 +58,7 @@ fn absent(error: &DirectoryError) -> bool {
 enum Work {
     Full,
     Paths(HashSet<DirectoryPath>),
+    Renames(renames::Changes),
 }
 #[derive(Clone)]
 struct Job {
@@ -73,6 +76,8 @@ struct Queue {
     jobs: HashMap<DirectoryRootId, Job>,
     order: VecDeque<DirectoryRootId>,
     running: HashSet<DirectoryRootId>,
+    running_work: HashMap<DirectoryRootId, Work>,
+    next_rename: u64,
     outcomes: HashMap<DirectoryRootId, (DirectoryIndexPhase, Option<String>)>,
     needs_refresh: HashSet<DirectoryRootId>,
 }
@@ -106,7 +111,12 @@ impl DirectorySearchService {
             .map_err(error)?;
         Ok(Self { shared })
     }
-    fn enqueue(&self, root: DirectoryRoot, work: Work, lookup: RootLookup) -> DirectoryResult<()> {
+    fn enqueue(
+        &self,
+        root: DirectoryRoot,
+        mut work: Work,
+        lookup: RootLookup,
+    ) -> DirectoryResult<()> {
         let mut queue = lock(&self.shared.queue)?;
         if queue.stopped {
             return Err(error("The local index worker has stopped"));
@@ -125,35 +135,31 @@ impl DirectorySearchService {
         if matches!(work, Work::Full) && queue.running.contains(&root.id) {
             *queue.versions.entry(root.id).or_default() += 1;
         }
+        if let Work::Renames(changes) = &mut work {
+            if queue.running.contains(&root.id) {
+                *queue.versions.entry(root.id).or_default() += 1;
+                match queue.running_work.get(&root.id).cloned() {
+                    Some(Work::Full) | None => changes.interrupted = true,
+                    Some(running) => {
+                        if renames::merge(&mut work, running) {
+                            queue.needs_refresh.insert(root.id);
+                        }
+                    }
+                }
+            }
+        }
         let version = *queue.versions.entry(root.id).or_default();
         if let Some(job) = queue.jobs.get_mut(&root.id) {
             job.version = version;
-            match (&mut job.work, work) {
-                (Work::Full, _) => (),
-                (current, Work::Full) => *current = Work::Full,
-                (Work::Paths(current), Work::Paths(paths)) => {
-                    let mut overflow = false;
-                    for path in paths {
-                        if current.len() < MAX_OBSERVED_PATHS || current.contains(&path) {
-                            current.insert(path);
-                        } else {
-                            overflow = true;
-                        }
-                    }
-                    if overflow {
-                        queue.needs_refresh.insert(root.id);
-                        queue.outcomes.insert(
-                            root.id,
-                            (
-                                DirectoryIndexPhase::Failed,
-                                Some(
-                                    "Some file updates could not be queued; refresh local files."
-                                        .into(),
-                                ),
-                            ),
-                        );
-                    }
-                }
+            if renames::merge(&mut job.work, work) {
+                queue.needs_refresh.insert(root.id);
+                queue.outcomes.insert(
+                    root.id,
+                    (
+                        DirectoryIndexPhase::Failed,
+                        Some("Some file updates could not be queued; refresh local files.".into()),
+                    ),
+                );
             }
             return Ok(());
         }
@@ -225,6 +231,8 @@ impl DirectorySearchService {
                     .unwrap_or((fallback, None));
                 if root.scanning || phase == DirectoryIndexPhase::Indexing {
                     phase = DirectoryIndexPhase::Indexing;
+                } else if root.incomplete && phase == DirectoryIndexPhase::Ready {
+                    phase = DirectoryIndexPhase::Failed;
                 }
                 DirectoryIndexStatus {
                     root: root.root,
@@ -341,6 +349,7 @@ impl DirectorySearch for DirectorySearchService {
             queue.order.retain(|queued| *queued != id);
             queue.outcomes.remove(&id);
             queue.needs_refresh.remove(&id);
+            queue.running_work.remove(&id);
         }
         let db = lock(&self.shared.db)?;
         db.reconcile_roots(
@@ -409,6 +418,55 @@ impl DirectorySearch for DirectorySearchService {
                     (
                         DirectoryIndexPhase::Failed,
                         Some("Some file updates could not be queued; refresh local files.".into()),
+                    ),
+                );
+            }
+        }
+    }
+    fn renamed(&self, root: DirectoryRoot, receipt: DirectoryRenameResult, lookup: RootLookup) {
+        if receipt.source.root != root.id {
+            return;
+        }
+        if receipt.entry.entry.kind != DirectoryEntryKind::Directory {
+            self.observe(
+                root,
+                vec![receipt.source.relative, receipt.entry.entry.relative],
+                lookup,
+            );
+            return;
+        }
+        let order = match lock(&self.shared.queue) {
+            Ok(mut queue) => {
+                queue
+                    .bindings
+                    .entry(root.id)
+                    .or_insert_with(|| DirectoryRootState {
+                        root: root.clone(),
+                        status: DirectoryRootStatus::Active,
+                    });
+                queue.next_rename = queue
+                    .next_rename
+                    .checked_add(1)
+                    .expect("rename queue order exhausted");
+                queue.next_rename
+            }
+            Err(_) => return,
+        };
+        let id = root.id;
+        let work = Work::Renames(renames::Changes {
+            events: vec![(order, receipt)],
+            ..Default::default()
+        });
+        if self.enqueue(root, work, lookup).is_err() {
+            if let Ok(mut queue) = self.shared.queue.lock() {
+                queue.needs_refresh.insert(id);
+                queue.outcomes.insert(
+                    id,
+                    (
+                        DirectoryIndexPhase::Failed,
+                        Some(
+                            "The renamed folder could not be indexed; refresh local files.".into(),
+                        ),
                     ),
                 );
             }

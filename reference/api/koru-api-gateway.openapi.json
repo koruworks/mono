@@ -3843,6 +3843,21 @@
         ],
         "type": "object"
       },
+      "CreateDirectoryEntry": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DirectoryCreateKind"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DirectoryTarget"
+          }
+        },
+        "required": [
+          "target",
+          "kind"
+        ],
+        "type": "object"
+      },
       "CreateFamilyRequest": {
         "description": "`POST /v1/artifacts/families`. The id is the caller's, so a retried\ncreation is refused as a duplicate rather than made twice.",
         "properties": {
@@ -4492,6 +4507,13 @@
         ],
         "type": "string"
       },
+      "DirectoryCreateKind": {
+        "enum": [
+          "file",
+          "directory"
+        ],
+        "type": "string"
+      },
       "DirectoryEntry": {
         "properties": {
           "bytes": {
@@ -4519,6 +4541,22 @@
           "kind",
           "bytes",
           "locally_available"
+        ],
+        "type": "object"
+      },
+      "DirectoryEntryInfo": {
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/DirectoryEntry"
+          },
+          "identity": {
+            "description": "Native object identity used to reject a replaced rename source.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry",
+          "identity"
         ],
         "type": "object"
       },
@@ -4686,6 +4724,31 @@
             "type": "object"
           }
         ]
+      },
+      "DirectoryRenameResult": {
+        "properties": {
+          "entry": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DirectoryEntryInfo"
+              }
+            ],
+            "description": "Canonical acknowledged destination and the same native object identity."
+          },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DirectoryTarget"
+              }
+            ],
+            "description": "Canonical pre-rename spelling observed from the held native object."
+          }
+        },
+        "required": [
+          "source",
+          "entry"
+        ],
+        "type": "object"
       },
       "DirectoryRoot": {
         "properties": {
@@ -11526,6 +11589,30 @@
         },
         "required": [
           "chat"
+        ],
+        "type": "object"
+      },
+      "RenameDirectoryEntry": {
+        "properties": {
+          "destination": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DirectoryTarget"
+              }
+            ],
+            "description": "A new basename in the same root and containing folder."
+          },
+          "expected_identity": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/DirectoryTarget"
+          }
+        },
+        "required": [
+          "source",
+          "destination",
+          "expected_identity"
         ],
         "type": "object"
       },
@@ -26156,6 +26243,55 @@
         "summary": "Create a new included file exclusively; requires directory read and write access"
       }
     },
+    "/v1/directory-roots/create-entry": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_create_entry",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDirectoryEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryEntryInfo"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read",
+              "directory_roots.write"
+            ]
+          }
+        ],
+        "summary": "Create an empty included file or folder exclusively; requires directory read and write access"
+      }
+    },
     "/v1/directory-roots/entries": {
       "post": {
         "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
@@ -26298,6 +26434,54 @@
           }
         ],
         "summary": "Read local index row count, cache bytes including sidecars, and scan progress"
+      }
+    },
+    "/v1/directory-roots/inspect-entry": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_inspect_entry",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectoryTarget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryEntryInfo"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read"
+            ]
+          }
+        ],
+        "summary": "Inspect an included local item's native identity before renaming"
       }
     },
     "/v1/directory-roots/read-file": {
@@ -26446,6 +26630,55 @@
           }
         ],
         "summary": "Remove a directory binding without changing its files"
+      }
+    },
+    "/v1/directory-roots/rename-entry": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_rename_entry",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameDirectoryEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryRenameResult"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read",
+              "directory_roots.write"
+            ]
+          }
+        ],
+        "summary": "Rename the reviewed native object in its current folder without replacing another item; requires directory read and write access"
       }
     },
     "/v1/directory-roots/resolve": {

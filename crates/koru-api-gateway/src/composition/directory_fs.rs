@@ -20,6 +20,11 @@ pub(super) mod indexing;
 #[path = "directory_fs/reparse.rs"]
 mod reparse;
 use reparse::{linked_handle, linked_path};
+#[path = "directory_fs/paths.rs"]
+mod paths;
+use paths::held_path;
+#[path = "directory_fs/mutations.rs"]
+pub(super) mod mutations;
 #[path = "directory_fs/writes.rs"]
 pub(super) mod writes;
 const MAX_TEXT_BYTES: u64 = 64 * 1024;
@@ -358,6 +363,16 @@ fn checked(
     // A rename between the first identity read and taking the guards is a
     // refusal; all subsequent path operations refer to the held directory.
     root_path(root)?;
+    let root_guard = guards.last().ok_or_else(|| {
+        DirectoryError::new("directory_root_unavailable", "The root could not be held")
+    })?;
+    if file_identity(root_guard)? != root.identity.object_key {
+        return Err(DirectoryError::new(
+            "directory_root_unavailable",
+            "The root changed while opening",
+        ));
+    }
+    current = held_path(root_guard)?;
     let relative = path(relative)?;
     let components: Vec<_> = relative.components().collect();
     if components
@@ -382,15 +397,25 @@ fn checked(
     let mut rules = Rules(Vec::new());
     for (index, component) in components.iter().enumerate() {
         rules.add(&current)?;
-        current.push(component.as_os_str());
-        let meta = fs::symlink_metadata(&current).map_err(io_error)?;
-        if rules.excluded(&current, meta.is_dir()) {
+        // Resolve spelling through the no-follow metadata handle before
+        // matching case-sensitive ignore rules or descending. Opening by an
+        // alias must never give a different inclusion decision or index key.
+        let object = paths::metadata_handle(&current.join(component.as_os_str()))?;
+        let meta = object.metadata().map_err(io_error)?;
+        let canonical = held_path(&object)?;
+        if canonical.parent() != Some(current.as_path()) {
+            return Err(DirectoryError::new(
+                "directory_root_unavailable",
+                "The item changed while resolving its canonical path",
+            ));
+        }
+        if rules.excluded(&canonical, meta.is_dir()) {
             return Err(DirectoryError::new(
                 "not_found",
                 "This path is excluded from the workspace",
             ));
         }
-        let is_link = linked_path(&current, &meta)?;
+        let is_link = linked_handle(&object, &meta)?;
         if is_link && !(allow_final_link && index + 1 == components.len()) {
             return Err(DirectoryError::new(
                 "unsupported_file",
@@ -398,7 +423,14 @@ fn checked(
             ));
         }
         if meta.is_dir() && !is_link {
-            guards.push(hold_directory(&current)?);
+            let guard = hold_directory(&canonical)?;
+            if file_identity(&guard)? != file_identity(&object)? {
+                return Err(DirectoryError::new(
+                    "directory_root_unavailable",
+                    "The folder changed while opening",
+                ));
+            }
+            guards.push(guard);
         }
         if index + 1 != components.len() && (!meta.is_dir() || !local(&meta)) {
             return Err(DirectoryError::new(
@@ -406,11 +438,40 @@ fn checked(
                 "This folder is not locally available",
             ));
         }
+        current = canonical;
     }
     Ok((current, rules, guards))
 }
 
 impl DirectoryFs for NativeDirectoryFs {
+    fn supports_mutations(&self) -> bool {
+        cfg!(windows)
+    }
+
+    fn inspect_entry(
+        &self,
+        root: &DirectoryRoot,
+        relative: &DirectoryPath,
+    ) -> DirectoryResult<DirectoryEntryInfo> {
+        mutations::inspect(root, relative)
+    }
+
+    fn create_entry(
+        &self,
+        root: &DirectoryRoot,
+        request: &CreateDirectoryEntry,
+    ) -> DirectoryResult<DirectoryEntryInfo> {
+        mutations::create(root, request)
+    }
+
+    fn rename_entry(
+        &self,
+        root: &DirectoryRoot,
+        request: &RenameDirectoryEntry,
+    ) -> DirectoryResult<DirectoryRenameResult> {
+        mutations::rename(root, request)
+    }
+
     fn read_index_text(
         &self,
         root: &DirectoryRoot,
@@ -546,6 +607,17 @@ impl DirectoryFs for NativeDirectoryFs {
         relative: &DirectoryPath,
     ) -> DirectoryResult<DirectoryListing> {
         let (directory, mut rules, _guards) = checked(root, relative, false)?;
+        let unavailable = || {
+            DirectoryError::new(
+                "directory_unavailable",
+                "Folder changed while resolving its canonical path",
+            )
+        };
+        let root_guard = hold_directory(&root_path(root)?)?;
+        if file_identity(&root_guard)? != root.identity.object_key {
+            return Err(unavailable());
+        }
+        let base = held_path(&root_guard)?;
         let meta = fs::symlink_metadata(&directory).map_err(io_error)?;
         if !meta.is_dir() || !local(&meta) || linked_path(&directory, &meta)? {
             return Err(DirectoryError::new(
@@ -554,7 +626,6 @@ impl DirectoryFs for NativeDirectoryFs {
             ));
         }
         rules.add(&directory)?;
-        let base = root_path(root)?;
         let mut entries = Vec::new();
         for entry in fs::read_dir(&directory).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;

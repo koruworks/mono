@@ -74,6 +74,7 @@ enum Selection {
     Attach(WorkspaceId),
     Heading,
     Remove(DirectoryRootId, u64),
+    Entry(DirectoryTarget, super::directory_mutations::EntryAction),
 }
 #[derive(Clone)]
 struct OptionRow {
@@ -558,7 +559,7 @@ impl MainView {
             Action::RootMenu(target, at) => {
                 self.chrome_focus = None;
                 self.ai_focused = false;
-                self.open_directory_root_menu(target.root, at);
+                self.open_directory_entry_menu(target, at);
                 true
             }
             Action::Add => self.ask_pane(PaneRequest::ChooseDirectoryRoot {
@@ -753,7 +754,11 @@ impl MainView {
         let Some(row) = choosing.menu.items().get(index) else {
             return;
         };
-        match row.selection {
+        match row.selection.clone() {
+            Selection::Entry(target, action) => {
+                self.cancel_directory_launch();
+                self.start_directory_entry_prompt(target, action);
+            }
             Selection::Remove(root, expected_revision) => {
                 let workspace = self.current_workspace();
                 self.cancel_directory_launch();
@@ -786,6 +791,7 @@ impl MainView {
     }
 
     pub(super) fn maintain_directories(&mut self) -> bool {
+        let mutation_changed = self.maintain_directory_mutations();
         if self.directory_ui.refresh_requested.replace(false)
             && self.directory_ui.supported == Some(true)
         {
@@ -856,7 +862,7 @@ impl MainView {
                     false
                 }
             });
-        let changed = !answers.is_empty();
+        let changed = mutation_changed || !answers.is_empty();
         for (ticket, answer) in answers {
             let live = self.directory_ui.generations.is_current(&ticket);
             if !live {
@@ -1106,7 +1112,8 @@ impl MainView {
         true
     }
 
-    pub(super) fn open_directory_root_menu(&mut self, root: DirectoryRootId, at: (f32, f32)) {
+    pub(super) fn open_directory_entry_menu(&mut self, item: DirectoryTarget, at: (f32, f32)) {
+        let root = item.root;
         if self.directory_modal_open() {
             return;
         }
@@ -1124,21 +1131,59 @@ impl MainView {
             return;
         };
         let path = binding.root.path.to_path_buf().unwrap_or_default();
-        let title = path.to_string_lossy().into_owned();
-        let rows = vec![
-            OptionRow {
-                name: title.clone(),
+        let relative = item.relative.to_path_buf().unwrap_or_default();
+        let is_root = relative.as_os_str().is_empty();
+        let row = self
+            .explore
+            .directory_tree
+            .rows
+            .iter()
+            .find(|row| row.target == item);
+        let is_directory =
+            is_root || row.is_some_and(|row| row.kind == DirectoryEntryKind::Directory);
+        let available = binding.status == DirectoryRootStatus::Active
+            && (is_root || row.is_some_and(|row| row.available));
+        let title = path.join(relative).to_string_lossy().into_owned();
+        let mut rows = vec![OptionRow {
+            name: title.clone(),
+            selection: Selection::Heading,
+        }];
+        if is_root {
+            rows.extend([
+                OptionRow {
+                    name: label(koru_i18n::Key::DirectoryRemoveHint).into(),
+                    selection: Selection::Heading,
+                },
+                OptionRow {
+                    name: label(koru_i18n::Key::DirectoryRemove).into(),
+                    selection: Selection::Remove(root, snapshot.revision),
+                },
+            ]);
+        }
+        if available && self.directory_mutations.supported == Some(true) {
+            use super::directory_mutations::EntryAction;
+            if is_directory {
+                rows.push(OptionRow {
+                    name: label(koru_i18n::Key::DirectoryNewFile).into(),
+                    selection: Selection::Entry(item.clone(), EntryAction::NewFile),
+                });
+                rows.push(OptionRow {
+                    name: label(koru_i18n::Key::DirectoryNewFolder).into(),
+                    selection: Selection::Entry(item.clone(), EntryAction::NewFolder),
+                });
+            }
+            if !is_root {
+                rows.push(OptionRow {
+                    name: label(koru_i18n::Key::DirectoryRenameEntry).into(),
+                    selection: Selection::Entry(item, EntryAction::Rename),
+                });
+            }
+        } else if self.directory_mutations.supported == Some(false) {
+            rows.push(OptionRow {
+                name: label(koru_i18n::Key::DirectoryMutationUnavailable).into(),
                 selection: Selection::Heading,
-            },
-            OptionRow {
-                name: label(koru_i18n::Key::DirectoryRemoveHint).into(),
-                selection: Selection::Heading,
-            },
-            OptionRow {
-                name: label(koru_i18n::Key::DirectoryRemove).into(),
-                selection: Selection::Remove(root, snapshot.revision),
-            },
-        ];
+            });
+        }
         let intent = self.directory_ui.generations.begin_launch();
         let enabled = rows.iter().map(MenuItem::selectable).collect();
         let a11y_ids = rows
@@ -1146,7 +1191,7 @@ impl MainView {
             .map(|_| self.directory_ui.generations.presentation_id())
             .collect();
         let mut menu = Menu::new(&mut self.engine, at, rows);
-        menu.hover = Some(2);
+        menu.hover = menu.items().iter().position(MenuItem::selectable);
         self.directory_ui.chooser = Some(Choosing {
             title,
             intent,
@@ -1202,6 +1247,32 @@ impl MainView {
         {
             self.directory_ui.search_reveal = None;
         }
+        self.refresh_directory_tree();
+    }
+
+    pub(super) fn directory_entry_changed(
+        &mut self,
+        source: &DirectoryTarget,
+        destination: Option<&DirectoryTarget>,
+        subtree: bool,
+    ) {
+        self.directory_ui.generations.invalidate_root(source.root);
+        self.directory_ui
+            .listings
+            .retain(|(target, _)| target.root != source.root);
+        if let Some(destination) = destination {
+            for expanded in &mut self.directory_ui.expanded {
+                if let Some(mapped) = koru_workspace_host::directory_roots::rename::remap(
+                    expanded,
+                    source,
+                    destination,
+                    subtree,
+                ) {
+                    *expanded = mapped;
+                }
+            }
+        }
+        self.directory_ui.refresh_requested.set(true);
         self.refresh_directory_tree();
     }
 

@@ -13,6 +13,30 @@ pub(crate) struct Route {
 
 pub(crate) const ROUTES: &[Route] = &[
     Route {
+        id: "directory_roots_inspect_entry",
+        method: "POST",
+        path: "/v1/directory-roots/inspect-entry",
+        client: "directory_roots().inspect_entry",
+        summary: "Inspect an included local item's native identity before renaming",
+        scope: READ_SCOPE,
+    },
+    Route {
+        id: "directory_roots_create_entry",
+        method: "POST",
+        path: "/v1/directory-roots/create-entry",
+        client: "directory_roots().create_entry",
+        summary: "Create an empty included file or folder exclusively; requires directory read and write access",
+        scope: WRITE_SCOPE,
+    },
+    Route {
+        id: "directory_roots_rename_entry",
+        method: "POST",
+        path: "/v1/directory-roots/rename-entry",
+        client: "directory_roots().rename_entry",
+        summary: "Rename the reviewed native object in its current folder without replacing another item; requires directory read and write access",
+        scope: WRITE_SCOPE,
+    },
+    Route {
         id: "directory_roots_search",
         method: "POST",
         path: "/v1/directory-roots/search",
@@ -122,6 +146,18 @@ pub(crate) fn extend_openapi(document: &mut serde_json::Value) {
     let mut schemas = schemars::generate::SchemaSettings::openapi3().into_generator();
     for route in ROUTES {
         let (request, response) = match route.id {
+            "directory_roots_inspect_entry" => (
+                Some(schemas.subschema_for::<DirectoryTarget>()),
+                schemas.subschema_for::<DirectoryEntryInfo>(),
+            ),
+            "directory_roots_create_entry" => (
+                Some(schemas.subschema_for::<CreateDirectoryEntry>()),
+                schemas.subschema_for::<DirectoryEntryInfo>(),
+            ),
+            "directory_roots_rename_entry" => (
+                Some(schemas.subschema_for::<RenameDirectoryEntry>()),
+                schemas.subschema_for::<DirectoryRenameResult>(),
+            ),
             "directory_roots_search" => (
                 Some(schemas.subschema_for::<DirectorySearchQuery>()),
                 schemas.subschema_for::<DirectorySearchPage>(),
@@ -183,7 +219,11 @@ pub(crate) fn extend_openapi(document: &mut serde_json::Value) {
         });
         if matches!(
             route.id,
-            "directory_roots_save_file" | "directory_roots_copy_file" | "directory_roots_refresh"
+            "directory_roots_save_file"
+                | "directory_roots_copy_file"
+                | "directory_roots_refresh"
+                | "directory_roots_create_entry"
+                | "directory_roots_rename_entry"
         ) {
             operation["security"] = serde_json::json!([{"bearerAuth": [READ_SCOPE, WRITE_SCOPE]}]);
         }

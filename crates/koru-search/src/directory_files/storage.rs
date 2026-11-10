@@ -405,7 +405,7 @@ fn update_root(conn: &Connection, root: &RootSpec) -> Result<()> {
     conn.execute("INSERT INTO roots(id,workspace,identity,label,available) VALUES(?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET label=excluded.label",params![root.root.to_storage(),root.workspace.to_storage(),root.identity,root.label])?;
     Ok(())
 }
-fn current(conn: &Connection, token: &ScanToken) -> Result<bool> {
+pub(super) fn current(conn: &Connection, token: &ScanToken) -> Result<bool> {
     Ok(conn
         .query_row(
             "SELECT 1 FROM roots WHERE id=? AND pending=? AND available=1",

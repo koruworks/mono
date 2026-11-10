@@ -17,6 +17,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::sync::Arc;
 
 mod catalog;
+mod mutations;
 pub mod search;
 #[cfg(test)]
 mod tests;
@@ -50,6 +51,39 @@ pub struct DirectoryIndexFile {
 /// Synchronous native work is always called on a blocking worker, never a UI
 /// or async reactor thread. Tests provide an in-memory implementation.
 pub trait DirectoryFs: Send + Sync {
+    fn supports_mutations(&self) -> bool {
+        false
+    }
+    fn inspect_entry(
+        &self,
+        _root: &DirectoryRoot,
+        _relative: &DirectoryPath,
+    ) -> DirectoryResult<DirectoryEntryInfo> {
+        Err(DirectoryError::new(
+            "capability_unavailable",
+            "Native item inspection is unavailable on this host",
+        ))
+    }
+    fn create_entry(
+        &self,
+        _root: &DirectoryRoot,
+        _request: &CreateDirectoryEntry,
+    ) -> DirectoryResult<DirectoryEntryInfo> {
+        Err(DirectoryError::new(
+            "capability_unavailable",
+            "Native item creation is unavailable on this host",
+        ))
+    }
+    fn rename_entry(
+        &self,
+        _root: &DirectoryRoot,
+        _request: &RenameDirectoryEntry,
+    ) -> DirectoryResult<DirectoryRenameResult> {
+        Err(DirectoryError::new(
+            "capability_unavailable",
+            "Native item rename is unavailable on this host",
+        ))
+    }
     /// Background indexing uses its own byte budget, with no editor layout or
     /// line limit. None means name-only indexing (binary/unsupported/too large).
     fn read_index_text(
@@ -144,6 +178,12 @@ pub(crate) fn router() -> Router<Arc<GatewayState>> {
         .route("/v1/directory-roots/search", post(search::query))
         .route("/v1/directory-roots/refresh", post(search::refresh))
         .route("/v1/directory-roots/index-stats", post(search::stats))
+        .route(
+            "/v1/directory-roots/inspect-entry",
+            post(mutations::inspect),
+        )
+        .route("/v1/directory-roots/create-entry", post(mutations::create))
+        .route("/v1/directory-roots/rename-entry", post(mutations::rename))
 }
 
 fn gate(

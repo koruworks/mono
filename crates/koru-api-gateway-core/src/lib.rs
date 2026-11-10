@@ -1332,8 +1332,11 @@ impl GatewayState {
 
     pub fn public_capabilities(&self) -> Vec<String> {
         let mut capabilities = vec!["store".into(), "api-docs".into(), "asyncapi".into()];
-        if self.directory_fs.get().is_some() {
+        if let Some(files) = self.directory_fs.get() {
             capabilities.push(koru_api_wire::directory_roots::CAPABILITY.into());
+            if files.supports_mutations() {
+                capabilities.push(koru_api_wire::directory_roots::MUTATION_CAPABILITY.into());
+            }
             if self.directory_search.get().is_some() {
                 capabilities.push(koru_api_wire::directory_roots::SEARCH_CAPABILITY.into());
             }

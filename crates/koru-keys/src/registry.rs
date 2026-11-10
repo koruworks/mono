@@ -813,13 +813,13 @@ pub const REGISTRY: &[Shortcut] = &[
     s(
         ShortcutId::DirectoryRootMenu,
         Layer::View,
-        "Local folder context menu",
+        "Local file or folder context menu",
         Chord::new(named(NamedKey::F10), SHIFT),
     ),
     s(
         ShortcutId::DirectoryRootMenuKey,
         Layer::View,
-        "Local folder context menu",
+        "Local file or folder context menu",
         Chord::new(named(NamedKey::ContextMenu), NONE),
     ),
     s(

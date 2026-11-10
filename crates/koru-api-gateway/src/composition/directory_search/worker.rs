@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn cancelled() -> DirectoryError {
+pub(super) fn cancelled() -> DirectoryError {
     DirectoryError::new(
         "directory_scan_cancelled",
         "The folder binding changed during indexing",
@@ -13,6 +13,26 @@ fn root_unavailable(failure: &DirectoryError) -> bool {
         failure.code,
         "directory_root_unavailable" | "store_unavailable" | "directory_worker_failed"
     )
+}
+
+fn same_components(a: &DirectoryPath, b: &DirectoryPath) -> bool {
+    index::path_within(a, b).unwrap_or(false) && index::path_within(b, a).unwrap_or(false)
+}
+
+fn separator_spellings(path: &DirectoryPath) -> Vec<DirectoryPath> {
+    let mut canonical = path.clone();
+    if let DirectoryPath::WindowsWide(units) = &mut canonical {
+        for unit in units {
+            if *unit == 47 {
+                *unit = 92;
+            }
+        }
+    }
+    if canonical == *path {
+        vec![canonical]
+    } else {
+        vec![path.clone(), canonical]
+    }
 }
 
 impl Shared {
@@ -36,6 +56,7 @@ impl Shared {
                     continue;
                 };
                 queue.running.insert(id);
+                queue.running_work.insert(id, job.work.clone());
                 job
             };
             self.perform(job);
@@ -58,7 +79,7 @@ impl Shared {
         }
         Ok(())
     }
-    fn fresh(&self, job: &Job) -> DirectoryResult<()> {
+    pub(super) fn fresh(&self, job: &Job) -> DirectoryResult<()> {
         self.current(job)?;
         let current = (job.lookup)(job.root.id)?;
         if !same_binding(&current, &job.root) {
@@ -69,7 +90,7 @@ impl Shared {
     /// Acquire the writer while the binding check is protected, then release
     /// the queue before normalization/SQL. Reconciliation is serialized after
     /// this writer, while independent readers and queue requests remain free.
-    fn publish<T>(
+    pub(super) fn publish<T>(
         &self,
         job: &Job,
         apply: impl FnOnce(&index::DirectoryIndex) -> index::Result<T>,
@@ -96,11 +117,13 @@ impl Shared {
         let result = match &job.work {
             Work::Full => self.full_scan(&job),
             Work::Paths(paths) => self.observations(&job, paths),
+            Work::Renames(changes) => self.rename_subtrees(&job, changes),
         };
         let Ok(mut queue) = self.queue.lock() else {
             return;
         };
         queue.running.remove(&job.root.id);
+        queue.running_work.remove(&job.root.id);
         if queue
             .versions
             .get(&job.root.id)
@@ -206,6 +229,29 @@ impl Shared {
         token: &index::ScanToken,
         initial: DirectoryListing,
     ) -> DirectoryResult<bool> {
+        let incomplete = self.collect_tree(job, token, initial)?;
+        self.validate_staged(job, token)?;
+        self.fresh(job)?;
+        self.fs
+            .external_path(&job.root, &DirectoryPath::from_path(Path::new("")))?;
+        let published = self.publish(job, |db| {
+            if incomplete {
+                db.complete_partial_scan(token)
+            } else {
+                db.complete_scan(token)
+            }
+        })?;
+        if !published {
+            return Err(cancelled());
+        }
+        Ok(incomplete)
+    }
+    pub(super) fn collect_tree(
+        &self,
+        job: &Job,
+        token: &index::ScanToken,
+        initial: DirectoryListing,
+    ) -> DirectoryResult<bool> {
         let mut directories = VecDeque::new();
         let mut listing = Some(initial);
         let mut batch = Vec::new();
@@ -264,6 +310,13 @@ impl Shared {
         if !batch.is_empty() {
             self.stage(job, token, &batch)?;
         }
+        Ok(incomplete)
+    }
+    pub(super) fn validate_staged(
+        &self,
+        job: &Job,
+        token: &index::ScanToken,
+    ) -> DirectoryResult<()> {
         // Recheck all staged inclusion metadata immediately before the atomic
         // publication, without retaining a second copy of any body text.
         let mut offset = 0;
@@ -282,22 +335,7 @@ impl Shared {
             }
             offset += paths.len();
         }
-        self.fresh(job)?;
-        // Root-level enumeration again detects disappearance, not descendant
-        // changes. Completing a partial scan merges observations only.
-        self.fs
-            .external_path(&job.root, &DirectoryPath::from_path(Path::new("")))?;
-        let published = self.publish(job, |db| {
-            if incomplete {
-                db.complete_partial_scan(token)
-            } else {
-                db.complete_scan(token)
-            }
-        })?;
-        if !published {
-            return Err(cancelled());
-        }
-        Ok(incomplete)
+        Ok(())
     }
     fn stage(
         &self,
@@ -324,7 +362,49 @@ impl Shared {
         }
         Ok(())
     }
-    fn observations(&self, job: &Job, paths: &HashSet<DirectoryPath>) -> DirectoryResult<bool> {
+    fn observed_entry(
+        &self,
+        root: &DirectoryRoot,
+        path: &DirectoryPath,
+        listing: DirectoryListing,
+    ) -> DirectoryResult<DirectoryEntry> {
+        if let Some(entry) = listing
+            .entries
+            .iter()
+            .find(|entry| same_components(&entry.relative, path))
+        {
+            return Ok(entry.clone());
+        }
+        // The native port resolves real spelling through held metadata handles.
+        // Use that returned address, not casefolding (Windows directories may
+        // be case-sensitive), and reuse this one listing without recursion.
+        let absolute = self.fs.external_path(root, path)?.to_path_buf().ok();
+        let base = root.path.to_path_buf().ok();
+        let canonical = absolute
+            .as_ref()
+            .filter(|path| path.is_absolute())
+            .zip(base.as_ref().filter(|path| path.is_absolute()))
+            .and_then(|(absolute, base)| absolute.strip_prefix(base).ok())
+            .map(DirectoryPath::from_path);
+        if let Some(canonical) = canonical {
+            if let Some(entry) = listing
+                .entries
+                .into_iter()
+                .find(|entry| same_components(&entry.relative, &canonical))
+            {
+                return Ok(entry);
+            }
+        }
+        Err(DirectoryError::new(
+            "directory_spelling_unresolved",
+            "The file spelling could not be matched safely; refresh local files",
+        ))
+    }
+    pub(super) fn observations(
+        &self,
+        job: &Job,
+        paths: &HashSet<DirectoryPath>,
+    ) -> DirectoryResult<bool> {
         let mut incomplete = false;
         for path in paths {
             self.fresh(job)?;
@@ -334,27 +414,22 @@ impl Shared {
             } else {
                 let parent = DirectoryPath::from_path(native.parent().unwrap_or(Path::new("")));
                 match self.fs.entries(&job.root, &parent) {
-                    Ok(listing) => match listing
-                        .entries
-                        .into_iter()
-                        .find(|entry| entry.relative == *path)
-                    {
-                        Some(entry)
+                    Ok(listing) => match self.observed_entry(&job.root, path, listing) {
+                        Ok(entry)
                             if entry.kind == DirectoryEntryKind::Directory
                                 && entry.locally_available =>
                         {
-                            self.fs.entries(&job.root, path).map(|mut listing| {
-                                listing.entries.push(entry);
-                                listing
-                            })
+                            self.fs
+                                .entries(&job.root, &entry.relative)
+                                .map(|mut listing| {
+                                    listing.entries.push(entry);
+                                    listing
+                                })
                         }
-                        Some(entry) => Ok(DirectoryListing {
+                        Ok(entry) => Ok(DirectoryListing {
                             entries: vec![entry],
                         }),
-                        None => Err(DirectoryError::new(
-                            "not_found",
-                            "The observed path is missing or excluded",
-                        )),
+                        Err(failure) => Err(failure),
                     },
                     Err(failure) => Err(failure),
                 }
@@ -364,7 +439,7 @@ impl Shared {
                 Err(failure) if absent(&failure) => {
                     self.fresh(job)?;
                     self.publish(job, |db| {
-                        db.remove_entries(job.root.id, std::slice::from_ref(path))
+                        db.remove_entries(job.root.id, &separator_spellings(path))
                     })?;
                     continue;
                 }

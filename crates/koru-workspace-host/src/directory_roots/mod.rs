@@ -3,6 +3,7 @@
 //! Local directory-root presentation adapters. Roots remain local filesystem
 //! bindings, separate from native documents and Composer attachment grants.
 
+pub mod rename;
 pub mod session;
 pub mod text;
 

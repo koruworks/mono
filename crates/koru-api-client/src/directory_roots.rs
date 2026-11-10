@@ -15,6 +15,36 @@ impl Client {
     }
 }
 impl DirectoryRootsClient<'_> {
+    pub fn inspect_entry(
+        &self,
+        target: &DirectoryTarget,
+    ) -> Result<DirectoryEntryInfo, PublicError> {
+        self.client.store().post_public_json(
+            "/v1/directory-roots/inspect-entry",
+            target,
+            RetryPolicy::Safe,
+        )
+    }
+    pub fn create_entry(
+        &self,
+        request: &CreateDirectoryEntry,
+    ) -> Result<DirectoryEntryInfo, PublicError> {
+        self.client.store().post_public_json(
+            "/v1/directory-roots/create-entry",
+            request,
+            RetryPolicy::AuthenticationOnly,
+        )
+    }
+    pub fn rename_entry(
+        &self,
+        request: &RenameDirectoryEntry,
+    ) -> Result<DirectoryRenameResult, PublicError> {
+        self.client.store().post_public_json(
+            "/v1/directory-roots/rename-entry",
+            request,
+            RetryPolicy::AuthenticationOnly,
+        )
+    }
     pub fn search(&self, query: &DirectorySearchQuery) -> Result<DirectorySearchPage, PublicError> {
         self.client
             .store()

@@ -5807,6 +5807,21 @@ If you edit a file while removal finishes, Koru keeps that newer buffer visible
 with **Save a copy**; it does not reopen that detached file on the next launch.
 Empty split panes return to Welcome while preserving your split layout.
 
+On Windows, a local folder's menu offers **New file** and **New folder**.
+**Rename** changes an item's name within its current folder. Koru refuses an
+existing destination, including a change of letter case on a typical Windows
+volume; choose an unused intermediate name if needed. These operations change
+the original files on disk. Recycling and deletion are not available yet.
+
+Renaming keeps text you are editing. If an affected tab is already saving,
+finish that save and retry. You can keep typing during a rename; an explicit
+Save waits for the confirmed new path and saves the text captured when you
+requested it. Later typing remains unsaved. If Koru cannot confirm the rename,
+it keeps the buffer with **Save a copy** and **Reload** available, without
+automatically writing to the old path. A confirmed folder rename also updates
+its descendants in local search; a previously incomplete scan still needs
+**Refresh** to finish discovering the tree.
+
 Workspace search shows a separate **Local files** group with each result's
 folder and relative path. It searches included file and folder names, plus
 already-local UTF-8 text up to 5 MiB per file. Binary and larger files are found
@@ -5847,8 +5862,9 @@ a clean tab refreshes when Koru checks it; a dirty tab keeps your text and shows
 **Changed on disk**. Choose **Reload** to read the disk version, confirming
 before discarding edits, or **Save a copy** to create a new file under an attached
 folder. Save a copy never overwrites an existing file or changes the original
-tab's saved state. Save retains the previous file in a hidden
-`.koru-original-<id>.tmp` file beside it and shows that recovery path. These
+tab's saved state. Save retains the previous file beside it as
+`.koru-original-<id>.tmp` and shows that recovery path. Koru omits these files
+from its local tree and search. These
 copies use disk space and are not automatically removed. This preserves
 alternate file streams that another app could change during a save. The pane
 lists recovery locations for the most recent Save or Save a copy operation;

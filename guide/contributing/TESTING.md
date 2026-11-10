@@ -69,6 +69,16 @@ The workspace host's native-menu queue tests share `QUEUE_TEST_LOCK` across
 each ingest/drain sequence. Distinct fixture ids do not isolate the tests:
 the production drain consumes every queued id, including another test's.
 
+The opt-in Windows `directory_mutations_probe` gateway example creates and
+retains fresh fixtures below `target/directory-mutations-probes`. Run it with
+`--isolated-fixture` after building the example. It checks exclusive empty-file
+and folder creation, identity-bound same-folder rename, canonical rename
+receipts, collisions, ignore changes and ambiguous outcomes. Its subprocess
+exits check retained namespace outcomes, not power-loss durability. It neither
+recycles items nor cleans up fixtures. The corresponding unit tests check path
+receipt boundaries entirely in memory. Real-provider and GUI acceptance remain
+separate from these ordinary local-filesystem checks.
+
 The schedule SSE drop regression holds its fake bridge open with a channel
 until `Drop` returns, proving cancellation does not join the bridge. It does
 not measure a 100 ms wall-clock deadline: the former fake held the cancellation

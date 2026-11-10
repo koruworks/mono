@@ -2,6 +2,24 @@
 
 Generated from the route catalog. Do not edit.
 
+## POST `/v1/directory-roots/inspect-entry`
+
+Inspect an included local item's native identity before renaming
+
+Requires explicitly requested `directory_roots.read` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
+## POST `/v1/directory-roots/create-entry`
+
+Create an empty included file or folder exclusively; requires directory read and write access
+
+Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
+## POST `/v1/directory-roots/rename-entry`
+
+Rename the reviewed native object in its current folder without replacing another item; requires directory read and write access
+
+Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
 ## POST `/v1/directory-roots/search`
 
 Search included local file names and supported text without exposing them to native AI or MCP search
