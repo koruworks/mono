@@ -8,9 +8,10 @@
 //! waits for either. This module holds one logical operation per originating
 //! window: the immutable submitted body, the prepared attempt once the worker
 //! returns it, and the durable result. [`Creations`] decides what each event
-//! allows; `App` only performs the effect it is handed. That split is the seam
-//! the tests drive: the real decisions, with nothing installed, switched or
-//! reported before the decision says so.
+//! allows, and every decision first ends the ownership its `now` no longer
+//! covers, so no caller can forget to. `App` only performs the effect it is
+//! handed. That split is the seam the tests drive: the real decisions, with
+//! nothing installed, switched or reported before the decision says so.
 //!
 //! Ownership ends when the window closes or the Profile generation moves
 //! (Q33). That drops only the local receiver and the retry token: a worker
@@ -19,7 +20,7 @@
 use super::*;
 use koru_api_client::creation::{Outcome, Published, Request};
 
-/// The Profile context an operation was started in.
+/// The Profile context a decision is made in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Scope {
     pub profile: Option<koru_core::ProfileId>,
@@ -83,8 +84,20 @@ pub(super) enum Begin {
     /// This window's operation is unresolved: reopen its report instead of
     /// starting another (Q33).
     Reopen,
-    /// This window's operation is still with the worker. Nothing starts.
+    /// This window's operation is still with the worker. Nothing starts; the
+    /// person is told it is still being created.
     InFlight,
+}
+
+/// What *Start another creation* allows.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Abandon {
+    /// Local ownership ended: ask for a new name in this window and Profile.
+    Ask(WindowId, koru_core::ProfileId),
+    /// Still with its worker; nothing is abandoned.
+    InFlight,
+    /// The token names nothing this window still owns.
+    Unknown,
 }
 
 /// What a settled worker answer allows, decided before any effect.
@@ -104,8 +117,8 @@ pub(super) struct Creations {
 
 impl Creations {
     /// End ownership whose window closed or whose Profile context moved on.
-    pub(super) fn prune(&mut self, now: Scope, window_exists: impl Fn(WindowId) -> bool) {
-        // Dropping the local receiver does not undo a worker's durable commit.
+    /// Dropping the local receiver does not undo a worker's durable commit.
+    fn prune(&mut self, now: Scope, window_exists: &impl Fn(WindowId) -> bool) {
         self.operations
             .retain(|source, pending| pending.scope == now && window_exists(*source));
     }
@@ -114,9 +127,11 @@ impl Creations {
         &mut self,
         source: WindowId,
         now: Scope,
+        window_exists: impl Fn(WindowId) -> bool,
         owner: koru_store_core::ProfileId,
         name: &str,
     ) -> Begin {
+        self.prune(now, &window_exists);
         if let Some(pending) = self.operations.get(&source)
             && pending.unresolved()
         {
@@ -157,15 +172,12 @@ impl Creations {
         now: Scope,
         window_exists: impl Fn(WindowId) -> bool,
     ) -> Option<(WindowId, Request, mpsc::Sender<Outcome>)> {
+        self.prune(now, &window_exists);
         let pending = self
             .operations
             .values_mut()
             .find(|pending| pending.token == token)?;
-        if pending.answer.is_some()
-            || !pending.can_retry()
-            || pending.scope != now
-            || !window_exists(pending.source)
-        {
+        if pending.answer.is_some() || !pending.can_retry() {
             return None;
         }
         let (reply, answer) = mpsc::channel();
@@ -174,24 +186,35 @@ impl Creations {
     }
 
     /// *Start another creation*: end local retry ownership of `token` and say
-    /// where to ask for a new name. An operation still with its worker is
-    /// kept; its report is not showing.
-    pub(super) fn abandon(&mut self, token: u64) -> Option<(WindowId, koru_core::ProfileId)> {
-        let source = self
+    /// where to ask for a new name.
+    pub(super) fn abandon(
+        &mut self,
+        token: u64,
+        now: Scope,
+        window_exists: impl Fn(WindowId) -> bool,
+    ) -> Abandon {
+        self.prune(now, &window_exists);
+        let Some(source) = self
             .operations
             .iter()
-            .find_map(|(source, pending)| (pending.token == token).then_some(*source))?;
-        if self.operations[&source].answer.is_some() {
-            return None;
-        }
-        let pending = self.operations.remove(&source)?;
-        let Request::Workspace(body) = pending.request else {
-            return None;
+            .find_map(|(source, pending)| (pending.token == token).then_some(*source))
+        else {
+            return Abandon::Unknown;
         };
-        Some((
-            source,
-            koru_core::ProfileId::from_uuid(body.owner.as_uuid()),
-        ))
+        if self.operations[&source].answer.is_some() {
+            return Abandon::InFlight;
+        }
+        match self
+            .operations
+            .remove(&source)
+            .map(|pending| pending.request)
+        {
+            Some(Request::Workspace(body)) => Abandon::Ask(
+                source,
+                koru_core::ProfileId::from_uuid(body.owner.as_uuid()),
+            ),
+            _ => Abandon::Unknown,
+        }
     }
 
     /// The report for `source`'s unresolved operation. Its actions name the
@@ -226,12 +249,19 @@ impl Creations {
 
     /// Take every answer the workers have published. The owner's state is
     /// recorded first; an effect is returned only for an operation still
-    /// owned in `now`.
+    /// owned in `now`. While a Profile is opening nothing is taken: if the
+    /// open succeeds the generation moves and these operations are no longer
+    /// owned; if it fails or is cancelled they are adopted as usual.
     pub(super) fn settle(
         &mut self,
         now: Scope,
         window_exists: impl Fn(WindowId) -> bool,
+        profile_opening: bool,
     ) -> Vec<(WindowId, Settled)> {
+        self.prune(now, &window_exists);
+        if profile_opening {
+            return Vec::new();
+        }
         let mut settled = Vec::new();
         for (source, pending) in &mut self.operations {
             let Some(answer) = pending.answer.as_ref() else {
@@ -250,14 +280,11 @@ impl Creations {
                     ),
                 ),
             };
-            let owned = pending.scope == now && window_exists(*source);
             let effect = match pending.record(outcome) {
                 Ok(workspace) => Settled::Adopt(workspace),
                 Err(_) => Settled::Report,
             };
-            if owned {
-                settled.push((*source, effect));
-            }
+            settled.push((*source, effect));
         }
         settled
     }
@@ -268,22 +295,53 @@ impl Creations {
     }
 }
 
+/// A second *New workspace* while this window's creation is with its worker.
+pub(super) fn in_progress_report() -> ErrorReport {
+    use koru_i18n::{Key, current, t};
+    ErrorReport::new(
+        t(current(), Key::CreationInProgressTitle),
+        t(current(), Key::CreationInProgress),
+    )
+}
+
+/// A Retry or Start another whose operation this window no longer owns.
+pub(super) fn retry_gone_report() -> ErrorReport {
+    use koru_i18n::{Key, current, t};
+    ErrorReport::new(
+        t(current(), Key::CreationFailed),
+        t(current(), Key::CreationRetryGone),
+    )
+}
+
+/// Nothing is started while a Profile is opening.
+pub(super) fn profile_opening_report() -> ErrorReport {
+    use koru_i18n::{Key, current, t};
+    ErrorReport::new(
+        t(current(), Key::CreationNotStartedTitle),
+        t(current(), Key::CreationProfileOpening),
+    )
+}
+
+/// Saved, but the switcher could not list it before the next launch.
+pub(super) fn saved_unopened_report(details: impl std::fmt::Display) -> ErrorReport {
+    use koru_i18n::{Key, current, t};
+    ErrorReport::new(
+        t(current(), Key::CreationSavedTitle),
+        t(current(), Key::CreationSaved),
+    )
+    .with_details(details)
+}
+
 impl<H: Host> App<H> {
     fn creation_scope(&self) -> Scope {
         Scope {
             profile: self.runtime.profile.id(),
-            generation: self.creation_generation,
+            generation: self.creation_generation.get(),
         }
     }
 
-    fn prune_workspace_creations(&mut self) {
-        let now = self.creation_scope();
-        let panes = &self.panes;
-        self.workspace_creation
-            .prune(now, |source| panes.contains_key(&source));
-    }
-
-    /// An error about this window's creation, in this window.
+    /// A report about this window's creation, in this window. A view that
+    /// cannot show one still gets the message, without its actions.
     fn report_creation_in(&mut self, source: WindowId, report: ErrorReport) {
         if let Some(pane) = self.panes.get_mut(&source)
             && pane.view.report_error(report.clone())
@@ -301,72 +359,85 @@ impl<H: Host> App<H> {
         name: &str,
     ) {
         if self.profile_opening.is_some() {
-            use koru_i18n::{Key, current, t};
-            self.report_creation_in(
-                source,
-                ErrorReport::new(
-                    t(current(), Key::CreationFailed),
-                    t(current(), Key::ProfileWaitPreparing),
-                ),
-            );
+            self.report_creation_in(source, profile_opening_report());
             return;
         }
-        self.prune_workspace_creations();
         let now = self.creation_scope();
         let owner = koru_store_core::ids::ProfileId::from_uuid(owner.as_uuid());
-        match self.workspace_creation.begin(source, now, owner, name) {
-            Begin::Submit(token) => self.retry_workspace_creation(token),
+        let panes = &self.panes;
+        match self.workspace_creation.begin(
+            source,
+            now,
+            |window| panes.contains_key(&window),
+            owner,
+            name,
+        ) {
+            Begin::Submit(token) => self.retry_workspace_creation(source, token),
             Begin::Reopen => self.report_workspace_creation(source),
-            Begin::InFlight => {}
+            Begin::InFlight => self.report_creation_in(source, in_progress_report()),
         }
     }
 
-    pub(super) fn retry_workspace_creation(&mut self, token: u64) {
-        self.prune_workspace_creations();
+    pub(super) fn retry_workspace_creation(&mut self, source: WindowId, token: u64) {
         let now = self.creation_scope();
         let panes = &self.panes;
-        let Some((source, request, reply)) = self
+        let Some((owner, request, reply)) = self
             .workspace_creation
-            .submit(token, now, |source| panes.contains_key(&source))
+            .submit(token, now, |window| panes.contains_key(&window))
         else {
+            // A press that does nothing is a defect: say it can no longer be
+            // retried here, and never start a fresh creation instead.
+            self.report_creation_in(source, retry_gone_report());
             return;
         };
-        if let Some(pane) = self.panes.get_mut(&source) {
+        if let Some(pane) = self.panes.get_mut(&owner) {
             pane.view.submit_creation(request, reply);
             pane.window.request_redraw();
         }
     }
 
-    pub(super) fn abandon_workspace_creation(&mut self, token: u64) {
-        self.prune_workspace_creations();
-        let Some((source, owner)) = self.workspace_creation.abandon(token) else {
-            return;
-        };
-        if let Some(pane) = self.panes.get_mut(&source) {
-            pane.view.prompt_workspace_creation(owner);
-            pane.window.request_redraw();
+    pub(super) fn abandon_workspace_creation(&mut self, source: WindowId, token: u64) {
+        let now = self.creation_scope();
+        let panes = &self.panes;
+        match self
+            .workspace_creation
+            .abandon(token, now, |window| panes.contains_key(&window))
+        {
+            Abandon::Ask(owner_window, owner) => {
+                if let Some(pane) = self.panes.get_mut(&owner_window) {
+                    pane.view.prompt_workspace_creation(owner);
+                    pane.window.request_redraw();
+                }
+            }
+            Abandon::InFlight => self.report_creation_in(source, in_progress_report()),
+            // Ownership already ended (window or Profile moved on): starting
+            // another is still what was asked for, in the open Profile.
+            Abandon::Unknown => {
+                if let Some(owner) = self.runtime.profile.id()
+                    && let Some(pane) = self.panes.get_mut(&source)
+                {
+                    pane.view.prompt_workspace_creation(owner);
+                    pane.window.request_redraw();
+                }
+            }
         }
     }
 
     fn report_workspace_creation(&mut self, source: WindowId) {
         // Never attach an origin-owned action to another window.
-        let Some(report) = self.workspace_creation.report(source) else {
-            return;
-        };
-        if let Some(pane) = self.panes.get_mut(&source)
-            && pane.view.report_error(report)
-        {
-            pane.window.request_redraw();
+        if let Some(report) = self.workspace_creation.report(source) {
+            self.report_creation_in(source, report);
         }
     }
 
     pub(super) fn service_workspace_creation(&mut self) {
-        self.prune_workspace_creations();
         let now = self.creation_scope();
         let panes = &self.panes;
-        let settled = self
-            .workspace_creation
-            .settle(now, |source| panes.contains_key(&source));
+        let settled = self.workspace_creation.settle(
+            now,
+            |window| panes.contains_key(&window),
+            self.profile_opening.is_some(),
+        );
         for (source, settled) in settled {
             match settled {
                 Settled::Adopt(workspace) => self.adopt_created_workspace(source, workspace),
@@ -394,22 +465,16 @@ impl<H: Host> App<H> {
                 &workspace.name,
                 koru_workspace::open::now_ms(),
             ) {
-                use koru_i18n::{Key, current, t};
-                self.report_creation_in(
-                    source,
-                    ErrorReport::new(
-                        t(current(), Key::CreationFailed),
-                        t(current(), Key::CreationSaved),
-                    )
-                    .with_details(error),
-                );
+                self.report_creation_in(source, saved_unopened_report(error));
                 return;
             }
             counted();
             self.switch_workspace(id);
         } else {
             counted();
-            self.switch_profile_inner(owner, Some(id), true);
+            // The asynchronous switch: the incoming Profile is read on a
+            // worker, not on this thread.
+            self.begin_profile_switch(source, owner, Some(id));
         }
     }
 }

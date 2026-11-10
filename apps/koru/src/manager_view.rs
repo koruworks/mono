@@ -1304,6 +1304,24 @@ impl View for ManagerView {
         }
     }
 
+    fn connected_profile_creation_saved(&mut self, profile: koru_core::ProfileId) -> bool {
+        match self {
+            Self::Container(c) => c.connected_profile_creation_saved(profile),
+            Self::Document(_) => false,
+        }
+    }
+
+    fn connected_profile_creation_busy(
+        &mut self,
+        profile: koru_core::ProfileId,
+        message: &str,
+    ) -> bool {
+        match self {
+            Self::Container(c) => c.connected_profile_creation_busy(profile, message),
+            Self::Document(_) => false,
+        }
+    }
+
     fn show_profile_manager(&mut self, profile: koru_core::ProfileId) -> bool {
         match self {
             Self::Container(c) => c.show_profile_manager(profile),
@@ -1337,19 +1355,6 @@ impl View for ManagerView {
                 ));
                 false
             }
-        }
-    }
-
-    fn create_profile_with_workspace(
-        &mut self,
-        request: koru_api_client::CreateProfileWithWorkspace,
-        reply: std::sync::mpsc::Sender<
-            koru_store_core::errors::Result<koru_api_client::CreatedProfile>,
-        >,
-    ) -> bool {
-        match self {
-            Self::Container(c) => c.create_profile_with_workspace(request, reply),
-            Self::Document(_) => false,
         }
     }
 

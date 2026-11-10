@@ -1281,6 +1281,24 @@ pub trait View {
         false
     }
 
+    /// The Store saved this form's Profile, but its continuation can no
+    /// longer finish in this window (it moved to another Profile, or the
+    /// final switch failed). The form must never offer Start over; it points
+    /// at Manage Profiles, where the saved Profile can be opened by its id.
+    fn connected_profile_creation_saved(&mut self, _profile: koru_core::ProfileId) -> bool {
+        false
+    }
+
+    /// Another creation holds the continuation, so this submission was not
+    /// started. The form keeps whatever state it had and says why.
+    fn connected_profile_creation_busy(
+        &mut self,
+        _profile: koru_core::ProfileId,
+        _message: &str,
+    ) -> bool {
+        false
+    }
+
     fn show_profile_manager(&mut self, _profile: koru_core::ProfileId) -> bool {
         false
     }
@@ -1309,21 +1327,6 @@ pub trait View {
         false
     }
 
-    /// Execute a validated embedded Profile draft on the window-owned link.
-    /// The background template worker resumes only after durable publication.
-    fn create_profile_with_workspace(
-        &mut self,
-        _request: koru_api_client::CreateProfileWithWorkspace,
-        reply: std::sync::mpsc::Sender<
-            koru_store_core::errors::Result<koru_api_client::CreatedProfile>,
-        >,
-    ) -> bool {
-        let _ = reply.send(Err(koru_store_core::Error::new(
-            koru_store_core::Code::StorageFailed,
-            "this window does not support Profile creation",
-        )));
-        false
-    }
     /// Resolve availability on this window's worker. The host alone may land
     /// the answer, after checking the window, Profile and attempt sequence.
     fn ensure_live_workspace(

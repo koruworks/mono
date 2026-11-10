@@ -13613,6 +13613,22 @@ impl View for MainView {
         })
     }
 
+    fn connected_profile_creation_saved(&mut self, profile: ProfileId) -> bool {
+        self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::Manage(view) => view.delegate(|c| c.connected_profile_creation_saved(profile)),
+            _ => false,
+        })
+    }
+
+    fn connected_profile_creation_busy(&mut self, profile: ProfileId, message: &str) -> bool {
+        self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::Manage(view) => {
+                view.delegate(|c| c.connected_profile_creation_busy(profile, message))
+            }
+            _ => false,
+        })
+    }
+
     fn show_profile_manager(&mut self, profile: ProfileId) -> bool {
         self.open_manage(crate::manage::Page::Profile(profile))
     }
@@ -13630,20 +13646,6 @@ impl View for MainView {
         self.workspace_controller
             .borrow_mut()
             .create(request, reply);
-        self.arm_workspaces_poll();
-        true
-    }
-
-    fn create_profile_with_workspace(
-        &mut self,
-        request: koru_api_client::CreateProfileWithWorkspace,
-        reply: std::sync::mpsc::Sender<
-            koru_store_core::errors::Result<koru_api_client::CreatedProfile>,
-        >,
-    ) -> bool {
-        self.workspace_controller
-            .borrow_mut()
-            .create_profile(request, reply);
         self.arm_workspaces_poll();
         true
     }

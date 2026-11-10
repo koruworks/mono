@@ -30,6 +30,7 @@ impl WorkspaceLinks {
                 flags,
                 ended: std::cell::Cell::new(false),
                 awaiting: RefCell::default(),
+                started: Started::default(),
                 _inert_orders: None,
                 _inert_answers: None,
             }),
@@ -66,27 +67,31 @@ impl WorkspaceFixture {
         (owner, name, attempt)
     }
 
-    pub fn settle_profile(
+    /// Answer the window's next creation command the way its worker does:
+    /// `execute` stands for `Request::execute`, typically through the
+    /// production `Request::execute_with` seam. Returns what was sent.
+    pub fn settle_creation(
         &self,
-        result: koru_store_core::errors::Result<koru_api_client::CreatedProfile>,
-    ) -> koru_api_client::CreateProfileWithWorkspace {
+        execute: impl FnOnce(koru_api_client::creation::Request) -> koru_api_client::creation::Outcome,
+    ) -> koru_api_client::creation::Request {
         let (id, request) = self
             .orders
             .try_iter()
             .find_map(|command| match command {
                 Command::Keyed(id, command) => match *command {
-                    Command::CreateProfile(request) => Some((id, request)),
+                    Command::Create(request) => Some((id, request)),
                     _ => None,
                 },
                 _ => None,
             })
-            .expect("the window sent a Profile creation command");
+            .expect("the window sent a creation command");
+        let sent = request.clone();
         assert!(publish_answer(
             &self.answers,
             &*self.wake,
-            Answer::Settled(id, Box::new(Answer::ProfileCreated(result)))
+            Answer::Settled(id, Box::new(Answer::Created(execute(request))))
         ));
-        request
+        sent
     }
 
     pub fn catalog(&self, rows: Vec<Row>) {

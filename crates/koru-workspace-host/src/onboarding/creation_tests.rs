@@ -332,7 +332,7 @@ fn the_warning_and_actions_fit_without_covering_the_name_at_every_supported_size
             (452.0, 600.0, true),
             (600.0, 600.0, true),
         ] {
-            for state in 0..3 {
+            for state in 0..5 {
                 let (mut view, _) = submitted();
                 view.language = language;
                 view.set_embedded(embedded);
@@ -340,8 +340,14 @@ fn the_warning_and_actions_fit_without_covering_the_name_at_every_supported_size
                 match state {
                     0 => view.creation_uncertain(true, "lost"),
                     1 => view.creation_uncertain(false, "lost"),
-                    _ => view.creation_retry_lost(""),
+                    2 => view.creation_retry_lost(""),
+                    3 => view.creation_saved(),
+                    _ => {
+                        view.creation_uncertain(true, "lost");
+                        view.creation_busy(koru_i18n::t(language, koru_i18n::Key::CreationBusy));
+                    }
                 }
+                let saved = state == 3;
                 let c = view.content();
                 let notice = view.workspace_notice_rect().expect("the warning is shown");
                 let name = view.workspace_name_rect();
@@ -367,11 +373,85 @@ fn the_warning_and_actions_fit_without_covering_the_name_at_every_supported_size
                 );
                 assert_eq!(
                     view.workspace_hit(centre(back).0, centre(back).1),
-                    Some(Hit::Back),
-                    "{at}"
+                    (!saved).then_some(Hit::Back),
+                    "{at}: a saved Profile offers no Start over"
                 );
                 view.draw(&mut Scene::new(), Affine::IDENTITY);
             }
         }
     }
+}
+
+#[test]
+fn a_saved_profile_points_at_manage_and_never_starts_over() {
+    for language in koru_i18n::Lang::ALL {
+        let (mut view, _) = submitted();
+        view.language = language;
+        let id = view.proposed_profile();
+        view.creation_saved();
+        assert_eq!(view.controls(), vec![Hit::Primary], "no Start over");
+        assert_eq!(
+            view.workspace_notice(),
+            Some(koru_i18n::t(language, koru_i18n::Key::CreationProfileSaved))
+        );
+        assert_eq!(
+            view.workspace_action_label(),
+            koru_i18n::t(language, koru_i18n::Key::ProfileCreationManage)
+        );
+        view.activate(Hit::Back);
+        assert_eq!(view.screen, Screen::Workspace);
+        assert_eq!(view.proposed_profile(), id, "no new proposed Profile");
+        assert!(view.take_action().is_none());
+        // No later answer makes it editable or retryable again.
+        view.creation_failed("late");
+        view.creation_uncertain(true, "late");
+        view.creation_retry_lost("late");
+        assert_eq!(view.controls(), vec![Hit::Primary]);
+        view.activate(Hit::Primary);
+        assert_eq!(view.take_action(), Some(Action::ManageProfiles));
+        // Nothing drawn offers Start over either: one button fewer than the
+        // frozen state that does.
+        let buttons = |view: &mut OnboardingView| {
+            capture(view)
+                .iter()
+                .filter(|record| record.name == "KoruButton")
+                .count()
+        };
+        view.screen = Screen::Workspace;
+        let saved_buttons = buttons(&mut view);
+        let (mut frozen, _) = submitted();
+        frozen.language = language;
+        frozen.creation_uncertain(true, "lost");
+        assert_eq!(saved_buttons + 1, buttons(&mut frozen));
+    }
+}
+
+#[test]
+fn a_busy_refusal_returns_the_form_to_its_own_state_and_says_why() {
+    let busy = koru_i18n::t(koru_i18n::Lang::En, koru_i18n::Key::CreationBusy);
+    // A frozen form whose Retry met a running creation stays frozen, its
+    // Retry still there, and the notice says why nothing happened.
+    let (mut view, _) = submitted();
+    let id = view.proposed_profile();
+    view.creation_uncertain(true, "lost");
+    view.activate(Hit::Primary);
+    assert_eq!(view.take_action(), Some(Action::RetryLocalProfile(id)));
+    view.creation_busy(busy);
+    assert_eq!(view.screen, Screen::Workspace);
+    assert_eq!(view.controls(), vec![Hit::Primary, Hit::Back]);
+    assert_eq!(view.workspace_notice(), Some(busy));
+    view.activate(Hit::Primary);
+    assert_eq!(
+        view.take_action(),
+        Some(Action::RetryLocalProfile(id)),
+        "Retry works"
+    );
+    // A fresh form goes back to editable, nothing lost.
+    let (mut view, _) = submitted();
+    view.creation_busy(busy);
+    assert_eq!(view.screen, Screen::Workspace);
+    assert!(view.controls().contains(&Hit::Name));
+    assert_eq!(view.workspace_notice(), Some(busy));
+    view.activate(Hit::Name);
+    assert_eq!(view.workspace_notice(), None, "the next press clears it");
 }

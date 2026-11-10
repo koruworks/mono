@@ -69,7 +69,7 @@ enum Command {
     Catalog,
     /// Read the profiles, which is where a move can send a workspace.
     Profiles,
-    CreateProfile(koru_api_client::CreateProfileWithWorkspace),
+    /// Prepare context if the request has no attempt, then publish it.
     Create(koru_api_client::creation::Request),
     KeepProfile(ProfileId, koru_store_core::ids::RemovalAttemptId),
     EnsureLive {
@@ -133,8 +133,27 @@ struct Live {
     flags: Arc<CatalogFlags>,
     /// Transport receipts still owed, including if the worker exits early.
     awaiting: RefCell<VecDeque<crate::CommandId>>,
+    /// The keyed command the worker has begun and not yet answered. When the
+    /// worker goes away, only this one may have reached the Store; every
+    /// other receipt still owed was never started ([`Answer::NotStarted`]),
+    /// including all of them when the worker never connected.
+    started: Started,
     _inert_orders: Option<Receiver<Command>>,
     _inert_answers: Option<Sender<Answer>>,
+}
+
+type Started = Arc<std::sync::Mutex<Option<crate::CommandId>>>;
+
+fn begun(started: &Started) -> Option<crate::CommandId> {
+    *started
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn mark(started: &Started, id: Option<crate::CommandId>) {
+    *started
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = id;
 }
 
 impl WorkspaceLinks {
@@ -166,6 +185,7 @@ impl WorkspaceLinks {
                 ended: std::cell::Cell::new(false),
                 flags: Arc::new(CatalogFlags::default()),
                 awaiting: RefCell::default(),
+                started: Started::default(),
                 _inert_orders: Some(sunk),
                 _inert_answers: Some(never),
             }),
@@ -186,10 +206,22 @@ impl WorkspaceLinks {
         let (answers_out, answers) = channel();
         let flags = Arc::new(CatalogFlags::default());
         let theirs = Arc::clone(&flags);
+        let started = Started::default();
+        let worker_started = Arc::clone(&started);
         let segment = segment.to_owned();
         let _ = std::thread::Builder::new()
             .name("koru-workspaces-link".into())
-            .spawn(move || serve(&segment, root, &orders, &answers_out, &theirs, wake));
+            .spawn(move || {
+                serve(
+                    &segment,
+                    root,
+                    &orders,
+                    &answers_out,
+                    &theirs,
+                    &worker_started,
+                    wake,
+                )
+            });
         Self {
             live: Some(Live {
                 commands,
@@ -197,6 +229,7 @@ impl WorkspaceLinks {
                 ended: std::cell::Cell::new(false),
                 flags,
                 awaiting: RefCell::default(),
+                started,
                 _inert_orders: None,
                 _inert_answers: None,
             }),
@@ -223,6 +256,7 @@ impl WorkspaceLinks {
                 ended: std::cell::Cell::new(false),
                 flags: Arc::new(CatalogFlags::default()),
                 awaiting: RefCell::default(),
+                started: Started::default(),
                 _inert_orders: Some(sunk),
                 _inert_answers: None,
             }),
@@ -258,7 +292,12 @@ impl WorkspaceLinks {
             // from by asking again — so it is said once.
             Err(TryRecvError::Disconnected) => {
                 if let Some(id) = live.awaiting.borrow_mut().pop_front() {
-                    return Some(Answer::Settled(id, Box::new(Answer::Unavailable)));
+                    let answer = if begun(&live.started) == Some(id) {
+                        Answer::Unavailable
+                    } else {
+                        Answer::NotStarted
+                    };
+                    return Some(Answer::Settled(id, Box::new(answer)));
                 }
                 match live.ended.replace(true) {
                     true => None,
@@ -377,17 +416,6 @@ impl WorkspaceLinks {
         self.send(Command::Keyed(id, Box::new(Command::Create(request))));
     }
 
-    pub(crate) fn create_profile(
-        &self,
-        id: crate::CommandId,
-        request: koru_api_client::CreateProfileWithWorkspace,
-    ) {
-        self.send(Command::Keyed(
-            id,
-            Box::new(Command::CreateProfile(request)),
-        ));
-    }
-
     pub(crate) fn ensure_live(
         &self,
         id: crate::CommandId,
@@ -459,8 +487,11 @@ fn serve(
     orders: &Receiver<Command>,
     answers: &Sender<Answer>,
     flags: &Arc<CatalogFlags>,
+    started: &Started,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
+    // Never connected: no queued command is begun, so every receipt still
+    // owed settles as `NotStarted` when this thread ends.
     let client = match connect(segment, root.as_deref()) {
         Some(client) => client,
         None => {
@@ -481,18 +512,28 @@ fn serve(
         })
         .ok();
 
-    dispatch_loop(orders, answers, &*wake, |command| run(&client, command));
+    dispatch_loop(orders, answers, started, &*wake, |command| {
+        run(&client, command)
+    });
 }
 
 fn dispatch_loop(
     orders: &Receiver<Command>,
     answers: &Sender<Answer>,
+    started: &Started,
     wake: &dyn Fn(),
     mut execute: impl FnMut(Command) -> Answer,
 ) {
     while let Ok(command) = orders.recv() {
+        // Marked before any work, cleared once its answer is queued: if this
+        // thread dies in between, only this command may have been sent.
+        if let Command::Keyed(id, _) = &command {
+            mark(started, Some(*id));
+        }
         let answer = dispatch(command, &mut execute);
-        if !publish_answer(answers, wake, answer) {
+        let delivered = publish_answer(answers, wake, answer);
+        mark(started, None);
+        if !delivered {
             return; // the surface is gone
         }
     }
@@ -539,9 +580,6 @@ fn run(client: &Client, command: Command) -> Answer {
         }
         Command::ReconcileListing(workspace) => {
             Answer::ListingReconciled(client.store().reconcile_workspace_listing(workspace))
-        }
-        Command::CreateProfile(request) => {
-            Answer::ProfileCreated(client.store().create_profile_with_workspace(&request))
         }
         Command::EnsureLive {
             owner,

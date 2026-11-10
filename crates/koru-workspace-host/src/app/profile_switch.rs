@@ -52,7 +52,9 @@ impl<H: Host> App<H> {
             }
             return;
         }
-        self.creation_generation = self.creation_generation.wrapping_add(1);
+        // Starting a switch moves no creation ownership: the open Profile is
+        // unchanged until `adopt_opened_profile`, and a switch that fails or
+        // is cancelled leaves every creation owned under it as it was.
         let origin = if removed_profile.is_some() {
             // Cancel can choose another Profile or close the window, but must
             // never return to content whose removal already committed.

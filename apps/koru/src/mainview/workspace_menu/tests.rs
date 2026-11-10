@@ -126,9 +126,9 @@ fn embedded_profile_publication_runs_on_the_window_link_with_manage_closed() {
     ));
     let id = koru_store_core::ProfileId::new();
     let (reply, answer) = mpsc::channel();
-    assert!(View::create_profile_with_workspace(
+    assert!(View::submit_creation(
         &mut f.v,
-        koru_api_client::CreateProfileWithWorkspace {
+        koru_api_client::creation::Request::Profile(koru_api_client::CreateProfileWithWorkspace {
             creation: None,
             id,
             name: "Owner".into(),
@@ -143,19 +143,36 @@ fn embedded_profile_publication_runs_on_the_window_link_with_manage_closed() {
                 icon: None,
                 color: None
             },
-        },
+        }),
         reply
     ));
     assert!(f.v.manage_view().is_none());
     assert!(f.v.workspaces_poll_due.is_some());
     assert!(answer.try_recv().is_err());
-    let sent = worker.settle_profile(Err(koru_store_core::Error::bare(
-        koru_store_core::Code::ProfileExists,
-    )));
+    // The worker prepares context and publishes through the production seam.
+    let sent = worker.settle_creation(|request| {
+        request.execute_with(
+            || Ok(koru_api_client::CreationAttempt::LegacyUnsealed),
+            |_| {
+                Err(koru_store_core::Error::bare(
+                    koru_store_core::Code::ProfileExists,
+                ))
+            },
+        )
+    });
+    let koru_api_client::creation::Request::Profile(sent) = sent else {
+        panic!("the window sent a Profile creation");
+    };
     assert_eq!(sent.id, id);
     View::maintain(&mut f.v, &mut f.w.ws, Instant::now());
+    let outcome = answer.try_recv().unwrap();
+    assert!(outcome.submitted);
+    assert!(
+        outcome.request.attempt().is_some(),
+        "the prepared attempt comes back"
+    );
     assert_eq!(
-        answer.try_recv().unwrap().unwrap_err().code(),
+        outcome.result.unwrap_err().code(),
         koru_store_core::Code::ProfileExists
     );
     assert!(!f.v.workspace_controller.borrow().has_pending());

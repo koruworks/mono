@@ -340,7 +340,9 @@ pub(crate) enum Answer {
     ListingReconciled(koru_store_core::errors::Result<koru_store_core::Workspace>),
     /// Only this command's terminal answer may remove its pending projection.
     Settled(crate::CommandId, Box<Answer>),
-    ProfileCreated(koru_store_core::errors::Result<koru_api_client::CreatedProfile>),
+    /// The worker ended without beginning this keyed command: it never
+    /// connected, or stopped before reaching it. Nothing was sent for it.
+    NotStarted,
     ProfileKept(koru_api_client::WorkspaceResult<()>),
     WorkspaceEnsured {
         attempt: u64,

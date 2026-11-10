@@ -137,29 +137,31 @@ fn abandoned_availability_receiver_does_not_reopen_or_keep_polling() {
     assert!(c.take_requests().is_empty());
 }
 
+fn profile_request() -> koru_api_client::creation::Request {
+    koru_api_client::creation::Request::Profile(koru_api_client::CreateProfileWithWorkspace {
+        creation: None,
+        id: ProfileId::new(),
+        name: "Owner".into(),
+        collaboration_display_name: None,
+        locale: None,
+        purpose: None,
+        avatar: None,
+        icon: None,
+        color: None,
+        workspace: koru_api_client::FirstWorkspace {
+            name: "First".into(),
+            icon: None,
+            color: None,
+        },
+    })
+}
+
 #[test]
 fn profile_creation_waits_for_its_keyed_answer_and_preserves_typed_refusal() {
     let mut c = WorkspacesController::with_links(WorkspaceLinks::inert());
     let (reply, answer) = std::sync::mpsc::channel();
-    c.create_profile(
-        koru_api_client::CreateProfileWithWorkspace {
-            creation: None,
-            id: ProfileId::new(),
-            name: "Owner".into(),
-            collaboration_display_name: None,
-            locale: None,
-            purpose: None,
-            avatar: None,
-            icon: None,
-            color: None,
-            workspace: koru_api_client::FirstWorkspace {
-                name: "First".into(),
-                icon: None,
-                color: None,
-            },
-        },
-        reply,
-    );
+    let request = profile_request();
+    c.create(request.clone(), reply);
     let id = *c.pending.keys().next().unwrap();
     c.receive(Answer::Catalog(vec![]));
     assert!(c.has_pending());
@@ -171,25 +173,34 @@ fn profile_creation_waits_for_its_keyed_answer_and_preserves_typed_refusal() {
     assert!(answer.try_recv().is_err());
     c.receive(Answer::Settled(
         id,
-        Box::new(Answer::ProfileCreated(Err(koru_store_core::Error::bare(
-            koru_store_core::Code::ProfileExists,
-        )))),
+        Box::new(Answer::Created(request.failed(
+            true,
+            koru_store_core::Error::bare(koru_store_core::Code::ProfileExists),
+        ))),
     ));
     assert!(!c.has_pending());
+    let outcome = answer.try_recv().unwrap();
     assert_eq!(
-        answer.try_recv().unwrap().unwrap_err().code(),
+        outcome.result.unwrap_err().code(),
         koru_store_core::Code::ProfileExists
     );
 }
 
+/// A worker that went away while running the command may have posted it; one
+/// that never began it (never connected, or stopped first) sent nothing.
 #[test]
-fn lost_profile_creation_transport_settles_the_waiting_template_worker() {
-    let mut c = WorkspacesController::with_links(WorkspaceLinks::inert());
-    let (reply, answer) = std::sync::mpsc::channel();
-    let id = c.start_command(Pending::CreateProfile(reply));
-    c.receive(Answer::Settled(id, Box::new(Answer::Unavailable)));
-    assert!(!c.has_pending());
-    assert!(answer.try_recv().unwrap().is_err());
+fn a_lost_creation_is_uncertain_only_if_its_worker_had_begun_it() {
+    for (lost, submitted) in [(Answer::Unavailable, true), (Answer::NotStarted, false)] {
+        let mut c = WorkspacesController::with_links(WorkspaceLinks::inert());
+        let (reply, answer) = std::sync::mpsc::channel();
+        c.create(profile_request(), reply);
+        let id = *c.pending.keys().next().unwrap();
+        c.receive(Answer::Settled(id, Box::new(lost)));
+        assert!(!c.has_pending());
+        let outcome = answer.try_recv().unwrap();
+        assert!(outcome.result.is_err());
+        assert_eq!(outcome.submitted, submitted);
+    }
 }
 
 #[test]

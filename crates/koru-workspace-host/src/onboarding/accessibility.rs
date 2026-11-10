@@ -1239,7 +1239,7 @@ impl OnboardingView {
         // The Workspace step stops drawing Back once creation has started.
         // `form_action_buttons` already measures the ghost button from its own
         // drawn literal, so only the primary needs the pair above.
-        if !finishing {
+        if !finishing && !(self.screen == Screen::Workspace && self.creation_saved) {
             // Frozen, the drawn *Start over* is already localized and is
             // its own name; otherwise the drawn literal is *Back*.
             let name = if self.screen == Screen::Workspace && self.creation_uncertain.is_some() {

@@ -1299,3 +1299,31 @@ fn an_uncertain_creation_is_published_frozen_where_it_is_drawn() {
     assert!(view.accessibility_action(retry, Action::Click, None));
     assert_eq!(view.take_action(), Some(FormAction::RetryLocalProfile(id)));
 }
+
+/// A saved Profile whose continuation ended publishes no Start over, says it
+/// was saved, and its one action opens Manage.
+#[test]
+fn a_saved_creation_is_published_without_start_over() {
+    let (window, slot) = slots();
+    let mut view = at_workspace_ready();
+    let nodes = flatten(&view.accessibility_semantics(window, slot));
+    let create = at(&nodes, parts::PRIMARY);
+    assert!(view.accessibility_action(create, Action::Click, None));
+    view.take_action();
+    view.creation_saved();
+    let lang = view.language;
+    let saved = flatten(&view.accessibility_semantics(window, slot));
+    assert!(
+        find(&saved, parts::BACK).is_none(),
+        "nothing offers Start over"
+    );
+    assert_eq!(
+        find(&saved, parts::STATUS)
+            .and_then(|node| node.label.clone())
+            .as_deref(),
+        Some(t(lang, Key::CreationProfileSaved))
+    );
+    let manage = at(&saved, parts::PRIMARY);
+    assert!(view.accessibility_action(manage, Action::Click, None));
+    assert_eq!(view.take_action(), Some(FormAction::ManageProfiles));
+}

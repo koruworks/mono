@@ -1,15 +1,35 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Small window-lifetime decisions shared by Profile creation continuations.
+//! Window-lifetime decisions for Profile creation continuations.
 //!
-//! Retry ownership is process memory, keyed by the originating window and
-//! Profile generation, and names the proposed Profile of the form that
-//! submitted it. Ending it never cancels a submitted operation or removes what
-//! the Store already saved; it only stops this window from retrying or
-//! navigating on that operation's behalf.
+//! Retry ownership is process memory, keyed by the originating window and the
+//! proposed Profile of the form that submitted it, and measured against the
+//! [`CreationGeneration`]. Ending it never cancels a submitted operation or
+//! removes what the Store already saved; it only stops this window from
+//! retrying or navigating on that operation's behalf. `App` carries out what
+//! these objects decide and holds no ownership state of its own.
 use super::*;
 
-pub(super) type ProfileRetries =
-    HashMap<WindowId, (u64, koru_api_client::CreateProfileWithWorkspace)>;
+/// The one counter creation ownership is measured against: ordinary
+/// workspace creations and embedded Profile creations alike.
+///
+/// **Only [`Self::profile_replaced`] moves it**, and `App` calls that from the
+/// single place the open Profile is replaced (`adopt_opened_profile`, after
+/// the incoming Profile's identity is checked). Starting an asynchronous
+/// switch, a switch that fails to open, and a switch that is cancelled leave
+/// the open Profile — and so every creation owned under it — exactly as it
+/// was. A return to the same Profile is still a replacement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct CreationGeneration(u64);
+
+impl CreationGeneration {
+    pub(super) fn get(self) -> u64 {
+        self.0
+    }
+
+    pub(super) fn profile_replaced(&mut self) {
+        self.0 = self.0.wrapping_add(1);
+    }
+}
 
 /// How a form that submitted a request must look once creation could not be
 /// confirmed.
@@ -75,104 +95,256 @@ impl Unresolved {
     }
 }
 
-/// What a submission from `source` may publish: the retained request of a
-/// retry, or `None` for a fresh form. `Err` refuses: a retry whose request is
-/// missing or stale never becomes a fresh creation, and a fresh submission
-/// cannot reuse the proposed Profile of an unresolved one.
-pub(super) fn retained_profile(
-    retries: &mut ProfileRetries,
-    source: WindowId,
-    generation: u64,
-    profile: koru_core::ProfileId,
-    retry: bool,
-) -> Result<Option<koru_api_client::CreateProfileWithWorkspace>, ()> {
-    if let Some((origin, request)) = retries.get(&source)
-        && *origin == generation
-        && request.id.as_uuid() == profile.as_uuid()
-        && request.creation.is_some()
-        && retry
-    {
-        return Ok(Some(request.clone()));
-    }
-    if retry {
-        return Err(());
-    }
-    if retries
-        .get(&source)
-        .is_some_and(|(_, request)| request.id.as_uuid() == profile.as_uuid())
-    {
-        return Err(());
-    }
-    // A fresh form in this window replaced the unresolved one (Start over or
-    // close and reopen). Only this window's request is abandoned.
-    retries.remove(&source);
-    Ok(None)
-}
-
-/// The state a form returns to when its submission is refused because
-/// another creation is busy. Its own retained request, if any, stays frozen.
-pub(super) fn busy_state(
-    retries: &ProfileRetries,
-    source: WindowId,
-    generation: u64,
-    profile: koru_core::ProfileId,
-    retry: bool,
-) -> Unresolved {
-    match retries.get(&source) {
-        Some((origin, request))
-            if *origin == generation && request.id.as_uuid() == profile.as_uuid() =>
-        {
-            Unresolved::of(Some(request), true)
-        }
-        _ if retry => Unresolved::Lost,
-        _ => Unresolved::Editable,
-    }
-}
-
-/// Record an unconfirmed result on its owner: retain exactly what may be
-/// retried, and forget nothing another window owns.
-pub(super) fn record_unconfirmed(
-    retries: &mut ProfileRetries,
-    source: WindowId,
-    generation: u64,
+/// The first-run Welcome window's whole retry ownership: one form, one
+/// retained request. Record an unconfirmed result on it — retain exactly
+/// the submitted request when it may be retried, freeze the form, and never
+/// guess a mode the request does not carry. A result for a form that has
+/// since started over (another proposed Profile) changes nothing.
+pub(super) fn first_run_unconfirmed(
+    form: &mut crate::onboarding::OnboardingView,
+    retained: &mut Option<koru_api_client::CreateProfileWithWorkspace>,
     request: koru_api_client::CreateProfileWithWorkspace,
     submitted: bool,
-) -> Unresolved {
-    let state = Unresolved::of(Some(&request), submitted);
-    if state.retained() {
-        retries.insert(source, (generation, request));
-    } else if retries
-        .get(&source)
-        .is_some_and(|(_, retained)| retained.id == request.id)
-    {
-        retries.remove(&source);
-    }
-    state
-}
-
-/// Drop retry ownership whose window closed or whose Profile generation ended.
-pub(super) fn prune_profile_retries(
-    retries: &mut ProfileRetries,
-    generation: u64,
-    window_exists: impl Fn(WindowId) -> bool,
+    message: &str,
 ) {
-    retries.retain(|source, (origin, _)| *origin == generation && window_exists(*source));
+    if request.id.as_uuid() != form.proposed_profile().as_uuid() {
+        return;
+    }
+    let state = Unresolved::of(Some(&request), submitted);
+    *retained = state.retained().then_some(request);
+    state.show(form, message);
 }
 
-/// Where a connected creation's UI continuation may land: only its
-/// originating live window, in its originating Profile generation, while
-/// that window still shows the form that proposed `profile`. Never another
-/// window.
-pub(super) fn connected_target(
-    origin: Option<(WindowId, u64, koru_core::ProfileId)>,
+/// What a first-run retry token may publish: the retained request and the
+/// submitted action, both for this proposed Profile, or nothing — which
+/// refuses the retry rather than starting a fresh creation.
+pub(super) fn first_run_retry(
+    form: &crate::onboarding::OnboardingView,
+    retained: Option<&koru_api_client::CreateProfileWithWorkspace>,
+    id: koru_core::ProfileId,
+) -> Option<(
+    koru_api_client::CreateProfileWithWorkspace,
+    crate::onboarding::Action,
+)> {
+    let request = retained
+        .filter(|request| request.id.as_uuid() == id.as_uuid() && request.creation.is_some())?
+        .clone();
+    Some((request, form.submitted_creation(id)?))
+}
+
+/// What a form whose continuation was retired shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Shown {
+    /// Not known to be saved: *can no longer be retried here*, Start over.
+    RetryLost,
+    /// The Store saved the Profile. Never Start over, which would mint a
+    /// second Profile: the form points at Manage Profiles instead.
+    Saved,
+}
+
+impl Shown {
+    pub(super) fn show_in(self, view: &mut impl View, profile: koru_core::ProfileId) -> bool {
+        match self {
+            Self::RetryLost => view.connected_profile_creation_retry_lost(profile, ""),
+            Self::Saved => view.connected_profile_creation_saved(profile),
+        }
+    }
+}
+
+/// A continuation that lost its owner, and what its form must show.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Retired {
+    pub source: WindowId,
+    pub profile: koru_core::ProfileId,
+    pub shown: Shown,
+}
+
+/// What a submission from an embedded form may do.
+#[derive(Debug)]
+pub(super) enum Start {
+    /// Another creation, or a Profile opening, holds the continuation. The
+    /// form returns to the state it was in; nothing is recorded.
+    Busy,
+    /// A retry whose request is missing or stale, or a fresh submission
+    /// reusing an unresolved proposed Profile. Never a fresh creation.
+    Refused,
+    /// A fresh form: build its request from the draft.
+    Fresh,
+    /// Publish exactly this retained request again.
+    Retry(koru_api_client::CreateProfileWithWorkspace),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Current {
     source: WindowId,
     generation: u64,
     profile: koru_core::ProfileId,
-    window_exists: bool,
-    form_present: bool,
-) -> Option<WindowId> {
-    (origin == Some((source, generation, profile)) && window_exists && form_present)
-        .then_some(source)
+    /// The Store acknowledged the Profile. From here no state of the form
+    /// may lead back to a fresh creation.
+    durable: bool,
+}
+
+/// Every embedded Profile creation's ownership, for the whole process.
+#[derive(Default)]
+pub(super) struct ProfileCreations {
+    /// Requests that may be retried, per originating window **and** form
+    /// (its proposed Profile), so a second form in the same window — a
+    /// parked account scope, another Manage tab — cannot erase the first.
+    retries: HashMap<
+        (WindowId, koru_core::ProfileId),
+        (u64, koru_api_client::CreateProfileWithWorkspace),
+    >,
+    /// The one creation whose continuation is running.
+    current: Option<Current>,
+}
+
+impl ProfileCreations {
+    /// Forget retry ownership whose Profile generation ended or whose window
+    /// or form is gone. Never touches the running continuation, which is
+    /// decided where its own events arrive.
+    pub(super) fn prune(
+        &mut self,
+        generation: u64,
+        mut form_present: impl FnMut(WindowId, koru_core::ProfileId) -> bool,
+    ) {
+        self.retries.retain(|(source, profile), (origin, _)| {
+            *origin == generation && form_present(*source, *profile)
+        });
+    }
+
+    pub(super) fn start(
+        &mut self,
+        source: WindowId,
+        generation: u64,
+        profile: koru_core::ProfileId,
+        retry: bool,
+        profile_opening: bool,
+    ) -> Start {
+        if self.current.is_some() || profile_opening {
+            return Start::Busy;
+        }
+        let retained = self
+            .retries
+            .get(&(source, profile))
+            .filter(|(origin, request)| *origin == generation && request.creation.is_some())
+            .map(|(_, request)| request.clone());
+        let start = match (retry, retained) {
+            (true, Some(request)) => Start::Retry(request),
+            (true, None) => Start::Refused,
+            // A fresh submission cannot reuse an unresolved proposed Profile.
+            (false, _) if self.retries.contains_key(&(source, profile)) => Start::Refused,
+            (false, _) => Start::Fresh,
+        };
+        if matches!(start, Start::Fresh | Start::Retry(_)) {
+            self.current = Some(Current {
+                source,
+                generation,
+                profile,
+                durable: false,
+            });
+        }
+        start
+    }
+
+    /// The worker could not start: nothing new was submitted, and a retry's
+    /// request stays retained.
+    pub(super) fn start_failed(&mut self) {
+        self.current = None;
+    }
+
+    /// Whether a worker's result belongs to the running continuation at all.
+    pub(super) fn is_current(
+        &self,
+        source: WindowId,
+        generation: u64,
+        profile: koru_core::ProfileId,
+    ) -> bool {
+        self.current.is_some_and(|current| {
+            (current.source, current.generation, current.profile) == (source, generation, profile)
+        })
+    }
+
+    /// Whether the running continuation may still act on its window: same
+    /// window, same generation `now`, and the form that submitted it still
+    /// shown there. Never another window.
+    pub(super) fn owns(
+        &self,
+        now: u64,
+        form_present: impl FnOnce(WindowId, koru_core::ProfileId) -> bool,
+    ) -> bool {
+        self.current.is_some_and(|current| {
+            current.generation == now && form_present(current.source, current.profile)
+        })
+    }
+
+    pub(super) fn current(&self) -> Option<(WindowId, koru_core::ProfileId)> {
+        self.current
+            .map(|current| (current.source, current.profile))
+    }
+
+    /// An owned, unconfirmed result. The continuation ends; exactly what may
+    /// be retried is retained for its form.
+    pub(super) fn unconfirmed(
+        &mut self,
+        request: koru_api_client::CreateProfileWithWorkspace,
+        submitted: bool,
+    ) -> Unresolved {
+        let state = Unresolved::of(Some(&request), submitted);
+        let Some(current) = self.current.take() else {
+            return state;
+        };
+        let key = (current.source, current.profile);
+        if state.retained() {
+            self.retries.insert(key, (current.generation, request));
+        } else {
+            self.retries.remove(&key);
+        }
+        state
+    }
+
+    /// An owned result that published nothing (refused before publication,
+    /// or the submitted Profile already exists). The continuation ends.
+    pub(super) fn settled_unpublished(&mut self, profile_exists: bool) {
+        if let Some(current) = self.current.take()
+            && profile_exists
+        {
+            self.retries.remove(&(current.source, current.profile));
+        }
+    }
+
+    /// The Store acknowledged the Profile.
+    pub(super) fn saved(&mut self) {
+        if let Some(current) = self.current.as_mut() {
+            current.durable = true;
+            self.retries.remove(&(current.source, current.profile));
+        }
+    }
+
+    /// End the continuation that lost its owner, and say what its form
+    /// shows: a saved Profile never offers Start over.
+    pub(super) fn retire(&mut self) -> Option<Retired> {
+        let current = self.current.take()?;
+        self.retries.remove(&(current.source, current.profile));
+        Some(Retired {
+            source: current.source,
+            profile: current.profile,
+            shown: if current.durable {
+                Shown::Saved
+            } else {
+                Shown::RetryLost
+            },
+        })
+    }
+
+    /// The continuation completed in its own window.
+    pub(super) fn finished(&mut self) {
+        self.current = None;
+    }
+
+    #[cfg(test)]
+    fn retained(&self, source: WindowId, profile: koru_core::ProfileId) -> bool {
+        self.retries.contains_key(&(source, profile))
+    }
 }
 
 #[cfg(test)]

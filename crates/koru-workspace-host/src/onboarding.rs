@@ -333,6 +333,10 @@ pub struct OnboardingView {
     creation_conflict: bool,
     /// Frozen after an uncertain POST; false is the limited legacy retry.
     creation_uncertain: Option<bool>,
+    /// The Store saved this form's Profile; see `creation_saved()`.
+    creation_saved: bool,
+    /// Why the last submission was not started; cleared by the next press.
+    busy_notice: Option<String>,
     submitted_action: Option<Box<Action>>,
     creation_submission: Option<crate::account_ui::CommandSubmissionId>,
     creation_waiting: bool,
@@ -424,6 +428,8 @@ impl Default for OnboardingView {
             local_creation_id: koru_core::ProfileId::new(),
             creation_conflict: false,
             creation_uncertain: None,
+            creation_saved: false,
+            busy_notice: None,
             submitted_action: None,
             creation_submission: None,
             creation_waiting: false,
@@ -577,6 +583,20 @@ impl OnboardingView {
     /// callback naming a different Profile belongs to a form that is gone.
     pub fn proposed_profile(&self) -> koru_core::ProfileId {
         self.local_creation_id
+    }
+
+    /// Fill and submit the local form the way the pointer path does, for a
+    /// host suite outside this module. Returns the action it raised.
+    #[cfg(test)]
+    pub(crate) fn submit_for_test(&mut self, owner: &str, workspace: &str) -> Action {
+        self.show_profile();
+        self.owner_name.set_text(&mut self.engine, owner);
+        self.activate(Hit::Purpose(Purpose::Work));
+        self.activate(Hit::Primary);
+        self.workspace_name.set_text(&mut self.engine, workspace);
+        self.workspace_name_edited = true;
+        self.activate(Hit::Primary);
+        self.take_action().expect("a complete form submits")
     }
 
     /// Resolve only the submitted operation token, never the editable fields.
@@ -998,10 +1018,35 @@ impl OnboardingView {
     /// A Store refusal before Profile acknowledgement is safe to retry from
     /// the Workspace step. The form values remain intact.
     pub fn creation_failed(&mut self, message: impl Into<String>) {
-        self.creation_uncertain = None;
+        self.busy_notice = None;
         self.screen = Screen::Workspace;
         self.focus = 0;
+        if self.creation_saved {
+            // Known saved: no later answer may make the form editable again.
+            return;
+        }
+        self.creation_uncertain = None;
         self.error = Some(message.into());
+    }
+
+    /// The Store saved this form's Profile, but its continuation can no
+    /// longer finish here. Frozen for good, with no Start over (which would
+    /// mint a second Profile): the only way on is Manage Profiles.
+    pub fn creation_saved(&mut self) {
+        self.creation_uncertain(false, "");
+        self.creation_conflict = true;
+        self.creation_saved = true;
+    }
+
+    /// Another creation holds the continuation. The form returns to the state
+    /// it was in — editable, or frozen with its retry still available — and
+    /// says why nothing happened.
+    pub fn creation_busy(&mut self, message: &str) {
+        if self.screen == Screen::Finishing {
+            self.screen = Screen::Workspace;
+            self.focus = 0;
+        }
+        self.busy_notice = Some(message.to_owned());
     }
 
     pub fn creation_conflict(&mut self) {
@@ -1020,10 +1065,15 @@ impl OnboardingView {
     }
 
     fn workspace_notice(&self) -> Option<&str> {
+        if let Some(busy) = self.busy_notice.as_deref() {
+            return Some(busy);
+        }
         if let Some(required) = self.creation_uncertain {
             Some(koru_i18n::t(
                 self.language,
-                if self.creation_conflict {
+                if self.creation_saved {
+                    koru_i18n::Key::CreationProfileSaved
+                } else if self.creation_conflict {
                     koru_i18n::Key::CreationRetryLost
                 } else if required {
                     koru_i18n::Key::CreationUncertain
@@ -1912,6 +1962,7 @@ impl OnboardingView {
                 }
                 controls
             }
+            Screen::Workspace if self.creation_saved => vec![Hit::Primary],
             Screen::Workspace if self.creation_uncertain.is_some() => vec![Hit::Primary, Hit::Back],
             Screen::Workspace => {
                 let mut controls = vec![Hit::Name, Hit::WorkspaceAppearance];
@@ -1929,8 +1980,11 @@ impl OnboardingView {
     }
 
     fn activate(&mut self, hit: Hit) {
+        self.busy_notice = None;
         if self.creation_uncertain.is_some() && self.screen == Screen::Workspace {
             match hit {
+                // A saved Profile is never started over.
+                Hit::Back if self.creation_saved => {}
                 Hit::Primary => {
                     self.pending = Some(if self.creation_conflict {
                         Action::ManageProfiles
@@ -2228,7 +2282,7 @@ impl OnboardingView {
             let (primary, back) = self.form_action_buttons(self.workspace_action_label());
             return if primary.contains(x, y) {
                 Some(Hit::Primary)
-            } else if back.contains(x, y) {
+            } else if back.contains(x, y) && !self.creation_saved {
                 Some(Hit::Back)
             } else {
                 None
@@ -3367,7 +3421,7 @@ impl OnboardingView {
             controls.get(self.focus) == Some(&Hit::Primary),
             complete,
         );
-        if self.screen != Screen::Finishing {
+        if self.screen != Screen::Finishing && !self.creation_saved {
             ActionButton::new(self.workspace_back_label(), ActionStyle::Ghost, None).draw_focused(
                 canvas,
                 root,

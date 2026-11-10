@@ -881,3 +881,50 @@ fn a_late_creation_result_cannot_touch_a_replacement_form_in_the_same_window() {
     // Its own result still lands.
     assert!(c.connected_profile_creation_failed(second, "refused before publication"));
 }
+
+/// **A second Manage tab.** The window broadcasts readiness, pause, saved and
+/// busy to every Manage tab; only the tab whose form proposed the Profile
+/// reacts, and a fresh form in the other tab is neither closed, paused,
+/// frozen nor told it is busy.
+#[test]
+fn a_second_manage_tabs_fresh_form_ignores_another_forms_continuation() {
+    let mut first = ProfilesController::new();
+    first.begin_profile_creation();
+    let submitted = submit_local_form(&mut first);
+    let mut second = ProfilesController::new();
+    second.begin_profile_creation();
+    let fresh = form(&mut second).proposed_profile();
+    let scope = second.account_scope();
+    let retry = AccountCommand::CreateProfile {
+        profile_id: submitted.id.to_storage(),
+        owner_display_name: "Ana".into(),
+        name: "Work".into(),
+        locale: None,
+    };
+    assert!(!second.connection_paused(scope, submitted.id, retry.clone()));
+    assert!(!second.connection_ready(scope, submitted.id));
+    assert!(!second.connected_profile_creation_saved(submitted.id));
+    assert!(!second.connected_profile_creation_busy(submitted.id, "busy"));
+    assert!(second.creating(), "the other tab's form is still open");
+    let draft = submit_local_form(&mut second);
+    assert_eq!(draft.id, fresh, "and still a fresh form of its own");
+    assert!(!draft.retry);
+
+    // The tab that owns it does react, and a saved Profile never starts over.
+    assert!(first.connected_profile_creation_saved(submitted.id));
+    press(form(&mut first), NamedKey::Enter);
+    first.drain_profile_creation_action();
+    assert!(
+        first.take_profile_creation_request().is_none(),
+        "never republished"
+    );
+    assert!(
+        !first.creating(),
+        "Open Manage closed the form onto the Profiles"
+    );
+    let first_scope = first.account_scope();
+    assert!(
+        !first.connection_ready(first_scope, submitted.id),
+        "nothing left to close"
+    );
+}

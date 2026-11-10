@@ -158,20 +158,6 @@ pub fn create_local_profile_with_appearance(
     Ok(ProfileId::from_uuid(profile.id.as_uuid()))
 }
 
-/// Publish a Profile and its prepared first workspace together. The caller
-/// owns the request identity and retains it through an uncertain response.
-pub fn create_profile_with_workspace(
-    segment: &str,
-    root: Option<&Path>,
-    request: &koru_api_client::CreateProfileWithWorkspace,
-) -> Result<koru_api_client::CreatedProfile> {
-    let client = match root {
-        Some(root) => Client::open_at(segment, root),
-        None => Client::open(segment),
-    }?;
-    client.create_profile_with_workspace(request)
-}
-
 /// Create a local Profile and return its open state only after the Store has
 /// acknowledged that creation durably.
 ///

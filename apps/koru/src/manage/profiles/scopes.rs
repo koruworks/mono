@@ -205,34 +205,48 @@ impl ProfilesController {
         profile: ProfileId,
         retry: AccountCommand,
     ) -> bool {
+        // Only the form that proposed this Profile, in the owner's scope: a
+        // fresh form in another Manage tab or scope is not paused by it.
+        if !self.holds_profile_creation(profile) {
+            return false;
+        }
         let active = self.account.active_scope;
         self.activate_scope(owner_scope);
-        // The host sends this only while `holds_profile_creation(profile)`.
-        if let Some(form) = self
+        let paused = self
             .profile_creation
             .as_mut()
             .map(std::cell::RefCell::get_mut)
-        {
-            form.connection_paused(profile, retry);
-        }
+            .filter(|form| form.proposed_profile() == profile)
+            .map(|form| form.connection_paused(profile, retry))
+            .is_some();
         self.activate_scope(active);
-        true
+        paused
     }
-    /// The host sends this only while `holds_profile_creation(profile)`.
+    /// Close the form that proposed `profile` and land on that Profile. Any
+    /// other form — another Manage tab, another scope — is left alone.
     pub fn connection_ready(&mut self, owner_scope: u64, profile: ProfileId) -> bool {
+        if !self.holds_profile_creation(profile) {
+            return false;
+        }
         let active = self.account.active_scope;
         self.activate_scope(owner_scope);
-        self.profile_creation = None;
-        self.selected = Some(profile);
-        self.notice = Some(
-            koru_i18n::t(
-                crate::format::lang(),
-                koru_i18n::Key::AccountProfileSavedTitle,
-            )
-            .into(),
-        );
+        let ready = self
+            .profile_creation
+            .as_ref()
+            .is_some_and(|form| form.borrow().proposed_profile() == profile);
+        if ready {
+            self.profile_creation = None;
+            self.selected = Some(profile);
+            self.notice = Some(
+                koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::AccountProfileSavedTitle,
+                )
+                .into(),
+            );
+        }
         self.activate_scope(active);
-        true
+        ready
     }
     pub(super) fn capture_local_effects(&mut self) {
         if let Some((profile, expected, next)) = self.bind_request.take() {

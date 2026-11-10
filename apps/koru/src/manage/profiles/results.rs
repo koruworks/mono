@@ -180,6 +180,16 @@ impl ProfilesController {
         self.settle_creation_form(profile, |creation| creation.creation_conflict())
     }
 
+    /// The Store saved this form's Profile but its continuation ended: the
+    /// form points at Manage Profiles and never offers Start over.
+    pub fn connected_profile_creation_saved(&mut self, profile: ProfileId) -> bool {
+        self.settle_creation_form(profile, |creation| creation.creation_saved())
+    }
+
+    pub fn connected_profile_creation_busy(&mut self, profile: ProfileId, message: &str) -> bool {
+        self.settle_creation_form(profile, |creation| creation.creation_busy(message))
+    }
+
     pub fn local_profile_restore_failed(&mut self, message: &str) -> bool {
         let Some(creation) = self
             .profile_creation
