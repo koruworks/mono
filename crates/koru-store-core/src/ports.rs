@@ -1121,6 +1121,37 @@ pub struct SeededDocument {
 
 /// One workspace's Loro state.
 pub trait WorkspaceRepo {
+    fn check_shared_blob(&self, _check: &crate::shared_blobs::BlobCheck) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    fn publish_shared_blob(
+        &mut self,
+        _check: &crate::shared_blobs::BlobCheck,
+        _publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    /// Pin metadata and raw durable input in the same read snapshot. Decode and
+    /// strict application extraction run after this returns, outside Store.
+    fn capture_activation_document(
+        &self,
+        _id: DocumentId,
+    ) -> Result<crate::shared_blobs::CapturedDocument> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    /// Full initial-seal consistency check on preparation/reopen, outside any
+    /// current-authority fence. Legacy unsealed authority remains readable but
+    /// has no attachment eligibility.
+    fn validate_attachment_seal(
+        &self,
+        receipt: &crate::collaboration::ActivationReceipt,
+    ) -> Result<()> {
+        if receipt.genesis.body.initial_attachments.is_some() {
+            Err(crate::Error::bare(crate::Code::Forbidden))
+        } else {
+            Ok(())
+        }
+    }
     /// Typed internal shared-content effect; all guards and both version CASes
     /// belong to this same transaction. No generic UpdateBatch bypass.
     fn commit_shared_content(&mut self, _commit: &crate::scoped_content::Commit) -> Result<u64> {

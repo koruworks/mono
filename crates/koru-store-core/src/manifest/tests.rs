@@ -11,6 +11,67 @@ fn fresh() -> Manifest {
     Manifest::create(WorkspaceId::new(), "Workspace", at()).expect("create")
 }
 
+#[test]
+fn strict_activation_preserves_standard_deletion_children_and_rejects_ordinary_root_damage() {
+    let mut manifest = fresh();
+    let id = DocumentId::new();
+    manifest.add_document(id, "Page", "page", None).unwrap();
+    for restore in [false, true] {
+        manifest.trash_document(id, at(), Some("Owner")).unwrap();
+        if restore {
+            manifest.restore_document(id).unwrap();
+        }
+        let strict = Manifest::from_activation_doc(manifest.doc.fork()).unwrap();
+        assert_eq!(strict.entries(), manifest.entries());
+    }
+    for name in [C_META, C_DOCUMENTS, "unknown-root"] {
+        let doc = manifest.doc.fork();
+        doc.get_text(name).insert(0, "wrong root").unwrap();
+        doc.commit();
+        assert!(Manifest::from_activation_doc(doc).is_err());
+    }
+}
+
+#[test]
+fn strict_activation_cannot_hide_malformed_or_duplicate_manifest_members() {
+    for damage in 0..5 {
+        let mut manifest = fresh();
+        let first = DocumentId::new();
+        let second = DocumentId::new();
+        manifest.add_document(first, "First", "page", None).unwrap();
+        manifest
+            .add_document(second, "Second", "page", None)
+            .unwrap();
+        let meta = manifest.meta_of(second).unwrap();
+        match damage {
+            0 => {
+                meta.delete(K_DOC_ID).unwrap();
+            }
+            1 => {
+                meta.insert(K_DOC_ID, first.to_storage()).unwrap();
+            }
+            2 => {
+                meta.insert(K_NOTE_DOC, "not-a-document-id").unwrap();
+            }
+            3 => {
+                meta.insert(K_KIND, 7).unwrap();
+            }
+            _ => {
+                manifest
+                    .doc
+                    .get_map(C_META)
+                    .insert(K_SCHEMA, "future")
+                    .unwrap();
+            }
+        }
+        manifest.doc.commit();
+        assert!(
+            Manifest::from_activation_doc(manifest.doc.fork()).is_err(),
+            "damage {damage}"
+        );
+    }
+}
+
 /// Two replicas of one manifest, as two peers would have.
 fn pair() -> (Manifest, Manifest) {
     let a = fresh();

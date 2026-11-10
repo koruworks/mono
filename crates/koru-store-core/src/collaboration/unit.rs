@@ -21,15 +21,18 @@ impl UnitAddress for Scope {
             return Err(refusal());
         }
         let meta = doc.get_map("meta");
-        if integer(&meta, "schema_version") != Some(GOVERNANCE_FORMAT)
-            || string(&meta, "workspace_id") != Some(self.workspace.to_storage())
+        if string(&meta, "workspace_id") != Some(self.workspace.to_storage())
             || string(&meta, "governance_id") != Some(self.governance.to_storage())
         {
             return Err(refusal());
         }
         let genesis_text = string(&meta, "genesis").ok_or_else(refusal)?;
         let genesis: SignedGenesis = serde_json::from_str(&genesis_text).map_err(|_| refusal())?;
-        if genesis.body.basis.workspace != self.workspace
+        if serde_json::to_string(&genesis).map_err(|_| refusal())? != genesis_text {
+            return Err(refusal());
+        }
+        if integer(&meta, "schema_version") != Some(genesis.body.governance_format())
+            || genesis.body.basis.workspace != self.workspace
             || genesis.body.governance != self.governance
             || genesis.id()? != self.genesis
             || genesis.signature.len() != 64
@@ -67,7 +70,7 @@ impl UnitAddress for Scope {
                 };
                 if name.as_str() == "meta" {
                     let expected = match key.as_str() {
-                        "schema_version" => LoroValue::I64(GOVERNANCE_FORMAT),
+                        "schema_version" => LoroValue::I64(genesis.body.governance_format()),
                         "workspace_id" => LoroValue::String(self.workspace.to_storage().into()),
                         "governance_id" => LoroValue::String(self.governance.to_storage().into()),
                         "genesis" => LoroValue::String(genesis_text.clone().into()),
@@ -140,7 +143,10 @@ impl Governance {
             doc.set_peer_id(peer).map_err(|_| refusal())?;
             let meta = doc.get_map("meta");
             for (key, value) in [
-                ("schema_version", LoroValue::I64(GOVERNANCE_FORMAT)),
+                (
+                    "schema_version",
+                    LoroValue::I64(genesis.body.governance_format()),
+                ),
                 (
                     "workspace_id",
                     LoroValue::String(scope.workspace.to_storage().into()),

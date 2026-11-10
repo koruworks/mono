@@ -31,6 +31,7 @@ fn fixed_genesis_ed25519_known_answer() {
         bindings: &bindings,
     };
     let body = GenesisBody {
+        initial_attachments: None,
         basis: ActivationBasis {
             workspace,
             authority_id: [9; 32],
@@ -92,6 +93,54 @@ impl TrustedBindings for Bindings {
 }
 
 #[test]
+fn sealed_genesis_v2_has_independent_ed25519_known_answer() {
+    // Literal bytes and signature independently produced with Python
+    // cryptography Ed25519, seed [7;32], rather than this Rust codec/sign pair.
+    let literal = r#"{"basis":{"workspace":"00000000-0000-0000-0000-00000000000a","authority_id":[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9],"actor":{"profile":"00000000-0000-0000-0000-000000000001","device":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"binding":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}},"request_id":[8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8],"manifest":"00000000-0000-0000-0000-00000000000b","governance":"00000000-0000-0000-0000-00000000000c","manifest_version":[91,91,50,44,49,93,44,91,49,49,44,51,93,93],"appearance":{"name":"Original","icon":null,"color":null},"initial_attachments":{"mode":"current_state_with_trash_v1","digest":[17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17],"resources":2,"hashes":1}}"#;
+    let body: GenesisBody = serde_json::from_str(literal).unwrap();
+    let expected = [
+        b"koru:workspace-governance:genesis:v2\0".as_slice(),
+        literal.as_bytes(),
+    ]
+    .concat();
+    assert_eq!(SignedGenesis::signing_bytes(&body).unwrap(), expected);
+    let key = DeviceSigningKey::from_secret_bytes([7; 32]);
+    let bindings = Bindings {
+        workspace: body.basis.workspace,
+        actor: body.basis.actor.clone(),
+        key: key.public_key(),
+        active: Cell::new(true),
+    };
+    let verifier = Verifier {
+        bindings: &bindings,
+    };
+    let signed = sign_genesis(body, &key, &verifier).unwrap();
+    let encoded: String = signed
+        .signature
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        encoded,
+        "2818eddbac8248b6bd892960472db24195c972850f2013a23c43997a9fa5e8378eb7d3cf381f5ec5886550666add68a2dc5804ba43729569698b0c33f7283a06"
+    );
+    let unit = Governance::create(&signed, 7, &verifier).unwrap();
+    unit.verify(&verifier).unwrap();
+    for mutation in 0..3 {
+        let mut altered = signed.clone();
+        match mutation {
+            0 => altered.body.initial_attachments = None,
+            1 => altered.body.initial_attachments.as_mut().unwrap().digest.0[0] ^= 1,
+            _ => altered.body.initial_attachments.as_mut().unwrap().resources += 1,
+        }
+        assert!(
+            Governance::create(&altered, 7, &verifier).is_err(),
+            "old signature cannot authorize altered or absent seal"
+        );
+    }
+}
+
+#[test]
 fn historical_evidence_survives_revocation_but_current_signing_does_not() {
     let key = DeviceSigningKey::from_secret_bytes([7; 32]);
     let workspace = WorkspaceId::new();
@@ -110,6 +159,7 @@ fn historical_evidence_survives_revocation_but_current_signing_does_not() {
         bindings: &bindings,
     };
     let body = GenesisBody {
+        initial_attachments: None,
         basis: ActivationBasis {
             workspace,
             actor,

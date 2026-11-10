@@ -29,6 +29,8 @@ use uuid::Uuid;
 
 use crate::change::ChangeTracker;
 
+mod attachment_audit;
+
 use crate::ids::{AttrId, DocRef, DocumentId, NodeId, ProfileId, Ref, WorkspaceId, genesis_peer};
 use crate::node::{
     Align, Attr, AttrValue, BlobHash, CANVAS_LIMIT, CanvasExtent, CanvasPoint, Content, Heading,
@@ -785,9 +787,9 @@ impl WorkspaceDoc {
     ///
     /// **The read-only counterpart of [`from_snapshot`](Self::from_snapshot),
     /// without the round trip.** Exporting a document and importing it back to
-    /// get a `WorkspaceDoc` costs a full serialise and a full parse; a
-    /// `LoroDoc::fork` is a structural share, so a reader that already has one
-    /// should not pay to turn it into bytes and back. The store's projection
+    /// get a `WorkspaceDoc` costs a full serialise and a full parse. Loro's fork
+    /// already pays that cost internally; a reader that already owns one
+    /// should not pay for another round trip. The store's projection
     /// layer is the caller this exists for.
     ///
     /// Undo is off, as it is on every fresh document — a walker has no history

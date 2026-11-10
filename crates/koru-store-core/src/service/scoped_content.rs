@@ -7,7 +7,7 @@ use crate::collaboration::{Authority, ResourceDescriptor, ResourceKind, Role};
 use crate::scoped_content::{Ceiling, Commit, ContentBatch, Context, Delivery, Snapshot, Target};
 
 impl<C: Catalog, B: Backend> Store<C, B> {
-    fn scoped_content_basis(
+    pub(super) fn scoped_content_basis(
         &mut self,
         target: Target,
         context: &Context,

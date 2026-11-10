@@ -111,6 +111,90 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    /// Strict one-time activation reader over a captured complete document.
+    /// This is deliberately separate from tolerant private indexing.
+    pub(crate) fn from_activation_doc(doc: LoroDoc) -> Result<Self> {
+        let LoroValue::Map(containers) =
+            doc.with_state(|state| state.get_all_container_value_flat())
+        else {
+            return Err(Error::bare(Code::CorruptState));
+        };
+        let mut roots = std::collections::BTreeSet::new();
+        for (key, _) in containers.iter() {
+            let id: loro::ContainerID = key
+                .as_str()
+                .try_into()
+                .map_err(|_| Error::bare(Code::CorruptState))?;
+            if id.is_mergeable() {
+                continue;
+            }
+            if let loro::ContainerID::Root {
+                name,
+                container_type,
+            } = id
+            {
+                let expected = match name.as_str() {
+                    C_META => loro::ContainerType::Map,
+                    C_DOCUMENTS => loro::ContainerType::Tree,
+                    _ => return Err(Error::bare(Code::CorruptState)),
+                };
+                if container_type != expected || !roots.insert(name.to_string()) {
+                    return Err(Error::bare(Code::CorruptState));
+                }
+            }
+        }
+        let meta = doc.get_map(C_META);
+        if meta
+            .get(K_SCHEMA)
+            .is_some_and(|value| as_i64(value).is_none())
+        {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        let tree = doc.get_tree(C_DOCUMENTS);
+        let mut ids = std::collections::BTreeSet::new();
+        for tid in tree.nodes() {
+            if tree
+                .is_node_deleted(&tid)
+                .map_err(|_| Error::bare(Code::CorruptState))?
+            {
+                continue;
+            }
+            let meta = tree.get_meta(tid).map_err(loro_failed)?;
+            let id = meta
+                .get(K_DOC_ID)
+                .and_then(as_string)
+                .as_deref()
+                .and_then(DocumentId::parse)
+                .ok_or_else(|| Error::bare(Code::CorruptState))?;
+            if !ids.insert(id)
+                || meta.get(K_TITLE).and_then(as_string).is_none()
+                || meta.get(K_KIND).and_then(as_string).is_none()
+            {
+                return Err(Error::bare(Code::CorruptState));
+            }
+            if meta.get(K_NOTE_DOC).is_some_and(|value| {
+                !matches!(value, ValueOrContainer::Value(LoroValue::Null))
+                    && as_string(value)
+                        .as_deref()
+                        .and_then(DocumentId::parse)
+                        .is_none()
+            }) {
+                return Err(Error::bare(Code::CorruptState));
+            }
+        }
+        let mut manifest = Self {
+            doc,
+            index: HashMap::new(),
+        };
+        manifest.reindex();
+        if !manifest.compatibility().writable()
+            || manifest.has_shared_history()
+            || manifest.entries().len() != ids.len()
+        {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        Ok(manifest)
+    }
     // ------------------------------------------------------------ lifecycle
 
     /// A brand-new manifest for a brand-new workspace.

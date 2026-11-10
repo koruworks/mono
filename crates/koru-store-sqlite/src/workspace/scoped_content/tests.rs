@@ -638,8 +638,16 @@ fn schema_fourteen_is_a_codec_fence_without_private_activation() {
         .position(|migration| migration.to == 14)
         .unwrap();
     crate::db::migrate(&mut connection, "workspace.db", &MIGRATIONS[..fourteen], 13).unwrap();
+    crate::db::migrate(
+        &mut connection,
+        "workspace.db",
+        &MIGRATIONS[..=fourteen],
+        14,
+    )
+    .unwrap();
+    assert_eq!(crate::db::user_version(&connection).unwrap(), 14);
     let mut repo = SqliteWorkspace::from_connection(connection).unwrap();
-    assert_eq!(repo.schema_version().unwrap(), 14);
+    assert_eq!(repo.schema_version().unwrap(), WORKSPACE_SCHEMA_VERSION);
     assert!(repo.shared_activation().unwrap().is_none());
     assert!(repo.resource_descriptors().unwrap().is_empty());
     assert_eq!(

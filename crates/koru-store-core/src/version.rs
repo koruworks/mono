@@ -105,7 +105,8 @@ pub const CATALOG_SCHEMA_VERSION: i64 = 14;
 /// `14` admits strict shared-content delivery provenance in existing journal JSON;
 /// the structural no-op migration fences older readers, including private DBs.
 /// Merely upgrading the database does not activate a workspace.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 14;
+/// `15` stores immutable initial attachment seals/grants; migration grants nothing.
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 15;
 
 /// The manifest `LoroDoc`'s shape, stored as `meta.schema_version`.
 ///

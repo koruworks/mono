@@ -233,6 +233,9 @@ pub trait ReminderProjectionService: Send + Sync {
 
 /// Everything a request can reach.
 pub struct AppState {
+    /// Read-only local object composition for the internal scoped worker. This
+    /// supplies a medium, never authority; ordinary memory backends stay closed.
+    shared_blob_objects: std::sync::OnceLock<Arc<dyn koru_store_core::shared_blobs::ObjectReader>>,
     /// Internal admission only; production composition leaves this absent.
     admission_authority:
         std::sync::OnceLock<Arc<dyn koru_store_core::admission::Authority + Send + Sync>>,
@@ -374,6 +377,7 @@ impl AppState {
         let cloud_changes = crate::cloud_changes::Changes::default();
         store.set_commit_signal(Arc::new(cloud_changes.clone()));
         Self {
+            shared_blob_objects: std::sync::OnceLock::new(),
             collaboration_authority: std::sync::OnceLock::new(),
             admission_authority: std::sync::OnceLock::new(),
             sessions: Sessions::with_ttl(session_ttl),
@@ -427,6 +431,18 @@ impl AppState {
         authority: Arc<dyn koru_store_core::collaboration::Authority + Send + Sync>,
     ) -> bool {
         self.collaboration_authority.set(authority).is_ok()
+    }
+
+    pub fn set_shared_blob_objects(
+        &self,
+        objects: Arc<dyn koru_store_core::shared_blobs::ObjectReader>,
+    ) -> bool {
+        self.shared_blob_objects.set(objects).is_ok()
+    }
+    pub fn shared_blob_objects(
+        &self,
+    ) -> Option<Arc<dyn koru_store_core::shared_blobs::ObjectReader>> {
+        self.shared_blob_objects.get().cloned()
     }
 
     pub fn set_admission_authority(

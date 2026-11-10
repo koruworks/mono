@@ -48,6 +48,7 @@ fn appearance(name: &str) -> Appearance {
 }
 fn genesis() -> SignedGenesis {
     let body = GenesisBody {
+        initial_attachments: None,
         basis: ActivationBasis {
             workspace: WorkspaceId::from_uuid(uuid::Uuid::from_u128(10)),
             authority_id: [9; 32],
@@ -96,6 +97,36 @@ fn raw(unit: &Governance) -> LoroDoc {
     doc.import(&unit.snapshot().unwrap()).unwrap();
     doc.set_peer_id(99).unwrap();
     doc
+}
+
+#[test]
+fn sealed_governance_format_must_match_the_authenticated_body() {
+    let mut g = genesis();
+    g.body.manifest_version = b"[]".to_vec();
+    g.body.initial_attachments = Some(crate::shared_blobs::Commitment {
+        mode: crate::shared_blobs::CutMode::CurrentStateWithTrashV1,
+        digest: FactId([5; 32]),
+        resources: 0,
+        hashes: 0,
+    });
+    g.signature = signature(&SignedGenesis::signing_bytes(&g.body).unwrap());
+    let unit = Governance::create(&g, 7, &Evidence).unwrap();
+    Governance::from_snapshot(&unit.snapshot().unwrap(), &receipt(&g), &Evidence).unwrap();
+    for version in [1, 3] {
+        let doc = raw(&unit);
+        doc.get_map("meta")
+            .insert("schema_version", version)
+            .unwrap();
+        doc.commit();
+        assert!(
+            Governance::from_snapshot(
+                &doc.export(ExportMode::Snapshot).unwrap(),
+                &receipt(&g),
+                &Evidence
+            )
+            .is_err()
+        );
+    }
 }
 
 #[test]

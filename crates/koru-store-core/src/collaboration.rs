@@ -14,6 +14,7 @@ pub use projection::GovernanceProjection;
 pub use unit::Governance;
 
 pub const GOVERNANCE_FORMAT: i64 = 1;
+pub const SEALED_GOVERNANCE_FORMAT: i64 = 2;
 pub const SHARED_MANIFEST_FORMAT: i64 = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -158,6 +159,28 @@ pub struct GenesisBody {
     /// Exact prepared encoding is signed; commit compares decoded semantics.
     pub manifest_version: Vec<u8>,
     pub appearance: Appearance,
+    /// Absent is the immutable legacy v1 body. Present selects v2 signing and
+    /// governance format 2; old readers reject the unknown field/version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_attachments: Option<crate::shared_blobs::Commitment>,
+}
+
+impl GenesisBody {
+    pub fn governance_format(&self) -> i64 {
+        if self.initial_attachments.is_some() {
+            SEALED_GOVERNANCE_FORMAT
+        } else {
+            GOVERNANCE_FORMAT
+        }
+    }
+    pub fn manifest_head(&self) -> Result<loro::VersionVector> {
+        if self.initial_attachments.is_some() {
+            crate::shared_blobs::SemanticVersion::from_bytes(&self.manifest_version)?.version()
+        } else {
+            loro::VersionVector::decode(&self.manifest_version)
+                .map_err(|_| Error::bare(Code::InvalidRequest))
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -170,7 +193,12 @@ pub struct SignedGenesis {
 impl SignedGenesis {
     pub fn signing_bytes(body: &GenesisBody) -> Result<Vec<u8>> {
         body.appearance.validate()?;
-        canonical(b"koru:workspace-governance:genesis:v1\0", body)
+        if body.initial_attachments.is_some() {
+            body.manifest_head()?;
+            canonical(b"koru:workspace-governance:genesis:v2\0", body)
+        } else {
+            canonical(b"koru:workspace-governance:genesis:v1\0", body)
+        }
     }
     pub fn id(&self) -> Result<FactId> {
         Ok(FactId(
@@ -238,6 +266,7 @@ pub enum Outcome {
 /// All changes belong to one WorkspaceRepo transaction. The manifest base is
 /// compared semantically under that same transaction before any row changes.
 pub struct ActivationCommit {
+    pub sealed: Option<crate::shared_blobs::SealedCommit>,
     pub receipt: ActivationReceipt,
     pub descriptors: Vec<ResourceDescriptor>,
     pub manifest_update: crate::ports::UpdateBatch,
@@ -261,7 +290,7 @@ pub fn descriptors_for(
         ),
         (
             body.governance,
-            (ResourceKind::Governance, GOVERNANCE_FORMAT),
+            (ResourceKind::Governance, body.governance_format()),
         ),
     ]);
     for entry in manifest.entries() {

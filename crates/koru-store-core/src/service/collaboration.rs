@@ -7,7 +7,7 @@ use super::*;
 use crate::collaboration::*;
 
 #[derive(PartialEq)]
-struct ActivationLifecycleBasis {
+pub(crate) struct ActivationLifecycleBasis {
     scope: crate::ids::UserScopeId,
     workspace: WorkspaceId,
     root: Option<(
@@ -17,7 +17,7 @@ struct ActivationLifecycleBasis {
     )>,
 }
 
-fn activation_lifecycle<C: Catalog>(
+pub(crate) fn activation_lifecycle<C: Catalog>(
     catalog: &C,
     workspace: WorkspaceId,
     peer: u64,
@@ -112,6 +112,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         };
         appearance.validate()?;
         Ok(GenesisBody {
+            initial_attachments: None,
             basis,
             request_id,
             manifest: open.manifest_id,
@@ -127,6 +128,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         authority: &dyn Authority,
         at: Timestamp,
     ) -> Result<ActivationReceipt> {
+        if genesis.body.initial_attachments.is_some() {
+            return Err(Error::bare(Code::Forbidden));
+        }
         let workspace = genesis.body.basis.workspace;
         let mut result = None;
         authority.with_current(workspace, &genesis.body.basis.actor, &mut || {
@@ -149,8 +153,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             {
                 return Err(Error::bare(Code::IdempotencyConflict));
             }
-            let before = loro::VersionVector::decode(&genesis.body.manifest_version)
-                .map_err(|_| Error::bare(Code::InvalidRequest))?;
+            let before = genesis.body.manifest_head()?;
             let open = &self.open[&workspace];
             if open.manifest.has_shared_history() {
                 return Err(Error::bare(Code::Forbidden));
@@ -190,6 +193,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 }
             }
             let commit = ActivationCommit {
+                sealed: None,
                 receipt,
                 descriptors,
                 manifest_update: authority_batch(

@@ -10,6 +10,7 @@ use koru_store_core::collaboration::{
 #[cfg(test)]
 thread_local! {
     pub(super) static BEFORE_ACTIVATION_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    pub(super) static LAST_ACTIVATION_TRANSACTION: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
 }
 
 pub(super) fn activation(connection: &Connection) -> Result<Option<ActivationReceipt>> {
@@ -118,6 +119,8 @@ impl SqliteWorkspace {
                 hook();
             }
         });
+        #[cfg(test)]
+        let transaction_started = std::time::Instant::now();
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -128,6 +131,11 @@ impl SqliteWorkspace {
         recheck_lifecycle()?;
         if let Some(existing) = activation(&tx)? {
             return if existing == commit.receipt {
+                if let Some(sealed) = &commit.sealed {
+                    super::shared_blobs::check_retry(&tx, sealed, &existing)?;
+                } else if existing.genesis.body.initial_attachments.is_some() {
+                    return Err(Error::bare(Code::Forbidden));
+                }
                 Ok(existing)
             } else {
                 Err(Error::bare(Code::IdempotencyConflict))
@@ -142,8 +150,10 @@ impl SqliteWorkspace {
         {
             return Err(Error::bare(Code::InvalidRequest));
         }
-        let expected = loro::VersionVector::decode(&body.manifest_version)
-            .map_err(|_| Error::bare(Code::InvalidRequest))?;
+        if body.initial_attachments.is_some() != commit.sealed.is_some() {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        let expected = body.manifest_head()?;
         same_position(&tx, body.manifest, &expected)?;
         let existing = {
             let mut query = tx
@@ -172,34 +182,45 @@ impl SqliteWorkspace {
         {
             return Err(Error::bare(Code::InvalidRequest));
         }
-        let manifest =
-            koru_store_core::Manifest::from_snapshot(&commit.manifest_update.updates[0])?;
-        if commit.descriptors
-            != koru_store_core::collaboration::descriptors_for(&manifest, receipt)?
-            || loro::VersionVector::decode(&commit.manifest_update.version_vector)
-                .map_err(|_| Error::bare(Code::InvalidRequest))?
-                != manifest.version()
-            || loro::Frontiers::decode(&commit.manifest_update.frontiers)
-                .map_err(|_| Error::bare(Code::InvalidRequest))?
-                != manifest.frontiers()
-        {
-            return Err(Error::bare(Code::InvalidRequest));
+        if let Some(sealed) = &commit.sealed {
+            // The owned sealed input was reconstructed, audited and staged
+            // outside Store/current fences. No history decode under this writer.
+            super::shared_blobs::check_initial(&tx, sealed, receipt, &commit.descriptors)?;
+        } else {
+            let manifest =
+                koru_store_core::Manifest::from_snapshot(&commit.manifest_update.updates[0])?;
+            if commit.descriptors
+                != koru_store_core::collaboration::descriptors_for(&manifest, receipt)?
+                || loro::VersionVector::decode(&commit.manifest_update.version_vector)
+                    .map_err(|_| Error::bare(Code::InvalidRequest))?
+                    != manifest.version()
+                || loro::Frontiers::decode(&commit.manifest_update.frontiers)
+                    .map_err(|_| Error::bare(Code::InvalidRequest))?
+                    != manifest.frontiers()
+            {
+                return Err(Error::bare(Code::InvalidRequest));
+            }
         }
         let mut described = std::collections::BTreeSet::new();
         for item in &commit.descriptors {
             if !described.insert(item.resource)
                 || item.workspace != body.basis.workspace
                 || item.genesis != receipt.genesis_id
-                || item.format <= 0
+                || item.format
+                    != match item.kind {
+                        ResourceKind::Content => 1,
+                        ResourceKind::Manifest => {
+                            koru_store_core::collaboration::SHARED_MANIFEST_FORMAT
+                        }
+                        ResourceKind::Governance => body.governance_format(),
+                    }
             {
                 return Err(Error::bare(Code::InvalidRequest));
             }
         }
+        let existing: std::collections::BTreeMap<_, _> = existing.into_iter().collect();
         for item in &commit.descriptors {
-            if let Some((_, kind)) = existing
-                .iter()
-                .find(|(id, _)| *id == item.resource.to_storage())
-            {
+            if let Some(kind) = existing.get(&item.resource.to_storage()) {
                 let expected_kind = match kind.as_str() {
                     "manifest" if item.resource == body.manifest => ResourceKind::Manifest,
                     "document" => ResourceKind::Content,
@@ -210,31 +231,33 @@ impl SqliteWorkspace {
                 }
                 // Repeat causal completeness under the same write transaction:
                 // a pending raw append may leave the visible VV unchanged.
-                let encoded: Vec<u8> = tx
-                    .query_row(
-                        "SELECT version_vector FROM loro_documents WHERE id=?1",
-                        [item.resource.to_storage()],
-                        |row| row.get(0),
-                    )
-                    .map_err(sql_failed)?;
-                let version = if encoded.is_empty() {
-                    loro::VersionVector::default()
-                } else {
-                    loro::VersionVector::decode(&encoded)
-                        .map_err(|_| Error::bare(Code::CorruptState))?
-                };
-                let mut statement = tx
-                    .prepare("SELECT update_bytes FROM loro_updates WHERE document_id=?1")
-                    .map_err(sql_failed)?;
-                let frames = statement
-                    .query_map([item.resource.to_storage()], |row| row.get::<_, Vec<u8>>(0))
-                    .map_err(sql_failed)?;
-                for frame in frames {
-                    let frame = frame.map_err(sql_failed)?;
-                    let metadata = loro::LoroDoc::decode_import_blob_meta(&frame, true)
-                        .map_err(|_| Error::bare(Code::CorruptState))?;
-                    if !version.includes_vv(&metadata.partial_end_vv) {
-                        return Err(Error::bare(Code::IdempotencyConflict));
+                if commit.sealed.is_none() {
+                    let encoded: Vec<u8> = tx
+                        .query_row(
+                            "SELECT version_vector FROM loro_documents WHERE id=?1",
+                            [item.resource.to_storage()],
+                            |row| row.get(0),
+                        )
+                        .map_err(sql_failed)?;
+                    let version = if encoded.is_empty() {
+                        loro::VersionVector::default()
+                    } else {
+                        loro::VersionVector::decode(&encoded)
+                            .map_err(|_| Error::bare(Code::CorruptState))?
+                    };
+                    let mut statement = tx
+                        .prepare("SELECT update_bytes FROM loro_updates WHERE document_id=?1")
+                        .map_err(sql_failed)?;
+                    let frames = statement
+                        .query_map([item.resource.to_storage()], |row| row.get::<_, Vec<u8>>(0))
+                        .map_err(sql_failed)?;
+                    for frame in frames {
+                        let frame = frame.map_err(sql_failed)?;
+                        let metadata = loro::LoroDoc::decode_import_blob_meta(&frame, true)
+                            .map_err(|_| Error::bare(Code::CorruptState))?;
+                        if !version.includes_vv(&metadata.partial_end_vv) {
+                            return Err(Error::bare(Code::IdempotencyConflict));
+                        }
                     }
                 }
             } else if item.kind == ResourceKind::Manifest {
@@ -260,6 +283,9 @@ impl SqliteWorkspace {
         }
         append(&tx, &commit.governance_update)?;
         append(&tx, &commit.manifest_update)?;
+        if let Some(sealed) = &commit.sealed {
+            super::shared_blobs::install(&tx, sealed, receipt)?;
+        }
         let encoded = serde_json::to_vec(receipt).map_err(|_| Error::bare(Code::InvalidRequest))?;
         tx.execute(
             "INSERT INTO shared_activation (singleton, receipt) VALUES (1, ?1)",
@@ -267,6 +293,8 @@ impl SqliteWorkspace {
         )
         .map_err(sql_failed)?;
         tx.commit().map_err(sql_failed)?;
+        #[cfg(test)]
+        LAST_ACTIVATION_TRANSACTION.set(transaction_started.elapsed());
         Ok(receipt.clone())
     }
 

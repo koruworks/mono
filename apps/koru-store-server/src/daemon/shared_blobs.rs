@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Internal scoped attachment preparation/publication. No HTTP/P2P/Cloud route
+//! installs authority, hydrates bytes, grants later references or uploads here.
+use super::{StoreWorkerClient, WorkerCommand, WorkerError, map_admission_error};
+use koru_store_core::collaboration::{ActivationBasis, ActivationReceipt, SignedGenesis};
+use koru_store_core::scoped_content::{Context, Target};
+use koru_store_core::shared_blobs::*;
+use koru_store_core::{BlobHash, Code, DocumentId, Error, Result, Timestamp};
+use std::sync::Arc;
+
+/// Concrete filesystem adapter: SqliteBlobs implements a seek-based range read.
+/// A generic BlobStore wrapper could accidentally call its whole-file default.
+pub struct SqliteObjects(koru_store_sqlite::blobs::SqliteBlobs);
+impl SqliteObjects {
+    pub fn new(objects: koru_store_sqlite::blobs::SqliteBlobs) -> Self {
+        Self(objects)
+    }
+}
+impl ObjectReader for SqliteObjects {
+    fn has(&self, hash: &BlobHash) -> Result<bool> {
+        koru_store_core::ports::BlobStore::has(&self.0, hash)
+    }
+    fn read_range(&self, hash: &BlobHash, offset: u64, length: usize) -> Result<Vec<u8>> {
+        koru_store_core::ports::BlobStore::read_range(&self.0, hash, offset, length)
+    }
+}
+
+pub struct KoruReferences;
+impl ReferenceExtractor for KoruReferences {
+    fn extract(&self, doc: loro::LoroDoc) -> Result<Vec<String>> {
+        let references = koru_core::schema::WorkspaceDoc::audit_attachment_document(doc)
+            .map_err(|_| Error::bare(Code::CorruptState))?;
+        // Validate original spellings before the shared parser normalizes hex.
+        for hash in &references {
+            canonical_hash(hash)?;
+        }
+        let input = koru_blob_sync::referenced::WalkDocument {
+            durable: true,
+            trashed: false,
+            nodes: references
+                .into_iter()
+                .map(|blob| koru_blob_sync::referenced::WalkNode {
+                    blob: Some(blob),
+                    mime: None,
+                })
+                .collect(),
+        };
+        let result = koru_blob_sync::referenced::document_references(&input);
+        if result.unreadable != 0 {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        let hashes: Vec<_> = result.blobs.into_keys().collect();
+        for hash in &hashes {
+            canonical_hash(hash)?;
+        }
+        Ok(hashes)
+    }
+}
+
+pub(super) enum Command {
+    Begin {
+        basis: ActivationBasis,
+        request: [u8; 16],
+        governance: DocumentId,
+        at: Timestamp,
+    },
+    Capture {
+        basis: ActivationBasis,
+        resource: DocumentId,
+    },
+    Stage {
+        preparation: ActivationPreparation,
+        genesis: SignedGenesis,
+        at: Timestamp,
+    },
+    Activate(Arc<SealedActivation>),
+    PrepareRead {
+        target: Target,
+        context: Context,
+        hash: BlobHash,
+        request: BlobRequest,
+    },
+    PublishRead {
+        prepared: PreparedBlobPublication,
+        publish: Box<dyn FnOnce(BlobValue) -> Result<()> + Send>,
+    },
+}
+pub(super) enum Reply {
+    Start(ActivationStart),
+    Source(CapturedDocument),
+    StageWork(ActivationWork),
+    Activated(ActivationReceipt),
+    Read(BlobWork),
+    Published,
+}
+
+pub struct BlobWork {
+    prepared: PreparedBlobRead,
+    objects: Arc<dyn ObjectReader>,
+}
+/// Host-owned historical verifier plus immutable input. This work is returned
+/// from dispatch before full manifest export/signature staging begins.
+pub(super) struct ActivationWork {
+    preparation: ActivationPreparation,
+    genesis: SignedGenesis,
+    at: Timestamp,
+    authority: Arc<dyn koru_store_core::collaboration::Authority + Send + Sync>,
+}
+impl ActivationWork {
+    async fn stage(self) -> Result<Arc<SealedActivation>> {
+        tokio::task::spawn_blocking(move || {
+            self.preparation
+                .stage(self.genesis, self.authority.as_ref(), self.at)
+                .map(Arc::new)
+        })
+        .await
+        .map_err(|_| Error::bare(Code::Internal))?
+    }
+}
+impl BlobWork {
+    /// Object I/O runs on a blocking pool, outside the Store worker and all
+    /// authority/SQLite fences. Result bytes stay opaque until final publication.
+    pub async fn read(self) -> Result<PreparedBlobPublication> {
+        tokio::task::spawn_blocking(move || self.prepared.read(self.objects.as_ref()))
+            .await
+            .map_err(|_| Error::bare(Code::Internal))
+    }
+}
+
+pub(super) fn run(state: &koru_store_api::AppState, command: Command) -> Result<Reply> {
+    let authority = state
+        .collaboration_authority()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    if let Command::Stage {
+        preparation,
+        genesis,
+        at,
+    } = command
+    {
+        return Ok(Reply::StageWork(ActivationWork {
+            preparation,
+            genesis,
+            at,
+            authority,
+        }));
+    }
+    let mut store = state
+        .store
+        .lock()
+        .map_err(|_| Error::bare(Code::Internal))?;
+    Ok(match command {
+        Command::Begin {
+            basis,
+            request,
+            governance,
+            at,
+        } => Reply::Start(store.begin_sealed_activation(
+            basis,
+            request,
+            governance,
+            authority.as_ref(),
+            at,
+        )?),
+        Command::Capture { basis, resource } => {
+            Reply::Source(store.capture_sealed_content(&basis, resource, authority.as_ref())?)
+        }
+        Command::Activate(prepared) => {
+            Reply::Activated(store.commit_sealed_activation(&prepared, authority.as_ref())?)
+        }
+        Command::PrepareRead {
+            target,
+            context,
+            hash,
+            request,
+        } => {
+            let prepared =
+                store.prepare_shared_blob(target, context, hash, request, authority.as_ref())?;
+            let objects = state
+                .shared_blob_objects()
+                .ok_or_else(|| Error::bare(Code::Forbidden))?;
+            Reply::Read(BlobWork { prepared, objects })
+        }
+        Command::PublishRead { prepared, publish } => {
+            store.publish_shared_blob(prepared, authority.as_ref(), publish)?;
+            Reply::Published
+        }
+        Command::Stage { .. } => unreachable!(),
+    })
+}
+
+impl StoreWorkerClient {
+    async fn blob_command(
+        &self,
+        command: Command,
+    ) -> std::result::Result<Result<Reply>, WorkerError> {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        self.requests
+            .try_send(WorkerCommand::SharedBlobs { command, reply })
+            .map_err(map_admission_error)?;
+        response.await.map_err(|_| WorkerError::Stopped)
+    }
+    pub async fn prepare_sealed_activation(
+        &self,
+        basis: ActivationBasis,
+        request: [u8; 16],
+        governance: DocumentId,
+        at: Timestamp,
+    ) -> std::result::Result<Result<ActivationPreparation>, WorkerError> {
+        let start = match self
+            .blob_command(Command::Begin {
+                basis,
+                request,
+                governance,
+                at,
+            })
+            .await?
+        {
+            Ok(Reply::Start(start)) => start,
+            Err(error) => return Ok(Err(error)),
+            _ => return Ok(Err(Error::bare(Code::Internal))),
+        };
+        let mut preparation = match tokio::task::spawn_blocking(move || start.decode()).await {
+            Ok(Ok(value)) => value,
+            Ok(Err(error)) => return Ok(Err(error)),
+            Err(_) => return Ok(Err(Error::bare(Code::Internal))),
+        };
+        while let Some(resource) = preparation.next_resource() {
+            let source = match self
+                .blob_command(Command::Capture {
+                    basis: preparation.basis().clone(),
+                    resource,
+                })
+                .await?
+            {
+                Ok(Reply::Source(value)) => value,
+                Err(error) => return Ok(Err(error)),
+                _ => return Ok(Err(Error::bare(Code::Internal))),
+            };
+            preparation = match tokio::task::spawn_blocking(move || {
+                preparation.extract(source, &KoruReferences)?;
+                Ok(preparation)
+            })
+            .await
+            {
+                Ok(Ok(value)) => value,
+                Ok(Err(error)) => return Ok(Err(error)),
+                Err(_) => return Ok(Err(Error::bare(Code::Internal))),
+            };
+        }
+        Ok(Ok(preparation))
+    }
+    pub async fn stage_sealed_activation(
+        &self,
+        preparation: ActivationPreparation,
+        genesis: SignedGenesis,
+        at: Timestamp,
+    ) -> std::result::Result<Result<Arc<SealedActivation>>, WorkerError> {
+        Ok(
+            match self
+                .blob_command(Command::Stage {
+                    preparation,
+                    genesis,
+                    at,
+                })
+                .await?
+            {
+                Ok(Reply::StageWork(work)) => work.stage().await,
+                Err(error) => Err(error),
+                _ => Err(Error::bare(Code::Internal)),
+            },
+        )
+    }
+    pub async fn activate_sealed(
+        &self,
+        prepared: Arc<SealedActivation>,
+    ) -> std::result::Result<Result<ActivationReceipt>, WorkerError> {
+        Ok(
+            match self.blob_command(Command::Activate(prepared)).await? {
+                Ok(Reply::Activated(value)) => Ok(value),
+                Err(error) => Err(error),
+                _ => Err(Error::bare(Code::Internal)),
+            },
+        )
+    }
+    pub async fn prepare_shared_blob(
+        &self,
+        target: Target,
+        context: Context,
+        hash: BlobHash,
+        request: BlobRequest,
+    ) -> std::result::Result<Result<BlobWork>, WorkerError> {
+        Ok(
+            match self
+                .blob_command(Command::PrepareRead {
+                    target,
+                    context,
+                    hash,
+                    request,
+                })
+                .await?
+            {
+                Ok(Reply::Read(value)) => Ok(value),
+                Err(error) => Err(error),
+                _ => Err(Error::bare(Code::Internal)),
+            },
+        )
+    }
+    pub async fn publish_prepared_blob(
+        &self,
+        prepared: PreparedBlobPublication,
+        publish: impl FnOnce(BlobValue) -> Result<()> + Send + 'static,
+    ) -> std::result::Result<Result<()>, WorkerError> {
+        Ok(
+            match self
+                .blob_command(Command::PublishRead {
+                    prepared,
+                    publish: Box::new(publish),
+                })
+                .await?
+            {
+                Ok(Reply::Published) => Ok(()),
+                Err(error) => Err(error),
+                _ => Err(Error::bare(Code::Internal)),
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

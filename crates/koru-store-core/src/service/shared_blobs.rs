@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::collaboration::activation_lifecycle;
+use super::*;
+use crate::collaboration::{ActivationBasis, ActivationReceipt, Authority, ResourceKind};
+use crate::shared_blobs::{ActivationStart, CapturedDocument, SealedActivation};
+
+impl<C: Catalog, B: Backend> Store<C, B> {
+    pub fn prepare_shared_blob(
+        &mut self,
+        target: crate::scoped_content::Target,
+        context: crate::scoped_content::Context,
+        hash: BlobHash,
+        request: crate::shared_blobs::BlobRequest,
+        authority: &dyn Authority,
+    ) -> Result<crate::shared_blobs::PreparedBlobRead> {
+        use crate::shared_blobs::*;
+        canonical_hash(hash.as_str())?;
+        request.validate()?;
+        let (descriptor, governance, governance_version) =
+            self.scoped_content_basis(target, &context, authority, false)?;
+        let receipt = self.open[&target.workspace]
+            .repo
+            .shared_activation()?
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        let commitment = receipt
+            .genesis
+            .body
+            .initial_attachments
+            .as_ref()
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        let check = BlobCheck {
+            descriptor,
+            governance,
+            governance_version,
+            seal: commitment.digest,
+            hash,
+        };
+        self.open[&target.workspace]
+            .repo
+            .check_shared_blob(&check)?;
+        Ok(PreparedBlobRead {
+            check,
+            context,
+            request,
+        })
+    }
+
+    pub fn publish_shared_blob<T>(
+        &mut self,
+        prepared: crate::shared_blobs::PreparedBlobPublication,
+        authority: &dyn Authority,
+        publish: impl FnOnce(crate::shared_blobs::BlobValue) -> Result<T>,
+    ) -> Result<T> {
+        let check = prepared.check;
+        let context = prepared.context;
+        let target = crate::scoped_content::Target {
+            workspace: check.descriptor.workspace,
+            resource: check.descriptor.resource,
+            genesis: check.descriptor.genesis,
+        };
+        let mut value = Some(prepared.value);
+        let mut publish = Some(publish);
+        let mut result = None;
+        context.fence.with_current(|| {
+            authority.with_current(target.workspace, &context.actor, &mut || {
+                context.check_target(target)?;
+                authority.check_current(target.workspace, &context.actor)?;
+                self.workspace(target.workspace)?;
+                self.open
+                    .get_mut(&target.workspace)
+                    .ok_or_else(|| Error::bare(Code::Forbidden))?
+                    .repo
+                    .publish_shared_blob(&check, &mut || {
+                        result = Some(publish
+                            .take()
+                            .ok_or_else(|| Error::bare(Code::Internal))?(
+                            value.take().ok_or_else(|| Error::bare(Code::Internal))??,
+                        )?);
+                        Ok(())
+                    })
+            })
+        })?;
+        result.ok_or_else(|| Error::bare(Code::Internal))
+    }
+    /// Capture manifest input, never a caller-provided reference set. Subsequent
+    /// reconstruction/extraction happens outside Store, one Content resource at
+    /// a time, and every captured position is compared at the final transaction.
+    pub fn begin_sealed_activation(
+        &mut self,
+        basis: ActivationBasis,
+        request: [u8; 16],
+        governance: DocumentId,
+        authority: &dyn Authority,
+        at: Timestamp,
+    ) -> Result<ActivationStart> {
+        authority.check_activation(&basis)?;
+        authority.check_current(basis.workspace, &basis.actor)?;
+        self.workspace(basis.workspace)?;
+        self.ensure_open(basis.workspace)?;
+        let pending: Vec<_> = self.open[&basis.workspace]
+            .windows
+            .keys()
+            .copied()
+            .collect();
+        for document in pending {
+            self.flush(basis.workspace, document, at)?;
+        }
+        let lifecycle = activation_lifecycle(&self.catalog, basis.workspace, self.peer_id)?;
+        let open = &self.open[&basis.workspace];
+        if open.repo.shared_activation()?.is_some() {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        if governance == open.manifest_id || open.repo.document(governance)?.is_some() {
+            return Err(Error::bare(Code::DocumentExists));
+        }
+        let manifest = open.repo.capture_activation_document(open.manifest_id)?;
+        Ok(ActivationStart {
+            basis,
+            request,
+            governance,
+            peer: self.peer_id,
+            manifest,
+            lifecycle,
+        })
+    }
+
+    pub fn capture_sealed_content(
+        &mut self,
+        basis: &ActivationBasis,
+        document: DocumentId,
+        authority: &dyn Authority,
+    ) -> Result<CapturedDocument> {
+        authority.check_activation(basis)?;
+        authority.check_current(basis.workspace, &basis.actor)?;
+        self.workspace(basis.workspace)?;
+        self.ensure_open(basis.workspace)?;
+        let open = &self.open[&basis.workspace];
+        if open.repo.shared_activation()?.is_some()
+            || !open
+                .manifest
+                .entries()
+                .iter()
+                .any(|entry| entry.id == document || entry.note == Some(document))
+        {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        open.repo.capture_activation_document(document)
+    }
+
+    pub fn commit_sealed_activation(
+        &mut self,
+        prepared: &SealedActivation,
+        authority: &dyn Authority,
+    ) -> Result<ActivationReceipt> {
+        let commit = &prepared.commit;
+        let basis = &commit.receipt.genesis.body.basis;
+        let workspace = basis.workspace;
+        // Ensure only repository access is needed under the final fence.
+        self.workspace(workspace)?;
+        self.open_workspace_state(workspace, false)?;
+        if let Some(existing) = self.open[&workspace].repo.shared_activation()? {
+            if existing != commit.receipt {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
+            // Immutable seal/grant set validation is outside the final fence.
+            self.open[&workspace]
+                .repo
+                .validate_attachment_seal(&existing)?;
+        }
+        let mut result = None;
+        authority.with_current(workspace, &basis.actor, &mut || {
+            authority.check_activation(basis)?;
+            authority.check_current(workspace, &basis.actor)?;
+            self.workspace(workspace)?;
+            if activation_lifecycle(&self.catalog, workspace, self.peer_id)? != prepared.lifecycle
+                || self.open[&workspace]
+                    .windows
+                    .values()
+                    .any(|window| !window.is_empty())
+            {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
+            for descriptor in &commit.descriptors {
+                if descriptor.kind == ResourceKind::Content
+                    && self
+                        .catalog
+                        .locate(descriptor.resource)?
+                        .is_some_and(|owner| owner != workspace)
+                {
+                    return Err(Error::bare(Code::Forbidden));
+                }
+            }
+            let catalog = &self.catalog;
+            let peer = self.peer_id;
+            result = Some(
+                self.open
+                    .get_mut(&workspace)
+                    .expect("opened")
+                    .repo
+                    .activate_shared(commit, &mut || {
+                        if activation_lifecycle(catalog, workspace, peer)? != prepared.lifecycle {
+                            return Err(Error::bare(Code::IdempotencyConflict));
+                        }
+                        Ok(())
+                    })?,
+            );
+            Ok(())
+        })?;
+        // The initial appearance is unchanged from the captured private state.
+        // Ordinary reopen derives/reconciles signed governance when needed.
+        self.open.remove(&workspace);
+        result.ok_or_else(|| Error::bare(Code::Internal))
+    }
+}

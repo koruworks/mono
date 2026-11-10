@@ -289,10 +289,17 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[],
         sql: include_str!("../migrations/027_workspace_shared_content_origin_migration.sql"),
     },
+    Migration {
+        to: 15,
+        name: "029_workspace_shared_attachments_migration.sql",
+        columns: &[],
+        sql: include_str!("../migrations/029_workspace_shared_attachments_migration.sql"),
+    },
 ];
 
 mod collaboration;
 mod scoped_content;
+mod shared_blobs;
 
 /// The checksum a checkpoint is verified against.
 ///
@@ -414,6 +421,28 @@ impl SqliteWorkspace {
 }
 
 impl WorkspaceRepo for SqliteWorkspace {
+    fn check_shared_blob(&self, check: &koru_store_core::shared_blobs::BlobCheck) -> Result<()> {
+        shared_blobs::check_read(&self.connection, check)
+    }
+    fn publish_shared_blob(
+        &mut self,
+        check: &koru_store_core::shared_blobs::BlobCheck,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_attachment(check, publish)
+    }
+    fn capture_activation_document(
+        &self,
+        id: DocumentId,
+    ) -> Result<koru_store_core::shared_blobs::CapturedDocument> {
+        self.capture_attachment_source(id)
+    }
+    fn validate_attachment_seal(
+        &self,
+        receipt: &koru_store_core::collaboration::ActivationReceipt,
+    ) -> Result<()> {
+        shared_blobs::validate_seal(&self.connection, receipt, None)
+    }
     fn commit_shared_content(
         &mut self,
         commit: &koru_store_core::scoped_content::Commit,

@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use koru_store_core::collaboration::{ActivationReceipt, ResourceKind};
+use koru_store_core::shared_blobs::{CapturedDocument, SemanticVersion, StorageCut};
+use koru_store_core::shared_blobs::{InitialCut, SealedCommit};
+
+#[cfg(test)]
+thread_local! {
+    static DURING_CAPTURE:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const {std::cell::RefCell::new(None)};
+    static MAX_CAPTURE_US:std::cell::Cell<u128>=const {std::cell::Cell::new(0)};
+    static MAX_CAPTURE_BYTES:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};
+}
+
+pub(super) fn check_read(
+    connection: &Connection,
+    check: &koru_store_core::shared_blobs::BlobCheck,
+) -> Result<()> {
+    let receipt = super::collaboration::activation(connection)?
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    let descriptor = super::collaboration::descriptor(connection, check.descriptor.resource)?
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    if descriptor != check.descriptor
+        || descriptor.kind != ResourceKind::Content
+        || descriptor.format != 1
+        || descriptor.workspace != receipt.genesis.body.basis.workspace
+        || descriptor.genesis != receipt.genesis_id
+        || check.governance != receipt.genesis.body.governance
+        || receipt
+            .genesis
+            .body
+            .initial_attachments
+            .as_ref()
+            .map(|cut| cut.digest)
+            != Some(check.seal)
+    {
+        return Err(Error::bare(Code::Forbidden));
+    }
+    let eligible:bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM shared_attachment_seal s JOIN shared_attachment_grants g ON g.seal=s.singleton WHERE s.singleton=1 AND s.format=1 AND s.genesis=?1 AND s.digest=?2 AND g.resource_id=?3 AND g.hash=?4)",
+        params![descriptor.genesis.0.as_slice(),check.seal.0.as_slice(),descriptor.resource.to_storage(),check.hash.as_str()],|row|row.get(0)).map_err(sql_failed)?;
+    if !eligible {
+        return Err(Error::bare(Code::Forbidden));
+    }
+    let encoded: Vec<u8> = connection
+        .query_row(
+            "SELECT version_vector FROM loro_documents WHERE id=?1",
+            [check.governance.to_storage()],
+            |row| row.get(0),
+        )
+        .map_err(sql_failed)?;
+    let version =
+        loro::VersionVector::decode(&encoded).map_err(|_| Error::bare(Code::CorruptState))?;
+    if version != check.governance_version {
+        return Err(Error::bare(Code::IdempotencyConflict));
+    }
+    Ok(())
+}
+
+pub(super) fn check_initial(
+    connection: &Connection,
+    sealed: &SealedCommit,
+    receipt: &ActivationReceipt,
+    descriptors: &[koru_store_core::collaboration::ResourceDescriptor],
+) -> Result<()> {
+    let cut = sealed.cut();
+    if receipt.genesis.body.initial_attachments.as_ref() != Some(sealed.commitment()) {
+        return Err(Error::bare(Code::InvalidRequest));
+    }
+    let expected: std::collections::BTreeSet<_> = descriptors
+        .iter()
+        .filter(|item| item.kind == ResourceKind::Content)
+        .map(|item| item.resource)
+        .collect();
+    if expected != cut.resources.iter().map(|item| item.resource).collect() {
+        return Err(Error::bare(Code::InvalidRequest));
+    }
+    let mut positions = expected;
+    positions.insert(cut.manifest);
+    if sealed.positions().len() != positions.len()
+        || sealed
+            .positions()
+            .iter()
+            .map(|item| item.resource)
+            .collect::<std::collections::BTreeSet<_>>()
+            != positions
+    {
+        return Err(Error::bare(Code::InvalidRequest));
+    }
+    for captured in sealed.positions() {
+        if position(connection, captured.resource)? != *captured {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn install(
+    connection: &Connection,
+    sealed: &SealedCommit,
+    receipt: &ActivationReceipt,
+) -> Result<()> {
+    let cut = sealed.cut();
+    let commitment = sealed.commitment();
+    connection.execute("INSERT INTO shared_attachment_seal(singleton,format,genesis,digest,canonical_cut,resource_count,hash_count) VALUES(1,1,?1,?2,?3,?4,?5)",
+        params![receipt.genesis_id.0.as_slice(),commitment.digest.0.as_slice(),sealed.canonical(),i64::try_from(commitment.resources).map_err(|_| Error::bare(Code::InvalidRequest))?,i64::try_from(commitment.hashes).map_err(|_| Error::bare(Code::InvalidRequest))?]).map_err(sql_failed)?;
+    let mut statement = connection
+        .prepare("INSERT INTO shared_attachment_grants(resource_id,hash) VALUES(?1,?2)")
+        .map_err(sql_failed)?;
+    for resource in &cut.resources {
+        for hash in &resource.hashes {
+            statement
+                .execute(params![resource.resource.to_storage(), hash])
+                .map_err(sql_failed)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_retry(
+    connection: &Connection,
+    sealed: &SealedCommit,
+    receipt: &ActivationReceipt,
+) -> Result<()> {
+    let commitment = sealed.commitment();
+    let matches:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM shared_attachment_seal WHERE singleton=1 AND format=1 AND genesis=?1 AND digest=?2 AND canonical_cut=?3 AND resource_count=?4 AND hash_count=?5 AND hash_count=(SELECT COUNT(*) FROM shared_attachment_grants))",
+        params![receipt.genesis_id.0.as_slice(),commitment.digest.0.as_slice(),sealed.canonical(),i64::try_from(commitment.resources).map_err(|_|Error::bare(Code::InvalidRequest))?,i64::try_from(commitment.hashes).map_err(|_|Error::bare(Code::InvalidRequest))?],|row|row.get(0)).map_err(sql_failed)?;
+    if !matches {
+        return Err(Error::bare(Code::CorruptState));
+    }
+    Ok(())
+}
+
+/// Complete seal validation is preparation/reopen work, never done during a
+/// bounded range publication. The final reservation checks immutable identities.
+pub(super) fn validate_seal(
+    connection: &Connection,
+    receipt: &ActivationReceipt,
+    expected: Option<&InitialCut>,
+) -> Result<()> {
+    let row:Option<(i64,Vec<u8>,Vec<u8>,Vec<u8>,i64,i64)> = connection.query_row(
+        "SELECT format,genesis,digest,canonical_cut,resource_count,hash_count FROM shared_attachment_seal WHERE singleton=1",[],
+        |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).optional().map_err(sql_failed)?;
+    let Some(commitment) = &receipt.genesis.body.initial_attachments else {
+        if row.is_some() {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        return if expected.is_none() {
+            Ok(())
+        } else {
+            Err(Error::bare(Code::Forbidden))
+        };
+    };
+    let (format, genesis, digest, bytes, resources, hashes) =
+        row.ok_or_else(|| Error::bare(Code::CorruptState))?;
+    let prefix = b"koru:workspace-attachment-cut:current-state-with-trash:v1\0";
+    let cut: InitialCut = serde_json::from_slice(
+        bytes
+            .strip_prefix(prefix)
+            .ok_or_else(|| Error::bare(Code::CorruptState))?,
+    )
+    .map_err(|_| Error::bare(Code::CorruptState))?;
+    if format != 1
+        || genesis != receipt.genesis_id.0
+        || digest != commitment.digest.0
+        || resources < 0
+        || hashes < 0
+        || resources as u64 != commitment.resources
+        || hashes as u64 != commitment.hashes
+        || cut.canonical()? != bytes
+        || !cut.matches(&receipt.genesis.body)?
+        || expected.is_some_and(|value| value != &cut)
+    {
+        return Err(Error::bare(Code::CorruptState));
+    }
+    let mut query = connection
+        .prepare("SELECT resource_id,hash FROM shared_attachment_grants ORDER BY resource_id,hash")
+        .map_err(sql_failed)?;
+    let actual: Vec<(String, String)> = query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(sql_failed)?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(sql_failed)?;
+    let expected: Vec<_> = cut
+        .resources
+        .iter()
+        .flat_map(|item| {
+            item.hashes
+                .iter()
+                .map(|hash| (item.resource.to_storage(), hash.clone()))
+        })
+        .collect();
+    if actual != expected {
+        return Err(Error::bare(Code::CorruptState));
+    }
+    Ok(())
+}
+
+pub(super) fn position(connection: &Connection, id: DocumentId) -> Result<StorageCut> {
+    let state = connection.query_row(
+        "SELECT id,kind,latest_checkpoint_seq,version_vector,frontiers,updated_at FROM loro_documents WHERE id=?1",
+        [id.to_storage()], read_state).optional().map_err(sql_failed)?
+        .transpose()?.ok_or_else(|| Error::bare(Code::DocumentNotFound))?;
+    let version = if state.version_vector.is_empty() {
+        loro::VersionVector::default()
+    } else {
+        loro::VersionVector::decode(&state.version_vector)
+            .map_err(|_| Error::bare(Code::CorruptState))?
+    };
+    let checkpoint = state
+        .latest_checkpoint_seq
+        .map(|seq| {
+            let checksum: String = connection
+                .query_row(
+                    "SELECT checksum FROM loro_checkpoints WHERE document_id=?1 AND seq=?2",
+                    params![id.to_storage(), seq as i64],
+                    |row| row.get(0),
+                )
+                .map_err(sql_failed)?;
+            Ok::<_, Error>((seq, checksum))
+        })
+        .transpose()?;
+    let journal_head: Option<i64> = connection
+        .query_row(
+            "SELECT seq FROM loro_updates WHERE document_id=?1 ORDER BY seq DESC LIMIT 1",
+            [id.to_storage()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_failed)?;
+    Ok(StorageCut {
+        resource: id,
+        kind: state.kind,
+        version: SemanticVersion::of(&version),
+        checkpoint,
+        journal_head: journal_head
+            .map(|seq| u64::try_from(seq).map_err(|_| Error::bare(Code::CorruptState)))
+            .transpose()?,
+    })
+}
+
+impl SqliteWorkspace {
+    pub(super) fn publish_attachment(
+        &mut self,
+        check: &koru_store_core::shared_blobs::BlobCheck,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_failed)?;
+        check_read(&tx, check)?;
+        publish()?;
+        tx.rollback().map_err(sql_failed)
+    }
+    pub(super) fn capture_attachment_source(&self, id: DocumentId) -> Result<CapturedDocument> {
+        // Named-memory connections permit dirty reads; a deferred read alone
+        // is not a snapshot there. Normal WAL connections retain their ordinary
+        // deferred read snapshot. Never toggle a connection's isolation pragma.
+        let dirty_reads: bool = self
+            .connection
+            .pragma_query_value(None, "read_uncommitted", |row| row.get(0))
+            .map_err(sql_failed)?;
+        #[cfg(test)]
+        let capture_started = std::time::Instant::now();
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            if dirty_reads {
+                rusqlite::TransactionBehavior::Immediate
+            } else {
+                rusqlite::TransactionBehavior::Deferred
+            },
+        )
+        .map_err(sql_failed)?;
+        let cut = position(&tx, id)?;
+        #[cfg(test)]
+        DURING_CAPTURE.with(|slot| {
+            let hook = slot.borrow_mut().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        });
+        let checkpoint = cut
+            .checkpoint
+            .as_ref()
+            .map(|(seq, _)| self.checkpoint(id, *seq))
+            .transpose()?
+            .flatten();
+        let updates = self.updates_after(id, None)?;
+        tx.rollback().map_err(sql_failed)?;
+        #[cfg(test)]
+        {
+            MAX_CAPTURE_US.set(
+                MAX_CAPTURE_US
+                    .get()
+                    .max(capture_started.elapsed().as_micros()),
+            );
+            let bytes = checkpoint.as_ref().map_or(0, |value| value.snapshot.len())
+                + updates.iter().map(|value| value.bytes.len()).sum::<usize>();
+            MAX_CAPTURE_BYTES.set(MAX_CAPTURE_BYTES.get().max(bytes));
+        }
+        Ok(CapturedDocument::from_storage(cut, checkpoint, updates))
+    }
+}
+
+#[cfg(test)]
+mod tests;

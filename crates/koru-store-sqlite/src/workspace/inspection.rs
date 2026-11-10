@@ -25,6 +25,7 @@ impl SqliteWorkspace {
         }
         let documents = self.documents()?;
         if !self.resource_descriptors()?.is_empty()
+            || attachment_remnants(&self.connection)?
             || documents
                 .iter()
                 .any(|row| row.kind == DocumentKind::Governance)
@@ -157,6 +158,9 @@ impl SqliteWorkspace {
                 return Err(Error::bare(Code::CorruptState));
             }
         }
+        if attachment_remnants(connection)? {
+            return Err(Error::bare(Code::CorruptState));
+        }
         if manifests != 1 || foreign {
             return Err(Error::bare(Code::CorruptState));
         }
@@ -264,4 +268,18 @@ impl SqliteWorkspace {
             },
         ))
     }
+}
+
+/// A seal without a receipt is corruption, never private custody. Existing
+/// pre-15 repositories legitimately lack both tables; no migration is run.
+fn attachment_remnants(connection: &Connection) -> Result<bool> {
+    let version = db::user_version(connection)?;
+    let tables:i64=connection.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('shared_attachment_seal','shared_attachment_grants')",[],|r|r.get(0)).map_err(sql_failed)?;
+    if tables != if version >= 15 { 2 } else { 0 } {
+        return Err(Error::bare(Code::CorruptState));
+    }
+    if tables == 0 {
+        return Ok(false);
+    }
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM shared_attachment_seal) OR EXISTS(SELECT 1 FROM shared_attachment_grants)",[],|r|r.get(0)).map_err(sql_failed)
 }

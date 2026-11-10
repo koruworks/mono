@@ -72,7 +72,7 @@ pub use availability::{
     WorkspaceAuthorityState, WorkspaceAvailabilityIssue, WorkspaceManifestInspection,
 };
 mod admission;
-mod collaboration;
+pub(crate) mod collaboration;
 mod pins;
 mod preparation;
 mod removal;
@@ -82,6 +82,7 @@ mod root_lifecycle;
 mod root_move;
 mod root_repair;
 mod scoped_content;
+mod shared_blobs;
 pub use pins::PinnedWorkspace;
 pub use replacement::{ListingState, MovedWorkspace, RemovedWorkspace, Replacement};
 pub use root_conflict::{
@@ -5151,6 +5152,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let shared = repo.shared_activation()?;
         match &shared {
             Some(receipt) => {
+                repo.validate_attachment_seal(receipt)?;
                 let expected = crate::collaboration::descriptors_for(&manifest, receipt)?;
                 if manifest_id != receipt.genesis.body.manifest
                     || repo.resource_descriptors()? != expected
