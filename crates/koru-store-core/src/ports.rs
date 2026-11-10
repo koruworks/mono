@@ -1141,10 +1141,12 @@ pub trait WorkspaceRepo {
     }
     /// Full initial-seal consistency check on preparation/reopen, outside any
     /// current-authority fence. Legacy unsealed authority remains readable but
-    /// has no attachment eligibility.
+    /// has no attachment eligibility. Retry supplies its owned staged cut to
+    /// avoid parsing/hashing that already validated immutable input again.
     fn validate_attachment_seal(
         &self,
         receipt: &crate::collaboration::ActivationReceipt,
+        _staged: Option<&crate::shared_blobs::SealedCommit>,
     ) -> Result<()> {
         if receipt.genesis.body.initial_attachments.is_some() {
             Err(crate::Error::bare(crate::Code::Forbidden))

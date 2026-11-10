@@ -136,8 +136,18 @@ pub(super) fn check_retry(
 pub(super) fn validate_seal(
     connection: &Connection,
     receipt: &ActivationReceipt,
-    expected: Option<&InitialCut>,
+    staged: Option<&SealedCommit>,
 ) -> Result<()> {
+    if let Some(staged) = staged {
+        if receipt.genesis.body.initial_attachments.as_ref() != Some(staged.commitment()) {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        // The owned staged cut already has canonical bytes and a checked
+        // commitment. Compare those exact bytes, then stream every grant;
+        // neither a count alone nor a second parse/hash is the retry proof.
+        check_retry(connection, staged, receipt)?;
+        return validate_grants(connection, staged.cut());
+    }
     let row:Option<(i64,Vec<u8>,Vec<u8>,Vec<u8>,i64,i64)> = connection.query_row(
         "SELECT format,genesis,digest,canonical_cut,resource_count,hash_count FROM shared_attachment_seal WHERE singleton=1",[],
         |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).optional().map_err(sql_failed)?;
@@ -145,11 +155,7 @@ pub(super) fn validate_seal(
         if row.is_some() {
             return Err(Error::bare(Code::CorruptState));
         }
-        return if expected.is_none() {
-            Ok(())
-        } else {
-            Err(Error::bare(Code::Forbidden))
-        };
+        return Ok(());
     };
     let (format, genesis, digest, bytes, resources, hashes) =
         row.ok_or_else(|| Error::bare(Code::CorruptState))?;
@@ -169,28 +175,42 @@ pub(super) fn validate_seal(
         || hashes as u64 != commitment.hashes
         || cut.canonical()? != bytes
         || !cut.matches(&receipt.genesis.body)?
-        || expected.is_some_and(|value| value != &cut)
     {
         return Err(Error::bare(Code::CorruptState));
     }
+    validate_grants(connection, &cut)
+}
+
+fn validate_grants(connection: &Connection, cut: &InitialCut) -> Result<()> {
     let mut query = connection
         .prepare("SELECT resource_id,hash FROM shared_attachment_grants ORDER BY resource_id,hash")
         .map_err(sql_failed)?;
-    let actual: Vec<(String, String)> = query
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .map_err(sql_failed)?
-        .collect::<std::result::Result<_, _>>()
-        .map_err(sql_failed)?;
-    let expected: Vec<_> = cut
-        .resources
-        .iter()
-        .flat_map(|item| {
-            item.hashes
-                .iter()
-                .map(|hash| (item.resource.to_storage(), hash.clone()))
-        })
-        .collect();
-    if actual != expected {
+    let mut rows = query.query([]).map_err(sql_failed)?;
+    for resource in &cut.resources {
+        let resource_id = resource.resource.to_storage();
+        for hash in &resource.hashes {
+            let row = rows
+                .next()
+                .map_err(sql_failed)?
+                .ok_or_else(|| Error::bare(Code::CorruptState))?;
+            if row
+                .get_ref(0)
+                .map_err(sql_failed)?
+                .as_str()
+                .map_err(|_| Error::bare(Code::CorruptState))?
+                != resource_id
+                || row
+                    .get_ref(1)
+                    .map_err(sql_failed)?
+                    .as_str()
+                    .map_err(|_| Error::bare(Code::CorruptState))?
+                    != hash
+            {
+                return Err(Error::bare(Code::CorruptState));
+            }
+        }
+    }
+    if rows.next().map_err(sql_failed)?.is_some() {
         return Err(Error::bare(Code::CorruptState));
     }
     Ok(())

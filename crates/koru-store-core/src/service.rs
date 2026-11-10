@@ -5111,6 +5111,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         include_deleted: bool,
     ) -> Result<()> {
+        self.open_workspace_state_with_sealed_retry(workspace, include_deleted, None)
+    }
+
+    /// Only a sealed activation retry can supply this owned evidence. Ordinary
+    /// opens retain the full canonical audit; lifecycle, manifest recovery and
+    /// descriptor checks are shared by both paths.
+    fn open_workspace_state_with_sealed_retry(
+        &mut self,
+        workspace: WorkspaceId,
+        include_deleted: bool,
+        sealed_retry: Option<(
+            &crate::collaboration::ActivationReceipt,
+            &crate::shared_blobs::SealedCommit,
+        )>,
+    ) -> Result<()> {
         let row = self.catalog.workspace(workspace)?;
         if row
             .as_ref()
@@ -5154,7 +5169,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let shared = repo.shared_activation()?;
         match &shared {
             Some(receipt) => {
-                repo.validate_attachment_seal(receipt)?;
+                let staged = sealed_retry
+                    .map(|(expected, staged)| {
+                        if receipt != expected {
+                            return Err(Error::bare(Code::IdempotencyConflict));
+                        }
+                        Ok(staged)
+                    })
+                    .transpose()?;
+                repo.validate_attachment_seal(receipt, staged)?;
                 let expected = crate::collaboration::descriptors_for(&manifest, receipt)?;
                 if manifest_id != receipt.genesis.body.manifest
                     || repo.resource_descriptors()? != expected

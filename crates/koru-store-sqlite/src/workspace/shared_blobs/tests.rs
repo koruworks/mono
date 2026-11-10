@@ -222,7 +222,7 @@ fn sealed_activation_rolls_back_all_writes_and_commit_then_exact_retry_preserves
             receipt
         );
         assert_eq!(count(&f, "loro_updates"), rows);
-        f.repo.validate_attachment_seal(&receipt).unwrap();
+        f.repo.validate_attachment_seal(&receipt, None).unwrap();
     }
 }
 
@@ -314,7 +314,7 @@ fn missing_extra_and_altered_grants_are_detected_by_complete_reopen_validation()
             _ => format!("UPDATE shared_attachment_grants SET hash='{hash}'"),
         };
         f.repo.connection.execute_batch(&sql).unwrap();
-        assert!(f.repo.validate_attachment_seal(&receipt).is_err());
+        assert!(f.repo.validate_attachment_seal(&receipt, None).is_err());
         assert!(
             f.store
                 .commit_sealed_activation(&prepared, &Evidence)
@@ -605,7 +605,7 @@ fn existing_v1_shared_upgrade_preserves_identity_but_never_derives_attachment_gr
             )
             .is_err()
     );
-    f.repo.validate_attachment_seal(&receipt).unwrap();
+    f.repo.validate_attachment_seal(&receipt, None).unwrap();
 }
 
 #[test]

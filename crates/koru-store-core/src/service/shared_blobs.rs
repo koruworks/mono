@@ -158,7 +158,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let workspace = basis.workspace;
         // Ensure only repository access is needed under the final fence.
         self.workspace(workspace)?;
-        self.open_workspace_state(workspace, false)?;
+        let sealed = commit
+            .sealed
+            .as_ref()
+            .ok_or_else(|| Error::bare(Code::InvalidRequest))?;
+        self.open_workspace_state_with_sealed_retry(
+            workspace,
+            false,
+            Some((&commit.receipt, sealed)),
+        )?;
         if let Some(existing) = self.open[&workspace].repo.shared_activation()? {
             if existing != commit.receipt {
                 return Err(Error::bare(Code::IdempotencyConflict));
@@ -166,7 +174,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             // Immutable seal/grant set validation is outside the final fence.
             self.open[&workspace]
                 .repo
-                .validate_attachment_seal(&existing)?;
+                .validate_attachment_seal(&existing, commit.sealed.as_ref())?;
         }
         let mut result = None;
         authority.with_current(workspace, &basis.actor, &mut || {

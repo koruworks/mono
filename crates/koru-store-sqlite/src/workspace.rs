@@ -440,8 +440,9 @@ impl WorkspaceRepo for SqliteWorkspace {
     fn validate_attachment_seal(
         &self,
         receipt: &koru_store_core::collaboration::ActivationReceipt,
+        staged: Option<&koru_store_core::shared_blobs::SealedCommit>,
     ) -> Result<()> {
-        shared_blobs::validate_seal(&self.connection, receipt, None)
+        shared_blobs::validate_seal(&self.connection, receipt, staged)
     }
     fn commit_shared_content(
         &mut self,

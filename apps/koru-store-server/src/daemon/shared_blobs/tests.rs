@@ -1075,13 +1075,25 @@ async fn sealed_worker_preparation_capacity_measurement() {
             .unwrap();
         let stage = start.elapsed();
         let start = std::time::Instant::now();
-        f.client.activate_sealed(staged).await.unwrap().unwrap();
+        let receipt = f
+            .client
+            .activate_sealed(staged.clone())
+            .await
+            .unwrap()
+            .unwrap();
         let activation = start.elapsed();
+        let start = std::time::Instant::now();
+        assert_eq!(
+            f.client.activate_sealed(staged).await.unwrap().unwrap(),
+            receipt
+        );
+        let retry = start.elapsed();
         println!(
-            "sealed_worker_capacity nodes={nodes} grants={hashes} prepare_us={} stage_us={} activation_turn_us={}",
+            "sealed_worker_capacity nodes={nodes} grants={hashes} prepare_us={} stage_us={} activation_turn_us={} retry_turn_us={}",
             prepare.as_micros(),
             stage.as_micros(),
-            activation.as_micros()
+            activation.as_micros(),
+            retry.as_micros()
         );
     }
 }
