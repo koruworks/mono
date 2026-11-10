@@ -187,6 +187,104 @@ fn an_empty_profile_survives_open_restart_and_ensure_live_without_a_workspace_or
 // ------------------------------------------------ trash and restore
 
 #[test]
+fn a_warm_deleted_workspace_refuses_reads_and_updates_until_restore() {
+    let mut f = Root::new();
+    let owner = f.profile("Owner");
+    let workspace = f
+        .store
+        .create_workspace(owner, "Retained", at())
+        .unwrap()
+        .id;
+    let (document, _) = f
+        .store
+        .create_document(workspace, "Content", "page", None, None, at())
+        .unwrap();
+    let content = loro::LoroDoc::new();
+    content
+        .get_text("body")
+        .insert(0, "retained content")
+        .unwrap();
+    content.commit();
+    f.store
+        .apply_update(
+            workspace,
+            document,
+            content.export(loro::ExportMode::all_updates()).unwrap(),
+            at(),
+            koru_store_core::ports::UpdateOrigin::Store,
+        )
+        .unwrap();
+    f.store.flush(workspace, document, at()).unwrap();
+    assert_eq!(f.store.documents(workspace).unwrap().len(), 1);
+    let before = f.store.snapshot(workspace, document).unwrap();
+
+    f.store.delete_workspace(workspace, at()).unwrap();
+    // A legitimate Trash inspection reopens the deleted workspace through the
+    // include_deleted path, just as deleted-workspace inventory can do.
+    assert_eq!(
+        f.store.workspace_manifest_deletion(workspace).unwrap(),
+        Some(Some(at()))
+    );
+    assert_eq!(f.store.open_workspaces(), 1);
+    // That cached handle must not let ordinary reads/writes bypass lifecycle.
+    assert_eq!(
+        f.store.documents(workspace).unwrap_err().code(),
+        Code::WorkspaceNotFound
+    );
+    assert_eq!(
+        f.store.snapshot(workspace, document).unwrap_err().code(),
+        Code::DocumentNotFound
+    );
+    assert_eq!(
+        f.store
+            .export_workspace(workspace, at())
+            .unwrap_err()
+            .code(),
+        Code::WorkspaceNotFound
+    );
+    content
+        .get_text("body")
+        .insert(0, "rejected edit ")
+        .unwrap();
+    content.commit();
+    assert_eq!(
+        f.store
+            .apply_update(
+                workspace,
+                document,
+                content.export(loro::ExportMode::all_updates()).unwrap(),
+                at(),
+                koru_store_core::ports::UpdateOrigin::Store
+            )
+            .unwrap_err()
+            .code(),
+        Code::DocumentNotFound
+    );
+
+    f.store.restore_workspace(workspace).unwrap();
+    assert_eq!(f.store.documents(workspace).unwrap()[0].id, document);
+    let restored = loro::LoroDoc::new();
+    restored
+        .import(&f.store.snapshot(workspace, document).unwrap())
+        .unwrap();
+    let original = loro::LoroDoc::new();
+    original.import(&before).unwrap();
+    assert_eq!(restored.oplog_vv(), original.oplog_vv());
+    assert_eq!(restored.get_text("body").to_string(), "retained content");
+    // Normal writes resume only after restore.
+    f.store
+        .apply_update(
+            workspace,
+            document,
+            content.export(loro::ExportMode::all_updates()).unwrap(),
+            at(),
+            koru_store_core::ports::UpdateOrigin::Store,
+        )
+        .unwrap();
+    f.store.flush(workspace, document, at()).unwrap();
+}
+
+#[test]
 fn trash_and_restore_write_facts_on_the_unit_and_project_one_way() {
     let mut f = Root::new();
     let a = f.cloud_profile("A");

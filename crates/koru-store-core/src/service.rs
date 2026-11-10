@@ -5110,10 +5110,6 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         include_deleted: bool,
     ) -> Result<()> {
-        if self.open.contains_key(&workspace) {
-            return Ok(());
-        }
-        let span = crate::stats::Span::start(crate::stats::names::WORKSPACE_OPEN);
         let row = self.catalog.workspace(workspace)?;
         if row
             .as_ref()
@@ -5121,6 +5117,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         {
             return Err(Error::bare(Code::WorkspaceNotFound));
         }
+        // A cached repository is not evidence that its catalog lifecycle is
+        // still live. Trash also writes a manifest hint through this cache.
+        if self.open.contains_key(&workspace) {
+            return Ok(());
+        }
+        let span = crate::stats::Span::start(crate::stats::names::WORKSPACE_OPEN);
         let repo = self.backend.open_workspace(workspace)?;
 
         // Find the manifest. Document locations are refreshed only after its

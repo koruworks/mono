@@ -214,7 +214,58 @@ fn stale_shared_task_and_attribute_rows_never_enter_rows_groups_or_counts() {
                 }),
             Err(AttributeServiceError::Refused(Code::Forbidden))
         ));
+        // A valid private member must not turn a partly unavailable explicit
+        // selection into a complete-looking answer about only that member.
+        assert!(matches!(
+            f.tasks.query(&koru_store_wire::tasks::TaskQuery {
+                workspaces: vec![f.private, workspace],
+                ..Default::default()
+            }),
+            Err(TaskServiceError::Refused(Code::Forbidden))
+        ));
+        assert!(matches!(
+            f.attributes
+                .query(&koru_store_wire::attributes::AttributeQuery {
+                    workspaces: vec![f.private, workspace],
+                    ..Default::default()
+                }),
+            Err(AttributeServiceError::Refused(Code::Forbidden))
+        ));
     }
+}
+
+#[test]
+fn a_known_private_unswept_workspace_is_reported_without_hiding_ready_rows() {
+    let f = fixture();
+    let unswept = {
+        let mut store = f.state.store.lock().unwrap();
+        let owner = store.workspace(f.private).unwrap().owner;
+        store
+            .create_workspace(owner, "Not projected yet", Timestamp::from_millis(1001))
+            .unwrap()
+            .id
+    };
+    // Sweeps::default has no worker: this is real positively private storage
+    // with a deterministically absent listing, not a nonexistent workspace ID.
+    let answer = f
+        .tasks
+        .query(&koru_store_wire::tasks::TaskQuery {
+            workspaces: vec![f.private, unswept],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(answer.updating_workspaces, vec![unswept]);
+    assert!(!answer.projected);
+    assert_eq!(answer.rows.len(), 1);
+    assert_eq!(answer.rows[0].workspace, f.private);
+    let ready = f
+        .tasks
+        .query(&koru_store_wire::tasks::TaskQuery {
+            workspaces: vec![f.private],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(ready.projected && ready.updating_workspaces.is_empty());
 }
 
 #[tokio::test]
@@ -223,8 +274,14 @@ async fn http_task_and_attribute_adapters_refuse_shared_and_return_private_rows(
     let f = fixture();
     let router = koru_store_api::router_for_trusted_requests(f.state.clone());
     for path in ["/v1/tasks/query", "/v1/attributes/query"] {
-        for workspace in [f.shared, f.private] {
-            let body = serde_json::json!({"workspaces": [workspace]}).to_string();
+        for (workspaces, refused) in [
+            (vec![f.shared], true),
+            (vec![f.private], false),
+            (vec![f.private, f.shared], true),
+            (vec![f.private, WorkspaceId::new()], true),
+            (vec![], false),
+        ] {
+            let body = serde_json::json!({"workspaces": workspaces}).to_string();
             let mut request = axum::http::Request::builder()
                 .method("POST")
                 .uri(path)
@@ -238,7 +295,7 @@ async fn http_task_and_attribute_adapters_refuse_shared_and_return_private_rows(
                     label: "fixture".into(),
                 });
             let response = router.clone().oneshot(request).await.unwrap();
-            if workspace == f.shared {
+            if refused {
                 assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
             } else {
                 assert!(
