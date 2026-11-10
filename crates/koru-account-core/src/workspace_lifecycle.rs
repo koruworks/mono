@@ -14,6 +14,8 @@ use uuid::Uuid;
 use crate::workspace_authorization::{Principal, Region, WorkspaceScope};
 use crate::{AccountSessionId, KoruIdentityId, PortFuture};
 
+pub mod sponsorship;
+
 pub const WORKSPACE_AUTHORIZATION_SNAPSHOT_VERSION: u32 = 1;
 pub const WORKSPACE_ACTIVATION_CHALLENGE_VERSION: u32 = 1;
 
