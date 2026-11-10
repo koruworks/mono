@@ -55,7 +55,7 @@ fn failed_transaction_leaves_no_marker_or_records_and_can_retry() {
             .connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        5
+        DB_VERSION
     );
 }
 

@@ -182,7 +182,7 @@ fn version_two_identity_database_migrates_the_enrollment_replay_ledger() {
         .connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, DB_VERSION);
     let table: String = repository
         .connection
         .query_row(

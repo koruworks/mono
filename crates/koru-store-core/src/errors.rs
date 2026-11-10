@@ -140,6 +140,9 @@ pub enum Code {
     /// disables a button and the second explains one.
     BlobTransferUnavailable,
     ProjectionUnavailable,
+    /// The configured creation issuer/current attempt is unavailable. Never
+    /// authorizes falling back to legacy unsealed workspace creation.
+    CreationUnavailable,
     CorruptState,
     BlobChecksumMismatch,
     CrdtRejected,
@@ -198,6 +201,7 @@ impl Code {
             Self::SearchUnavailable => "search_unavailable",
             Self::BlobTransferUnavailable => "blob_transfer_unavailable",
             Self::ProjectionUnavailable => "projection_unavailable",
+            Self::CreationUnavailable => "creation_unavailable",
             Self::CorruptState => "corrupt_state",
             Self::BlobChecksumMismatch => "blob_checksum_mismatch",
             Self::CrdtRejected => "crdt_rejected",
@@ -256,6 +260,7 @@ impl Code {
         Self::SearchUnavailable,
         Self::BlobTransferUnavailable,
         Self::ProjectionUnavailable,
+        Self::CreationUnavailable,
         Self::CorruptState,
         Self::BlobChecksumMismatch,
         Self::CrdtRejected,
@@ -319,6 +324,7 @@ impl Code {
             | Self::SearchUnavailable
             | Self::BlobTransferUnavailable
             | Self::ProjectionUnavailable => Class::Unavailable,
+            Self::CreationUnavailable => Class::Unavailable,
 
             Self::ProfilePrivateUnavailable | Self::ReminderIndexUpdating => Class::Unavailable,
 

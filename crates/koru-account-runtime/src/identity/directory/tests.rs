@@ -227,7 +227,7 @@ fn fresh_and_upgraded_schema_are_identical_and_legacy_target_is_unattributed() {
                 .connection
                 .pragma_query_value::<i64, _>(None, "user_version", |row| row.get(0))
                 .unwrap(),
-            5
+            DB_VERSION
         );
         assert!(
             repository
@@ -239,7 +239,8 @@ fn fresh_and_upgraded_schema_are_identical_and_legacy_target_is_unattributed() {
     }
     assert_eq!(upgraded.enrollment_target().unwrap(), Some(profile(1)));
     assert_eq!(schema(&fresh.connection), schema(&upgraded.connection));
-    assert_eq!(schema(&upgraded.connection).len(), 9);
+    // Version 6 adds the issuance table and its three immutable-journal triggers.
+    assert_eq!(schema(&upgraded.connection).len(), 13);
     for (table, rows) in preserved.iter().zip(before.iter()) {
         assert_eq!(
             &table_rows(&upgraded.connection, table),
