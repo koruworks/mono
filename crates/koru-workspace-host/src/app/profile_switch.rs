@@ -11,6 +11,9 @@ pub(super) struct Opening {
     began: Instant,
     origin: Option<profile_wait::Place>,
     removed_profile: Option<koru_core::ProfileId>,
+    /// The workspace this window just created in the incoming Profile, when
+    /// that is why it is switching.
+    created_workspace: Option<WorkspaceId>,
     answer: mpsc::Receiver<koru_store_core::errors::Result<StoreLaunch>>,
 }
 
@@ -55,6 +58,7 @@ impl<H: Host> App<H> {
         // Starting a switch moves no creation ownership: the open Profile is
         // unchanged until `adopt_opened_profile`, and a switch that fails or
         // is cancelled leaves every creation owned under it as it was.
+        self.profile_switch_step(creation_ownership::SwitchStep::Began);
         let origin = if removed_profile.is_some() {
             // Cancel can choose another Profile or close the window, but must
             // never return to content whose removal already committed.
@@ -100,10 +104,12 @@ impl<H: Host> App<H> {
                     began,
                     origin,
                     removed_profile,
+                    created_workspace: None,
                     answer,
                 })
             }
             Err(error) => {
+                self.profile_switch_step(creation_ownership::SwitchStep::Failed);
                 self.clear_profile_waits();
                 self.report(
                     ErrorReport::new("Couldn't switch profiles", "Nothing was changed.")
@@ -111,6 +117,37 @@ impl<H: Host> App<H> {
                 );
             }
         }
+    }
+
+    /// Switch to `profile` to open a workspace this window just created
+    /// there. A failure says the workspace was saved in that Profile, not
+    /// that nothing changed.
+    pub(super) fn begin_profile_switch_to_created(
+        &mut self,
+        source: WindowId,
+        profile: koru_core::ProfileId,
+        workspace: WorkspaceId,
+    ) {
+        self.begin_profile_switch(source, profile, Some(workspace));
+        if let Some(opening) = self.profile_opening.as_mut()
+            && opening.attempt.profile == profile
+        {
+            opening.created_workspace = Some(workspace);
+        }
+    }
+
+    /// Carry out one step of a Profile switch through
+    /// [`creation_ownership::switch_step`], the only way the open Profile is
+    /// replaced and the creation generation moves.
+    pub(super) fn profile_switch_step(
+        &mut self,
+        step: creation_ownership::SwitchStep<koru_core::profile::ProfileDoc>,
+    ) -> Option<koru_core::profile::ProfileDoc> {
+        creation_ownership::switch_step(
+            &mut self.runtime.profile,
+            &mut self.creation_generation,
+            step,
+        )
     }
 
     pub(super) fn service_profile_opening(&mut self) {
@@ -123,6 +160,7 @@ impl<H: Host> App<H> {
             || !self.panes.contains_key(&opening.attempt.window)
         {
             self.profile_opening = None;
+            self.profile_switch_step(creation_ownership::SwitchStep::Cancelled);
             return;
         }
         let result = match opening.answer.try_recv() {
@@ -155,19 +193,46 @@ impl<H: Host> App<H> {
                 }
             }
             Ok(_) => {
+                self.profile_switch_step(creation_ownership::SwitchStep::Failed);
                 self.clear_profile_waits();
-                self.report(ErrorReport::new(
-                    "Couldn't switch profiles",
+                self.report(switch_failure_report(
+                    opening.created_workspace.is_some(),
                     "The selected profile is no longer available. Nothing was changed.",
+                    None,
                 ));
             }
             Err(error) => {
+                self.profile_switch_step(creation_ownership::SwitchStep::Failed);
                 self.clear_profile_waits();
-                self.report(
-                    ErrorReport::new("Couldn't switch profiles", "Nothing was changed.")
-                        .with_details(error),
-                );
+                self.report(switch_failure_report(
+                    opening.created_workspace.is_some(),
+                    "Nothing was changed.",
+                    Some(error.to_string()),
+                ));
             }
         }
+    }
+}
+
+/// What a failed switch says. When it was opening a workspace this window
+/// had just created there, "nothing was changed" would be false: the
+/// workspace is saved in that Profile.
+pub(super) fn switch_failure_report(
+    created_workspace: bool,
+    unchanged: &str,
+    details: Option<String>,
+) -> ErrorReport {
+    use koru_i18n::{Key, current, t};
+    let report = if created_workspace {
+        ErrorReport::new(
+            t(current(), Key::CreationSavedTitle),
+            t(current(), Key::CreationSavedInProfile),
+        )
+    } else {
+        ErrorReport::new("Couldn't switch profiles", unchanged)
+    };
+    match details {
+        Some(details) => report.with_details(details),
+        None => report,
     }
 }

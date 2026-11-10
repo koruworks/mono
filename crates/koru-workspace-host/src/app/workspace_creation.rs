@@ -25,6 +25,26 @@ use koru_api_client::creation::{Outcome, Published, Request};
 pub(super) struct Scope {
     pub profile: Option<koru_core::ProfileId>,
     pub generation: u64,
+    /// Another Profile is being opened. Nothing starts, retries or lands
+    /// until that switch is decided.
+    pub profile_opening: bool,
+}
+
+impl Scope {
+    /// Whether an operation started in `self` is still owned in `now`.
+    fn covers(self, now: Scope) -> bool {
+        self.profile == now.profile && self.generation == now.generation
+    }
+}
+
+/// Why a Retry was refused.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Refused {
+    /// A Profile is opening; nothing is posted until it has.
+    ProfileOpening,
+    /// The token names nothing this window may post again: unknown, stale,
+    /// saved, in flight, or not retryable. Never a fresh creation.
+    Gone,
 }
 
 pub(super) struct Pending {
@@ -87,6 +107,8 @@ pub(super) enum Begin {
     /// This window's operation is still with the worker. Nothing starts; the
     /// person is told it is still being created.
     InFlight,
+    /// A Profile is opening; nothing starts.
+    ProfileOpening,
 }
 
 /// What *Start another creation* allows.
@@ -96,6 +118,8 @@ pub(super) enum Abandon {
     Ask(WindowId, koru_core::ProfileId),
     /// Still with its worker; nothing is abandoned.
     InFlight,
+    /// A Profile is opening; nothing is abandoned or started.
+    ProfileOpening,
     /// The token names nothing this window still owns.
     Unknown,
 }
@@ -120,7 +144,7 @@ impl Creations {
     /// Dropping the local receiver does not undo a worker's durable commit.
     fn prune(&mut self, now: Scope, window_exists: &impl Fn(WindowId) -> bool) {
         self.operations
-            .retain(|source, pending| pending.scope == now && window_exists(*source));
+            .retain(|source, pending| pending.scope.covers(now) && window_exists(*source));
     }
 
     pub(super) fn begin(
@@ -132,6 +156,9 @@ impl Creations {
         name: &str,
     ) -> Begin {
         self.prune(now, &window_exists);
+        if now.profile_opening {
+            return Begin::ProfileOpening;
+        }
         if let Some(pending) = self.operations.get(&source)
             && pending.unresolved()
         {
@@ -164,25 +191,28 @@ impl Creations {
     }
 
     /// Hand the operation `token` names to its window's worker, unchanged.
-    /// `None` refuses: an unknown, stale, saved, in-flight or non-retryable
-    /// token never turns into a fresh creation.
+    /// A refusal never turns into a fresh creation.
     pub(super) fn submit(
         &mut self,
         token: u64,
         now: Scope,
         window_exists: impl Fn(WindowId) -> bool,
-    ) -> Option<(WindowId, Request, mpsc::Sender<Outcome>)> {
+    ) -> Result<(WindowId, Request, mpsc::Sender<Outcome>), Refused> {
         self.prune(now, &window_exists);
+        if now.profile_opening {
+            return Err(Refused::ProfileOpening);
+        }
         let pending = self
             .operations
             .values_mut()
-            .find(|pending| pending.token == token)?;
+            .find(|pending| pending.token == token)
+            .ok_or(Refused::Gone)?;
         if pending.answer.is_some() || !pending.can_retry() {
-            return None;
+            return Err(Refused::Gone);
         }
         let (reply, answer) = mpsc::channel();
         pending.answer = Some(answer);
-        Some((pending.source, pending.request.clone(), reply))
+        Ok((pending.source, pending.request.clone(), reply))
     }
 
     /// *Start another creation*: end local retry ownership of `token` and say
@@ -194,6 +224,9 @@ impl Creations {
         window_exists: impl Fn(WindowId) -> bool,
     ) -> Abandon {
         self.prune(now, &window_exists);
+        if now.profile_opening {
+            return Abandon::ProfileOpening;
+        }
         let Some(source) = self
             .operations
             .iter()
@@ -247,19 +280,23 @@ impl Creations {
         Some(report)
     }
 
-    /// Take every answer the workers have published. The owner's state is
+    /// Take the answers the workers have published. The owner's state is
     /// recorded first; an effect is returned only for an operation still
     /// owned in `now`. While a Profile is opening nothing is taken: if the
     /// open succeeds the generation moves and these operations are no longer
     /// owned; if it fails or is cancelled they are adopted as usual.
+    ///
+    /// **At most one adoption that switches Profile per pass, and it is the
+    /// last effect.** It begins an asynchronous switch; any later adoption in
+    /// the same pass would replace or cancel it. Every answer after it stays
+    /// unread until the switch is decided.
     pub(super) fn settle(
         &mut self,
         now: Scope,
         window_exists: impl Fn(WindowId) -> bool,
-        profile_opening: bool,
     ) -> Vec<(WindowId, Settled)> {
         self.prune(now, &window_exists);
-        if profile_opening {
+        if now.profile_opening {
             return Vec::new();
         }
         let mut settled = Vec::new();
@@ -280,11 +317,18 @@ impl Creations {
                     ),
                 ),
             };
-            let effect = match pending.record(outcome) {
-                Ok(workspace) => Settled::Adopt(workspace),
-                Err(_) => Settled::Report,
+            let (effect, switches) = match pending.record(outcome) {
+                Ok(workspace) => {
+                    let switches =
+                        now.profile.map(|open| open.as_uuid()) != Some(workspace.owner.as_uuid());
+                    (Settled::Adopt(workspace), switches)
+                }
+                Err(_) => (Settled::Report, false),
             };
             settled.push((*source, effect));
+            if switches {
+                break;
+            }
         }
         settled
     }
@@ -333,10 +377,13 @@ pub(super) fn saved_unopened_report(details: impl std::fmt::Display) -> ErrorRep
 }
 
 impl<H: Host> App<H> {
+    /// The one place `App` says what context ordinary creation decisions are
+    /// made in, including whether another Profile is opening.
     fn creation_scope(&self) -> Scope {
         Scope {
             profile: self.runtime.profile.id(),
             generation: self.creation_generation.get(),
+            profile_opening: self.profile_opening.is_some(),
         }
     }
 
@@ -358,10 +405,6 @@ impl<H: Host> App<H> {
         owner: koru_core::ProfileId,
         name: &str,
     ) {
-        if self.profile_opening.is_some() {
-            self.report_creation_in(source, profile_opening_report());
-            return;
-        }
         let now = self.creation_scope();
         let owner = koru_store_core::ids::ProfileId::from_uuid(owner.as_uuid());
         let panes = &self.panes;
@@ -375,20 +418,28 @@ impl<H: Host> App<H> {
             Begin::Submit(token) => self.retry_workspace_creation(source, token),
             Begin::Reopen => self.report_workspace_creation(source),
             Begin::InFlight => self.report_creation_in(source, in_progress_report()),
+            Begin::ProfileOpening => self.report_creation_in(source, profile_opening_report()),
         }
     }
 
     pub(super) fn retry_workspace_creation(&mut self, source: WindowId, token: u64) {
         let now = self.creation_scope();
         let panes = &self.panes;
-        let Some((owner, request, reply)) = self
+        let (owner, request, reply) = match self
             .workspace_creation
             .submit(token, now, |window| panes.contains_key(&window))
-        else {
-            // A press that does nothing is a defect: say it can no longer be
-            // retried here, and never start a fresh creation instead.
-            self.report_creation_in(source, retry_gone_report());
-            return;
+        {
+            Ok(submitted) => submitted,
+            // A press that does nothing is a defect: say why nothing was
+            // posted, and never start a fresh creation instead.
+            Err(Refused::ProfileOpening) => {
+                self.report_creation_in(source, profile_opening_report());
+                return;
+            }
+            Err(Refused::Gone) => {
+                self.report_creation_in(source, retry_gone_report());
+                return;
+            }
         };
         if let Some(pane) = self.panes.get_mut(&owner) {
             pane.view.submit_creation(request, reply);
@@ -410,6 +461,7 @@ impl<H: Host> App<H> {
                 }
             }
             Abandon::InFlight => self.report_creation_in(source, in_progress_report()),
+            Abandon::ProfileOpening => self.report_creation_in(source, profile_opening_report()),
             // Ownership already ended (window or Profile moved on): starting
             // another is still what was asked for, in the open Profile.
             Abandon::Unknown => {
@@ -433,11 +485,9 @@ impl<H: Host> App<H> {
     pub(super) fn service_workspace_creation(&mut self) {
         let now = self.creation_scope();
         let panes = &self.panes;
-        let settled = self.workspace_creation.settle(
-            now,
-            |window| panes.contains_key(&window),
-            self.profile_opening.is_some(),
-        );
+        let settled = self
+            .workspace_creation
+            .settle(now, |window| panes.contains_key(&window));
         for (source, settled) in settled {
             match settled {
                 Settled::Adopt(workspace) => self.adopt_created_workspace(source, workspace),
@@ -473,8 +523,9 @@ impl<H: Host> App<H> {
         } else {
             counted();
             // The asynchronous switch: the incoming Profile is read on a
-            // worker, not on this thread.
-            self.begin_profile_switch(source, owner, Some(id));
+            // worker, not on this thread. A failure says the workspace is
+            // saved in that Profile.
+            self.begin_profile_switch_to_created(source, owner, id);
         }
     }
 }

@@ -31,6 +31,7 @@ impl WorkspaceLinks {
                 ended: std::cell::Cell::new(false),
                 awaiting: RefCell::default(),
                 started: Started::default(),
+                reopen: None,
                 _inert_orders: None,
                 _inert_answers: None,
             }),

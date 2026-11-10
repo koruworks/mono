@@ -18,6 +18,15 @@ fn scope(profile: koru_core::ProfileId, generation: u64) -> Scope {
     Scope {
         profile: Some(profile),
         generation,
+        profile_opening: false,
+    }
+}
+
+/// The same context while another Profile is opening.
+fn opening(now: Scope) -> Scope {
+    Scope {
+        profile_opening: true,
+        ..now
     }
 }
 
@@ -129,7 +138,7 @@ fn held_issuance_installs_nothing_until_durable_then_adopts_exactly_once() {
     // the same window asks to create again, and its retry token is pressed.
     for _ in 0..3 {
         assert!(
-            creations.settle(now, open, false).is_empty(),
+            creations.settle(now, open).is_empty(),
             "no effect before durability"
         );
     }
@@ -139,7 +148,7 @@ fn held_issuance_installs_nothing_until_durable_then_adopts_exactly_once() {
         "an unresolved operation is not replaced while its worker holds it"
     );
     assert!(
-        creations.submit(token, now, open).is_none(),
+        creations.submit(token, now, open).is_err(),
         "no second POST in flight"
     );
     assert_eq!(creations.abandon(token, now, open), Abandon::InFlight);
@@ -151,14 +160,14 @@ fn held_issuance_installs_nothing_until_durable_then_adopts_exactly_once() {
     assert!(owner.saved.is_none() && owner.answer.is_some());
 
     assert!(held.finish(), "the owner was still listening");
-    let adopted = creations.settle(now, open, false);
+    let adopted = creations.settle(now, open);
     let [(window, Settled::Adopt(workspace))] = adopted.as_slice() else {
         panic!("one durable result adopts exactly once: {adopted:?}");
     };
     assert_eq!(*window, source);
     assert_eq!(workspace.name, "Research");
     assert!(
-        creations.settle(now, open, false).is_empty(),
+        creations.settle(now, open).is_empty(),
         "never a second adoption"
     );
 
@@ -172,7 +181,7 @@ fn held_issuance_installs_nothing_until_durable_then_adopts_exactly_once() {
         "the prepared attempt was retained"
     );
     assert!(
-        creations.submit(token, now, open).is_none(),
+        creations.submit(token, now, open).is_err(),
         "a saved result is never posted again"
     );
     assert!(creations.report(source).is_none());
@@ -198,14 +207,14 @@ fn a_late_success_after_the_profile_generation_moved_installs_nothing_anywhere()
     // The window switched Profile and came back: a new generation. The very
     // next decision ends both windows' ownership by itself.
     let moved = scope(profile, 3);
-    assert!(creations.settle(moved, open, false).is_empty());
+    assert!(creations.settle(moved, open).is_empty());
     assert!(creations.get(source).is_none() && creations.get(other).is_none());
 
     // The submitted operation still finishes; only local ownership ended.
     assert!(!held.finish(), "the late result has no owner to reach");
-    assert!(creations.settle(moved, open, false).is_empty());
+    assert!(creations.settle(moved, open).is_empty());
     assert!(
-        creations.submit(token, moved, open).is_none(),
+        creations.submit(token, moved, open).is_err(),
         "its token refuses"
     );
     assert!(matches!(
@@ -219,32 +228,138 @@ fn a_late_success_after_the_profile_generation_moved_installs_nothing_anywhere()
 /// adopted afterwards; one that succeeds moves it, and nothing is adopted.
 #[test]
 fn an_opening_profile_defers_adoption_until_the_switch_is_decided() {
+    use super::creation_ownership::{CreationGeneration, SwitchStep, switch_step};
     let profile = koru_core::ProfileId::new();
     let source = WindowId::from(1u64);
-    let now = scope(profile, 2);
-    for switched in [false, true] {
+    for ending in ["failed", "cancelled", "opened"] {
+        // The open Profile and its generation, moved only by `switch_step`
+        // exactly as `App` drives a switch.
+        let mut open_profile = Some(profile);
+        let mut generation = CreationGeneration::default();
+        let scope_now = |open_profile: Option<koru_core::ProfileId>,
+                         generation: CreationGeneration,
+                         opening: bool| Scope {
+            profile: open_profile,
+            generation: generation.get(),
+            profile_opening: opening,
+        };
         let mut creations = Creations::default();
+        let now = scope_now(open_profile, generation, false);
         let (_, request, reply) = submit(&mut creations, source, now, "During a switch");
         let held = Held::start(request, reply, saved);
         held.entered.recv_timeout(WATCHDOG).unwrap();
+
+        assert!(switch_step(&mut open_profile, &mut generation, SwitchStep::Began).is_none());
         assert!(held.finish());
+        let during = scope_now(open_profile, generation, true);
         assert!(
-            creations.settle(now, open, true).is_empty(),
+            creations.settle(during, open).is_empty(),
             "nothing lands while a Profile is opening"
         );
         assert!(
             creations.get(source).unwrap().saved.is_none(),
             "the answer waits"
         );
-        if switched {
-            let after = scope(koru_core::ProfileId::new(), 3);
-            assert!(creations.settle(after, open, false).is_empty());
+
+        let step = match ending {
+            "failed" => SwitchStep::Failed,
+            "cancelled" => SwitchStep::Cancelled,
+            _ => SwitchStep::Opened(Some(koru_core::ProfileId::new())),
+        };
+        let replaced = switch_step(&mut open_profile, &mut generation, step);
+        let after = scope_now(open_profile, generation, false);
+        let adopted = creations.settle(after, open);
+        if replaced.is_some() {
+            assert!(
+                adopted.is_empty(),
+                "{ending}: a replaced Profile adopts nothing"
+            );
             assert!(creations.get(source).is_none());
         } else {
-            let adopted = creations.settle(now, open, false);
-            assert!(matches!(adopted.as_slice(), [(_, Settled::Adopt(_))]));
+            assert!(
+                matches!(adopted.as_slice(), [(_, Settled::Adopt(_))]),
+                "{ending}: the creation is still owned and lands"
+            );
         }
     }
+}
+
+/// Retry and Start another are refused while a Profile is opening, the same
+/// way a new creation is, and nothing is posted or abandoned.
+#[test]
+fn retry_and_start_another_wait_for_an_opening_profile() {
+    let profile = koru_core::ProfileId::new();
+    let source = WindowId::from(1u64);
+    let now = scope(profile, 2);
+    let mut creations = Creations::default();
+    let (token, request, reply) = submit(&mut creations, source, now, "Plans");
+    let outcome =
+        request.execute_with(|| Ok(required()), |_| Err(Error::bare(Code::StorageFailed)));
+    answer(&mut creations, reply, outcome, now);
+    let during = opening(now);
+    assert_eq!(
+        creations.begin(source, during, open, store(profile), "Other"),
+        Begin::ProfileOpening
+    );
+    assert_eq!(
+        creations.submit(token, during, open).err(),
+        Some(Refused::ProfileOpening)
+    );
+    assert_eq!(
+        creations.abandon(token, during, open),
+        Abandon::ProfileOpening
+    );
+    // Still owned and retryable once the switch failed or was cancelled.
+    assert!(creations.submit(token, now, open).is_ok());
+}
+
+/// **One Profile-switching adoption per pass, and nothing after it.** It
+/// begins an asynchronous switch; a later adoption in the same pass would
+/// cancel or replace it. The rest wait for the next pass.
+#[test]
+fn an_adoption_that_switches_profile_ends_the_pass() {
+    let open_profile = koru_core::ProfileId::new();
+    let other_profile = koru_core::ProfileId::new();
+    let now = scope(open_profile, 2);
+    let mut creations = Creations::default();
+    let windows: Vec<_> = (1..=3u64).map(WindowId::from).collect();
+    let owners = [other_profile, open_profile, other_profile];
+    for (window, owner) in windows.iter().zip(owners) {
+        let Begin::Submit(token) = creations.begin(*window, now, open, store(owner), "Made") else {
+            panic!("each window starts its own creation");
+        };
+        let (_, request, reply) = creations.submit(token, now, open).unwrap();
+        reply
+            .send(request.execute_with(|| Ok(required()), saved))
+            .unwrap();
+    }
+    let mut adopted = 0;
+    let mut passes = 0;
+    while adopted < windows.len() {
+        let settled = creations.settle(now, open);
+        let switching = settled
+            .iter()
+            .filter(|(_, settled)| {
+                matches!(settled, Settled::Adopt(workspace)
+                    if workspace.owner.as_uuid() != open_profile.as_uuid())
+            })
+            .count();
+        assert!(switching <= 1, "never two switches in one pass");
+        if switching == 1 {
+            assert!(
+                matches!(settled.last(), Some((_, Settled::Adopt(workspace)))
+                    if workspace.owner.as_uuid() != open_profile.as_uuid()),
+                "the switching adoption is the pass's last effect"
+            );
+        }
+        adopted += settled.len();
+        passes += 1;
+        assert!(
+            passes <= windows.len(),
+            "every answer is adopted eventually"
+        );
+    }
+    assert!(passes >= 2, "two switching adoptions needed two passes");
 }
 
 #[test]
@@ -259,15 +374,15 @@ fn closing_a_window_ends_its_ownership_only_and_another_window_creates_its_own()
     held.entered.recv_timeout(WATCHDOG).unwrap();
 
     let only_second = |window: WindowId| window == second;
-    assert!(creations.settle(now, only_second, false).is_empty());
+    assert!(creations.settle(now, only_second).is_empty());
     assert!(creations.get(first).is_none());
     assert!(
         !held.finish(),
         "the late result cannot attach to another window"
     );
-    assert!(creations.settle(now, only_second, false).is_empty());
+    assert!(creations.settle(now, only_second).is_empty());
     assert!(
-        creations.submit(first_token, now, only_second).is_none(),
+        creations.submit(first_token, now, only_second).is_err(),
         "a closed window's token refuses"
     );
     let (_, second_request, _) = submit(&mut creations, second, now, "Second");
@@ -286,7 +401,7 @@ fn answer(
     now: Scope,
 ) -> Vec<(WindowId, Settled)> {
     reply.send(outcome).unwrap();
-    creations.settle(now, open, false)
+    creations.settle(now, open)
 }
 
 #[test]
@@ -359,7 +474,7 @@ fn legacy_uncertainty_offers_only_start_another_and_its_token_refuses() {
         )
     );
     assert!(
-        creations.submit(token, now, open).is_none(),
+        creations.submit(token, now, open).is_err(),
         "no exact retry for Legacy"
     );
 
@@ -388,11 +503,11 @@ fn a_lost_worker_answer_without_a_prepared_attempt_withholds_retry_and_never_gue
     let mut creations = Creations::default();
     let (token, _request, reply) = submit(&mut creations, source, now, "Lost");
     drop(reply); // the worker went away holding the request
-    let settled = creations.settle(now, open, false);
+    let settled = creations.settle(now, open);
     assert!(matches!(settled.as_slice(), [(_, Settled::Report)]));
     let owner = creations.get(source).unwrap();
     assert!(owner.submitted && owner.request.attempt().is_none());
-    assert!(creations.submit(token, now, open).is_none());
+    assert!(creations.submit(token, now, open).is_err());
     assert_eq!(
         creations.report(source).unwrap().actions.len(),
         1,
@@ -429,9 +544,9 @@ fn a_retry_token_never_becomes_a_fresh_creation() {
     let profile = koru_core::ProfileId::new();
     let now = scope(profile, 2);
     let mut creations = Creations::default();
-    assert!(creations.submit(41, now, open).is_none());
+    assert!(creations.submit(41, now, open).is_err());
     assert_eq!(creations.abandon(41, now, open), Abandon::Unknown);
-    assert!(creations.settle(now, open, false).is_empty());
+    assert!(creations.settle(now, open).is_empty());
     assert!(
         creations.get(WindowId::from(1u64)).is_none(),
         "nothing was created"
@@ -493,4 +608,13 @@ fn copy_for_refusals_names_what_happened_without_contradicting_itself() {
         "dismiss only: no retry, no second submission"
     );
     assert!(retry_gone_report().actions.is_empty());
+    // A failed switch to a Profile a workspace was just created in never
+    // says nothing changed.
+    let failed = super::profile_switch::switch_failure_report(true, "Nothing was changed.", None);
+    assert_eq!(failed.title, t(current(), Key::CreationSavedTitle));
+    assert_eq!(failed.body, t(current(), Key::CreationSavedInProfile));
+    let plain = super::profile_switch::switch_failure_report(false, "Nothing was changed.", None);
+    assert_eq!(plain.body, "Nothing was changed.");
+    // The in-progress copy promises no open: ownership can end first.
+    assert!(!t(koru_i18n::Lang::En, Key::CreationInProgress).contains("open"));
 }

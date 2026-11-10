@@ -216,11 +216,19 @@ impl WorkspacesController {
     }
 
     /// Retained creation uses the same window worker as management commands.
+    ///
+    /// A link whose worker never connected (or has gone) is opened again
+    /// first, so a window that started before its gateway was up can still
+    /// create: otherwise every Try Again would meet the same dead worker.
     pub fn create(
         &mut self,
         request: koru_api_client::creation::Request,
         reply: std::sync::mpsc::Sender<koru_api_client::creation::Outcome>,
     ) {
+        if self.links.reopen_if_ended() {
+            self.availability = Availability::Loading;
+            self.links.fetch_catalog();
+        }
         let id = self.start_command(Pending::Create {
             request: request.clone(),
             reply,

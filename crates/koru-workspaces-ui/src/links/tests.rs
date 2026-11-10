@@ -144,6 +144,64 @@ fn a_creation_queued_on_a_link_that_never_connected_was_not_submitted() {
     assert!(outcome.request.attempt().is_none(), "no mode was chosen");
 }
 
+/// **A window whose link never connected can still create.** Once the dead
+/// worker has been mourned, the next creation opens the link again through
+/// the same `open` path (here a fixture, so nothing dials) and goes to the
+/// new worker; the retry is the same request, not a fresh one.
+#[test]
+fn a_creation_reopens_a_link_that_never_connected() {
+    use koru_api_client::creation::Published;
+    let (fixtures, reopened) = channel();
+    let fixtures = std::sync::Mutex::new(fixtures);
+    let mut controller =
+        WorkspacesController::with_links(WorkspaceLinks::ended_with_reopen(move || {
+            let (links, fixture) = WorkspaceLinks::fixture(Arc::new(|| {}));
+            fixtures.lock().unwrap().send(fixture).unwrap();
+            links
+        }));
+    // First attempt: the dead worker never began it.
+    let (reply, answer) = channel();
+    controller.create(workspace_request("Before the gateway"), reply);
+    controller.poll();
+    let first = answer.try_recv().expect("settled at once");
+    assert!(!first.submitted);
+    assert!(
+        reopened.try_recv().is_err(),
+        "not reopened while receipts were owed"
+    );
+
+    // Try Again: the same request, now on a reopened link.
+    let (reply, answer) = channel();
+    controller.create(first.request, reply);
+    let worker = reopened.try_recv().expect("the link was opened again");
+    let sent = worker.settle_creation(|request| {
+        request.execute_with(
+            || Ok(koru_api_client::CreationAttempt::LegacyUnsealed),
+            |request| {
+                let koru_api_client::creation::Request::Workspace(body) = request else {
+                    panic!("wrong creation")
+                };
+                Ok(Published::Workspace(
+                    koru_store_core::Workspace::new(
+                        body.owner,
+                        &body.name,
+                        koru_store_core::Timestamp::from_millis(1),
+                    )
+                    .unwrap(),
+                ))
+            },
+        )
+    });
+    let koru_api_client::creation::Request::Workspace(body) = sent else {
+        panic!("wrong creation");
+    };
+    assert_eq!(body.name, "Before the gateway");
+    controller.poll();
+    let second = answer.try_recv().expect("the new worker answered");
+    assert!(second.submitted && second.result.is_ok());
+    assert!(reopened.try_recv().is_err(), "opened again exactly once");
+}
+
 /// A worker that dies while running a creation may have posted it; the
 /// commands queued behind it were never begun.
 #[test]

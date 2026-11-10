@@ -13686,16 +13686,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
         self.profile_creations.finished();
     }
 
-    /// Retire a continuation that lost ownership. Its own form, if still
-    /// shown, leaves Finishing for what the decision says: a saved Profile
-    /// points at Manage Profiles and never offers Start over; an unconfirmed
-    /// one can no longer be retried here. A replacement form ignores either.
-    /// Nothing durable is undone and nothing is republished.
-    fn retire_connected_creation_ui(&mut self) {
+    /// Carry out a retirement the decision objects returned. Its own form,
+    /// if still shown, leaves Finishing for what the decision says: a saved
+    /// Profile points at Manage Profiles and never offers Start over; an
+    /// unconfirmed one can no longer be retried here. A replacement form
+    /// ignores either. Nothing durable is undone and nothing is republished.
+    fn apply_retired(&mut self, retired: creation_ownership::Retired) {
         self.pending_connected_profile_creation = None;
-        let Some(retired) = self.profile_creations.retire() else {
-            return;
-        };
         if let Some(pane) = self.panes.get_mut(&retired.source)
             && retired.shown.show_in(&mut pane.view, retired.profile)
         {
@@ -13703,13 +13700,29 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
     }
 
+    /// Ask [`creation_ownership::ProfileCreations::on_continue`] before a
+    /// pause or finish; `false` means it retired and nothing else happens.
+    fn continue_connected_creation(&mut self) -> bool {
+        let now = self.creation_generation.get();
+        let panes = &mut self.panes;
+        let verdict = self.profile_creations.on_continue(now, |source, profile| {
+            panes
+                .get_mut(&source)
+                .is_some_and(|pane| pane.view.holds_profile_creation(profile))
+        });
+        match verdict {
+            creation_ownership::Verdict::Proceed => true,
+            creation_ownership::Verdict::Retire(retired) => {
+                self.apply_retired(retired);
+                false
+            }
+            creation_ownership::Verdict::Ignore => false,
+        }
+    }
+
     fn service_connected_profile_creation(&mut self, event_loop: &ActiveEventLoop) {
         self.prune_profile_retries();
-        // A continuation paused for its account owner has no event of its
-        // own to come back on. If its form was closed, or the window or
-        // Profile moved on, it is retired here instead of holding every later
-        // embedded creation as busy.
-        if self
+        let paused = self
             .pending_connected_profile_creation
             .as_ref()
             .is_some_and(|pending| {
@@ -13717,10 +13730,18 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     pending.stage,
                     ConnectedProfileCreationStage::AwaitingAccountReturn(_)
                 )
-            })
-            && !self.owns_connected_creation()
-        {
-            self.retire_connected_creation_ui();
+            });
+        let now = self.creation_generation.get();
+        let panes = &mut self.panes;
+        let idle = self
+            .profile_creations
+            .on_idle(paused, now, |source, profile| {
+                panes
+                    .get_mut(&source)
+                    .is_some_and(|pane| pane.view.holds_profile_creation(profile))
+            });
+        if let Some(retired) = idle {
+            self.apply_retired(retired);
         }
         while let Ok(publication) = self.profile_publication_rx.try_recv() {
             let profile = koru_core::ProfileId::from_uuid(publication.request.id.as_uuid());
@@ -13777,24 +13798,31 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 event_loop.exit();
                 return;
             }
-            // A result of an operation that is no longer the current one
-            // changes nothing here, including the current one's state.
-            if !self
-                .profile_creations
-                .is_current(source, generation, profile)
-            {
-                continue;
-            }
-            // Known durable before ownership is judged, so a form that moved
-            // on is shown the saved state, never Start over.
-            if matches!(result, OnboardingCreation::Opened(_)) {
-                self.profile_creations.saved();
-            }
-            // The worker cannot navigate a window, Profile generation or form
-            // that has moved on. Any acknowledged rows remain in the catalog.
-            if !self.owns_connected_creation() {
-                self.retire_connected_creation_ui();
-                continue;
+            // Ignore another operation's result; mark an Opened one saved
+            // before ownership is judged; retire one whose window,
+            // generation or form moved on. All decided by `on_result`.
+            let durable = matches!(result, OnboardingCreation::Opened(_));
+            let now = self.creation_generation.get();
+            let panes = &mut self.panes;
+            let verdict = self.profile_creations.on_result(
+                source,
+                generation,
+                profile,
+                durable,
+                now,
+                |source, profile| {
+                    panes
+                        .get_mut(&source)
+                        .is_some_and(|pane| pane.view.holds_profile_creation(profile))
+                },
+            );
+            match verdict {
+                creation_ownership::Verdict::Proceed => {}
+                creation_ownership::Verdict::Ignore => continue,
+                creation_ownership::Verdict::Retire(retired) => {
+                    self.apply_retired(retired);
+                    continue;
+                }
             }
             match result {
                 OnboardingCreation::Unconfirmed {
@@ -13890,8 +13918,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if self.pending_connected_profile_creation.is_none() {
             return;
         }
-        if !self.owns_connected_creation() {
-            self.retire_connected_creation_ui();
+        // A lost owner retires as saved (`on_continue`).
+        if !self.continue_connected_creation() {
             return;
         }
         let Some(pending) = self.pending_connected_profile_creation.as_mut() else {
@@ -13947,12 +13975,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         else {
             return;
         };
-        if !self.owns_connected_creation() {
-            // Durable markers and hosted acknowledgement have already been
-            // reconciled. Only the originating UI continuation is retired:
-            // no switch, no first minutes, never another window, and the
-            // form shows its Profile as saved.
-            self.retire_connected_creation_ui();
+        // Durable markers and hosted acknowledgement have already been
+        // reconciled. A lost owner retires only the UI continuation: no
+        // switch, no first minutes, never another window, and the form shows
+        // its Profile as saved (`on_continue`).
+        if !self.continue_connected_creation() {
             return;
         }
         let Some(pending) = self.pending_connected_profile_creation.as_ref() else {
@@ -13978,7 +14005,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // later embedded creation as busy: its form shows the saved state
             // (Manage Profiles, where the Profile is opened by its id), never
             // Start over, and nothing is published or imported again.
-            self.retire_connected_creation_ui();
+            if let Some(retired) = self.profile_creations.final_switch_failed() {
+                self.apply_retired(retired);
+            }
             return;
         }
         self.finish_connected_creation();
@@ -14073,6 +14102,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         ) {
             Ok(koru_workspace::fromstore::StoreLaunch::Open(opened)) => opened,
             Ok(koru_workspace::fromstore::StoreLaunch::NeedsProfile) => {
+                self.profile_switch_step(creation_ownership::SwitchStep::Failed);
                 self.report(ErrorReport::new(
                     "Couldn't switch profiles",
                     "The selected profile is no longer available. Nothing was changed.",
@@ -14080,6 +14110,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 return;
             }
             Err(error) => {
+                self.profile_switch_step(creation_ownership::SwitchStep::Failed);
                 self.report(
                     ErrorReport::new("Couldn't switch profiles", "Nothing was changed.")
                         .with_details(error),
@@ -14105,17 +14136,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
             has_workspace,
         } = opened;
         let Some(incoming_profile) = profile.id() else {
+            self.profile_switch_step(creation_ownership::SwitchStep::Failed);
             self.report(ErrorReport::new(
                 "Couldn't switch profiles",
                 "The selected profile has no identity. Nothing was changed.",
             ));
             return;
         };
-        // From here the open Profile is replaced. Creation ownership taken
-        // under the outgoing one ends; its saved results stay in the catalog.
-        // This is the only place the generation moves.
-        self.creation_generation.profile_replaced();
-
         // File the outgoing strip while its views still name the outgoing
         // workspace. This is the same boundary `switch_workspace` uses.
         if persist_outgoing {
@@ -14142,7 +14169,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.host.workspace_opened(incoming_profile, current);
         }
 
-        self.runtime.profile = profile;
+        // The only replacement of the open Profile: creation ownership taken
+        // under the outgoing one ends in the same call; its saved results
+        // stay in the catalog.
+        let _outgoing = self.profile_switch_step(creation_ownership::SwitchStep::Opened(profile));
         self.runtime.profile_catalog = profiles;
         self.runtime.remember_profile_names();
         self.runtime.workspace = workspace;

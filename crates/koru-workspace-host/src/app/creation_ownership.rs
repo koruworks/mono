@@ -12,12 +12,12 @@ use super::*;
 /// The one counter creation ownership is measured against: ordinary
 /// workspace creations and embedded Profile creations alike.
 ///
-/// **Only [`Self::profile_replaced`] moves it**, and `App` calls that from the
-/// single place the open Profile is replaced (`adopt_opened_profile`, after
-/// the incoming Profile's identity is checked). Starting an asynchronous
-/// switch, a switch that fails to open, and a switch that is cancelled leave
-/// the open Profile — and so every creation owned under it — exactly as it
-/// was. A return to the same Profile is still a replacement.
+/// **Only [`switch_step`] moves it**, and only when it replaces the open
+/// Profile: the swap and the move are one call, so they cannot be
+/// separated. Starting an asynchronous switch, a switch that fails to open,
+/// and a switch that is cancelled leave the open Profile — and so every
+/// creation owned under it — exactly as it was. A return to the same Profile
+/// is still a replacement.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct CreationGeneration(u64);
 
@@ -26,8 +26,38 @@ impl CreationGeneration {
         self.0
     }
 
-    pub(super) fn profile_replaced(&mut self) {
+    // Private: reached only through `switch_step`.
+    fn profile_replaced(&mut self) {
         self.0 = self.0.wrapping_add(1);
+    }
+}
+
+/// A step of a Profile switch, as `App` reaches it.
+pub(super) enum SwitchStep<P> {
+    /// An asynchronous open began (`begin_profile_switch`).
+    Began,
+    /// The open failed, or found no such Profile.
+    Failed,
+    /// The wait was abandoned (another switch, or its window closed).
+    Cancelled,
+    /// The incoming Profile opened and is installed now.
+    Opened(P),
+}
+
+/// **The only way the open Profile is replaced.** `Opened` swaps `open` for
+/// the incoming Profile and moves the generation in the same call, and
+/// returns the outgoing Profile; every other step changes nothing.
+pub(super) fn switch_step<P>(
+    open: &mut P,
+    generation: &mut CreationGeneration,
+    step: SwitchStep<P>,
+) -> Option<P> {
+    match step {
+        SwitchStep::Began | SwitchStep::Failed | SwitchStep::Cancelled => None,
+        SwitchStep::Opened(incoming) => {
+            generation.profile_replaced();
+            Some(std::mem::replace(open, incoming))
+        }
     }
 }
 
@@ -157,6 +187,17 @@ pub(super) struct Retired {
     pub source: WindowId,
     pub profile: koru_core::ProfileId,
     pub shown: Shown,
+}
+
+/// What a worker result, a pause or a finish may do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Verdict {
+    /// Not the running continuation: change nothing.
+    Ignore,
+    /// The continuation lost its owner and has ended; show this.
+    Retire(Retired),
+    /// Still owned: carry the result out in its own window.
+    Proceed,
 }
 
 /// What a submission from an embedded form may do.
@@ -339,6 +380,85 @@ impl ProfileCreations {
     /// The continuation completed in its own window.
     pub(super) fn finished(&mut self) {
         self.current = None;
+    }
+
+    /// **A worker result arrived.** The whole decision, in the order that
+    /// keeps a saved Profile from ever offering Start over: a result of
+    /// another operation is ignored; an `Opened` (`durable`) result is marked
+    /// saved first; only then is ownership judged, so a continuation that
+    /// lost its window, generation or form retires as [`Shown::Saved`].
+    pub(super) fn on_result(
+        &mut self,
+        source: WindowId,
+        generation: u64,
+        profile: koru_core::ProfileId,
+        durable: bool,
+        now: u64,
+        form_present: impl FnOnce(WindowId, koru_core::ProfileId) -> bool,
+    ) -> Verdict {
+        if !self.is_current(source, generation, profile) {
+            return Verdict::Ignore;
+        }
+        if durable {
+            self.saved();
+        }
+        self.unless_owned(now, form_present)
+    }
+
+    /// The continuation is about to pause for its account owner, or to
+    /// finish. Both happen only after the Store saved the Profile, so a lost
+    /// owner retires as saved.
+    pub(super) fn on_continue(
+        &mut self,
+        now: u64,
+        form_present: impl FnOnce(WindowId, koru_core::ProfileId) -> bool,
+    ) -> Verdict {
+        if self.current.is_none() {
+            return Verdict::Ignore;
+        }
+        self.saved();
+        self.unless_owned(now, form_present)
+    }
+
+    /// Asked on every pass of the event loop. A continuation paused for its
+    /// account owner has no event of its own to come back on; once its form
+    /// is closed (or its window or generation is gone) it retires as saved
+    /// instead of holding every later creation as busy. Any other stage
+    /// waits for its own event.
+    pub(super) fn on_idle(
+        &mut self,
+        paused: bool,
+        now: u64,
+        form_present: impl FnOnce(WindowId, koru_core::ProfileId) -> bool,
+    ) -> Option<Retired> {
+        if !paused || self.current.is_none() {
+            return None;
+        }
+        self.saved();
+        match self.unless_owned(now, form_present) {
+            Verdict::Retire(retired) => Some(retired),
+            Verdict::Ignore | Verdict::Proceed => None,
+        }
+    }
+
+    /// The final switch to the saved Profile failed. The continuation ends
+    /// here as saved — never Start over, never busy for later creations; the
+    /// Profile is opened by its id from Manage Profiles.
+    pub(super) fn final_switch_failed(&mut self) -> Option<Retired> {
+        self.saved();
+        self.retire()
+    }
+
+    fn unless_owned(
+        &mut self,
+        now: u64,
+        form_present: impl FnOnce(WindowId, koru_core::ProfileId) -> bool,
+    ) -> Verdict {
+        if self.owns(now, form_present) {
+            Verdict::Proceed
+        } else {
+            self.retire().map_or(Verdict::Ignore, Verdict::Retire)
+        }
     }
 
     #[cfg(test)]

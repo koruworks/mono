@@ -93,117 +93,180 @@ fn fresh(
     profile
 }
 
+/// The open Profile, driven only through `switch_step`, as `App` does.
+struct OpenProfile {
+    profile: koru_core::ProfileId,
+    generation: CreationGeneration,
+}
+
+impl OpenProfile {
+    fn new() -> Self {
+        Self {
+            profile: koru_core::ProfileId::new(),
+            generation: CreationGeneration::default(),
+        }
+    }
+
+    fn step(&mut self, step: SwitchStep<koru_core::ProfileId>) -> bool {
+        switch_step(&mut self.profile, &mut self.generation, step).is_some()
+    }
+
+    fn now(&self) -> u64 {
+        self.generation.get()
+    }
+}
+
 #[test]
 fn a_switch_that_starts_and_fails_or_is_cancelled_keeps_every_creation_owned() {
-    // Starting, failing and cancelling a switch never call
-    // `profile_replaced`; only adopting another Profile does.
-    let mut generation = CreationGeneration::default();
+    for ending in [SwitchStep::Failed, SwitchStep::Cancelled] {
+        let mut open = OpenProfile::new();
+        let mut creations = ProfileCreations::default();
+        let before = open.profile;
+        let running = fresh(&mut creations, A(), open.now());
+        let unresolved_window = B();
+        let mut retained = ProfileCreations::default();
+        let unresolved = fresh(&mut retained, unresolved_window, open.now());
+        retained.unconfirmed(for_form(unresolved, Some(required_attempt())), true);
+
+        // The switch begins and then fails or is cancelled.
+        assert!(!open.step(SwitchStep::Began));
+        assert!(!open.step(ending));
+        assert_eq!(open.profile, before, "the open Profile was not replaced");
+
+        // The running creation's late Opened still lands in its window.
+        assert_eq!(
+            creations.on_result(A(), 0, running, true, open.now(), present),
+            Verdict::Proceed
+        );
+        // The retained retry is still owned and replays.
+        retained.prune(open.now(), present);
+        assert!(matches!(
+            retained.start(unresolved_window, open.now(), unresolved, true, false),
+            Start::Retry(_)
+        ));
+    }
+}
+
+#[test]
+fn only_an_opened_switch_moves_the_generation_even_back_to_the_same_profile() {
+    let mut open = OpenProfile::new();
     let mut creations = ProfileCreations::default();
-    let profile = fresh(&mut creations, A(), generation.get());
-    // …a switch starts, then fails or is cancelled: nothing is replaced.
-    assert!(creations.owns(generation.get(), present));
-    assert!(creations.is_current(A(), generation.get(), profile));
-    creations.saved();
-    assert!(
-        creations.owns(generation.get(), present),
-        "the late Opened still lands"
-    );
-    creations.finished();
-    assert_eq!(creations.current(), None);
-
-    // A retained retry survives the same failed switch.
-    let unresolved = fresh(&mut creations, A(), generation.get());
+    let unresolved = fresh(&mut creations, A(), open.now());
     creations.unconfirmed(for_form(unresolved, Some(required_attempt())), true);
-    creations.prune(generation.get(), present);
+    let same = open.profile;
+    assert!(!open.step(SwitchStep::Began));
+    assert!(
+        open.step(SwitchStep::Opened(same)),
+        "a return is still a replacement"
+    );
+    creations.prune(open.now(), present);
     assert!(matches!(
-        creations.start(A(), generation.get(), unresolved, true, false),
-        Start::Retry(_)
-    ));
-    creations.start_failed();
-
-    // Only a real replacement — even a return to the same Profile — ends it.
-    generation.profile_replaced();
-    creations.prune(generation.get(), present);
-    assert!(matches!(
-        creations.start(A(), generation.get(), unresolved, true, false),
+        creations.start(A(), open.now(), unresolved, true, false),
         Start::Refused
     ));
 }
 
+/// **Saved before ownership is judged.** A late `Opened` after the window
+/// moved to another Profile, or after its form was closed, must show the
+/// saved state, never Start over: deleting the "mark durable first" step
+/// in `on_result` turns both into `RetryLost` and fails here.
 #[test]
-fn a_late_opened_after_the_generation_moved_is_shown_saved_never_start_over() {
-    let mut generation = CreationGeneration::default();
-    let mut creations = ProfileCreations::default();
-    let profile = fresh(&mut creations, A(), generation.get());
-    let started_under = generation.get();
-    generation.profile_replaced();
-    // The worker's Opened result arrives afterwards.
-    assert!(creations.is_current(A(), started_under, profile));
-    creations.saved();
-    assert!(!creations.owns(generation.get(), present));
-    assert_eq!(
-        creations.retire(),
-        Some(Retired {
-            source: A(),
-            profile,
-            shown: Shown::Saved,
-        })
-    );
-    assert_eq!(creations.current(), None, "no longer busy");
-    assert!(matches!(
-        creations.start(
-            B(),
-            generation.get(),
-            koru_core::ProfileId::new(),
-            false,
-            false
-        ),
-        Start::Fresh
-    ));
+fn a_late_opened_after_the_generation_moved_or_the_form_closed_is_saved() {
+    for (moved, form_shown) in [(true, true), (false, false), (true, false)] {
+        let mut open = OpenProfile::new();
+        let mut creations = ProfileCreations::default();
+        let started_under = open.now();
+        let profile = fresh(&mut creations, A(), started_under);
+        if moved {
+            assert!(open.step(SwitchStep::Opened(koru_core::ProfileId::new())));
+        }
+        let verdict = creations.on_result(A(), started_under, profile, true, open.now(), |_, _| {
+            form_shown
+        });
+        assert_eq!(
+            verdict,
+            Verdict::Retire(Retired {
+                source: A(),
+                profile,
+                shown: Shown::Saved,
+            }),
+            "moved={moved} form_shown={form_shown}"
+        );
+        assert_eq!(creations.current(), None, "no longer busy");
+    }
 }
 
 #[test]
 fn a_late_unconfirmed_result_after_the_generation_moved_can_no_longer_be_retried() {
-    let mut generation = CreationGeneration::default();
+    let mut open = OpenProfile::new();
     let mut creations = ProfileCreations::default();
-    let profile = fresh(&mut creations, A(), generation.get());
-    generation.profile_replaced();
-    assert!(!creations.owns(generation.get(), present));
+    let started_under = open.now();
+    let profile = fresh(&mut creations, A(), started_under);
+    assert!(open.step(SwitchStep::Opened(koru_core::ProfileId::new())));
     assert_eq!(
-        creations.retire().map(|retired| retired.shown),
-        Some(Shown::RetryLost)
+        creations.on_result(A(), started_under, profile, false, open.now(), present),
+        Verdict::Retire(Retired {
+            source: A(),
+            profile,
+            shown: Shown::RetryLost,
+        })
     );
     assert!(!creations.retained(A(), profile));
+    // Another operation's result changes nothing.
+    let next = fresh(&mut creations, A(), open.now());
+    assert_eq!(
+        creations.on_result(A(), started_under, profile, true, open.now(), present),
+        Verdict::Ignore
+    );
+    assert!(creations.is_current(A(), open.now(), next));
 }
 
+/// Pause, finish, the idle check of a paused continuation and a failed final
+/// switch all come after the Store saved the Profile. Each decides "saved"
+/// by itself, so none can show Start over even if nothing marked it before.
 #[test]
 fn every_stage_past_local_creation_retires_as_saved() {
-    // Pause and finish run only after Opened, so a closed form or a failed
-    // final switch is always the saved state.
-    let mut creations = ProfileCreations::default();
-    let profile = fresh(&mut creations, A(), 0);
-    creations.saved();
-    assert!(
-        !creations.owns(0, |_, _| false),
-        "the form was closed while paused"
-    );
-    assert_eq!(
-        creations.retire(),
+    let saved = |profile| {
         Some(Retired {
             source: A(),
             profile,
             shown: Shown::Saved,
         })
-    );
-    // A failed final switch: still the window's own form, still saved.
+    };
+    // Paused, and its form closed: retired on the next pass.
+    let mut creations = ProfileCreations::default();
     let profile = fresh(&mut creations, A(), 0);
-    creations.saved();
-    assert!(creations.owns(0, present));
     assert_eq!(
-        creations.retire().map(|retired| retired.shown),
-        Some(Shown::Saved)
+        creations.on_idle(false, 0, |_, _| false),
+        None,
+        "not paused: waits"
     );
+    assert_eq!(
+        creations.on_idle(true, 0, present),
+        None,
+        "paused and owned: waits"
+    );
+    assert_eq!(creations.on_idle(true, 0, |_, _| false), saved(profile));
+    assert_eq!(creations.current(), None, "no longer busy");
+
+    // Pause or finish after the generation moved.
+    let profile = fresh(&mut creations, A(), 0);
+    assert_eq!(
+        creations.on_continue(1, present),
+        Verdict::Retire(saved(profile).unwrap())
+    );
+    let profile = fresh(&mut creations, A(), 0);
+    assert_eq!(creations.on_continue(0, present), Verdict::Proceed);
+
+    // The final switch failed: still the window's own form, still saved.
+    assert_eq!(creations.final_switch_failed(), saved(profile));
     assert!(!creations.retained(A(), profile));
+    assert_eq!(
+        creations.current(),
+        None,
+        "never left holding the busy slot"
+    );
+    assert_eq!(creations.on_continue(0, present), Verdict::Ignore);
 }
 
 #[test]

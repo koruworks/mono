@@ -138,9 +138,15 @@ struct Live {
     /// other receipt still owed was never started ([`Answer::NotStarted`]),
     /// including all of them when the worker never connected.
     started: Started,
+    /// How to open this link again once its worker has gone: the same
+    /// [`WorkspaceLinks::open`], with the same segment, root and wake. `None`
+    /// for the test tiers, which never dial.
+    reopen: Option<Reopen>,
     _inert_orders: Option<Receiver<Command>>,
     _inert_answers: Option<Sender<Answer>>,
 }
+
+type Reopen = Arc<dyn Fn() -> WorkspaceLinks + Send + Sync>;
 
 type Started = Arc<std::sync::Mutex<Option<crate::CommandId>>>;
 
@@ -186,6 +192,7 @@ impl WorkspaceLinks {
                 flags: Arc::new(CatalogFlags::default()),
                 awaiting: RefCell::default(),
                 started: Started::default(),
+                reopen: None,
                 _inert_orders: Some(sunk),
                 _inert_answers: Some(never),
             }),
@@ -208,6 +215,10 @@ impl WorkspaceLinks {
         let theirs = Arc::clone(&flags);
         let started = Started::default();
         let worker_started = Arc::clone(&started);
+        let reopen: Reopen = {
+            let (segment, root, wake) = (segment.to_owned(), root.clone(), Arc::clone(&wake));
+            Arc::new(move || Self::open(&segment, root.clone(), Arc::clone(&wake)))
+        };
         let segment = segment.to_owned();
         let _ = std::thread::Builder::new()
             .name("koru-workspaces-link".into())
@@ -230,10 +241,42 @@ impl WorkspaceLinks {
                 flags,
                 awaiting: RefCell::default(),
                 started,
+                reopen: Some(reopen),
                 _inert_orders: None,
                 _inert_answers: None,
             }),
         }
+    }
+
+    /// **Open the link again if its worker has gone.** A worker that never
+    /// connected — the gateway was not up yet — or that stopped leaves the
+    /// window with no way to reach the Store; this replaces it through the
+    /// same [`Self::open`], which connects on its own thread and returns at
+    /// once. Only once the end has been mourned and every receipt owed by the
+    /// old worker has settled, so nothing waiting on it is lost.
+    pub(crate) fn reopen_if_ended(&mut self) -> bool {
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        if !live.ended.get() || !live.awaiting.borrow().is_empty() {
+            return false;
+        }
+        let Some(reopen) = live.reopen.clone() else {
+            return false;
+        };
+        *self = reopen();
+        true
+    }
+
+    /// A link that ended like [`Self::open_ended`] but can be reopened, by
+    /// `reopen` instead of dialling anything.
+    #[cfg(test)]
+    fn ended_with_reopen(reopen: impl Fn() -> WorkspaceLinks + Send + Sync + 'static) -> Self {
+        let mut links = Self::open_ended();
+        if let Some(live) = links.live.as_mut() {
+            live.reopen = Some(Arc::new(reopen));
+        }
+        links
     }
 
     /// **The arrangement every shipping host uses**: this channel's gateway,
@@ -257,6 +300,7 @@ impl WorkspaceLinks {
                 flags: Arc::new(CatalogFlags::default()),
                 awaiting: RefCell::default(),
                 started: Started::default(),
+                reopen: None,
                 _inert_orders: Some(sunk),
                 _inert_answers: None,
             }),
