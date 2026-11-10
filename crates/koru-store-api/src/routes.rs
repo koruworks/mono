@@ -10,6 +10,7 @@ pub mod attributes;
 pub mod bundles;
 pub mod catalog;
 pub mod debug;
+pub mod directory_roots;
 pub mod meta;
 pub mod reminders;
 pub mod search;

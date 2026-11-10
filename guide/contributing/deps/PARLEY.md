@@ -1,5 +1,24 @@
 # parley
 
+## Plain-editor CRLF must remain one line break
+
+Parley 0.11.1 treats CRLF as two explicit breaks: analysis marks the boundary
+inside the pair mandatory, and both line-breaking loops separately break at
+each newline cluster. Koru's fetched [patch](../../../third-party/patches/parley.md)
+preserves the raw bytes and indices while suppressing the CR-to-LF boundary and
+the leading CR's break. Do not normalize a file editor's raw buffer to work
+around this: it would rewrite untouched mixed line endings on save and undo.
+
+The opt-in `koru-ui` example `notepad_probe` uses real fonts to verify line
+geometry and byte selections. A font context with system discovery disabled and
+no registered fonts cannot construct meaningful interior selections: use it for
+pure boundary/history tests, not assertions about cursor or glyph geometry.
+
+`PlainEditor::set_width` marks the layout dirty even when its argument is
+unchanged. TextArea caches its last width so drawing or blinking the caret does
+not re-shape the entire buffer after the edit already laid it out. Its clipped
+paint also skips offscreen lines instead of encoding every glyph behind a clip.
+
 ## Non-text rows must bypass the text accessibility exporter
 
 An image or divider receives a geometry/shaping stamp in `build_row`, but that

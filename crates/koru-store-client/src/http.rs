@@ -1128,6 +1128,28 @@ impl Client {
         Ok(answer.done)
     }
 
+    /// Device-local directory bindings. Requires the explicit directory read scope.
+    pub fn directory_roots(&self) -> Result<koru_store_wire::DirectoryRootsSnapshot> {
+        self.get("/v1/internal/directory-roots")
+    }
+
+    pub fn add_directory_root(
+        &self,
+        request: &koru_store_wire::AddDirectoryRoot,
+    ) -> Result<koru_store_wire::DirectoryRootsSnapshot> {
+        self.post("/v1/internal/directory-roots", request)
+    }
+
+    pub fn remove_directory_root(
+        &self,
+        request: &koru_store_wire::RemoveDirectoryRoot,
+    ) -> Result<koru_store_wire::DirectoryRootsSnapshot> {
+        self.post(
+            &format!("/v1/internal/directory-roots/{}/remove", request.id),
+            request,
+        )
+    }
+
     /// Tick one Welcome page row for every Profile on this installation.
     pub fn mark_welcome_done(&self, row: &str) -> Result<()> {
         let _: koru_store_wire::WelcomeProgress = self.put(

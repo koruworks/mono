@@ -44,8 +44,13 @@ koru-session-protocol = { path = "../koru-session-protocol" }
 # hands it down once, before serving.
 koru-settings = { path = "../koru-settings" }
 serde_json.workspace = true
+blake3.workspace = true
+ignore = "=0.4.25"
 tokio.workspace = true
 tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
 
 [dev-dependencies]
 # **What is left is what the colocated tests need**, which is much less than
@@ -59,3 +64,5 @@ tracing.workspace = true
 # asked to; `cfg(test)` in this crate cannot reach a dependency's build.
 koru-events-server = { path = "../../apps/koru-events-server", features = ["no-sink"] }
 tempfile.workspace = true
+# Opt-in in-process HTTP acceptance example; no listener or production bypass.
+tower = { version = "0.5", features = ["util"] }

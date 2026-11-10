@@ -2,6 +2,48 @@
 
 Generated from the route catalog. Do not edit.
 
+## GET `/v1/directory-roots`
+
+Read this device's directory bindings and current workspace lifecycle
+
+Requires explicitly requested `directory_roots.read` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
+## POST `/v1/directory-roots`
+
+Attach a local folder after explicit selection and overlap validation
+
+Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
+## POST `/v1/directory-roots/remove`
+
+Remove a directory binding without changing its files
+
+Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
+## POST `/v1/directory-roots/resolve`
+
+Resolve a selected path without scanning its contents
+
+Requires explicitly requested `directory_roots.read` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
+## POST `/v1/directory-roots/entries`
+
+List included children of one local folder
+
+Requires explicitly requested `directory_roots.read` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
+## POST `/v1/directory-roots/read-file`
+
+Read bounded UTF-8 text from an included file
+
+Requires explicitly requested `directory_roots.read` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
+## POST `/v1/directory-roots/external-path`
+
+Validate a local path for explicit Open in app
+
+Requires explicitly requested `directory_roots.read` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
 ## POST `/v1/search`
 
 Search Store content and finalized AI chats concurrently, retaining typed source identity and partial-failure status.

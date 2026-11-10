@@ -77,6 +77,7 @@ pub(crate) mod cloud_sync;
 pub(crate) mod context_menu;
 mod delegate;
 pub(crate) mod dictation;
+mod directory_roots;
 mod document_appearance;
 pub(crate) mod draw;
 mod error_dialog;
@@ -894,6 +895,7 @@ pub struct MainView {
     move_undo: Option<Vec<MoveUndo>>,
     /// The centred **Move to…** picker, when open.
     move_to: Option<move_to::MoveToSurface>,
+    directory_ui: directory_roots::DirectoryUi,
     /// The terminal font picker, and whose font it is choosing.
     font_picker: Option<font_picker::Open>,
     /// Who this window says it is, written into documents it bins so the *other*
@@ -1929,6 +1931,7 @@ impl MainView {
             agent_mcp: agent_mcp::Install::default(),
             move_undo: None,
             move_to: None,
+            directory_ui: directory_roots::DirectoryUi::default(),
             font_picker: None,
             actor: None,
             welcome_owner: None,
@@ -7790,6 +7793,7 @@ impl MainView {
     /// happens, so the container's invariants stay in one file.
     fn apply(&mut self, ws: &WorkspaceDoc, out: Outcome) -> bool {
         match out {
+            Outcome::Directory(action) => self.directory_action(action),
             Outcome::Ignored => false,
             Outcome::Consumed => true,
             Outcome::SelectTab(i) => self.select(i),
@@ -10394,6 +10398,9 @@ impl MainView {
         handled || opened || toasted || asked || binned || entity_changed || microphones
     }
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if self.directory_ui.modal() {
+            return true;
+        }
         // A chat's lifted picture viewer takes the release of its own press.
         match self.lifted_viewer() {
             Some(LiftedViewer::AiPane) => return self.ai_chat.mouse_up(),
@@ -10828,6 +10835,9 @@ impl View for MainView {
         if self.file_preview.is_some() {
             return self.file_preview_key(key);
         }
+        if self.directory_ui.modal() {
+            return self.directory_modal_key(key);
+        }
         if let Some(support) = self.support.as_mut()
             && support.key(key)
         {
@@ -10863,6 +10873,9 @@ impl View for MainView {
     fn mouse_down(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
         if self.file_preview.is_some() {
             return self.file_preview_press(x, y);
+        }
+        if self.directory_ui.modal() {
+            return self.directory_modal_press(x, y);
         }
         // The recorder sees every press, with its position — a no-op unless a
         // capture is live. A press that reaches the document's content is
@@ -10914,6 +10927,9 @@ impl View for MainView {
     }
 
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if self.directory_ui.modal() {
+            return true;
+        }
         if self.file_preview.is_some() {
             return true;
         }
@@ -11154,6 +11170,9 @@ impl View for MainView {
     /// is what makes a hover menu usable at all.
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         self.pointer = (x, y);
+        if self.directory_ui.modal() {
+            return self.directory_modal_move(x, y);
+        }
         if self.file_preview.is_some() {
             return true;
         }
@@ -11254,6 +11273,9 @@ impl View for MainView {
     }
 
     fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        if self.directory_ui.modal() {
+            return true;
+        }
         if self.file_preview.is_some() {
             return true;
         }
@@ -11374,6 +11396,10 @@ impl View for MainView {
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        if self.directory_ui.modal() {
+            self.directory_modal_scroll(delta);
+            return;
+        }
         if let Some(preview) = self.file_preview.as_mut() {
             preview.scroll_by(delta, self.viewport);
             return;
@@ -12199,6 +12225,7 @@ impl View for MainView {
             search.draw_modal(scene, root, self.viewport, caret_on, pointer);
         }
         self.draw_font_picker(scene, root);
+        self.draw_directory_modal(scene, root);
         if self.move_to.is_some() {
             let bounds = self.move_to_bounds();
             draw_scene::fill(
@@ -12278,6 +12305,33 @@ impl View for MainView {
                 }
             }
         }
+    }
+
+    fn directory_path_requested(&mut self, path: std::path::PathBuf) -> bool {
+        self.begin_directory_launch(path)
+    }
+
+    fn directory_root_chosen(&mut self, path: std::path::PathBuf) -> bool {
+        self.begin_directory_launch(path)
+    }
+
+    fn directory_workspace_created(
+        &mut self,
+        intent: u64,
+        workspace: Result<WorkspaceId, String>,
+        path: std::path::PathBuf,
+    ) -> bool {
+        self.directory_created(intent, workspace, path)
+    }
+
+    fn directory_navigation_finished(
+        &mut self,
+        origin: uuid::Uuid,
+        intent: u64,
+        path: std::path::PathBuf,
+        result: Result<(), String>,
+    ) -> bool {
+        self.directory_navigation_done(origin, intent, path, result)
     }
 
     fn ai_computer_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool {
@@ -14831,6 +14885,7 @@ impl View for MainView {
 
     fn maintenance_deadline(&self) -> Option<Instant> {
         [
+            self.directory_ui.deadline(),
             self.file_preview
                 .as_ref()
                 .and_then(file_preview::FilePreview::maintenance_deadline),
@@ -14902,6 +14957,7 @@ impl View for MainView {
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
+        let directories_changed = self.maintain_directories();
         self.refresh_help();
         if self.support.is_some() || self.fab.is_some() {
             // Serviced by the background pass, which runs in both loop paths.
@@ -15355,6 +15411,7 @@ impl View for MainView {
         let manage_asked = matches!(self.tabs().active_tab().view, TabView::Manage(_))
             && self.drain_manage_requests();
         view_changed
+            || directories_changed
             || manage_asked
             || session_changed
             || runs_changed

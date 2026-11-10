@@ -70,6 +70,7 @@ Chords are shown as this platform writes them.
 
 | | |
 | --- | --- |
+| `Ctrl+S` | Save local text file |
 | `Ctrl+Shift+P` | Page width |
 | `Ctrl+Shift+N` | Narrow width |
 | `Ctrl+Shift+G` | Full width |

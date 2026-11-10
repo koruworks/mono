@@ -55,6 +55,9 @@ pub enum Code {
     ProfileExists,
     DocumentExists,
     IdempotencyConflict,
+    DirectoryRootsChanged,
+    DirectoryRootOverlap,
+    DirectoryRootUnavailable,
     WorkspaceInUse,
     /// A local Profile cannot be removed while it still owns an active Workspace.
     /// Deleted Workspace tombstones do not make it non-empty.
@@ -173,6 +176,9 @@ impl Code {
             Self::ProfileExists => "profile_exists",
             Self::DocumentExists => "document_exists",
             Self::IdempotencyConflict => "idempotency_conflict",
+            Self::DirectoryRootsChanged => "directory_roots_changed",
+            Self::DirectoryRootOverlap => "directory_root_overlap",
+            Self::DirectoryRootUnavailable => "directory_root_unavailable",
             Self::WorkspaceInUse => "workspace_in_use",
             Self::ProfileNotEmpty => "profile_not_empty",
             Self::ProfileRemoved => "profile_removed",
@@ -231,6 +237,9 @@ impl Code {
         Self::ProfileExists,
         Self::DocumentExists,
         Self::IdempotencyConflict,
+        Self::DirectoryRootsChanged,
+        Self::DirectoryRootOverlap,
+        Self::DirectoryRootUnavailable,
         Self::WorkspaceInUse,
         Self::ProfileNotEmpty,
         Self::ProfileRemoved,
@@ -293,6 +302,9 @@ impl Code {
             | Self::ProfileExists
             | Self::DocumentExists
             | Self::IdempotencyConflict
+            | Self::DirectoryRootsChanged
+            | Self::DirectoryRootOverlap
+            | Self::DirectoryRootUnavailable
             | Self::WorkspaceInUse
             | Self::ProfileNotEmpty
             | Self::ProfileRemoved

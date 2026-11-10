@@ -13850,7 +13850,16 @@ mod tests {
             .unwrap();
         assert_eq!(read["document_id"], made["document_id"]);
         assert_eq!(read["root_node_id"], made["root_node_id"]);
-        assert_eq!(read["revision"], placed["revision"]);
+        // Loro encodes a VersionVector in HashMap iteration order. A read
+        // reopens the snapshot, so equal causal states need not have identical
+        // encoded bytes (also covered by store-core's version-stamp tests).
+        let causal_revision = |value: &Value| {
+            loro::VersionVector::decode(&unhex(value.as_str().unwrap()).unwrap()).unwrap()
+        };
+        assert_eq!(
+            causal_revision(&read["revision"]),
+            causal_revision(&placed["revision"])
+        );
         let nodes = read["nodes"].as_array().unwrap();
         assert!(
             nodes

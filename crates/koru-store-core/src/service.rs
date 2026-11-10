@@ -67,6 +67,7 @@ use crate::reminders::{
 use crate::text::Locale;
 
 mod availability;
+mod directory_roots;
 pub use availability::{
     EnsuredWorkspace, VerifiedWorkspaceManifest, WorkspaceAuthority, WorkspaceAuthorityRead,
     WorkspaceAuthorityState, WorkspaceAvailabilityIssue, WorkspaceManifestInspection,

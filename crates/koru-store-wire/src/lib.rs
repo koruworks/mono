@@ -50,6 +50,15 @@
 //! a required field quiet.
 
 pub mod attributes;
+/// Internal local directory contract, shared with the first-party gateway.
+pub mod directory_roots {
+    pub use koru_store_core::directory_roots::*;
+    pub use koru_store_core::ids::WorkspaceId;
+}
+pub use koru_store_core::directory_roots::{
+    AddDirectoryRoot, DirectoryPath, DirectoryRoot, DirectoryRootId, DirectoryRootIdentity,
+    DirectoryRootState, DirectoryRootStatus, DirectoryRootsSnapshot, RemoveDirectoryRoot,
+};
 mod availability;
 pub use availability::*;
 mod replacement;

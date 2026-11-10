@@ -1,5 +1,23 @@
 # Test architecture
 
+Directory-root registry, scope, path-codec and editor-boundary tests are pure
+and run with the normal suite. Physical filesystem and real-font evidence use
+opt-in probes, outside `cargo test`:
+
+- Build `cargo build -p koru-api-gateway --example directory_roots_probe`, then
+  run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev/directory-roots-acceptance.ps1 -Action Probe`.
+  The harness creates and retains a fresh tree below
+  `target/directory-roots-acceptance`, including Windows junction fixtures and
+  JSON evidence. It refuses reused fixture roots and writes outside that tree.
+- `cargo run -p koru-ui --example notepad_probe -- --check-only` checks real-font
+  CRLF geometry, byte selections, IME, undo and long-token wrapping. Without
+  `--check-only`, it also reports editor latency. Fetch the pinned fonts first;
+  timings during other builds are diagnostic, not an idle release measurement.
+
+Starting the isolated desktop from the harness records a pending observation,
+not a passing GUI journey. No probe copies real profiles or changes installed
+PATH, Explorer registration, or firewall permissions.
+
 The workspace host's native-menu queue tests share `QUEUE_TEST_LOCK` across
 each ingest/drain sequence. Distinct fixture ids do not isolate the tests:
 the production drain consumes every queued id, including another test's.

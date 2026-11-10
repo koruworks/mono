@@ -7,6 +7,7 @@
 //! knows what a row is.
 
 mod delegate_folder;
+mod directory_navigation;
 mod inspector_window;
 mod key_release;
 mod modifiers;
@@ -2604,6 +2605,10 @@ struct App<H: Host> {
     /// geometry at whatever it last was rather than adopting a document
     /// window's shape in its place.
     primary: Option<WindowId>,
+    /// Explicit path launches survive onboarding and window creation. The
+    /// view consumes them only once it can present root selection.
+    directory_launches: std::collections::VecDeque<std::path::PathBuf>,
+    directory_navigation: Vec<directory_navigation::Pending>,
     scene: Scene,
     /// The document, its persistence and its undo history — shared by every
     /// view, because all three belong to the document rather than to a view.
@@ -2771,6 +2776,7 @@ struct EmbeddedProfilePublication {
 }
 
 struct OnboardingApp<H: Host> {
+    directory_launches: std::collections::VecDeque<std::path::PathBuf>,
     host: H,
     name: String,
     profile_dir: PathBuf,
@@ -2914,6 +2920,13 @@ enum ContentState<H: Host> {
 }
 
 impl<H: Host> ContentState<H> {
+    fn queue_directory_launch(&mut self, path: std::path::PathBuf) {
+        match self {
+            Self::Onboarding(app) => app.directory_launches.push_back(path),
+            Self::Open(app) => app.directory_launches.push_back(path),
+            Self::Changing => unreachable!("launch is queued before the event loop"),
+        }
+    }
     fn should_stop_the_store_on_exit(&self) -> bool {
         match self {
             Self::Onboarding(app) => !app.host.agent_available(),
@@ -2940,6 +2953,7 @@ impl<H: Host> ContentState<H> {
             return Some(self);
         };
         let OnboardingApp {
+            directory_launches,
             host,
             name,
             profile_dir,
@@ -2980,6 +2994,9 @@ impl<H: Host> ContentState<H> {
             slots,
         ) {
             Some(mut next) => {
+                for path in directory_launches {
+                    next.queue_directory_launch(path);
+                }
                 if open_manage_after_creation
                     && let Self::Open(app) = &mut next
                     && let Some(view) = app.pending.as_mut()
@@ -5326,6 +5343,7 @@ impl<H: Host> App<H> {
                     let mut view = crate::onboarding::OnboardingView::default();
                     view.observe_account_projection(&host.account_state());
                     return Some(ContentState::Onboarding(Box::new(OnboardingApp {
+                        directory_launches: std::collections::VecDeque::new(),
                         host,
                         name: name.to_owned(),
                         gateway_root,
@@ -5828,6 +5846,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
             panes: HashMap::new(),
             foreign_hover: None,
             primary: None,
+            directory_launches: std::collections::VecDeque::new(),
+            directory_navigation: Vec::new(),
             images_dirty: true,
             image_scope: None,
             tag_table: Vec::new(),
@@ -9398,6 +9418,27 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 startup::launch(&self.runtime.profile_dir, Some(id));
             }
             PaneRequest::NewWorkspace(name) => self.new_workspace(&name),
+            PaneRequest::CreateWorkspaceForDirectory { intent, name, path } => {
+                let result = if let Some(owner) = self.runtime.profile.id() {
+                    self.create_workspace_in_open_profile(owner, &name)
+                        .map_err(|error| error.to_string())
+                } else {
+                    Err("A profile is required to create a workspace.".into())
+                };
+                if let Some(pane) = self.panes.get_mut(&source) {
+                    pane.view.directory_workspace_created(intent, result, path);
+                    pane.window.request_redraw();
+                }
+            }
+            PaneRequest::NavigateForDirectory {
+                origin,
+                intent,
+                path,
+                profile,
+                workspace,
+            } => {
+                self.begin_directory_navigation(source, origin, intent, path, profile, workspace);
+            }
             PaneRequest::CreateDocument(title) => self.create_document(source, &title, false),
             PaneRequest::RenameDocument { document, title } => {
                 if let Err(error) = self.runtime.workspace.rename_document(document, &title) {
@@ -9692,6 +9733,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 if let Some(path) = chosen
                     && let Some(pane) = self.panes.get_mut(&source)
                     && pane.view.ai_computer_path_chosen(path)
+                {
+                    pane.window.request_redraw();
+                }
+            }
+            PaneRequest::ChooseDirectoryRoot { title, start } => {
+                // Use the same unparented native dialog as Composer: parenting
+                // rfd at this event-loop phase can silently fail on Windows.
+                if let Some(path) = crate::dialogs::pick_folder(&title, start.as_deref(), None)
+                    && let Some(pane) = self.panes.get_mut(&source)
+                    && pane.view.directory_root_chosen(path)
                 {
                     pane.window.request_redraw();
                 }
@@ -18702,6 +18753,17 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         if self.host.take_activation_focus() {
             self.restore_from_tray();
         }
+        self.directory_launches
+            .extend(self.host.take_directory_paths());
+        if self.runtime.profile.id().is_some()
+            && self.profile_opening.is_none()
+            && let Some(path) = self.directory_launches.front().cloned()
+            && let Some(pane) = self.primary.and_then(|id| self.panes.get_mut(&id))
+            && pane.view.directory_path_requested(path)
+        {
+            self.directory_launches.pop_front();
+            pane.window.request_redraw();
+        }
         // A Jump List *Search* click. The overlay is the agent's window, so the
         // host performs the whole ask; nothing here needs to focus or draw.
         let _ = self.host.take_search_activation();
@@ -19197,6 +19259,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             self.request_redraw(id);
         }
         self.service_profile_opening();
+        self.service_directory_navigation();
         self.service_profile_waits(event_loop);
         // **Window requests a maintain pass raised** — presses drain their own
         // inside the press, but a maintain-raised request (the recording
@@ -19296,13 +19359,17 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
 /// Takes the workspace over: opening the store, the peer transport and the undo
 /// history are all things exactly one thing in a process may do.
 pub fn run<H: Host>(host: H, name: &str) {
-    run_with_args(host, name, std::env::args());
+    run_with_args(host, name, std::env::args_os());
 }
 
 /// Run a host after validating the arguments that belong to the shared shell.
 /// A thin product binary can consume one of its own private launch arguments
 /// first, while every argument handed here retains the strict Koru parser.
-pub fn run_with_args<H: Host, I: IntoIterator<Item = String>>(host: H, name: &str, args: I) {
+pub fn run_with_args<H: Host, I, S>(host: H, name: &str, args: I)
+where
+    I: IntoIterator<Item = S>,
+    S: Into<std::ffi::OsString>,
+{
     // Before anything else, so "first frame" is measured from as close to the
     // process starting as this function can see. Free unless the switch is on.
     timing::start();
@@ -19313,8 +19380,23 @@ pub fn run_with_args<H: Host, I: IntoIterator<Item = String>>(host: H, name: &st
     // is not run: a mistyped `--profile` that gets dropped opens *some other*
     // workspace and says nothing about it.
     let program = cli::program_name();
+    let mut directory_launch = None;
     match cli::parse(args) {
         Ok(cli::Command::Run) => {}
+        Ok(cli::Command::OpenPath(path)) => {
+            if !host.supports_directory_paths() {
+                startup::fatal(
+                    "This application cannot open a directory or file workspace. Open the path with Koru instead.",
+                );
+                std::process::exit(2);
+            }
+            directory_launch = Some(cli::absolute_launch_path(&path).unwrap_or_else(|error| {
+                startup::fatal(&format!(
+                    "Koru could not resolve the requested path: {error}"
+                ));
+                std::process::exit(2);
+            }));
+        }
         Ok(cli::Command::Help) => {
             println!("{}", cli::help(&program));
             return;
@@ -19381,6 +19463,9 @@ pub fn run_with_args<H: Host, I: IntoIterator<Item = String>>(host: H, name: &st
     let Some(mut app) = App::new(host, name, dir, gpu, proxy) else {
         return;
     };
+    if let Some(path) = directory_launch {
+        app.queue_directory_launch(path);
+    }
     event_loop.run_app(&mut app).expect("run app");
 
     // **The last thing out turns the lights off.**

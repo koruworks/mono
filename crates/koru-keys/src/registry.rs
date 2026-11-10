@@ -244,6 +244,9 @@ pub enum ShortcutId {
     /// The plain primary `S` is free at every layer: the editor binds only its
     /// shifted form, which is Strikethrough.
     SaveSnapshot,
+    /// Save a local text file from the notepad pane. The container yields its
+    /// snapshot action while this pane owns keyboard focus.
+    SaveDirectoryFile,
     /// Open the **Move to…** picker. Resolved from the **physical** `KeyM` in
     /// the shell: on Windows Ctrl+M is the same ASCII byte as Enter (`0x0D`),
     /// so a logical-key binding would steal Ctrl+Enter.
@@ -785,12 +788,26 @@ pub const REGISTRY: &[Shortcut] = &[
         "Reminders",
         Chord::new(On::Letter('r'), PRIMARY_SHIFT),
     ),
-    s(
-        ShortcutId::SaveSnapshot,
-        Layer::Container,
-        "Save or rename a snapshot",
-        Chord::new(On::Letter('s'), PRIMARY),
-    ),
+    Shortcut {
+        shares_chord_with: Some(ShortcutId::SaveDirectoryFile),
+        ..s(
+            ShortcutId::SaveSnapshot,
+            Layer::Container,
+            "Save or rename a snapshot",
+            Chord::new(On::Letter('s'), PRIMARY),
+        )
+    },
+    Shortcut {
+        // The focused local-file pane receives Save before the container's
+        // native document snapshot action. Only one target is active.
+        shares_chord_with: Some(ShortcutId::SaveSnapshot),
+        ..s(
+            ShortcutId::SaveDirectoryFile,
+            Layer::View,
+            "Save local text file",
+            Chord::new(On::Letter('s'), PRIMARY),
+        )
+    },
     s(
         ShortcutId::MoveDocument,
         Layer::Container,

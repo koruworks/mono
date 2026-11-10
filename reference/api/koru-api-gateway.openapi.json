@@ -1411,6 +1411,40 @@
         ],
         "type": "object"
       },
+      "AttachDirectory": {
+        "properties": {
+          "expected_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "$ref": "#/components/schemas/DirectoryPath"
+          },
+          "release_dormant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DirectoryRootId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "workspace",
+          "path",
+          "expected_revision"
+        ],
+        "type": "object"
+      },
       "AttachSessionRequest": {
         "properties": {
           "columns": {
@@ -4431,6 +4465,268 @@
           "high_accuracy"
         ],
         "type": "string"
+      },
+      "DirectoryEntry": {
+        "properties": {
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DirectoryEntryKind"
+          },
+          "locally_available": {
+            "description": "False means a background read must not hydrate or otherwise fetch it.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "relative": {
+            "$ref": "#/components/schemas/DirectoryPath"
+          }
+        },
+        "required": [
+          "relative",
+          "name",
+          "kind",
+          "bytes",
+          "locally_available"
+        ],
+        "type": "object"
+      },
+      "DirectoryEntryKind": {
+        "enum": [
+          "directory",
+          "file",
+          "link"
+        ],
+        "type": "string"
+      },
+      "DirectoryFile": {
+        "properties": {
+          "bytes": {
+            "items": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "fingerprint": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bytes",
+          "fingerprint"
+        ],
+        "type": "object"
+      },
+      "DirectoryListing": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/DirectoryEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "type": "object"
+      },
+      "DirectoryPath": {
+        "description": "A lossless OS path, including names which are not Unicode. This value is\ninstallation-local and must never enter a synchronized manifest or export.",
+        "oneOf": [
+          {
+            "properties": {
+              "encoding": {
+                "enum": [
+                  "unix_bytes"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "encoding",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "encoding": {
+                "enum": [
+                  "windows_wide"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "items": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "encoding",
+              "value"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "DirectoryRoot": {
+        "properties": {
+          "blocked_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DirectoryRootId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Restoration must not take a directory from a newer binding. Maintained\nby the Store; clients may only submit `None` on a new binding."
+          },
+          "id": {
+            "$ref": "#/components/schemas/DirectoryRootId"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/DirectoryRootIdentity"
+          },
+          "path": {
+            "$ref": "#/components/schemas/DirectoryPath"
+          },
+          "position": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "id",
+          "workspace",
+          "path",
+          "identity",
+          "position"
+        ],
+        "type": "object"
+      },
+      "DirectoryRootId": {
+        "description": "DirectoryRootId — a client-minted v4 UUID, hyphenated and lowercase. Immutable, and never derived from a name or a path.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "DirectoryRootIdentity": {
+        "description": "Stable native directory identity and identities of its resolved ancestors.\nKeys include a volume/device identity. The Store compares opaque keys and\nnever guesses case sensitivity or resolves symlinks itself.",
+        "properties": {
+          "ancestor_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "object_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "object_key",
+          "ancestor_keys"
+        ],
+        "type": "object"
+      },
+      "DirectoryRootState": {
+        "properties": {
+          "root": {
+            "$ref": "#/components/schemas/DirectoryRoot"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DirectoryRootStatus"
+          }
+        },
+        "required": [
+          "root",
+          "status"
+        ],
+        "type": "object"
+      },
+      "DirectoryRootStatus": {
+        "oneOf": [
+          {
+            "enum": [
+              "active",
+              "dormant",
+              "blocked"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Retained but not currently selectable (for example an archived workspace).",
+            "enum": [
+              "unavailable"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "DirectoryRootsSnapshot": {
+        "properties": {
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "roots": {
+            "items": {
+              "$ref": "#/components/schemas/DirectoryRootState"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "revision",
+          "roots"
+        ],
+        "type": "object"
+      },
+      "DirectoryTarget": {
+        "properties": {
+          "relative": {
+            "$ref": "#/components/schemas/DirectoryPath"
+          },
+          "root": {
+            "$ref": "#/components/schemas/DirectoryRootId"
+          }
+        },
+        "required": [
+          "root",
+          "relative"
+        ],
+        "type": "object"
       },
       "DiscoverAgentCommandsRequest": {
         "additionalProperties": false,
@@ -10926,6 +11222,23 @@
         ],
         "type": "object"
       },
+      "RemoveDirectoryRoot": {
+        "properties": {
+          "expected_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/DirectoryRootId"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "id"
+        ],
+        "type": "object"
+      },
       "RemoveWorkspaceReplacing": {
         "properties": {
           "force": {
@@ -11221,6 +11534,45 @@
           "idempotency_key",
           "controller_lease",
           "size"
+        ],
+        "type": "object"
+      },
+      "ResolveDirectory": {
+        "properties": {
+          "path": {
+            "$ref": "#/components/schemas/DirectoryPath"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "ResolvedDirectory": {
+        "properties": {
+          "binding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DirectoryRootState"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "is_directory": {
+            "type": "boolean"
+          },
+          "relative": {
+            "$ref": "#/components/schemas/DirectoryPath"
+          }
+        },
+        "required": [
+          "relative",
+          "is_directory"
         ],
         "type": "object"
       },
@@ -25381,6 +25733,330 @@
           }
         ],
         "summary": "Write a consistent whole-Store backup"
+      }
+    },
+    "/v1/directory-roots": {
+      "get": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryRootsSnapshot"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read"
+            ]
+          }
+        ],
+        "summary": "Read this device's directory bindings and current workspace lifecycle"
+      },
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_attach",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachDirectory"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryRootsSnapshot"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.write"
+            ]
+          }
+        ],
+        "summary": "Attach a local folder after explicit selection and overlap validation"
+      }
+    },
+    "/v1/directory-roots/entries": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_entries",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectoryTarget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryListing"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read"
+            ]
+          }
+        ],
+        "summary": "List included children of one local folder"
+      }
+    },
+    "/v1/directory-roots/external-path": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_external_path",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectoryTarget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryPath"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read"
+            ]
+          }
+        ],
+        "summary": "Validate a local path for explicit Open in app"
+      }
+    },
+    "/v1/directory-roots/read-file": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_read_file",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectoryTarget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryFile"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read"
+            ]
+          }
+        ],
+        "summary": "Read bounded UTF-8 text from an included file"
+      }
+    },
+    "/v1/directory-roots/remove": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_remove",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveDirectoryRoot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryRootsSnapshot"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.write"
+            ]
+          }
+        ],
+        "summary": "Remove a directory binding without changing its files"
+      }
+    },
+    "/v1/directory-roots/resolve": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_resolve",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveDirectory"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolvedDirectory"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read"
+            ]
+          }
+        ],
+        "summary": "Resolve a selected path without scanning its contents"
       }
     },
     "/v1/documents/{id}/location": {

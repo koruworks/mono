@@ -4,6 +4,10 @@
 
 mod ai;
 mod artifacts;
+pub mod directory_roots;
+use koru_api_wire::directory_roots::{
+    READ_SCOPE as DIRECTORY_READ_SCOPE, WRITE_SCOPE as DIRECTORY_WRITE_SCOPE,
+};
 mod run_mcp;
 mod runs;
 mod schedules;
@@ -280,7 +284,10 @@ fn effective_scopes(requested: &[String], admission: Admission) -> Vec<String> {
                 || (vouched
                     && matches!(
                         scope.as_str(),
-                        WORKSPACE_DESTROY_SCOPE | WORKSPACE_MIGRATE_SCOPE
+                        WORKSPACE_DESTROY_SCOPE
+                            | WORKSPACE_MIGRATE_SCOPE
+                            | DIRECTORY_READ_SCOPE
+                            | DIRECTORY_WRITE_SCOPE
                     ))
         })
         .cloned()
@@ -978,6 +985,12 @@ pub fn mobile_ffi_reference() -> String {
             operation.id, operation.client, operation.http, operation.reason
         ));
     }
+    for route in directory_roots::ROUTES {
+        output.push_str(&format!(
+            "| {} | {} | {} {} | Directory files are desktop-local and unavailable to mobile |\n",
+            route.id, route.client, route.method, route.path
+        ));
+    }
     output
 }
 
@@ -1005,6 +1018,7 @@ pub struct GatewayState {
     /// resolve settings paths. Empty means `/v1/settings/*` answers
     /// `capability_unavailable` rather than 404 — the API exists.
     settings: std::sync::OnceLock<koru_settings::SettingsAuthority>,
+    directory_fs: std::sync::OnceLock<Arc<dyn directory_roots::DirectoryFs>>,
     /// One internal-build-only, content-free hold of a named settings reply.
     /// The handler consumes it only after the authority has answered, so it
     /// can exercise an unknown transport outcome without moving the fault
@@ -1112,6 +1126,7 @@ impl GatewayState {
             session_bridge,
             confirmations: workspaces::Ledger::default(),
             settings: std::sync::OnceLock::new(),
+            directory_fs: std::sync::OnceLock::new(),
             settings_write_fault: settings::SettingsWriteFault::default(),
             artifacts: std::sync::OnceLock::new(),
             delegate: std::sync::OnceLock::new(),
@@ -1141,6 +1156,12 @@ impl GatewayState {
 
     fn settings(&self) -> Option<&koru_settings::SettingsAuthority> {
         self.settings.get()
+    }
+
+    /// Install the desktop filesystem adapter once, before serving. Hosts
+    /// without this port cannot advertise or perform local directory access.
+    pub fn set_directory_fs(&self, port: Arc<dyn directory_roots::DirectoryFs>) -> bool {
+        self.directory_fs.set(port).is_ok()
     }
 
     /// Hand the Artifact Store down once, before serving. Returns whether it
@@ -1301,6 +1322,9 @@ impl GatewayState {
 
     pub fn public_capabilities(&self) -> Vec<String> {
         let mut capabilities = vec!["store".into(), "api-docs".into(), "asyncapi".into()];
+        if self.directory_fs.get().is_some() {
+            capabilities.push(koru_api_wire::directory_roots::CAPABILITY.into());
+        }
         if self.events.is_some() {
             capabilities.push("events".into());
         }
@@ -1410,6 +1434,7 @@ pub fn router(state: Arc<GatewayState>) -> Router {
         // is this process's own, and falling through to the Store would answer
         // a misleading 404 for a route that exists.
         .merge(settings::router())
+        .merge(directory_roots::router())
         // Also ahead of it, and inside the Store's own `/v1/workspaces` prefix
         // on purpose: this is the operation the Store's removal routes exist
         // underneath, and a caller that finds it beside them is a caller that
@@ -2018,6 +2043,20 @@ fn store_caller(principal: &GatewayPrincipal) -> koru_store_api::auth::Caller {
     {
         scopes.push(koru_store_core::model::Scope::MigrateWorkspaces);
     }
+    for (name, scope) in [
+        (
+            DIRECTORY_READ_SCOPE,
+            koru_store_core::model::Scope::ReadDirectoryRoots,
+        ),
+        (
+            DIRECTORY_WRITE_SCOPE,
+            koru_store_core::model::Scope::EditDirectoryRoots,
+        ),
+    ] {
+        if principal.scopes.iter().any(|held| held == name) {
+            scopes.push(scope);
+        }
+    }
     koru_store_api::auth::Caller {
         label: principal.label.clone(),
         scopes,
@@ -2134,6 +2173,7 @@ pub fn public_openapi() -> serde_json::Value {
     schedules::extend_openapi(&mut document);
     run_mcp::extend_openapi(&mut document);
     settings::extend_openapi(&mut document);
+    directory_roots::extend_openapi(&mut document);
     workspaces::extend_openapi(&mut document);
     let paths = document["paths"]
         .as_object_mut()
@@ -2268,6 +2308,9 @@ pub fn public_asyncapi_viewer() -> &'static str {
 pub fn markdown_reference() -> String {
     let mut output =
         String::from("# Koru API reference\n\nGenerated from the route catalog. Do not edit.\n\n");
+    for route in directory_roots::ROUTES {
+        output.push_str(&format!("## {} `{}`\n\n{}\n\nRequires explicitly requested `{}` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.\n\n", route.method, route.path, route.summary, route.scope));
+    }
     output.push_str("## POST `/v1/search`\n\nSearch Store content and finalized AI chats concurrently, retaining typed source identity and partial-failure status.\n\nReturns: A deterministic federated result page and source statuses.\n\n");
     output.push_str("## POST `/v1/store/search`\n\nSearch only Store content through the public gateway.\n\nReturns: The Store search response.\n\n");
     output.push_str("## GET `/v1/store/status`\n\nRead the Store's own fine-grained capability list through the public gateway.\n\nReturns: The Store status response.\n\n");

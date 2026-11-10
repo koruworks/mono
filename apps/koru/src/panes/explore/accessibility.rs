@@ -156,6 +156,12 @@ impl ExploreView {
             children.push(self.tree_semantics(cx));
         }
         children.extend(self.footer_semantics(cx));
+        if self.directory_tree.enabled {
+            children.push(
+                self.directory_tree
+                    .semantics(cx, self.directory_band(cx.area)),
+            );
+        }
         children.extend(self.popover_semantics(cx));
         SemanticNode::new(cx.surface(EXPLORE, parts::COLUMN), Role::Group)
             .with_label(t(cx.lang, Key::A11yNavigator))
@@ -174,6 +180,7 @@ impl ExploreView {
     /// reader asks for a rectangle when it wants one rather than being told;
     /// rebuilding the tree for it is the per-frame cost §7.3 forbids.
     pub(crate) fn revise(&self, rev: &mut Revision) {
+        self.directory_tree.revise(rev);
         let rail = self.rail_model();
         for item in rail.workspaces.iter().chain(&rail.views).chain(&rail.foot) {
             let key = crate::panes::sidebar::rail_elements::key(item.hit);
@@ -299,6 +306,9 @@ impl ExploreView {
                 None => cx.surface(POPOVER, parts::POPOVER),
             });
         }
+        if let Some(focus) = self.directory_tree.accessible_focus(cx) {
+            return Some(focus);
+        }
         if self.showing_tasks() {
             return self.rail.queue_focus_occurrence(cx);
         }
@@ -328,6 +338,12 @@ impl ExploreView {
         }
         if area.w <= 0.0 {
             return None;
+        }
+        if let Some(action) =
+            self.directory_tree
+                .accessibility_action(target, action, self.directory_band(area))
+        {
+            return Some(action.map(Outcome::Directory).unwrap_or(Outcome::Consumed));
         }
         if let Some(outcome) = self.chrome_accessibility_action(target, action, area) {
             return Some(outcome);

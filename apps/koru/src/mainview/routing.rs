@@ -215,7 +215,9 @@ impl MainView {
             Layer::Updates => self.updates_modal,
             Layer::UpdateNewer => self.update_newer_modal_open(),
             Layer::Confirm => {
-                self.confirm.is_some() || self.workspace_controller.borrow().is_confirming()
+                self.directory_ui.modal()
+                    || self.confirm.is_some()
+                    || self.workspace_controller.borrow().is_confirming()
             }
             Layer::NewDocument => self.new_document.is_some(),
             Layer::Snapshot => self.snapshot_prompt.is_some(),
@@ -279,6 +281,9 @@ impl MainView {
             return blockers.editable();
         }
         if self.profile_wait_visible() {
+            return EditableTarget::None;
+        }
+        if self.explore.directory_tree.has_focus() {
             return EditableTarget::None;
         }
         // The AI composer, which sits below every chord and above the tab — the

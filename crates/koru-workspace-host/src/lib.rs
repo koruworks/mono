@@ -37,6 +37,7 @@ mod clipboard_markdown;
 mod clipboard_rtf;
 pub mod diagram;
 pub mod dialogs;
+pub mod directory_roots;
 pub mod environment;
 pub mod events_host;
 pub mod export;
@@ -746,6 +747,38 @@ pub trait View {
     /// The answer to a Composer This computer file or folder picker.
     fn ai_computer_path_chosen(&mut self, _chosen: std::path::PathBuf) -> bool {
         false
+    }
+
+    /// An explicit file/directory launch. Return true only after retaining the
+    /// intent; false leaves it queued until the workspace UI is ready.
+    fn directory_path_requested(&mut self, _path: std::path::PathBuf) -> bool {
+        false
+    }
+
+    /// A folder explicitly chosen for attachment, with no indexing yet.
+    fn directory_root_chosen(&mut self, _path: std::path::PathBuf) -> bool {
+        false
+    }
+
+    fn directory_workspace_created(
+        &mut self,
+        _intent: u64,
+        _workspace: Result<WorkspaceId, String>,
+        _path: std::path::PathBuf,
+    ) -> bool {
+        false
+    }
+
+    /// Correlated directory navigation completion. Return false only when a
+    /// replacement view is busy and the host should retain this delivery.
+    fn directory_navigation_finished(
+        &mut self,
+        _origin: uuid::Uuid,
+        _intent: u64,
+        _path: std::path::PathBuf,
+        _result: Result<(), String>,
+    ) -> bool {
+        true
     }
 
     /// A correlated Files import for a chat's Add to workspace choice.
@@ -2559,6 +2592,20 @@ pub enum PaneRequest {
     OpenInNewWindow(WorkspaceId),
     /// Make one after the window has collected a non-empty name.
     NewWorkspace(String),
+    /// Create through the ordinary Store path, then return its stable identity
+    /// for a separately acknowledged local root attachment.
+    CreateWorkspaceForDirectory {
+        intent: u64,
+        name: String,
+        path: std::path::PathBuf,
+    },
+    NavigateForDirectory {
+        origin: uuid::Uuid,
+        intent: u64,
+        path: std::path::PathBuf,
+        profile: koru_core::ProfileId,
+        workspace: WorkspaceId,
+    },
     /// Make one in another Profile, then switch this window to it there.
     /// The profile switcher can show any Profile's workspaces, so its
     /// *New workspace* row may name one that is not open.
@@ -2777,6 +2824,12 @@ pub enum PaneRequest {
         title: String,
         folder: bool,
     },
+    /// Choose a local root with the shared native folder dialog. Cancellation
+    /// makes no registry change and delivers no callback.
+    ChooseDirectoryRoot {
+        title: String,
+        start: Option<std::path::PathBuf>,
+    },
     ImportAiWorkspaceFile {
         op: uuid::Uuid,
         workspace: koru_core::WorkspaceId,
@@ -2991,6 +3044,8 @@ impl PaneRequest {
             Self::Switch(..) => "request.switch_workspace",
             Self::OpenInNewWindow(..) => "request.new_window",
             Self::NewWorkspace { .. } => "request.new_workspace",
+            Self::CreateWorkspaceForDirectory { .. } => "request.create_workspace_for_directory",
+            Self::NavigateForDirectory { .. } => "request.navigate_for_directory",
             Self::NewWorkspaceIn(..) => "request.new_workspace_in",
             Self::CreateDocument { .. } => "request.create_document",
             Self::RenameDocument { .. } => "request.rename_document",
@@ -3019,6 +3074,7 @@ impl PaneRequest {
             Self::ChooseRecordingPath { .. } => "request.choose_recording_path",
             Self::ChooseAiChatFolder { .. } => "request.choose_ai_chat_folder",
             Self::ChooseAiComputer { .. } => "request.choose_ai_computer",
+            Self::ChooseDirectoryRoot { .. } => "request.choose_directory_root",
             Self::ImportAiWorkspaceFile { .. } => "request.import_ai_workspace_file",
             Self::RenameWorkspace(..) => "request.rename_workspace",
             Self::SetWorkspaceIcon { .. } => "request.workspace_icon",
@@ -3567,6 +3623,17 @@ pub trait Host {
     /// This is the same rule the tray's *Restore* path already follows. The
     /// listener only sets a flag and wakes; the shell does the showing.
     fn take_activation_focus(&self) -> bool {
+        false
+    }
+
+    /// Lossless absolute paths delivered by another application invocation.
+    fn take_directory_paths(&self) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+
+    /// Only hosts with a workspace/root chooser may accept positional paths.
+    /// Other products reject the intent before opening their normal content.
+    fn supports_directory_paths(&self) -> bool {
         false
     }
 

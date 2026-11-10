@@ -24,6 +24,7 @@
 //!   `apps/koru-agent/tests/gateway_host_parity.rs` is what fails if that
 //!   changes.
 
+mod directory_fs;
 mod settings;
 
 use std::path::Path;
@@ -230,6 +231,7 @@ pub(crate) fn open(
     report_settings_fault(settings_fault);
 
     settings::install_authority(&config.channel_root, &state);
+    state.set_directory_fs(Arc::new(directory_fs::NativeDirectoryFs));
 
     Ok(Composition {
         state,

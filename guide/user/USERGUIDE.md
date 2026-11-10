@@ -1798,6 +1798,11 @@ second
 notification-area icon. The plain ✕ still quits. Your work is saved on the
 way in, so a machine shut down overnight loses nothing.
 
+Store backups contain Koru documents and imported files. Attached local folders
+and their original files stay outside the backup. After restoring a full Store
+backup, add those folders again on this device; the previous Store is preserved
+by the restore operation.
+
 **Which build is this?** *About Koru* holds one row naming it — *Koru 0.4.0 ·
 build 214* — and clicking it opens that exact version's release-notes page.
 A build nobody published has no page, so its row is greyed and does nothing;
@@ -5758,6 +5763,25 @@ A **profile** is you — personal, work, or school. A **workspace** is a place t
 put things, and a profile has as many as you like. Both are held by the Koru
 Store, not by a folder you chose — see
 [Where your work is kept](#where-your-work-is-kept).
+
+On Windows, **Local folders** in Explore can show an existing folder alongside
+your Koru documents. Run `koru .` in the folder, using the full executable path
+if Koru is not on PATH, or choose **Add folder**. Choose an existing workspace
+or create one named after the folder. A folder already attached to a workspace
+opens that workspace; a subfolder reveals its place in the same tree.
+
+These are the original files on this device. Adding a folder does not import
+copies or sync its contents. The local tree stays below native content in every
+Explore view, with its own scrolling. It respects the folder's `.gitignore`
+rules and hides dot-prefixed files and folders. Linked folders are shown as
+links and open in their app instead of being expanded. This initial development
+preview opens files in their associated app; the bounded editor follows in the
+next implementation checkpoint.
+
+If you open a file outside attached folders, Koru offers to add its containing
+folder and explains that its included siblings become browsable. Cancel leaves
+the folder unattached. A trashed workspace's binding offers **Restore** or
+**Use elsewhere**; neither action deletes files from the folder.
 
 **The top of the pane is two buttons onto one switcher.** Your avatar answers
 for *who*; the workspace name beside it answers for *where*. The switcher has

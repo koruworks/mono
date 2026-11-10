@@ -12,6 +12,7 @@
 //! happened rather than reaching into the container.
 
 pub mod context;
+pub mod directory_tree;
 pub mod explore;
 pub mod fold;
 pub mod home;
@@ -52,6 +53,7 @@ pub enum DropTarget {
 /// things are, not what they mean.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Outcome {
+    Directory(directory_tree::Action),
     /// Not ours. The press belongs to whatever is underneath — usually the
     /// active view.
     Ignored,

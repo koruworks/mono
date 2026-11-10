@@ -2384,6 +2384,10 @@ impl View for ManagerView {
         fn recording_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
         fn ai_chat_folder_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
         fn ai_computer_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
+        fn directory_path_requested(&mut self, path: std::path::PathBuf) -> bool;
+        fn directory_root_chosen(&mut self, path: std::path::PathBuf) -> bool;
+        fn directory_workspace_created(&mut self, intent:u64, workspace: Result<koru_core::WorkspaceId, String>, path: std::path::PathBuf) -> bool;
+        fn directory_navigation_finished(&mut self, origin:uuid::Uuid, intent:u64, path:std::path::PathBuf, result:Result<(),String>) -> bool;
         fn ai_workspace_file_imported(
             &mut self,
             op: uuid::Uuid,

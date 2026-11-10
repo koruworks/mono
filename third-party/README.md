@@ -12,7 +12,8 @@ because it can be fetched. What is committed is what Koru adds:
 The manifest has two kinds of entry:
 
 - **`crate`**: a crates.io release that Koru changes. `onenote_parser` 2.0.0,
-  `sherpa-onnx` / `sherpa-onnx-sys` 1.13.6, and `merman-render` 0.9.0. Each is
+  `sherpa-onnx` / `sherpa-onnx-sys` 1.13.6, `merman-render` 0.9.0, and
+  `parley` 0.11.1 ([CRLF patch notes](patches/parley.md)). Each is
   placed, patched, in `third-party/crates/<name>/`, and the workspace
   `Cargo.toml` names it there by path (`onenote_parser`) or through
   `[patch.crates-io]` (the sherpa-onnx pair and `merman-render`).
@@ -90,7 +91,7 @@ jar's sha256 must equal the one Gradle publishes beside the release
 
 Each crate keeps its own license, which its `.crate` carries:
 `onenote_parser` is MPL-2.0, the sherpa-onnx crates are Apache-2.0 and
-`merman-render` is MIT OR Apache-2.0. Koru's patches are under the license of
+`merman-render` and `parley` are MIT OR Apache-2.0. Koru's patches are under the license of
 the code they change. The grammar and the
 Gradle wrapper are Apache-2.0. The license texts that ship in every package are
 in `crates/koru-release/licences/`;
