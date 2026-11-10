@@ -82,13 +82,23 @@ fn wait_until(what: &str, deadline: Duration, mut done: impl FnMut() -> bool) {
 
 fn kill_pid(pid: u32) {
     #[cfg(windows)]
-    let _ = Command::new("taskkill")
+    let output = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/F"])
         .output();
     #[cfg(not(windows))]
-    let _ = Command::new("kill")
+    let output = Command::new("kill")
         .args(["-KILL", &pid.to_string()])
         .output();
+    let output = output.unwrap_or_else(|error| {
+        panic!("could not run the kill command for fixture PID {pid}: {error}")
+    });
+    assert!(
+        output.status.success(),
+        "kill command for fixture PID {pid} failed: status={}\nstdout={}\nstderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
 }
 
 /// The checked-in Codex app-server fixture on a directory a host can be
