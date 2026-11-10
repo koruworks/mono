@@ -8,6 +8,51 @@ pub struct GovernanceProjection {
     pub members: BTreeMap<ProfileId, (Generation, Option<FactId>, Option<Role>)>,
     pub outcomes: BTreeMap<FactId, Outcome>,
     pub order: Vec<FactId>,
+    /// Instances with at least one applied Issue or Cancel. Format 1/2
+    /// governance can carry none, so this is always empty there.
+    pub invitations: BTreeMap<AdmissionInvitationId, InvitationState>,
+}
+
+/// One applied (causal-basis authorized) invitation definition.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IssuedInvitation {
+    pub fact: FactId,
+    pub issuer: Actor,
+    pub issuer_generation: Generation,
+    pub policy: InvitationPolicy,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvitationState {
+    /// Every applied definition; two or more is a retained conflict.
+    pub issued: Vec<IssuedInvitation>,
+    pub cancelled: bool,
+    /// The reducer's new-redemption answer at this cut, not a durable result.
+    pub redeemable: std::result::Result<FactId, koru_collab_governance::Refusal>,
+}
+
+impl GovernanceProjection {
+    /// The single eligible definition with its issuer still an Owner of the
+    /// exact generation at this cut. Exact replay never asks this question.
+    pub fn redeemable(
+        &self,
+        instance: AdmissionInvitationId,
+    ) -> std::result::Result<&IssuedInvitation, koru_collab_governance::Refusal> {
+        let state = self
+            .invitations
+            .get(&instance)
+            .ok_or(koru_collab_governance::Refusal::InvitationUnknown)?;
+        let fact = state.redeemable?;
+        state
+            .issued
+            .iter()
+            .find(|issued| issued.fact == fact)
+            .ok_or(koru_collab_governance::Refusal::InvitationUnknown)
+    }
+    /// Current active role, if any. A tombstone keeps its generation.
+    pub fn active_role(&self, profile: ProfileId) -> Option<Role> {
+        self.members.get(&profile).and_then(|member| member.2)
+    }
 }
 
 impl Governance {
@@ -17,6 +62,7 @@ impl Governance {
         let facts = self.facts()?;
         let mut profiles = BTreeSet::from([genesis.body.basis.actor.profile]);
         let mut ids: BTreeSet<_> = facts.keys().copied().collect();
+        let mut invitations = BTreeSet::new();
         for fact in facts.values() {
             profiles.insert(fact.body.actor.profile);
             ids.extend(&fact.body.dependencies);
@@ -37,8 +83,22 @@ impl Governance {
                 }
                 Action::Leave { expected } => include_expected(&mut ids, Some(expected)),
                 Action::SetAppearance(_) => {}
+                Action::Issue(ref policy) => {
+                    invitations.insert(policy.instance);
+                }
+                Action::Cancel { invitation } => {
+                    invitations.insert(invitation);
+                }
             }
         }
+        let invitations: Vec<_> = invitations.into_iter().collect();
+        let iid = |id: AdmissionInvitationId| {
+            model::Invitation(
+                invitations
+                    .binary_search(&id)
+                    .expect("interned invitation reference") as u64,
+            )
+        };
         // Lossless, order-preserving local interning. Include every reference,
         // including unknown dependencies; never persist these temporary ranks.
         let profiles: Vec<_> = profiles.into_iter().collect();
@@ -91,6 +151,16 @@ impl Governance {
                     Action::SetAppearance(_) => {
                         (fact.body.actor.profile, None, model::Action::SetAppearance)
                     }
+                    Action::Issue(policy) => (
+                        fact.body.actor.profile,
+                        None,
+                        model::Action::Issue(iid(policy.instance)),
+                    ),
+                    Action::Cancel { invitation } => (
+                        fact.body.actor.profile,
+                        None,
+                        model::Action::Cancel(iid(*invitation)),
+                    ),
                 };
                 model::Fact {
                     id: fid(*id),
@@ -108,6 +178,30 @@ impl Governance {
                 .map_err(|_| refusal())?
                 .project(&inputs)
                 .map_err(|_| refusal())?;
+        let mut states = BTreeMap::new();
+        for (symbol, state) in &result.invitations {
+            let mut issued = Vec::new();
+            for fact in state.issued.keys() {
+                let signed = &facts[&ids[fact.0 as usize]];
+                let Action::Issue(policy) = &signed.body.action else {
+                    return Err(refusal());
+                };
+                issued.push(IssuedInvitation {
+                    fact: ids[fact.0 as usize],
+                    issuer: signed.body.actor.clone(),
+                    issuer_generation: signed.body.issuer_generation,
+                    policy: policy.clone(),
+                });
+            }
+            states.insert(
+                invitations[symbol.0 as usize],
+                InvitationState {
+                    issued,
+                    cancelled: !state.cancelled.is_empty(),
+                    redeemable: result.redeemable(*symbol).map(|fact| ids[fact.0 as usize]),
+                },
+            );
+        }
         let mut appearance = genesis.body.appearance;
         for id in &result.order {
             if result.outcomes[id] == model::Outcome::Applied {
@@ -170,6 +264,7 @@ impl Governance {
                 .into_iter()
                 .map(|id| ids[id.0 as usize])
                 .collect(),
+            invitations: states,
         })
     }
 }
@@ -185,7 +280,7 @@ fn include_expected(ids: &mut BTreeSet<FactId>, expected: Option<Expected>) {
         ids.extend(expected.predecessor);
     }
 }
-fn to_role(role: Role) -> model::Role {
+pub(super) fn to_role(role: Role) -> model::Role {
     match role {
         Role::Owner => model::Role::Owner,
         Role::Editor => model::Role::Editor,

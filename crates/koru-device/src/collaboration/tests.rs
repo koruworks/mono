@@ -32,6 +32,7 @@ fn fixed_genesis_ed25519_known_answer() {
     };
     let body = GenesisBody {
         initial_attachments: None,
+        invitations: None,
         basis: ActivationBasis {
             workspace,
             authority_id: [9; 32],
@@ -141,6 +142,47 @@ fn sealed_genesis_v2_has_independent_ed25519_known_answer() {
 }
 
 #[test]
+fn invitation_genesis_v3_has_independent_ed25519_known_answer() {
+    // Literal bytes and signature independently produced with Python
+    // cryptography Ed25519, seed [7;32], over the v3 domain and this literal.
+    let literal = r#"{"basis":{"workspace":"00000000-0000-0000-0000-00000000000a","authority_id":[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9],"actor":{"profile":"00000000-0000-0000-0000-000000000001","device":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"binding":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}},"request_id":[8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8],"manifest":"00000000-0000-0000-0000-00000000000b","governance":"00000000-0000-0000-0000-00000000000c","manifest_version":[91,91,50,44,49,93,44,91,49,49,44,51,93,93],"appearance":{"name":"Original","icon":null,"color":null},"initial_attachments":{"mode":"current_state_with_trash_v1","digest":[17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17],"resources":2,"hashes":1},"invitations":{"version":1}}"#;
+    let body: GenesisBody = serde_json::from_str(literal).unwrap();
+    assert_eq!(body.governance_format(), 3);
+    let expected = [
+        b"koru:workspace-governance:genesis:v3\0".as_slice(),
+        literal.as_bytes(),
+    ]
+    .concat();
+    assert_eq!(SignedGenesis::signing_bytes(&body).unwrap(), expected);
+    let key = DeviceSigningKey::from_secret_bytes([7; 32]);
+    let bindings = Bindings {
+        workspace: body.basis.workspace,
+        actor: body.basis.actor.clone(),
+        key: key.public_key(),
+        active: Cell::new(true),
+    };
+    let verifier = Verifier {
+        bindings: &bindings,
+    };
+    let signed = sign_genesis(body, &key, &verifier).unwrap();
+    let encoded: String = signed
+        .signature
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        encoded,
+        "41a6945df1a6e44f27dca684e1d6496377431e2647961df581616fb16d58b76016c66115a391527fa11f1cb9ad6981db58b287a6768f368f759868e2b3698606"
+    );
+    let unit = Governance::create(&signed, 7, &verifier).unwrap();
+    unit.verify(&verifier).unwrap();
+    // The v3 signature cannot stand in for the same body without its marker.
+    let mut downgraded = signed.clone();
+    downgraded.body.invitations = None;
+    assert!(Governance::create(&downgraded, 7, &verifier).is_err());
+}
+
+#[test]
 fn historical_evidence_survives_revocation_but_current_signing_does_not() {
     let key = DeviceSigningKey::from_secret_bytes([7; 32]);
     let workspace = WorkspaceId::new();
@@ -160,6 +202,7 @@ fn historical_evidence_survives_revocation_but_current_signing_does_not() {
     };
     let body = GenesisBody {
         initial_attachments: None,
+        invitations: None,
         basis: ActivationBasis {
             workspace,
             actor,

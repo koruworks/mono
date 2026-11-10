@@ -12,6 +12,8 @@ struct Scope {
     workspace: WorkspaceId,
     governance: DocumentId,
     genesis: FactId,
+    /// Fixed by the immutable genesis, never by a header write.
+    invitations: bool,
 }
 
 impl UnitAddress for Scope {
@@ -37,6 +39,7 @@ impl UnitAddress for Scope {
             || genesis.id()? != self.genesis
             || genesis.signature.len() != 64
             || genesis.body.manifest == self.governance
+            || genesis.body.issues_invitations() != self.invitations
         {
             return Err(refusal());
         }
@@ -115,8 +118,14 @@ impl Scope {
         {
             return Err(refusal());
         }
-        if let Action::SetAppearance(appearance) = &fact.body.action {
-            appearance.validate()?;
+        // Formats 1 and 2 stay readable but can never carry invitation policy.
+        if fact.body.action.is_invitation_policy() && !self.invitations {
+            return Err(refusal());
+        }
+        match &fact.body.action {
+            Action::SetAppearance(appearance) => appearance.validate()?,
+            Action::Issue(policy) => policy.validate()?,
+            _ => {}
         }
         Ok(())
     }
@@ -138,6 +147,7 @@ impl Governance {
             workspace: genesis.body.basis.workspace,
             governance: genesis.body.governance,
             genesis: genesis.id()?,
+            invitations: genesis.body.issues_invitations(),
         };
         let inner = UnitDoc::fresh(scope, |doc| {
             doc.set_peer_id(peer).map_err(|_| refusal())?;
@@ -184,6 +194,7 @@ impl Governance {
             workspace: receipt.genesis.body.basis.workspace,
             governance: receipt.genesis.body.governance,
             genesis: receipt.genesis_id,
+            invitations: receipt.genesis.body.issues_invitations(),
         };
         let result = Self {
             inner: UnitDoc::load(bytes, scope)?,

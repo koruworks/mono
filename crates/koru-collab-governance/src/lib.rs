@@ -15,6 +15,11 @@ pub struct Profile(pub u64);
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct FactId(pub u64);
 
+/// Finite-model symbol for one signed invitation instance. Never a bearer
+/// token, wire identifier or claim slot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct Invitation(pub u64);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Role {
     Viewer,
@@ -50,6 +55,12 @@ pub enum Action {
     /// Owner-only nonmembership action. Payload and appearance projection live
     /// with the production domain; this never advances a member predecessor.
     SetAppearance,
+    /// Owner-only invitation policy. Authorized at the causal basis only; it
+    /// never advances a member predecessor or generation. Redemption also
+    /// requires the issuer's exact generation to be an Owner at the current cut.
+    Issue(Invitation),
+    /// Owner-only, terminal for the instance. Not a membership change.
+    Cancel(Invitation),
     Grant(Role),
     SetRole(Role),
     Remove,
@@ -79,6 +90,10 @@ pub enum Refusal {
     TargetAlreadyActive,
     TargetInactive,
     LastOwner,
+    InvitationUnknown,
+    /// More than one distinct basis-authorized definition of one instance.
+    InvitationConflict,
+    InvitationCancelled,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -97,6 +112,54 @@ pub struct Projection {
     pub outcomes: BTreeMap<FactId, Outcome>,
     /// Dependency-ready deterministic traversal, including refused facts.
     pub order: Vec<FactId>,
+    /// Derived from applied Issue/Cancel facts only; independent of traversal
+    /// order because neither action depends on another policy action.
+    pub invitations: BTreeMap<Invitation, InvitationState>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct InvitationState {
+    /// Every basis-authorized Issue fact for this instance, with its issuer and
+    /// that issuer's membership generation. Both records of a conflict remain.
+    pub issued: BTreeMap<FactId, (Profile, Generation)>,
+    /// Every basis-authorized Cancel. Any one is terminal for the instance.
+    pub cancelled: BTreeSet<FactId>,
+}
+
+impl Projection {
+    /// New-redemption eligibility at this projection's cut. Exact replay of an
+    /// already durable result never asks this question again.
+    pub fn redeemable(&self, invitation: Invitation) -> Result<FactId, Refusal> {
+        let state = self
+            .invitations
+            .get(&invitation)
+            .ok_or(Refusal::InvitationUnknown)?;
+        if !state.cancelled.is_empty() {
+            return Err(Refusal::InvitationCancelled);
+        }
+        let mut issued = state.issued.iter();
+        let (fact, (issuer, generation)) = issued.next().ok_or(Refusal::InvitationUnknown)?;
+        if issued.next().is_some() {
+            return Err(Refusal::InvitationConflict);
+        }
+        let member = self.members.get(issuer).ok_or(Refusal::IssuerInactive)?;
+        if member.generation != *generation {
+            return Err(Refusal::IssuerGeneration);
+        }
+        match member.role {
+            None => Err(Refusal::IssuerInactive),
+            Some(role) if can_manage_invitations(role) => Ok(*fact),
+            Some(_) => Err(Refusal::OwnerRequired),
+        }
+    }
+}
+
+/// THE single capability rule for invitations: who may issue, cancel, keep an
+/// issued invitation redeemable, or sign the admission fact it redeems. Every
+/// layer asks this function; none compares a role inline. Storage and the
+/// atomic commit are role-agnostic.
+pub fn can_manage_invitations(role: Role) -> bool {
+    role == Role::Owner
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -202,7 +265,9 @@ impl Model {
                     .get(&fact.target)
                     .and_then(|member| member.role)
                     .is_some_and(|old| role < old),
-                Action::Grant(_) | Action::SetAppearance => false,
+                Action::Grant(_) | Action::SetAppearance | Action::Issue(_) | Action::Cancel(_) => {
+                    false
+                }
             };
             bases.insert(
                 id,
@@ -228,6 +293,7 @@ impl Model {
             members: self.initial.clone(),
             outcomes: BTreeMap::new(),
             order: Vec::new(),
+            invitations: BTreeMap::new(),
         };
         let mut remaining = included.clone();
         while !remaining.is_empty() {
@@ -244,6 +310,18 @@ impl Model {
             let fact = index[&id];
             let outcome = if let Err(reason) = bases[&id].outcome {
                 Outcome::RejectedAtBasis(reason)
+            } else if let Action::Issue(invitation) | Action::Cancel(invitation) = fact.action {
+                // Causal-basis authorization only. Current issuer standing is
+                // a redemption question, so a demoted issuer can requalify.
+                let state = result.invitations.entry(invitation).or_default();
+                if matches!(fact.action, Action::Issue(_)) {
+                    state
+                        .issued
+                        .insert(fact.id, (fact.issuer, fact.issuer_generation));
+                } else {
+                    state.cancelled.insert(fact.id);
+                }
+                Outcome::Applied
             } else if let Err(reason) = check(&result.members, fact) {
                 Outcome::RejectedAtProjection(reason)
             } else {
@@ -300,6 +378,13 @@ fn check(members: &Members, fact: &Fact) -> Result<(), Refusal> {
         return Err(Refusal::IssuerGeneration);
     }
     let issuer_role = issuer.role.ok_or(Refusal::IssuerInactive)?;
+    if let Action::Issue(_) | Action::Cancel(_) = fact.action {
+        return if can_manage_invitations(issuer_role) {
+            Ok(())
+        } else {
+            Err(Refusal::OwnerRequired)
+        };
+    }
     if fact.action == Action::Leave {
         if fact.issuer != fact.target {
             return Err(Refusal::LeaveOtherMember);
@@ -322,7 +407,9 @@ fn check(members: &Members, fact: &Fact) -> Result<(), Refusal> {
     }
     let old_role = target.and_then(|member| member.role);
     let new_role = match fact.action {
-        Action::SetAppearance => unreachable!("handled before membership checks"),
+        Action::SetAppearance | Action::Issue(_) | Action::Cancel(_) => {
+            unreachable!("handled before membership checks")
+        }
         Action::Grant(role) => {
             if old_role.is_some() {
                 return Err(Refusal::TargetAlreadyActive);
@@ -356,7 +443,10 @@ fn check(members: &Members, fact: &Fact) -> Result<(), Refusal> {
 }
 
 fn apply(members: &mut Members, fact: &Fact) {
-    if fact.action == Action::SetAppearance {
+    if matches!(
+        fact.action,
+        Action::SetAppearance | Action::Issue(_) | Action::Cancel(_)
+    ) {
         return;
     }
     let generation = match fact.action {
@@ -364,7 +454,9 @@ fn apply(members: &mut Members, fact: &Fact) {
         _ => members[&fact.target].generation,
     };
     let role = match fact.action {
-        Action::SetAppearance => unreachable!("handled before membership mutation"),
+        Action::SetAppearance | Action::Issue(_) | Action::Cancel(_) => {
+            unreachable!("handled before membership mutation")
+        }
         Action::Grant(role) | Action::SetRole(role) => Some(role),
         Action::Remove | Action::Leave => None,
     };

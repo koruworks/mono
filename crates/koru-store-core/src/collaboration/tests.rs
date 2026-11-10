@@ -49,6 +49,7 @@ fn appearance(name: &str) -> Appearance {
 fn genesis() -> SignedGenesis {
     let body = GenesisBody {
         initial_attachments: None,
+        invitations: None,
         basis: ActivationBasis {
             workspace: WorkspaceId::from_uuid(uuid::Uuid::from_u128(10)),
             authority_id: [9; 32],
@@ -549,4 +550,336 @@ fn staged_pending_and_foreign_snapshots_leave_held_authority_unchanged() {
             .is_err()
     );
     assert!(held.facts().unwrap().is_empty());
+}
+
+fn sealed(mut g: SignedGenesis, invitations: bool) -> SignedGenesis {
+    g.body.manifest_version = b"[]".to_vec();
+    g.body.initial_attachments = Some(crate::shared_blobs::Commitment {
+        mode: crate::shared_blobs::CutMode::CurrentStateWithTrashV1,
+        digest: FactId([5; 32]),
+        resources: 0,
+        hashes: 0,
+    });
+    g.body.invitations = invitations.then_some(InvitationRules::V1);
+    g.signature = signature(&SignedGenesis::signing_bytes(&g.body).unwrap());
+    g
+}
+fn policy(instance: u128) -> InvitationPolicy {
+    InvitationPolicy {
+        instance: AdmissionInvitationId::from_uuid(uuid::Uuid::from_u128(instance)),
+        mode: crate::admission::Mode::OneOff,
+        role: Role::Editor,
+        disclosure: Disclosure {
+            history: true,
+            trash: false,
+        },
+        expires_at_ms: 86_400_000,
+        secret_digest: [6; 32],
+        redeemer: Designation {
+            generation: 1,
+            transfer: AdmissionTransferId::from_uuid(uuid::Uuid::from_u128(77)),
+        },
+    }
+}
+
+#[test]
+fn invitation_genesis_v3_and_policy_fact_bytes_are_fixed_vectors() {
+    let g = sealed(genesis(), true);
+    assert_eq!(g.body.governance_format(), INVITATION_GOVERNANCE_FORMAT);
+    // Regression fingerprints of this codec; the Ed25519 known answer over
+    // the same literal lives with the device adapter. Intentional change
+    // needs a new domain version, never an edit here.
+    let literal = concat!(
+        "koru:workspace-governance:genesis:v3\0",
+        r#"{"basis":{"workspace":"00000000-0000-0000-0000-00000000000a","authority_id":[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9],"actor":{"profile":"00000000-0000-0000-0000-000000000001","device":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"binding":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}},"request_id":[8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8],"manifest":"00000000-0000-0000-0000-00000000000b","governance":"00000000-0000-0000-0000-00000000000c","manifest_version":[91,93],"appearance":{"name":"Original","icon":null,"color":null},"initial_attachments":{"mode":"current_state_with_trash_v1","digest":[5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5],"resources":0,"hashes":0},"invitations":{"version":1}}"#
+    );
+    assert_eq!(
+        SignedGenesis::signing_bytes(&g.body).unwrap(),
+        literal.as_bytes()
+    );
+    assert_eq!(
+        g.id().unwrap().key(),
+        blake3::hash(literal.as_bytes()).to_hex().to_string()
+    );
+    let issue = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::Issue(policy(30)),
+    );
+    let fact_literal = format!(
+        "koru:workspace-governance:fact:v1\0{}",
+        concat!(
+            r#"{"workspace":"00000000-0000-0000-0000-00000000000a","governance":"00000000-0000-0000-0000-00000000000c","genesis":GENESIS,"actor":{"profile":"00000000-0000-0000-0000-000000000001","device":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"binding":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]},"issuer_generation":"Initial","dependencies":[],"action":{"Issue":{"instance":"00000000-0000-0000-0000-00000000001e","mode":"OneOff","role":"Editor","disclosure":{"history":true,"trash":false},"expires_at_ms":86400000,"secret_digest":[6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6],"redeemer":{"generation":1,"transfer":"00000000-0000-0000-0000-00000000004d"}}}}"#
+        )
+        .replace(
+            "GENESIS",
+            &serde_json::to_string(&g.id().unwrap()).unwrap()
+        )
+    );
+    assert_eq!(
+        SignedFact::signing_bytes(&issue.body).unwrap(),
+        fact_literal.as_bytes()
+    );
+    let cancel = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[issue.id().unwrap()],
+        Action::Cancel {
+            invitation: policy(30).instance,
+        },
+    );
+    let encoded = serde_json::to_string(&cancel.body.action).unwrap();
+    assert_eq!(
+        encoded,
+        r#"{"Cancel":{"invitation":"00000000-0000-0000-0000-00000000001e"}}"#
+    );
+    // The unchanged legacy vectors keep their exact bytes alongside v3.
+    assert_eq!(
+        genesis().id().unwrap().key(),
+        "fcf8f2d7a2a1cda29220fa4255549585b3cfbadf26692ff89765cedb29955867"
+    );
+    // v3 needs the seal; an invitation marker alone is not a genesis shape.
+    let mut unsealed = genesis();
+    unsealed.body.invitations = Some(InvitationRules::V1);
+    assert!(SignedGenesis::signing_bytes(&unsealed.body).is_err());
+    let mut future = g.body.clone();
+    future.invitations = Some(InvitationRules { version: 2 });
+    assert!(SignedGenesis::signing_bytes(&future).is_err());
+}
+
+#[test]
+fn fresh_format_three_round_trips_issue_and_cancel_without_membership_steps() {
+    let g = sealed(genesis(), true);
+    let unit = Governance::create(&g, 7, &Evidence).unwrap();
+    let issue = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::Issue(policy(30)),
+    );
+    let unit = unit.with_fact(&issue, &Evidence).unwrap();
+    let reopened =
+        Governance::from_snapshot(&unit.snapshot().unwrap(), &receipt(&g), &Evidence).unwrap();
+    let projection = reopened.project(&Evidence).unwrap();
+    let issued = projection.redeemable(policy(30).instance).unwrap();
+    assert_eq!(issued.fact, issue.id().unwrap());
+    assert_eq!(issued.issuer, actor(1));
+    assert_eq!(issued.policy, policy(30));
+    assert_eq!(
+        projection.members[&actor(1).profile],
+        (Generation::Initial, None, Some(Role::Owner)),
+        "policy facts do not advance predecessor or generation"
+    );
+    let cancel = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[issue.id().unwrap()],
+        Action::Cancel {
+            invitation: policy(30).instance,
+        },
+    );
+    let projection = reopened
+        .with_fact(&cancel, &Evidence)
+        .unwrap()
+        .project(&Evidence)
+        .unwrap();
+    assert_eq!(
+        projection.redeemable(policy(30).instance).unwrap_err(),
+        koru_collab_governance::Refusal::InvitationCancelled
+    );
+    assert_eq!(
+        projection.members[&actor(1).profile],
+        (Generation::Initial, None, Some(Role::Owner))
+    );
+    let mut invalid = policy(31);
+    invalid.expires_at_ms = i64::MAX;
+    assert!(
+        SignedFact::signing_bytes(&FactBody {
+            action: Action::Issue(invalid),
+            ..issue.body.clone()
+        })
+        .is_err(),
+        "an invitation deadline is finite"
+    );
+}
+
+#[test]
+fn issuer_eligibility_and_conflicts_project_through_the_store_domain() {
+    let g = sealed(genesis(), true);
+    let mut unit = Governance::create(&g, 7, &Evidence).unwrap();
+    let grant = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::Grant {
+            target: actor(2).profile,
+            expected: None,
+            role: Role::Owner,
+        },
+    );
+    let gid = grant.id().unwrap();
+    let issue = fact(
+        &g,
+        actor(2),
+        Generation::Granted(gid),
+        &[gid],
+        Action::Issue(policy(40)),
+    );
+    let demote = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[issue.id().unwrap()],
+        Action::SetRole {
+            target: actor(2).profile,
+            expected: Expected {
+                generation: Generation::Granted(gid),
+                predecessor: Some(gid),
+            },
+            role: Role::Editor,
+        },
+    );
+    for f in [&grant, &issue, &demote] {
+        unit = unit.with_fact(f, &Evidence).unwrap();
+    }
+    assert_eq!(
+        unit.project(&Evidence)
+            .unwrap()
+            .redeemable(policy(40).instance)
+            .unwrap_err(),
+        koru_collab_governance::Refusal::OwnerRequired
+    );
+    let promote = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[demote.id().unwrap()],
+        Action::SetRole {
+            target: actor(2).profile,
+            expected: Expected {
+                generation: Generation::Granted(gid),
+                predecessor: Some(demote.id().unwrap()),
+            },
+            role: Role::Owner,
+        },
+    );
+    unit = unit.with_fact(&promote, &Evidence).unwrap();
+    assert!(
+        unit.project(&Evidence)
+            .unwrap()
+            .redeemable(policy(40).instance)
+            .is_ok(),
+        "same-generation re-promotion requalifies"
+    );
+    let mut changed = policy(40);
+    changed.mode = crate::admission::Mode::Open;
+    let conflict = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::Issue(changed),
+    );
+    let projection = unit
+        .with_fact(&conflict, &Evidence)
+        .unwrap()
+        .project(&Evidence)
+        .unwrap();
+    assert_eq!(
+        projection.redeemable(policy(40).instance).unwrap_err(),
+        koru_collab_governance::Refusal::InvitationConflict
+    );
+    assert_eq!(
+        projection.invitations[&policy(40).instance].issued.len(),
+        2,
+        "both signed definitions are retained"
+    );
+}
+
+#[test]
+fn formats_one_and_two_stay_readable_but_cannot_carry_invitation_policy() {
+    for g in [genesis(), sealed(genesis(), false)] {
+        let unit = Governance::create(&g, 7, &Evidence).unwrap();
+        let rename = fact(
+            &g,
+            actor(1),
+            Generation::Initial,
+            &[],
+            Action::SetAppearance(appearance("Still readable")),
+        );
+        let unit = unit.with_fact(&rename, &Evidence).unwrap();
+        let issue = fact(
+            &g,
+            actor(1),
+            Generation::Initial,
+            &[],
+            Action::Issue(policy(50)),
+        );
+        let cancel = fact(
+            &g,
+            actor(1),
+            Generation::Initial,
+            &[],
+            Action::Cancel {
+                invitation: policy(50).instance,
+            },
+        );
+        for f in [&issue, &cancel] {
+            assert!(unit.with_fact(f, &Evidence).is_err());
+            // Raw history carrying the fact refuses the whole unit.
+            let doc = raw(&unit);
+            doc.get_map("facts")
+                .insert(&f.id().unwrap().key(), serde_json::to_string(f).unwrap())
+                .unwrap();
+            doc.commit();
+            assert!(
+                Governance::from_snapshot(
+                    &doc.export(ExportMode::Snapshot).unwrap(),
+                    &receipt(&g),
+                    &Evidence
+                )
+                .is_err()
+            );
+        }
+        let reopened =
+            Governance::from_snapshot(&unit.snapshot().unwrap(), &receipt(&g), &Evidence).unwrap();
+        let projection = reopened.project(&Evidence).unwrap();
+        assert_eq!(projection.appearance.name, "Still readable");
+        assert!(projection.invitations.is_empty());
+        assert_ne!(
+            g.body.governance_format(),
+            INVITATION_GOVERNANCE_FORMAT,
+            "never rewritten to the invitation format"
+        );
+    }
+}
+
+#[test]
+fn header_rewrite_or_replacement_genesis_cannot_upgrade_or_downgrade_a_unit() {
+    let v2 = sealed(genesis(), false);
+    let v3 = sealed(genesis(), true);
+    for (held, other) in [(&v2, &v3), (&v3, &v2)] {
+        let unit = Governance::create(held, 7, &Evidence).unwrap();
+        for attack in 0..2 {
+            let doc = raw(&unit);
+            let meta = doc.get_map("meta");
+            if attack == 0 {
+                meta.insert("schema_version", other.body.governance_format())
+                    .unwrap();
+            } else {
+                meta.insert("genesis", serde_json::to_string(other).unwrap())
+                    .unwrap();
+            }
+            doc.commit();
+            let bytes = doc.export(ExportMode::Snapshot).unwrap();
+            assert!(Governance::from_snapshot(&bytes, &receipt(held), &Evidence).is_err());
+            assert!(Governance::from_snapshot(&bytes, &receipt(other), &Evidence).is_err());
+        }
+    }
 }

@@ -102,7 +102,8 @@ fn oracle(initial: &Members, facts: &[Fact]) -> (Members, BTreeSet<FactId>) {
     let mut members = initial.clone();
     let mut applied = BTreeSet::new();
     for fact in order {
-        if metadata[&fact.id].0 && allowed(&members, &fact) {
+        // Invitation policy is authorized at its causal basis only.
+        if metadata[&fact.id].0 && (policy(&fact) || allowed(&members, &fact)) {
             specification_transition(&mut members, &fact);
             applied.insert(fact.id);
         }
@@ -146,7 +147,7 @@ fn allowed(members: &Members, fact: &Fact) -> bool {
                 issuer.role == Some(Role::Owner)
             }
     });
-    if fact.action == Action::SetAppearance {
+    if fact.action == Action::SetAppearance || policy(fact) {
         return valid_issuer;
     }
     let expected = target.map(|target| Expected {
@@ -170,9 +171,13 @@ fn allowed(members: &Members, fact: &Fact) -> bool {
     valid_issuer && fact.expected == expected && valid_action && retains_owner
 }
 
+fn policy(fact: &Fact) -> bool {
+    matches!(fact.action, Action::Issue(_) | Action::Cancel(_))
+}
+
 fn specification_transition(members: &mut Members, fact: &Fact) {
     match fact.action {
-        Action::SetAppearance => {}
+        Action::SetAppearance | Action::Issue(_) | Action::Cancel(_) => {}
         Action::Grant(role) => {
             members.insert(
                 fact.target,
@@ -218,7 +223,7 @@ fn verify(model: &Model, facts: &[Fact]) -> Projection {
             let (basis, _) = oracle(model.initial(), &ancestor_facts(facts, fact));
             assert!(allowed(&basis, fact), "unauthorized basis: {fact:?}");
             assert!(
-                allowed(&members, fact),
+                policy(fact) || allowed(&members, fact),
                 "unauthorized current state: {fact:?}"
             );
             specification_transition(&mut members, fact);
@@ -667,4 +672,165 @@ fn finite_two_fact_role_and_admission_races_match_independent_specification() {
         }
     }
     assert_eq!(cases, 7 * 42 * 42 * 2);
+}
+
+const I: Invitation = Invitation(7);
+
+// Independent invitation eligibility from the oracle's applied set and final
+// members. It does not read Projection::invitations or call redeemable.
+fn oracle_redeemable(model: &Model, facts: &[Fact], invitation: Invitation) -> bool {
+    let (members, applied) = oracle(model.initial(), facts);
+    let applied: Vec<_> = facts
+        .iter()
+        .filter(|fact| applied.contains(&fact.id))
+        .collect();
+    let issues: Vec<_> = applied
+        .iter()
+        .filter(|fact| fact.action == Action::Issue(invitation))
+        .collect();
+    let cancelled = applied
+        .iter()
+        .any(|fact| fact.action == Action::Cancel(invitation));
+    !cancelled
+        && issues.len() == 1
+        && members.get(&issues[0].issuer).is_some_and(|member| {
+            member.generation == issues[0].issuer_generation && member.role == Some(Role::Owner)
+        })
+}
+
+fn verify_invitation(model: &Model, facts: &[Fact]) -> Projection {
+    let projection = verify(model, facts);
+    assert_eq!(
+        projection.redeemable(I).is_ok(),
+        oracle_redeemable(model, facts, I),
+        "facts: {facts:?}"
+    );
+    for arrival in permutations(facts) {
+        assert_eq!(
+            model.project(&arrival).unwrap().redeemable(I),
+            projection.redeemable(I)
+        );
+    }
+    projection
+}
+
+#[test]
+fn invitation_policy_matches_independent_oracle_across_issuer_loss_and_cancel() {
+    let model = model([Role::Owner, Role::Owner, Role::Editor]);
+    let others = [
+        fact(20, B, A, Action::Remove),
+        fact(20, B, A, Action::SetRole(Role::Editor)),
+        fact(20, B, B, Action::Cancel(I)),
+        fact(20, C, C, Action::Cancel(I)),
+        fact(20, A, A, Action::Leave),
+    ];
+    let mut schedules = 0;
+    for other in others {
+        for observes in [false, true] {
+            for issue_id in [10, 30] {
+                let issue = fact(issue_id, A, A, Action::Issue(I));
+                let mut other = other.clone();
+                if observes {
+                    other.dependencies.insert(FactId(issue_id));
+                }
+                verify_invitation(&model, &[issue, other]);
+                schedules += 1;
+            }
+        }
+    }
+    assert_eq!(schedules, 5 * 2 * 2);
+}
+
+#[test]
+fn invitation_actions_do_not_advance_membership_predecessors() {
+    let model = model([Role::Owner, Role::Editor, Role::Viewer]);
+    let issue = fact(1, A, A, Action::Issue(I));
+    let cancel = after(fact(2, A, A, Action::Cancel(I)), &[1], None);
+    let projection = verify_invitation(&model, &[issue, cancel]);
+    assert_eq!(&projection.members, model.initial());
+    assert_eq!(projection.redeemable(I), Err(Refusal::InvitationCancelled));
+}
+
+#[test]
+fn demotion_blocks_redemption_and_same_generation_repromotion_requalifies() {
+    let model = model([Role::Owner, Role::Owner, Role::Editor]);
+    let issue = fact(1, A, A, Action::Issue(I));
+    let demote = after(fact(2, B, A, Action::SetRole(Role::Editor)), &[1], None);
+    let projection = verify_invitation(&model, &[issue.clone(), demote.clone()]);
+    assert_eq!(projection.redeemable(I), Err(Refusal::OwnerRequired));
+    let promote = after(fact(3, B, A, Action::SetRole(Role::Owner)), &[2], Some(2));
+    let projection = verify_invitation(&model, &[issue, demote, promote]);
+    assert_eq!(projection.redeemable(I), Ok(FactId(1)));
+}
+
+#[test]
+fn removal_and_regrant_permanently_invalidate_the_issuer_generation() {
+    let model = model([Role::Owner, Role::Owner, Role::Editor]);
+    let issue = fact(1, A, A, Action::Issue(I));
+    let remove = after(fact(2, B, A, Action::Remove), &[1], None);
+    let projection = verify_invitation(&model, &[issue.clone(), remove.clone()]);
+    assert_eq!(projection.redeemable(I), Err(Refusal::IssuerInactive));
+    let regrant = after(fact(3, B, A, Action::Grant(Role::Owner)), &[2], Some(2));
+    let projection = verify_invitation(&model, &[issue, remove, regrant]);
+    assert_eq!(projection.members[&A].role, Some(Role::Owner));
+    assert_eq!(projection.redeemable(I), Err(Refusal::IssuerGeneration));
+}
+
+#[test]
+fn conflicting_definitions_are_ineligible_everywhere_and_duplicates_are_idempotent() {
+    let model = model([Role::Owner, Role::Owner, Role::Editor]);
+    let first = fact(1, A, A, Action::Issue(I));
+    let second = fact(2, B, B, Action::Issue(I));
+    let projection = verify_invitation(&model, &[first.clone(), second.clone()]);
+    assert_eq!(projection.redeemable(I), Err(Refusal::InvitationConflict));
+    assert_eq!(projection.invitations[&I].issued.len(), 2, "both retained");
+    let duplicate = model
+        .project(&[first.clone(), first.clone(), second.clone()])
+        .unwrap();
+    assert_eq!(duplicate, projection);
+    let alone = model.project(&[first.clone(), first]).unwrap();
+    assert_eq!(alone.redeemable(I), Ok(FactId(1)));
+}
+
+#[test]
+fn rejected_policy_facts_never_become_eligible_policy() {
+    let model = model([Role::Owner, Role::Editor, Role::Viewer]);
+    let editor_issue = fact(1, B, B, Action::Issue(I));
+    let projection = verify_invitation(&model, &[editor_issue.clone()]);
+    assert!(matches!(
+        projection.outcomes[&FactId(1)],
+        Outcome::RejectedAtBasis(Refusal::OwnerRequired)
+    ));
+    assert_eq!(projection.redeemable(I), Err(Refusal::InvitationUnknown));
+    // A refused definition cannot poison, and a refused cancel cannot close.
+    let owner_issue = fact(2, A, A, Action::Issue(I));
+    let editor_cancel = fact(3, B, B, Action::Cancel(I));
+    let projection = verify_invitation(&model, &[editor_issue, owner_issue, editor_cancel]);
+    assert_eq!(projection.redeemable(I), Ok(FactId(2)));
+    // Wrong issuer generation is rejected at the basis, not at redemption.
+    let mut stale = fact(4, A, A, Action::Issue(Invitation(8)));
+    stale.issuer_generation = Generation::Granted(FactId(99));
+    let projection = model.project(&[stale]).unwrap();
+    assert!(matches!(
+        projection.outcomes[&FactId(4)],
+        Outcome::RejectedAtBasis(Refusal::IssuerGeneration)
+    ));
+    assert!(projection.invitations.is_empty());
+}
+
+#[test]
+fn cancel_is_terminal_even_against_a_concurrent_or_later_issue() {
+    let model = model([Role::Owner, Role::Owner, Role::Editor]);
+    let issue = fact(1, A, A, Action::Issue(I));
+    let cancel = fact(2, B, B, Action::Cancel(I));
+    let reissue = after(fact(3, A, A, Action::Issue(I)), &[2], None);
+    let projection = verify_invitation(&model, &[issue, cancel, reissue]);
+    assert_eq!(projection.redeemable(I), Err(Refusal::InvitationCancelled));
+    // A pending Issue is not yet eligible policy on any replica.
+    let pending = after(fact(5, A, A, Action::Issue(Invitation(9))), &[99], None);
+    let projection = model.project(&[pending]).unwrap();
+    assert_eq!(
+        projection.redeemable(Invitation(9)),
+        Err(Refusal::InvitationUnknown)
+    );
 }

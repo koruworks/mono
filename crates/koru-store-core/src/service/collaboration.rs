@@ -113,6 +113,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         appearance.validate()?;
         Ok(GenesisBody {
             initial_attachments: None,
+            invitations: None,
             basis,
             request_id,
             manifest: open.manifest_id,

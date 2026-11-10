@@ -18,6 +18,17 @@ delivery permutations alongside removal and regrant (54 schedules). The P01
 finite-history counts below do not claim to cover this new action. The Store
 adapter separately checks concurrent appearance selection and causal removal.
 
+Workspace admission adds `Issue` and `Cancel` invitation-policy actions. Both
+require an Owner with the exact issuer generation at the **causal basis only**,
+change no membership generation or predecessor, and are not reductions.
+`Projection::redeemable` answers new-redemption eligibility at the current cut:
+one basis-authorized definition (two distinct facts for one instance are a
+conflict, both retained), no basis-authorized Cancel, and the issuer's exact
+generation still an Owner. Demotion blocks while it lasts, same-generation
+re-promotion requalifies, removal or regrant never does. Rejected or pending
+policy facts have no effect. Directed vectors compare this with an oracle
+derived independently from the applied set across every delivery order.
+
 - A fact's signature, Profile/device binding, workspace/domain, canonical shape
   and content-bound identity are already verified. `Profile(u64)` and
   `FactId(u64)` are finite-model symbols, **not production identifiers or a wire

@@ -196,6 +196,7 @@ fn explicit_v2_domain_and_canonical_manifest_version_preserve_legacy_absence() {
             color: None,
         },
         initial_attachments: Some(cut.commitment().unwrap()),
+        invitations: None,
     };
     assert!(cut.matches(&body).unwrap());
     assert_eq!(body.governance_format(), 2);
