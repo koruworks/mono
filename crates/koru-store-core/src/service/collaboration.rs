@@ -341,7 +341,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     }
 }
 
-fn authority_batch(
+pub(super) fn authority_batch(
     document: DocumentId,
     snapshot: Vec<u8>,
     version_vector: Vec<u8>,

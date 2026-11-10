@@ -302,6 +302,16 @@ pub trait Authority {
     /// expiry; a new admission's deadline belongs to the resource transaction.
     fn verify_request(&self, request: &Request) -> Result<()>;
     fn verify_outcome(&self, outcome: &Outcome) -> Result<()>;
+    /// Bounded exact comparison with a local committed-read observation of
+    /// the owning resource. Never a lookup, never `block_on` the Store worker.
+    /// Absent support refuses.
+    fn verify_observation(
+        &self,
+        _outcome: &Outcome,
+        _observation: &workspace::Observation,
+    ) -> Result<()> {
+        Err(refused())
+    }
     /// Authenticate designated coordinator custody and both installed cuts for
     /// this exact transition. Invitation possession cannot activate authority.
     /// Rechecked inside with_current; no signing or resource wait is allowed.
@@ -352,6 +362,8 @@ pub(crate) fn invalid() -> Error {
 pub(crate) fn refused() -> Error {
     Error::bare(Code::Forbidden)
 }
+
+pub mod workspace;
 
 #[cfg(test)]
 mod tests;

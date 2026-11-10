@@ -83,7 +83,7 @@ pub(super) fn descriptors(connection: &Connection) -> Result<Vec<ResourceDescrip
         .collect()
 }
 
-fn same_position(
+pub(super) fn same_position(
     connection: &Connection,
     id: DocumentId,
     expected: &loro::VersionVector,

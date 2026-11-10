@@ -269,7 +269,10 @@ fn version_fifteen_migrates_without_backfilling_custody_and_old_reader_refuses()
     db::migrate(&mut connection, "workspace.db", old, 15).unwrap();
     connection.execute("INSERT INTO blob_origins(hash,origin_device,recorded_at) VALUES('retained','origin',1)", []).unwrap();
     let mut repo = SqliteWorkspace::from_connection(connection).unwrap();
-    assert_eq!(repo.schema_version().unwrap(), 16);
+    assert_eq!(
+        repo.schema_version().unwrap(),
+        koru_store_core::version::WORKSPACE_SCHEMA_VERSION
+    );
     assert_eq!(count(&repo, "blob_origins"), 1);
     assert_eq!(count(&repo, "workspace_creation_custody"), 0);
     assert_eq!(
@@ -279,7 +282,11 @@ fn version_fifteen_migrates_without_backfilling_custody_and_old_reader_refuses()
         Code::SchemaTooNew
     );
     repo.connection
-        .pragma_update(None, "user_version", 17)
+        .pragma_update(
+            None,
+            "user_version",
+            koru_store_core::version::WORKSPACE_SCHEMA_VERSION + 1,
+        )
         .unwrap();
     assert!(SqliteWorkspace::from_connection(repo.connection).is_err());
 }

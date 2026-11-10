@@ -301,8 +301,15 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[],
         sql: include_str!("../migrations/030_workspace_creation_custody_migration.sql"),
     },
+    Migration {
+        to: 17,
+        name: "031_workspace_admission_migration.sql",
+        columns: &[],
+        sql: include_str!("../migrations/031_workspace_admission_migration.sql"),
+    },
 ];
 
+mod admission;
 mod collaboration;
 mod creation;
 mod scoped_content;
@@ -499,6 +506,50 @@ impl WorkspaceRepo for SqliteWorkspace {
         expected: &loro::VersionVector,
     ) -> Result<u64> {
         self.commit_governance_atomic(batch, expected)
+    }
+    fn admission_fence(
+        &self,
+    ) -> Result<Option<koru_store_core::admission::workspace::ResourceFence>> {
+        self.admission_fence_read()
+    }
+    fn initialize_admission_fence(
+        &mut self,
+        target: koru_store_core::admission::Target,
+    ) -> Result<koru_store_core::admission::workspace::ResourceFence> {
+        self.initialize_admission_fence_atomic(target)
+    }
+    fn change_admission_fence(
+        &mut self,
+        change: &koru_store_core::admission::Change,
+    ) -> Result<koru_store_core::admission::workspace::ResourceFence> {
+        self.change_admission_fence_atomic(change)
+    }
+    fn admission_result(
+        &self,
+        key: &koru_store_core::admission::ClaimKey,
+    ) -> Result<Option<koru_store_core::admission::workspace::WorkspaceResult>> {
+        self.admission_result_read(key)
+    }
+    fn commit_admission(
+        &mut self,
+        commit: &koru_store_core::admission::workspace::AdmissionCommit,
+        now: &mut dyn FnMut() -> Result<i64>,
+    ) -> Result<koru_store_core::admission::workspace::Committed> {
+        self.commit_admission_atomic(commit, now)
+    }
+    fn admission_outbox(
+        &self,
+        after: Option<koru_store_core::admission::Digest>,
+        limit: u16,
+    ) -> Result<Vec<koru_store_core::admission::workspace::WorkspaceResult>> {
+        self.admission_outbox_page(after, limit)
+    }
+    fn acknowledge_admission(
+        &mut self,
+        result_id: koru_store_core::admission::Digest,
+        at_ms: i64,
+    ) -> Result<()> {
+        self.acknowledge_admission_atomic(result_id, at_ms)
     }
     // ------------------------------------------------------------- documents
 

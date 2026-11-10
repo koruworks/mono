@@ -529,6 +529,7 @@ async fn already_durable_result_wait_releases_worker_and_revocation_requires_adm
             Command::Recover {
                 outcome: owner.outcome.clone(),
                 expected,
+                observation: None,
             },
             f.evidence.administrator.clone(),
         )
@@ -613,6 +614,7 @@ async fn coordinator_change_during_resource_wait_refuses_stale_finish_but_preser
             Command::Recover {
                 outcome: owner.outcome.clone(),
                 expected: next,
+                observation: None,
             },
             f.evidence.administrator.clone(),
         )
@@ -691,7 +693,8 @@ async fn forged_or_cross_target_outcomes_and_unprivileged_recovery_do_not_finali
             .admission(
                 Command::Finish {
                     outcome: forged,
-                    expected: expected.clone()
+                    expected: expected.clone(),
+                    observation: None
                 },
                 f.actor.clone()
             )
@@ -706,7 +709,8 @@ async fn forged_or_cross_target_outcomes_and_unprivileged_recovery_do_not_finali
             .admission(
                 Command::Recover {
                     outcome: changed,
-                    expected: expected.clone()
+                    expected: expected.clone(),
+                    observation: None
                 },
                 f.evidence.administrator.clone()
             )
@@ -719,7 +723,8 @@ async fn forged_or_cross_target_outcomes_and_unprivileged_recovery_do_not_finali
             .admission(
                 Command::Recover {
                     outcome: accepted(&f.request),
-                    expected
+                    expected,
+                    observation: None
                 },
                 f.retry.clone()
             )

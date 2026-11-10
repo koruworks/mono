@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod projection;
 mod unit;
-pub use projection::GovernanceProjection;
+pub use projection::{GovernanceProjection, InvitationState, IssuedInvitation};
 pub use unit::Governance;
 
 pub const GOVERNANCE_FORMAT: i64 = 1;

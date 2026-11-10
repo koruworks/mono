@@ -17,13 +17,17 @@ pub enum Command {
         request: Request,
         expected: Coordinator,
     },
+    /// `observation` is the local committed-read observation of the owning
+    /// resource, when it supplies one; never serializable caller proof.
     Finish {
         outcome: Outcome,
         expected: Coordinator,
+        observation: Option<workspace::Observation>,
     },
     Recover {
         outcome: Outcome,
         expected: Coordinator,
+        observation: Option<workspace::Observation>,
     },
     Pending {
         target: Target,
@@ -56,12 +60,28 @@ pub(super) fn run(
         Command::Reserve { request, expected } => Reply::Claim(Some(
             store.reserve_admission(&request, actor, &expected, authority)?,
         )),
-        Command::Finish { outcome, expected } => Reply::Claim(Some(
-            store.finish_admission(&outcome, actor, &expected, authority)?,
-        )),
-        Command::Recover { outcome, expected } => Reply::Claim(Some(
-            store.recover_admission(&outcome, actor, &expected, authority)?,
-        )),
+        Command::Finish {
+            outcome,
+            expected,
+            observation,
+        } => Reply::Claim(Some(store.finish_admission(
+            &outcome,
+            actor,
+            &expected,
+            observation.as_ref(),
+            authority,
+        )?)),
+        Command::Recover {
+            outcome,
+            expected,
+            observation,
+        } => Reply::Claim(Some(store.recover_admission(
+            &outcome,
+            actor,
+            &expected,
+            observation.as_ref(),
+            authority,
+        )?)),
         Command::Pending {
             target,
             after,
@@ -143,12 +163,29 @@ impl StoreWorkerClient {
         if outcome.request != request {
             return Ok(Err(Error::bare(Code::Forbidden)));
         }
+        // The resource's committed-read probe runs here: after its worker/SQL
+        // turn ended and before the coordinator's finish turn begins.
+        let observation = match owner.observe(&outcome).await {
+            Ok(observation) => observation,
+            Err(error) => return Ok(Err(error)),
+        };
         Ok(
             match self
-                .admission(Command::Finish { outcome, expected }, actor)
+                .admission(
+                    Command::Finish {
+                        outcome: outcome.clone(),
+                        expected,
+                        observation,
+                    },
+                    actor,
+                )
                 .await?
             {
-                Ok(Reply::Claim(Some(claim))) => Ok(Resolution::Recorded(claim)),
+                Ok(Reply::Claim(Some(claim))) => {
+                    // Both durable owners now agree; delivery is bookkeeping.
+                    owner.delivered(&outcome).await;
+                    Ok(Resolution::Recorded(claim))
+                }
                 Ok(_) => Err(Error::bare(Code::Internal)),
                 Err(error) => Err(error),
             },
@@ -181,6 +218,21 @@ pub trait ResourceOwner: Send + Sync {
         actor: &'a Actor,
         coordinator: &'a Coordinator,
     ) -> Pin<Box<dyn Future<Output = Result<ResourceReply>> + Send + 'a>>;
+    /// A local committed-read observation of a durable outcome, taken outside
+    /// every Store turn. Owners without one leave the host's own verification.
+    fn observe<'a>(
+        &'a self,
+        _outcome: &'a Outcome,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<workspace::Observation>>> + Send + 'a>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// The coordinator durably recorded this outcome. Best effort.
+    fn delivered<'a>(
+        &'a self,
+        _outcome: &'a Outcome,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
 }
 
 #[cfg(test)]
