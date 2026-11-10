@@ -7176,6 +7176,7 @@ name = "koru-store-core"
 version = "0.0.3"
 dependencies = [
  "blake3",
+ "ed25519-dalek 2.2.0",
  "koru-collab-governance",
  "koru-env",
  "loro",

@@ -32,6 +32,7 @@ pub mod catalog_events;
 pub mod cloud_activity;
 pub mod cloud_changes;
 pub mod cloud_waiting;
+pub mod creation;
 pub mod error;
 pub mod protocol;
 pub mod rooms;

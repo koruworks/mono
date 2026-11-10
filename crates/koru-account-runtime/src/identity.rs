@@ -16,8 +16,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 mod directory;
 pub use directory::*;
+mod creation;
 
-const DB_VERSION: i64 = 5;
+const DB_VERSION: i64 = 6;
 
 pub struct SqliteTrustRepository {
     connection: Connection,
@@ -119,6 +120,14 @@ impl SqliteTrustRepository {
                     ))
                     .map_err(db_error)?;
                 current = 5;
+            }
+            if current == 5 {
+                connection
+                    .execute_batch(include_str!(
+                        "../migrations/018_workspace_creation_custody.sql"
+                    ))
+                    .map_err(db_error)?;
+                current = 6;
             }
             if current != DB_VERSION {
                 return Err(DeviceError::new(

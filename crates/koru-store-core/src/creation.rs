@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Local creation custody, not a Profile binding or sharing permission.
+//! The supervised Agent allocates fresh resource IDs. These immutable bytes
+//! preserve exact retry identity; only current host custody permits publication.
+
+use crate::profile_units::binding::DeviceIdentity;
+use crate::{Code, DocumentId, Error, ProfileId, Result, WorkspaceId};
+use ed25519_dalek::{Signature, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+
+/// A host-owned permit for one issued allocation on one live Agent connection.
+/// It is not serializable and never derives authority from a caller's seal.
+/// Prepare workspace bytes before entering this fence. The only effect under
+/// it is the short final catalog transaction (including lifecycle CAS/replay).
+/// No Agent, network, vault, proof walk or workspace I/O await belongs here.
+pub trait PublicationAuthority: Send + Sync {
+    /// Invoke effect exactly once, holding the current-attempt read guard until
+    /// it returns. Disconnect/reset takes the corresponding exclusive guard.
+    /// Compare the entire allocation to the one this permit was issued for.
+    fn with_current(
+        &self,
+        allocation: &Allocation,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()>;
+}
+
+/// Check that a host port actually executed one effect. A provider returning
+/// Ok without calling it cannot turn absent publication into a successful ACK.
+pub fn publish_once<T>(
+    authority: &dyn PublicationAuthority,
+    allocation: &Allocation,
+    effect: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let mut effect = Some(effect);
+    let mut committed = None;
+    let mut duplicate = false;
+    authority.with_current(allocation, &mut || {
+        let Some(run) = effect.take() else {
+            duplicate = true;
+            return Err(Error::bare(Code::CreationUnavailable));
+        };
+        committed = Some(run()?);
+        Ok(())
+    })?;
+    if duplicate {
+        return Err(Error::bare(Code::CreationUnavailable));
+    }
+    committed.ok_or_else(|| Error::bare(Code::CreationUnavailable))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Mode {
+    LegacyUnsealed,
+    RequiredIssuer,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Context {
+    pub mode: Mode,
+    pub issuer: Option<DeviceIdentity>,
+}
+
+/// Caller-retained retry metadata, never evidence of authority by itself.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Retry {
+    #[cfg_attr(feature = "schema", schemars(schema_with = "operation_schema"))]
+    pub operation: Uuid,
+    pub issuer: DeviceIdentity,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceFields {
+    pub name: String,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileFields {
+    pub name: String,
+    pub collaboration_display_name: Option<String>,
+    pub locale: String,
+    pub purpose: Option<String>,
+    pub avatar: Option<String>,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Intent {
+    pub profile: ProfileId,
+    /// Some selects Welcome; None creates within an existing local Profile.
+    pub welcome: Option<ProfileFields>,
+    pub workspace: WorkspaceFields,
+}
+
+impl Intent {
+    /// Stable fixed-order, length-prefixed v1. None and empty are distinct.
+    /// HTTP adapters normalize semantic defaults before constructing this value.
+    pub fn canonical(&self) -> Result<Vec<u8>> {
+        let mut out = b"koru:workspace-creation-request:v1\0".to_vec();
+        out.extend_from_slice(self.profile.as_uuid().as_bytes());
+        out.push(u8::from(self.welcome.is_some()));
+        if let Some(p) = &self.welcome {
+            name(&p.name)?;
+            if let Some(value) = &p.collaboration_display_name {
+                name(value)?;
+            }
+            string(&mut out, &p.name)?;
+            optional(&mut out, &p.collaboration_display_name)?;
+            string(&mut out, &p.locale)?;
+            for value in [&p.purpose, &p.avatar, &p.icon, &p.color] {
+                optional(&mut out, value)?;
+            }
+        }
+        name(&self.workspace.name)?;
+        string(&mut out, &self.workspace.name)?;
+        optional(&mut out, &self.workspace.icon)?;
+        optional(&mut out, &self.workspace.color)?;
+        if out.len() > MAX_REQUEST_BYTES {
+            return Err(Error::bare(Code::PayloadTooLarge));
+        }
+        Ok(out)
+    }
+
+    pub fn digest(&self) -> Result<[u8; 32]> {
+        Ok(*blake3::hash(&self.canonical()?).as_bytes())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub retry: Retry,
+    pub intent: Intent,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Allocation {
+    pub operation: Uuid,
+    pub issuer: DeviceIdentity,
+    pub request_digest: [u8; 32],
+    pub workspace: WorkspaceId,
+    pub manifest: DocumentId,
+    pub placement: Uuid,
+    pub created_at_ms: i64,
+}
+
+impl Allocation {
+    pub fn canonical(&self) -> Result<Vec<u8>> {
+        for id in [
+            self.workspace.as_uuid(),
+            self.manifest.as_uuid(),
+            self.placement,
+        ] {
+            require_v4(id)?;
+        }
+        if self.workspace.as_uuid() == self.manifest.as_uuid() {
+            return Err(invalid());
+        }
+        let mut out = b"koru:workspace-creation-seal:v1\0".to_vec();
+        out.extend_from_slice(self.operation.as_bytes());
+        out.extend_from_slice(&self.issuer.device);
+        out.extend_from_slice(&self.issuer.public_key);
+        out.extend_from_slice(&self.issuer.endpoint);
+        out.extend_from_slice(&self.request_digest);
+        out.extend_from_slice(self.workspace.as_uuid().as_bytes());
+        out.extend_from_slice(self.manifest.as_uuid().as_bytes());
+        out.extend_from_slice(self.placement.as_bytes());
+        out.extend_from_slice(&self.created_at_ms.to_be_bytes());
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seal {
+    pub allocation: Allocation,
+    pub signature: Vec<u8>,
+}
+
+impl Seal {
+    /// Authenticity of these bytes only. A self-signed imported seal cannot
+    /// establish canonical custody, current issuer authority or Profile trust.
+    pub fn verify(&self) -> Result<()> {
+        let key =
+            VerifyingKey::from_bytes(&self.allocation.issuer.public_key).map_err(|_| invalid())?;
+        let signature = Signature::from_slice(&self.signature).map_err(|_| invalid())?;
+        key.verify_strict(&self.allocation.canonical()?, &signature)
+            .map_err(|_| invalid())
+    }
+
+    pub fn check_request(&self, request: &Request) -> Result<()> {
+        self.verify()?;
+        if self.allocation.operation != request.retry.operation
+            || self.allocation.issuer != request.retry.issuer
+            || self.allocation.request_digest != request.intent.digest()?
+        {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        Ok(())
+    }
+}
+
+fn require_v4(id: Uuid) -> Result<()> {
+    if id.get_version() != Some(uuid::Version::Random) || id.get_variant() != uuid::Variant::RFC4122
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn name(value: &str) -> Result<()> {
+    if value.len() > MAX_REQUEST_BYTES {
+        return Err(Error::bare(Code::PayloadTooLarge));
+    }
+    if crate::model::validate_name(value.to_owned(), "creation name")? != value {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn string(out: &mut Vec<u8>, value: &str) -> Result<()> {
+    if value.len().saturating_add(out.len()).saturating_add(4) > MAX_REQUEST_BYTES {
+        return Err(Error::bare(Code::PayloadTooLarge));
+    }
+    let length = u32::try_from(value.len()).map_err(|_| Error::bare(Code::PayloadTooLarge))?;
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(value.as_bytes());
+    Ok(())
+}
+
+fn optional(out: &mut Vec<u8>, value: &Option<String>) -> Result<()> {
+    out.push(u8::from(value.is_some()));
+    if let Some(value) = value {
+        string(out, value)?;
+    }
+    Ok(())
+}
+
+fn invalid() -> Error {
+    Error::bare(Code::InvalidRequest)
+}
+
+#[cfg(feature = "schema")]
+fn operation_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "string", "format": "uuid"})
+}
+
+#[cfg(test)]
+mod tests;

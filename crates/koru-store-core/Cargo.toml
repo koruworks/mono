@@ -42,6 +42,7 @@ uuid = { workspace = true }
 # blobs — so the store has one hash function rather than two.
 blake3 = { workspace = true }
 sha2 = { workspace = true }
+ed25519-dalek = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 unicode-normalization = { workspace = true }

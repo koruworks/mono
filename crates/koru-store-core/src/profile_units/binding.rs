@@ -16,7 +16,11 @@ pub const MAX_ENCODED_BYTES: usize = HEADER_BYTES + MAX_PATH_EDGES * EDGE_BYTES;
 
 /// Only fields covered by the existing signed endpoint binding. Names and
 /// creation timestamps are deliberately excluded from the incarnation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct DeviceIdentity {
     pub device: [u8; 16],
     pub public_key: [u8; 32],

@@ -233,6 +233,9 @@ pub trait ReminderProjectionService: Send + Sync {
 
 /// Everything a request can reach.
 pub struct AppState {
+    /// Fixed by the host before serving. Required mode never degrades when
+    /// the supervised issuer disconnects or has not finished its handshake.
+    pub creation: crate::creation::Composition,
     /// Read-only local object composition for the internal scoped worker. This
     /// supplies a medium, never authority; ordinary memory backends stay closed.
     shared_blob_objects: std::sync::OnceLock<Arc<dyn koru_store_core::shared_blobs::ObjectReader>>,
@@ -360,6 +363,13 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Consuming composition step, before this state is shared with a router.
+    /// The desktop host selects RequiredIssuer from its configured launch mode,
+    /// independently of whether a live bridge/provider is currently available.
+    pub fn with_creation(mut self, creation: crate::creation::Composition) -> Self {
+        self.creation = creation;
+        self
+    }
     pub fn new(store: KoruStore, root: String, channel: String, started_at: i64) -> Self {
         Self::with_session_ttl(store, root, channel, started_at, SessionTtl::DEFAULT)
     }
@@ -377,6 +387,7 @@ impl AppState {
         let cloud_changes = crate::cloud_changes::Changes::default();
         store.set_commit_signal(Arc::new(cloud_changes.clone()));
         Self {
+            creation: crate::creation::Composition::legacy_unsealed(),
             shared_blob_objects: std::sync::OnceLock::new(),
             collaboration_authority: std::sync::OnceLock::new(),
             admission_authority: std::sync::OnceLock::new(),
