@@ -17,6 +17,14 @@ of its stated newer-build case.
 
 Where the suite lives and what each part covers.
 
+The Agent's native worker-restart fixture terminates only the child process it
+created under its disposable root. A restricted Windows runner can deny
+`taskkill` even though it allowed that child to start. The fixture reports the
+termination command's status and stderr immediately; `Access denied` is a runner
+permission failure, not evidence that supervision failed to restart a killed
+worker. Use the runner's normal permission review for this fixture, without
+increasing its restart deadline or stopping unrelated Koru processes.
+
 `koru-sqlite`'s four file-backed tests and `koru-free-space`'s three volume
 tests are ignored by default: they create temporary files and query the host's
 filesystem. They still compile in ordinary workspace tests; SQLite's two
