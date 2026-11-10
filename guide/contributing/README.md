@@ -18,7 +18,9 @@ read these guides or contribute a change.
 
 For platform-specific work, see the [Android README](../../apps/android/README.md)
 and [iOS README](../../apps/ios/README.md). For an unsigned local package, use
-`koru.bat dist-local beta` or `./koru.sh dist-local beta`; see the
+`koru.bat dist-local beta` or `./koru.sh dist-local beta`.
+Windows users can add `--installer` to build a local Setup executable with NSIS.
+See the
 [release notes guide](../../releases/README.md) and
 [release build requirements](../../CONTRIBUTING.md#release-builds).
 
