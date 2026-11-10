@@ -226,6 +226,30 @@ public object InventoryWorkspaceKt {
     public fun clearModifiedAtMillis() {
       _builder.clearModifiedAtMillis()
     }
+
+    /**
+     * `.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];`
+     */
+    public var openability: app.koru.contract.api.v1.MobileWorkspaceOpenability
+      @kotlin.jvm.JvmName("getOpenability")
+        get() = _builder.openability
+      @kotlin.jvm.JvmName("setOpenability")
+        set(value) {
+        _builder.openability = value
+      }
+    public var openabilityValue: kotlin.Int
+      @kotlin.jvm.JvmName("getOpenabilityValue")
+        get() = _builder.openabilityValue
+      @kotlin.jvm.JvmName("setOpenabilityValue")
+        set(value) {
+        _builder.openabilityValue = value
+      }
+    /**
+     * `.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];`
+     */
+    public fun clearOpenability() {
+      _builder.clearOpenability()
+    }
   }
 }
 public inline fun app.koru.contract.api.v1.InventoryWorkspace.copy(block: `app.koru.contract.api.v1`.InventoryWorkspaceKt.Dsl.() -> kotlin.Unit): app.koru.contract.api.v1.InventoryWorkspace =

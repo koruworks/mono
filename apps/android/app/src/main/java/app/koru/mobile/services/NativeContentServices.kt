@@ -183,7 +183,7 @@ class NativeContentServices(
                     Workspace(
                         WorkspaceId(it.id), profileId, it.name, it.archived,
                         it.deletedAtMillis, it.modifiedAtMillis, it.icon, it.color,
-                        it.leadingEmoji, it.displayName,
+                        it.leadingEmoji, it.displayName, WorkspaceOpenability.fromWire(it.openability),
                     )
                 }
         }
@@ -195,7 +195,7 @@ class NativeContentServices(
         return Workspace(
             WorkspaceId(row.id), ProfileId(row.profileId), row.name, row.archived,
             row.deletedAtMillis, row.modifiedAtMillis, row.icon, row.color,
-            row.leadingEmoji, row.displayName,
+            row.leadingEmoji, row.displayName, WorkspaceOpenability.fromWire(row.openability),
         )
     }
 
@@ -257,6 +257,8 @@ class NativeContentServices(
             // next log pull could not say which layer refused it.
             Log.w("KoruMobile", "document_open_failed document_id=${id.value} code=$code")
             throw when (code) {
+                "workspace_update_needed" -> AppFailure(AppErrorCode.WorkspaceUpdateNeeded, code)
+                "workspace_unavailable" -> AppFailure(AppErrorCode.Unavailable, code)
                 "document_unlocated", "document_not_listed" ->
                     AppFailure(AppErrorCode.NotFound, "document ${id.value} was not found ($code)")
                 // The Store worker did not answer. That is not "unexpected" —

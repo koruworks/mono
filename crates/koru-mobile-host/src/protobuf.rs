@@ -220,7 +220,7 @@ pub fn inventory(request: wire::InventoryRequest) -> wire::Inventory {
     }
 }
 
-fn inventory_value(value: InventoryResult) -> wire::Inventory {
+pub(crate) fn inventory_value(value: InventoryResult) -> wire::Inventory {
     wire::Inventory {
         profiles: value
             .profiles
@@ -250,6 +250,17 @@ fn inventory_value(value: InventoryResult) -> wire::Inventory {
                 archived: r.archived,
                 deleted_at_millis: r.deleted_at_millis,
                 modified_at_millis: r.modified_at_millis,
+                openability: match r.openability {
+                    super::WorkspaceOpenability::PrivateCompatible => {
+                        wire::MobileWorkspaceOpenability::PrivateCompatible as i32
+                    }
+                    super::WorkspaceOpenability::SharedUnsupported => {
+                        wire::MobileWorkspaceOpenability::SharedUnsupported as i32
+                    }
+                    super::WorkspaceOpenability::Unavailable => {
+                        wire::MobileWorkspaceOpenability::Unavailable as i32
+                    }
+                },
             })
             .collect(),
         documents: value
@@ -317,6 +328,7 @@ pub fn observe_document(
             .map_err(|error| error.code().as_str().to_owned())?;
         workspace
             .map(|workspace| {
+                super::require_private(store, workspace)?;
                 store
                     .manifest_id(workspace)
                     .map_err(|error| error.code().as_str().to_owned())

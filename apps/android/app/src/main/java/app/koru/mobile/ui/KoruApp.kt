@@ -1136,6 +1136,8 @@ private fun qrBitmap(payload: String): Bitmap {
         { it.displayTitle },
         { workspace ->
             when {
+                workspace.openability == WorkspaceOpenability.SharedUnsupported -> stringResource(R.string.workspace_update_needed)
+                !workspace.openability.canOpen -> stringResource(R.string.error_unavailable)
                 workspace.deletedAtMillis != null -> stringResource(R.string.deleted)
                 workspace.archived -> stringResource(R.string.archived)
                 else -> null
@@ -1155,7 +1157,7 @@ private fun qrBitmap(payload: String): Bitmap {
             }
         },
         onLongPress = { actionWorkspace = it },
-        canOpen = { workspace -> workspace.deletedAtMillis == null },
+        canOpen = { workspace -> workspace.deletedAtMillis == null && workspace.openability.canOpen },
         leadingContent = { workspace ->
             val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
             BoxedEntityIcon(
@@ -2034,11 +2036,11 @@ private fun BoxedEntityIcon(
                                 headlineContent = { Text(workspace.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 supportingContent = { Text(profile.displayLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 trailingContent = {
-                                    Button(onClick = save, enabled = !state.saving) {
+                                    Button(onClick = save, enabled = !state.saving && workspace.openability.canOpen) {
                                         Text(stringResource(R.string.save))
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth().clickable(enabled = !state.saving) { save() },
+                                modifier = Modifier.fillMaxWidth().clickable(enabled = !state.saving && workspace.openability.canOpen) { save() },
                             )
                         }
                         item { Spacer(Modifier.height(KoruSpacing.md)) }
@@ -2087,11 +2089,11 @@ private fun BoxedEntityIcon(
                             Spacer(Modifier.height(KoruSpacing.md))
                             Text(stringResource(R.string.choose_workspace), style = MaterialTheme.typography.titleMedium)
                         }
-                        items(workspaces, key = { it.id.value }) { workspace ->
+                        items(workspaces.filter { it.openability.canOpen }, key = { it.id.value }) { workspace ->
                             ListItem(
                                 headlineContent = { Text(workspace.title) },
                                 trailingContent = {
-                                    Button(onClick = { onSave(workspace.id) }, enabled = !state.saving) {
+                                    Button(onClick = { onSave(workspace.id) }, enabled = !state.saving && workspace.openability.canOpen) {
                                         Text(stringResource(R.string.save))
                                     }
                                 },
@@ -2163,6 +2165,7 @@ private fun BoxedEntityIcon(
     AppErrorCode.Unavailable -> stringResource(R.string.error_unavailable)
     AppErrorCode.InvalidData -> stringResource(R.string.error_invalid)
     AppErrorCode.Unsupported -> stringResource(R.string.error_unsupported)
+    AppErrorCode.WorkspaceUpdateNeeded -> stringResource(R.string.workspace_update_needed)
     AppErrorCode.Unknown -> stringResource(R.string.error_unknown)
     AppErrorCode.BlobHeld -> stringResource(R.string.error_unavailable)
 }

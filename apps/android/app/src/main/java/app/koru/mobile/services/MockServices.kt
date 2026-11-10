@@ -62,6 +62,7 @@ class MockKoruStore(private val logger: AppLogger) {
             profileId,
             title.trim(),
             modifiedAtMillis = System.currentTimeMillis(),
+            openability = WorkspaceOpenability.PrivateCompatible,
         ).also { workspaces.value += it }
     }
 
@@ -444,7 +445,7 @@ class MockKoruStore(private val logger: AppLogger) {
 
     private fun seed() {
         val profile = Profile(ProfileId("10000000-0000-4000-8000-000000000001"), "Koru Demo", "en-US")
-        val workspace = Workspace(WorkspaceId("10000000-0000-4000-8000-000000000002"), profile.id, "Mobile foundation")
+        val workspace = Workspace(WorkspaceId("10000000-0000-4000-8000-000000000002"), profile.id, "Mobile foundation", openability = WorkspaceOpenability.PrivateCompatible)
         val documentId = DocumentId("10000000-0000-4000-8000-000000000003")
         val referencedId = DocumentId("10000000-0000-4000-8000-000000000004")
         val heading = Block(

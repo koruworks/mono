@@ -70,7 +70,7 @@ struct ShareDestinationSheet: View {
                 }
                 if profileID != nil {
                     Section("workspaces") {
-                        ForEach(model.visibleWorkspaces.filter { !$0.archived && !$0.deleted }) { workspace in
+                        ForEach(model.visibleWorkspaces.filter { !$0.archived && !$0.deleted && $0.openability.canOpen }) { workspace in
                             selectableRow(workspace.displayTitle, selected: workspaceID == workspace.id) {
                                 workspaceID = workspace.id
                             }

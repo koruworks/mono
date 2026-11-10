@@ -51,6 +51,11 @@ struct Profile: Identifiable, Equatable, Sendable {
     }
 }
 
+enum WorkspaceOpenability: Int, Equatable, Sendable {
+    case unavailable = 0, privateCompatible = 1, sharedUnsupported = 2
+    var canOpen: Bool { self == .privateCompatible }
+}
+
 struct Workspace: Identifiable, Equatable, Sendable {
     let id: WorkspaceID
     let profileID: ProfileID
@@ -62,12 +67,13 @@ struct Workspace: Identifiable, Equatable, Sendable {
     var color: String? = nil
     var leadingEmoji: String? = nil
     var displayTitle: String = ""
+    var openability: WorkspaceOpenability = .unavailable
 
     init(
         id: WorkspaceID, profileID: ProfileID, title: String,
         archived: Bool = false, deletedAtMillis: Int64? = nil, modifiedAtMillis: Int64 = 0,
         icon: String? = nil, color: String? = nil, leadingEmoji: String? = nil,
-        displayTitle: String? = nil
+        displayTitle: String? = nil, openability: WorkspaceOpenability = .unavailable
     ) {
         self.id = id
         self.profileID = profileID
@@ -79,6 +85,7 @@ struct Workspace: Identifiable, Equatable, Sendable {
         self.color = color
         self.leadingEmoji = leadingEmoji
         self.displayTitle = displayTitle ?? title
+        self.openability = openability
     }
 
     var deleted: Bool { deletedAtMillis != nil }
@@ -223,7 +230,7 @@ struct DocumentSnapshot: Equatable, Sendable {
     var blocks: [Block]
 }
 
-enum AppErrorCode: String, Sendable { case notFound, permissionDenied, unavailable, invalidData, unsupported, unknown }
+enum AppErrorCode: String, Sendable { case notFound, permissionDenied, unavailable, invalidData, unsupported, workspaceUpdateNeeded, unknown }
 struct AppFailure: LocalizedError, Equatable, Sendable {
     let code: AppErrorCode
     let detail: String

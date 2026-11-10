@@ -532,7 +532,7 @@ internal fun WireInventory.toInventory(): NativeInventory {
             it.color.takeIf { _ -> it.hasColor() },
             it.leadingEmoji.takeIf { _ -> it.hasLeadingEmoji() }, it.displayName,
             it.archived, it.deletedAtMillis.takeIf { _ -> it.hasDeletedAtMillis() },
-            it.modifiedAtMillis,
+            it.modifiedAtMillis, it.openabilityValue,
         ) },
         documentsList.map { NativeInventoryDocument(
             it.id, it.workspaceId, it.title, it.displayTitle,
@@ -725,6 +725,7 @@ data class NativeInventoryWorkspace(
     val archived: Boolean,
     val deletedAtMillis: Long?,
     val modifiedAtMillis: Long,
+    val openability: Int = 0,
 )
 data class NativeInventoryDocument(
     val id: String,
@@ -796,6 +797,7 @@ internal fun parseInventory(value: String): NativeInventory = JSONObject(value).
                         it.optBoolean("archived", false),
                         if (it.isNull("deleted_at_millis")) null else it.getLong("deleted_at_millis"),
                         it.optLong("modified_at_millis", 0),
+                        when (it.optString("openability")) { "private_compatible" -> 1; "shared_unsupported" -> 2; else -> 0 },
                     )
                 }
             }

@@ -470,6 +470,49 @@ public  final class InventoryWorkspace extends
     modifiedAtMillis_ = 0L;
   }
 
+  public static final int OPENABILITY_FIELD_NUMBER = 11;
+  private int openability_;
+  /**
+   * <code>.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];</code>
+   * @return The enum numeric value on the wire for openability.
+   */
+  @java.lang.Override
+  public int getOpenabilityValue() {
+    return openability_;
+  }
+  /**
+   * <code>.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];</code>
+   * @return The openability.
+   */
+  @java.lang.Override
+  public app.koru.contract.api.v1.MobileWorkspaceOpenability getOpenability() {
+    app.koru.contract.api.v1.MobileWorkspaceOpenability result = app.koru.contract.api.v1.MobileWorkspaceOpenability.forNumber(openability_);
+    return result == null ? app.koru.contract.api.v1.MobileWorkspaceOpenability.UNRECOGNIZED : result;
+  }
+  /**
+   * <code>.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];</code>
+   * @param value The enum numeric value on the wire for openability to set.
+   */
+  private void setOpenabilityValue(int value) {
+      openability_ = value;
+  }
+  /**
+   * <code>.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];</code>
+   * @param value The openability to set.
+   * @throws IllegalArgumentException if UNRECOGNIZED is provided.
+   */
+  private void setOpenability(app.koru.contract.api.v1.MobileWorkspaceOpenability value) {
+    openability_ = value.getNumber();
+
+  }
+  /**
+   * <code>.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];</code>
+   */
+  private void clearOpenability() {
+
+    openability_ = 0;
+  }
+
   public static app.koru.contract.api.v1.InventoryWorkspace parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -1026,6 +1069,53 @@ public  final class InventoryWorkspace extends
       return this;
     }
 
+    /**
+     * <code>.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];</code>
+     * @return The enum numeric value on the wire for openability.
+     */
+    @java.lang.Override
+    public int getOpenabilityValue() {
+      return instance.getOpenabilityValue();
+    }
+    /**
+     * <code>.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];</code>
+     * @param value The openability to set.
+     * @throws IllegalArgumentException if UNRECOGNIZED is provided.
+     * @return This builder for chaining.
+     */
+    public Builder setOpenabilityValue(int value) {
+      copyOnWrite();
+      instance.setOpenabilityValue(value);
+      return this;
+    }
+    /**
+     * <code>.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];</code>
+     * @return The openability.
+     */
+    @java.lang.Override
+    public app.koru.contract.api.v1.MobileWorkspaceOpenability getOpenability() {
+      return instance.getOpenability();
+    }
+    /**
+     * <code>.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];</code>
+     * @param value The enum numeric value on the wire for openability to set.
+     * @return This builder for chaining.
+     */
+    public Builder setOpenability(app.koru.contract.api.v1.MobileWorkspaceOpenability value) {
+      copyOnWrite();
+      instance.setOpenability(value);
+      return this;
+    }
+    /**
+     * <code>.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearOpenability() {
+      copyOnWrite();
+      instance.clearOpenability();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:koru.api.v1.InventoryWorkspace)
   }
   @java.lang.Override
@@ -1053,11 +1143,12 @@ public  final class InventoryWorkspace extends
             "archived_",
             "deletedAtMillis_",
             "modifiedAtMillis_",
+            "openability_",
           };
           java.lang.String info =
-              "\u0000\n\u0000\u0001\u0001\n\n\u0000\u0000\u0000\u0001\u0208\u0002\u0208\u0003\u0208" +
-              "\u0004\u1208\u0000\u0005\u1208\u0001\u0006\u1208\u0002\u0007\u0208\b\u0007\t\u1002" +
-              "\u0003\n\u0002";
+              "\u0000\u000b\u0000\u0001\u0001\u000b\u000b\u0000\u0000\u0000\u0001\u0208\u0002\u0208" +
+              "\u0003\u0208\u0004\u1208\u0000\u0005\u1208\u0001\u0006\u1208\u0002\u0007\u0208\b" +
+              "\u0007\t\u1002\u0003\n\u0002\u000b\f";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       case GET_DEFAULT_INSTANCE: {

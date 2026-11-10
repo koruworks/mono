@@ -6928,6 +6928,16 @@
           }
         }
       }
+    },
+    "workspace_update_needed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Needs an update to open here"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
