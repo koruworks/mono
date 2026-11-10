@@ -29,7 +29,7 @@ koru-env = { path = "../../crates/koru-env" }
 # which channel are knowledge about a product. See ADR-105.
 koru-url-scheme = { path = "../../crates/koru-url-scheme" }
 koru-link = { path = "../../crates/koru-link" }
-koru-ipc = { path = "../../crates/koru-ipc" }
+koru-ipc = { path = "../../crates/koru-ipc", features = ["tokio"] }
 koru-i18n = { path = "../../crates/koru-i18n" }
 # Every message the IPC carries, and the one number that says how to read them.
 koru-agent-wire = { path = "../../crates/koru-agent-wire" }

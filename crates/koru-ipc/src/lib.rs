@@ -61,6 +61,8 @@ mod peer;
 #[cfg(test)]
 mod test_support;
 
+#[cfg(feature = "tokio")]
+pub use client::connect_async;
 pub use client::{connect, connect_timed, probe, set_timeouts, split};
 pub use endpoint::Endpoint;
 pub use errors::IpcError;

@@ -289,13 +289,21 @@ pub fn run(
             (
                 identity.descriptor.device_id,
                 identity.endpoint_secret.secret_bytes(),
+                identity.signing_key.secret_bytes(),
             )
         })
     });
-    if let Some((local_device, endpoint_secret)) = sync_identity {
-        let network = crate::network::AgentNetwork::start(&paths_for_producers, endpoint_secret)
-            .and_then(|network| network.install().cloned())
-            .map_err(|error| StartError::Failed(format!("device network: {error}")))?;
+    if let Some((local_device, endpoint_secret, signing_secret)) = sync_identity {
+        let creation = crate::network::creation::open(
+            &paths_for_producers,
+            koru_device::DeviceSigningKey::from_secret_bytes(signing_secret),
+        )
+        .map_err(|_| tracing::warn!("creation issuer unavailable"))
+        .ok();
+        let network =
+            crate::network::AgentNetwork::start(&paths_for_producers, endpoint_secret, creation)
+                .and_then(|network| network.install().cloned())
+                .map_err(|error| StartError::Failed(format!("device network: {error}")))?;
         // **Startup does not wait for the gateway.** The supervision is
         // created here and returns at once; the first child is spawned on its
         // own control thread and readiness is awaited only by ensure callers,
@@ -494,7 +502,7 @@ pub fn run(
                 &origin,
                 lifecycle_sync.clone(),
                 lifecycle_identity.as_ref().map(|(_, secret)| *secret),
-                sync_identity.map(|(_, endpoint)| endpoint),
+                sync_identity.map(|(_, endpoint, _)| endpoint),
                 cloud_profiles,
                 waker.clone(),
             );

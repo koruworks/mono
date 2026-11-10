@@ -7,9 +7,11 @@
 //! neither JSON encoded nor copied into a second serialization format.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+#[cfg(test)]
+use std::io::Read;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use koru_network_edge::{
     ConnectionEvent, ConnectionMetadata, EdgeError, NetworkEgress, NetworkIngress,
@@ -22,11 +24,14 @@ use crate::{
     BridgeCapability, BridgeIdentity, BridgeRefusal, DATA_FRAME_CAPACITY, SESSION_CAPACITY,
 };
 
-/// 2 carries the `NetworkPrincipal`/`NetworkTarget` union in `Open` and
-/// `OpenRequest` (HOST-CONTROL §3). A version-1 registration is refused with
+/// 3 adds supervised creation requests/replies to the version-2 principal
+/// and target union. Older registration is refused with
 /// [`RegistrationReply::Refused`] before any frame is read, and a version-1
 /// frame header stops the reader the way a corrupt frame already did.
-pub const WIRE_VERSION: u8 = 2;
+pub const WIRE_VERSION: u8 = 3;
+pub mod creation;
+mod transport;
+pub use transport::{read_registration, write_registration};
 pub const DATA_CHUNK: usize = 64 * 1024;
 const MAGIC: [u8; 4] = *b"KBRG";
 const HEADER_LEN: usize = 18;
@@ -88,6 +93,8 @@ enum Kind {
     Cancel = 6,
     Connected = 7,
     Disconnected = 8,
+    CreationRequest = 9,
+    CreationReply = 10,
 }
 
 impl Kind {
@@ -101,6 +108,8 @@ impl Kind {
             6 => Ok(Self::Cancel),
             7 => Ok(Self::Connected),
             8 => Ok(Self::Disconnected),
+            9 => Ok(Self::CreationRequest),
+            10 => Ok(Self::CreationReply),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "unknown bridge frame kind",
@@ -122,6 +131,10 @@ struct Route {
 }
 
 struct Core {
+    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    side: Side,
+    current: RwLock<()>,
+    creation: creation::State,
     writer: mpsc::Sender<WireFrame>,
     control: mpsc::Sender<WireFrame>,
     routes: Arc<Mutex<HashMap<u64, Route>>>,
@@ -135,109 +148,63 @@ struct Core {
 #[derive(Clone)]
 pub struct Link {
     core: Arc<Core>,
+    _lifetime: Arc<Lifetime>,
     accepted: Arc<tokio::sync::Mutex<mpsc::Receiver<TransportSession>>>,
     connections: Arc<tokio::sync::Mutex<mpsc::Receiver<ConnectionEvent>>>,
 }
 
+// Only public Link owners retain this. I/O tasks and publication permits do
+// not: dropping the last owner closes even a stalled socket and queued calls.
+struct Lifetime(Arc<Core>);
+impl Drop for Lifetime {
+    fn drop(&mut self) {
+        close(&self.0);
+    }
+}
+
+fn register_task(core: &Arc<Core>, task: tokio::task::AbortHandle) {
+    let _guard = core.current.read().unwrap_or_else(|e| e.into_inner());
+    if core.closed.load(Ordering::Acquire) {
+        task.abort();
+    } else {
+        let mut tasks = core.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
+    }
+}
+
 impl Link {
-    pub fn attach(
-        stream: koru_ipc::Stream,
+    pub fn attach<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
+        stream: S,
         side: Side,
         egress: Option<Arc<dyn NetworkEgress>>,
     ) -> Result<Self, String> {
-        let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|_| "the bridge must attach inside a Tokio runtime".to_owned())?;
-        let (mut reader, mut output) = koru_ipc::split(stream);
-        let (writer, mut outgoing) = mpsc::channel::<WireFrame>(WRITE_CAPACITY);
-        let (control, mut controls) = mpsc::channel::<WireFrame>(CONTROL_CAPACITY);
-        let (accepted_tx, accepted_rx) = mpsc::channel(SESSION_CAPACITY);
-        let (connection_tx, connection_rx) = mpsc::channel(SESSION_CAPACITY);
-        let routes = Arc::new(Mutex::new(HashMap::new()));
-        let pending = Arc::new(Mutex::new(HashMap::new()));
-        let core = Arc::new(Core {
-            writer,
-            control,
-            routes: Arc::clone(&routes),
-            pending: Arc::clone(&pending),
-            next_session: AtomicU64::new(side.first_session()),
-            closed: AtomicBool::new(false),
-            runtime: runtime.clone(),
-        });
+        Self::attach_with_creation(stream, side, egress, None)
+    }
 
-        let writer_core = Arc::clone(&core);
-        std::thread::Builder::new()
-            .name("koru network bridge writer".into())
-            .spawn(move || {
-                runtime.block_on(async move {
-                    let mut controls_open = true;
-                    let mut outgoing_open = true;
-                    loop {
-                        let frame = tokio::select! {
-                            biased;
-                            frame = controls.recv(), if controls_open => match frame {
-                                Some(frame) => Some(frame),
-                                None => {
-                                    controls_open = false;
-                                    continue;
-                                }
-                            },
-                            frame = outgoing.recv(), if outgoing_open => match frame {
-                                Some(frame) => Some(frame),
-                                None => {
-                                    outgoing_open = false;
-                                    continue;
-                                }
-                            },
-                            else => None,
-                        };
-                        let Some(frame) = frame else {
-                            break;
-                        };
-                        if let Err(error) = write_wire(&mut output, frame) {
-                            tracing::warn!(%error, "network bridge writer stopped");
-                            break;
-                        }
-                    }
-                    writer_core.closed.store(true, Ordering::Release);
-                });
-            })
-            .map_err(|error| error.to_string())?;
+    /// The issuer is supplied only by the authenticated Agent composition.
+    pub fn attach_with_creation<
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    >(
+        stream: S,
+        side: Side,
+        egress: Option<Arc<dyn NetworkEgress>>,
+        issuer: Option<Arc<creation::IssuerHandle>>,
+    ) -> Result<Self, String> {
+        transport::attach(stream, side, egress, issuer, false)
+    }
 
-        let reader_core = Arc::clone(&core);
-        std::thread::Builder::new()
-            .name("koru network bridge reader".into())
-            .spawn(move || {
-                let _shutdown = ReaderShutdown::new(Arc::clone(&reader_core));
-                loop {
-                    match read_wire(&mut reader) {
-                        Ok(frame) => {
-                            if let Err(reason) = dispatch(
-                                &reader_core,
-                                &accepted_tx,
-                                &connection_tx,
-                                egress.as_ref(),
-                                frame,
-                            ) {
-                                tracing::warn!(reason, "network bridge reader stopped");
-                                break;
-                            }
-                        }
-                        Err(error) => {
-                            if error.kind() != std::io::ErrorKind::UnexpectedEof {
-                                tracing::warn!(%error, "network bridge reader stopped");
-                            }
-                            break;
-                        }
-                    }
-                }
-            })
-            .map_err(|error| error.to_string())?;
-
-        Ok(Self {
-            core,
-            accepted: Arc::new(tokio::sync::Mutex::new(accepted_rx)),
-            connections: Arc::new(tokio::sync::Mutex::new(connection_rx)),
-        })
+    /// Called only after BridgeAuthority registration. The writer sends the
+    /// Accepted preamble before multiplexed frames, without an async wait in
+    /// the Agent's registration/active-install critical section.
+    pub fn attach_registered_agent<
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    >(
+        stream: S,
+        egress: Arc<dyn NetworkEgress>,
+        issuer: Option<Arc<creation::IssuerHandle>>,
+    ) -> Result<Self, String> {
+        transport::attach(stream, Side::Agent, Some(egress), issuer, true)
     }
 
     /// Forward one locally-owned session. Admission is synchronous and bounded;
@@ -262,6 +229,12 @@ impl Link {
         self.core.closed.load(Ordering::Acquire)
             || self.core.writer.is_closed()
             || self.core.control.is_closed()
+    }
+
+    /// Retire this attempt. A running publication finishes before invalidation;
+    /// every later publication refuses. This is an observed local-close fence.
+    pub fn close(&self) {
+        close(&self.core);
     }
 
     pub async fn open(
@@ -399,7 +372,8 @@ fn spawn_outbound_pump(
     session_id: u64,
     mut receive: koru_network_edge::ByteReceiver,
 ) {
-    core.runtime.clone().spawn(async move {
+    let owner = core.clone();
+    let task = core.runtime.clone().spawn(async move {
         loop {
             match receive.recv().await {
                 Ok(Some(bytes)) => {
@@ -462,9 +436,10 @@ fn spawn_outbound_pump(
             }
         }
     });
+    register_task(&owner, task.abort_handle());
 }
 
-fn dispatch(
+async fn dispatch(
     core: &Arc<Core>,
     accepted: &mpsc::Sender<TransportSession>,
     connections: &mpsc::Sender<ConnectionEvent>,
@@ -472,6 +447,9 @@ fn dispatch(
     frame: WireFrame,
 ) -> Result<(), &'static str> {
     match frame.kind {
+        Kind::CreationRequest | Kind::CreationReply => {
+            creation::dispatch(core, frame)?;
+        }
         Kind::Open => {
             let metadata: OpenMetadata =
                 serde_json::from_slice(&frame.body).map_err(|_| "invalid open metadata")?;
@@ -497,16 +475,17 @@ fn dispatch(
                     },
                 );
             spawn_outbound_pump(Arc::clone(core), frame.session_id, bridge.receive);
-            if let Some(waiting) = core
+            let waiting = core
                 .pending
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .remove(&frame.session_id)
-            {
+                .remove(&frame.session_id);
+            if let Some(waiting) = waiting {
                 let _ = waiting.send(Ok(local));
             } else {
                 accepted
-                    .blocking_send(local)
+                    .send(local)
+                    .await
                     .map_err(|_| "session receiver closed")?;
             }
         }
@@ -517,8 +496,9 @@ fn dispatch(
                 send_reset(core, frame.session_id, 0x4e4f_4547);
                 return Ok(());
             };
+            let owner = core.clone();
             let core = Arc::clone(core);
-            core.runtime.clone().spawn(async move {
+            let task = core.runtime.clone().spawn(async move {
                 match egress.open(request.target, request.protocol).await {
                     Ok(session) => {
                         if admit_with_id(&core, frame.session_id, session).is_err() {
@@ -528,6 +508,7 @@ fn dispatch(
                     Err(_) => send_reset(&core, frame.session_id, 0x4f50_454e),
                 }
             });
+            register_task(&owner, task.abort_handle());
         }
         Kind::Data => {
             let sender = core
@@ -543,7 +524,7 @@ fn dispatch(
                 send_reset(core, frame.session_id, 0x5354_414c);
                 return Ok(());
             };
-            if sender.blocking_send(frame.body).is_err() {
+            if sender.send(frame.body).await.is_err() {
                 reset_route(core, frame.session_id, 0x5243_5643);
                 send_reset(core, frame.session_id, 0x5243_5643);
             }
@@ -594,14 +575,16 @@ fn dispatch(
             let metadata: ConnectionMetadata =
                 serde_json::from_slice(&frame.body).map_err(|_| "invalid connection metadata")?;
             connections
-                .blocking_send(ConnectionEvent::Connected(metadata))
+                .send(ConnectionEvent::Connected(metadata))
+                .await
                 .map_err(|_| "connection event receiver closed")?;
         }
         Kind::Disconnected => {
             connections
-                .blocking_send(ConnectionEvent::Disconnected {
+                .send(ConnectionEvent::Disconnected {
                     connection_id: frame.session_id,
                 })
+                .await
                 .map_err(|_| "connection event receiver closed")?;
         }
     }
@@ -683,11 +666,29 @@ impl ReaderShutdown {
 
 impl Drop for ReaderShutdown {
     fn drop(&mut self) {
-        self.core.closed.store(true, Ordering::Release);
-        fail_all(&self.core, 0x4252_4944);
+        close(&self.core);
     }
 }
 
+fn close(core: &Arc<Core>) {
+    {
+        let _guard = core
+            .current
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        if core.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+    }
+    let tasks = std::mem::take(&mut *core.tasks.lock().unwrap_or_else(|e| e.into_inner()));
+    for task in tasks {
+        task.abort();
+    }
+    core.creation.close();
+    fail_all(core, 0x4252_4944);
+}
+
+#[cfg(test)]
 fn write_wire(writer: &mut impl Write, frame: WireFrame) -> std::io::Result<()> {
     let cap = match frame.kind {
         Kind::Data => DATA_CHUNK,
@@ -710,6 +711,7 @@ fn write_wire(writer: &mut impl Write, frame: WireFrame) -> std::io::Result<()> 
     writer.flush()
 }
 
+#[cfg(test)]
 fn read_wire(reader: &mut impl Read) -> std::io::Result<WireFrame> {
     let mut header = [0u8; HEADER_LEN];
     reader.read_exact(&mut header)?;
@@ -803,17 +805,7 @@ mod tests {
     }
 
     async fn links_with_egress(egress: Option<Arc<dyn NetworkEgress>>) -> (Link, Link) {
-        let root = tempfile::tempdir().unwrap();
-        let endpoint = koru_ipc::Endpoint::for_service_root(
-            koru_ipc::AGENT_GATEWAY_BRIDGE,
-            "internal-debug",
-            root.path(),
-        )
-        .unwrap();
-        let listener = koru_ipc::Listener::bind(endpoint.clone()).unwrap();
-        let accepting = tokio::task::spawn_blocking(move || listener.accept().unwrap());
-        let gateway_stream = koru_ipc::connect(&endpoint).unwrap();
-        let agent_stream = accepting.await.unwrap();
+        let (agent_stream, gateway_stream) = tokio::io::duplex(DATA_CHUNK * 2);
         (
             Link::attach(agent_stream, Side::Agent, egress).unwrap(),
             Link::attach(gateway_stream, Side::Gateway, None).unwrap(),
@@ -874,16 +866,22 @@ mod tests {
         assert!(writer.try_reserve().is_err());
         let (_accepted_tx, accepted_rx) = mpsc::channel(SESSION_CAPACITY);
         let (_connection_tx, connection_rx) = mpsc::channel(SESSION_CAPACITY);
+        let core = Arc::new(Core {
+            tasks: Mutex::new(Vec::new()),
+            side: Side::Gateway,
+            current: RwLock::new(()),
+            creation: creation::State::new().0,
+            writer,
+            control,
+            routes: Arc::new(Mutex::new(HashMap::new())),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            next_session: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
+            runtime: tokio::runtime::Handle::current(),
+        });
         let link = Link {
-            core: Arc::new(Core {
-                writer,
-                control,
-                routes: Arc::new(Mutex::new(HashMap::new())),
-                pending: Arc::new(Mutex::new(HashMap::new())),
-                next_session: AtomicU64::new(1),
-                closed: AtomicBool::new(false),
-                runtime: tokio::runtime::Handle::current(),
-            }),
+            _lifetime: Arc::new(Lifetime(core.clone())),
+            core,
             accepted: Arc::new(tokio::sync::Mutex::new(accepted_rx)),
             connections: Arc::new(tokio::sync::Mutex::new(connection_rx)),
         };

@@ -5388,6 +5388,8 @@ dependencies = [
  "koru-network-bridge",
  "koru-session-protocol",
  "koru-settings",
+ "koru-store-api",
+ "koru-store-core",
  "koru-store-server",
  "serde_json",
  "tempfile",
@@ -6463,9 +6465,11 @@ name = "koru-network-bridge"
 version = "0.0.3"
 dependencies = [
  "blake3",
+ "koru-account-runtime",
  "koru-device",
  "koru-ipc",
  "koru-network-edge",
+ "koru-store-core",
  "serde",
  "serde_json",
  "tempfile",

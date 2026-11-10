@@ -4,8 +4,9 @@
 //!
 //! Blocking, and that is the point: a winit loop cannot be put inside an async
 //! runtime by the crate it uses to find a service, so the client half of this
-//! crate needs no reactor at all. Only a listener does, and only when its owner
-//! already has one — see [`crate::listener_async`].
+//! crate needs no reactor at all. Owners that already have a reactor can opt
+//! into the `tokio` feature for cancellable asynchronous connections/listeners
+//! — see [`crate::listener_async`]. The blocking client stays runtime-free.
 //!
 //! ## There is no polling loop here
 //!
@@ -43,6 +44,16 @@ pub fn connect(endpoint: &Endpoint) -> Result<Stream, IpcError> {
             Err(classify(endpoint, e))
         }
     }
+}
+
+/// Connect on an existing Tokio reactor. The caller owns its whole-handshake
+/// deadline; dropping the future or stream cancels rather than blocking a thread.
+#[cfg(feature = "tokio")]
+pub async fn connect_async(endpoint: &Endpoint) -> Result<crate::AsyncStream, IpcError> {
+    use interprocess::local_socket::traits::tokio::Stream as _;
+    crate::AsyncStream::connect(name_of(endpoint)?)
+        .await
+        .map_err(|error| classify(endpoint, error))
 }
 
 /// The same, with a deadline on both directions.
