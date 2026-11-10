@@ -5372,6 +5372,7 @@ name = "koru-api-gateway"
 version = "0.0.3"
 dependencies = [
  "axum",
+ "koru-account-runtime",
  "koru-ai-server",
  "koru-api-client",
  "koru-api-discovery",
@@ -5382,18 +5383,25 @@ dependencies = [
  "koru-autostart",
  "koru-channel",
  "koru-delegate-api",
+ "koru-device",
  "koru-env",
+ "koru-events",
  "koru-events-server",
  "koru-ipc",
+ "koru-mcp-server",
  "koru-network-bridge",
  "koru-session-protocol",
  "koru-settings",
+ "koru-sqlite",
  "koru-store-api",
  "koru-store-core",
  "koru-store-server",
+ "koru-store-sqlite",
+ "koru-store-wire",
  "serde_json",
  "tempfile",
  "tokio",
+ "tower",
  "tracing",
 ]
 

@@ -3,6 +3,8 @@
 use super::*;
 use koru_store_core::creation::Mode;
 
+mod joint;
+
 #[tokio::test]
 async fn a_configured_launch_without_a_live_first_handshake_is_required_and_unavailable() {
     let configured = composition(true, None);
