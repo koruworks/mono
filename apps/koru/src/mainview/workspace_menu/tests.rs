@@ -129,6 +129,7 @@ fn embedded_profile_publication_runs_on_the_window_link_with_manage_closed() {
     assert!(View::create_profile_with_workspace(
         &mut f.v,
         koru_api_client::CreateProfileWithWorkspace {
+            creation: None,
             id,
             name: "Owner".into(),
             collaboration_display_name: None,

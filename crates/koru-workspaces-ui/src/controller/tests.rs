@@ -143,6 +143,7 @@ fn profile_creation_waits_for_its_keyed_answer_and_preserves_typed_refusal() {
     let (reply, answer) = std::sync::mpsc::channel();
     c.create_profile(
         koru_api_client::CreateProfileWithWorkspace {
+            creation: None,
             id: ProfileId::new(),
             name: "Owner".into(),
             collaboration_display_name: None,

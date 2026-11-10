@@ -73,6 +73,7 @@ pub use availability::{
 };
 mod admission;
 pub(crate) mod collaboration;
+mod creation;
 mod pins;
 mod preparation;
 mod removal;
@@ -212,6 +213,20 @@ pub trait Backend {
 
     /// Open (or create) one workspace's storage.
     fn open_workspace(&self, id: WorkspaceId) -> Result<Self::Workspace>;
+
+    /// Existing-only open for a published creation retry. Missing bytes must
+    /// not become a new repository after a concurrent purge or failed restore.
+    fn open_existing_workspace(&self, _id: WorkspaceId) -> Result<Self::Workspace> {
+        Err(Error::bare(Code::CreationUnavailable))
+    }
+
+    /// Atomically claim absent storage for one issued fresh preparation, or
+    /// open exact current sealed storage without CREATE/migration. An existing
+    /// empty/partial repository is retained, not a new ownership claim. Never
+    /// discard storage after issuance, including failed initialization.
+    fn open_issued_workspace(&self, _id: WorkspaceId) -> Result<Self::Workspace> {
+        Err(Error::bare(Code::CreationUnavailable))
+    }
 
     /// Refusal-only authority classification of existing storage. Never create
     /// or migrate; false requires positively recognized private metadata.

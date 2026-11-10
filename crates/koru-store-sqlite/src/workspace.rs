@@ -295,9 +295,16 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[],
         sql: include_str!("../migrations/029_workspace_shared_attachments_migration.sql"),
     },
+    Migration {
+        to: 16,
+        name: "030_workspace_creation_custody_migration.sql",
+        columns: &[],
+        sql: include_str!("../migrations/030_workspace_creation_custody_migration.sql"),
+    },
 ];
 
 mod collaboration;
+mod creation;
 mod scoped_content;
 mod shared_blobs;
 
@@ -421,6 +428,12 @@ impl SqliteWorkspace {
 }
 
 impl WorkspaceRepo for SqliteWorkspace {
+    fn prepare_creation(
+        &mut self,
+        preparation: &koru_store_core::creation::Preparation,
+    ) -> Result<koru_store_core::creation::PreparationStatus> {
+        self.prepare_creation_atomic(preparation)
+    }
     fn check_shared_blob(&self, check: &koru_store_core::shared_blobs::BlobCheck) -> Result<()> {
         shared_blobs::check_read(&self.connection, check)
     }

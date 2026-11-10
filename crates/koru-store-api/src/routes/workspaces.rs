@@ -2,18 +2,17 @@
 
 //! Profiles, workspaces and documents.
 //!
-//! Every handler here does three things in the same order, and the order is the
-//! contract:
+//! Ordinary handlers follow this order:
 //!
 //! 1. **check the scope** — before anything is read, so an unauthorised caller
 //!    learns nothing, not even whether an id exists;
 //! 2. take the store lock;
 //! 3. call one method on [`Store`], and return what it gives back.
 //!
-//! There is no logic in these functions. Anything a handler decided would be a
-//! decision the WebSocket path, and any later transport, did not make — which
-//! is exactly how a "first-party only" behaviour appears without anyone
-//! choosing it.
+//! Issued creation captures a Store continuation, releases its mutex while
+//! awaiting the supervised issuer, then completes through the same Store
+//! contract. Lifecycle and publication decisions stay in Store; no transport
+//! may infer authority from the caller's Profile or a retained seal alone.
 //!
 //! [`Store`]: koru_store_core::service::Store
 
@@ -51,6 +50,7 @@ use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
+pub mod creation;
 pub mod pins;
 pub(crate) mod profile_deletion;
 pub mod profile_identity;
@@ -138,6 +138,48 @@ pub async fn create_profile_with_workspace(
         Some(tag) => Locale::parse(tag)
             .ok_or_else(|| ApiError::new(Code::InvalidLocale, "not a BCP 47 language tag"))?,
     };
+    if creation::required(&state, body.creation.as_ref())? {
+        use koru_store_core::creation::{Disposition, Intent, ProfileFields, WorkspaceFields};
+        let published = creation::publish(
+            state.clone(),
+            Intent {
+                profile: body.id,
+                welcome: Some(ProfileFields {
+                    name: body.name,
+                    collaboration_display_name: body.collaboration_display_name,
+                    locale: locale.as_str().to_owned(),
+                    purpose: body.purpose,
+                    avatar: body.avatar,
+                    icon: body.icon,
+                    color: body.color,
+                }),
+                workspace: WorkspaceFields {
+                    name: body.workspace.name,
+                    icon: body.workspace.icon,
+                    color: body.workspace.color,
+                },
+            },
+            body.creation,
+        )
+        .await?;
+        let profile = published
+            .profile
+            .ok_or_else(|| Error::bare(Code::Internal))?;
+        if published.disposition == Disposition::Created {
+            state.notify_replication();
+            state.publish_catalog_event(koru_events::ProfileCreated {
+                profile_id: profile.id.as_uuid(),
+            });
+            state.publish_catalog_event(koru_events::WorkspaceCatalogCreated {
+                workspace_id: published.workspace.id.as_uuid(),
+            });
+            state.notify_catalog_change();
+        }
+        return Ok(Json(koru_store_wire::CreatedProfile {
+            profile,
+            workspace: published.workspace,
+        }));
+    }
     let created = lock(&state)?.create_profile_with_workspace(
         &koru_store_core::service::CreateProfileWithWorkspace {
             id: body.id,
@@ -463,6 +505,31 @@ pub async fn create_workspace(
     Json(body): Json<NewWorkspace>,
 ) -> ApiResult<Json<Workspace>> {
     caller.require(Scope::ManageWorkspaces)?;
+    if creation::required(&state, body.creation.as_ref())? {
+        use koru_store_core::creation::{Disposition, Intent, WorkspaceFields};
+        let published = creation::publish(
+            state.clone(),
+            Intent {
+                profile: body.owner,
+                welcome: None,
+                workspace: WorkspaceFields {
+                    name: body.name,
+                    icon: None,
+                    color: None,
+                },
+            },
+            body.creation,
+        )
+        .await?;
+        if published.disposition == Disposition::Created {
+            state.notify_replication();
+            state.notify_catalog_change();
+            state.publish_catalog_event(koru_events::WorkspaceCatalogCreated {
+                workspace_id: published.workspace.id.as_uuid(),
+            });
+        }
+        return Ok(Json(published.workspace));
+    }
     let workspace = lock(&state)?.create_workspace(body.owner, &body.name, now())?;
     state.notify_replication();
     state.notify_catalog_change();

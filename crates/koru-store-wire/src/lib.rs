@@ -64,7 +64,7 @@ pub mod bundle;
 mod creation;
 pub use creation::{
     CollaborationDisplayName, ConfirmCollaborationDisplayName, CreateProfileWithWorkspace,
-    CreatedProfile, FirstWorkspace,
+    CreatedProfile, CreationAttempt, FirstWorkspace, WorkspaceCreationContext,
 };
 pub mod internal;
 pub mod profile_lifecycle;
@@ -250,6 +250,8 @@ pub struct SetDictionaryWord {
 /// `POST /v1/workspaces`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct NewWorkspace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation: Option<CreationAttempt>,
     pub owner: ProfileId,
     pub name: String,
 }

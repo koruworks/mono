@@ -35,15 +35,34 @@ pub(super) fn validate(doc: &LoroDoc, unit: CatalogUnitRef) -> Result<Compatibil
     if string(&meta, subject_key) != Some(unit.subject_id()) {
         return Err(Refusal::HeaderMismatch { key: subject_key });
     }
-    let compatibility = Compatibility::against(Some(schema), CATALOG_UNIT_FORMAT_VERSION);
+    let understood = if unit.kind() == CatalogUnitKind::Workspace {
+        super::custody::FORMAT
+    } else {
+        CATALOG_UNIT_FORMAT_VERSION
+    };
+    let compatibility = Compatibility::against(Some(schema), understood);
     // Preserve future formats without pretending to understand their roots.
     // Their metadata still has to name this exact unit; every write is gated.
     if !compatibility.writable() {
         return Ok(compatibility);
     }
 
+    let sealed = unit.kind() == CatalogUnitKind::Workspace && schema == super::custody::FORMAT;
+    if sealed {
+        super::custody::validate(doc, unit)?;
+    } else if unit.kind() == CatalogUnitKind::Workspace {
+        super::custody::refuse_sealed_history(doc)?;
+    }
     let roots: &[&str] = match unit.kind() {
         CatalogUnitKind::Profile => &[R_META, R_DELETIONS, R_RESTORES, R_PURGED],
+        CatalogUnitKind::Workspace if sealed => &[
+            R_META,
+            R_PLACEMENT,
+            R_DELETIONS,
+            R_RESTORES,
+            R_PURGED,
+            super::custody::ROOT,
+        ],
         CatalogUnitKind::Workspace => &[R_META, R_PLACEMENT, R_DELETIONS, R_RESTORES, R_PURGED],
     };
     let LoroValue::Map(values) = doc.get_deep_value() else {

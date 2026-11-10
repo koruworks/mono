@@ -260,6 +260,46 @@ impl fmt::Debug for WorkspaceCatalogUnit {
 }
 
 impl WorkspaceCatalogUnit {
+    /// Author a sealed lineage at birth. Only trusted local issuance/publication
+    /// composition calls this; signature validity alone grants no custody.
+    /// Initial placement is supplied from the exact local request, never the
+    /// portable seal, which deliberately contains no Profile identifier.
+    pub fn create_sealed(
+        seal: &crate::creation::Seal,
+        profile: ProfileId,
+        writer_peer: u64,
+    ) -> Result<Self, Refusal> {
+        let workspace = seal.allocation.workspace;
+        let unit = CatalogUnitRef::Workspace { workspace };
+        let inner = UnitDoc::fresh(unit, |doc| {
+            doc.set_peer_id(writer_peer).map_err(|_| Refusal::Crdt)?;
+            let meta = doc.get_map(R_META);
+            meta.insert(K_SCHEMA_VERSION, super::custody::FORMAT)
+                .map_err(|_| Refusal::Crdt)?;
+            meta.insert(K_UNIT_KIND, unit.kind().as_str())
+                .map_err(|_| Refusal::Crdt)?;
+            meta.insert(K_WORKSPACE_ID, workspace.to_storage())
+                .map_err(|_| Refusal::Crdt)?;
+            super::custody::write(doc, seal)
+        })?;
+        let value = Self { inner };
+        value.set_placement(Some(profile), seal.allocation.placement)?;
+        validation::validate(&value.inner.doc, unit)?;
+        Ok(value)
+    }
+
+    /// Immutable birth evidence, not a live issuer or membership capability.
+    pub fn creation_seal(&self) -> Result<Option<crate::creation::Seal>, Refusal> {
+        if crate::unit_doc::integer(&self.inner.doc.get_map(R_META), K_SCHEMA_VERSION)
+            == Some(super::custody::FORMAT)
+        {
+            super::custody::validate(&self.inner.doc, self.inner.unit)?;
+            Ok(Some(super::custody::read(&self.inner.doc)?))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// A fresh unit with its placement **pending**: [`Self::placement`] is
     /// `None` until [`Self::set_placement`] runs, and [`Self::snapshot`]
     /// refuses until then.

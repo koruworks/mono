@@ -855,10 +855,11 @@ fn a_staged_import_refuses_another_units_frames_and_undecodable_bytes() {
 
 #[test]
 fn a_newer_format_opens_read_only_and_is_never_merged_into_a_writable_unit() {
+    use crate::version::SEALED_WORKSPACE_CATALOG_UNIT_FORMAT_VERSION as CURRENT;
     let (unit, workspace, _, _) = placed(1);
     let future = tampered(&unit, |doc| {
         doc.get_map("meta")
-            .insert("schema_version", CATALOG_UNIT_FORMAT_VERSION + 1)
+            .insert("schema_version", CURRENT + 1)
             .unwrap();
         doc.get_map("placement_history")
             .insert("field", true)
@@ -869,13 +870,13 @@ fn a_newer_format_opens_read_only_and_is_never_merged_into_a_writable_unit() {
     assert_eq!(
         future.compatibility(),
         Compatibility::TooNew {
-            found: CATALOG_UNIT_FORMAT_VERSION + 1,
-            understood: CATALOG_UNIT_FORMAT_VERSION
+            found: CURRENT + 1,
+            understood: CURRENT
         }
     );
     let read_only = CatalogUnitRefusal::ReadOnly {
-        found: CATALOG_UNIT_FORMAT_VERSION + 1,
-        understood: CATALOG_UNIT_FORMAT_VERSION,
+        found: CURRENT + 1,
+        understood: CURRENT,
     };
     assert_eq!(
         future.set_placement(None, Uuid::new_v4()).unwrap_err(),
@@ -904,8 +905,8 @@ fn a_newer_format_opens_read_only_and_is_never_merged_into_a_writable_unit() {
         held.import_frames(&[future.snapshot().unwrap()])
             .unwrap_err(),
         CatalogUnitRefusal::IncomingTooNew {
-            found: CATALOG_UNIT_FORMAT_VERSION + 1,
-            understood: CATALOG_UNIT_FORMAT_VERSION
+            found: CURRENT + 1,
+            understood: CURRENT
         }
     );
     assert!(!held.is_read_only());

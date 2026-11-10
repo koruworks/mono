@@ -3271,6 +3271,7 @@ fn create_onboarding_profile(
 
     let segment = koru_workspace::fromstore::segment();
     let created = match publish(koru_api_client::CreateProfileWithWorkspace {
+        creation: None,
         id: koru_store_core::ProfileId::from_uuid(id.as_uuid()),
         name: profile_name.to_owned(),
         collaboration_display_name: Some(owner_display_name.to_owned()),

@@ -59,15 +59,16 @@ pub use koru_store_wire::tasks::{
     LifecycleFilter, TaskQuery, TaskQueryResponse, TaskRow, TaskSort,
 };
 pub use koru_store_wire::{
-    BatchId, CreateProfileWithWorkspace, Created, CreatedProfile, DeleteProfile, DeletedProfile,
-    DeletedProfileListing, DeletionId, DocumentOutline, EnsureLiveWorkspace, EnsuredWorkspace,
-    Failure, FirstWorkspace, ImportQuery, LocalProfileRemoval, LocalProfileRestoration,
-    ManifestRef, NewDocument, NewProfile, NewWorkspace, OutlineHeading, PersonalAttributeValue,
-    PersonalAttributesResponse, ProfileAccountBindingOutcome, ProfileAccountClearOutcome,
-    ProfileAppearance, ProfileDeletionBatch, ProfileDeletionPreview, ProfileLifecycleInventory,
-    ProfileLifecycleInventoryItem, ProfileRestoreOutcome, ProvisionAccountProfile, RenameProfile,
-    RenameWorkspace, RestoreProfile, Status, Stopping, UnassignedReason, UnassignedWorkspace,
-    WelcomeProgress, WorkspaceAppearance, WorkspaceAuthority, WorkspaceAuthorityState,
-    WorkspaceAvailabilityIssue,
+    BatchId, CreateProfileWithWorkspace, Created, CreatedProfile, CreationAttempt, DeleteProfile,
+    DeletedProfile, DeletedProfileListing, DeletionId, DocumentOutline, EnsureLiveWorkspace,
+    EnsuredWorkspace, Failure, FirstWorkspace, ImportQuery, LocalProfileRemoval,
+    LocalProfileRestoration, ManifestRef, NewDocument, NewProfile, NewWorkspace, OutlineHeading,
+    PersonalAttributeValue, PersonalAttributesResponse, ProfileAccountBindingOutcome,
+    ProfileAccountClearOutcome, ProfileAppearance, ProfileDeletionBatch, ProfileDeletionPreview,
+    ProfileLifecycleInventory, ProfileLifecycleInventoryItem, ProfileRestoreOutcome,
+    ProvisionAccountProfile, RenameProfile, RenameWorkspace, RestoreProfile, Status, Stopping,
+    UnassignedReason, UnassignedWorkspace, WelcomeProgress, WorkspaceAppearance,
+    WorkspaceAuthority, WorkspaceAuthorityState, WorkspaceAvailabilityIssue,
+    WorkspaceCreationContext,
 };
 pub use sync::{Ack, Connection, Event};

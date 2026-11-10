@@ -96,7 +96,14 @@ impl ExportSubject {
     fn roots(self) -> &'static [&'static str] {
         match self {
             Self::ProfileCatalog(_) => &[R_META, R_DELETIONS, R_RESTORES, R_PURGED],
-            Self::WorkspaceCatalog(_) => &[R_META, R_PLACEMENT, R_DELETIONS, R_RESTORES, R_PURGED],
+            Self::WorkspaceCatalog(_) => &[
+                R_META,
+                R_PLACEMENT,
+                R_DELETIONS,
+                R_RESTORES,
+                R_PURGED,
+                super::custody::ROOT,
+            ],
             Self::PersonalV2(_) => &[R_META, C_PERSONAL_ATTRIBUTES, C_REMINDERS],
         }
     }

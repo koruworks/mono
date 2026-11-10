@@ -58,7 +58,7 @@ Returns: the profile, with its new id
 
 ## POST `/v1/profiles/with-workspace`
 
-Create a Profile and its first workspace atomically; retry with the same Profile id
+Create a Profile and first workspace atomically; retain creation context and complete body for exact issued retry
 
 Returns: profile and workspace; ProfileExists on conflicting or retired identity
 
@@ -403,6 +403,24 @@ Returns: the workspace with deleted_at cleared. The same scope the delete takes:
 Give a workspace to another profile
 
 Returns: the workspace with its new owner and its position at the end of that profile's order. Its id, its documents and its history are untouched. Takes migrate_workspaces, which no ordinary token holds: a move closes every terminal the workspace owns, and the Gateway's migration operation is what does that first
+
+## GET `/v1/workspace-creation-context`
+
+Read current local workspace creation mode and issuer incarnation; allocates nothing
+
+Returns: mode and issuer; retain the mode and one operation id across creation retries
+
+## POST `/v1/issued-workspaces`
+
+Create a workspace with required retained issuer context
+
+Returns: the durable workspace; never falls back to unsealed creation
+
+## POST `/v1/issued-profile-workspaces`
+
+Create a Profile and first workspace with required retained issuer context
+
+Returns: the durable Profile and workspace; never falls back to unsealed creation
 
 ## POST `/v1/workspaces`
 

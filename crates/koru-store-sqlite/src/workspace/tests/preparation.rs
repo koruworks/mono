@@ -12,6 +12,7 @@ use std::{
 };
 
 mod acceptance;
+mod custody;
 mod lifecycle;
 mod pins;
 mod profile_identity;
@@ -67,6 +68,12 @@ impl Backend for FaultBackend {
     }
     fn open_workspace(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
         self.0.backend.open_workspace(id)
+    }
+    fn open_existing_workspace(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
+        self.0.backend.open_existing_workspace(id)
+    }
+    fn open_issued_workspace(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
+        self.0.backend.open_issued_workspace(id)
     }
     fn inspect_workspace_manifest(
         &self,

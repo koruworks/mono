@@ -47,6 +47,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::db::{self, Migration, sql_failed};
 
 mod admission;
+mod creation;
 mod profile_removal;
 mod root_catalog;
 pub use root_catalog::inspection::{
@@ -910,6 +911,13 @@ impl Catalog for SqliteCatalog {
     }
 
     // ------------------------------------------------------------ workspaces
+
+    fn publish_creation(
+        &mut self,
+        publication: &koru_store_core::creation::Publication,
+    ) -> Result<koru_store_core::creation::Published> {
+        creation::publish(&mut self.connection, publication)
+    }
 
     fn publish_workspace(
         &mut self,

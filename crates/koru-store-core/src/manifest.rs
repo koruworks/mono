@@ -408,8 +408,8 @@ impl Manifest {
     }
 
     /// Shared switcher appearance belongs to the workspace, not the device.
-    /// Optional values are represented by absence so older manifests migrate
-    /// when first edited without a schema rewrite.
+    /// Clearing an optional value writes explicit Null. Older absent fields
+    /// remain distinguishable through `icon_state` and `color_state`.
     pub fn set_appearance(
         &self,
         icon: Option<&str>,
