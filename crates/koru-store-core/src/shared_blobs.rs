@@ -143,7 +143,9 @@ impl InitialCut {
 /// Trusted application adapter, never supplied as a wire hash list. Ownership
 /// transfers the immutable document so extraction needs no export/import copy.
 pub trait ReferenceExtractor: Send + Sync {
-    fn extract(&self, document: loro::LoroDoc) -> Result<Vec<String>>;
+    /// The kind comes from the captured authoritative manifest, including its
+    /// exact version in the final activation CAS. It is never a wire claim.
+    fn extract(&self, kind: &str, document: loro::LoroDoc) -> Result<Vec<String>>;
 }
 
 /// Repository metadata CAS, not a portable authorization proof. Constructed

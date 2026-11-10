@@ -81,6 +81,8 @@ use crate::tags;
 use crate::tasks::Bucket;
 use crate::time::TimeZoneName;
 
+mod attachment_audit;
+
 // Root containers.
 const C_META: &str = "meta";
 const C_DEFINITIONS: &str = "definitions";

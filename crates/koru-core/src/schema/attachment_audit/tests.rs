@@ -6,6 +6,24 @@ use crate::node::AttrValue;
 fn source() -> WorkspaceDoc {
     WorkspaceDoc::create(WorkspaceId::new(), "Attachments").unwrap()
 }
+
+#[test]
+fn a_system_marker_cannot_be_certified_as_an_empty_node_document() {
+    for schema in [1, 2] {
+        let doc = LoroDoc::new();
+        doc.get_map(C_META)
+            .insert("system_schema_version", schema)
+            .unwrap();
+        doc.commit();
+        assert!(WorkspaceDoc::audit_attachment_document(doc).is_err());
+    }
+    let ws = source();
+    ws.doc
+        .get_map(C_META)
+        .insert("system_schema_version", 1)
+        .unwrap();
+    assert!(WorkspaceDoc::audit_attachment_document(ws.doc).is_err());
+}
 fn image(ws: &mut WorkspaceDoc) -> NodeId {
     let mut node = Node::image(
         BlobHash(format!("b3:{}", "ab".repeat(32))),

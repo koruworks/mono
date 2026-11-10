@@ -54,7 +54,7 @@ impl Authority for Evidence {
 }
 struct Extract;
 impl ReferenceExtractor for Extract {
-    fn extract(&self, doc: loro::LoroDoc) -> Result<Vec<String>> {
+    fn extract(&self, _: &str, doc: loro::LoroDoc) -> Result<Vec<String>> {
         Ok(if doc.oplog_vv().is_empty() {
             vec![]
         } else {

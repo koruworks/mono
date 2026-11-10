@@ -5707,6 +5707,7 @@ dependencies = [
  "koru-env",
  "koru-tagname",
  "loro",
+ "loro-common",
  "serde_json",
  "unicode-normalization",
  "uuid",
