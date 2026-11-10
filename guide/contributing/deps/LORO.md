@@ -299,6 +299,36 @@ This library finding is not production Cloud durability or capacity evidence.
 - `cargo run -p koru-core --example two_peers` — watch it happen
 - [loro.dev](https://loro.dev) — upstream documentation
 
+## Strict current-state root and attachment audits
+
+Loro 1.13.9's `get_value` and `get_deep_value` choose one preferred root per
+name, so they can hide a second same-name root with another container type.
+Typed getters materialize root handles; `has_container` accepts arbitrary root
+IDs and is not proof that a root existed in imported content. For a strict
+pre-adoption audit, `doc.with_state(|state| state.get_all_container_value_flat())`
+exposes full container IDs for all current stored containers. Parse those IDs
+before calling typed getters, and do not reenter the document while the state
+lock is held. This materializes shallow current container values and costs
+O(current state); it does not scan operation history.
+
+Mergeable child containers also use encoded `ContainerID::Root` internally.
+`id.is_mergeable()` distinguishes structurally valid children from ordinary
+top-level roots; treating all Roots as top-level rejects normal node attributes.
+These behaviors are in pinned `loro-internal` `state.rs` (`preferred_root_containers`,
+`does_container_exist`, `get_all_container_value_flat`) and `loro-common`'s
+mergeable ContainerID implementation. The strict attachment audit has conflicting
+root and ordinary attribute regressions beside `schema/attachment_audit.rs`.
+
+Koru's ordinary `reindex` and public walk intentionally tolerate malformed IDs:
+missing IDs are skipped and duplicate IDs can overwrite map entries. They alone
+cannot certify a complete authority reference set. The shared audit checks every
+raw live node ID and matches the full checked walk; private projection remains
+tolerant. `read_node` gives Embed precedence and may fall back to Text for a
+wrong-type blob locator, so active locator shape needs validation before decoding.
+Store's legacy `BlobHash::parse` also accepts shortened hex and unknown algorithm
+tokens. Shared initial grants separately require `b3:` plus exactly 64 lowercase
+hex digits; private compatibility is unchanged.
+
 ## Encoded version vectors are not canonical
 
 `VersionVector::encode()` preserves an internal peer ordering that can differ

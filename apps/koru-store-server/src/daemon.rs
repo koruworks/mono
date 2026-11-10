@@ -61,6 +61,7 @@ pub mod fake_cloud;
 pub mod memory;
 mod scoped_content;
 mod session_io;
+pub mod shared_blobs;
 mod store_jobs;
 pub use store_jobs::{StoreJobs, StoreReply};
 
@@ -387,6 +388,10 @@ pub struct StoreWorkerInfo {
 }
 
 enum WorkerCommand {
+    SharedBlobs {
+        command: shared_blobs::Command,
+        reply: tokio::sync::oneshot::Sender<Result<shared_blobs::Reply>>,
+    },
     Admission {
         command: admission::Command,
         actor: koru_store_core::collaboration::Actor,

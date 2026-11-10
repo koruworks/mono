@@ -1,0 +1,772 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Real SQLite activation/cut transactions. The application extractor and
+//! cryptographic authority here are deliberate fakes; worker tests use Koru.
+use super::*;
+use koru_store_core::collaboration::*;
+use koru_store_core::service::{Backend, Store};
+use koru_store_core::shared_blobs::*;
+use koru_store_core::{Locale, WorkspaceId};
+
+struct Memory(koru_sqlite::MemoryName);
+impl Backend for Memory {
+    type Workspace = SqliteWorkspace;
+    type Blobs = crate::blobs::SqliteBlobs;
+    fn open_workspace(&self, _: WorkspaceId) -> Result<SqliteWorkspace> {
+        SqliteWorkspace::in_named_memory(&self.0)
+    }
+    fn create_workspace(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
+        self.open_workspace(id)
+    }
+    fn delete_workspace(&self, _: WorkspaceId) -> Result<()> {
+        panic!("no disk")
+    }
+    fn objects(&self) -> Result<Self::Blobs> {
+        panic!("no objects in SQL fixtures")
+    }
+}
+struct Evidence;
+fn signature(bytes: &[u8]) -> Vec<u8> {
+    blake3::hash(bytes).as_bytes().repeat(2)
+}
+impl Authority for Evidence {
+    fn verify_history(&self, _: WorkspaceId, _: &Actor, bytes: &[u8], sig: &[u8]) -> Result<()> {
+        if signature(bytes) == sig {
+            Ok(())
+        } else {
+            Err(Error::bare(Code::Forbidden))
+        }
+    }
+    fn check_current(&self, _: WorkspaceId, _: &Actor) -> Result<()> {
+        Ok(())
+    }
+    fn check_activation(&self, _: &ActivationBasis) -> Result<()> {
+        Ok(())
+    }
+    fn with_current(
+        &self,
+        _: WorkspaceId,
+        _: &Actor,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        effect()
+    }
+}
+struct Extract;
+impl ReferenceExtractor for Extract {
+    fn extract(&self, doc: loro::LoroDoc) -> Result<Vec<String>> {
+        Ok(if doc.oplog_vv().is_empty() {
+            vec![]
+        } else {
+            vec![format!("b3:{}", "ab".repeat(32))]
+        })
+    }
+}
+fn at() -> Timestamp {
+    Timestamp::from_millis(1000)
+}
+struct Fixture {
+    name: koru_sqlite::MemoryName,
+    store: Store<crate::SqliteCatalog, Memory>,
+    repo: SqliteWorkspace,
+    basis: ActivationBasis,
+    document: DocumentId,
+    source: loro::LoroDoc,
+}
+fn fixture() -> Fixture {
+    let name = koru_sqlite::MemoryName::fresh("sealed-attachments");
+    let repo = SqliteWorkspace::in_named_memory(&name).unwrap();
+    let mut store = Store::open(
+        crate::SqliteCatalog::in_memory().unwrap(),
+        Memory(name.clone()),
+    )
+    .unwrap();
+    let profile = store
+        .create_profile("Owner", None, None, Locale::default(), at())
+        .unwrap();
+    let workspace = store
+        .create_workspace(profile.id, "Private", at())
+        .unwrap()
+        .id;
+    let document = store
+        .create_document(workspace, "Body", "page", None, None, at())
+        .unwrap()
+        .0;
+    store
+        .create_document(workspace, "Empty", "page", None, None, at())
+        .unwrap();
+    let source = loro::LoroDoc::new();
+    source.get_text("body").insert(0, "content").unwrap();
+    source.commit();
+    store
+        .apply_update(
+            workspace,
+            document,
+            source.export(loro::ExportMode::all_updates()).unwrap(),
+            at(),
+            UpdateOrigin::Store,
+        )
+        .unwrap();
+    store.flush(workspace, document, at()).unwrap();
+    Fixture {
+        name,
+        store,
+        repo,
+        basis: ActivationBasis {
+            workspace,
+            authority_id: [1; 32],
+            actor: Actor {
+                profile: profile.id,
+                device: [2; 16],
+                binding: BindingEvidenceId([3; 32]),
+            },
+        },
+        document,
+        source,
+    }
+}
+fn prepare(f: &mut Fixture) -> SealedActivation {
+    let mut prep = f
+        .store
+        .begin_sealed_activation(f.basis.clone(), [4; 16], DocumentId::new(), &Evidence, at())
+        .unwrap()
+        .decode()
+        .unwrap();
+    while let Some(id) = prep.next_resource() {
+        let source = f
+            .store
+            .capture_sealed_content(&f.basis, id, &Evidence)
+            .unwrap();
+        prep.extract(source, &Extract).unwrap();
+    }
+    let body = prep.signing_body().unwrap();
+    let genesis = SignedGenesis {
+        signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
+        body,
+    };
+    prep.stage(genesis, &Evidence, at()).unwrap()
+}
+fn count(f: &Fixture, table: &str) -> i64 {
+    f.repo
+        .connection
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+#[test]
+fn sealed_activation_rolls_back_all_writes_and_commit_then_exact_retry_preserves_cut() {
+    for phase in 0..8 {
+        let mut f = fixture();
+        let prepared = prepare(&mut f);
+        let before = count(&f, "loro_updates");
+        let sql = match phase {
+            0 => {
+                "CREATE TRIGGER fail BEFORE INSERT ON loro_documents WHEN NEW.kind='governance' BEGIN SELECT RAISE(ABORT,'fault'); END;"
+            }
+            1 => {
+                "CREATE TRIGGER fail BEFORE INSERT ON resource_descriptors BEGIN SELECT RAISE(ABORT,'fault'); END;"
+            }
+            2 => {
+                "CREATE TRIGGER fail BEFORE INSERT ON loro_updates BEGIN SELECT RAISE(ABORT,'fault'); END;"
+            }
+            3 => {
+                "CREATE TRIGGER fail BEFORE UPDATE ON loro_documents BEGIN SELECT RAISE(ABORT,'fault'); END;"
+            }
+            4 => {
+                "CREATE TRIGGER fail BEFORE INSERT ON shared_attachment_seal BEGIN SELECT RAISE(ABORT,'fault'); END;"
+            }
+            5 => {
+                "CREATE TRIGGER fail BEFORE INSERT ON shared_attachment_grants BEGIN SELECT RAISE(ABORT,'fault'); END;"
+            }
+            6 => {
+                "CREATE TRIGGER fail BEFORE INSERT ON shared_activation BEGIN SELECT RAISE(ABORT,'fault'); END;"
+            }
+            _ => {
+                "PRAGMA foreign_keys=ON; CREATE TABLE fault_parent(id INTEGER PRIMARY KEY); CREATE TABLE fault_child(id INTEGER REFERENCES fault_parent(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER fail AFTER INSERT ON shared_activation BEGIN INSERT INTO fault_child VALUES(9); END;"
+            }
+        };
+        f.repo.connection.execute_batch(sql).unwrap();
+        assert!(
+            f.store
+                .commit_sealed_activation(&prepared, &Evidence)
+                .is_err(),
+            "phase {phase}"
+        );
+        for table in [
+            "shared_activation",
+            "resource_descriptors",
+            "shared_attachment_seal",
+            "shared_attachment_grants",
+        ] {
+            assert_eq!(count(&f, table), 0, "{phase}/{table}");
+        }
+        assert_eq!(count(&f, "loro_updates"), before);
+        f.repo
+            .connection
+            .execute_batch("DROP TRIGGER fail")
+            .unwrap();
+        let receipt = f
+            .store
+            .commit_sealed_activation(&prepared, &Evidence)
+            .unwrap();
+        assert_eq!(receipt.genesis.body.governance_format(), 2);
+        assert_eq!(count(&f, "shared_attachment_seal"), 1);
+        assert_eq!(count(&f, "shared_attachment_grants"), 1);
+        let rows = count(&f, "loro_updates");
+        assert_eq!(
+            f.store
+                .commit_sealed_activation(&prepared, &Evidence)
+                .unwrap(),
+            receipt
+        );
+        assert_eq!(count(&f, "loro_updates"), rows);
+        f.repo.validate_attachment_seal(&receipt, None).unwrap();
+    }
+}
+
+#[test]
+fn changed_head_or_pending_append_after_capture_refuses_without_partial_activation() {
+    for pending in [false, true] {
+        let mut f = fixture();
+        let prepared = prepare(&mut f);
+        let bytes = if pending {
+            let remote = loro::LoroDoc::new();
+            remote.get_text("body").insert(0, "ancestor").unwrap();
+            remote.commit();
+            let before = remote.oplog_vv();
+            remote.get_text("body").insert(0, "late").unwrap();
+            remote.commit();
+            remote.export(loro::ExportMode::updates(&before)).unwrap()
+        } else {
+            f.source.get_text("body").insert(0, "changed").unwrap();
+            f.source.commit();
+            f.source.export(loro::ExportMode::all_updates()).unwrap()
+        };
+        let before = f.repo.document(f.document).unwrap().unwrap().version_vector;
+        f.store
+            .apply_update(
+                f.basis.workspace,
+                f.document,
+                bytes,
+                at(),
+                UpdateOrigin::Store,
+            )
+            .unwrap();
+        f.store.flush(f.basis.workspace, f.document, at()).unwrap();
+        if pending {
+            assert_eq!(
+                loro::VersionVector::decode(&before).unwrap(),
+                loro::VersionVector::decode(
+                    &f.repo.document(f.document).unwrap().unwrap().version_vector
+                )
+                .unwrap()
+            );
+        }
+        assert!(
+            f.store
+                .commit_sealed_activation(&prepared, &Evidence)
+                .is_err()
+        );
+        assert_eq!(count(&f, "shared_attachment_seal"), 0);
+        assert!(f.repo.shared_activation().unwrap().is_none());
+    }
+}
+
+#[test]
+fn grants_cannot_be_inserted_replaced_or_rewritten_after_seal() {
+    let mut f = fixture();
+    let prepared = prepare(&mut f);
+    f.store
+        .commit_sealed_activation(&prepared, &Evidence)
+        .unwrap();
+    for sql in [
+        "UPDATE shared_attachment_grants SET hash='b3:ab'",
+        "DELETE FROM shared_attachment_grants",
+        "INSERT OR REPLACE INTO shared_attachment_grants SELECT resource_id,hash,seal FROM shared_attachment_grants",
+        "INSERT INTO shared_attachment_grants SELECT resource_id,'b3:cd',seal FROM shared_attachment_grants",
+        "UPDATE shared_attachment_seal SET digest=zeroblob(32)",
+        "DELETE FROM shared_attachment_seal",
+        "INSERT OR REPLACE INTO shared_attachment_seal SELECT * FROM shared_attachment_seal",
+    ] {
+        assert!(f.repo.connection.execute_batch(sql).is_err(), "{sql}");
+    }
+    assert_eq!(count(&f, "shared_attachment_grants"), 1);
+}
+
+#[test]
+fn missing_extra_and_altered_grants_are_detected_by_complete_reopen_validation() {
+    for damage in 0..3 {
+        let mut f = fixture();
+        let prepared = prepare(&mut f);
+        let receipt = f
+            .store
+            .commit_sealed_activation(&prepared, &Evidence)
+            .unwrap();
+        f.repo.connection.execute_batch("DROP TRIGGER shared_attachment_grants_no_delete; DROP TRIGGER shared_attachment_grants_no_update; DROP TRIGGER shared_attachment_grants_content_only;").unwrap();
+        let hash = format!("b3:{}", "cd".repeat(32));
+        let sql = match damage {
+            0 => "DELETE FROM shared_attachment_grants".to_owned(),
+            1 => format!(
+                "INSERT INTO shared_attachment_grants SELECT resource_id,'{hash}',seal FROM shared_attachment_grants"
+            ),
+            _ => format!("UPDATE shared_attachment_grants SET hash='{hash}'"),
+        };
+        f.repo.connection.execute_batch(&sql).unwrap();
+        assert!(f.repo.validate_attachment_seal(&receipt, None).is_err());
+        assert!(
+            f.store
+                .commit_sealed_activation(&prepared, &Evidence)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn same_sequence_checkpoint_replacement_cannot_reuse_a_staged_cut() {
+    let mut f = fixture();
+    let snapshot = f.source.export(loro::ExportMode::Snapshot).unwrap();
+    let seq = f
+        .repo
+        .updates_after(f.document, None)
+        .unwrap()
+        .last()
+        .unwrap()
+        .seq;
+    f.repo
+        .commit_checkpoint(
+            f.document,
+            &Checkpoint {
+                seq,
+                checksum: koru_store_core::lifecycle::checksum(&snapshot),
+                snapshot,
+                version_vector: f.source.oplog_vv().encode(),
+                frontiers: f.source.state_frontiers().encode(),
+                created_at: at(),
+            },
+        )
+        .unwrap();
+    let prepared = prepare(&mut f);
+    let before = position(&f.repo.connection, f.document).unwrap();
+    assert!(before.checkpoint.is_some());
+    f.repo.connection.execute("UPDATE loro_checkpoints SET checksum='changed-checksum' WHERE document_id=?1 AND seq=?2",
+        params![f.document.to_storage(),before.checkpoint.as_ref().unwrap().0 as i64]).unwrap();
+    let after = position(&f.repo.connection, f.document).unwrap();
+    assert_eq!(before.version, after.version);
+    assert_eq!(before.journal_head, after.journal_head);
+    assert_ne!(before.checkpoint, after.checkpoint);
+    assert!(
+        f.store
+            .commit_sealed_activation(&prepared, &Evidence)
+            .is_err()
+    );
+    assert_eq!(count(&f, "shared_attachment_seal"), 0);
+}
+
+#[test]
+fn pending_input_at_capture_is_not_empty_and_completion_allows_a_new_preparation() {
+    let mut f = fixture();
+    let remote = loro::LoroDoc::new();
+    remote.get_text("body").insert(0, "ancestor").unwrap();
+    remote.commit();
+    let ancestor = remote.export(loro::ExportMode::all_updates()).unwrap();
+    let base = remote.oplog_vv();
+    remote.get_text("body").insert(0, "descendant").unwrap();
+    remote.commit();
+    let pending = remote.export(loro::ExportMode::updates(&base)).unwrap();
+    f.store
+        .apply_update(
+            f.basis.workspace,
+            f.document,
+            pending,
+            at(),
+            UpdateOrigin::Store,
+        )
+        .unwrap();
+    f.store.flush(f.basis.workspace, f.document, at()).unwrap();
+    assert!(
+        f.repo
+            .capture_attachment_source(f.document)
+            .unwrap()
+            .decode()
+            .is_err()
+    );
+    assert_eq!(count(&f, "shared_attachment_seal"), 0);
+    f.store
+        .apply_update(
+            f.basis.workspace,
+            f.document,
+            ancestor,
+            at(),
+            UpdateOrigin::Store,
+        )
+        .unwrap();
+    f.store.flush(f.basis.workspace, f.document, at()).unwrap();
+    f.repo
+        .capture_attachment_source(f.document)
+        .unwrap()
+        .decode()
+        .unwrap();
+    let prepared = prepare(&mut f);
+    f.store
+        .commit_sealed_activation(&prepared, &Evidence)
+        .unwrap();
+}
+
+#[test]
+fn missing_authoritative_content_is_not_certified_as_an_empty_resource() {
+    let mut f = fixture();
+    f.repo.drop_document(f.document).unwrap();
+    let mut preparation = f
+        .store
+        .begin_sealed_activation(f.basis.clone(), [4; 16], DocumentId::new(), &Evidence, at())
+        .unwrap()
+        .decode()
+        .unwrap();
+    while let Some(id) = preparation.next_resource() {
+        let source = f.store.capture_sealed_content(&f.basis, id, &Evidence);
+        if id == f.document {
+            assert!(source.is_err());
+            break;
+        }
+        preparation.extract(source.unwrap(), &Extract).unwrap();
+    }
+    assert!(preparation.signing_body().is_err());
+    assert_eq!(count(&f, "shared_attachment_seal"), 0);
+}
+
+#[test]
+fn scoped_publication_success_and_callback_error_leave_no_revisions_or_locks() {
+    let mut f = fixture();
+    let prepared = prepare(&mut f);
+    let receipt = f
+        .store
+        .commit_sealed_activation(&prepared, &Evidence)
+        .unwrap();
+    let descriptor = f
+        .repo
+        .resource_descriptors()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.resource == f.document)
+        .unwrap();
+    let governance = receipt.genesis.body.governance;
+    let check = BlobCheck {
+        descriptor,
+        governance,
+        governance_version: loro::VersionVector::decode(
+            &f.repo.document(governance).unwrap().unwrap().version_vector,
+        )
+        .unwrap(),
+        seal: receipt.genesis.body.initial_attachments.unwrap().digest,
+        hash: BlobHash::parse(&format!("b3:{}", "ab".repeat(32))).unwrap(),
+    };
+    let rows = count(&f, "loro_updates");
+    let content = f.repo.document(f.document).unwrap();
+    let observer = SqliteWorkspace::in_named_memory(&f.name).unwrap();
+    let before: i64 = observer
+        .connection
+        .query_row("PRAGMA data_version", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        f.repo
+            .publish_attachment(&check, &mut || Err(Error::bare(Code::Internal)))
+            .is_err()
+    );
+    assert!(f.repo.connection.is_autocommit());
+    let mut calls = 0;
+    f.repo
+        .publish_attachment(&check, &mut || {
+            calls += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(calls, 1);
+    assert_eq!(count(&f, "loro_updates"), rows);
+    assert_eq!(f.repo.document(f.document).unwrap(), content);
+    assert_eq!(
+        observer
+            .connection
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        before
+    );
+}
+
+#[test]
+fn workspace_fourteen_upgrades_empty_grants_and_older_or_future_readers_refuse() {
+    let mut connection = db::open_in_memory().unwrap();
+    let old = &MIGRATIONS[..MIGRATIONS
+        .iter()
+        .position(|migration| migration.to == 15)
+        .unwrap()];
+    db::migrate(&mut connection, "workspace.db", old, 14).unwrap();
+    let mut repo = SqliteWorkspace::from_connection(connection).unwrap();
+    assert_eq!(repo.schema_version().unwrap(), 15);
+    for table in ["shared_attachment_seal", "shared_attachment_grants"] {
+        assert_eq!(
+            repo.connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    assert!(db::migrate(&mut repo.connection, "workspace.db", old, 14).is_err());
+    repo.connection
+        .pragma_update(None, "user_version", WORKSPACE_SCHEMA_VERSION + 1)
+        .unwrap();
+    assert!(SqliteWorkspace::from_connection(repo.connection).is_err());
+}
+
+#[test]
+fn orphan_attachment_rows_and_incomplete_tables_never_become_private_custody() {
+    for damage in 0..3 {
+        let f = fixture();
+        match damage {
+            0 => {
+                f.repo.connection.execute("INSERT INTO shared_attachment_seal VALUES(1,1,zeroblob(32),zeroblob(32),x'01',0,0)",[]).unwrap();
+            }
+            1 => {
+                f.repo.connection.execute_batch("PRAGMA foreign_keys=OFF; DROP TRIGGER shared_attachment_grants_content_only;").unwrap();
+                f.repo.connection.execute("INSERT INTO shared_attachment_grants(resource_id,hash,seal) VALUES(?1,?2,1)",params![f.document.to_storage(),format!("b3:{}","ab".repeat(32))]).unwrap();
+            }
+            _ => {
+                f.repo
+                    .connection
+                    .execute_batch("DROP TABLE shared_attachment_grants")
+                    .unwrap();
+            }
+        }
+        assert!(
+            SqliteWorkspace::authority_metadata(&f.repo.connection, f.basis.workspace).is_err()
+        );
+        assert!(f.repo.inspect_retention(f.basis.workspace).is_err());
+    }
+    let f = fixture();
+    f.repo.connection.execute_batch("DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; PRAGMA user_version=14;").unwrap();
+    assert!(!SqliteWorkspace::authority_metadata(&f.repo.connection, f.basis.workspace).unwrap());
+    assert!(matches!(
+        f.repo.inspect_retention(f.basis.workspace).unwrap(),
+        koru_store_core::service::WorkspaceRetentionInspection::Private
+    ));
+}
+
+#[test]
+fn existing_v1_shared_upgrade_preserves_identity_but_never_derives_attachment_grants() {
+    use koru_store_core::scoped_content::*;
+    let mut f = fixture();
+    let body = f
+        .store
+        .prepare_shared_activation(f.basis.clone(), [9; 16], DocumentId::new(), &Evidence, at())
+        .unwrap();
+    let genesis = SignedGenesis {
+        signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
+        body,
+    };
+    let receipt = f
+        .store
+        .activate_shared_workspace(&genesis, &Evidence, at())
+        .unwrap();
+    f.repo.connection.execute_batch("DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; PRAGMA user_version=14;").unwrap();
+    db::migrate(
+        &mut f.repo.connection,
+        "workspace.db",
+        MIGRATIONS,
+        WORKSPACE_SCHEMA_VERSION,
+    )
+    .unwrap();
+    assert_eq!(f.repo.shared_activation().unwrap(), Some(receipt.clone()));
+    assert_eq!(count(&f, "shared_attachment_seal"), 0);
+    assert_eq!(count(&f, "shared_attachment_grants"), 0);
+    assert!(SqliteWorkspace::authority_metadata(&f.repo.connection, f.basis.workspace).unwrap());
+    let target = Target {
+        workspace: f.basis.workspace,
+        resource: f.document,
+        genesis: receipt.genesis_id,
+    };
+    let context = Context {
+        target,
+        actor: f.basis.actor.clone(),
+        generation: Generation::Initial,
+        ceiling: Ceiling::Read,
+        carrier: Carrier::Store {},
+        fence: AccessFence::default(),
+    };
+    assert!(
+        f.store
+            .prepare_shared_blob(
+                target,
+                context,
+                BlobHash::parse(&format!("b3:{}", "ab".repeat(32))).unwrap(),
+                BlobRequest::Presence,
+                &Evidence
+            )
+            .is_err()
+    );
+    f.repo.validate_attachment_seal(&receipt, None).unwrap();
+}
+
+#[test]
+#[ignore = "manual in-memory resource-count timing, run alone with --nocapture"]
+fn sealed_activation_transaction_capacity_measurement() {
+    for resources in [20, 500] {
+        let mut f = fixture();
+        for index in 0..resources {
+            f.store
+                .create_document(
+                    f.basis.workspace,
+                    &format!("Empty {index}"),
+                    "page",
+                    None,
+                    None,
+                    at(),
+                )
+                .unwrap();
+        }
+        // Retained history, not merely a large current projection: repeated
+        // replacement keeps the final text small but grows captured raw frames.
+        for _ in 0..8 {
+            f.source
+                .get_text("body")
+                .insert(0, &"x".repeat(64 * 1024))
+                .unwrap();
+            f.source.commit();
+            let bytes = f.source.export(loro::ExportMode::all_updates()).unwrap();
+            f.store
+                .apply_update(
+                    f.basis.workspace,
+                    f.document,
+                    bytes,
+                    at(),
+                    UpdateOrigin::Store,
+                )
+                .unwrap();
+            f.store.flush(f.basis.workspace, f.document, at()).unwrap();
+            f.source.get_text("body").delete(0, 64 * 1024).unwrap();
+            f.source.commit();
+        }
+        MAX_CAPTURE_US.set(0);
+        MAX_CAPTURE_BYTES.set(0);
+        let start = std::time::Instant::now();
+        let prepared = prepare(&mut f);
+        let preparation = start.elapsed();
+        let receipt = f
+            .store
+            .commit_sealed_activation(&prepared, &Evidence)
+            .unwrap();
+        let transaction = super::super::collaboration::LAST_ACTIVATION_TRANSACTION.get();
+        println!(
+            "sealed_resource_capacity resources={} preparation_us={} transaction_us={} max_capture_us={} max_capture_bytes={}",
+            receipt.genesis.body.initial_attachments.unwrap().resources,
+            preparation.as_micros(),
+            transaction.as_micros(),
+            MAX_CAPTURE_US.get(),
+            MAX_CAPTURE_BYTES.get()
+        );
+    }
+}
+
+#[test]
+fn capture_excludes_second_connection_writes_even_with_dirty_read_memory_mode() {
+    let f = fixture();
+    let other = SqliteWorkspace::in_named_memory(&f.name).unwrap();
+    let id = f.document;
+    let before: i64 = other
+        .connection
+        .query_row("PRAGMA data_version", [], |r| r.get(0))
+        .unwrap();
+    let attempted = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = attempted.clone();
+    DURING_CAPTURE.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            observed.set(true);
+            assert!(
+                other
+                    .connection
+                    .execute(
+                        "UPDATE loro_documents SET updated_at=updated_at+1 WHERE id=?1",
+                        [id.to_storage()]
+                    )
+                    .is_err()
+            );
+            assert_eq!(
+                other
+                    .connection
+                    .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                before
+            );
+        }))
+    });
+    f.repo
+        .capture_attachment_source(f.document)
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert!(attempted.get());
+    let other = SqliteWorkspace::in_named_memory(&f.name).unwrap();
+    assert_eq!(
+        other
+            .connection
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        before
+    );
+    other
+        .connection
+        .execute(
+            "UPDATE loro_documents SET updated_at=updated_at+1 WHERE id=?1",
+            [id.to_storage()],
+        )
+        .unwrap();
+}
+
+#[test]
+fn ordinary_isolation_capture_uses_read_snapshot_without_global_writer_reservation() {
+    let f = fixture();
+    f.repo
+        .connection
+        .pragma_update(None, "read_uncommitted", false)
+        .unwrap();
+    f.repo
+        .connection
+        .execute_batch("CREATE TABLE unrelated_writer_probe(value INTEGER)")
+        .unwrap();
+    let other = SqliteWorkspace::in_named_memory(&f.name).unwrap();
+    let id = f.document;
+    DURING_CAPTURE.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            // A deferred snapshot doesn't reserve the whole writer. Shared-cache
+            // table locking still protects the captured tables in this fixture.
+            other
+                .connection
+                .execute("INSERT INTO unrelated_writer_probe VALUES(1)", [])
+                .unwrap();
+            assert!(
+                other
+                    .connection
+                    .execute(
+                        "UPDATE loro_documents SET updated_at=updated_at+1 WHERE id=?1",
+                        [id.to_storage()]
+                    )
+                    .is_err()
+            );
+        }))
+    });
+    let (_, doc) = f
+        .repo
+        .capture_attachment_source(f.document)
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert_eq!(doc.oplog_vv(), f.source.oplog_vv());
+    assert_eq!(
+        f.repo
+            .connection
+            .query_row("PRAGMA read_uncommitted", [], |r| r.get::<_, bool>(0))
+            .unwrap(),
+        false
+    );
+}

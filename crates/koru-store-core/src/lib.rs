@@ -67,6 +67,7 @@ pub mod reminders;
 pub mod root_catalog;
 pub mod scoped_content;
 pub mod service;
+pub mod shared_blobs;
 pub mod stats;
 pub mod temporal;
 pub mod text;
