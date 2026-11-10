@@ -5774,9 +5774,35 @@ These are the original files on this device. Adding a folder does not import
 copies or sync its contents. The local tree stays below native content in every
 Explore view, with its own scrolling. It respects the folder's `.gitignore`
 rules and hides dot-prefixed files and folders. Linked folders are shown as
-links and open in their app instead of being expanded. This initial development
-preview opens files in their associated app; the bounded editor follows in the
-next implementation checkpoint.
+links and open in their app instead of being expanded.
+
+UTF-8 text opens in a simple text editor, up to 64 KiB and 2,000 lines. Koru
+preserves the file's existing line endings and UTF-8 byte-order mark. Binary
+files, other encodings and larger files offer **Open in app**. Editing a local
+file does not convert it into a Koru document.
+
+Local text files use **Save** explicitly. Closing a tab, leaving its workspace
+or closing the window asks **Save**, **Discard** or **Cancel** when edits are
+unsaved. A failed save keeps those edits. When another app changes the file,
+a clean tab refreshes when Koru checks it; a dirty tab keeps your text and shows
+**Changed on disk**. Choose **Reload** to read the disk version, confirming
+before discarding edits, or **Save a copy** to create a new file under an attached
+folder. Save a copy never overwrites an existing file or changes the original
+tab's saved state. Save retains the previous file in a hidden
+`.koru-original-<id>.tmp` file beside it and shows that recovery path. These
+copies use disk space and are not automatically removed. This preserves
+alternate file streams that another app could change during a save. The pane
+lists recovery locations for the most recent Save or Save a copy operation;
+earlier recovery files remain on disk. If
+replacement cannot finish, Koru keeps recovery candidates and shows their
+possible paths with the error; the original name may be temporarily absent
+after an interrupted replacement. Files with attributes Koru cannot preserve
+safely, such as compression or encryption, require Open in app or Save a copy.
+
+File tabs and eight recent files are remembered on this device. A known folder
+that is disconnected appears unavailable; it is not treated as an empty file.
+Restoring tabs and checking on return do not request downloads of cloud-only
+file contents. Explicit opening may ask the provider to download the file.
 
 If you open a file outside attached folders, Koru offers to add its containing
 folder and explains that its included siblings become browsable. Cancel leaves
@@ -6133,7 +6159,8 @@ If Koru opens empty when it should not, check that the Koru Store is running and
 that you are in the profile and workspace you expect (the explore pane's
 switchers). Content lives in the store, not in a profile folder you once picked.
 
-Everything saves continuously; there is no save command.
+Native Koru content saves continuously. Text files opened from **Local folders**
+use **Save** explicitly and remain in their original filesystem locations.
 
 ## Usage data
 

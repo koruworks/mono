@@ -446,6 +446,18 @@ pub trait View {
     fn set_mods(&mut self, _mods: ModifiersState) {}
     /// Event-driven refresh seam; never a polling timer.
     fn set_window_focused(&mut self, _focused: bool) {}
+    /// Opt-in native IME owner. A stable presentation ID prevents composition
+    /// from following focus into another tab. Existing views remain opted out.
+    fn ime_target(&self) -> Option<u64> {
+        None
+    }
+    fn ime(&mut self, _event: koru_window::input::ImeEvent<'_>) -> bool {
+        false
+    }
+    /// Candidate rectangle in unzoomed window-logical coordinates.
+    fn ime_cursor_rect(&self) -> Option<koru_draw::geometry::Rect> {
+        None
+    }
 
     /// Whether the window now fills the screen, pushed whenever it changes.
     ///
@@ -760,6 +772,16 @@ pub trait View {
         false
     }
 
+    /// A correlated native destination choice; no file has been written yet.
+    fn directory_copy_chosen(
+        &mut self,
+        _tab: u64,
+        _request: u64,
+        _path: Option<std::path::PathBuf>,
+    ) -> bool {
+        false
+    }
+
     fn directory_workspace_created(
         &mut self,
         _intent: u64,
@@ -778,6 +800,12 @@ pub trait View {
         _path: std::path::PathBuf,
         _result: Result<(), String>,
     ) -> bool {
+        true
+    }
+
+    /// A deliberate cancellation retires only the original directory launch;
+    /// it must not present navigation failure or cancel a successor intent.
+    fn directory_navigation_cancelled(&mut self, _origin: uuid::Uuid, _intent: u64) -> bool {
         true
     }
 
@@ -981,6 +1009,16 @@ pub trait View {
     fn request_close(&mut self) -> bool {
         false
     }
+
+    /// Veto leaving this window's runtime while local buffers need a
+    /// Save/Discard/Cancel choice. A ready view emits ResumeRuntimeTransition;
+    /// the host asks every view again before changing any of them.
+    fn request_runtime_transition(&mut self, _target: RuntimeTransition) -> bool {
+        false
+    }
+
+    /// Withdraw all revision-scoped approvals when any window cancels leaving.
+    fn cancel_runtime_transition(&mut self) {}
 
     /// Whether this view is a tab container (the thing a popped-out document
     /// restores *into*). Default `false`. The shell asks so a "restore as tab"
@@ -2464,8 +2502,38 @@ impl RecordingEvent {
     pub const ALREADY_RECORDING: &'static str = "already-recording";
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeTransition {
+    Workspace(WorkspaceId),
+    Profile {
+        profile: ProfileId,
+        workspace: Option<WorkspaceId>,
+        persist_outgoing: bool,
+    },
+    /// Deliberate process exits also require every file pane's consent.
+    Quit,
+    Relaunch,
+    ArchiveWorkspace {
+        workspace: WorkspaceId,
+        archived: bool,
+    },
+    DeleteWorkspace(WorkspaceId),
+    /// Complete native navigation retained by the host, keyed to its instance.
+    NativeNavigation(u64),
+    RetiredWorkspace {
+        profile: ProfileId,
+        workspace: WorkspaceId,
+    },
+    ProfileLanding {
+        workspace: WorkspaceId,
+        attempt: crate::profile_wait::WaitAttempt,
+    },
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PaneRequest {
+    ResumeRuntimeTransition(RuntimeTransition),
+    CancelRuntimeTransition(RuntimeTransition),
     /// Send an account operation to Agent; no IPC or browser work runs in a view.
     Account(koru_agent_wire::AccountCommand),
     AccountOwned {
@@ -2826,6 +2894,11 @@ pub enum PaneRequest {
     },
     /// Choose a local root with the shared native folder dialog. Cancellation
     /// makes no registry change and delivers no callback.
+    ChooseDirectoryFileCopy {
+        tab: u64,
+        request: u64,
+        name: String,
+    },
     ChooseDirectoryRoot {
         title: String,
         start: Option<std::path::PathBuf>,
@@ -3042,6 +3115,8 @@ impl PaneRequest {
             Self::MoveSelectionToNewDocument { .. } => "request.move_selection_new",
             Self::MoveSelectionToDocument { .. } => "request.move_selection",
             Self::Switch(..) => "request.switch_workspace",
+            Self::ResumeRuntimeTransition(..) => "request.resume_runtime_transition",
+            Self::CancelRuntimeTransition(..) => "request.cancel_runtime_transition",
             Self::OpenInNewWindow(..) => "request.new_window",
             Self::NewWorkspace { .. } => "request.new_workspace",
             Self::CreateWorkspaceForDirectory { .. } => "request.create_workspace_for_directory",
@@ -3075,6 +3150,7 @@ impl PaneRequest {
             Self::ChooseAiChatFolder { .. } => "request.choose_ai_chat_folder",
             Self::ChooseAiComputer { .. } => "request.choose_ai_computer",
             Self::ChooseDirectoryRoot { .. } => "request.choose_directory_root",
+            Self::ChooseDirectoryFileCopy { .. } => "request.choose_directory_file_copy",
             Self::ImportAiWorkspaceFile { .. } => "request.import_ai_workspace_file",
             Self::RenameWorkspace(..) => "request.rename_workspace",
             Self::SetWorkspaceIcon { .. } => "request.workspace_icon",

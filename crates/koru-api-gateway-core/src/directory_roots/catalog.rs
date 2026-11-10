@@ -13,6 +13,30 @@ pub(crate) struct Route {
 
 pub(crate) const ROUTES: &[Route] = &[
     Route {
+        id: "directory_roots_check_file",
+        method: "POST",
+        path: "/v1/directory-roots/check-file",
+        client: "directory_roots().check_file",
+        summary: "Check bounded local text without hydrating placeholders",
+        scope: READ_SCOPE,
+    },
+    Route {
+        id: "directory_roots_save_file",
+        method: "POST",
+        path: "/v1/directory-roots/save-file",
+        client: "directory_roots().save_file",
+        summary: "Save bounded text only against its unchanged disk baseline; requires directory read and write access",
+        scope: WRITE_SCOPE,
+    },
+    Route {
+        id: "directory_roots_copy_file",
+        method: "POST",
+        path: "/v1/directory-roots/copy-file",
+        client: "directory_roots().copy_file",
+        summary: "Create a new included file exclusively; requires directory read and write access",
+        scope: WRITE_SCOPE,
+    },
+    Route {
         id: "directory_roots_list",
         method: "GET",
         path: "/v1/directory-roots",
@@ -74,6 +98,14 @@ pub(crate) fn extend_openapi(document: &mut serde_json::Value) {
     let mut schemas = schemars::generate::SchemaSettings::openapi3().into_generator();
     for route in ROUTES {
         let (request, response) = match route.id {
+            "directory_roots_save_file" => (
+                Some(schemas.subschema_for::<SaveDirectoryFile>()),
+                schemas.subschema_for::<DirectoryWriteResult>(),
+            ),
+            "directory_roots_copy_file" => (
+                Some(schemas.subschema_for::<CopyDirectoryFile>()),
+                schemas.subschema_for::<DirectoryWriteResult>(),
+            ),
             "directory_roots_list" => (None, schemas.subschema_for::<DirectoryRootsSnapshot>()),
             "directory_roots_attach" => (
                 Some(schemas.subschema_for::<AttachDirectory>()),
@@ -91,7 +123,7 @@ pub(crate) fn extend_openapi(document: &mut serde_json::Value) {
                 Some(schemas.subschema_for::<DirectoryTarget>()),
                 schemas.subschema_for::<DirectoryListing>(),
             ),
-            "directory_roots_read_file" => (
+            "directory_roots_read_file" | "directory_roots_check_file" => (
                 Some(schemas.subschema_for::<DirectoryTarget>()),
                 schemas.subschema_for::<DirectoryFile>(),
             ),
@@ -113,6 +145,12 @@ pub(crate) fn extend_openapi(document: &mut serde_json::Value) {
                 "503": {"description": "Native directory capability or filesystem is unavailable"}
             }
         });
+        if matches!(
+            route.id,
+            "directory_roots_save_file" | "directory_roots_copy_file"
+        ) {
+            operation["security"] = serde_json::json!([{"bearerAuth": [READ_SCOPE, WRITE_SCOPE]}]);
+        }
         if let Some(request) = request {
             operation["requestBody"] = serde_json::json!({"required": true, "content": {"application/json": {"schema": request}}});
         }

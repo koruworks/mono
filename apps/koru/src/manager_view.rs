@@ -792,6 +792,24 @@ impl View for ManagerView {
             Self::Document(_) => {}
         }
     }
+    fn ime_target(&self) -> Option<u64> {
+        match self {
+            Self::Container(view) => view.ime_target(),
+            Self::Document(_) => None,
+        }
+    }
+    fn ime(&mut self, event: koru_window::input::ImeEvent<'_>) -> bool {
+        match self {
+            Self::Container(view) => view.ime(event),
+            Self::Document(_) => false,
+        }
+    }
+    fn ime_cursor_rect(&self) -> Option<koru_draw::geometry::Rect> {
+        match self {
+            Self::Container(view) => view.ime_cursor_rect(),
+            Self::Document(_) => None,
+        }
+    }
     // The host holds this wrapper, not MainView. Forward the container's
     // prepared projection and action route; popout semantics remain unsupported.
     fn seat_accessibility(
@@ -1881,6 +1899,23 @@ impl View for ManagerView {
         }
     }
 
+    fn request_runtime_transition(
+        &mut self,
+        target: koru_workspace_host::RuntimeTransition,
+    ) -> bool {
+        match self {
+            Self::Container(view) => view.request_runtime_transition(target),
+            Self::Document(view) => view.request_runtime_transition(target),
+        }
+    }
+
+    fn cancel_runtime_transition(&mut self) {
+        match self {
+            Self::Container(view) => view.cancel_runtime_transition(),
+            Self::Document(view) => view.cancel_runtime_transition(),
+        }
+    }
+
     fn take_wants_sharing_toggle(&mut self) -> bool {
         match self {
             Self::Container(v) => v.take_wants_sharing_toggle(),
@@ -2386,8 +2421,10 @@ impl View for ManagerView {
         fn ai_computer_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
         fn directory_path_requested(&mut self, path: std::path::PathBuf) -> bool;
         fn directory_root_chosen(&mut self, path: std::path::PathBuf) -> bool;
+        fn directory_copy_chosen(&mut self, tab:u64, request:u64, path:Option<std::path::PathBuf>) -> bool;
         fn directory_workspace_created(&mut self, intent:u64, workspace: Result<koru_core::WorkspaceId, String>, path: std::path::PathBuf) -> bool;
         fn directory_navigation_finished(&mut self, origin:uuid::Uuid, intent:u64, path:std::path::PathBuf, result:Result<(),String>) -> bool;
+        fn directory_navigation_cancelled(&mut self, origin:uuid::Uuid, intent:u64) -> bool;
         fn ai_workspace_file_imported(
             &mut self,
             op: uuid::Uuid,

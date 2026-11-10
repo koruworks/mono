@@ -123,6 +123,7 @@ fn undo(area: &mut TextArea, engine: &mut TextEngine, redo: bool) {
 }
 
 fn correctness(engine: &mut TextEngine) {
+    scrolling_and_geometry(engine);
     let mut area = area(engine);
     let mut heights = Vec::new();
     for separator in ["\n", "\r\n", "\r"] {
@@ -177,6 +178,61 @@ fn correctness(engine: &mut TextEngine) {
         "Correctness passed: line endings, atomic edits, mixed IME/undo/redo, wrapping, hard-break caps."
     );
     composition_paint_scope(engine);
+}
+
+fn scrolling_and_geometry(engine: &mut TextEngine) {
+    let mut area = area(engine);
+    let text = "some text on a line\r\n".repeat(500);
+    area.set_text(engine, &text);
+    area.select_byte_range(engine, 0, 0);
+    draw(&mut area, engine);
+    let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let top = area.layout_origin(viewport);
+    area.scroll_by(400.0);
+    draw(&mut area, engine);
+    let scrolled = area.layout_origin(viewport);
+    assert_eq!(scrolled.1, top.1 - 400.0);
+    draw(&mut area, engine);
+    assert_eq!(
+        area.layout_origin(viewport),
+        scrolled,
+        "idle redraw must not undo manual scrolling"
+    );
+    key(&mut area, engine, NamedKey::ArrowDown);
+    draw(&mut area, engine);
+    assert!(
+        area.layout_origin(viewport).1 > scrolled.1,
+        "navigation reveals the caret"
+    );
+    area.scroll_by(400.0);
+    draw(&mut area, engine);
+    assert!(area.insert_text(engine, "typed"));
+    draw(&mut area, engine);
+    assert!(
+        area.layout_origin(viewport).1 > scrolled.1,
+        "an edit reveals the caret"
+    );
+    let end = area.raw_text().len();
+    area.select_byte_range(engine, end, end);
+    assert!(area.begin_composition(engine));
+    area.update_composition(engine, "\u{6f22}\u{5b57}");
+    let mut scene = Scene::new();
+    let shifted = Rect::new(30.0, 90.0, 800.0, 600.0);
+    area.draw(&mut scene, Affine::IDENTITY, engine, shifted, None, true);
+    let run = area.composition_rect_in(shifted).unwrap();
+    assert!(run.x >= shifted.x && run.y >= shifted.y);
+    assert!(run.x + run.w <= shifted.x + shifted.w && run.y + run.h <= shifted.y + shifted.h);
+    assert!(
+        run.h > 0.0 && run.w > 0.0,
+        "visible composition has real bounds"
+    );
+    let (_, displayed, _) = area.prepared_text_layout().unwrap();
+    assert!(displayed.ends_with("\u{6f22}\u{5b57}"));
+    assert!(!area.raw_text().ends_with("\u{6f22}\u{5b57}"));
+    area.cancel_composition(engine);
+    println!(
+        "Scroll/geometry passed: manual scrolling survives redraw; edit/navigation reveal; IME respects viewport origin."
+    );
 }
 
 fn composition_paint_scope(engine: &mut TextEngine) {
@@ -443,6 +499,10 @@ fn undo_memory(engine: &mut TextEngine) {
 
 fn main() {
     let mut engine = TextEngine::new();
+    if std::env::args().any(|arg| arg == "--paint-only") {
+        shared_paint(&mut engine);
+        return;
+    }
     correctness(&mut engine);
     if std::env::args().any(|arg| arg == "--check-only") {
         return;
@@ -454,4 +514,51 @@ fn main() {
         benchmark(&mut engine, &fixture);
     }
     undo_memory(&mut engine);
+}
+
+/// The same visible text through the longstanding shared painter, without any
+/// TextArea, validator, history, selection or file adapter in the timed scope.
+fn shared_paint(engine: &mut TextEngine) {
+    for (name, unit) in [
+        ("color emoji", "\u{00e9}\u{1f600}\u{6f22}\u{5b57}"),
+        ("monochrome replacement", "\u{00e9}X\u{6f22}\u{5b57}"),
+    ] {
+        let text = format!("{}\n", unit.repeat(10)).repeat(20);
+        let layout = engine.simple_layout(&text, theme::role::body());
+        let mut full = Vec::new();
+        let mut visible = Vec::new();
+        let mut glyphs = None;
+        for sample in 0..(SAMPLES + 2) {
+            let mut scene = Scene::new();
+            let began = Instant::now();
+            koru_draw::scene::draw_layout(&mut scene, Affine::IDENTITY, &layout, 0.0, 0.0, None);
+            let full_ms = milliseconds(began);
+            let original = scene.encoding().resources.glyphs.len();
+            let mut scene = Scene::new();
+            let began = Instant::now();
+            koru_draw::scene::draw_layout_visible(
+                &mut scene,
+                Affine::IDENTITY,
+                &layout,
+                0.0,
+                0.0,
+                None,
+                0.0..layout.height(),
+            );
+            let visible_ms = milliseconds(began);
+            assert_eq!(original, scene.encoding().resources.glyphs.len());
+            glyphs = Some(original);
+            if sample >= 2 {
+                full.push(full_ms);
+                visible.push(visible_ms);
+            }
+        }
+        println!(
+            "Shared-paint baseline {name}: {} glyphs, {} lines",
+            glyphs.unwrap(),
+            layout.len()
+        );
+        report("existing full painter", &mut full);
+        report("visible painter, same lines", &mut visible);
+    }
 }

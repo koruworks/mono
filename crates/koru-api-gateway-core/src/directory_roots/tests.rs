@@ -5,6 +5,42 @@ use crate::{Admission, effective_scopes};
 use koru_store_core::model::Scope;
 
 #[test]
+fn file_writes_require_both_explicit_grants_before_port_lookup() {
+    for scopes in [vec![], vec![READ_SCOPE.into()], vec![WRITE_SCOPE.into()]] {
+        let principal = GatewayPrincipal {
+            label: "desktop".into(),
+            scopes,
+        };
+        let result = write_gate_port(&principal, || {
+            panic!("incomplete grants reached native port")
+        });
+        assert!(matches!(result, Err(response) if response.status() == StatusCode::FORBIDDEN));
+    }
+    let principal = GatewayPrincipal {
+        label: "desktop".into(),
+        scopes: vec![READ_SCOPE.into(), WRITE_SCOPE.into()],
+    };
+    assert!(
+        matches!(write_gate_port(&principal, || None), Err(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE)
+    );
+}
+
+#[tokio::test]
+async fn ambiguous_write_errors_keep_lossless_recovery_paths_and_do_not_retry() {
+    let path = DirectoryPath::WindowsWide(vec![67, 58, 92, 0xd800]);
+    let mut error = DirectoryError::new("filesystem_error", "replacement could not finish");
+    error.recovery_paths.push(path.clone());
+    let response = failed(error);
+    let bytes = axum::body::to_bytes(response.into_body(), 8192)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["retryable"], false);
+    let paths: Vec<DirectoryPath> = serde_json::from_value(body["recovery_paths"].clone()).unwrap();
+    assert_eq!(paths, vec![path]);
+}
+
+#[test]
 fn directory_scopes_require_both_explicit_request_and_agent_vouching() {
     let requested = vec![READ_SCOPE.to_owned(), WRITE_SCOPE.to_owned()];
     for admission in [Admission::Ordinary, Admission::Vouched] {

@@ -3199,13 +3199,22 @@ pub enum Key {
     DirectoryFileUnavailable,
     DirectoryUnsupported,
     DirectoryReloaded,
+    DirectoryRecoveryFiles,
+    DirectoryCopyAttachedFolder,
+    DirectoryCopyFileName,
+    DirectoryDiscard,
+    DirectoryCancel,
+    DirectoryUnsavedTitle,
+    DirectoryUnsavedBody,
+    DirectorySavingBody,
+    DirectoryReloadBody,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2248] = [
+    pub const ALL: [Key; 2257] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -5454,6 +5463,15 @@ impl Key {
         Key::DirectoryFileUnavailable,
         Key::DirectoryUnsupported,
         Key::DirectoryReloaded,
+        Key::DirectoryRecoveryFiles,
+        Key::DirectoryCopyAttachedFolder,
+        Key::DirectoryCopyFileName,
+        Key::DirectoryDiscard,
+        Key::DirectoryCancel,
+        Key::DirectoryUnsavedTitle,
+        Key::DirectoryUnsavedBody,
+        Key::DirectorySavingBody,
+        Key::DirectoryReloadBody,
     ];
 }
 
@@ -16807,4 +16825,13 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::DirectoryFileUnavailable, en: "File unavailable. Any changes you made are still here.", es: "Archivo no disponible. Los cambios que hiciste siguen aquí.", pt_br: "Arquivo indisponível. Suas alterações continuam aqui.", de: "Datei nicht verfügbar. Deine Änderungen sind weiterhin vorhanden.", fr: "Fichier indisponible. Vos modifications sont toujours présentes.", ar: "الملف غير متاح. لا تزال التغييرات التي أجريتها موجودة هنا.", zh_hans: "文件不可用。你所做的更改仍保留在此处。", ja: "ファイルを利用できません。変更内容はここに保持されています。" },
     Row { key: Key::DirectoryUnsupported, en: "This file cannot be edited here. Open it in another app.", es: "Este archivo no se puede editar aquí. Ábrelo en otra aplicación.", pt_br: "Este arquivo não pode ser editado aqui. Abra-o em outro aplicativo.", de: "Diese Datei kann hier nicht bearbeitet werden. Öffne sie in einer anderen App.", fr: "Ce fichier ne peut pas être modifié ici. Ouvrez-le dans une autre application.", ar: "لا يمكن تعديل هذا الملف هنا. افتحه في تطبيق آخر.", zh_hans: "无法在此编辑此文件。请在其他应用中打开。", ja: "このファイルはここでは編集できません。別のアプリで開いてください。" },
     Row { key: Key::DirectoryReloaded, en: "File updated from disk.", es: "Archivo actualizado desde el disco.", pt_br: "Arquivo atualizado a partir do disco.", de: "Datei vom Datenträger aktualisiert.", fr: "Fichier mis à jour depuis le disque.", ar: "تم تحديث الملف من القرص.", zh_hans: "文件已从磁盘更新。", ja: "ディスク上の内容でファイルを更新しました。" },
+    Row { key: Key::DirectoryRecoveryFiles, en: "Recovery files", es: "Archivos de recuperación", pt_br: "Arquivos de recuperação", de: "Wiederherstellungsdateien", fr: "Fichiers de récupération", ar: "ملفات الاسترداد", zh_hans: "恢复文件", ja: "復旧用ファイル" },
+    Row { key: Key::DirectoryCopyAttachedFolder, en: "Choose a file inside an attached folder", es: "Elige un archivo dentro de una carpeta añadida", pt_br: "Escolha um arquivo dentro de uma pasta adicionada", de: "Wähle eine Datei in einem hinzugefügten Ordner", fr: "Choisissez un fichier dans un dossier ajouté", ar: "اختر ملفًا داخل مجلد مضاف", zh_hans: "请选择已添加文件夹中的文件", ja: "追加済みフォルダー内のファイルを選んでください" },
+    Row { key: Key::DirectoryCopyFileName, en: "Choose a file name", es: "Elige un nombre de archivo", pt_br: "Escolha um nome de arquivo", de: "Wähle einen Dateinamen", fr: "Choisissez un nom de fichier", ar: "اختر اسمًا للملف", zh_hans: "请选择文件名", ja: "ファイル名を選んでください" },
+    Row { key: Key::DirectoryDiscard, en: "Discard", es: "Descartar", pt_br: "Descartar", de: "Verwerfen", fr: "Abandonner", ar: "تجاهل", zh_hans: "放弃", ja: "破棄" },
+    Row { key: Key::DirectoryCancel, en: "Cancel", es: "Cancelar", pt_br: "Cancelar", de: "Abbrechen", fr: "Annuler", ar: "إلغاء", zh_hans: "取消", ja: "キャンセル" },
+    Row { key: Key::DirectoryUnsavedTitle, en: "Save changes before leaving?", es: "¿Guardar los cambios antes de salir?", pt_br: "Salvar as alterações antes de sair?", de: "Änderungen vor dem Verlassen speichern?", fr: "Enregistrer les modifications avant de quitter ?", ar: "هل تريد حفظ التغييرات قبل المغادرة؟", zh_hans: "离开前保存更改？", ja: "終了する前に変更を保存しますか？" },
+    Row { key: Key::DirectoryUnsavedBody, en: "{file} has unsaved changes.", es: "{file} tiene cambios sin guardar.", pt_br: "{file} tem alterações não salvas.", de: "{file} enthält ungespeicherte Änderungen.", fr: "{file} contient des modifications non enregistrées.", ar: "يحتوي {file} على تغييرات غير محفوظة.", zh_hans: "{file} 有未保存的更改。", ja: "{file} に未保存の変更があります。" },
+    Row { key: Key::DirectorySavingBody, en: "A save is still in progress. Wait for it to finish or cancel leaving.", es: "Todavía se está guardando. Espera a que termine o cancela la salida.", pt_br: "O salvamento ainda está em andamento. Aguarde a conclusão ou cancele a saída.", de: "Ein Speichervorgang läuft noch. Warte, bis er abgeschlossen ist, oder brich das Verlassen ab.", fr: "Un enregistrement est en cours. Attendez la fin ou annulez la fermeture.", ar: "لا يزال الحفظ جاريًا. انتظر حتى ينتهي أو ألغِ المغادرة.", zh_hans: "仍在保存。请等待保存完成，或取消离开。", ja: "保存中です。完了を待つか、終了をキャンセルしてください。" },
+    Row { key: Key::DirectoryReloadBody, en: "Reload {file} from disk and discard your unsaved changes?", es: "¿Volver a cargar {file} desde el disco y descartar los cambios sin guardar?", pt_br: "Recarregar {file} do disco e descartar as alterações não salvas?", de: "{file} vom Datenträger neu laden und ungespeicherte Änderungen verwerfen?", fr: "Recharger {file} depuis le disque et abandonner les modifications non enregistrées ?", ar: "هل تريد إعادة تحميل {file} من القرص وتجاهل التغييرات غير المحفوظة؟", zh_hans: "从磁盘重新加载 {file} 并放弃未保存的更改？", ja: "ディスクから {file} を再読み込みし、未保存の変更を破棄しますか？" },
 ];

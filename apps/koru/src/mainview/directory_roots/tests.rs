@@ -40,6 +40,26 @@ fn cancel_clears_deferred_reveal_and_originating_path() {
 }
 
 #[test]
+fn cancelled_runtime_switch_releases_only_its_originating_directory_intent() {
+    let (mut view, _) = crate::mainview::harness::container();
+    let origin = uuid::Uuid::new_v4();
+    view.directory_ui.instance = Some(origin);
+    let old = view.directory_ui.generations.begin_launch();
+    view.directory_ui.cancel_launch();
+    let current = view.directory_ui.generations.begin_launch();
+    view.directory_ui.launch_path = Some(PathBuf::from("new/file.txt"));
+    assert!(view.directory_navigation_cancel(origin, old));
+    assert!(view.directory_ui.generations.launch_is_current(current));
+    assert!(view.directory_navigation_cancel(origin, current));
+    assert!(view.directory_ui.can_start_launch());
+    assert!(view.directory_ui.launch_path.is_none());
+    assert!(
+        view.error.is_none(),
+        "a deliberate Cancel is not an error dialog"
+    );
+}
+
+#[test]
 fn navigation_failure_unblocks_next_launch_without_reviving_its_callback() {
     let mut ui = DirectoryUi::default();
     let origin = uuid::Uuid::from_u128(7);

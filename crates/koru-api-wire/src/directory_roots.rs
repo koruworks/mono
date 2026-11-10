@@ -64,3 +64,24 @@ pub struct DirectoryFile {
     pub bytes: Vec<u8>,
     pub fingerprint: String,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SaveDirectoryFile {
+    pub target: DirectoryTarget,
+    pub expected_fingerprint: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CopyDirectoryFile {
+    /// New included filename within an active attached root.
+    pub target: DirectoryTarget,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DirectoryWriteResult {
+    pub file: DirectoryFile,
+    /// Verified recovery bytes retained when cleanup could not finish.
+    pub recovery_paths: Vec<DirectoryPath>,
+}

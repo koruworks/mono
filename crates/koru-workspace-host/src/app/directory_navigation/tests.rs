@@ -58,3 +58,51 @@ fn another_profile_intent_cannot_complete_the_directory_launch() {
         Outcome::Failed
     );
 }
+
+#[test]
+fn dirty_close_preflight_waits_only_for_the_matching_directory_target() {
+    let pending = pending();
+    assert!(pending.matches_transition(
+        crate::RuntimeTransition::Workspace(pending.workspace),
+        Some(pending.profile)
+    ));
+    assert!(
+        !pending.matches_transition(crate::RuntimeTransition::Workspace(pending.workspace), None)
+    );
+    assert!(pending.matches_transition(
+        crate::RuntimeTransition::Profile {
+            profile: pending.profile,
+            workspace: Some(pending.workspace),
+            persist_outgoing: true
+        },
+        None
+    ));
+    assert!(!pending.matches_transition(
+        crate::RuntimeTransition::Profile {
+            profile: pending.profile,
+            workspace: None,
+            persist_outgoing: true
+        },
+        None
+    ));
+    assert!(!pending.matches_transition(crate::RuntimeTransition::Quit, Some(pending.profile)));
+    assert!(!pending.matches_transition(
+        crate::RuntimeTransition::Workspace(WorkspaceId::new()),
+        Some(pending.profile)
+    ));
+}
+
+#[test]
+fn deferred_directory_navigation_keeps_exact_path_and_finishes_after_consent() {
+    let pending = pending();
+    let transition = crate::RuntimeTransition::Workspace(pending.workspace);
+    let original = pending.path.clone();
+    // The host retains matching preflights instead of interpreting the still-
+    // open outgoing workspace as a failed navigation.
+    assert!(pending.matches_transition(transition, Some(pending.profile)));
+    assert_eq!(pending.path, original);
+    assert_eq!(
+        pending.outcome(Some(pending.profile), Some(pending.workspace), None),
+        Outcome::Ready
+    );
+}

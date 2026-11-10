@@ -123,7 +123,7 @@ pub(super) struct DirectoryUi {
     instance: Option<uuid::Uuid>,
     generations: Generations,
     workspace: Option<WorkspaceId>,
-    snapshot: Option<DirectoryRootsSnapshot>,
+    pub(super) snapshot: Option<DirectoryRootsSnapshot>,
     jobs: Vec<Job>,
     expanded: Vec<DirectoryTarget>,
     listings: Vec<(DirectoryTarget, DirectoryListing)>,
@@ -135,7 +135,8 @@ pub(super) struct DirectoryUi {
     release_dormant: Option<DirectoryRootId>,
     launch_path: Option<PathBuf>,
     reveal: Option<(u64, WorkspaceId, DirectoryTarget, bool)>,
-    supported: Option<bool>,
+    pub(super) supported: Option<bool>,
+    pub(super) refresh_requested: std::cell::Cell<bool>,
 }
 struct Job {
     ticket: Ticket,
@@ -252,6 +253,9 @@ impl DirectoryUi {
 
 impl MainView {
     pub(super) fn directory_modal_key(&mut self, key: &Key) -> bool {
+        if self.file_close_open() {
+            return self.file_close_key(key);
+        }
         if let Some((_, choice)) = self.directory_ui.confirm.as_mut() {
             let answer = choice.key(key);
             self.directory_confirmation(answer);
@@ -330,6 +334,9 @@ impl MainView {
         }
     }
     pub(super) fn directory_modal_press(&mut self, x: f32, y: f32) -> bool {
+        if self.file_close_open() {
+            return self.file_close_press(x, y);
+        }
         if let Some((_, choice)) = self.directory_ui.confirm.as_mut() {
             let answer = choice.mouse_down(&mut self.engine, self.viewport, x, y);
             self.directory_confirmation(answer);
@@ -350,6 +357,9 @@ impl MainView {
         true
     }
     pub(super) fn directory_modal_move(&mut self, x: f32, y: f32) -> bool {
+        if self.file_close_open() {
+            return self.file_close_move(x, y);
+        }
         if let Some((_, choice)) = self.directory_ui.confirm.as_mut() {
             choice.mouse_move(&mut self.engine, self.viewport, x, y)
         } else if let Some(choosing) = self.directory_ui.chooser.as_mut() {
@@ -366,6 +376,10 @@ impl MainView {
         }
     }
     pub(super) fn draw_directory_modal(&mut self, scene: &mut Scene, root: Affine) {
+        if self.file_close_open() {
+            self.draw_file_close(scene, root);
+            return;
+        }
         if let Some((_, choice)) = &self.directory_ui.confirm {
             self.directory_ui.confirm_geometry = Some((
                 choice.panel(&mut self.engine, self.viewport),
@@ -398,6 +412,9 @@ impl MainView {
     }
 
     pub(super) fn directory_modal_scroll(&mut self, delta: MouseScrollDelta) {
+        if self.file_close_open() {
+            return;
+        }
         if let Some(choosing) = self.directory_ui.chooser.as_mut() {
             let dy = match delta {
                 MouseScrollDelta::LineDelta(_, y) => y * theme::ROW_H,
@@ -461,6 +478,13 @@ impl MainView {
         true
     }
 
+    pub(super) fn directory_navigation_cancel(&mut self, origin: uuid::Uuid, intent: u64) -> bool {
+        if self.directory_ui.navigation_delivery(origin, intent) == NavigationDelivery::Current {
+            self.cancel_directory_launch();
+        }
+        true
+    }
+
     fn resolve_directory(&mut self, path: PathBuf, intent: u64) {
         if !self.directory_ui.generations.launch_is_current(intent) {
             return;
@@ -507,7 +531,8 @@ impl MainView {
                 }
                 true
             }
-            Action::Open(target) | Action::OpenInApp(target) => {
+            Action::Open(target) => self.open_directory_file(target),
+            Action::OpenInApp(target) => {
                 self.directory_ui
                     .work(RequestKind::External, move |client| {
                         let path = client
@@ -693,6 +718,38 @@ impl MainView {
     }
 
     pub(super) fn maintain_directories(&mut self) -> bool {
+        if self.directory_ui.refresh_requested.replace(false)
+            && self.directory_ui.supported == Some(true)
+        {
+            if !self
+                .directory_ui
+                .jobs
+                .iter()
+                .any(|job| matches!(job.ticket.kind, RequestKind::Catalog))
+            {
+                self.directory_ui.work(RequestKind::Catalog, |client| {
+                    client
+                        .directory_roots()
+                        .list()
+                        .map(Answer::Snapshot)
+                        .map_err(|error| error.to_string())
+                });
+            }
+            // Coalesce reactivation with outstanding work. Only branches the
+            // person expanded are enumerated; never recursively scan a root.
+            let targets = self.directory_ui.expanded.clone();
+            for target in targets {
+                if self.directory_ui.jobs.iter().any(|job| matches!(&job.ticket.kind, RequestKind::Listing(pending) if pending == &target)) { continue; }
+                self.directory_ui
+                    .work(RequestKind::Listing(target.clone()), move |client| {
+                        client
+                            .directory_roots()
+                            .entries(&target)
+                            .map(|listing| Answer::Listing(target, listing))
+                            .map_err(|error| error.to_string())
+                    });
+            }
+        }
         let current = self.current_workspace();
         if self.directory_ui.workspace != current {
             self.directory_ui.generations.workspace_changed();

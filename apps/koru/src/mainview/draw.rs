@@ -276,6 +276,9 @@ impl MainView {
                     TabView::Canvas(c) => {
                         View::draw(c, scene, workspace, images, leaf_root, caret_on, local)
                     }
+                    TabView::Notepad(view) => {
+                        View::draw(view, scene, workspace, images, leaf_root, caret_on, local)
+                    }
                     TabView::Leaf(l) => {
                         if l.body().rows.is_empty() {
                             crate::mainview::nav_debug::nav_debug!(

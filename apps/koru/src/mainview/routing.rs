@@ -196,6 +196,7 @@ impl MainView {
                 TabView::Result(_) => "result",
                 TabView::Canvas(_) => "canvas",
                 TabView::Reminders(_) => "reminders",
+                TabView::Notepad(_) => "directory_file",
             },
             self.tabs().active_tab().is_pinned(),
         ));
@@ -215,7 +216,7 @@ impl MainView {
             Layer::Updates => self.updates_modal,
             Layer::UpdateNewer => self.update_newer_modal_open(),
             Layer::Confirm => {
-                self.directory_ui.modal()
+                self.directory_modal_open()
                     || self.confirm.is_some()
                     || self.workspace_controller.borrow().is_confirming()
             }
@@ -318,7 +319,7 @@ impl MainView {
             | TabView::Result(_)
             // The placeholder's one field is its name prompt, which is not a
             // dictation surface; the canvas surface decides for its cards.
-            | TabView::Canvas(_) => EditableTarget::None,
+            | TabView::Canvas(_) | TabView::Notepad(_) => EditableTarget::None,
         }
     }
 }

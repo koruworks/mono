@@ -13,6 +13,8 @@ use std::{
 };
 
 pub(super) struct NativeDirectoryFs;
+#[path = "directory_fs/writes.rs"]
+pub(super) mod writes;
 const MAX_TEXT_BYTES: u64 = 64 * 1024;
 const MAX_TEXT_LINES: usize = 2000;
 const MAX_IGNORE_BYTES: u64 = 1024 * 1024;
@@ -166,16 +168,46 @@ fn hold_directory(_path: &Path) -> DirectoryResult<File> {
 }
 
 fn open_text(path: &Path) -> DirectoryResult<File> {
+    open_text_mode(path, true)
+}
+
+fn open_background_text(path: &Path) -> DirectoryResult<File> {
+    if !local(&fs::symlink_metadata(path).map_err(io_error)?) {
+        return Err(DirectoryError::new(
+            "directory_unavailable",
+            "The file is not locally available",
+        ));
+    }
+    let file = open_text_mode(path, false)?;
+    if !local(&file.metadata().map_err(io_error)?) {
+        return Err(DirectoryError::new(
+            "directory_unavailable",
+            "The file is not locally available",
+        ));
+    }
+    Ok(file)
+}
+
+fn open_text_mode(path: &Path, allow_hydration: bool) -> DirectoryResult<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        options
-            .share_mode(1)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        options.share_mode(1).custom_flags(
+            FILE_FLAG_OPEN_REPARSE_POINT
+                | if allow_hydration {
+                    0
+                } else {
+                    FILE_FLAG_OPEN_NO_RECALL
+                },
+        );
     }
+    #[cfg(not(windows))]
+    let _ = allow_hydration;
     let file = options.open(path).map_err(io_error)?;
     let meta = file.metadata().map_err(io_error)?;
     if !meta.is_file() || linked(&meta) {
@@ -241,7 +273,7 @@ impl Rules {
             ));
         }
         let mut bytes = Vec::new();
-        let file = open_text(&ignore_path)?;
+        let file = open_background_text(&ignore_path)?;
         if !local(&file.metadata().map_err(io_error)?) {
             return Err(DirectoryError::new(
                 "directory_unavailable",
@@ -359,6 +391,42 @@ fn checked(
 }
 
 impl DirectoryFs for NativeDirectoryFs {
+    fn check_file(
+        &self,
+        root: &DirectoryRoot,
+        relative: &DirectoryPath,
+    ) -> DirectoryResult<DirectoryFile> {
+        let (file_path, _, _guards) = checked(root, relative, false)?;
+        let mut file = open_background_text(&file_path)?;
+        read_handle(&mut file)
+    }
+    fn save_file(
+        &self,
+        root: &DirectoryRoot,
+        request: &SaveDirectoryFile,
+    ) -> DirectoryResult<DirectoryWriteResult> {
+        let saved = writes::save(
+            root,
+            &request.target.relative,
+            &request.expected_fingerprint,
+            &request.bytes,
+        )?;
+        Ok(DirectoryWriteResult {
+            file: saved.file,
+            recovery_paths: saved.recovery_paths,
+        })
+    }
+    fn copy_file(
+        &self,
+        root: &DirectoryRoot,
+        request: &CopyDirectoryFile,
+    ) -> DirectoryResult<DirectoryWriteResult> {
+        let saved = writes::copy(root, &request.target.relative, &request.bytes)?;
+        Ok(DirectoryWriteResult {
+            file: saved.file,
+            recovery_paths: saved.recovery_paths,
+        })
+    }
     fn external_path(
         &self,
         root: &DirectoryRoot,
@@ -500,52 +568,55 @@ impl DirectoryFs for NativeDirectoryFs {
         relative: &DirectoryPath,
     ) -> DirectoryResult<DirectoryFile> {
         let (file_path, _, _guards) = checked(root, relative, false)?;
-        let before = fs::symlink_metadata(&file_path).map_err(io_error)?;
-        if !before.is_file() || before.len() > MAX_TEXT_BYTES {
-            return Err(DirectoryError::new(
-                "unsupported_file",
-                "Open this file in its app",
-            ));
-        }
-        // Explicit opening may hydrate a file; background indexing never calls
-        // this operation. Limit reads even if another app grows the file.
-        let mut bytes = Vec::new();
         let mut file = open_text(&file_path)?;
-        (&mut file)
-            .take(MAX_TEXT_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(io_error)?;
-        let text = std::str::from_utf8(&bytes).map_err(|_| {
-            DirectoryError::new("unsupported_file", "Only UTF-8 text can be edited")
-        })?;
-        let mut lines = 1;
-        let mut previous = '\0';
-        for character in text.chars() {
-            if matches!(
-                character,
-                '\r' | '\u{000b}' | '\u{000c}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
-            ) || (character == '\n' && previous != '\r')
-            {
-                lines += 1;
-            }
-            previous = character;
-        }
-        if bytes.len() as u64 > MAX_TEXT_BYTES || lines > MAX_TEXT_LINES || text.contains('\0') {
-            return Err(DirectoryError::new(
-                "unsupported_file",
-                "Open this file in its app",
-            ));
-        }
-        // Bind the edit baseline to this exact file, not just equal content.
-        // A same-byte replacement by another app is still an external change.
-        let metadata = file.metadata().map_err(io_error)?;
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(file_identity(&file)?.as_bytes());
-        hasher.update(&metadata.len().to_le_bytes());
-        let modified = metadata.modified().map_err(io_error)?;
-        hasher.update(format!("{modified:?}").as_bytes());
-        hasher.update(&bytes);
-        let fingerprint = hasher.finalize().to_hex().to_string();
-        Ok(DirectoryFile { bytes, fingerprint })
+        read_handle(&mut file)
     }
+}
+
+fn read_handle(file: &mut File) -> DirectoryResult<DirectoryFile> {
+    let before = file.metadata().map_err(io_error)?;
+    if !before.is_file() || linked(&before) || before.len() > MAX_TEXT_BYTES {
+        return Err(DirectoryError::new(
+            "unsupported_file",
+            "Open this file in its app",
+        ));
+    }
+    // Explicit opening may hydrate a file; background indexing never calls
+    // this operation. Limit reads even if another app grows the file.
+    let mut bytes = Vec::new();
+    (&mut *file)
+        .take(MAX_TEXT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| DirectoryError::new("unsupported_file", "Only UTF-8 text can be edited"))?;
+    let mut lines = 1;
+    let mut previous = '\0';
+    for character in text.chars() {
+        if matches!(
+            character,
+            '\r' | '\u{000b}' | '\u{000c}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+        ) || (character == '\n' && previous != '\r')
+        {
+            lines += 1;
+        }
+        previous = character;
+    }
+    if bytes.len() as u64 > MAX_TEXT_BYTES || lines > MAX_TEXT_LINES || text.contains('\0') {
+        return Err(DirectoryError::new(
+            "unsupported_file",
+            "Open this file in its app",
+        ));
+    }
+    // Bind the edit baseline to this exact file, not just equal content.
+    // A same-byte replacement by another app is still an external change.
+    let metadata = file.metadata().map_err(io_error)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(file_identity(file)?.as_bytes());
+    hasher.update(&metadata.len().to_le_bytes());
+    let modified = metadata.modified().map_err(io_error)?;
+    hasher.update(format!("{modified:?}").as_bytes());
+    hasher.update(&bytes);
+    let fingerprint = hasher.finalize().to_hex().to_string();
+    Ok(DirectoryFile { bytes, fingerprint })
 }

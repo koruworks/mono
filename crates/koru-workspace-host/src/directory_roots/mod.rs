@@ -3,6 +3,7 @@
 //! Local directory-root presentation adapters. Roots remain local filesystem
 //! bindings, separate from native documents and Composer attachment grants.
 
+pub mod session;
 pub mod text;
 
 /// A single activation message, lossless and safe for paths containing spaces

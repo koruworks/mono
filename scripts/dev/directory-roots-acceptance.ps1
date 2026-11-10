@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 
 param(
-    [ValidateSet("Prepare", "Probe", "GatewayProbe", "BackupProbe", "Inspect", "LaunchNoProfile", "LaunchKnownRoot", "Grep")]
+    [ValidateSet("Prepare", "Probe", "GatewayProbe", "SaveProbe", "BackupProbe", "Inspect", "LaunchNoProfile", "LaunchKnownRoot", "Grep")]
     [string]$Action = "Probe",
     [string]$Root = "",
     [string]$ProbeExe = "target\debug\examples\directory_roots_probe.exe",
     [string]$GatewayProbeExe = "target\debug\examples\directory_gateway_probe.exe",
+    [string]$SaveProbeExe = "target\debug\examples\directory_save_probe.exe",
     [string]$StoreExe = "target\debug\koru-store-server.exe",
     [string]$AppExe = "target\debug\koru.exe",
     [string[]]$Needle = @(),
@@ -50,7 +51,7 @@ function Assert-NoReparseAncestors([string]$Candidate) {
 }
 
 if ($Root -eq "") {
-    if ($Action -notin @("Prepare", "Probe", "GatewayProbe")) {
+    if ($Action -notin @("Prepare", "Probe", "GatewayProbe", "SaveProbe")) {
         throw "$Action needs -Root <an earlier acceptance run directory>"
     }
     $unicode = [string][char]0x03B1 + [char]0x65E5
@@ -147,10 +148,18 @@ function Invoke-NativeProbe([string]$Name, [string]$Executable, [string[]]$Argum
 }
 
 if ($Action -eq "Prepare") { Prepare-Root; exit 0 }
-if ($Action -in @("Probe", "GatewayProbe") -and -not (Test-Path -LiteralPath $Root)) { Prepare-Root }
+if ($Action -in @("Probe", "GatewayProbe", "SaveProbe") -and -not (Test-Path -LiteralPath $Root)) { Prepare-Root }
 Read-Receipt
 
 switch ($Action) {
+    "SaveProbe" {
+        $probe = Built-Executable $SaveProbeExe
+        $working = Assert-Within (Join-Path $Root "save-files") $Root
+        Assert-NoReparseAncestors $working
+        if (Test-Path -LiteralPath $working) { throw "SaveProbe needs fresh fixtures; use a new acceptance run" }
+        Invoke-NativeProbe "D2-native-save-copy" $probe @($working)
+        Write-Output "Native save/copy and process-exit recovery passed. GUI and power-loss durability remain separate checks."
+    }
     "BackupProbe" {
         $store = Built-Executable $StoreExe
         $python = @(Get-Command python -CommandType Application -ErrorAction Stop)[0].Source

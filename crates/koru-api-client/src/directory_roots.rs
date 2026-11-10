@@ -3,7 +3,8 @@
 //! Blocking first-party local file operations. Call off the window thread.
 use crate::Client;
 pub use koru_api_wire::directory_roots::*;
-use koru_store_client::http::{PublicError, RetryPolicy};
+pub use koru_store_client::http::PublicError;
+use koru_store_client::http::RetryPolicy;
 
 pub struct DirectoryRootsClient<'a> {
     client: &'a Client,
@@ -14,6 +15,34 @@ impl Client {
     }
 }
 impl DirectoryRootsClient<'_> {
+    /// Background focus check; unavailable placeholders are never read.
+    pub fn check_file(&self, target: &DirectoryTarget) -> Result<DirectoryFile, PublicError> {
+        self.client.store().post_public_json(
+            "/v1/directory-roots/check-file",
+            target,
+            RetryPolicy::Safe,
+        )
+    }
+    pub fn save_file(
+        &self,
+        request: &SaveDirectoryFile,
+    ) -> Result<DirectoryWriteResult, PublicError> {
+        self.client.store().post_public_json(
+            "/v1/directory-roots/save-file",
+            request,
+            RetryPolicy::AuthenticationOnly,
+        )
+    }
+    pub fn copy_file(
+        &self,
+        request: &CopyDirectoryFile,
+    ) -> Result<DirectoryWriteResult, PublicError> {
+        self.client.store().post_public_json(
+            "/v1/directory-roots/copy-file",
+            request,
+            RetryPolicy::AuthenticationOnly,
+        )
+    }
     pub fn external_path(&self, target: &DirectoryTarget) -> Result<DirectoryPath, PublicError> {
         self.client.store().post_public_json(
             "/v1/directory-roots/external-path",
@@ -61,5 +90,19 @@ impl DirectoryRootsClient<'_> {
             target,
             RetryPolicy::Safe,
         )
+    }
+}
+
+/// Lossless recovery candidates from a failed operation. Display text is never
+/// an address; callers keep these typed paths alongside the unsaved buffer.
+pub fn recovery_paths(error: &PublicError) -> Vec<DirectoryPath> {
+    match error {
+        PublicError::Failure(failure) => failure
+            .body
+            .as_ref()
+            .and_then(|body| body.get("recovery_paths"))
+            .and_then(|paths| serde_json::from_value(paths.clone()).ok())
+            .unwrap_or_default(),
+        PublicError::Transport(_) => Vec::new(),
     }
 }

@@ -19,6 +19,9 @@ const ANSWERS: [ControlPart; 3] = [
 
 impl MainView {
     pub(crate) fn directory_modal_semantics(&self, cx: &Shell) -> Option<SemanticNode> {
+        if self.file_close_open() {
+            return self.file_close_semantics(cx);
+        }
         let intent = self.directory_ui.generations.active_launch()?;
         if let Some((_, choice)) = &self.directory_ui.confirm {
             let mut children = Vec::new();
@@ -87,6 +90,9 @@ impl MainView {
     }
 
     pub(crate) fn directory_modal_focus(&self, cx: &Shell) -> Option<Occurrence> {
+        if self.file_close_open() {
+            return self.file_close_focus(cx);
+        }
         let intent = self.directory_ui.generations.active_launch()?;
         if let Some((_, choice)) = &self.directory_ui.confirm {
             return Some(
@@ -114,6 +120,9 @@ impl MainView {
     }
 
     pub(crate) fn directory_modal_target(&self, target: Occurrence) -> bool {
+        if self.file_close_open() {
+            return self.file_close_target(target);
+        }
         let Some(intent) = self.directory_ui.generations.active_launch() else {
             return false;
         };
@@ -141,6 +150,9 @@ impl MainView {
     }
 
     pub(crate) fn directory_modal_action(&mut self, target: Occurrence, action: Action) -> bool {
+        if self.file_close_open() {
+            return self.file_close_accessibility_action(target, action);
+        }
         if !self.directory_modal_target(target) {
             return false;
         }
@@ -191,6 +203,10 @@ impl MainView {
     }
 
     pub(crate) fn directory_modal_revision(&self, rev: &mut Revision) {
+        self.file_close_revision(rev);
+        if self.file_close_open() {
+            return;
+        }
         rev.bool(self.directory_ui.modal());
         if let Some(intent) = self.directory_ui.generations.active_launch() {
             rev.u64(intent);

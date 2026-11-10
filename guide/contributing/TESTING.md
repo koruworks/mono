@@ -13,10 +13,24 @@ opt-in probes, outside `cargo test`:
   CRLF geometry, byte selections, IME, undo and long-token wrapping. Without
   `--check-only`, it also reports editor latency. Fetch the pinned fonts first;
   timings during other builds are diagnostic, not an idle release measurement.
+- Build `cargo build -p koru-api-gateway --example directory_save_probe`, then
+  run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev/directory-roots-acceptance.ps1 -Action SaveProbe`.
+  It exercises guarded replacement, exclusive copy, conflicts, read-only and
+  long paths, with subprocess exits before and after publication. Both byte
+  versions and evidence remain in disposable fixtures. This proves recovery
+  after process exit; it does not establish power-loss durability or a
+  cross-process compare-and-swap.
 
 Starting the isolated desktop from the harness records a pending observation,
 not a passing GUI journey. No probe copies real profiles or changes installed
 PATH, Explorer registration, or firewall permissions.
+
+`cargo run -p koru-api-gateway --example directory_handle_rename_probe -- --isolated-fixture`
+creates a fresh retained tree below `target/directory-handle-rename-probes`.
+It exercises Windows handle renames, pinned-stage copying, ACL/attribute and
+alternate-stream behavior, followed by the real adapter's metadata-preserving
+save. It also demonstrates why the default-stream lock is not an all-stream
+lock and why the original recovery artifact is retained after successful saves.
 
 The workspace host's native-menu queue tests share `QUEUE_TEST_LOCK` across
 each ingest/drain sequence. Distinct fixture ids do not isolate the tests:

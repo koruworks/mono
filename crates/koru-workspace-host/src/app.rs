@@ -11,6 +11,7 @@ mod directory_navigation;
 mod inspector_window;
 mod key_release;
 mod modifiers;
+mod native_navigation;
 mod profile_creation;
 mod profile_delivery;
 mod profile_removal;
@@ -1916,6 +1917,8 @@ struct Pane<V> {
     /// The shape currently set on the window, so it is only set when it
     /// changes rather than on every move the pointer makes.
     cursor_icon: CursorIcon,
+    ime_target: Option<u64>,
+    ime_cursor: Option<(f64, f64, f64, f64)>,
     /// Which edge or corner the pointer is on, if any — the window's own resize
     /// border, which an undecorated window has to provide for itself. See
     /// [`koru_window::resize`].
@@ -2210,6 +2213,40 @@ fn press_ended_unseen(_believed_pressed: bool) -> bool {
 }
 
 impl<V: View> Pane<V> {
+    fn sync_ime(&mut self, zoom: f32) -> bool {
+        let target = self.focused.then(|| self.view.ime_target()).flatten();
+        let changed = target != self.ime_target;
+        if changed {
+            self.view.ime(koru_window::input::ImeEvent::Disabled);
+            self.window.set_ime_allowed(false);
+            self.ime_target = target;
+            self.ime_cursor = None;
+            if target.is_some() {
+                self.window.set_ime_allowed(true);
+            }
+        }
+        if target.is_some()
+            && let Some(rect) = self.view.ime_cursor_rect()
+        {
+            // Cache physical coordinates so a monitor DPI change invalidates
+            // the candidate area even when logical caret geometry is unchanged.
+            let scale = self.scale() * f64::from(zoom);
+            let rect = (
+                f64::from(rect.x) * scale,
+                f64::from(rect.y) * scale,
+                f64::from(rect.w.max(1.)) * scale,
+                f64::from(rect.h.max(1.)) * scale,
+            );
+            if self.ime_cursor != Some(rect) {
+                self.window.set_ime_cursor_area(
+                    winit::dpi::PhysicalPosition::new(rect.0.round() as i32, rect.1.round() as i32),
+                    winit::dpi::PhysicalSize::new(rect.2.ceil() as u32, rect.3.ceil() as u32),
+                );
+                self.ime_cursor = Some(rect);
+            }
+        }
+        changed
+    }
     /// Set the pointer shape, if it moved onto something different.
     ///
     /// The resize border wins over whatever the view would say, the same way
@@ -2504,6 +2541,7 @@ struct App<H: Host> {
     /// another device it always is, so a name looked up then is no name at
     /// all.
     hosted_profile_removals: HashMap<koru_core::ProfileId, HostedProfileRemoval>,
+    deferred_removal_navigation: profile_removal::DeferredRemovalNavigation,
     profile_offline_tx: mpsc::Sender<ProfileOfflineCompletion>,
     profile_offline_rx: mpsc::Receiver<ProfileOfflineCompletion>,
     profile_offline_in_flight: HashSet<koru_core::ProfileId>,
@@ -2527,6 +2565,7 @@ struct App<H: Host> {
     profile_publication_rx: mpsc::Receiver<EmbeddedProfilePublication>,
     profile_waits: profile_wait::Waits,
     profile_opening: Option<profile_switch::Opening>,
+    pending_runtime_transition: Option<crate::RuntimeTransition>,
     pending_connected_profile_creation: Option<PendingConnectedProfileCreation>,
     embedded_profile_restore_tx: mpsc::Sender<EmbeddedProfileRestore>,
     embedded_profile_restore_rx: mpsc::Receiver<EmbeddedProfileRestore>,
@@ -2609,6 +2648,8 @@ struct App<H: Host> {
     /// view consumes them only once it can present root selection.
     directory_launches: std::collections::VecDeque<std::path::PathBuf>,
     directory_navigation: Vec<directory_navigation::Pending>,
+    native_navigation: native_navigation::PendingNavigation,
+    retired_workspace_consent: native_navigation::RetirementConsent,
     scene: Scene,
     /// The document, its persistence and its undo history — shared by every
     /// view, because all three belong to the document rather than to a view.
@@ -5790,6 +5831,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             profile_removal_rx,
             profile_removals_in_flight: HashSet::new(),
             hosted_profile_removals: HashMap::new(),
+            deferred_removal_navigation: profile_removal::DeferredRemovalNavigation::default(),
             profile_offline_tx,
             profile_offline_rx,
             profile_offline_in_flight: HashSet::new(),
@@ -5804,6 +5846,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             profile_publication_rx,
             profile_waits: profile_wait::Waits::default(),
             profile_opening: None,
+            pending_runtime_transition: None,
             pending_connected_profile_creation: None,
             embedded_profile_restore_tx,
             embedded_profile_restore_rx,
@@ -5848,6 +5891,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
             primary: None,
             directory_launches: std::collections::VecDeque::new(),
             directory_navigation: Vec::new(),
+            native_navigation: native_navigation::PendingNavigation::default(),
+            retired_workspace_consent: native_navigation::RetirementConsent::default(),
             images_dirty: true,
             image_scope: None,
             tag_table: Vec::new(),
@@ -6036,7 +6081,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             match command {
                 // Through the ordinary exit, so `exiting` still saves.
                 crate::menubar::Command::Quit => {
-                    event_loop.exit();
+                    self.deliberate_exit(event_loop, false);
                     return;
                 }
                 crate::menubar::Command::Native => {}
@@ -7700,6 +7745,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 view,
                 cursor: (0.0, 0.0),
                 cursor_icon: CursorIcon::Default,
+                ime_target: None,
+                ime_cursor: None,
                 resize_edge: None,
                 maximized: None,
                 flush,
@@ -8707,7 +8754,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
         match_text: Option<String>,
         disposition: SearchTargetDisposition,
     ) {
-        self.navigate_with_retry(event_loop, source, target, match_text, disposition, true);
+        self.navigate_with_retry(
+            event_loop,
+            source,
+            target,
+            match_text,
+            disposition,
+            true,
+            None,
+        );
     }
 
     fn navigate_with_retry(
@@ -8718,7 +8773,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
         match_text: Option<String>,
         disposition: SearchTargetDisposition,
         retry_moved_document: bool,
+        consent_intent: Option<u64>,
     ) {
+        let original_target = target;
         let started = Instant::now();
         match &target {
             crate::NavigationTarget::Workspace { profile, workspace } => tracing::info!(
@@ -8825,7 +8882,22 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
         if current_profile == Some(profile) {
             if self.runtime.current != workspace {
-                self.switch_workspace(workspace);
+                let intent = self.native_navigation.retain_intent(
+                    consent_intent,
+                    native_navigation::Navigation {
+                        source,
+                        target: original_target,
+                        match_text: match_text.clone(),
+                        disposition,
+                        retry_moved_document,
+                    },
+                );
+                let transition = crate::RuntimeTransition::NativeNavigation(intent);
+                self.switch_workspace_with_transition(workspace, transition);
+                if self.pending_runtime_transition == Some(transition) {
+                    return;
+                }
+                self.native_navigation.take(intent);
             }
             if self.runtime.current == workspace {
                 let (live_entries, trashed_entries) = self.runtime.workspace.entries_and_trashed();
@@ -8875,6 +8947,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                     match_text,
                                     disposition,
                                     false,
+                                    consent_intent,
                                 );
                                 return;
                             }
@@ -8953,6 +9026,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                 match_text,
                                 disposition,
                                 false,
+                                consent_intent,
                             );
                             return;
                         }
@@ -9055,7 +9129,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
     }
 
-    fn drain_transfer_results(&mut self) {
+    fn drain_transfer_results(&mut self, event_loop: &ActiveEventLoop) {
         while let Ok(completed) = self.transfer_rx.try_recv() {
             self.transfers_in_flight
                 .remove(&(completed.id, completed.source, completed.target));
@@ -9066,19 +9140,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         .finish_document_transfer(completed.source, &ids);
                     self.push_entries();
                     if completed.follow {
-                        self.switch_workspace(completed.target);
-                        if let Err(error) = self.runtime.workspace.open_document(completed.id) {
-                            self.report_and_foreground(
-                                completed.origin,
-                                ErrorReport::new(
-                                    "Moved, but couldn't open it there",
-                                    "The document is in the other workspace.",
-                                )
-                                .with_details(error),
-                            );
-                        } else {
-                            self.push_entries();
-                        }
+                        self.navigate(
+                            event_loop,
+                            completed.origin,
+                            crate::NavigationTarget::Document {
+                                document: completed.id,
+                                node: None,
+                            },
+                            None,
+                            SearchTargetDisposition::SourceWindow,
+                        );
                     }
                     self.invalidate_everywhere();
                 }
@@ -9414,6 +9485,62 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 self.open_documents_in_new_window(event_loop, source, documents);
             }
             PaneRequest::Switch(id) => self.switch_workspace(id),
+            PaneRequest::ResumeRuntimeTransition(target) => {
+                if self.pending_runtime_transition == Some(target) {
+                    match target {
+                        crate::RuntimeTransition::Workspace(workspace) => {
+                            self.switch_workspace(workspace)
+                        }
+                        crate::RuntimeTransition::Profile {
+                            profile,
+                            workspace,
+                            persist_outgoing,
+                        } => {
+                            self.switch_profile_inner(profile, workspace, persist_outgoing);
+                        }
+                        crate::RuntimeTransition::Quit => self.deliberate_exit(event_loop, false),
+                        crate::RuntimeTransition::Relaunch => {
+                            self.deliberate_exit(event_loop, true)
+                        }
+                        crate::RuntimeTransition::ArchiveWorkspace {
+                            workspace,
+                            archived,
+                        } => self.archive_workspace(workspace, archived),
+                        crate::RuntimeTransition::DeleteWorkspace(workspace) => {
+                            self.delete_workspace_confirmed(workspace)
+                        }
+                        crate::RuntimeTransition::NativeNavigation(intent) => {
+                            self.resume_native_navigation(intent, event_loop)
+                        }
+                        crate::RuntimeTransition::ProfileLanding { workspace, attempt } => {
+                            self.land_in_profile_workspace(workspace, attempt)
+                        }
+                        crate::RuntimeTransition::RetiredWorkspace { profile, workspace } => {
+                            if self.runtime.profile.id() == Some(profile)
+                                && self.runtime.current == workspace
+                            {
+                                self.leave_retired_workspace();
+                            }
+                        }
+                    }
+                }
+            }
+            PaneRequest::CancelRuntimeTransition(target) => {
+                if self.pending_runtime_transition == Some(target) {
+                    self.cancel_directory_transition(target);
+                    self.cancel_native_navigation(target);
+                    if let crate::RuntimeTransition::RetiredWorkspace { profile, workspace } =
+                        target
+                    {
+                        self.retired_workspace_consent.cancel(profile, workspace);
+                    }
+                    self.pending_runtime_transition = None;
+                    for pane in self.panes.values_mut() {
+                        pane.view.cancel_runtime_transition();
+                        pane.window.request_redraw();
+                    }
+                }
+            }
             PaneRequest::OpenInNewWindow(id) => {
                 startup::launch(&self.runtime.profile_dir, Some(id));
             }
@@ -9627,10 +9754,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     && self.panes.contains_key(&source)
                     && self.profile_waits.is_current(attempt)
                 {
-                    self.switch_workspace(workspace);
-                    if !self.runtime.live_workspace || self.runtime.current != workspace {
-                        self.profile_waits.landing_failed(attempt);
-                    }
+                    self.land_in_profile_workspace(workspace, attempt);
                 }
             }
             PaneRequest::CancelProfileWait(attempt) => {
@@ -9747,6 +9871,20 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     pane.window.request_redraw();
                 }
             }
+            PaneRequest::ChooseDirectoryFileCopy { tab, request, name } => {
+                let title = koru_i18n::t(
+                    koru_i18n::Lang::for_system(
+                        koru_window::system_locale::system_locale().as_deref(),
+                    ),
+                    koru_i18n::Key::DirectorySaveCopy,
+                );
+                let path = crate::dialogs::pick_save_file(title, &name, &[], None, None);
+                if let Some(pane) = self.panes.get_mut(&source)
+                    && pane.view.directory_copy_chosen(tab, request, path)
+                {
+                    pane.window.request_redraw();
+                }
+            }
             PaneRequest::ImportAiWorkspaceFile {
                 op,
                 workspace,
@@ -9827,9 +9965,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // The same exit a removed last Profile takes: launch the successor,
             // then let this loop end.
             PaneRequest::Relaunch => {
-                startup::launch(&self.runtime.profile_dir, None);
-                self.primary = None;
-                event_loop.exit();
+                self.deliberate_exit(event_loop, true);
             }
             PaneRequest::ExportWorkspace(id) => self.export_workspace(id),
             PaneRequest::ExportDocuments { ids, format } => {
@@ -12127,19 +12263,30 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     /// Move this window away before its current workspace becomes hidden.
     /// With no neighbour, the app remains useful in its local welcome state.
-    fn leave_current_workspace(&mut self, id: WorkspaceId) -> Result<bool, String> {
+    /// `None` is an outstanding consent flow, not a failed navigation. The
+    /// complete archive/delete intent remains resumable after the user answers.
+    fn leave_current_workspace(
+        &mut self,
+        id: WorkspaceId,
+        transition: crate::RuntimeTransition,
+    ) -> Result<Option<bool>, String> {
         if !self.runtime.live_workspace || self.runtime.current != id {
-            return Ok(false);
+            return Ok(Some(false));
         }
         if let Some(next) = self.runtime.replacement_workspace(id) {
-            self.switch_workspace(next);
+            self.switch_workspace_with_transition(next, transition);
+            if self.pending_runtime_transition == Some(transition) {
+                return Ok(None);
+            }
             if self.runtime.live_workspace && self.runtime.current == id {
                 return Err("Koru could not open the replacement workspace".into());
             }
         } else {
-            self.show_empty_workspace()?;
+            if !self.show_empty_workspace(transition)? {
+                return Ok(None);
+            }
         }
-        Ok(true)
+        Ok(Some(true))
     }
 
     /// Give a workspace another name.
@@ -13018,9 +13165,21 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// Moving first releases its live Store rooms before the workspace leaves
     /// ordinary navigation; a lone workspace lands on the local welcome state.
     fn archive_workspace(&mut self, id: WorkspaceId, archived: bool) {
+        let transition = crate::RuntimeTransition::ArchiveWorkspace {
+            workspace: id,
+            archived,
+        };
+        if archived
+            && self.runtime.live_workspace
+            && self.runtime.current == id
+            && self.defer_runtime_transition(transition)
+        {
+            return;
+        }
         let moved = if archived {
-            match self.leave_current_workspace(id) {
-                Ok(moved) => moved,
+            match self.leave_current_workspace(id, transition) {
+                Ok(Some(moved)) => moved,
+                Ok(None) => return,
                 Err(error) => {
                     self.report(
                         ErrorReport::new(
@@ -13206,17 +13365,34 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return;
         }
 
+        self.delete_workspace_confirmed(id);
+    }
+
+    fn delete_workspace_confirmed(&mut self, id: WorkspaceId) {
+        if self.deleting_workspaces.contains(&id) {
+            return;
+        }
+        let name = self.runtime.workspace_name(id);
+        let transition = crate::RuntimeTransition::DeleteWorkspace(id);
+
         let was_current = self.runtime.live_workspace && id == self.runtime.current;
+        if was_current && self.defer_runtime_transition(transition) {
+            return;
+        }
         if was_current {
-            if let Err(error) = self.leave_current_workspace(id) {
-                self.report(
-                    ErrorReport::new(
-                        format!("Couldn't delete \u{201c}{name}\u{201d}"),
-                        "Koru could not leave that workspace. Nothing was deleted.",
-                    )
-                    .with_details(error),
-                );
-                return;
+            match self.leave_current_workspace(id, transition) {
+                Ok(None) => return,
+                Ok(Some(_)) => {}
+                Err(error) => {
+                    self.report(
+                        ErrorReport::new(
+                            format!("Couldn't delete \u{201c}{name}\u{201d}"),
+                            "Koru could not leave that workspace. Nothing was deleted.",
+                        )
+                        .with_details(error),
+                    );
+                    return;
+                }
             }
         }
 
@@ -13273,7 +13449,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     /// Replace the active Store workspace with a local, unsaved welcome state.
-    fn show_empty_workspace(&mut self) -> Result<(), String> {
+    fn show_empty_workspace(
+        &mut self,
+        transition: crate::RuntimeTransition,
+    ) -> Result<bool, String> {
+        if self.defer_runtime_transition(transition) {
+            return Ok(false);
+        }
         self.capture_geometry();
         self.runtime.settings.workspace = None;
         self.runtime.settings.save_all(
@@ -13313,7 +13495,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
         self.sync_pane_context();
         self.sync_titles();
-        Ok(())
+        Ok(true)
     }
 
     /// Whether another instance has written to this workspace's update log in
@@ -13572,7 +13754,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
     }
 
-    fn service_connected_profile_creation(&mut self, event_loop: &ActiveEventLoop) {
+    fn service_connected_profile_creation(&mut self, _event_loop: &ActiveEventLoop) {
         while let Ok(publication) = self.profile_publication_rx.try_recv() {
             if self
                 .pending_connected_profile_creation
@@ -13607,10 +13789,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
                 OnboardingCreation::Opened(opened) => {
                     let Some(profile) = opened.profile.id() else {
-                        startup::fatal(
-                            "Koru created a Profile without a durable identity. Restart Koru to recover it.",
-                        );
-                        event_loop.exit();
+                        self.report(ErrorReport::new(
+                            "Couldn't finish creating that Profile",
+                            "Your current workspace remains open. Save your files before restarting Koru to recover the Profile.",
+                        ).with_details("The created Profile has no durable identity."));
                         return;
                     };
                     let Some(pending) = self.pending_connected_profile_creation.as_mut() else {
@@ -13653,8 +13835,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     // A Profile already exists, so returning to the form could
                     // create a duplicate. The next launch discovers the exact
                     // durable ids and generic marker reconciliation continues.
-                    startup::fatal(&message);
-                    event_loop.exit();
+                    self.report(ErrorReport::new(
+                        "Couldn't finish creating that Profile",
+                        "Your current workspace remains open. Save your files before restarting Koru; the new Profile will be recovered on launch.",
+                    ).with_details(message));
                     return;
                 }
                 // The first-run window's recovery outcomes; a connected
@@ -13830,6 +14014,39 @@ Nothing was written. The store starts on demand, so this usually means it could 
         self.switch_profile_inner(id, None, true);
     }
 
+    /// No window is replaced until every view has approved its exact buffer
+    /// revisions. A view resumes this operation after its asynchronous saves.
+    fn defer_runtime_transition(&mut self, target: crate::RuntimeTransition) -> bool {
+        for pane in self.panes.values_mut() {
+            if pane.view.request_runtime_transition(target) {
+                self.pending_runtime_transition = Some(target);
+                pane.window.request_redraw();
+                pane.window.focus_window();
+                return true;
+            }
+        }
+        self.pending_runtime_transition = None;
+        false
+    }
+
+    fn deliberate_exit(&mut self, event_loop: &ActiveEventLoop, relaunch: bool) {
+        let target = if relaunch {
+            crate::RuntimeTransition::Relaunch
+        } else {
+            crate::RuntimeTransition::Quit
+        };
+        if self.defer_runtime_transition(target) {
+            return;
+        }
+        self.settle_removed_profile_navigation(true);
+        if relaunch {
+            startup::launch(&self.runtime.profile_dir, None);
+            self.primary = None;
+        }
+        // Deliberate Quit bypasses close-to-tray, after every view consents.
+        event_loop.exit();
+    }
+
     /// `wanted` is the workspace to open in the incoming Profile; `None` keeps
     /// the remembered one. A stale id falls back the same way a remembered one
     /// does, so a row that vanished mid-click still lands somewhere real.
@@ -13840,6 +14057,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         persist_outgoing: bool,
     ) {
         if self.runtime.profile.id() == Some(id) {
+            if let Some(workspace) = wanted
+                && self.runtime.current != workspace
+            {
+                self.switch_workspace(workspace);
+            }
             return;
         }
         let began = Instant::now();
@@ -13889,6 +14111,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
             ));
             return;
         };
+
+        // This is the shared adoption boundary, including an account worker's
+        // opened profile. Opening the candidate changed no outgoing buffer.
+        if self.defer_runtime_transition(crate::RuntimeTransition::Profile {
+            profile: incoming_profile,
+            workspace: Some(current),
+            persist_outgoing,
+        }) {
+            return;
+        }
 
         // File the outgoing strip while its views still name the outgoing
         // workspace. This is the same boundary `switch_workspace` uses.
@@ -13977,6 +14209,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             current.to_storage(),
             began.elapsed().as_millis(),
         );
+        self.settle_removed_profile_navigation(false);
     }
 
     /// Close the open workspace and open another, in this window.
@@ -13986,6 +14219,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// "no in-memory fall-back" bug wearing a new hat: a workspace that cannot
     /// save looks exactly like one that can until it is closed.
     fn switch_workspace(&mut self, id: koru_core::WorkspaceId) {
+        self.switch_workspace_with_transition(id, crate::RuntimeTransition::Workspace(id));
+    }
+
+    fn switch_workspace_with_transition(
+        &mut self,
+        id: koru_core::WorkspaceId,
+        transition: crate::RuntimeTransition,
+    ) {
         if self.profile_opening.is_some() {
             self.clear_profile_waits();
         }
@@ -13996,6 +14237,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 trace_profile(self.runtime.profile.id()),
                 id.to_storage(),
             );
+            return;
+        }
+        if self.defer_runtime_transition(transition) {
             return;
         }
         // Re-armed here rather than after the swap, so the span covers the save
@@ -16138,6 +16382,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 pointer,
             );
         }
+        pane.sync_ime(self.zoom);
         if let Some((started, frame, owner)) = inspection_frame {
             drop(owner);
             let snapshot = frame.finish();
@@ -18513,9 +18758,21 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 }
             }
 
+            WindowEvent::Ime(event) => {
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    let changed = pane.sync_ime(self.zoom);
+                    // A commit queued for a previous focus owner is discarded.
+                    if !changed && pane.ime_target.is_some() && pane.view.ime((&event).into()) {
+                        self.request_redraw(id);
+                    }
+                }
+            }
             WindowEvent::RedrawRequested => self.redraw(id),
 
             _ => {}
+        }
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.sync_ime(self.zoom);
         }
     }
 
@@ -18992,7 +19249,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         }
         {
             let _phase = timing::Watch::start("maintenance.document_transfers");
-            self.drain_transfer_results();
+            self.drain_transfer_results(event_loop);
         }
         {
             let _phase = timing::Watch::start("maintenance.selection_moves");

@@ -1,0 +1,908 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! A bounded live-file buffer. The container runs every read/write request on a
+//! worker; this view owns only text, selection and explicit-save state.
+
+pub(crate) mod accessibility;
+mod state;
+mod text_access;
+use state::{ReadDecision, SaveState};
+pub use state::{ReadIntent, ReadTicket};
+
+use koru_api_client::directory_roots::{DirectoryFile, DirectoryPath, DirectoryTarget};
+use koru_core::schema::WorkspaceDoc;
+use koru_draw::{ImageCache, geometry::Rect, scene, text::TextEngine, theme};
+use koru_ui::{
+    button::{ActionButton, ActionStyle},
+    text_field::{TextArea, Typed},
+};
+use koru_workspace::Workspace;
+use koru_workspace_host::{
+    View,
+    directory_roots::text::{FileText, TextError},
+};
+use vello::{Scene, kurbo::Affine};
+use winit::{
+    event::MouseScrollDelta,
+    keyboard::{Key, ModifiersState, NamedKey},
+    window::CursorIcon,
+};
+
+pub enum NotepadRequest {
+    Save {
+        request_id: u64,
+        target: DirectoryTarget,
+        expected_fingerprint: String,
+        bytes: Vec<u8>,
+    },
+    /// Choose an attached-root destination and create exclusively. The source
+    /// tab never adopts that destination or its baseline implicitly.
+    SaveCopy {
+        request_id: u64,
+        bytes: Vec<u8>,
+    },
+    Read {
+        target: DirectoryTarget,
+        ticket: ReadTicket,
+    },
+    ConfirmReload,
+    OpenInApp {
+        target: DirectoryTarget,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileStatus {
+    Loading,
+    Ready,
+    ChangedOnDisk,
+    Unavailable,
+    Unsupported,
+}
+
+pub enum FileFailure {
+    ChangedOnDisk,
+    Unsupported(String),
+    Unavailable(String),
+    Other(String),
+}
+
+struct Buffer {
+    source: FileText,
+    editor: TextArea,
+    saved: SaveState,
+}
+
+pub struct NotepadView {
+    target: DirectoryTarget,
+    name: String,
+    // Loading/failed opens have no buffer. A failed later read retains this.
+    buffer: Option<Buffer>,
+    engine: TextEngine,
+    status: FileStatus,
+    next_request: u64,
+    pending_read: Option<ReadTicket>,
+    pending_copy: Option<u64>,
+    requests: Vec<NotepadRequest>,
+    notice: Option<String>,
+    recovery_paths: Vec<DirectoryPath>,
+    viewport: Rect,
+    content_top: f32,
+    buttons: Vec<(Rect, Action)>,
+    focus_action: Option<Action>,
+    dragging: bool,
+    pointer: (f32, f32),
+    focused: bool,
+    layout_revision: u64,
+    painted_revision: Option<u64>,
+    text_access: std::cell::RefCell<text_access::TextAccess>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Save,
+    Reload,
+    SaveCopy,
+    OpenInApp,
+}
+
+fn label(key: koru_i18n::Key) -> &'static str {
+    koru_i18n::t(crate::format::lang(), key)
+}
+
+impl NotepadView {
+    /// A loading pane is distinct from a valid empty file.
+    pub fn loading(target: DirectoryTarget, name: String) -> Self {
+        #[cfg(not(test))]
+        let engine = TextEngine::new();
+        #[cfg(test)]
+        let engine = TextEngine {
+            font_cx: parley::FontContext {
+                collection: parley::fontique::Collection::new(
+                    parley::fontique::CollectionOptions {
+                        system_fonts: false,
+                        ..Default::default()
+                    },
+                ),
+                source_cache: Default::default(),
+            },
+            layout_cx: parley::LayoutContext::new(),
+            pills: Default::default(),
+            attr_chips: Default::default(),
+        };
+        Self::loading_with_engine(target, name, engine)
+    }
+
+    fn loading_with_engine(target: DirectoryTarget, name: String, engine: TextEngine) -> Self {
+        let mut view = Self {
+            target,
+            name,
+            buffer: None,
+            engine,
+            status: FileStatus::Loading,
+            next_request: 0,
+            pending_read: None,
+            pending_copy: None,
+            requests: Vec::new(),
+            notice: None,
+            recovery_paths: Vec::new(),
+            viewport: Rect::new(0.0, 0.0, 0.0, 0.0),
+            content_top: 76.0,
+            buttons: Vec::new(),
+            focus_action: None,
+            dragging: false,
+            pointer: (0.0, 0.0),
+            focused: true,
+            layout_revision: 0,
+            painted_revision: None,
+            text_access: std::cell::RefCell::default(),
+        };
+        view.request_check();
+        view
+    }
+
+    pub fn new(
+        target: DirectoryTarget,
+        file: DirectoryFile,
+        name: String,
+    ) -> Result<Self, TextError> {
+        let source = FileText::decode(&file.bytes)?;
+        let mut view = Self::loading(target, name);
+        view.requests.clear();
+        view.pending_read = None;
+        view.install(source, file.fingerprint);
+        Ok(view)
+    }
+
+    pub fn target(&self) -> &DirectoryTarget {
+        &self.target
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn status(&self) -> FileStatus {
+        self.status
+    }
+    pub fn is_dirty(&self) -> bool {
+        self.buffer
+            .as_ref()
+            .is_some_and(|b| b.saved.dirty(b.editor.raw_text()))
+    }
+    pub fn is_saving(&self) -> bool {
+        self.pending_copy.is_some()
+            || self
+                .buffer
+                .as_ref()
+                .is_some_and(|b| b.saved.pending.is_some())
+    }
+    pub fn requires_close_guard(&self) -> bool {
+        self.is_dirty() || self.is_saving()
+    }
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+    pub fn raw_text(&self) -> Option<&str> {
+        self.buffer.as_ref().map(|b| b.editor.raw_text())
+    }
+    pub fn fingerprint(&self) -> Option<&str> {
+        self.buffer.as_ref().map(|b| b.saved.fingerprint.as_str())
+    }
+    pub fn revision(&self) -> Option<u64> {
+        self.buffer.as_ref().map(|b| b.saved.revision)
+    }
+    pub fn take_requests(&mut self) -> Vec<NotepadRequest> {
+        std::mem::take(&mut self.requests)
+    }
+
+    pub fn recovery_paths(&self) -> &[DirectoryPath] {
+        &self.recovery_paths
+    }
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    fn record_recovery(&mut self, paths: Vec<DirectoryPath>) {
+        // This is the latest operation's status, not a recovery-history UI.
+        // Replacing these presentation values never removes any disk artifact.
+        self.recovery_paths.clear();
+        for path in paths {
+            if !self.recovery_paths.contains(&path) {
+                self.recovery_paths.push(path);
+            }
+        }
+    }
+
+    fn recovery_label(&self) -> Option<String> {
+        if self.recovery_paths.is_empty() {
+            return None;
+        }
+        let mut text = label(koru_i18n::Key::DirectoryRecoveryFiles).to_owned();
+        for path in &self.recovery_paths {
+            if let Ok(path) = path.to_path_buf() {
+                text.push('\n');
+                text.push_str(&path.to_string_lossy());
+            }
+        }
+        Some(text)
+    }
+
+    pub fn focus_editor(&mut self) {
+        self.focus_action = if self.buffer.is_some() {
+            None
+        } else {
+            Some(Action::Reload)
+        };
+    }
+
+    fn enabled(&self, action: Action) -> bool {
+        match action {
+            Action::Save => {
+                self.status == FileStatus::Ready && self.is_dirty() && !self.is_saving()
+            }
+            Action::Reload => !self.is_saving(),
+            Action::SaveCopy => self.buffer.is_some() && self.pending_copy.is_none(),
+            Action::OpenInApp => true,
+        }
+    }
+
+    fn toolbar_key(&mut self, key: &Key, mods: ModifiersState) -> bool {
+        if mods.control_key() || mods.super_key() || mods.alt_key() {
+            return false;
+        }
+        if *key == Key::Named(NamedKey::Tab) {
+            if self.focus_action.is_none() && !mods.shift_key() {
+                return false;
+            }
+            let actions: Vec<_> = [
+                Action::Save,
+                Action::Reload,
+                Action::SaveCopy,
+                Action::OpenInApp,
+            ]
+            .into_iter()
+            .filter(|action| self.enabled(*action))
+            .collect();
+            let selected = self
+                .focus_action
+                .and_then(|a| actions.iter().position(|item| *item == a));
+            self.focus_action = if mods.shift_key() {
+                match selected {
+                    Some(0) => None,
+                    Some(at) => Some(actions[at - 1]),
+                    None => actions.last().copied(),
+                }
+            } else {
+                selected.and_then(|at| actions.get(at + 1).copied())
+            };
+            return true;
+        }
+        if let Some(action) = self.focus_action {
+            if matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space)) && self.enabled(action)
+            {
+                self.action(action);
+            }
+            // A toolbar target never sends a printable key into the buffer.
+            return true;
+        }
+        false
+    }
+
+    fn request_id(&mut self) -> u64 {
+        self.next_request = self
+            .next_request
+            .checked_add(1)
+            .expect("notepad request ids exhausted");
+        self.next_request
+    }
+
+    pub fn request_save(&mut self) {
+        if self.status != FileStatus::Ready || !self.is_dirty() || self.is_saving() {
+            return;
+        }
+        let id = self.request_id();
+        let b = self.buffer.as_mut().unwrap();
+        match b.source.encode(b.editor.raw_text()) {
+            Ok(bytes) => {
+                if !b.saved.begin_save(id, b.editor.raw_text()) {
+                    return;
+                }
+                self.notice = None;
+                self.requests.push(NotepadRequest::Save {
+                    request_id: id,
+                    target: self.target.clone(),
+                    expected_fingerprint: b.saved.fingerprint.clone(),
+                    bytes,
+                });
+            }
+            Err(_) => self.notice = Some(label(koru_i18n::Key::DirectoryEditLimit).into()),
+        }
+    }
+
+    pub fn request_save_copy(&mut self) {
+        if self.buffer.is_none() || self.pending_copy.is_some() {
+            return;
+        }
+        let id = self.request_id();
+        let b = self.buffer.as_ref().unwrap();
+        match b.source.encode(b.editor.raw_text()) {
+            Ok(bytes) => {
+                self.pending_copy = Some(id);
+                self.requests.push(NotepadRequest::SaveCopy {
+                    request_id: id,
+                    bytes,
+                });
+            }
+            Err(_) => self.notice = Some(label(koru_i18n::Key::DirectoryEditLimit).into()),
+        }
+    }
+
+    /// Call even after a cancelled destination picker to release this request.
+    pub fn apply_copy_result(
+        &mut self,
+        request_id: u64,
+        result: Option<Result<(), String>>,
+        recovery_paths: Vec<DirectoryPath>,
+    ) -> bool {
+        if self.pending_copy != Some(request_id) {
+            return false;
+        }
+        self.pending_copy = None;
+        let Some(result) = result else {
+            // Cancelling the picker did not perform another file operation.
+            return true;
+        };
+        self.record_recovery(recovery_paths);
+        self.notice = match result {
+            Ok(()) => Some(label(koru_i18n::Key::DirectoryCopySaved).into()),
+            Err(message) => Some(format!(
+                "{} {message}",
+                label(koru_i18n::Key::DirectorySaveFailed)
+            )),
+        };
+        true
+    }
+
+    pub fn apply_saved(
+        &mut self,
+        request_id: u64,
+        fingerprint: String,
+        recovery_paths: Vec<DirectoryPath>,
+    ) -> bool {
+        let Some(b) = &mut self.buffer else {
+            return false;
+        };
+        if !b.saved.acknowledged(request_id, fingerprint) {
+            return false;
+        }
+        self.record_recovery(recovery_paths);
+        self.status = FileStatus::Ready;
+        self.notice = None;
+        true
+    }
+
+    pub fn apply_save_error(
+        &mut self,
+        request_id: u64,
+        failure: FileFailure,
+        recovery_paths: Vec<DirectoryPath>,
+    ) -> bool {
+        let Some(b) = &mut self.buffer else {
+            return false;
+        };
+        if !b.saved.failed(request_id) {
+            return false;
+        }
+        self.record_recovery(recovery_paths);
+        self.failure(failure);
+        true
+    }
+
+    pub fn request_check(&mut self) {
+        // Repeated focus events coalesce, but never delay editing.
+        if self.pending_read.is_none() && !self.is_saving() {
+            self.read(ReadIntent::Check);
+        }
+    }
+
+    pub fn request_reload(&mut self, discard_changes: bool) {
+        if self.is_saving() {
+            return;
+        }
+        if self.is_dirty() && !discard_changes {
+            self.requests.push(NotepadRequest::ConfirmReload);
+            return;
+        }
+        self.read(ReadIntent::Reload { discard_changes });
+    }
+
+    fn read(&mut self, intent: ReadIntent) {
+        let ticket = ReadTicket {
+            request_id: self.request_id(),
+            baseline: self.buffer.as_ref().map(|b| b.saved.baseline()),
+            intent,
+        };
+        self.pending_read = Some(ticket);
+        self.requests.push(NotepadRequest::Read {
+            target: self.target.clone(),
+            ticket,
+        });
+    }
+
+    pub fn apply_read(&mut self, ticket: ReadTicket, file: DirectoryFile) -> bool {
+        if self.pending_read != Some(ticket) {
+            return false;
+        }
+        self.pending_read = None;
+        let mut decision = match &self.buffer {
+            Some(b) => b
+                .saved
+                .decide_read(ticket, &file.fingerprint, b.editor.raw_text()),
+            None if ticket.baseline.is_none() => ReadDecision::Replace,
+            None => ReadDecision::Stale,
+        };
+        if decision == ReadDecision::Replace
+            && self
+                .buffer
+                .as_ref()
+                .is_some_and(|b| b.editor.is_composing())
+        {
+            // Provisional IME text is deliberately absent from raw_text and
+            // the authored revision; it still must not disappear on a check.
+            decision = ReadDecision::Changed;
+        }
+        match decision {
+            ReadDecision::Stale => return false,
+            ReadDecision::Same => {
+                self.status = FileStatus::Ready;
+                self.notice = None;
+                return true;
+            }
+            ReadDecision::Changed => {
+                if FileText::decode(&file.bytes).is_err() {
+                    self.status = FileStatus::Unsupported;
+                    self.notice = Some(label(koru_i18n::Key::DirectoryUnsupported).into());
+                } else {
+                    self.status = FileStatus::ChangedOnDisk;
+                    self.notice = Some(label(koru_i18n::Key::DirectoryExternalChanged).into());
+                }
+            }
+            ReadDecision::Replace => match FileText::decode(&file.bytes) {
+                Ok(source) => {
+                    let was_loaded = self.buffer.is_some();
+                    self.install(source, file.fingerprint);
+                    self.notice =
+                        was_loaded.then(|| label(koru_i18n::Key::DirectoryReloaded).into());
+                }
+                Err(_) => {
+                    self.status = FileStatus::Unsupported;
+                    self.notice = Some(label(koru_i18n::Key::DirectoryUnsupported).into());
+                }
+            },
+        }
+        true
+    }
+
+    pub fn apply_read_error(&mut self, ticket: ReadTicket, failure: FileFailure) -> bool {
+        if self.pending_read != Some(ticket) {
+            return false;
+        }
+        self.pending_read = None;
+        if let Some(b) = &self.buffer {
+            // Errors from before a successful save are stale too. Typing does
+            // not invalidate an availability observation, but keeps its buffer.
+            if ticket
+                .baseline
+                .is_none_or(|old| old.generation != b.saved.baseline().generation)
+                || b.saved.pending.is_some()
+            {
+                return false;
+            }
+        }
+        self.failure(failure);
+        true
+    }
+
+    fn failure(&mut self, failure: FileFailure) {
+        match failure {
+            FileFailure::Unsupported(message) => {
+                self.status = FileStatus::Unsupported;
+                self.notice = Some(format!(
+                    "{} {message}",
+                    label(koru_i18n::Key::DirectoryUnsupported)
+                ));
+            }
+            FileFailure::ChangedOnDisk => {
+                self.status = FileStatus::ChangedOnDisk;
+                self.notice = Some(label(koru_i18n::Key::DirectoryExternalChanged).into());
+            }
+            FileFailure::Unavailable(message) => {
+                self.status = FileStatus::Unavailable;
+                self.notice = Some(format!(
+                    "{} {message}",
+                    label(koru_i18n::Key::DirectoryFileUnavailable)
+                ));
+            }
+            FileFailure::Other(message) => {
+                if self.buffer.is_none() {
+                    self.status = FileStatus::Unavailable;
+                }
+                self.notice = Some(message);
+            }
+        }
+    }
+
+    fn install(&mut self, source: FileText, fingerprint: String) {
+        self.layout_revision = self.layout_revision.wrapping_add(1);
+        if let Some(b) = &mut self.buffer {
+            b.editor.set_text(&mut self.engine, source.text());
+            configure(&mut b.editor, &source);
+            b.saved.reloaded(source.text(), fingerprint);
+            b.source = source;
+        } else {
+            let mut editor = TextArea::new(&mut self.engine, theme::role::body());
+            editor.set_text(&mut self.engine, source.text());
+            configure(&mut editor, &source);
+            editor.select_byte_range(&mut self.engine, 0, 0);
+            let saved = SaveState::new(source.text(), fingerprint);
+            self.buffer = Some(Buffer {
+                source,
+                editor,
+                saved,
+            });
+        }
+        self.status = FileStatus::Ready;
+        self.notice = None;
+    }
+
+    pub fn begin_composition(&mut self) -> bool {
+        self.buffer
+            .as_mut()
+            .is_some_and(|b| b.editor.begin_composition(&mut self.engine))
+    }
+    pub fn is_composing(&self) -> bool {
+        self.buffer
+            .as_ref()
+            .is_some_and(|b| b.editor.is_composing())
+    }
+    pub fn editor_input_active(&self) -> bool {
+        self.focused && self.focus_action.is_none() && self.buffer.is_some()
+    }
+
+    pub fn paste_text(&mut self, text: &str) -> bool {
+        let inserted = self
+            .buffer
+            .as_mut()
+            .is_some_and(|b| b.editor.insert_text(&mut self.engine, text));
+        self.changed();
+        inserted
+    }
+
+    pub fn ime_preedit(&mut self, text: &str) -> bool {
+        if !self.is_composing() && !self.begin_composition() {
+            return false;
+        }
+        self.update_composition(text);
+        true
+    }
+
+    pub fn ime_commit(&mut self, text: &str) -> bool {
+        if self.is_composing() {
+            self.commit_composition(text);
+            true
+        } else {
+            self.paste_text(text)
+        }
+    }
+    pub fn update_composition(&mut self, text: &str) {
+        self.layout_revision = self.layout_revision.wrapping_add(1);
+        if let Some(b) = &mut self.buffer {
+            b.editor.update_composition(&mut self.engine, text);
+        }
+        self.changed();
+    }
+    pub fn commit_composition(&mut self, text: &str) {
+        self.layout_revision = self.layout_revision.wrapping_add(1);
+        if let Some(b) = &mut self.buffer {
+            b.editor.commit_composition(&mut self.engine, text);
+        }
+        self.changed();
+    }
+    pub fn cancel_composition(&mut self) {
+        self.layout_revision = self.layout_revision.wrapping_add(1);
+        if let Some(b) = &mut self.buffer {
+            b.editor.cancel_composition(&mut self.engine);
+        }
+    }
+    pub fn composition_rect(&self) -> Option<Rect> {
+        self.buffer
+            .as_ref()?
+            .editor
+            .composition_rect_in(self.text_rect())
+    }
+
+    /// Candidate placement is available before the first native preedit too.
+    pub fn ime_cursor_rect(&self) -> Option<Rect> {
+        self.composition_rect().or_else(|| {
+            let editor = &self.buffer.as_ref()?.editor;
+            let (layout, _, selection) = editor.prepared_text_layout()?;
+            let caret = selection
+                .focus()
+                .geometry(layout, koru_draw::theme::caret_w());
+            let rect = self.text_rect();
+            let (x, y) = editor.layout_origin(rect);
+            let left = (caret.x0 as f32 + x).clamp(rect.x, rect.x + rect.w);
+            let top = (caret.y0 as f32 + y).clamp(rect.y, rect.y + rect.h);
+            Some(Rect::new(
+                left,
+                top,
+                (caret.x1 - caret.x0) as f32,
+                (caret.y1 as f32 + y).clamp(top, rect.y + rect.h) - top,
+            ))
+        })
+    }
+
+    fn changed(&mut self) {
+        if let Some(b) = &mut self.buffer {
+            let before = b.saved.revision;
+            b.saved.observe(b.editor.raw_text());
+            if b.saved.revision != before {
+                self.layout_revision = self.layout_revision.wrapping_add(1);
+            }
+            if b.editor.take_edit_rejected() {
+                self.notice = Some(label(koru_i18n::Key::DirectoryEditLimit).into());
+            }
+        }
+    }
+    fn text_rect(&self) -> Rect {
+        Rect::new(
+            12.0,
+            self.content_top,
+            (self.viewport.w - 24.0).max(1.0),
+            (self.viewport.h - self.content_top - 12.0).max(1.0),
+        )
+    }
+    fn action(&mut self, action: Action) {
+        if !self.enabled(action) {
+            return;
+        }
+        match action {
+            Action::Save => self.request_save(),
+            Action::Reload => self.request_reload(false),
+            Action::SaveCopy => self.request_save_copy(),
+            Action::OpenInApp => self.requests.push(NotepadRequest::OpenInApp {
+                target: self.target.clone(),
+            }),
+        }
+    }
+}
+
+fn configure(editor: &mut TextArea, source: &FileText) {
+    editor.set_newline(source.preferred_newline());
+    editor.set_multiline_navigation(true);
+    let source = source.clone();
+    editor.set_edit_validator(Some(Box::new(move |current, range, replacement| {
+        source.validate_edit(current, range, replacement).is_ok()
+    })));
+}
+
+impl View for NotepadView {
+    fn key(
+        &mut self,
+        _ws: &mut WorkspaceDoc,
+        key: &Key,
+        text: Option<&str>,
+        mods: ModifiersState,
+    ) -> bool {
+        if koru_keys::registry::get(koru_keys::ShortcutId::SaveDirectoryFile)
+            .chord
+            .matches(key, text, mods)
+        {
+            self.request_save();
+            return true;
+        }
+        if self.toolbar_key(key, mods) {
+            return true;
+        }
+        let handled = self
+            .buffer
+            .as_mut()
+            .is_some_and(|b| b.editor.key(&mut self.engine, key, text, mods) == Typed::Handled);
+        self.changed();
+        handled
+    }
+    fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, _ctrl: bool) -> bool {
+        if let Some(action) = self
+            .buttons
+            .iter()
+            .find(|(r, _)| r.contains(x, y))
+            .map(|(_, a)| *a)
+        {
+            if !self.enabled(action) {
+                return true;
+            }
+            self.focus_action = Some(action);
+            self.action(action);
+            return true;
+        }
+        let rect = self.text_rect();
+        if rect.contains(x, y) {
+            self.focus_action = None;
+        }
+        self.dragging = self
+            .buffer
+            .as_mut()
+            .is_some_and(|b| b.editor.click(&mut self.engine, rect, x, y));
+        self.changed();
+        self.dragging
+    }
+    fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        self.pointer = (x, y);
+        let rect = self.text_rect();
+        if self.dragging
+            && let Some(b) = &mut self.buffer
+        {
+            b.editor.drag(&mut self.engine, rect, x, y);
+        }
+        true
+    }
+    fn mouse_up(&mut self, _ws: &mut WorkspaceDoc) -> bool {
+        if let Some(b) = &mut self.buffer {
+            b.editor.release();
+        }
+        std::mem::take(&mut self.dragging)
+    }
+    fn mouse_double_click(&mut self, _ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        let rect = self.text_rect();
+        let handled = self
+            .buffer
+            .as_mut()
+            .is_some_and(|b| b.editor.double_click(&mut self.engine, rect, x, y));
+        self.changed();
+        handled
+    }
+    fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        let dy = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y * theme::role::body().metrics.line_height * 3.0,
+            MouseScrollDelta::PixelDelta(p) => p.y as f32,
+        };
+        if let Some(b) = &mut self.buffer {
+            b.editor.scroll_by(-dy);
+        }
+    }
+    fn set_viewport(&mut self, w: f32, h: f32) {
+        if self.viewport.w != w {
+            self.layout_revision = self.layout_revision.wrapping_add(1);
+        }
+        self.viewport = Rect::new(0.0, 0.0, w, h);
+    }
+    fn cursor_icon(&self) -> CursorIcon {
+        if self.buffer.is_some() && self.text_rect().contains(self.pointer.0, self.pointer.1) {
+            CursorIcon::Text
+        } else {
+            CursorIcon::Default
+        }
+    }
+    fn set_window_focused(&mut self, focused: bool) {
+        let returned = focused && !self.focused;
+        self.focused = focused;
+        if !focused {
+            self.cancel_composition();
+            if let Some(b) = &mut self.buffer {
+                b.editor.release();
+            }
+            self.dragging = false;
+        } else if returned {
+            self.request_check();
+        }
+    }
+    fn adopt(&mut self, _ws: &WorkspaceDoc) {}
+    fn reseat(&mut self, _ws: &WorkspaceDoc) {}
+    fn invalidate(&mut self) {
+        self.layout_revision = self.layout_revision.wrapping_add(1);
+        if let Some(buffer) = &mut self.buffer {
+            buffer.editor.set_style(theme::role::body());
+        }
+    }
+    fn draw(
+        &mut self,
+        canvas: &mut Scene,
+        _workspace: &Workspace,
+        _images: &ImageCache,
+        root: Affine,
+        _caret_on: bool,
+        _pointer: (f32, f32),
+    ) {
+        self.buttons.clear();
+        let mut x = 12.0;
+        let mut y = 12.0;
+        for (action, key) in [
+            (Action::Save, koru_i18n::Key::DirectorySave),
+            (Action::Reload, koru_i18n::Key::DirectoryReload),
+            (Action::SaveCopy, koru_i18n::Key::DirectorySaveCopy),
+            (Action::OpenInApp, koru_i18n::Key::DirectoryOpenInApp),
+        ] {
+            let button = ActionButton::new(label(key), ActionStyle::Secondary, None);
+            let width = button.width(&mut self.engine);
+            if x > 12.0 && x + width > self.viewport.w - 12.0 {
+                x = 12.0;
+                y += ActionButton::H + 8.0;
+            }
+            let rect = Rect::new(x, y, width, ActionButton::H);
+            if self.enabled(action) {
+                button.draw_focused(
+                    canvas,
+                    root,
+                    &mut self.engine,
+                    rect,
+                    rect.contains(self.pointer.0, self.pointer.1),
+                    self.focused && self.focus_action == Some(action),
+                );
+            } else {
+                button.draw_disabled(canvas, root, &mut self.engine, rect);
+            }
+            self.buttons.push((rect, action));
+            x += width + 8.0;
+        }
+        let status = self.notice.as_deref().unwrap_or_else(|| {
+            label(match self.status {
+                FileStatus::Loading => koru_i18n::Key::DirectoryLoading,
+                FileStatus::ChangedOnDisk => koru_i18n::Key::DirectoryExternalChanged,
+                FileStatus::Unavailable => koru_i18n::Key::DirectoryFileUnavailable,
+                FileStatus::Unsupported => koru_i18n::Key::DirectoryUnsupported,
+                FileStatus::Ready if self.is_saving() => koru_i18n::Key::DirectorySaving,
+                FileStatus::Ready if self.is_dirty() => koru_i18n::Key::DirectoryUnsaved,
+                FileStatus::Ready => koru_i18n::Key::DirectorySaved,
+            })
+        });
+        let mut status = status.to_owned();
+        if let Some(recovery) = self.recovery_label() {
+            status.push('\n');
+            status.push_str(&recovery);
+        }
+        let status_y = y + ActionButton::H + 8.0;
+        let layout = self.engine.simple_layout_wrapped(
+            &status,
+            theme::role::hint(),
+            (self.viewport.w - 24.0).max(1.0),
+        );
+        scene::draw_layout(canvas, root, &layout, 12.0, status_y, None);
+        self.content_top = status_y + layout.height() + 12.0;
+        let rect = self.text_rect();
+        if let Some(b) = &mut self.buffer {
+            b.editor.draw(
+                canvas,
+                root,
+                &mut self.engine,
+                rect,
+                None,
+                self.focused && self.focus_action.is_none(),
+            );
+            self.painted_revision = Some(self.layout_revision);
+        }
+    }
+}
+
+#[cfg(test)]
+mod component_tests;
+#[cfg(test)]
+mod tests;

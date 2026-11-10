@@ -210,6 +210,7 @@ impl MainView {
         // **The blocker first, and alone.** Same table, same order, same
         // answer the keyboard gets.
         let children = if blockers.is_blocking() {
+            self.forget_file_accessibility(None);
             self.bodies.borrow_mut().body_withheld(&cx);
             self.blocking_semantics(&cx, blockers)
         } else {
@@ -254,6 +255,7 @@ impl MainView {
     }
 
     fn ordinary_semantics(&self, cx: &Shell, scope: Scope) -> Vec<SemanticNode> {
+        self.forget_file_accessibility(Some(self.tabs().active_tab().id));
         let mut out = Vec::new();
         if self.sidebar.is_open() {
             out.push(self.explore.semantics(&self.explore_context(cx)));
@@ -390,6 +392,9 @@ impl MainView {
         if let Some(occurrence) = self.tasks_focus(&cx) {
             return Some(occurrence);
         }
+        if let Some(file) = self.tabs().active_tab().notepad_view() {
+            return file.accessible_focus(&self.file_context(&cx, Scope::Delta));
+        }
         // …or a canvas, which answers for its dialog, its agent menu and the
         // object selected on it.
         if let Some(occurrence) = self.canvas_focus(&cx) {
@@ -442,6 +447,9 @@ impl MainView {
     /// Everything the window publishes **except** the document body.
     fn revise_chrome(&self, rev: &mut Revision) {
         self.directory_modal_revision(rev);
+        if let Some(file) = self.tabs().active_tab().notepad_view() {
+            file.revise_accessibility(rev);
+        }
         // A focus-only F6/arrow move still needs a native focus update. The
         // host publishes only after this fingerprint changes.
         use super::chrome_focus::{ChromeStop, LaneControl};
@@ -611,6 +619,21 @@ impl MainView {
         if self.tasks_action(target, action) {
             return true;
         }
+        let file_cx = self.file_context(&self.shell(target.view), Scope::Delta);
+        let file_index = self.tabs().active();
+        if let Some(file) = self
+            .tabs_mut()
+            .get_mut(file_index)
+            .and_then(|tab| tab.notepad_view_mut())
+            && file.accessible_action(&file_cx, target, action, data)
+        {
+            self.chrome_focus = None;
+            self.ai_focused = false;
+            self.explore.clear_focus();
+            self.reminder_shell.blur_bell();
+            self.reminder_creation.blur_pill();
+            return true;
+        }
         // A canvas's objects answer `Model` targets too, for the same reason.
         if self.canvas_action(target, action) {
             return true;
@@ -638,6 +661,35 @@ impl MainView {
             view: cx.view,
             area: self.content(),
             lang: cx.lang,
+        }
+    }
+
+    fn file_context(
+        &self,
+        cx: &Shell,
+        scope: Scope,
+    ) -> crate::notepad_view::accessibility::Context {
+        crate::notepad_view::accessibility::Context {
+            window: cx.window,
+            view: cx.view,
+            tab: self.tabs().active_tab().id,
+            pane: self.focused_view_rect(),
+            scope,
+            // This is the visible pane. A native Focus action must also work
+            // while the keyboard is in the sidebar or another chrome control.
+            active: true,
+        }
+    }
+
+    fn forget_file_accessibility(&self, retained: Option<u64>) {
+        for (_, group) in self.panes.iter_groups() {
+            for tab in group.tabs().iter() {
+                if retained != Some(tab.id)
+                    && let Some(file) = tab.notepad_view()
+                {
+                    file.forget_accessibility();
+                }
+            }
         }
     }
 
@@ -885,6 +937,9 @@ impl MainView {
                     node = node.with_children(vec![page]);
                 } else if let Some(canvas) = self.canvas_semantics(cx) {
                     node = node.with_children(vec![canvas]);
+                } else if let Some(file) = tab.notepad_view() {
+                    node =
+                        node.with_children(vec![file.semantics_at(&self.file_context(cx, scope))]);
                 }
             }
         }

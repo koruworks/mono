@@ -25,12 +25,14 @@ pub(crate) use catalog::{ROUTES, extend_openapi};
 pub struct DirectoryError {
     pub code: &'static str,
     pub message: String,
+    pub recovery_paths: Vec<DirectoryPath>,
 }
 impl DirectoryError {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
+            recovery_paths: Vec::new(),
         }
     }
 }
@@ -39,6 +41,36 @@ pub type DirectoryResult<T> = Result<T, DirectoryError>;
 /// Synchronous native work is always called on a blocking worker, never a UI
 /// or async reactor thread. Tests provide an in-memory implementation.
 pub trait DirectoryFs: Send + Sync {
+    fn check_file(
+        &self,
+        _root: &DirectoryRoot,
+        _relative: &DirectoryPath,
+    ) -> DirectoryResult<DirectoryFile> {
+        Err(DirectoryError::new(
+            "capability_unavailable",
+            "Background file checks are unavailable on this host",
+        ))
+    }
+    fn save_file(
+        &self,
+        _root: &DirectoryRoot,
+        _request: &SaveDirectoryFile,
+    ) -> DirectoryResult<DirectoryWriteResult> {
+        Err(DirectoryError::new(
+            "capability_unavailable",
+            "File saving is unavailable on this host",
+        ))
+    }
+    fn copy_file(
+        &self,
+        _root: &DirectoryRoot,
+        _request: &CopyDirectoryFile,
+    ) -> DirectoryResult<DirectoryWriteResult> {
+        Err(DirectoryError::new(
+            "capability_unavailable",
+            "File creation is unavailable on this host",
+        ))
+    }
     fn external_path(
         &self,
         root: &DirectoryRoot,
@@ -72,6 +104,9 @@ pub(crate) fn router() -> Router<Arc<GatewayState>> {
         .route("/v1/directory-roots/resolve", post(resolve))
         .route("/v1/directory-roots/entries", post(entries))
         .route("/v1/directory-roots/read-file", post(read_file))
+        .route("/v1/directory-roots/check-file", post(check_file))
+        .route("/v1/directory-roots/save-file", post(save_file))
+        .route("/v1/directory-roots/copy-file", post(copy_file))
         .route("/v1/directory-roots/external-path", post(external_path))
 }
 
@@ -107,11 +142,74 @@ fn gate_port(
 fn failed(error: DirectoryError) -> Response {
     let status = match error.code {
         "not_found" => StatusCode::NOT_FOUND,
-        "changed_on_disk" | "directory_root_unavailable" => StatusCode::CONFLICT,
+        "changed_on_disk" | "directory_root_unavailable" | "already_exists" => StatusCode::CONFLICT,
+        "read_only" => StatusCode::FORBIDDEN,
         "invalid_request" | "unsupported_file" => StatusCode::BAD_REQUEST,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     };
-    failure(status, error.code, &error.message)
+    (
+        status,
+        Json(serde_json::json!({
+            "code": error.code, "message": error.message, "waiting_on": [],
+            "retryable": false, "recovery_paths": error.recovery_paths,
+        })),
+    )
+        .into_response()
+}
+
+fn write_gate(
+    state: &GatewayState,
+    principal: &GatewayPrincipal,
+) -> Result<Arc<dyn DirectoryFs>, Response> {
+    write_gate_port(principal, || state.directory_fs.get().cloned())
+}
+
+fn write_gate_port(
+    principal: &GatewayPrincipal,
+    port: impl FnOnce() -> Option<Arc<dyn DirectoryFs>>,
+) -> Result<Arc<dyn DirectoryFs>, Response> {
+    // File mutation resolves the active binding through the read contract.
+    // Neither scope silently implies the other; check both before port lookup.
+    if !principal.scopes.iter().any(|scope| scope == READ_SCOPE) {
+        return Err(failure(
+            StatusCode::FORBIDDEN,
+            "permission_denied",
+            "File writes require directory read and write access",
+        ));
+    }
+    gate_port(principal, WRITE_SCOPE, port)
+}
+
+async fn save_file(
+    State(state): State<Arc<GatewayState>>,
+    Extension(principal): Extension<GatewayPrincipal>,
+    Json(request): Json<SaveDirectoryFile>,
+) -> Response {
+    let port = match write_gate(&state, &principal) {
+        Ok(port) => port,
+        Err(error) => return error,
+    };
+    let root = match active_root(&state, &principal, &request.target).await {
+        Ok(root) => root,
+        Err(error) => return error,
+    };
+    blocking(move || port.save_file(&root, &request)).await
+}
+
+async fn copy_file(
+    State(state): State<Arc<GatewayState>>,
+    Extension(principal): Extension<GatewayPrincipal>,
+    Json(request): Json<CopyDirectoryFile>,
+) -> Response {
+    let port = match write_gate(&state, &principal) {
+        Ok(port) => port,
+        Err(error) => return error,
+    };
+    let root = match active_root(&state, &principal, &request.target).await {
+        Ok(root) => root,
+        Err(error) => return error,
+    };
+    blocking(move || port.copy_file(&root, &request)).await
 }
 
 async fn store<T: DeserializeOwned>(
@@ -330,6 +428,22 @@ async fn read_file(
         Err(error) => return error,
     };
     blocking(move || port.read_file(&root, &target.relative)).await
+}
+
+async fn check_file(
+    State(state): State<Arc<GatewayState>>,
+    Extension(principal): Extension<GatewayPrincipal>,
+    Json(target): Json<DirectoryTarget>,
+) -> Response {
+    let port = match gate(&state, &principal, READ_SCOPE) {
+        Ok(port) => port,
+        Err(error) => return error,
+    };
+    let root = match active_root(&state, &principal, &target).await {
+        Ok(root) => root,
+        Err(error) => return error,
+    };
+    blocking(move || port.check_file(&root, &target.relative)).await
 }
 
 async fn external_path(

@@ -23,6 +23,21 @@ enum Outcome {
 }
 
 impl Pending {
+    fn matches_transition(
+        &self,
+        target: crate::RuntimeTransition,
+        current_profile: Option<koru_core::ProfileId>,
+    ) -> bool {
+        match target {
+            crate::RuntimeTransition::Workspace(workspace) => {
+                current_profile == Some(self.profile) && workspace == self.workspace
+            }
+            crate::RuntimeTransition::Profile {
+                profile, workspace, ..
+            } => profile == self.profile && workspace == Some(self.workspace),
+            _ => false,
+        }
+    }
     fn outcome(
         &self,
         profile: Option<koru_core::ProfileId>,
@@ -80,6 +95,12 @@ impl<H: Host> App<H> {
             let Some(pane) = self.panes.get_mut(&pending.source) else {
                 return false;
             };
+            if self
+                .pending_runtime_transition
+                .is_some_and(|transition| pending.matches_transition(transition, profile))
+            {
+                return true;
+            }
             let result = match pending.outcome(profile, workspace, opening) {
                 Outcome::Waiting => return true,
                 Outcome::Ready => Ok(()),
@@ -93,6 +114,21 @@ impl<H: Host> App<H> {
             );
             pane.window.request_redraw();
             !consumed
+        });
+    }
+
+    pub(super) fn cancel_directory_transition(&mut self, transition: crate::RuntimeTransition) {
+        let profile = self.runtime.profile.id();
+        self.directory_navigation.retain(|pending| {
+            if !pending.matches_transition(transition, profile) {
+                return true;
+            }
+            if let Some(pane) = self.panes.get_mut(&pending.source) {
+                pane.view
+                    .directory_navigation_cancelled(pending.origin, pending.intent);
+                pane.window.request_redraw();
+            }
+            false
         });
     }
 }

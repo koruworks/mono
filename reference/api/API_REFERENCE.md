@@ -2,6 +2,24 @@
 
 Generated from the route catalog. Do not edit.
 
+## POST `/v1/directory-roots/check-file`
+
+Check bounded local text without hydrating placeholders
+
+Requires explicitly requested `directory_roots.read` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
+## POST `/v1/directory-roots/save-file`
+
+Save bounded text only against its unchanged disk baseline; requires directory read and write access
+
+Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
+## POST `/v1/directory-roots/copy-file`
+
+Create a new included file exclusively; requires directory read and write access
+
+Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
 ## GET `/v1/directory-roots`
 
 Read this device's directory bindings and current workspace lifecycle

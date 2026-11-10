@@ -17,6 +17,29 @@ pub(super) struct ProfileRemovalCleanup {
     pub(super) result: Result<(), String>,
 }
 
+/// A durable removal can finish while independent file buffers keep its window
+/// alive. Cancellation does not certify that navigation has completed.
+#[derive(Default)]
+pub(super) struct DeferredRemovalNavigation(Option<koru_core::ProfileId>);
+
+impl DeferredRemovalNavigation {
+    fn begin(&mut self, removed: koru_core::ProfileId) {
+        self.0 = Some(removed);
+    }
+
+    fn complete(
+        &mut self,
+        current: Option<koru_core::ProfileId>,
+        exiting: bool,
+    ) -> Option<koru_core::ProfileId> {
+        let removed = self.0?;
+        if !exiting && current == Some(removed) {
+            return None;
+        }
+        self.0.take()
+    }
+}
+
 pub(super) struct ProfileCascadeCompletion {
     pub(super) profile: koru_core::ProfileId,
     pub(super) result: Result<CascadeReady, CascadeFailure>,
@@ -757,9 +780,13 @@ impl<H: Host> App<H> {
                         self.begin_profile_switch_after_removal(source, next, completion.profile);
                     }
                 } else {
-                    startup::launch(&self.runtime.profile_dir, None);
-                    self.primary = None;
-                    event_loop.exit();
+                    // Removal may arrive from another device. Its Store
+                    // operation is already committed, but independent file
+                    // buffers still belong to the person in this window.
+                    navigation_settled = false;
+                    if hosted_source.is_some() {
+                        self.deferred_removal_navigation.begin(completion.profile);
+                    }
                 }
             }
             if hosted_source == Some(HostedProfileRemovalSource::Peer) {
@@ -802,6 +829,11 @@ impl<H: Host> App<H> {
             // statements may relaunch this process (see
             // [`crate::profile_names`]).
             self.runtime.profile_names.forget(completion.profile);
+            if removed_current && next.is_none() {
+                // Notices and local name cleanup precede the transition. The
+                // acknowledgement is emitted only by its completed branch.
+                self.deliberate_exit(event_loop, true);
+            }
             if hosted_source.is_some() && navigation_settled {
                 self.acknowledge_profile_cleanup(
                     completion.profile,
@@ -809,6 +841,22 @@ impl<H: Host> App<H> {
                 );
                 self.hosted_profile_removals.remove(&completion.profile);
             }
+        }
+    }
+
+    pub(super) fn settle_removed_profile_navigation(&mut self, exiting: bool) {
+        let Some(profile) = self
+            .deferred_removal_navigation
+            .complete(self.runtime.profile.id(), exiting)
+        else {
+            return;
+        };
+        if self.hosted_profile_removals.contains_key(&profile) {
+            self.acknowledge_profile_cleanup(
+                profile,
+                koru_agent_wire::ProfileCleanupStage::NavigationSettled,
+            );
+            self.hosted_profile_removals.remove(&profile);
         }
     }
 

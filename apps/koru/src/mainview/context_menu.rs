@@ -234,6 +234,8 @@ pub enum MenuAction {
     /// document by id, and the container builds the canvas's view from its
     /// kind. The title comes from [`set_plus_canvases`]'s snapshot then.
     OpenRecentDocument(koru_core::DocumentId),
+    /// Presentation ID resolving to a typed local file target, never DocumentId.
+    OpenRecentFile(u64),
     /// Parent of the Canvases flyout on the `+` menu, beside Documents.
     Canvases,
     /// Make a canvas now — the Canvases flyout's first row (CANVAS P1.3).
@@ -622,6 +624,7 @@ pub enum MenuAction {
 }
 
 thread_local! {
+    static PLUS_FILES: RefCell<(u64, Vec<(u64, koru_api_client::directory_roots::DirectoryTarget, String)>)> = const { RefCell::new((0, Vec::new())) };
     /// The look the session tab whose menu is open has, `(theme, font)` tokens,
     /// so its flyouts can mark the current choice: snapshotted as the menu
     /// opens, for the reason [`SESSION_PROJECT_NAMES`] is.
@@ -728,6 +731,30 @@ thread_local! {
 /// How many recents the Documents and Chats flyouts offer. Matches the
 /// taskbar Jump List, so the same ten documents show in both places.
 pub const PLUS_RECENT_MAX: usize = crate::taskbar::RECENT_MAX;
+
+pub fn set_plus_files(files: Vec<(koru_api_client::directory_roots::DirectoryTarget, String)>) {
+    PLUS_FILES.with(|cell| {
+        let mut snapshot = cell.borrow_mut();
+        snapshot.1.clear();
+        for (target, name) in files {
+            snapshot.0 = snapshot
+                .0
+                .checked_add(1)
+                .expect("file menu occurrence overflow");
+            let id = snapshot.0;
+            snapshot.1.push((id, target, name));
+        }
+    });
+}
+pub fn plus_file(id: u64) -> Option<koru_api_client::directory_roots::DirectoryTarget> {
+    PLUS_FILES.with(|cell| {
+        cell.borrow()
+            .1
+            .iter()
+            .find(|(key, _, _)| *key == id)
+            .map(|(_, target, _)| target.clone())
+    })
+}
 
 /// Snapshot the `+` menu's recents and running sessions. Called as the menu
 /// opens, so a flyout opened a moment later still names what was true then.
@@ -1120,6 +1147,16 @@ impl MenuAction {
             MenuAction::OpenRecentDocument(id) => {
                 return Cow::Owned(plus_recent_title(id));
             }
+            MenuAction::OpenRecentFile(id) => {
+                return Cow::Owned(PLUS_FILES.with(|cell| {
+                    cell.borrow()
+                        .1
+                        .iter()
+                        .find(|(key, _, _)| *key == id)
+                        .map(|(_, _, name)| name.clone())
+                        .unwrap_or_default()
+                }));
+            }
             MenuAction::NewShell => "Shell",
             MenuAction::NewAgent => "Agents",
             MenuAction::ManageAgents => {
@@ -1504,6 +1541,7 @@ impl MenuAction {
                 crate::panes::explore::ExploreView::navigator_mode_icon(mode),
             ),
             MenuAction::Documents | MenuAction::NewDocument => Some(koru_draw::icons::DOCUMENT),
+            MenuAction::OpenRecentFile(_) => Some(koru_draw::icons::FILE),
             MenuAction::Canvases | MenuAction::NewCanvas => Some(koru_draw::icons::CANVAS),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
@@ -2001,9 +2039,23 @@ pub fn document_plus_items() -> Vec<MenuAction> {
         for (id, _) in recents.iter().take(PLUS_RECENT_MAX) {
             items.push(MenuAction::OpenRecentDocument(*id));
         }
+    });
+    PLUS_FILES.with(|cell| {
+        let files = cell.borrow();
+        if !files.1.is_empty() {
+            items.push(MenuAction::Divider);
+        }
+        items.extend(
+            files
+                .1
+                .iter()
+                .map(|(id, _, _)| MenuAction::OpenRecentFile(*id)),
+        );
+    });
+    if items.len() > 1 {
         items.push(MenuAction::Divider);
         items.push(MenuAction::ClearRecents);
-    });
+    }
     items
 }
 

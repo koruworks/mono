@@ -31,6 +31,7 @@ impl MainView {
         // `Workspace::document` is how each is reached. Everything below that
         // works on the *active* document still says `ws`.
         self.recents = settings.recents.clone();
+        self.directory_files.recents = settings.directory_recents.clone();
         self.recents_stale = true;
         self.pinned_show_title = settings.pinned_show_title;
         // Set rather than slid: motion on startup is motion nobody asked for,
@@ -118,6 +119,7 @@ impl MainView {
                     TabView::Settings(s) => View::restore(s, workspace, settings),
                     // Home keeps no per-document prefs; it is fed each frame.
                     TabView::Home(_) => {}
+                    TabView::Notepad(_) => {}
                     TabView::Feedback(f) => View::restore(f, workspace, settings),
                     TabView::Diff(d) => View::restore(d, workspace, settings),
                     // A chat is a live conversation rather than a place in the
@@ -194,6 +196,7 @@ impl MainView {
         settings.tabs = self.saved_main_tabs(self.panes.focused().tabs());
         settings.tab = self.panes.focused().tabs().main_active();
         settings.recents = self.recents.clone();
+        settings.directory_recents = self.directory_files.recents.clone();
         // Only this workspace's row is touched: writing the field would
         // discard every other workspace's, which is precisely the bug that made
         // a tree come back expanded after a switch.
@@ -227,6 +230,7 @@ impl MainView {
                     TabView::Reminders(r) => View::capture(r, settings),
                     TabView::Settings(s) => View::capture(s, settings),
                     TabView::Home(_) => {}
+                    TabView::Notepad(_) => {}
                     TabView::AiChat(_) => {}
                     TabView::Socials(_) => {}
                     TabView::Session(_) => {}
@@ -270,6 +274,10 @@ impl MainView {
         let mut restored_active = 0;
         for (stored_index, (which, scroll)) in settings.tabs.iter().enumerate() {
             let mut tab = match which {
+                TabRef::DirectoryFile {
+                    root,
+                    relative_path,
+                } => self.restored_directory_file(*root, relative_path.clone()),
                 TabRef::Welcome => Tab::welcome(),
                 // The Workspaces tab's token restores Manage (maintainers' decision
                 // 9): its Profile pages are where the workspaces went.
@@ -536,6 +544,10 @@ impl MainView {
     ) -> Option<Tab> {
         let ws = &workspace.ws;
         let mut tab = match which {
+            TabRef::DirectoryFile {
+                root,
+                relative_path,
+            } => self.restored_directory_file(*root, relative_path.clone()),
             TabRef::Welcome => Tab::welcome(),
             // The legacy token restores Manage (maintainers' decision 9).
             TabRef::Workspaces => Tab::manage_with_controller(self.workspace_controller.clone()),
@@ -636,6 +648,10 @@ impl MainView {
         // empty draft rather than as a node that will not parse. What it
         // *was* is a blank page, and a blank page restores perfectly.
         Some(match &t.view {
+            TabView::Notepad(view) => TabRef::DirectoryFile {
+                root: view.target().root,
+                relative_path: view.target().relative.clone(),
+            },
             _ if t.draft.is_some() => TabRef::Draft,
             // **Before the `Leaf` arm, and that ordering is the whole
             // of it.** A notes tab *is* a `Leaf`, so the arm below

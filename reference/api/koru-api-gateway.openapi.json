@@ -3772,6 +3772,32 @@
         ],
         "type": "string"
       },
+      "CopyDirectoryFile": {
+        "properties": {
+          "bytes": {
+            "items": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DirectoryTarget"
+              }
+            ],
+            "description": "New included filename within an active attached root."
+          }
+        },
+        "required": [
+          "target",
+          "bytes"
+        ],
+        "type": "object"
+      },
       "CreateChatRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4725,6 +4751,25 @@
         "required": [
           "root",
           "relative"
+        ],
+        "type": "object"
+      },
+      "DirectoryWriteResult": {
+        "properties": {
+          "file": {
+            "$ref": "#/components/schemas/DirectoryFile"
+          },
+          "recovery_paths": {
+            "description": "Verified recovery bytes retained when cleanup could not finish.",
+            "items": {
+              "$ref": "#/components/schemas/DirectoryPath"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "file",
+          "recovery_paths"
         ],
         "type": "object"
       },
@@ -12618,6 +12663,31 @@
         "required": [
           "run",
           "run_workspace"
+        ],
+        "type": "object"
+      },
+      "SaveDirectoryFile": {
+        "properties": {
+          "bytes": {
+            "items": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "expected_fingerprint": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DirectoryTarget"
+          }
+        },
+        "required": [
+          "target",
+          "expected_fingerprint",
+          "bytes"
         ],
         "type": "object"
       },
@@ -25819,6 +25889,103 @@
         "summary": "Attach a local folder after explicit selection and overlap validation"
       }
     },
+    "/v1/directory-roots/check-file": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_check_file",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectoryTarget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryFile"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read"
+            ]
+          }
+        ],
+        "summary": "Check bounded local text without hydrating placeholders"
+      }
+    },
+    "/v1/directory-roots/copy-file": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_copy_file",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyDirectoryFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryWriteResult"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read",
+              "directory_roots.write"
+            ]
+          }
+        ],
+        "summary": "Create a new included file exclusively; requires directory read and write access"
+      }
+    },
     "/v1/directory-roots/entries": {
       "post": {
         "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
@@ -26057,6 +26224,55 @@
           }
         ],
         "summary": "Resolve a selected path without scanning its contents"
+      }
+    },
+    "/v1/directory-roots/save-file": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_save_file",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveDirectoryFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryWriteResult"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read",
+              "directory_roots.write"
+            ]
+          }
+        ],
+        "summary": "Save bounded text only against its unchanged disk baseline; requires directory read and write access"
       }
     },
     "/v1/documents/{id}/location": {

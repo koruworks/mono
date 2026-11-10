@@ -58,6 +58,7 @@ enum Stop {
     Bell,
     Lane,
     Apps,
+    FileContent,
 }
 
 impl MainView {
@@ -73,6 +74,9 @@ impl MainView {
         if self.sidebar.is_open() {
             out.push(Stop::Apps);
         }
+        if self.tabs().active_tab().notepad_view().is_some() {
+            out.push(Stop::FileContent);
+        }
         out
     }
 
@@ -83,10 +87,20 @@ impl MainView {
         if self.reminder_shell.bell_is_focused() {
             return Some(Stop::Bell);
         }
-        self.chrome_focus.map(|stop| match stop {
-            ChromeStop::Lane(_) => Stop::Lane,
-            ChromeStop::Apps(_) => Stop::Apps,
-        })
+        self.chrome_focus
+            .map(|stop| match stop {
+                ChromeStop::Lane(_) => Stop::Lane,
+                ChromeStop::Apps(_) => Stop::Apps,
+            })
+            .or_else(|| {
+                self.tabs()
+                    .active_tab()
+                    .notepad_view()
+                    .filter(|file| {
+                        file.editor_input_active() && !self.ai_focused && !self.explore.has_focus()
+                    })
+                    .map(|_| Stop::FileContent)
+            })
     }
 
     /// `F6`: move the keyboard to the next standing stop. Returns whether
@@ -107,6 +121,14 @@ impl MainView {
         moved |= self.reminder_creation.blur_pill();
         moved |= self.chrome_focus.take().is_some();
         match next {
+            Stop::FileContent => {
+                self.ai_focused = false;
+                self.explore.clear_focus();
+                if let Some(file) = self.tabs_mut().active_mut().notepad_view_mut() {
+                    file.focus_editor();
+                }
+                moved = true;
+            }
             Stop::Pill => moved |= self.reminder_creation.focus_first_failed_pill(),
             Stop::Bell => moved |= self.reminder_shell.focus_bell(),
             Stop::Lane => {

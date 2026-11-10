@@ -4,6 +4,32 @@ use super::*;
 use koru_keys::{NONE, PRIMARY};
 
 #[test]
+fn typography_refresh_preserves_authored_text_and_undo() {
+    let (mut a, mut e) = area("before", 100);
+    assert!(a.insert_text(&mut e, " after"));
+    let current = a.raw_text().to_owned();
+    a.set_style(theme::role::hint());
+    a.prepare(&mut e, 800.0);
+    assert_eq!(a.raw_text(), current);
+    undo(&mut a, &mut e, false);
+    assert_eq!(a.raw_text(), "before");
+    undo(&mut a, &mut e, true);
+    assert_eq!(a.raw_text(), current);
+}
+
+#[test]
+fn viewport_origin_includes_padding_and_manual_scroll() {
+    let (mut a, _e) = area("", 100);
+    let rect = koru_draw::geometry::Rect::new(25.0, 50.0, 800.0, 600.0);
+    let before = a.layout_origin(rect);
+    a.scroll_by(30.0);
+    let after = a.layout_origin(rect);
+    assert_eq!(before.0, rect.x + PAD);
+    assert_eq!(before.1, rect.y + PAD);
+    assert_eq!(after, (before.0, before.1 - 30.0));
+}
+
+#[test]
 fn unchanged_width_does_not_rebuild_the_layout() {
     let (mut a, mut e) = area("line one\nline two", 100);
     a.prepare(&mut e, 800.0);

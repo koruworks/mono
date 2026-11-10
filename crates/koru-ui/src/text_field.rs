@@ -1132,6 +1132,7 @@ pub struct TextArea {
     newline: &'static str,
     multiline_navigation: bool,
     layout_width: Option<f32>,
+    reveal_caret: bool,
 }
 
 impl TextArea {
@@ -1144,11 +1145,64 @@ impl TextArea {
             newline: "\n",
             multiline_navigation: false,
             layout_width: None,
+            reveal_caret: true,
         }
     }
 
     pub fn raw_text(&self) -> &str {
         self.field.raw_text()
+    }
+
+    /// Read the already prepared display layout, including provisional IME
+    /// text. This cannot reflow; `raw_text` remains the authored save value.
+    pub fn prepared_text_layout(
+        &self,
+    ) -> Option<(&parley::Layout<Brush>, &str, parley::Selection)> {
+        Some((
+            self.field.editor.try_layout()?,
+            self.field.editor.raw_text(),
+            *self.field.editor.raw_selection(),
+        ))
+    }
+
+    /// The exact layout origin used by drawing and pointer hit-testing.
+    pub fn layout_origin(&self, rect: koru_draw::geometry::Rect) -> (f32, f32) {
+        (rect.x + PAD, rect.y + PAD - self.scroll_y)
+    }
+
+    /// Refresh typography without replacing text, selection or undo history.
+    pub fn set_style(&mut self, style: koru_draw::theme::TextStyle) {
+        use parley::style::{FontFamily, FontWeight, StyleProperty};
+        self.style = style;
+        let styles = self.field.editor.edit_styles();
+        styles.insert(StyleProperty::FontSize(style.metrics.size));
+        styles.insert(StyleProperty::FontWeight(FontWeight::new(
+            style.weight.value(),
+        )));
+        styles.insert(StyleProperty::FontFamily(FontFamily::Source(
+            std::borrow::Cow::Borrowed(theme::ui_stack()),
+        )));
+        styles.insert(StyleProperty::Brush(Brush(theme::p().text)));
+    }
+
+    /// The composition bounds in the same viewport coordinates as the editor.
+    /// Clip the visible run, retaining a zero-width insertion point.
+    pub fn composition_rect_in(
+        &self,
+        rect: koru_draw::geometry::Rect,
+    ) -> Option<koru_draw::geometry::Rect> {
+        let run = self.composition_rect()?;
+        let (x, y) = self.layout_origin(rect);
+        let left = (run.x + x).clamp(rect.x, rect.x + rect.w);
+        let top = (run.y + y).clamp(rect.y, rect.y + rect.h);
+        let right = (run.x + x + run.w).clamp(left, rect.x + rect.w);
+        let bottom = (run.y + y + run.h).clamp(top, rect.y + rect.h);
+        Some(koru_draw::geometry::Rect::new(
+            left,
+            top,
+            right - left,
+            bottom - top,
+        ))
     }
 
     /// Add bounds without coupling this widget to a file or workspace model.
@@ -1216,11 +1270,14 @@ impl TextArea {
             .editor
             .driver(&mut engine.font_cx, &mut engine.layout_cx)
             .select_byte_range(anchor, focus);
+        self.snap_pointer_crlf(engine);
+        self.reveal_caret = true;
         true
     }
 
     /// Insert plain text as one undo step; refusals do not truncate the input.
     pub fn insert_text(&mut self, engine: &mut TextEngine, text: &str) -> bool {
+        self.reveal_caret = true;
         self.field.insert_text(engine, text)
     }
 
@@ -1236,11 +1293,13 @@ impl TextArea {
 
     /// Replace the provisional transcript without changing authored text.
     pub fn update_composition(&mut self, engine: &mut TextEngine, text: &str) {
+        self.reveal_caret = true;
         self.field.update_composition(engine, text);
     }
 
     /// Make the final transcript one authored edit and close the composition.
     pub fn commit_composition(&mut self, engine: &mut TextEngine, text: &str) {
+        self.reveal_caret = true;
         self.field.commit_composition(engine, text);
     }
 
@@ -1264,6 +1323,7 @@ impl TextArea {
     pub fn set_text(&mut self, engine: &mut TextEngine, text: &str) {
         self.field.set_text(engine, text);
         self.scroll_y = 0.0;
+        self.reveal_caret = true;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1276,6 +1336,7 @@ impl TextArea {
     }
 
     pub fn insert_newline(&mut self, engine: &mut TextEngine) {
+        self.reveal_caret = true;
         self.field.insert_text(engine, self.newline);
     }
 
@@ -1286,6 +1347,7 @@ impl TextArea {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> Typed {
+        self.reveal_caret = true;
         if self.multiline_navigation && self.crlf_key(engine, key, mods) {
             return Typed::Handled;
         }
@@ -1328,7 +1390,14 @@ impl TextArea {
             return Typed::Handled;
         }
         let result = self.field.key(engine, key, text, mods);
-        if self.multiline_navigation && matches!(key, Key::Named(NamedKey::Home | NamedKey::End)) {
+        if self.multiline_navigation
+            && matches!(
+                key,
+                Key::Named(
+                    NamedKey::Home | NamedKey::End | NamedKey::ArrowLeft | NamedKey::ArrowRight
+                )
+            )
+        {
             self.snap_pointer_crlf(engine);
         }
         result
@@ -1452,6 +1521,7 @@ impl TextArea {
             .move_to_point(x - rect.x - PAD, y - rect.y - PAD + self.scroll_y);
         self.snap_pointer_crlf(engine);
         self.dragging = true;
+        self.reveal_caret = true;
         true
     }
 
@@ -1471,6 +1541,7 @@ impl TextArea {
             .driver(&mut engine.font_cx, &mut engine.layout_cx)
             .extend_selection_to_point(x - rect.x - PAD, y - rect.y - PAD + self.scroll_y);
         self.snap_pointer_crlf(engine);
+        self.reveal_caret = true;
         true
     }
 
@@ -1493,6 +1564,7 @@ impl TextArea {
             .select_word_at_point(x - rect.x - PAD, y - rect.y - PAD + self.scroll_y);
         self.snap_pointer_crlf(engine);
         self.dragging = false;
+        self.reveal_caret = true;
         true
     }
 
@@ -1503,6 +1575,7 @@ impl TextArea {
     /// Scroll overflowing content. Draw clamps to the laid-out height.
     pub fn scroll_by(&mut self, dy: f32) {
         self.scroll_y = (self.scroll_y + dy).max(0.0);
+        self.reveal_caret = false;
     }
 
     fn prepare(&mut self, engine: &mut TextEngine, width: f32) {
@@ -1535,7 +1608,7 @@ impl TextArea {
             .editor
             .try_layout()
             .map_or(0.0, |layout| layout.height());
-        if focused {
+        if focused && (!self.multiline_navigation || self.reveal_caret) {
             if let Some(cursor) = self.field.editor.cursor_geometry(theme::caret_w()) {
                 self.scroll_y = self
                     .scroll_y
@@ -1546,8 +1619,8 @@ impl TextArea {
         self.scroll_y = self
             .scroll_y
             .clamp(0.0, (layout_height - (rect.h - PAD * 2.0)).max(0.0));
-        let x = rect.x + PAD;
-        let y = rect.y + PAD - self.scroll_y;
+        self.reveal_caret = false;
+        let (x, y) = self.layout_origin(rect);
         let clip = Rect::new(
             rect.x as f64 + 1.0,
             rect.y as f64 + 1.0,

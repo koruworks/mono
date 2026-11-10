@@ -35,11 +35,11 @@ const NOTES: &[u8] = b"\xef\xbb\xbfhello\r\nworld\nlast\r";
 
 #[derive(Default)]
 struct CountedFs {
-    calls: [AtomicUsize; 5],
+    calls: [AtomicUsize; 8],
 }
 
 impl CountedFs {
-    fn counts(&self) -> [usize; 5] {
+    fn counts(&self) -> [usize; 8] {
         std::array::from_fn(|i| self.calls[i].load(Ordering::SeqCst))
     }
     fn count(&self, i: usize) {
@@ -48,6 +48,30 @@ impl CountedFs {
 }
 
 impl DirectoryFs for CountedFs {
+    fn check_file(
+        &self,
+        root: &DirectoryRoot,
+        relative: &DirectoryPath,
+    ) -> DirectoryResult<DirectoryFile> {
+        self.count(5);
+        directory_fs::NativeDirectoryFs.check_file(root, relative)
+    }
+    fn save_file(
+        &self,
+        root: &DirectoryRoot,
+        request: &SaveDirectoryFile,
+    ) -> DirectoryResult<DirectoryWriteResult> {
+        self.count(6);
+        directory_fs::NativeDirectoryFs.save_file(root, request)
+    }
+    fn copy_file(
+        &self,
+        root: &DirectoryRoot,
+        request: &CopyDirectoryFile,
+    ) -> DirectoryResult<DirectoryWriteResult> {
+        self.count(7);
+        directory_fs::NativeDirectoryFs.copy_file(root, request)
+    }
     fn external_path(
         &self,
         root: &DirectoryRoot,
@@ -351,6 +375,23 @@ async fn denied_routes(host: &Host, root: &DirectoryRoot) -> ProbeResult {
             Some(target(root.id, "notes.txt")),
         ),
         ("GET", "/v1/internal/directory-roots", None),
+        (
+            "POST",
+            "/v1/directory-roots/check-file",
+            Some(target(root.id, "notes.txt")),
+        ),
+        (
+            "POST",
+            "/v1/directory-roots/save-file",
+            Some(
+                json!({"target":target(root.id, "notes.txt"),"expected_fingerprint":"untrusted","bytes":[120]}),
+            ),
+        ),
+        (
+            "POST",
+            "/v1/directory-roots/copy-file",
+            Some(json!({"target":target(root.id, "unauthorized.txt"),"bytes":[120]})),
+        ),
         ("POST", "/v1/internal/directory-roots", Some(store_add)),
         ("POST", remove_uri.as_str(), Some(removal)),
     ];
@@ -375,7 +416,10 @@ async fn denied_routes(host: &Host, root: &DirectoryRoot) -> ProbeResult {
         snapshot,
         "denied mutations changed registry"
     );
-    passed("20 real HTTP scope refusals; zero native calls; unchanged registry");
+    passed(&format!(
+        "{} real HTTP scope refusals; zero native calls; unchanged registry",
+        requests.len() * 2
+    ));
     Ok(())
 }
 
@@ -400,7 +444,7 @@ async fn journey(root: &Path) -> ProbeResult {
     }
     assert_eq!(
         &host.port.counts()[3..],
-        &[0, 0],
+        &[0, 0, 0, 0, 0],
         "unknown roots must not enumerate or read files"
     );
     passed("empty profile catalog and unknown paths before attachment");
@@ -472,6 +516,38 @@ async fn journey(root: &Path) -> ProbeResult {
         "profile/workspace creation, attachment, known-path resolution, filtered entries and exact bytes",
     );
 
+    let checked: DirectoryFile = serde_json::from_value(
+        host.ok(
+            "POST",
+            "/v1/directory-roots/check-file",
+            Some(target(a_root.id, "notes.txt")),
+        )
+        .await?,
+    )?;
+    assert_eq!(checked.bytes, file.bytes);
+    assert_eq!(checked.fingerprint, file.fingerprint);
+    let write = json!({"target":target(a_root.id, "notes.txt"), "expected_fingerprint":file.fingerprint, "bytes":b"edited through HTTP".to_vec()});
+    let saved: DirectoryWriteResult = serde_json::from_value(
+        host.ok("POST", "/v1/directory-roots/save-file", Some(write.clone()))
+            .await?,
+    )?;
+    assert_eq!(saved.file.bytes, b"edited through HTTP");
+    assert_eq!(fs::read(attached.join("notes.txt"))?, saved.file.bytes);
+    host.conflict("/v1/directory-roots/save-file", write)
+        .await?;
+    let restored: DirectoryWriteResult = serde_json::from_value(host.ok(
+        "POST", "/v1/directory-roots/save-file", Some(json!({"target":target(a_root.id, "notes.txt"), "expected_fingerprint":saved.file.fingerprint, "bytes":NOTES})),
+    ).await?)?;
+    assert_eq!(restored.file.bytes, NOTES);
+    let copy = json!({"target":target(a_root.id, "http-copy.txt"), "bytes":NOTES});
+    let copied: DirectoryWriteResult = serde_json::from_value(
+        host.ok("POST", "/v1/directory-roots/copy-file", Some(copy.clone()))
+            .await?,
+    )?;
+    assert_eq!(copied.file.bytes, NOTES);
+    host.conflict("/v1/directory-roots/copy-file", copy).await?;
+    passed("HTTP background check, guarded save/stale refusal and exclusive copy/collision");
+
     for path in [&attached, &child, &files] {
         host.conflict(
             "/v1/directory-roots",
@@ -514,9 +590,16 @@ async fn journey(root: &Path) -> ProbeResult {
     for (uri, relative) in [
         ("/v1/directory-roots/entries", ""),
         ("/v1/directory-roots/read-file", "notes.txt"),
+        ("/v1/directory-roots/check-file", "notes.txt"),
     ] {
         host.conflict(uri, target(a_root.id, relative)).await?;
     }
+    host.conflict("/v1/directory-roots/save-file", json!({"target":target(a_root.id, "notes.txt"), "expected_fingerprint":restored.file.fingerprint, "bytes":NOTES})).await?;
+    host.conflict(
+        "/v1/directory-roots/copy-file",
+        json!({"target":target(a_root.id, "dormant-copy.txt"), "bytes":NOTES}),
+    )
+    .await?;
     assert_eq!(host.port.counts(), before);
     host.restore(a).await?;
     assert_eq!(

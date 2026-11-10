@@ -285,7 +285,36 @@ Two things to know before using it:
   `Selection::from_access_selection` are **not** used, even though they exist
   and look exactly right.
 
-Both, with the reasons, are in [ACCESSKIT.md](ACCESSKIT.md).
+Both, with the reasons, are in [ACCESSKIT.md](ACCESSKIT.md). These corrections
+belong to native document rows. A directory-file notepad uses PlainEditor's own
+selection units and exact display string, without a Loro layout strut, so its
+owner-side cache uses Parley's corresponding position conversion directly.
+
+`TextArea::prepared_text_layout` only reads an existing layout. The string it
+returns includes provisional composition; `raw_text` deliberately does not.
+Projecting the authored string against a provisional layout would slice the
+wrong bytes. The notepad caches runs by content/style/width revision, so a caret
+move does not rebuild them. Its viewport origin comes from `layout_origin`,
+which includes padding and vertical scroll exactly as drawing does.
+The owner publishes text runs only after that content/style/viewport revision
+has actually painted: a resize can reach accessibility before the next draw,
+while the widget still holds a valid layout at the previous width. Caching
+that layout under the new revision would retain stale geometry after paint.
+
+Notepad navigation is opt-in. In that mode manual scrolling survives redraws;
+an edit, navigation or selection asks to reveal the caret again. Composer
+defaults still follow the caret each draw. `set_style` refreshes font and color
+without resetting text or undo history.
+
+The file adapter's opt-in production-font check is
+`cargo run -p koru --example notepad_access_probe`. It checks raw mixed newline
+text, byte selection, stable run ids, restoring children after a modal, and
+offscreen bounds through the actual owner cache. These font-loading probes are
+separate from disk-free unit tests. The bounded editor's timing probe is
+`cargo run --release -p koru-ui --example notepad_probe`; `-- --paint-only`
+compares the existing shared painter with visible-line painting using identical
+glyphs. Record competing compilation and separate shaping, scene encoding and
+GPU submission before attributing a regression to the file editor.
 
 ## Where to look
 
