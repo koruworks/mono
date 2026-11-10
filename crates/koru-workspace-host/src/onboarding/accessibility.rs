@@ -580,6 +580,9 @@ impl OnboardingView {
             _ => return false,
         };
         if action == Action::SetValue {
+            if self.creation_uncertain.is_some() {
+                return false;
+            }
             let Some(ActionData::Value(value)) = data else {
                 return false;
             };
@@ -1089,7 +1092,7 @@ impl OnboardingView {
     fn workspace_semantics(&mut self, cx: &Context) -> SemanticNode {
         let c = self.content();
         let finishing = self.screen == Screen::Finishing;
-        let locked = self.workspace_name_edited;
+        let locked = self.workspace_name_edited || self.creation_uncertain.is_some();
         let mut children = vec![
             label(
                 cx.at(parts::STEP),
@@ -1150,21 +1153,26 @@ impl OnboardingView {
                 .with_children(cards),
         );
 
-        children.push(button(
-            cx.at(parts::WORKSPACE_ICON),
-            t(cx.lang, Key::A11yFirstRunWorkspaceIcon),
-            self.workspace_icon_rect(),
-        ));
+        children.push(
+            button(
+                cx.at(parts::WORKSPACE_ICON),
+                t(cx.lang, Key::A11yFirstRunWorkspaceIcon),
+                self.workspace_icon_rect(),
+            )
+            .disabled(self.creation_uncertain.is_some()),
+        );
         children.push(
             field(
                 cx.at(parts::WORKSPACE_NAME),
                 t(cx.lang, Key::WorkspaceName),
                 self.workspace_name.raw_text().to_owned(),
             )
-            .with_bounds(self.workspace_name_rect()),
+            .with_bounds(self.workspace_name_rect())
+            .disabled(self.creation_uncertain.is_some()),
         );
-        children
-            .extend(self.status_semantics(cx, LogicalRect::new(c.x, c.y + c.h - 150.0, c.w, 20.0)));
+        if let Some(rect) = self.workspace_notice_rect() {
+            children.extend(self.status_semantics(cx, rect));
+        }
 
         let complete = self.workspace_form_complete();
         // The pair `draw_workspace` uses to paint and the pair a screen reader
@@ -1172,11 +1180,8 @@ impl OnboardingView {
         // copy catches up.
         let (drawn, name) = if finishing {
             ("Finishing...", t(cx.lang, Key::A11yFirstRunCreating))
-        } else if self.creation_conflict {
-            (
-                self.workspace_action_label(),
-                t(cx.lang, Key::ProfileCreationManage),
-            )
+        } else if self.creation_conflict || self.creation_uncertain.is_some() {
+            (self.workspace_action_label(), self.workspace_action_label())
         } else {
             ("Create workspace", t(cx.lang, Key::CreateWorkspace))
         };
@@ -1234,8 +1239,15 @@ impl OnboardingView {
         // The Workspace step stops drawing Back once creation has started.
         // `form_action_buttons` already measures the ghost button from its own
         // drawn literal, so only the primary needs the pair above.
-        if !finishing {
-            out.push(button(cx.at(parts::BACK), t(cx.lang, Key::Back), back_rect));
+        if !finishing && !(self.screen == Screen::Workspace && self.creation_saved) {
+            // Frozen, the drawn *Start over* is already localized and is
+            // its own name; otherwise the drawn literal is *Back*.
+            let name = if self.screen == Screen::Workspace && self.creation_uncertain.is_some() {
+                self.workspace_back_label()
+            } else {
+                t(cx.lang, Key::Back)
+            };
+            out.push(button(cx.at(parts::BACK), name, back_rect));
         }
         out
     }
@@ -1250,7 +1262,11 @@ impl OnboardingView {
     /// that by drawing it, so the welcome screen now has a rectangle to be
     /// published at, exactly like the two form steps.
     fn status_semantics(&self, cx: &Context, at: LogicalRect) -> Option<SemanticNode> {
-        let error = self.error.as_deref()?;
+        let error = if matches!(self.screen, Screen::Workspace | Screen::Finishing) {
+            self.workspace_notice()?
+        } else {
+            self.error.as_deref()?
+        };
         Some(
             label(cx.at(parts::STATUS), error, at)
                 // Assertive: something has just failed and the person is

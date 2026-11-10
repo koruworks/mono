@@ -673,6 +673,7 @@ fn a_creation_draft_leaves_with_its_owner_scope() {
     c.set_account(scoped_account(4));
     c.take_request();
     c.profile_creation_request = Some(ConnectedProfileDraft {
+        retry: false,
         id: koru_core::ProfileId::new(),
         owner_display_name: "Steven".into(),
         profile_name: "Work".into(),
@@ -772,5 +773,158 @@ fn the_removal_notice_does_not_follow_the_person_to_another_profile() {
         c.notice(),
         None,
         "the last Profile's notice stayed under a different one"
+    );
+}
+
+fn type_text(view: &mut OnboardingView, text: &str) {
+    for character in text.chars() {
+        let value = character.to_string();
+        view.key(
+            &Key::Character(value.clone().into()),
+            Some(&value),
+            ModifiersState::empty(),
+        );
+    }
+}
+
+fn press(view: &mut OnboardingView, key: NamedKey) {
+    view.key(&Key::Named(key), None, ModifiersState::empty());
+}
+
+/// Fill and submit the embedded local form through its keyboard path.
+fn submit_local_form(c: &mut ProfilesController) -> ConnectedProfileDraft {
+    let creation = form(c);
+    creation.show_profile();
+    type_text(creation, "Ana");
+    press(creation, NamedKey::Tab);
+    press(creation, NamedKey::Enter); // the Work purpose names the Profile
+    for _ in 0..4 {
+        press(creation, NamedKey::Tab);
+    }
+    press(creation, NamedKey::Enter); // Profile name: continue
+    type_text(creation, "Notes");
+    press(creation, NamedKey::Enter);
+    c.drain_profile_creation_action();
+    c.take_profile_creation_request()
+        .expect("a complete form raises one creation request")
+}
+
+#[test]
+fn a_retry_travels_as_the_submitted_draft_marked_as_a_retry() {
+    let mut c = ProfilesController::new();
+    c.begin_profile_creation();
+    let first = submit_local_form(&mut c);
+    assert!(!first.retry);
+    assert_eq!(first.id, form(&mut c).proposed_profile());
+    assert!(c.connected_profile_creation_uncertain(first.id, true, "lost"));
+    press(form(&mut c), NamedKey::Enter);
+    c.drain_profile_creation_action();
+    let retry = c
+        .take_profile_creation_request()
+        .expect("Retry this creation");
+    assert!(
+        retry.retry,
+        "the host must find the retained request or refuse"
+    );
+    assert_eq!(
+        ConnectedProfileDraft {
+            retry: false,
+            ..retry
+        },
+        first,
+        "nothing was re-read from the form"
+    );
+}
+
+#[test]
+fn a_retry_with_no_submitted_action_is_refused_on_the_form() {
+    let mut c = ProfilesController::new();
+    c.begin_profile_creation();
+    let id = form(&mut c).proposed_profile();
+    assert!(c.connected_profile_creation_uncertain(id, true, "lost"));
+    press(form(&mut c), NamedKey::Enter);
+    c.drain_profile_creation_action();
+    assert!(
+        c.take_profile_creation_request().is_none(),
+        "never a fresh creation"
+    );
+}
+
+/// **The confirmed same-window replacement bug.** The page's X closes the
+/// form even while it is Finishing, and reopening it in the same window and
+/// Profile generation makes a new form. A late result for the first form
+/// names its proposed Profile and cannot reach the replacement.
+#[test]
+fn a_late_creation_result_cannot_touch_a_replacement_form_in_the_same_window() {
+    let mut c = ProfilesController::new();
+    c.begin_profile_creation();
+    let first = submit_local_form(&mut c);
+    c.cancel_profile_creation();
+    c.begin_profile_creation();
+    let second = form(&mut c).proposed_profile();
+    assert_ne!(first.id, second);
+    assert!(
+        !c.holds_profile_creation(first.id),
+        "the host retires the first form's continuation"
+    );
+    assert!(c.holds_profile_creation(second));
+
+    assert!(!c.connected_profile_creation_uncertain(first.id, true, "late"));
+    assert!(!c.connected_profile_creation_retry_lost(first.id, "late"));
+    assert!(!c.connected_profile_creation_failed(first.id, "late"));
+    assert!(!c.connected_profile_creation_conflict(first.id));
+    // The replacement is still a fresh, editable form: it submits its own
+    // Profile, not a retry of the first.
+    let replacement = submit_local_form(&mut c);
+    assert_eq!(replacement.id, second);
+    assert!(!replacement.retry);
+    // Its own result still lands.
+    assert!(c.connected_profile_creation_failed(second, "refused before publication"));
+}
+
+/// **A second Manage tab.** The window broadcasts readiness, pause, saved and
+/// busy to every Manage tab; only the tab whose form proposed the Profile
+/// reacts, and a fresh form in the other tab is neither closed, paused,
+/// frozen nor told it is busy.
+#[test]
+fn a_second_manage_tabs_fresh_form_ignores_another_forms_continuation() {
+    let mut first = ProfilesController::new();
+    first.begin_profile_creation();
+    let submitted = submit_local_form(&mut first);
+    let mut second = ProfilesController::new();
+    second.begin_profile_creation();
+    let fresh = form(&mut second).proposed_profile();
+    let scope = second.account_scope();
+    let retry = AccountCommand::CreateProfile {
+        profile_id: submitted.id.to_storage(),
+        owner_display_name: "Ana".into(),
+        name: "Work".into(),
+        locale: None,
+    };
+    assert!(!second.connection_paused(scope, submitted.id, retry.clone()));
+    assert!(!second.connection_ready(scope, submitted.id));
+    assert!(!second.connected_profile_creation_saved(submitted.id));
+    assert!(!second.connected_profile_creation_busy(submitted.id, "busy"));
+    assert!(second.creating(), "the other tab's form is still open");
+    let draft = submit_local_form(&mut second);
+    assert_eq!(draft.id, fresh, "and still a fresh form of its own");
+    assert!(!draft.retry);
+
+    // The tab that owns it does react, and a saved Profile never starts over.
+    assert!(first.connected_profile_creation_saved(submitted.id));
+    press(form(&mut first), NamedKey::Enter);
+    first.drain_profile_creation_action();
+    assert!(
+        first.take_profile_creation_request().is_none(),
+        "never republished"
+    );
+    assert!(
+        !first.creating(),
+        "Open Manage closed the form onto the Profiles"
+    );
+    let first_scope = first.account_scope();
+    assert!(
+        !first.connection_ready(first_scope, submitted.id),
+        "nothing left to close"
     );
 }

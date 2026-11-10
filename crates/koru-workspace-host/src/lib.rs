@@ -1233,13 +1233,69 @@ pub trait View {
         false
     }
 
-    /// Return the in-tab connected Profile form to an editable state after a
-    /// failure before Store Profile acknowledgement.
-    fn connected_profile_creation_failed(&mut self, _message: &str) -> bool {
+    /// Whether this window still shows the in-tab creation form that proposed
+    /// `profile`. The host retires a creation's UI continuation — form
+    /// updates, navigation, *first minutes* — once its form is gone; what the
+    /// Store already saved stays in the catalog.
+    fn holds_profile_creation(&mut self, _profile: koru_core::ProfileId) -> bool {
         false
     }
 
-    fn connected_profile_creation_conflict(&mut self) -> bool {
+    /// Every in-tab Profile creation callback names the proposed Profile of
+    /// the form that submitted it. A form that was closed and replaced in the
+    /// same window has another proposed Profile and must ignore the callback.
+    ///
+    /// Freeze that form after a POST that may have been saved. `required`
+    /// selects the exact-operation retry; otherwise only the limited legacy
+    /// same-Profile retry is offered.
+    fn connected_profile_creation_uncertain(
+        &mut self,
+        _profile: koru_core::ProfileId,
+        _required: bool,
+        _message: &str,
+    ) -> bool {
+        false
+    }
+
+    /// The form's submitted operation can no longer be retried here: its
+    /// request was not retained, or ownership ended. Never a fresh creation.
+    fn connected_profile_creation_retry_lost(
+        &mut self,
+        _profile: koru_core::ProfileId,
+        _message: &str,
+    ) -> bool {
+        false
+    }
+
+    /// Return the form to an editable state after a failure before any POST
+    /// could have reached the Store.
+    fn connected_profile_creation_failed(
+        &mut self,
+        _profile: koru_core::ProfileId,
+        _message: &str,
+    ) -> bool {
+        false
+    }
+
+    fn connected_profile_creation_conflict(&mut self, _profile: koru_core::ProfileId) -> bool {
+        false
+    }
+
+    /// The Store saved this form's Profile, but its continuation can no
+    /// longer finish in this window (it moved to another Profile, or the
+    /// final switch failed). The form must never offer Start over; it points
+    /// at Manage Profiles, where the saved Profile can be opened by its id.
+    fn connected_profile_creation_saved(&mut self, _profile: koru_core::ProfileId) -> bool {
+        false
+    }
+
+    /// Another creation holds the continuation, so this submission was not
+    /// started. The form keeps whatever state it had and says why.
+    fn connected_profile_creation_busy(
+        &mut self,
+        _profile: koru_core::ProfileId,
+        _message: &str,
+    ) -> bool {
         false
     }
 
@@ -1247,21 +1303,30 @@ pub trait View {
         false
     }
 
-    /// Execute a validated embedded Profile draft on the window-owned link.
-    /// The background template worker resumes only after durable publication.
-    fn create_profile_with_workspace(
-        &mut self,
-        _request: koru_api_client::CreateProfileWithWorkspace,
-        reply: std::sync::mpsc::Sender<
-            koru_store_core::errors::Result<koru_api_client::CreatedProfile>,
-        >,
-    ) -> bool {
-        let _ = reply.send(Err(koru_store_core::Error::new(
-            koru_store_core::Code::StorageFailed,
-            "this window does not support Profile creation",
-        )));
+    /// Ask for a new workspace name in `owner`, as *New workspace* does. Used
+    /// by *Start another creation* after local retry ownership was abandoned.
+    fn prompt_workspace_creation(&mut self, _owner: koru_core::ProfileId) -> bool {
         false
     }
+
+    /// Enqueue creation on this window's worker without making the event
+    /// loop wait for context or issuance. A view without a worker answers at
+    /// once with an unsubmitted failure, so the request stays editable.
+    fn submit_creation(
+        &mut self,
+        request: koru_api_client::creation::Request,
+        reply: std::sync::mpsc::Sender<koru_api_client::creation::Outcome>,
+    ) -> bool {
+        let _ = reply.send(request.failed(
+            false,
+            koru_store_core::Error::new(
+                koru_store_core::Code::StorageFailed,
+                "this window does not support creation",
+            ),
+        ));
+        false
+    }
+
     /// Resolve availability on this window's worker. The host alone may land
     /// the answer, after checking the window, Profile and attempt sequence.
     fn ensure_live_workspace(
@@ -2370,6 +2435,8 @@ impl Eq for MoveSelectionPayload {}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ConnectedProfileDraft {
+    /// A retry token must resolve retained origin state; it cannot allocate afresh.
+    pub retry: bool,
     pub id: ProfileId,
     pub owner_display_name: String,
     pub profile_name: String,
@@ -2559,6 +2626,12 @@ pub enum PaneRequest {
     OpenInNewWindow(WorkspaceId),
     /// Make one after the window has collected a non-empty name.
     NewWorkspace(String),
+    /// Resubmit the retained creation this token names, unchanged. A missing
+    /// or stale token refuses; it never becomes a fresh creation.
+    RetryWorkspaceCreation(u64),
+    /// *Start another creation*: end local retry ownership of this token and
+    /// ask for a new name.
+    AbandonWorkspaceCreation(u64),
     /// Make one in another Profile, then switch this window to it there.
     /// The profile switcher can show any Profile's workspaces, so its
     /// *New workspace* row may name one that is not open.
@@ -2992,6 +3065,8 @@ impl PaneRequest {
             Self::OpenInNewWindow(..) => "request.new_window",
             Self::NewWorkspace { .. } => "request.new_workspace",
             Self::NewWorkspaceIn(..) => "request.new_workspace_in",
+            Self::RetryWorkspaceCreation(..) => "request.retry_workspace_creation",
+            Self::AbandonWorkspaceCreation(..) => "request.abandon_workspace_creation",
             Self::CreateDocument { .. } => "request.create_document",
             Self::RenameDocument { .. } => "request.rename_document",
             Self::CreateDocumentIn { .. } => "request.create_document_in",
@@ -3364,6 +3439,9 @@ pub struct ErrorReport {
 /// A way out of an error, offered as a button.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ErrorAction {
+    /// Abandon what the report is about and begin a new operation — never a
+    /// retry of the old one.
+    StartAnother(PaneRequest),
     /// Show the folder involved, so somebody can look for themselves.
     Reveal(PathBuf),
     /// Do the whole thing again — including whatever picker it began with,
@@ -3375,6 +3453,9 @@ impl ErrorAction {
     pub fn label(&self) -> &'static str {
         match self {
             ErrorAction::Reveal(_) => "Reveal Folder",
+            ErrorAction::StartAnother(_) => {
+                koru_i18n::t(koru_i18n::current(), koru_i18n::Key::CreationStartAnother)
+            }
             ErrorAction::Retry(_) => "Try Again",
         }
     }

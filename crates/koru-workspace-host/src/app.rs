@@ -6,6 +6,7 @@
 //! saved or opened, and the host decides *what* a window shows. Nothing here
 //! knows what a row is.
 
+mod creation_ownership;
 mod delegate_folder;
 mod inspector_window;
 mod key_release;
@@ -17,6 +18,7 @@ mod profile_switch;
 mod profile_wait;
 mod recording;
 mod trash;
+mod workspace_creation;
 mod zoom;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -2347,6 +2349,13 @@ impl PendingConnectedProfileCreation {
 }
 
 struct App<H: Host> {
+    /// Ordinary workspace creations, one retained operation per originating
+    /// window ([`workspace_creation`]).
+    workspace_creation: workspace_creation::Creations,
+    /// Moves only when the open Profile is replaced (`adopt_opened_profile`).
+    /// Creation retry ownership and continuations taken under an older value
+    /// are retired.
+    creation_generation: creation_ownership::CreationGeneration,
     /// What makes a view. The one question the loop cannot answer itself.
     host: H,
     context: RenderContext,
@@ -2520,8 +2529,14 @@ struct App<H: Host> {
     /// never had one.
     remote_profile_deletions: HashMap<koru_core::ProfileId, Option<String>>,
     profile_bindings_in_flight: HashSet<koru_core::ProfileId>,
-    connected_profile_creation_tx: mpsc::Sender<OnboardingCreation>,
-    connected_profile_creation_rx: mpsc::Receiver<OnboardingCreation>,
+    connected_profile_creation_tx:
+        mpsc::Sender<(WindowId, u64, koru_core::ProfileId, OnboardingCreation)>,
+    connected_profile_creation_rx:
+        mpsc::Receiver<(WindowId, u64, koru_core::ProfileId, OnboardingCreation)>,
+    /// Embedded Profile creation ownership: the requests that may be retried,
+    /// per window and form, and the one running continuation every result,
+    /// pause and finish is fenced by ([`creation_ownership`]).
+    profile_creations: creation_ownership::ProfileCreations,
     profile_publication_tx: mpsc::Sender<EmbeddedProfilePublication>,
     profile_publication_rx: mpsc::Receiver<EmbeddedProfilePublication>,
     profile_waits: profile_wait::Waits,
@@ -2734,6 +2749,11 @@ struct OnboardingLive {
 /// that exact durable state or asks the event-loop thread to stop with the
 /// ordinary fatal dialog; it never submits Profile creation again.
 enum OnboardingCreation {
+    Unconfirmed {
+        request: koru_api_client::CreateProfileWithWorkspace,
+        submitted: bool,
+        message: String,
+    },
     Opened(koru_workspace::fromstore::OpenedFromStore),
     Conflict,
     Retryable {
@@ -2767,7 +2787,7 @@ struct EmbeddedProfileRestore {
 struct EmbeddedProfilePublication {
     source: WindowId,
     request: koru_api_client::CreateProfileWithWorkspace,
-    reply: mpsc::Sender<koru_store_core::errors::Result<koru_api_client::CreatedProfile>>,
+    reply: mpsc::Sender<koru_api_client::creation::Outcome>,
 }
 
 struct OnboardingApp<H: Host> {
@@ -2815,6 +2835,7 @@ struct OnboardingApp<H: Host> {
     last_caption_click: Option<(Instant, f32, f32)>,
     creation_tx: mpsc::Sender<OnboardingCreation>,
     creation_rx: mpsc::Receiver<OnboardingCreation>,
+    retained_creation: Option<koru_api_client::CreateProfileWithWorkspace>,
     first_minutes: Option<(String, String, String)>,
     connect_created_profile: bool,
     open_manage_after_creation: bool,
@@ -2871,10 +2892,14 @@ fn live_profile_ids_for_settings(
     }
 }
 
+/// The durable write boundary a later failure is resolved against.
+///
+/// Profile and first Workspace are acknowledged by one atomic command, so the
+/// only checkpoint is after it. A failure before that acknowledgement is not a
+/// checkpoint: it is [`OnboardingCreation::Unconfirmed`], which keeps the
+/// submitted request for an explicit retry instead.
 #[derive(Clone, Copy)]
 enum OnboardingCheckpoint {
-    BeforeProfile,
-    // Profile and first Workspace are now acknowledged by one atomic command.
     Workspace {
         profile: koru_core::ProfileId,
         workspace: koru_core::WorkspaceId,
@@ -2882,15 +2907,13 @@ enum OnboardingCheckpoint {
 }
 
 impl OnboardingCheckpoint {
-    /// Keep the retry decision tied to the durable write boundary. The
-    /// committed closure receives only Store-acknowledged ids.
+    /// The committed closure receives only Store-acknowledged ids, and may
+    /// only reopen them — never publish or import again.
     fn resolve<T>(
         self,
-        retryable: impl FnOnce() -> T,
         committed: impl FnOnce(koru_core::ProfileId, Option<koru_core::WorkspaceId>) -> T,
     ) -> T {
         match self {
-            Self::BeforeProfile => retryable(),
             Self::Workspace { profile, workspace } => committed(profile, Some(workspace)),
         }
     }
@@ -3041,6 +3064,16 @@ impl<H: Host> ApplicationHandler<Wake> for ContentState<H> {
                     None => event_loop.exit(),
                 }
             }
+            OnboardingCreation::Unconfirmed {
+                request,
+                submitted,
+                message,
+            } => {
+                if let Self::Onboarding(app) = self {
+                    app.creation_unconfirmed(request, submitted, &message);
+                    app.request_redraw();
+                }
+            }
             OnboardingCreation::Retryable { message } => {
                 if let Self::Onboarding(app) = self {
                     app.view.creation_failed(message);
@@ -3051,6 +3084,9 @@ impl<H: Host> ApplicationHandler<Wake> for ContentState<H> {
                 if let Self::Onboarding(app) = self {
                     app.connect_created_profile = false;
                     app.first_minutes = None;
+                    // The submitted Profile exists: Manage Profiles is the way
+                    // on, never another publication of it.
+                    app.retained_creation = None;
                     app.view.creation_conflict();
                     app.request_redraw();
                 }
@@ -3185,10 +3221,8 @@ fn retryable_template_failure(template: &str, error: impl std::fmt::Display) -> 
     }
 }
 
-fn retryable_profile_failure(error: impl std::fmt::Display) -> OnboardingCreation {
-    OnboardingCreation::Retryable {
-        message: format!("Koru couldn't save this Profile safely: {error}"),
-    }
+fn profile_failure_message(error: impl std::fmt::Display) -> String {
+    format!("Koru couldn't save this Profile safely: {error}")
 }
 
 fn resolve_onboarding_failure(
@@ -3197,10 +3231,9 @@ fn resolve_onboarding_failure(
     error: impl std::fmt::Display,
 ) -> OnboardingCreation {
     let message = error.to_string();
-    checkpoint.resolve(
-        || retryable_profile_failure(&message),
-        |profile, workspace| reconcile_onboarding_commit(root, profile, workspace, &message),
-    )
+    checkpoint.resolve(|profile, workspace| {
+        reconcile_onboarding_commit(root, profile, workspace, &message)
+    })
 }
 /// Resolve a failure after Profile acknowledgement by reopening the exact
 /// durable ids. Success enters that state (possibly with fewer starter
@@ -3248,15 +3281,28 @@ fn create_onboarding_profile(
     profile_color: Option<&str>,
     workspace_icon: Option<&str>,
     workspace_color: Option<&str>,
+    retained: Option<koru_api_client::CreateProfileWithWorkspace>,
     publish: impl FnOnce(
         koru_api_client::CreateProfileWithWorkspace,
-    ) -> koru_store_core::errors::Result<koru_api_client::CreatedProfile>,
+    ) -> koru_api_client::creation::Outcome,
 ) -> OnboardingCreation {
     use koru_import::Importer;
 
+    let was_submitted = retained.is_some();
+    let template_error = |message: String| {
+        if let Some(request) = retained.clone() {
+            OnboardingCreation::Unconfirmed {
+                request,
+                submitted: true,
+                message,
+            }
+        } else {
+            retryable_template_failure(template, message)
+        }
+    };
     let files = match roadmap_template_files(template) {
         Ok(files) => files,
-        Err(error) => return retryable_template_failure(template, error),
+        Err(error) => return template_error(error.to_string()),
     };
     // `inspect` reads and parses every packaged file before the first durable
     // write. A malformed template disables only that choice and cannot leave a
@@ -3266,11 +3312,11 @@ fn create_onboarding_profile(
         &koru_import::NoProgress,
     ) {
         Ok(prepared) => prepared,
-        Err(error) => return retryable_template_failure(template, error),
+        Err(error) => return template_error(error.to_string()),
     };
 
     let segment = koru_workspace::fromstore::segment();
-    let created = match publish(koru_api_client::CreateProfileWithWorkspace {
+    let request = retained.unwrap_or_else(|| koru_api_client::CreateProfileWithWorkspace {
         creation: None,
         id: koru_store_core::ProfileId::from_uuid(id.as_uuid()),
         name: profile_name.to_owned(),
@@ -3285,13 +3331,45 @@ fn create_onboarding_profile(
             icon: workspace_icon.map(str::to_owned),
             color: workspace_color.map(str::to_owned),
         },
-    }) {
-        Ok(created) => created,
+    });
+    let outcome = publish(request);
+    let created = match outcome.result {
+        Ok(koru_api_client::creation::Published::Profile(created)) => created,
+        // Never produced by a Profile request; if it were, nothing about the
+        // Profile is confirmed, so it is unconfirmed rather than editable.
+        Ok(koru_api_client::creation::Published::Workspace(_)) => {
+            let koru_api_client::creation::Request::Profile(request) = outcome.request else {
+                return OnboardingCreation::Retryable {
+                    message: profile_failure_message(
+                        "the Profile creation answered as a workspace",
+                    ),
+                };
+            };
+            return OnboardingCreation::Unconfirmed {
+                request,
+                submitted: true,
+                message: profile_failure_message("the Profile creation answered as a workspace"),
+            };
+        }
         Err(error) if error.code() == koru_store_core::Code::ProfileExists => {
             return OnboardingCreation::Conflict;
         }
         Err(error) => {
-            return resolve_onboarding_failure(OnboardingCheckpoint::BeforeProfile, root, error);
+            // Not confirmed. Keep exactly what was asked for, including the
+            // attempt the worker prepared. A retry's earlier POST keeps the
+            // operation submitted even when this attempt failed before its own.
+            let koru_api_client::creation::Request::Profile(request) = outcome.request else {
+                return OnboardingCreation::Retryable {
+                    message: profile_failure_message(
+                        "the Profile creation answered as a workspace",
+                    ),
+                };
+            };
+            return OnboardingCreation::Unconfirmed {
+                request,
+                submitted: outcome.submitted || was_submitted,
+                message: profile_failure_message(error),
+            };
         }
     };
     let profile = koru_core::ProfileId::from_uuid(created.profile.id.as_uuid());
@@ -3821,12 +3899,47 @@ impl<H: Host> OnboardingApp<H> {
         live.window.set_cursor(icon);
     }
 
+    /// Decided by [`creation_ownership::first_run_unconfirmed`].
+    fn creation_unconfirmed(
+        &mut self,
+        request: koru_api_client::CreateProfileWithWorkspace,
+        submitted: bool,
+        message: &str,
+    ) {
+        creation_ownership::first_run_unconfirmed(
+            &mut self.view,
+            &mut self.retained_creation,
+            request,
+            submitted,
+            message,
+        );
+    }
+
     fn settle_actions(&mut self) {
         for telemetry in self.view.take_telemetry() {
             crate::events_host::onboarding(telemetry);
         }
         while let Some(action) = self.view.take_action() {
+            let mut retrying = None;
+            let action = match action {
+                crate::onboarding::Action::RetryLocalProfile(id) => {
+                    let Some((retained, action)) = creation_ownership::first_run_retry(
+                        &self.view,
+                        self.retained_creation.as_ref(),
+                        id,
+                    ) else {
+                        self.view.creation_retry_lost("");
+                        self.request_redraw();
+                        continue;
+                    };
+                    retrying = Some(retained);
+                    action
+                }
+                action => action,
+            };
             match action {
+                // Resolved to the submitted action above.
+                crate::onboarding::Action::RetryLocalProfile(_) => {}
                 crate::onboarding::Action::Account(command) => self.submit_account_command(command),
                 crate::onboarding::Action::ManageProfiles => self.open_existing_profiles(),
                 crate::onboarding::Action::OpenCreatedProfile(_) => {
@@ -3939,7 +4052,13 @@ impl<H: Host> OnboardingApp<H> {
                     let tx = self.creation_tx.clone();
                     let proxy = self.proxy.clone();
                     let root = self.gateway_root.clone();
-                    let _ = std::thread::Builder::new()
+                    // Only a retry token publishes the retained request; a
+                    // fresh submission builds its own from the form.
+                    let retained = retrying.clone();
+                    if retained.is_none() {
+                        self.retained_creation = None;
+                    }
+                    let started = std::thread::Builder::new()
                         .name("koru-onboarding-create".into())
                         .spawn(move || {
                             let result = create_onboarding_profile(
@@ -3953,17 +4072,32 @@ impl<H: Host> OnboardingApp<H> {
                                 profile_color.as_deref(),
                                 workspace_icon.as_deref(),
                                 workspace_color.as_deref(),
+                                retained,
                                 |request| {
-                                    koru_workspace::fromstore::create_profile_with_workspace(
-                                        koru_workspace::fromstore::segment(),
-                                        root.as_deref(),
-                                        &request,
-                                    )
+                                    let request =
+                                        koru_api_client::creation::Request::Profile(request);
+                                    match client_at(root.as_deref()) {
+                                        Ok(client) => request.execute(&client),
+                                        Err(error) => request.failed(false, error),
+                                    }
                                 },
                             );
                             let _ = tx.send(result);
                             let _ = proxy.send_event(Wake::Onboarding);
                         });
+                    if let Err(error) = started {
+                        // Nothing new was submitted; a retry's earlier POST
+                        // may have been, so its request stays retained.
+                        tracing::warn!(target: "koru::creation", "Profile creation worker did not start: {error}");
+                        let message =
+                            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::CreationBeforePost);
+                        let state = creation_ownership::Unresolved::of(
+                            retrying.as_ref(),
+                            retrying.is_some(),
+                        );
+                        state.show(&mut self.view, message);
+                        self.request_redraw();
+                    }
                 }
             }
         }
@@ -5354,6 +5488,7 @@ impl<H: Host> App<H> {
                         last_caption_click: None,
                         creation_tx,
                         creation_rx,
+                        retained_creation: None,
                         first_minutes: None,
                         connect_created_profile: false,
                         open_manage_after_creation: false,
@@ -5789,11 +5924,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
             profile_bindings_in_flight: HashSet::new(),
             connected_profile_creation_tx,
             connected_profile_creation_rx,
+            profile_creations: creation_ownership::ProfileCreations::default(),
             profile_publication_tx,
             profile_publication_rx,
             profile_waits: profile_wait::Waits::default(),
             profile_opening: None,
             pending_connected_profile_creation: None,
+            workspace_creation: workspace_creation::Creations::default(),
+            creation_generation: creation_ownership::CreationGeneration::default(),
             embedded_profile_restore_tx,
             embedded_profile_restore_rx,
             selection_moves_in_flight: HashSet::new(),
@@ -9232,9 +9370,40 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 .host
                 .account_command_tracked_owned(submission, owner_scope, command),
             PaneRequest::CreateConnectedProfile { owner_scope, draft } => {
-                if self.pending_connected_profile_creation.is_some() {
-                    return true;
-                }
+                self.prune_profile_retries();
+                let retained = match self.profile_creations.start(
+                    source,
+                    self.creation_generation.get(),
+                    draft.id,
+                    draft.retry,
+                    self.profile_opening.is_some(),
+                ) {
+                    creation_ownership::Start::Fresh => None,
+                    creation_ownership::Start::Retry(request) => Some(request),
+                    creation_ownership::Start::Busy => {
+                        // Only the submitting form is answered. It returns to
+                        // its own state — frozen if it was — never left
+                        // Finishing, and says another creation is running.
+                        if let Some(pane) = self.panes.get_mut(&source) {
+                            let message =
+                                koru_i18n::t(koru_i18n::current(), koru_i18n::Key::CreationBusy);
+                            pane.view.connected_profile_creation_busy(draft.id, message);
+                            pane.window.request_redraw();
+                        }
+                        return true;
+                    }
+                    creation_ownership::Start::Refused => {
+                        if let Some(pane) = self.panes.get_mut(&source) {
+                            pane.view
+                                .connected_profile_creation_retry_lost(draft.id, "");
+                            pane.window.request_redraw();
+                        }
+                        return true;
+                    }
+                };
+                // A retry keeps its retained request through a failed start.
+                let retained_on_start_failure = retained.clone();
+                debug_assert!(self.pending_connected_profile_creation.is_none());
                 self.pending_connected_profile_creation = Some(PendingConnectedProfileCreation {
                     owner_scope,
                     submission: None,
@@ -9247,6 +9416,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     stage: ConnectedProfileCreationStage::CreatingLocally,
                 });
                 let tx = self.connected_profile_creation_tx.clone();
+                let origin_generation = self.creation_generation.get();
                 let publication = self.profile_publication_tx.clone();
                 let proxy = self.wake_proxy.clone();
                 let root = self.gateway_root.clone();
@@ -9264,36 +9434,55 @@ Nothing was written. The store starts on demand, so this usually means it could 
                             draft.profile_color.as_deref(),
                             draft.workspace_icon.as_deref(),
                             draft.workspace_color.as_deref(),
+                            retained,
                             |request| {
                                 let (reply, answer) = mpsc::channel();
+                                // What is known to have been asked for. The
+                                // window's worker adds the prepared attempt;
+                                // if its answer is lost, so is that attempt.
+                                let retained_request =
+                                    koru_api_client::creation::Request::Profile(request.clone());
                                 let closed = || {
                                     koru_store_core::Error::new(
                                         koru_store_core::Code::StorageFailed,
                                         "the creating window closed before Profile acknowledgement",
                                     )
                                 };
-                                publication
+                                if publication
                                     .send(EmbeddedProfilePublication {
                                         source,
                                         request,
                                         reply,
                                     })
-                                    .map_err(|_| closed())?;
+                                    .is_err()
+                                {
+                                    return retained_request.failed(false, closed());
+                                }
                                 let _ = proxy.send_event(Wake::Onboarding);
-                                answer.recv().map_err(|_| closed())?
+                                answer
+                                    .recv()
+                                    .unwrap_or_else(|_| retained_request.failed(true, closed()))
                             },
                         );
-                        let _ = tx.send(result);
+                        let _ = tx.send((source, origin_generation, draft.id, result));
                         let _ = proxy.send_event(Wake::Onboarding);
                     });
                 if let Err(error) = started {
                     let _ = clear_failed_connected_profile_start(
                         &mut self.pending_connected_profile_creation,
                     );
+                    self.profile_creations.start_failed();
+                    tracing::warn!(target: "koru::creation", "Profile creation worker did not start: {error}");
+                    // Nothing new was submitted, but a retry's earlier POST
+                    // may have been: its request stays retained and frozen.
+                    let state = creation_ownership::Unresolved::of(
+                        retained_on_start_failure.as_ref(),
+                        retained_on_start_failure.is_some(),
+                    );
                     if let Some(pane) = self.panes.get_mut(&source) {
-                        let _ = pane.view.connected_profile_creation_failed(&format!(
-                            "Koru couldn't start Profile creation. Nothing was created. Try again. ({error})"
-                        ));
+                        let message =
+                            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::CreationBeforePost);
+                        state.show_in(&mut pane.view, draft.id, message);
                         pane.window.request_redraw();
                     }
                 }
@@ -9405,7 +9594,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
             PaneRequest::OpenInNewWindow(id) => {
                 startup::launch(&self.runtime.profile_dir, Some(id));
             }
-            PaneRequest::NewWorkspace(name) => self.new_workspace(&name),
+            PaneRequest::NewWorkspace(name) => self.new_workspace(source, &name),
+            PaneRequest::RetryWorkspaceCreation(token) => {
+                self.retry_workspace_creation(source, token)
+            }
+            PaneRequest::AbandonWorkspaceCreation(token) => {
+                self.abandon_workspace_creation(source, token)
+            }
             PaneRequest::CreateDocument(title) => self.create_document(source, &title, false),
             PaneRequest::RenameDocument { document, title } => {
                 if let Err(error) = self.runtime.workspace.rename_document(document, &title) {
@@ -9420,7 +9615,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 self.create_child_document(source, parent, &title)
             }
             PaneRequest::CreateCanvas(title) => self.create_document(source, &title, true),
-            PaneRequest::NewWorkspaceIn(owner, name) => self.new_workspace_in(owner, &name),
+            PaneRequest::NewWorkspaceIn(owner, name) => {
+                self.begin_workspace_creation(source, owner, &name)
+            }
             PaneRequest::CreateLinkedDocument(title) => self.create_linked_document(source, &title),
             PaneRequest::MoveSelectionToNewDocument {
                 title,
@@ -13305,32 +13502,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// Create a workspace in `owner` and open it there, switching Profile when
     /// `owner` is not the open one. Within the open Profile this is exactly
     /// [`Self::new_workspace`].
-    fn new_workspace_in(&mut self, owner: koru_core::ProfileId, name: &str) {
-        if self.runtime.profile.id() == Some(owner) {
-            self.new_workspace(name);
-            return;
-        }
-        match koru_workspace::fromstore::create_workspace(
-            koru_workspace::fromstore::segment(),
-            self.gateway_root.as_deref(),
-            owner,
-            name,
-        ) {
-            Ok(id) => {
-                crate::events_host::workspace_created(
-                    id.as_uuid(),
-                    crate::events_host::WorkspaceSource::Manual,
-                );
-                self.switch_profile_inner(owner, Some(id), true);
-            }
-            Err(error) => self.report(
-                ErrorReport::new("Couldn't create a workspace", "Nothing was changed.")
-                    .with_details(error.to_string()),
-            ),
-        }
-    }
-
-    fn new_workspace(&mut self, name: &str) {
+    fn new_workspace(&mut self, source: WindowId, name: &str) {
         let Some(owner) = self.runtime.profile.id() else {
             self.report(ErrorReport::new(
                 "Couldn't create a workspace",
@@ -13338,47 +13510,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             ));
             return;
         };
-        match self.create_workspace_in_open_profile(owner, name) {
-            Ok(id) => self.switch_workspace(id),
-            Err(e) => startup::fatal(&format!(
-                "Koru could not create a workspace:
-
-{e}"
-            )),
-        }
-    }
-
-    /// Register a workspace in the store under the open Profile, without
-    /// switching to it.
-    ///
-    /// **The store, not the profile folder.** `open::create_workspace`
-    /// registers a workspace in a `ProfileDoc`, which since the cutover is a
-    /// view rebuilt from the store every launch — so the workspace existed
-    /// only in this window. It showed in the switcher and every later call
-    /// naming it answered 404, because the store had never heard of it.
-    fn create_workspace_in_open_profile(
-        &mut self,
-        owner: koru_core::ProfileId,
-        name: &str,
-    ) -> Result<koru_core::WorkspaceId, String> {
-        let id = koru_workspace::fromstore::create_workspace(
-            koru_workspace::fromstore::segment(),
-            self.gateway_root.as_deref(),
-            owner,
-            name,
-        )
-        .map_err(|e| e.to_string())?;
-        // Keep the view in step so the switcher lists it before the next
-        // launch rebuilds the view from the store.
-        self.runtime
-            .profile
-            .ensure_workspace(id, name, koru_workspace::open::now_ms())
-            .map_err(|e| e.to_string())?;
-        crate::events_host::workspace_created(
-            id.as_uuid(),
-            crate::events_host::WorkspaceSource::Manual,
-        );
-        Ok(id)
+        self.begin_workspace_creation(source, owner, name);
     }
 
     /// Availability resolves on the window worker. A first-document
@@ -13507,7 +13639,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         pane.window.request_redraw();
                     }
                 }
-                OnboardingCreation::Retryable { message }
+                OnboardingCreation::Unconfirmed { message, .. }
+                | OnboardingCreation::Retryable { message }
                 | OnboardingCreation::RestoreFailed { message }
                 | OnboardingCreation::RecoveryFailed { message }
                 | OnboardingCreation::CommittedFailure { message } => {
@@ -13516,22 +13649,103 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         pane.window.request_redraw();
                     }
                 }
-                OnboardingCreation::Conflict => {
-                    if let Some(pane) = self.panes.get_mut(&source) {
-                        pane.view.connected_profile_creation_conflict();
-                        pane.window.request_redraw();
-                    }
-                }
-                // The first-run window's recovery lists; an embedded restore
-                // never produces them.
-                OnboardingCreation::Recovery { .. } => {}
+                // Only Profile creation reports a conflict, and the first-run
+                // window's recovery lists; an embedded restore produces neither.
+                OnboardingCreation::Conflict | OnboardingCreation::Recovery { .. } => {}
             }
         }
     }
 
+    fn prune_profile_retries(&mut self) {
+        let panes = &mut self.panes;
+        self.profile_creations
+            .prune(self.creation_generation.get(), |source, profile| {
+                panes
+                    .get_mut(&source)
+                    .is_some_and(|pane| pane.view.holds_profile_creation(profile))
+            });
+    }
+
+    /// Whether the running connected creation still owns its UI
+    /// continuation: same window, same Profile generation, and that window
+    /// still shows the form that submitted it. Decided by
+    /// [`creation_ownership::ProfileCreations::owns`].
+    fn owns_connected_creation(&mut self) -> bool {
+        let panes = &mut self.panes;
+        self.profile_creations
+            .owns(self.creation_generation.get(), |source, profile| {
+                panes
+                    .get_mut(&source)
+                    .is_some_and(|pane| pane.view.holds_profile_creation(profile))
+            })
+    }
+
+    /// The running continuation completed or ended in its own window.
+    fn finish_connected_creation(&mut self) {
+        self.pending_connected_profile_creation = None;
+        self.profile_creations.finished();
+    }
+
+    /// Carry out a retirement the decision objects returned. Its own form,
+    /// if still shown, leaves Finishing for what the decision says: a saved
+    /// Profile points at Manage Profiles and never offers Start over; an
+    /// unconfirmed one can no longer be retried here. A replacement form
+    /// ignores either. Nothing durable is undone and nothing is republished.
+    fn apply_retired(&mut self, retired: creation_ownership::Retired) {
+        self.pending_connected_profile_creation = None;
+        if let Some(pane) = self.panes.get_mut(&retired.source)
+            && retired.shown.show_in(&mut pane.view, retired.profile)
+        {
+            pane.window.request_redraw();
+        }
+    }
+
+    /// Ask [`creation_ownership::ProfileCreations::on_continue`] before a
+    /// pause or finish; `false` means it retired and nothing else happens.
+    fn continue_connected_creation(&mut self) -> bool {
+        let now = self.creation_generation.get();
+        let panes = &mut self.panes;
+        let verdict = self.profile_creations.on_continue(now, |source, profile| {
+            panes
+                .get_mut(&source)
+                .is_some_and(|pane| pane.view.holds_profile_creation(profile))
+        });
+        match verdict {
+            creation_ownership::Verdict::Proceed => true,
+            creation_ownership::Verdict::Retire(retired) => {
+                self.apply_retired(retired);
+                false
+            }
+            creation_ownership::Verdict::Ignore => false,
+        }
+    }
+
     fn service_connected_profile_creation(&mut self, event_loop: &ActiveEventLoop) {
+        self.prune_profile_retries();
+        let paused = self
+            .pending_connected_profile_creation
+            .as_ref()
+            .is_some_and(|pending| {
+                matches!(
+                    pending.stage,
+                    ConnectedProfileCreationStage::AwaitingAccountReturn(_)
+                )
+            });
+        let now = self.creation_generation.get();
+        let panes = &mut self.panes;
+        let idle = self
+            .profile_creations
+            .on_idle(paused, now, |source, profile| {
+                panes
+                    .get_mut(&source)
+                    .is_some_and(|pane| pane.view.holds_profile_creation(profile))
+            });
+        if let Some(retired) = idle {
+            self.apply_retired(retired);
+        }
         while let Ok(publication) = self.profile_publication_rx.try_recv() {
-            if self
+            let profile = koru_core::ProfileId::from_uuid(publication.request.id.as_uuid());
+            let creating = self
                 .pending_connected_profile_creation
                 .as_ref()
                 .is_some_and(|pending| {
@@ -13540,29 +13754,99 @@ Nothing was written. The store starts on demand, so this usually means it could 
                             pending.stage,
                             ConnectedProfileCreationStage::CreatingLocally
                         )
-                })
+                });
+            if creating
+                && self.profile_creations.current() == Some((publication.source, profile))
+                && self.owns_connected_creation()
                 && let Some(pane) = self.panes.get_mut(&publication.source)
             {
-                pane.view
-                    .create_profile_with_workspace(publication.request, publication.reply);
+                pane.view.submit_creation(
+                    koru_api_client::creation::Request::Profile(publication.request),
+                    publication.reply,
+                );
                 pane.window.request_redraw();
+                continue;
             }
-            // Dropping an unowned reply wakes the worker with a closed-window
-            // error. A late request cannot publish through a different window.
+            // Not relayed, so nothing was submitted for it. A late request
+            // cannot publish through a different window or a replacement form.
+            let _ = publication.reply.send(
+                koru_api_client::creation::Request::Profile(publication.request).failed(
+                    false,
+                    koru_store_core::Error::new(
+                        koru_store_core::Code::StorageFailed,
+                        "the creating form closed before Profile publication",
+                    ),
+                ),
+            );
         }
-        while let Ok(result) = self.connected_profile_creation_rx.try_recv() {
+        // While another Profile is opening, results wait: if it opens, the
+        // generation moves and they are retired as no longer owned; if it
+        // fails or is cancelled, they continue here unchanged.
+        if self.profile_opening.is_some() {
+            return;
+        }
+        while let Ok((source, generation, profile, result)) =
+            self.connected_profile_creation_rx.try_recv()
+        {
+            if let OnboardingCreation::CommittedFailure { message } = &result {
+                // The existing terminal policy for a saved Profile that could
+                // not be reopened, whoever owns the form now: returning to
+                // any creation form could duplicate it. The next launch
+                // discovers the exact durable ids and marker reconciliation
+                // continues.
+                startup::fatal(message);
+                event_loop.exit();
+                return;
+            }
+            // Ignore another operation's result; mark an Opened one saved
+            // before ownership is judged; retire one whose window,
+            // generation or form moved on. All decided by `on_result`.
+            let durable = matches!(result, OnboardingCreation::Opened(_));
+            let now = self.creation_generation.get();
+            let panes = &mut self.panes;
+            let verdict = self.profile_creations.on_result(
+                source,
+                generation,
+                profile,
+                durable,
+                now,
+                |source, profile| {
+                    panes
+                        .get_mut(&source)
+                        .is_some_and(|pane| pane.view.holds_profile_creation(profile))
+                },
+            );
+            match verdict {
+                creation_ownership::Verdict::Proceed => {}
+                creation_ownership::Verdict::Ignore => continue,
+                creation_ownership::Verdict::Retire(retired) => {
+                    self.apply_retired(retired);
+                    continue;
+                }
+            }
             match result {
+                OnboardingCreation::Unconfirmed {
+                    request,
+                    submitted,
+                    message,
+                } => {
+                    self.pending_connected_profile_creation = None;
+                    let state = self.profile_creations.unconfirmed(request, submitted);
+                    if let Some(pane) = self.panes.get_mut(&source) {
+                        state.show_in(&mut pane.view, profile, &message);
+                        pane.window.request_redraw();
+                    }
+                }
                 OnboardingCreation::Conflict => {
-                    let source = self
-                        .pending_connected_profile_creation
-                        .take()
-                        .map(|pending| pending.source);
-                    if let Some(pane) = source.and_then(|source| self.panes.get_mut(&source)) {
-                        pane.view.connected_profile_creation_conflict();
+                    self.pending_connected_profile_creation = None;
+                    self.profile_creations.settled_unpublished(true);
+                    if let Some(pane) = self.panes.get_mut(&source) {
+                        pane.view.connected_profile_creation_conflict(profile);
                         pane.window.request_redraw();
                     }
                 }
                 OnboardingCreation::Opened(opened) => {
+                    // Durable: never retried or republished from here on.
                     let Some(profile) = opened.profile.id() else {
                         startup::fatal(
                             "Koru created a Profile without a durable identity. Restart Koru to recover it.",
@@ -13586,34 +13870,20 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         self.finish_connected_profile_creation(profile, true);
                     }
                 }
-                OnboardingCreation::Retryable { message } => {
-                    let source = self
-                        .pending_connected_profile_creation
-                        .take()
-                        .map(|pending| pending.source);
-                    if let Some(pane) = source.and_then(|source| self.panes.get_mut(&source)) {
-                        let _ = pane.view.connected_profile_creation_failed(&message);
+                // Refused before anything could be published: editable.
+                OnboardingCreation::Retryable { message }
+                | OnboardingCreation::RestoreFailed { message } => {
+                    self.pending_connected_profile_creation = None;
+                    self.profile_creations.settled_unpublished(false);
+                    if let Some(pane) = self.panes.get_mut(&source) {
+                        let _ = pane
+                            .view
+                            .connected_profile_creation_failed(profile, &message);
                         pane.window.request_redraw();
                     }
                 }
-                OnboardingCreation::RestoreFailed { message } => {
-                    let source = self
-                        .pending_connected_profile_creation
-                        .take()
-                        .map(|pending| pending.source);
-                    if let Some(pane) = source.and_then(|source| self.panes.get_mut(&source)) {
-                        let _ = pane.view.connected_profile_creation_failed(&message);
-                        pane.window.request_redraw();
-                    }
-                }
-                OnboardingCreation::CommittedFailure { message } => {
-                    // A Profile already exists, so returning to the form could
-                    // create a duplicate. The next launch discovers the exact
-                    // durable ids and generic marker reconciliation continues.
-                    startup::fatal(&message);
-                    event_loop.exit();
-                    return;
-                }
+                // Handled before the ownership fence above.
+                OnboardingCreation::CommittedFailure { .. } => {}
                 // The first-run window's recovery outcomes; a connected
                 // creation never produces them.
                 OnboardingCreation::Recovery { .. } | OnboardingCreation::RecoveryFailed { .. } => {
@@ -13645,6 +13915,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn pause_connected_profile_creation(&mut self, profile: koru_core::ProfileId) {
+        if self.pending_connected_profile_creation.is_none() {
+            return;
+        }
+        // A lost owner retires as saved (`on_continue`).
+        if !self.continue_connected_creation() {
+            return;
+        }
         let Some(pending) = self.pending_connected_profile_creation.as_mut() else {
             return;
         };
@@ -13691,10 +13968,23 @@ Nothing was written. The store starts on demand, so this usually means it could 
         profile: koru_core::ProfileId,
         account_connected: bool,
     ) {
+        let Some(source) = self
+            .pending_connected_profile_creation
+            .as_ref()
+            .map(|pending| pending.source)
+        else {
+            return;
+        };
+        // Durable markers and hosted acknowledgement have already been
+        // reconciled. A lost owner retires only the UI continuation: no
+        // switch, no first minutes, never another window, and the form shows
+        // its Profile as saved (`on_continue`).
+        if !self.continue_connected_creation() {
+            return;
+        }
         let Some(pending) = self.pending_connected_profile_creation.as_ref() else {
             return;
         };
-        let source = pending.source;
         let owner_display_name = pending.owner_display_name.clone();
         let profile_name = pending.profile_name.clone();
         let workspace_name = pending.workspace_name.clone();
@@ -13705,22 +13995,23 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 pane.view.connected_profile_ready(owner, profile);
                 pane.window.request_redraw();
             }
-            self.pending_connected_profile_creation = None;
+            self.finish_connected_creation();
             return;
         }
         self.switch_profile(profile);
         if !connected_profile_is_open(self.runtime.profile.id(), profile) {
-            // The switch already surfaced its concrete error. Retain the exact
-            // pending Profile so no later action can mistake the old Profile
-            // for the destination or begin a duplicate.
+            // The switch already surfaced its concrete error. The Profile is
+            // saved, so the continuation ends here rather than holding every
+            // later embedded creation as busy: its form shows the saved state
+            // (Manage Profiles, where the Profile is opened by its id), never
+            // Start over, and nothing is published or imported again.
+            if let Some(retired) = self.profile_creations.final_switch_failed() {
+                self.apply_retired(retired);
+            }
             return;
         }
-        self.pending_connected_profile_creation = None;
-        let target = self
-            .panes
-            .contains_key(&source)
-            .then_some(source)
-            .or(self.primary);
+        self.finish_connected_creation();
+        let target = self.panes.contains_key(&source).then_some(source);
         if let Some(pane) = target.and_then(|id| self.panes.get_mut(&id)) {
             let _ =
                 pane.view
@@ -13796,6 +14087,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
         wanted: Option<koru_core::WorkspaceId>,
         persist_outgoing: bool,
     ) {
+        // The creation generation moves only when the open Profile actually
+        // changes (`adopt_opened_profile`). A failed open leaves this Profile
+        // intact, so it must not retire creations still owned under it.
         if self.runtime.profile.id() == Some(id) {
             return;
         }
@@ -13808,6 +14102,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         ) {
             Ok(koru_workspace::fromstore::StoreLaunch::Open(opened)) => opened,
             Ok(koru_workspace::fromstore::StoreLaunch::NeedsProfile) => {
+                self.profile_switch_step(creation_ownership::SwitchStep::Failed);
                 self.report(ErrorReport::new(
                     "Couldn't switch profiles",
                     "The selected profile is no longer available. Nothing was changed.",
@@ -13815,6 +14110,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 return;
             }
             Err(error) => {
+                self.profile_switch_step(creation_ownership::SwitchStep::Failed);
                 self.report(
                     ErrorReport::new("Couldn't switch profiles", "Nothing was changed.")
                         .with_details(error),
@@ -13840,13 +14136,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
             has_workspace,
         } = opened;
         let Some(incoming_profile) = profile.id() else {
+            self.profile_switch_step(creation_ownership::SwitchStep::Failed);
             self.report(ErrorReport::new(
                 "Couldn't switch profiles",
                 "The selected profile has no identity. Nothing was changed.",
             ));
             return;
         };
-
         // File the outgoing strip while its views still name the outgoing
         // workspace. This is the same boundary `switch_workspace` uses.
         if persist_outgoing {
@@ -13873,7 +14169,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.host.workspace_opened(incoming_profile, current);
         }
 
-        self.runtime.profile = profile;
+        // The only replacement of the open Profile: creation ownership taken
+        // under the outgoing one ends in the same call; its saved results
+        // stay in the catalog.
+        let _outgoing = self.profile_switch_step(creation_ownership::SwitchStep::Opened(profile));
         self.runtime.profile_catalog = profiles;
         self.runtime.remember_profile_names();
         self.runtime.workspace = workspace;
@@ -18544,6 +18843,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // boundary. Only this drain advances to the hosted acknowledgement.
         self.service_embedded_profile_restores();
         self.service_connected_profile_creation(event_loop);
+        self.service_workspace_creation();
         let disconnected_profile = self
             .pending_connected_profile_creation
             .as_ref()
@@ -20324,28 +20624,10 @@ mod tests {
     }
 
     #[test]
-    fn failure_before_profile_acknowledgement_is_retryable() {
-        let called = std::cell::Cell::new(false);
-        let outcome = OnboardingCheckpoint::BeforeProfile.resolve(
-            || "retry",
-            |_, _| {
-                called.set(true);
-                "committed"
-            },
-        );
-        assert_eq!(outcome, "retry");
-        assert!(
-            !called.get(),
-            "pre-commit failure must not attempt a strict reopen"
-        );
-    }
-
-    #[test]
     fn failure_after_workspace_acknowledgement_reopens_both_ids() {
         let profile = koru_core::ProfileId::new();
         let workspace = koru_core::WorkspaceId::new();
         let target = OnboardingCheckpoint::Workspace { profile, workspace }.resolve(
-            || None,
             |reopened_profile, reopened_workspace| Some((reopened_profile, reopened_workspace)),
         );
         assert_eq!(target, Some((profile, Some(workspace))));

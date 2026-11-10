@@ -507,7 +507,8 @@ fn a_conflicting_profile_create_opens_manage_without_another_creation_request() 
     let (mut view, personal, _) = manage();
     view.show(Page::NewProfile);
     view.delegate(|c| {
-        assert!(c.connected_profile_creation_conflict());
+        let proposed = c.creation_form().expect("open form").proposed_profile();
+        assert!(c.connected_profile_creation_conflict(proposed));
         c.with_creation_form(|form| {
             // The conflict offers Open Manage even with the name field empty.
             form.key(&Key::Named(NamedKey::Tab), None, ModifiersState::SHIFT);
@@ -539,11 +540,30 @@ fn the_create_form_is_hosted_beside_the_nav_and_finishing_lands_on_the_profile()
     assert_eq!(view.page(), Some(Page::Devices));
     assert!(view.controller().creating());
     view.show(Page::NewProfile);
-    // A Profile connected through the form closes it: the page follows.
+    // Readiness for a Profile this form did not propose changes nothing.
     let scope = view.controller().account_scope();
-    view.delegate(|c| c.connection_ready(scope, work.id));
+    assert!(!view.delegate(|c| c.connection_ready(scope, work.id)));
+    assert!(view.controller().creating());
+    // The Profile the form proposed, once saved and listed, closes it and the
+    // page follows.
+    let created = view
+        .controller()
+        .creation_form()
+        .expect("open form")
+        .proposed_profile();
+    let mut saved = profile("Created");
+    saved.id = created;
+    let personal = view.controller().profiles()[0].clone();
+    view.delegate(|c| {
+        c.set_profiles(
+            vec![personal.clone(), work.clone(), saved],
+            personal.id,
+            &[],
+        )
+    });
+    assert!(view.delegate(|c| c.connection_ready(scope, created)));
     assert!(!view.controller().creating());
-    assert_eq!(view.page(), Some(Page::Profile(work.id)));
+    assert_eq!(view.page(), Some(Page::Profile(created)));
 }
 
 /// **The page's X puts the form away and lands on the first Profile** (the

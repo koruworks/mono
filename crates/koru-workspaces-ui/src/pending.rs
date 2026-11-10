@@ -9,6 +9,11 @@ use koru_store_core::ids::{ProfileId, WorkspaceId};
 pub struct CommandId(pub(crate) u64);
 
 pub(crate) enum Pending {
+    /// An ordinary or embedded creation; its reply always gets an outcome.
+    Create {
+        request: koru_api_client::creation::Request,
+        reply: std::sync::mpsc::Sender<koru_api_client::creation::Outcome>,
+    },
     Pin {
         workspace: WorkspaceId,
         pinned: bool,
@@ -27,9 +32,6 @@ pub(crate) enum Pending {
             koru_store_core::errors::Result<koru_api_client::EnsuredWorkspace>,
         >,
     },
-    CreateProfile(
-        std::sync::mpsc::Sender<koru_store_core::errors::Result<koru_api_client::CreatedProfile>>,
-    ),
     /// A Profile deletion batch being restored; the answer words the notice.
     RestoreProfile(ProfileId),
 }

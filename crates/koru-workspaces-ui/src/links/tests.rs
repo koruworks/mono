@@ -11,6 +11,228 @@
 use super::*;
 use crate::{Authorization, WorkspacesController};
 
+const WATCHDOG: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn required() -> koru_api_client::CreationAttempt {
+    koru_api_client::CreationAttempt::RequiredIssuer {
+        retry: koru_store_core::creation::Retry::fresh(
+            koru_store_core::profile_units::binding::DeviceIdentity {
+                device: [1; 16],
+                public_key: [2; 32],
+                endpoint: [3; 32],
+            },
+        ),
+    }
+}
+
+fn workspace_request(name: &str) -> koru_api_client::creation::Request {
+    koru_api_client::creation::Request::Workspace(koru_api_client::NewWorkspace {
+        creation: None,
+        owner: ProfileId::new(),
+        name: name.into(),
+    })
+}
+
+/// An inert link whose two ends are handed to a real `dispatch_loop` thread,
+/// plus the shared begun-command marker, so a test sees what the worker sees.
+fn worker_link() -> (WorkspaceLinks, Receiver<Command>, Sender<Answer>, Started) {
+    let mut links = WorkspaceLinks::inert();
+    let live = links.live.as_mut().unwrap();
+    let orders = live._inert_orders.take().unwrap();
+    let answers = live._inert_answers.take().unwrap();
+    let started = Arc::clone(&live.started);
+    (links, orders, answers, started)
+}
+
+/// **The real queue, held mid-issuance.** The window's own controller keeps
+/// running (selection, polling) while the worker holds publication, the
+/// command is marked as begun, and the outcome — with the prepared attempt a
+/// retry needs — reaches the reply only after the worker answered.
+#[test]
+fn creation_uses_the_real_queue_while_the_window_processes_another_event() {
+    use koru_api_client::creation::Published;
+    let (links, orders, answers, started) = worker_link();
+    let (entered, entry) = channel();
+    let (release, held) = channel::<()>();
+    let (wake, woken) = channel();
+    let worker_started = Arc::clone(&started);
+    let worker = std::thread::spawn(move || {
+        dispatch_loop(
+            &orders,
+            &answers,
+            &worker_started,
+            &|| {
+                let _ = wake.send(());
+            },
+            |command| match command {
+                Command::Create(request) => Answer::Created(request.execute_with(
+                    || Ok(required()),
+                    |request| {
+                        entered.send(()).unwrap();
+                        held.recv_timeout(WATCHDOG).expect("release watchdog");
+                        let koru_api_client::creation::Request::Workspace(body) = request else {
+                            panic!("wrong creation")
+                        };
+                        Ok(Published::Workspace(
+                            koru_store_core::Workspace::new(
+                                body.owner,
+                                &body.name,
+                                koru_store_core::Timestamp::from_millis(1),
+                            )
+                            .unwrap(),
+                        ))
+                    },
+                )),
+                _ => Answer::Unavailable,
+            },
+        );
+    });
+    let mut controller = WorkspacesController::with_links(links);
+    let (reply, answer) = channel();
+    controller.create(workspace_request("Queued"), reply);
+    entry.recv_timeout(WATCHDOG).unwrap();
+    assert!(
+        begun(&started).is_some(),
+        "the worker marked the command it began"
+    );
+
+    // Genuine window-controller events run while issuance is held.
+    let selected = WorkspaceId::new();
+    controller.set_selected(Some(selected));
+    assert_eq!(controller.selected(), Some(selected));
+    // Other answers (the controller's own catalog reads) may land; the
+    // creation's may not.
+    controller.poll();
+    assert!(controller.has_pending(), "the creation is still owed");
+    assert!(matches!(answer.try_recv(), Err(TryRecvError::Empty)));
+
+    release.send(()).unwrap();
+    // Every answer wakes the window; drain until the creation's has landed.
+    while controller.has_pending() {
+        woken.recv_timeout(WATCHDOG).expect("the worker answered");
+        controller.poll();
+    }
+    let outcome = answer.recv_timeout(WATCHDOG).unwrap();
+    assert!(outcome.submitted);
+    assert!(outcome.result.is_ok());
+    assert!(
+        outcome.request.exact_retry(),
+        "the prepared attempt came back with it"
+    );
+    assert!(answer.try_recv().is_err(), "exactly one outcome");
+    drop(controller);
+    worker.join().unwrap();
+    assert_eq!(
+        begun(&started),
+        None,
+        "answered, so nothing is left in progress"
+    );
+}
+
+/// A link that never connected sent nothing: each queued creation settles as
+/// not submitted, so the window offers an editable retry and never says the
+/// workspace may already exist.
+#[test]
+fn a_creation_queued_on_a_link_that_never_connected_was_not_submitted() {
+    let mut controller = WorkspacesController::with_links(WorkspaceLinks::open_ended());
+    let (reply, answer) = channel();
+    controller.create(workspace_request("Never sent"), reply);
+    controller.poll();
+    let outcome = answer.try_recv().expect("settled at once");
+    assert!(!outcome.submitted);
+    assert!(outcome.result.is_err());
+    assert!(outcome.request.attempt().is_none(), "no mode was chosen");
+}
+
+/// **A window whose link never connected can still create.** Once the dead
+/// worker has been mourned, the next creation opens the link again through
+/// the same `open` path (here a fixture, so nothing dials) and goes to the
+/// new worker; the retry is the same request, not a fresh one.
+#[test]
+fn a_creation_reopens_a_link_that_never_connected() {
+    use koru_api_client::creation::Published;
+    let (fixtures, reopened) = channel();
+    let fixtures = std::sync::Mutex::new(fixtures);
+    let mut controller =
+        WorkspacesController::with_links(WorkspaceLinks::ended_with_reopen(move || {
+            let (links, fixture) = WorkspaceLinks::fixture(Arc::new(|| {}));
+            fixtures.lock().unwrap().send(fixture).unwrap();
+            links
+        }));
+    // First attempt: the dead worker never began it.
+    let (reply, answer) = channel();
+    controller.create(workspace_request("Before the gateway"), reply);
+    controller.poll();
+    let first = answer.try_recv().expect("settled at once");
+    assert!(!first.submitted);
+    assert!(
+        reopened.try_recv().is_err(),
+        "not reopened while receipts were owed"
+    );
+
+    // Try Again: the same request, now on a reopened link.
+    let (reply, answer) = channel();
+    controller.create(first.request, reply);
+    let worker = reopened.try_recv().expect("the link was opened again");
+    let sent = worker.settle_creation(|request| {
+        request.execute_with(
+            || Ok(koru_api_client::CreationAttempt::LegacyUnsealed),
+            |request| {
+                let koru_api_client::creation::Request::Workspace(body) = request else {
+                    panic!("wrong creation")
+                };
+                Ok(Published::Workspace(
+                    koru_store_core::Workspace::new(
+                        body.owner,
+                        &body.name,
+                        koru_store_core::Timestamp::from_millis(1),
+                    )
+                    .unwrap(),
+                ))
+            },
+        )
+    });
+    let koru_api_client::creation::Request::Workspace(body) = sent else {
+        panic!("wrong creation");
+    };
+    assert_eq!(body.name, "Before the gateway");
+    controller.poll();
+    let second = answer.try_recv().expect("the new worker answered");
+    assert!(second.submitted && second.result.is_ok());
+    assert!(reopened.try_recv().is_err(), "opened again exactly once");
+}
+
+/// A worker that dies while running a creation may have posted it; the
+/// commands queued behind it were never begun.
+#[test]
+fn only_the_command_a_dying_worker_had_begun_is_uncertain() {
+    let (links, orders, answers, started) = worker_link();
+    let worker_started = Arc::clone(&started);
+    let worker = std::thread::spawn(move || {
+        dispatch_loop(
+            &orders,
+            &answers,
+            &worker_started,
+            &|| {},
+            |command| match command {
+                Command::Create(_) => panic!("the worker dies mid-publication"),
+                _ => Answer::Unavailable,
+            },
+        );
+    });
+    let mut controller = WorkspacesController::with_links(links);
+    let (first_reply, first) = channel();
+    let (second_reply, second) = channel();
+    controller.create(workspace_request("Begun"), first_reply);
+    controller.create(workspace_request("Queued behind"), second_reply);
+    assert!(worker.join().is_err(), "the worker panicked");
+    controller.poll();
+    let first = first.try_recv().expect("the begun command settles");
+    let second = second.try_recv().expect("the queued command settles");
+    assert!(first.submitted, "it may have reached the Store");
+    assert!(!second.submitted, "it was never begun");
+}
+
 #[test]
 fn answers_are_queued_before_the_wake_including_late_settlements() {
     let (tx, rx) = channel();

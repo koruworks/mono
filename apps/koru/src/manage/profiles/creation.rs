@@ -63,7 +63,34 @@ impl ProfilesController {
             .map(std::cell::RefCell::get_mut)
             .and_then(|creation| creation.take_action());
         use koru_workspace_host::onboarding::Action;
+        // A retry token resolves to the form's submitted action, unchanged,
+        // and travels as a retry: the host must find its retained request
+        // and refuses rather than starting a fresh creation.
+        let retry = matches!(action, Some(Action::RetryLocalProfile(_)));
+        let action = action.and_then(|action| match action {
+            Action::RetryLocalProfile(id) => match self
+                .profile_creation
+                .as_mut()
+                .map(std::cell::RefCell::get_mut)
+                .and_then(|creation| creation.submitted_creation(id))
+            {
+                Some(submitted) => Some(submitted),
+                None => {
+                    if let Some(creation) = self
+                        .profile_creation
+                        .as_mut()
+                        .map(std::cell::RefCell::get_mut)
+                    {
+                        creation.creation_retry_lost("");
+                    }
+                    None
+                }
+            },
+            action => Some(action),
+        });
         match action {
+            // Resolved to the submitted action above.
+            Some(Action::RetryLocalProfile(_)) => {}
             Some(Action::ManageProfiles) => {
                 self.cancel_profile_creation();
             }
@@ -177,6 +204,7 @@ impl ProfilesController {
                 connect_account,
             }) => {
                 self.profile_creation_request = Some(ConnectedProfileDraft {
+                    retry,
                     id,
                     owner_display_name,
                     profile_name: name,

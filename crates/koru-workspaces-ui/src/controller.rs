@@ -215,17 +215,25 @@ impl WorkspacesController {
         self.links.keep_profile(id, owner, attempt);
     }
 
-    /// The embedded form's already validated draft uses this window's worker.
-    /// The host's template worker waits for this exact command's result.
-    pub fn create_profile(
+    /// Retained creation uses the same window worker as management commands.
+    ///
+    /// A link whose worker never connected (or has gone) is opened again
+    /// first, so a window that started before its gateway was up can still
+    /// create: otherwise every Try Again would meet the same dead worker.
+    pub fn create(
         &mut self,
-        request: koru_api_client::CreateProfileWithWorkspace,
-        reply: std::sync::mpsc::Sender<
-            koru_store_core::errors::Result<koru_api_client::CreatedProfile>,
-        >,
+        request: koru_api_client::creation::Request,
+        reply: std::sync::mpsc::Sender<koru_api_client::creation::Outcome>,
     ) {
-        let id = self.start_command(Pending::CreateProfile(reply));
-        self.links.create_profile(id, request);
+        if self.links.reopen_if_ended() {
+            self.availability = Availability::Loading;
+            self.links.fetch_catalog();
+        }
+        let id = self.start_command(Pending::Create {
+            request: request.clone(),
+            reply,
+        });
+        self.links.create(id, request);
     }
 
     /// Availability resolution shares this window's worker and correlation.
@@ -645,6 +653,35 @@ impl WorkspacesController {
                 let Some(pending) = self.pending.remove(&id) else {
                     return false;
                 };
+                if let Pending::Create { request, reply } = pending {
+                    let outcome = match *answer {
+                        Answer::Created(outcome) => outcome,
+                        // The worker never began this command (it never
+                        // connected, or went away first): nothing was sent.
+                        Answer::NotStarted => request.failed(
+                            false,
+                            koru_store_core::Error::new(
+                                koru_store_core::Code::StorageFailed,
+                                "the window's workspaces connection is not available",
+                            ),
+                        ),
+                        // It went away while running this command: it may
+                        // have posted, and its prepared attempt is lost.
+                        _ => request.failed(
+                            true,
+                            koru_store_core::Error::new(
+                                koru_store_core::Code::StorageFailed,
+                                "creation worker did not acknowledge publication",
+                            ),
+                        ),
+                    };
+                    if outcome.result.is_ok() {
+                        self.links.fetch_catalog();
+                        self.links.fetch_profiles();
+                    }
+                    let _ = reply.send(outcome);
+                    return true;
+                }
                 if let Pending::Pin { workspace, .. } = &pending {
                     if let Answer::Pinned(result) = *answer {
                         self.pin_settled(*workspace, result, std::time::Instant::now());
@@ -723,21 +760,6 @@ impl WorkspacesController {
                     self.links.fetch_profiles();
                     return true;
                 }
-                if let Pending::CreateProfile(reply) = pending {
-                    let result = match *answer {
-                        Answer::ProfileCreated(result) => result,
-                        _ => Err(koru_store_core::Error::new(
-                            koru_store_core::Code::StorageFailed,
-                            "Profile creation did not receive a Store acknowledgement",
-                        )),
-                    };
-                    if result.is_ok() {
-                        self.links.fetch_catalog();
-                        self.links.fetch_profiles();
-                    }
-                    let _ = reply.send(result);
-                    return true;
-                }
                 match *answer {
                     Answer::Refused(notice) => {
                         self.accept_notice(notice);
@@ -770,7 +792,7 @@ impl WorkspacesController {
                 self.recovery = recovery;
                 changed
             }
-            Answer::ProfileCreated(_)
+            Answer::Created(_)
             | Answer::Pinned(_)
             | Answer::ListingReconciled(_)
             | Answer::ProfileKept(_)
@@ -878,7 +900,9 @@ impl WorkspacesController {
                 self.notice_owner = self.lifecycle_owner.take();
                 true
             }
-            Answer::Unavailable => {
+            // A command the worker never began is, for everything but a
+            // creation, the same news: the link is down.
+            Answer::Unavailable | Answer::NotStarted => {
                 let moved = self.availability != Availability::Down;
                 self.availability = Availability::Down;
                 self.stage = None;

@@ -68,6 +68,7 @@ pub enum Telemetry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    RetryLocalProfile(koru_core::ProfileId),
     Account(koru_agent_wire::AccountCommand),
     ManageProfiles,
     OpenCreatedProfile(koru_core::ProfileId),
@@ -330,6 +331,13 @@ pub struct OnboardingView {
     /// Kept through uncertain Store responses; a new form mints a new identity.
     local_creation_id: koru_core::ProfileId,
     creation_conflict: bool,
+    /// Frozen after an uncertain POST; false is the limited legacy retry.
+    creation_uncertain: Option<bool>,
+    /// The Store saved this form's Profile; see `creation_saved()`.
+    creation_saved: bool,
+    /// Why the last submission was not started; cleared by the next press.
+    busy_notice: Option<String>,
+    submitted_action: Option<Box<Action>>,
     creation_submission: Option<crate::account_ui::CommandSubmissionId>,
     creation_waiting: bool,
     telemetry: Vec<Telemetry>,
@@ -419,6 +427,10 @@ impl Default for OnboardingView {
             pending: None,
             local_creation_id: koru_core::ProfileId::new(),
             creation_conflict: false,
+            creation_uncertain: None,
+            creation_saved: false,
+            busy_notice: None,
+            submitted_action: None,
             creation_submission: None,
             creation_waiting: false,
             telemetry: Vec::new(),
@@ -564,6 +576,38 @@ impl OnboardingView {
 
     pub fn take_action(&mut self) -> Option<Action> {
         self.pending.take()
+    }
+
+    /// The Profile this form proposes to create. Kept through an uncertain
+    /// response; a new form or *Start over* proposes another. A creation
+    /// callback naming a different Profile belongs to a form that is gone.
+    pub fn proposed_profile(&self) -> koru_core::ProfileId {
+        self.local_creation_id
+    }
+
+    /// Fill and submit the local form the way the pointer path does, for a
+    /// host suite outside this module. Returns the action it raised.
+    #[cfg(test)]
+    pub(crate) fn submit_for_test(&mut self, owner: &str, workspace: &str) -> Action {
+        self.show_profile();
+        self.owner_name.set_text(&mut self.engine, owner);
+        self.activate(Hit::Purpose(Purpose::Work));
+        self.activate(Hit::Primary);
+        self.workspace_name.set_text(&mut self.engine, workspace);
+        self.workspace_name_edited = true;
+        self.activate(Hit::Primary);
+        self.take_action().expect("a complete form submits")
+    }
+
+    /// Resolve only the submitted operation token, never the editable fields.
+    pub fn submitted_creation(&self, id: koru_core::ProfileId) -> Option<Action> {
+        let action = self.submitted_action.as_deref()?;
+        match action {
+            Action::CreateLocalProfile { id: submitted, .. } if *submitted == id => {
+                Some(action.clone())
+            }
+            _ => None,
+        }
     }
 
     pub fn account_submission(&self) -> Option<crate::account_ui::CommandSubmissionId> {
@@ -974,9 +1018,35 @@ impl OnboardingView {
     /// A Store refusal before Profile acknowledgement is safe to retry from
     /// the Workspace step. The form values remain intact.
     pub fn creation_failed(&mut self, message: impl Into<String>) {
+        self.busy_notice = None;
         self.screen = Screen::Workspace;
         self.focus = 0;
+        if self.creation_saved {
+            // Known saved: no later answer may make the form editable again.
+            return;
+        }
+        self.creation_uncertain = None;
         self.error = Some(message.into());
+    }
+
+    /// The Store saved this form's Profile, but its continuation can no
+    /// longer finish here. Frozen for good, with no Start over (which would
+    /// mint a second Profile): the only way on is Manage Profiles.
+    pub fn creation_saved(&mut self) {
+        self.creation_uncertain(false, "");
+        self.creation_conflict = true;
+        self.creation_saved = true;
+    }
+
+    /// Another creation holds the continuation. The form returns to the state
+    /// it was in — editable, or frozen with its retry still available — and
+    /// says why nothing happened.
+    pub fn creation_busy(&mut self, message: &str) {
+        if self.screen == Screen::Finishing {
+            self.screen = Screen::Workspace;
+            self.focus = 0;
+        }
+        self.busy_notice = Some(message.to_owned());
     }
 
     pub fn creation_conflict(&mut self) {
@@ -987,11 +1057,77 @@ impl OnboardingView {
         ));
     }
 
+    pub fn creation_uncertain(&mut self, required: bool, message: &str) {
+        self.creation_failed(message);
+        self.creation_uncertain = Some(required);
+        self.profile_appearance = None;
+        self.workspace_appearance = None;
+    }
+
+    fn workspace_notice(&self) -> Option<&str> {
+        if let Some(busy) = self.busy_notice.as_deref() {
+            return Some(busy);
+        }
+        if let Some(required) = self.creation_uncertain {
+            Some(koru_i18n::t(
+                self.language,
+                if self.creation_saved {
+                    koru_i18n::Key::CreationProfileSaved
+                } else if self.creation_conflict {
+                    koru_i18n::Key::CreationRetryLost
+                } else if required {
+                    koru_i18n::Key::CreationUncertain
+                } else {
+                    koru_i18n::Key::CreationProfileLegacyUncertain
+                },
+            ))
+        } else {
+            self.error.as_deref()
+        }
+    }
+
+    fn workspace_notice_rect(&mut self) -> Option<Rect> {
+        let text = self.workspace_notice()?.to_owned();
+        let c = self.content();
+        let height = self
+            .engine
+            .simple_layout_wrapped(&text, theme::role::meta(), c.w)
+            .height();
+        let (primary, _) = self.form_action_buttons(self.workspace_action_label());
+        Some(Rect::new(c.x, primary.y - BUTTON_GAP - height, c.w, height))
+    }
+
+    /// The ghost button's drawn label on the Workspace step. Ordinarily the
+    /// same literal *Back* the other steps draw (its spoken name is
+    /// translated separately); while frozen it is the localized *Start over*,
+    /// drawn and spoken alike.
+    fn workspace_back_label(&self) -> &'static str {
+        if self.creation_uncertain.is_some() {
+            koru_i18n::t(self.language, koru_i18n::Key::CreationStartOver)
+        } else {
+            "Back"
+        }
+    }
+
+    pub fn creation_retry_lost(&mut self, message: &str) {
+        self.creation_uncertain(false, message);
+        self.creation_conflict = true;
+    }
+
     fn workspace_action_label(&self) -> &'static str {
         if self.screen == Screen::Finishing {
             "Finishing..."
         } else if self.creation_conflict {
             koru_i18n::t(self.language, koru_i18n::Key::ProfileCreationManage)
+        } else if let Some(required) = self.creation_uncertain {
+            koru_i18n::t(
+                self.language,
+                if required {
+                    koru_i18n::Key::CreationRetry
+                } else {
+                    koru_i18n::Key::TryAgain
+                },
+            )
         } else {
             "Create workspace"
         }
@@ -1041,6 +1177,7 @@ impl OnboardingView {
                 self.owner_name.drag(&mut self.engine, owner, x)
                     | self.profile_name.drag(&mut self.engine, profile, x)
             }
+            Screen::Workspace if self.creation_uncertain.is_some() => false,
             Screen::Workspace => {
                 let field = self.workspace_name_rect();
                 self.workspace_name.drag(&mut self.engine, field, x)
@@ -1186,7 +1323,7 @@ impl OnboardingView {
                     None
                 }
             }
-            Screen::Workspace => {
+            Screen::Workspace if self.creation_uncertain.is_none() => {
                 let field = self.workspace_name_rect();
                 self.workspace_name
                     .click(&mut self.engine, field, x, y)
@@ -1825,6 +1962,8 @@ impl OnboardingView {
                 }
                 controls
             }
+            Screen::Workspace if self.creation_saved => vec![Hit::Primary],
+            Screen::Workspace if self.creation_uncertain.is_some() => vec![Hit::Primary, Hit::Back],
             Screen::Workspace => {
                 let mut controls = vec![Hit::Name, Hit::WorkspaceAppearance];
                 if !self.workspace_name_edited {
@@ -1841,6 +1980,32 @@ impl OnboardingView {
     }
 
     fn activate(&mut self, hit: Hit) {
+        self.busy_notice = None;
+        if self.creation_uncertain.is_some() && self.screen == Screen::Workspace {
+            match hit {
+                // A saved Profile is never started over.
+                Hit::Back if self.creation_saved => {}
+                Hit::Primary => {
+                    self.pending = Some(if self.creation_conflict {
+                        Action::ManageProfiles
+                    } else {
+                        Action::RetryLocalProfile(self.local_creation_id)
+                    });
+                    self.screen = Screen::Finishing;
+                }
+                Hit::Back => {
+                    self.creation_uncertain = None;
+                    self.submitted_action = None;
+                    self.creation_conflict = false;
+                    self.local_creation_id = koru_core::ProfileId::new();
+                    self.error = None;
+                    self.screen = Screen::Profile;
+                    self.focus = 0;
+                }
+                _ => {}
+            }
+            return;
+        }
         // A build with no Koru Cloud never offers these, and nothing reaches
         // them by another route either: no sign-in starts, so nothing is sent.
         if self.screen == Screen::Entry
@@ -2004,6 +2169,7 @@ impl OnboardingView {
                     profile_color: self.profile_color.clone(),
                     connect_account: self.connect_account,
                 });
+                self.submitted_action = self.pending.clone().map(Box::new);
             }
             _ => {}
         }
@@ -2112,6 +2278,16 @@ impl OnboardingView {
         self.selection_hit(x, y)
     }
     fn workspace_hit(&mut self, x: f32, y: f32) -> Option<Hit> {
+        if self.creation_uncertain.is_some() {
+            let (primary, back) = self.form_action_buttons(self.workspace_action_label());
+            return if primary.contains(x, y) {
+                Some(Hit::Primary)
+            } else if back.contains(x, y) && !self.creation_saved {
+                Some(Hit::Back)
+            } else {
+                None
+            };
+        }
         if self.workspace_icon_rect().contains(x, y) {
             return Some(Hit::WorkspaceAppearance);
         }
@@ -2196,7 +2372,13 @@ impl OnboardingView {
 
     fn form_action_buttons(&mut self, primary_label: &str) -> (Rect, Rect) {
         let primary = self.button(primary_label, 64.0);
-        let back_w = ActionButton::new("Back", ActionStyle::Ghost, None).width(&mut self.engine);
+        let back_label = if self.screen == Screen::Workspace {
+            self.workspace_back_label()
+        } else {
+            "Back"
+        };
+        let back_w =
+            ActionButton::new(back_label, ActionStyle::Ghost, None).width(&mut self.engine);
         let back = Rect::new(
             primary.x + primary.w + BUTTON_GAP,
             primary.y,
@@ -3056,7 +3238,7 @@ impl OnboardingView {
         for (index, template) in TEMPLATES.iter().enumerate() {
             let rect = self.card_rect(index, metrics);
             let selected = self.template == Some(index);
-            let enabled = !self.workspace_name_edited;
+            let enabled = !self.workspace_name_edited && self.creation_uncertain.is_none();
             let _card = inspect::scope(
                 "TemplateCard",
                 "container",
@@ -3177,6 +3359,7 @@ impl OnboardingView {
             }
         }
         let field = self.workspace_name_rect();
+        let field_focused = self.controls().get(self.focus) == Some(&Hit::Name);
         {
             let _name_field = inspect::scope(
                 "WorkspaceNameField",
@@ -3185,32 +3368,43 @@ impl OnboardingView {
                 scene::rect(field.x, field.y, field.w, field.h),
                 |record| {
                     record.property("control", "TextInput", "koru_ui::text_input");
-                    record.property("focused", self.focus == 0, "view state");
+                    record.property("focused", field_focused, "view state");
+                    record.property("enabled", self.creation_uncertain.is_none(), "view state");
                 },
             );
-            let caret_on = self.caret_on();
+            let caret_on = field_focused && self.caret_on();
+            let mut style = InputStyle::form(field_focused).caret_shown(caret_on);
+            if self.creation_uncertain.is_some() {
+                style.border = Some(p.panel_border);
+            }
             self.workspace_name.draw(
                 canvas,
                 root,
                 &mut self.engine,
                 field,
-                InputStyle::form(self.focus == 0).caret_shown(caret_on),
+                style,
                 Some("Workspace name"),
-                self.focus == 0,
+                field_focused,
             );
         }
-        if let Some(error) = self.error.as_deref() {
-            draw_text(
-                &mut self.engine,
-                canvas,
+        // One rectangle for paint, wrap and the accessibility status: it sits
+        // a button gap above the action row and wraps to the content width.
+        if let Some(rect) = self.workspace_notice_rect() {
+            let text = self.workspace_notice().unwrap_or_default().to_owned();
+            let _notice = inspect::scope(
+                "WorkspaceNotice",
+                "component",
                 root,
-                error,
-                c.x,
-                c.y + c.h - 150.0,
-                theme::role::meta(),
-                "theme::role::meta()",
-                p.notice_fg,
+                scene::rect(rect.x, rect.y, rect.w, rect.h),
+                |record| {
+                    record.property("role", "theme::role::meta()", "workspace_notice_rect");
+                    record.property("uncertain", self.creation_uncertain.is_some(), "view state");
+                },
             );
+            let layout = self
+                .engine
+                .simple_layout_wrapped(&text, theme::role::meta(), rect.w);
+            scene::draw_layout(canvas, root, &layout, rect.x, rect.y, Some(p.notice_fg));
         }
         let label = self.workspace_action_label();
         let (primary, back) = self.form_action_buttons(label);
@@ -3227,8 +3421,8 @@ impl OnboardingView {
             controls.get(self.focus) == Some(&Hit::Primary),
             complete,
         );
-        if self.screen != Screen::Finishing {
-            ActionButton::new("Back", ActionStyle::Ghost, None).draw_focused(
+        if self.screen != Screen::Finishing && !self.creation_saved {
+            ActionButton::new(self.workspace_back_label(), ActionStyle::Ghost, None).draw_focused(
                 canvas,
                 root,
                 &mut self.engine,

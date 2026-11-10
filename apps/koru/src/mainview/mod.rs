@@ -7125,7 +7125,8 @@ impl MainView {
                     koru_workspace_host::ErrorAction::Reveal(dir) => {
                         self.ask_pane(PaneRequest::RevealPath(dir))
                     }
-                    koru_workspace_host::ErrorAction::Retry(req) => self.ask_pane(req),
+                    koru_workspace_host::ErrorAction::Retry(req)
+                    | koru_workspace_host::ErrorAction::StartAnother(req) => self.ask_pane(req),
                 }
             }
         }
@@ -13563,18 +13564,67 @@ impl View for MainView {
         changed | self.drain_manage_profiles_request()
     }
 
-    fn connected_profile_creation_failed(&mut self, message: &str) -> bool {
+    fn holds_profile_creation(&mut self, profile: ProfileId) -> bool {
+        self.each_tab_mut(|tab| match &tab.view {
+            TabView::Manage(view) => view.controller().holds_profile_creation(profile),
+            _ => false,
+        })
+    }
+
+    // Each creation callback names the form's proposed Profile; only the
+    // Manage tab whose form proposed it reacts.
+    fn connected_profile_creation_uncertain(
+        &mut self,
+        profile: ProfileId,
+        required: bool,
+        message: &str,
+    ) -> bool {
+        self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::Manage(view) => view
+                .delegate(|c| c.connected_profile_creation_uncertain(profile, required, message)),
+            _ => false,
+        })
+    }
+
+    fn connected_profile_creation_retry_lost(&mut self, profile: ProfileId, message: &str) -> bool {
         self.each_tab_mut(|tab| match &mut tab.view {
             TabView::Manage(view) => {
-                view.delegate(|c| c.connected_profile_creation_failed(message))
+                view.delegate(|c| c.connected_profile_creation_retry_lost(profile, message))
             }
             _ => false,
         })
     }
 
-    fn connected_profile_creation_conflict(&mut self) -> bool {
+    fn connected_profile_creation_failed(&mut self, profile: ProfileId, message: &str) -> bool {
         self.each_tab_mut(|tab| match &mut tab.view {
-            TabView::Manage(view) => view.delegate(|c| c.connected_profile_creation_conflict()),
+            TabView::Manage(view) => {
+                view.delegate(|c| c.connected_profile_creation_failed(profile, message))
+            }
+            _ => false,
+        })
+    }
+
+    fn connected_profile_creation_conflict(&mut self, profile: ProfileId) -> bool {
+        self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::Manage(view) => {
+                view.delegate(|c| c.connected_profile_creation_conflict(profile))
+            }
+            _ => false,
+        })
+    }
+
+    fn connected_profile_creation_saved(&mut self, profile: ProfileId) -> bool {
+        self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::Manage(view) => view.delegate(|c| c.connected_profile_creation_saved(profile)),
+            _ => false,
+        })
+    }
+
+    fn connected_profile_creation_busy(&mut self, profile: ProfileId, message: &str) -> bool {
+        self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::Manage(view) => {
+                view.delegate(|c| c.connected_profile_creation_busy(profile, message))
+            }
             _ => false,
         })
     }
@@ -13583,16 +13633,19 @@ impl View for MainView {
         self.open_manage(crate::manage::Page::Profile(profile))
     }
 
-    fn create_profile_with_workspace(
+    fn prompt_workspace_creation(&mut self, owner: ProfileId) -> bool {
+        self.new_workspace_for(owner);
+        true
+    }
+
+    fn submit_creation(
         &mut self,
-        request: koru_api_client::CreateProfileWithWorkspace,
-        reply: std::sync::mpsc::Sender<
-            koru_store_core::errors::Result<koru_api_client::CreatedProfile>,
-        >,
+        request: koru_api_client::creation::Request,
+        reply: std::sync::mpsc::Sender<koru_api_client::creation::Outcome>,
     ) -> bool {
         self.workspace_controller
             .borrow_mut()
-            .create_profile(request, reply);
+            .create(request, reply);
         self.arm_workspaces_poll();
         true
     }

@@ -67,6 +67,25 @@ impl Row {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 #[repr(usize)]
 pub enum Key {
+    CreationRetryLost,
+    CreationFailed,
+    CreationBeforePost,
+    CreationUncertain,
+    CreationLegacyUncertain,
+    CreationProfileLegacyUncertain,
+    CreationSaved,
+    CreationStartAnother,
+    CreationStartOver,
+    CreationRetry,
+    CreationProfileSaved,
+    CreationBusy,
+    CreationInProgressTitle,
+    CreationInProgress,
+    CreationSavedInProfile,
+    CreationNotStartedTitle,
+    CreationProfileOpening,
+    CreationSavedTitle,
+    CreationRetryGone,
     // ------------------------------------------------------------- shared
     Language,
     Back,
@@ -3174,7 +3193,26 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2217] = [
+    pub const ALL: [Key; 2236] = [
+        Key::CreationRetryLost,
+        Key::CreationFailed,
+        Key::CreationBeforePost,
+        Key::CreationUncertain,
+        Key::CreationLegacyUncertain,
+        Key::CreationProfileLegacyUncertain,
+        Key::CreationSaved,
+        Key::CreationStartAnother,
+        Key::CreationStartOver,
+        Key::CreationRetry,
+        Key::CreationProfileSaved,
+        Key::CreationBusy,
+        Key::CreationInProgressTitle,
+        Key::CreationInProgress,
+        Key::CreationSavedInProfile,
+        Key::CreationNotStartedTitle,
+        Key::CreationProfileOpening,
+        Key::CreationSavedTitle,
+        Key::CreationRetryGone,
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -5405,6 +5443,25 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
 /// The table.
 #[rustfmt::skip]
 pub const ROWS: &[Row] = &[
+    Row { key: Key::CreationRetryLost, en: "This creation can no longer be retried here. Check Profiles and workspaces. Start over may create another.", es: "Esta creación ya no puede reintentarse aquí. Revisa los perfiles y espacios. Empezar de nuevo puede crear otro.", pt_br: "Esta criação não pode mais ser repetida aqui. Verifique perfis e espaços. Recomeçar pode criar outro.", de: "Diese Erstellung kann hier nicht mehr wiederholt werden. Prüfe Profile und Arbeitsbereiche. Neu beginnen kann weitere erstellen.", fr: "Cette création ne peut plus être réessayée ici. Vérifiez les profils et espaces. Recommencer peut en créer d’autres.", ar: "لم يعد بالإمكان إعادة محاولة هذا الإنشاء هنا. تحقق من الملفات ومساحات العمل. قد ينشئ البدء من جديد نتيجة أخرى.", zh_hans: "无法在此重试这次创建。请检查个人资料和工作区。重新开始可能创建额外结果。", ja: "この作成はここで再試行できません。プロフィールとワークスペースを確認してください。やり直すと追加される場合があります。" },
+    Row { key: Key::CreationFailed, en: "Couldn't confirm creation", es: "No se pudo confirmar la creación", pt_br: "Não foi possível confirmar a criação", de: "Erstellung nicht bestätigt", fr: "Création non confirmée", ar: "تعذّر تأكيد الإنشاء", zh_hans: "无法确认创建结果", ja: "作成を確認できませんでした" },
+    Row { key: Key::CreationBeforePost, en: "Creation has not been submitted. You can try again or start another creation.", es: "La creación no se ha enviado. Puedes reintentarlo o iniciar otra.", pt_br: "A criação não foi enviada. Tente novamente ou inicie outra.", de: "Die Erstellung wurde nicht gesendet. Versuche es erneut oder beginne neu.", fr: "La création n’a pas été envoyée. Réessayez ou recommencez.", ar: "لم يُرسل طلب الإنشاء. يمكنك المحاولة مجددًا أو البدء من جديد.", zh_hans: "尚未提交创建请求。可以重试或重新开始。", ja: "作成は送信されていません。再試行するか、別の作成を開始できます。" },
+    Row { key: Key::CreationUncertain, en: "Creation may already have succeeded. Retry checks the same creation request. Starting over may leave the earlier result saved.", es: "La creación puede haberse completado. Reintentar comprueba la misma solicitud. Empezar de nuevo puede dejar el resultado anterior guardado.", pt_br: "A criação pode ter sido concluída. Tentar novamente verifica a mesma solicitação. Recomeçar pode manter o resultado anterior salvo.", de: "Die Erstellung könnte erfolgreich gewesen sein. Erneut versuchen prüft dieselbe Anfrage. Beim Neustart bleibt das frühere Ergebnis möglicherweise gespeichert.", fr: "La création a peut-être réussi. Réessayer vérifie la même demande. Recommencer peut conserver le résultat précédent.", ar: "ربما نجح الإنشاء بالفعل. إعادة المحاولة تتحقق من الطلب نفسه. قد تبقى النتيجة السابقة محفوظة عند البدء من جديد.", zh_hans: "创建可能已成功。重试会检查同一请求。重新开始可能会保留先前的创建结果。", ja: "作成は既に成功している可能性があります。再試行は同じ作成要求を確認します。やり直すと前の結果が残る場合があります。" },
+    Row { key: Key::CreationLegacyUncertain, en: "The workspace may already be saved. Check your workspaces. Starting another creation may create an additional workspace.", es: "El espacio puede estar guardado. Revisa tus espacios de trabajo. Iniciar otra creación puede crear uno adicional.", pt_br: "O espaço pode estar salvo. Verifique seus espaços de trabalho. Iniciar outra criação pode criar mais um.", de: "Der Arbeitsbereich könnte gespeichert sein. Prüfe deine Arbeitsbereiche. Eine weitere Erstellung kann einen zusätzlichen Arbeitsbereich erstellen.", fr: "L’espace est peut-être enregistré. Vérifiez vos espaces de travail. Une autre création peut ajouter un espace supplémentaire.", ar: "قد تكون مساحة العمل محفوظة. تحقق من مساحات العمل. قد يؤدي إنشاء آخر إلى مساحة إضافية.", zh_hans: "工作区可能已保存。请检查工作区。另一次创建可能会添加额外工作区。", ja: "ワークスペースは保存済みの可能性があります。一覧を確認してください。別の作成を始めると追加される場合があります。" },
+    Row { key: Key::CreationProfileLegacyUncertain, en: "The Profile may already exist. Try Again looks for the submitted Profile, but may not find the original workspace. Start over may create another Profile.", es: "El perfil puede existir. Reintentar busca el perfil enviado, pero puede no encontrar el espacio original. Empezar de nuevo puede crear otro perfil.", pt_br: "O perfil pode existir. Tentar novamente busca o perfil enviado, mas pode não achar o espaço original. Recomeçar pode criar outro perfil.", de: "Das Profil könnte existieren. Erneut versuchen sucht das eingereichte Profil, findet aber möglicherweise nicht den ursprünglichen Arbeitsbereich. Neu beginnen kann ein weiteres Profil erstellen.", fr: "Le profil existe peut-être. Réessayer recherche ce profil, sans garantir l’espace initial. Recommencer peut créer un autre profil.", ar: "قد يكون الملف الشخصي موجودًا. تبحث إعادة المحاولة عن الملف المرسل، وقد لا تجد مساحة العمل الأصلية. قد ينشئ البدء من جديد ملفًا آخر.", zh_hans: "个人资料可能已存在。重试会查找已提交的个人资料，但可能找不到原工作区。重新开始可能创建另一个个人资料。", ja: "プロフィールは既に存在する可能性があります。再試行で送信済みのプロフィールを探しますが、元のワークスペースが見つからない場合があります。やり直すと別のプロフィールが作成される場合があります。" },
+    Row { key: Key::CreationSaved, en: "The workspace was saved, but Koru could not open it. Open it from your workspaces.", es: "El espacio se guardó, pero Koru no pudo abrirlo. Ábrelo desde tus espacios de trabajo.", pt_br: "O espaço foi salvo, mas o Koru não conseguiu abri-lo. Abra-o na lista de espaços de trabalho.", de: "Der Arbeitsbereich wurde gespeichert, konnte aber nicht geöffnet werden. Öffne ihn aus deinen Arbeitsbereichen.", fr: "L’espace a été enregistré, mais Koru n’a pas pu l’ouvrir. Ouvrez-le depuis vos espaces de travail.", ar: "حُفظت مساحة العمل، لكن تعذّر على Koru فتحها. افتحها من مساحات العمل.", zh_hans: "工作区已保存，但 Koru 无法打开。请从工作区列表中打开。", ja: "ワークスペースは保存されましたが、開けませんでした。一覧から開いてください。" },
+    Row { key: Key::CreationStartAnother, en: "Start another creation", es: "Iniciar otra creación", pt_br: "Iniciar outra criação", de: "Weitere Erstellung starten", fr: "Commencer une autre création", ar: "بدء إنشاء آخر", zh_hans: "开始另一次创建", ja: "別の作成を開始" },
+    Row { key: Key::CreationStartOver, en: "Start over", es: "Empezar de nuevo", pt_br: "Recomeçar", de: "Neu beginnen", fr: "Recommencer", ar: "البدء من جديد", zh_hans: "重新开始", ja: "最初からやり直す" },
+    Row { key: Key::CreationRetry, en: "Retry this creation", es: "Reintentar esta creación", pt_br: "Tentar esta criação novamente", de: "Diese Erstellung erneut versuchen", fr: "Réessayer cette création", ar: "إعادة محاولة هذا الإنشاء", zh_hans: "重试此次创建", ja: "この作成を再試行" },
+    Row { key: Key::CreationProfileSaved, en: "The Profile was saved and is listed with your other Profiles.", es: "El perfil se guardó y aparece junto a tus otros perfiles.", pt_br: "O perfil foi salvo e aparece junto aos seus outros perfis.", de: "Das Profil wurde gespeichert und steht bei deinen anderen Profilen.", fr: "Le profil a été enregistré et figure parmi vos autres profils.", ar: "تم حفظ الملف الشخصي ويظهر مع ملفاتك الشخصية الأخرى.", zh_hans: "个人资料已保存，并已列在你的其他个人资料中。", ja: "プロフィールは保存され、ほかのプロフィールと一緒に一覧に表示されています。" },
+    Row { key: Key::CreationBusy, en: "Another creation is still in progress. Try again when it has finished.", es: "Otra creación sigue en curso. Inténtalo de nuevo cuando termine.", pt_br: "Outra criação ainda está em andamento. Tente novamente quando ela terminar.", de: "Eine andere Erstellung läuft noch. Versuche es erneut, wenn sie fertig ist.", fr: "Une autre création est encore en cours. Réessayez lorsqu’elle sera terminée.", ar: "لا يزال إنشاء آخر قيد التنفيذ. حاول مرة أخرى عند انتهائه.", zh_hans: "另一项创建仍在进行中。完成后再试一次。", ja: "別の作成がまだ進行中です。完了してから再試行してください。" },
+    Row { key: Key::CreationInProgressTitle, en: "Workspace still being created", es: "El espacio de trabajo aún se está creando", pt_br: "O espaço de trabalho ainda está sendo criado", de: "Arbeitsbereich wird noch erstellt", fr: "Espace de travail en cours de création", ar: "لا تزال مساحة العمل قيد الإنشاء", zh_hans: "工作区仍在创建中", ja: "ワークスペースを作成中です" },
+    Row { key: Key::CreationInProgress, en: "Koru is still creating the workspace you asked for. Nothing else was started.", es: "Koru sigue creando el espacio de trabajo que pediste. No se inició nada más.", pt_br: "O Koru ainda está criando o espaço de trabalho que você pediu. Nada mais foi iniciado.", de: "Koru erstellt den angeforderten Arbeitsbereich noch. Sonst wurde nichts gestartet.", fr: "Koru crée encore l’espace de travail demandé. Rien d’autre n’a été lancé.", ar: "لا يزال Koru ينشئ مساحة العمل التي طلبتها. لم يبدأ أي شيء آخر.", zh_hans: "Koru 仍在创建你请求的工作区。未开始其他操作。", ja: "Koru は依頼されたワークスペースをまだ作成中です。ほかには何も開始されていません。" },
+    Row { key: Key::CreationSavedInProfile, en: "The workspace was saved in its Profile, but Koru could not switch to that Profile. Open the Profile to find the workspace.", es: "El espacio de trabajo se guardó en su perfil, pero Koru no pudo cambiar a ese perfil. Abre el perfil para encontrar el espacio de trabajo.", pt_br: "O espaço de trabalho foi salvo no perfil dele, mas o Koru não conseguiu mudar para esse perfil. Abra o perfil para encontrar o espaço de trabalho.", de: "Der Arbeitsbereich wurde in seinem Profil gespeichert, aber Koru konnte nicht zu diesem Profil wechseln. Öffne das Profil, um den Arbeitsbereich zu finden.", fr: "L’espace de travail a été enregistré dans son profil, mais Koru n’a pas pu passer à ce profil. Ouvrez le profil pour trouver l’espace de travail.", ar: "حُفظت مساحة العمل في ملفها الشخصي، لكن تعذّر على Koru التبديل إلى ذلك الملف. افتح الملف الشخصي للعثور على مساحة العمل.", zh_hans: "工作区已保存在其个人资料中，但 Koru 无法切换到该个人资料。请打开该个人资料以找到工作区。", ja: "ワークスペースはそのプロフィールに保存されましたが、Koru はそのプロフィールに切り替えられませんでした。プロフィールを開いてワークスペースを確認してください。" },
+    Row { key: Key::CreationNotStartedTitle, en: "Workspace not created", es: "No se creó el espacio de trabajo", pt_br: "O espaço de trabalho não foi criado", de: "Arbeitsbereich nicht erstellt", fr: "Espace de travail non créé", ar: "لم يتم إنشاء مساحة العمل", zh_hans: "未创建工作区", ja: "ワークスペースは作成されていません" },
+    Row { key: Key::CreationProfileOpening, en: "A Profile is still opening, so nothing was created. Try again when it has opened.", es: "Todavía se está abriendo un perfil, así que no se creó nada. Inténtalo de nuevo cuando se haya abierto.", pt_br: "Um perfil ainda está abrindo, então nada foi criado. Tente novamente quando ele abrir.", de: "Ein Profil wird noch geöffnet, daher wurde nichts erstellt. Versuche es erneut, wenn es geöffnet ist.", fr: "Un profil est encore en cours d’ouverture, rien n’a donc été créé. Réessayez une fois qu’il sera ouvert.", ar: "لا يزال ملف شخصي قيد الفتح، لذا لم يُنشأ أي شيء. حاول مرة أخرى بعد فتحه.", zh_hans: "个人资料仍在打开，因此未创建任何内容。打开后再试一次。", ja: "プロフィールをまだ開いているため、何も作成されていません。開いてから再試行してください。" },
+    Row { key: Key::CreationSavedTitle, en: "Workspace saved", es: "Espacio de trabajo guardado", pt_br: "Espaço de trabalho salvo", de: "Arbeitsbereich gespeichert", fr: "Espace de travail enregistré", ar: "تم حفظ مساحة العمل", zh_hans: "工作区已保存", ja: "ワークスペースを保存しました" },
+    Row { key: Key::CreationRetryGone, en: "This creation can no longer be retried here. Check your workspaces before you create another.", es: "Esta creación ya no puede reintentarse aquí. Revisa tus espacios de trabajo antes de crear otro.", pt_br: "Esta criação não pode mais ser repetida aqui. Verifique seus espaços de trabalho antes de criar outro.", de: "Diese Erstellung kann hier nicht mehr wiederholt werden. Prüfe deine Arbeitsbereiche, bevor du einen weiteren erstellst.", fr: "Cette création ne peut plus être réessayée ici. Vérifiez vos espaces de travail avant d’en créer un autre.", ar: "لم يعد بالإمكان إعادة محاولة هذا الإنشاء هنا. تحقق من مساحات العمل قبل إنشاء مساحة أخرى.", zh_hans: "无法在此重试这次创建。创建其他工作区前，请先检查你的工作区。", ja: "この作成はここで再試行できません。別のワークスペースを作成する前に、ワークスペースを確認してください。" },
     // --------------------------------------------------------------- shared
     Row {
         key: Key::Language,

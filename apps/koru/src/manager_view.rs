@@ -1254,17 +1254,71 @@ impl View for ManagerView {
         }
     }
 
-    fn connected_profile_creation_failed(&mut self, message: &str) -> bool {
+    fn holds_profile_creation(&mut self, profile: koru_core::ProfileId) -> bool {
         match self {
-            Self::Container(c) => c.connected_profile_creation_failed(message),
+            Self::Container(c) => c.holds_profile_creation(profile),
             Self::Document(_) => false,
         }
     }
 
-    fn connected_profile_creation_conflict(&mut self) -> bool {
+    fn connected_profile_creation_uncertain(
+        &mut self,
+        profile: koru_core::ProfileId,
+        required: bool,
+        message: &str,
+    ) -> bool {
         match self {
-            Self::Container(c) => c.connected_profile_creation_conflict(),
-            _ => false,
+            Self::Container(c) => {
+                c.connected_profile_creation_uncertain(profile, required, message)
+            }
+            Self::Document(_) => false,
+        }
+    }
+
+    fn connected_profile_creation_retry_lost(
+        &mut self,
+        profile: koru_core::ProfileId,
+        message: &str,
+    ) -> bool {
+        match self {
+            Self::Container(c) => c.connected_profile_creation_retry_lost(profile, message),
+            Self::Document(_) => false,
+        }
+    }
+
+    fn connected_profile_creation_failed(
+        &mut self,
+        profile: koru_core::ProfileId,
+        message: &str,
+    ) -> bool {
+        match self {
+            Self::Container(c) => c.connected_profile_creation_failed(profile, message),
+            Self::Document(_) => false,
+        }
+    }
+
+    fn connected_profile_creation_conflict(&mut self, profile: koru_core::ProfileId) -> bool {
+        match self {
+            Self::Container(c) => c.connected_profile_creation_conflict(profile),
+            Self::Document(_) => false,
+        }
+    }
+
+    fn connected_profile_creation_saved(&mut self, profile: koru_core::ProfileId) -> bool {
+        match self {
+            Self::Container(c) => c.connected_profile_creation_saved(profile),
+            Self::Document(_) => false,
+        }
+    }
+
+    fn connected_profile_creation_busy(
+        &mut self,
+        profile: koru_core::ProfileId,
+        message: &str,
+    ) -> bool {
+        match self {
+            Self::Container(c) => c.connected_profile_creation_busy(profile, message),
+            Self::Document(_) => false,
         }
     }
 
@@ -1275,16 +1329,32 @@ impl View for ManagerView {
         }
     }
 
-    fn create_profile_with_workspace(
+    fn prompt_workspace_creation(&mut self, owner: koru_core::ProfileId) -> bool {
+        match self {
+            Self::Container(c) => c.prompt_workspace_creation(owner),
+            Self::Document(_) => false,
+        }
+    }
+
+    fn submit_creation(
         &mut self,
-        request: koru_api_client::CreateProfileWithWorkspace,
-        reply: std::sync::mpsc::Sender<
-            koru_store_core::errors::Result<koru_api_client::CreatedProfile>,
-        >,
+        request: koru_api_client::creation::Request,
+        reply: std::sync::mpsc::Sender<koru_api_client::creation::Outcome>,
     ) -> bool {
         match self {
-            Self::Container(c) => c.create_profile_with_workspace(request, reply),
-            Self::Document(_) => false,
+            Self::Container(c) => c.submit_creation(request, reply),
+            // No worker here: answer at once that nothing was submitted, so
+            // the request stays editable rather than reading as uncertain.
+            Self::Document(_) => {
+                let _ = reply.send(request.failed(
+                    false,
+                    koru_store_core::Error::new(
+                        koru_store_core::Code::StorageFailed,
+                        "this window does not support creation",
+                    ),
+                ));
+                false
+            }
         }
     }
 
