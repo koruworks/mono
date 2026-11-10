@@ -447,6 +447,7 @@ impl MainView {
     /// Everything the window publishes **except** the document body.
     fn revise_chrome(&self, rev: &mut Revision) {
         self.directory_modal_revision(rev);
+        self.local_search_revision(rev);
         if let Some(file) = self.tabs().active_tab().notepad_view() {
             file.revise_accessibility(rev);
         }
@@ -568,6 +569,9 @@ impl MainView {
             return false;
         }
         if self.directory_modal_action(target, action) {
+            return true;
+        }
+        if self.local_search_action(target, action) {
             return true;
         }
         if self.profile_wait_action(target, action) {

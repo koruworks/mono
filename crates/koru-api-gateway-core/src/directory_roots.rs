@@ -17,6 +17,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::sync::Arc;
 
 mod catalog;
+pub mod search;
 #[cfg(test)]
 mod tests;
 pub(crate) use catalog::{ROUTES, extend_openapi};
@@ -38,9 +39,41 @@ impl DirectoryError {
 }
 pub type DirectoryResult<T> = Result<T, DirectoryError>;
 
+/// Internal background-read observation, never part of the public wire model.
+/// Revision identifies held-file metadata; it is not the editor save baseline.
+#[derive(Clone, Debug)]
+pub struct DirectoryIndexFile {
+    pub bytes: Vec<u8>,
+    pub revision: String,
+}
+
 /// Synchronous native work is always called on a blocking worker, never a UI
 /// or async reactor thread. Tests provide an in-memory implementation.
 pub trait DirectoryFs: Send + Sync {
+    /// Background indexing uses its own byte budget, with no editor layout or
+    /// line limit. None means name-only indexing (binary/unsupported/too large).
+    fn read_index_text(
+        &self,
+        _root: &DirectoryRoot,
+        _relative: &DirectoryPath,
+    ) -> DirectoryResult<Option<DirectoryIndexFile>> {
+        Err(DirectoryError::new(
+            "capability_unavailable",
+            "Background text indexing is unavailable on this host",
+        ))
+    }
+    /// Recheck an indexed body through metadata only, without opening its data
+    /// stream or hydrating an unavailable placeholder.
+    fn index_revision(
+        &self,
+        _root: &DirectoryRoot,
+        _relative: &DirectoryPath,
+    ) -> DirectoryResult<String> {
+        Err(DirectoryError::new(
+            "capability_unavailable",
+            "Index metadata checks are unavailable on this host",
+        ))
+    }
     fn check_file(
         &self,
         _root: &DirectoryRoot,
@@ -108,6 +141,9 @@ pub(crate) fn router() -> Router<Arc<GatewayState>> {
         .route("/v1/directory-roots/save-file", post(save_file))
         .route("/v1/directory-roots/copy-file", post(copy_file))
         .route("/v1/directory-roots/external-path", post(external_path))
+        .route("/v1/directory-roots/search", post(search::query))
+        .route("/v1/directory-roots/refresh", post(search::refresh))
+        .route("/v1/directory-roots/index-stats", post(search::stats))
 }
 
 fn gate(
@@ -193,7 +229,16 @@ async fn save_file(
         Ok(root) => root,
         Err(error) => return error,
     };
-    blocking(move || port.save_file(&root, &request)).await
+    let index = state.directory_search.get().cloned();
+    let lookup = search::lookup(&state, &principal);
+    blocking(move || {
+        let result = port.save_file(&root, &request)?;
+        if let Some(index) = index {
+            index.observe(root, vec![request.target.relative], lookup);
+        }
+        Ok(result)
+    })
+    .await
 }
 
 async fn copy_file(
@@ -209,7 +254,16 @@ async fn copy_file(
         Ok(root) => root,
         Err(error) => return error,
     };
-    blocking(move || port.copy_file(&root, &request)).await
+    let index = state.directory_search.get().cloned();
+    let lookup = search::lookup(&state, &principal);
+    blocking(move || {
+        let result = port.copy_file(&root, &request)?;
+        if let Some(index) = index {
+            index.observe(root, vec![request.target.relative], lookup);
+        }
+        Ok(result)
+    })
+    .await
 }
 
 async fn store<T: DeserializeOwned>(
@@ -293,7 +347,10 @@ async fn list(
         return error;
     }
     match snapshot(&state, &principal).await {
-        Ok(value) => Json(value).into_response(),
+        Ok(value) => {
+            search::reconcile(&state, &value).await;
+            Json(value).into_response()
+        }
         Err(error) => error,
     }
 }
@@ -338,7 +395,10 @@ async fn attach(
     )
     .await
     {
-        Ok(value) => Json(value).into_response(),
+        Ok(value) => {
+            search::reconcile(&state, &value).await;
+            Json(value).into_response()
+        }
         Err(error) => error,
     }
 }
@@ -360,7 +420,10 @@ async fn remove(
     )
     .await
     {
-        Ok(value) => Json(value).into_response(),
+        Ok(value) => {
+            search::reconcile(&state, &value).await;
+            Json(value).into_response()
+        }
         Err(error) => error,
     }
 }
@@ -412,7 +475,18 @@ async fn entries(
         Ok(root) => root,
         Err(error) => return error,
     };
-    blocking(move || port.entries(&root, &target.relative)).await
+    let index = state.directory_search.get().cloned();
+    let lookup = search::lookup(&state, &principal);
+    blocking(move || {
+        let listing = port.entries(&root, &target.relative)?;
+        if let Some(index) = index {
+            // The directory observation refreshes only its immediate children,
+            // matching the focus contract for expanded tree sections.
+            index.observe(root, vec![target.relative], lookup);
+        }
+        Ok(listing)
+    })
+    .await
 }
 async fn read_file(
     State(state): State<Arc<GatewayState>>,
@@ -427,7 +501,16 @@ async fn read_file(
         Ok(root) => root,
         Err(error) => return error,
     };
-    blocking(move || port.read_file(&root, &target.relative)).await
+    let index = state.directory_search.get().cloned();
+    let lookup = search::lookup(&state, &principal);
+    blocking(move || {
+        let result = port.read_file(&root, &target.relative);
+        if let Some(index) = index {
+            index.observe(root, vec![target.relative], lookup);
+        }
+        result
+    })
+    .await
 }
 
 async fn check_file(
@@ -443,7 +526,18 @@ async fn check_file(
         Ok(root) => root,
         Err(error) => return error,
     };
-    blocking(move || port.check_file(&root, &target.relative)).await
+    let index = state.directory_search.get().cloned();
+    let lookup = search::lookup(&state, &principal);
+    blocking(move || {
+        let result = port.check_file(&root, &target.relative);
+        if let Some(index) = index {
+            // Missing/excluded files must invalidate their old derived rows;
+            // the worker distinguishes absence from I/O unavailability.
+            index.observe(root, vec![target.relative], lookup);
+        }
+        result
+    })
+    .await
 }
 
 async fn external_path(

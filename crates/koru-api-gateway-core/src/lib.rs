@@ -1019,6 +1019,7 @@ pub struct GatewayState {
     /// `capability_unavailable` rather than 404 — the API exists.
     settings: std::sync::OnceLock<koru_settings::SettingsAuthority>,
     directory_fs: std::sync::OnceLock<Arc<dyn directory_roots::DirectoryFs>>,
+    directory_search: std::sync::OnceLock<Arc<dyn directory_roots::search::DirectorySearch>>,
     /// One internal-build-only, content-free hold of a named settings reply.
     /// The handler consumes it only after the authority has answered, so it
     /// can exercise an unknown transport outcome without moving the fault
@@ -1127,6 +1128,7 @@ impl GatewayState {
             confirmations: workspaces::Ledger::default(),
             settings: std::sync::OnceLock::new(),
             directory_fs: std::sync::OnceLock::new(),
+            directory_search: std::sync::OnceLock::new(),
             settings_write_fault: settings::SettingsWriteFault::default(),
             artifacts: std::sync::OnceLock::new(),
             delegate: std::sync::OnceLock::new(),
@@ -1162,6 +1164,14 @@ impl GatewayState {
     /// without this port cannot advertise or perform local directory access.
     pub fn set_directory_fs(&self, port: Arc<dyn directory_roots::DirectoryFs>) -> bool {
         self.directory_fs.set(port).is_ok()
+    }
+
+    /// Local derived index; failure to compose it never disables live files.
+    pub fn set_directory_search(
+        &self,
+        port: Arc<dyn directory_roots::search::DirectorySearch>,
+    ) -> bool {
+        self.directory_search.set(port).is_ok()
     }
 
     /// Hand the Artifact Store down once, before serving. Returns whether it
@@ -1324,6 +1334,9 @@ impl GatewayState {
         let mut capabilities = vec!["store".into(), "api-docs".into(), "asyncapi".into()];
         if self.directory_fs.get().is_some() {
             capabilities.push(koru_api_wire::directory_roots::CAPABILITY.into());
+            if self.directory_search.get().is_some() {
+                capabilities.push(koru_api_wire::directory_roots::SEARCH_CAPABILITY.into());
+            }
         }
         if self.events.is_some() {
             capabilities.push("events".into());

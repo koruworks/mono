@@ -9871,6 +9871,43 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     pane.window.request_redraw();
                 }
             }
+            PaneRequest::OpenDirectoryTarget {
+                workspace,
+                target,
+                kind,
+            } => {
+                let mut opened = false;
+                if self.runtime.live_workspace && self.runtime.current == workspace {
+                    let known: Vec<_> = self.panes.keys().map(|id| (*id, None)).collect();
+                    for id in landing_order(source, self.primary, &known, false) {
+                        let Some(pane) = self.panes.get_mut(&id) else {
+                            continue;
+                        };
+                        if pane
+                            .view
+                            .open_directory_target(workspace, target.clone(), kind)
+                        {
+                            pane.quarantine
+                                .suppress_all(self.down_keys.iter().copied(), Instant::now());
+                            self.foreground_pane(id);
+                            opened = true;
+                            break;
+                        }
+                    }
+                }
+                if !opened {
+                    self.report_and_foreground(
+                        source,
+                        ErrorReport::new(
+                            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::DirectoryError),
+                            koru_i18n::t(
+                                koru_i18n::current(),
+                                koru_i18n::Key::DirectoryUnavailable,
+                            ),
+                        ),
+                    );
+                }
+            }
             PaneRequest::ChooseDirectoryFileCopy { tab, request, name } => {
                 let title = koru_i18n::t(
                     koru_i18n::Lang::for_system(

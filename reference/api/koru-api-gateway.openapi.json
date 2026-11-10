@@ -4551,6 +4551,68 @@
         ],
         "type": "object"
       },
+      "DirectoryIndexPhase": {
+        "enum": [
+          "not_indexed",
+          "indexing",
+          "ready",
+          "unavailable",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "DirectoryIndexStats": {
+        "properties": {
+          "disk_bytes": {
+            "description": "Local cache plus any SQLite sidecars; observed off the UI thread.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "roots": {
+            "items": {
+              "$ref": "#/components/schemas/DirectoryIndexStatus"
+            },
+            "type": "array"
+          },
+          "rows": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows",
+          "disk_bytes",
+          "roots"
+        ],
+        "type": "object"
+      },
+      "DirectoryIndexStatus": {
+        "properties": {
+          "error": {
+            "nullable": true,
+            "type": "string"
+          },
+          "indexed_entries": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/DirectoryIndexPhase"
+          },
+          "root": {
+            "$ref": "#/components/schemas/DirectoryRootId"
+          }
+        },
+        "required": [
+          "root",
+          "phase",
+          "indexed_entries"
+        ],
+        "type": "object"
+      },
       "DirectoryListing": {
         "properties": {
           "entries": {
@@ -4564,6 +4626,13 @@
           "entries"
         ],
         "type": "object"
+      },
+      "DirectoryMatchedField": {
+        "enum": [
+          "name",
+          "contents"
+        ],
+        "type": "string"
       },
       "DirectoryPath": {
         "description": "A lossless OS path, including names which are not Unicode. This value is\ninstallation-local and must never enter a synchronized manifest or export.",
@@ -4739,6 +4808,96 @@
         ],
         "type": "object"
       },
+      "DirectorySearchHit": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DirectoryEntryKind"
+          },
+          "matched_field": {
+            "$ref": "#/components/schemas/DirectoryMatchedField"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path_label": {
+            "type": "string"
+          },
+          "root_label": {
+            "type": "string"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/DirectoryTarget"
+          }
+        },
+        "required": [
+          "target",
+          "name",
+          "kind",
+          "root_label",
+          "path_label",
+          "matched_field",
+          "snippet"
+        ],
+        "type": "object"
+      },
+      "DirectorySearchPage": {
+        "properties": {
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/DirectorySearchHit"
+            },
+            "type": "array"
+          },
+          "next_offset": {
+            "format": "uint32",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "roots": {
+            "items": {
+              "$ref": "#/components/schemas/DirectoryIndexStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hits",
+          "roots"
+        ],
+        "type": "object"
+      },
+      "DirectorySearchQuery": {
+        "properties": {
+          "limit": {
+            "default": 0,
+            "description": "Bounded by the gateway; zero uses the default page size.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query": {
+            "type": "string"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "workspace",
+          "query"
+        ],
+        "type": "object"
+      },
       "DirectoryTarget": {
         "properties": {
           "relative": {
@@ -4760,7 +4919,7 @@
             "$ref": "#/components/schemas/DirectoryFile"
           },
           "recovery_paths": {
-            "description": "Verified recovery bytes retained when cleanup could not finish.",
+            "description": "Original recovery files deliberately retained after Save, or candidates\nretained after an ambiguous native outcome. No automatic pruning.",
             "items": {
               "$ref": "#/components/schemas/DirectoryPath"
             },
@@ -10775,6 +10934,17 @@
           "id",
           "kind",
           "path"
+        ],
+        "type": "object"
+      },
+      "RefreshDirectories": {
+        "properties": {
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "workspace"
         ],
         "type": "object"
       },
@@ -26082,6 +26252,54 @@
         "summary": "Validate a local path for explicit Open in app"
       }
     },
+    "/v1/directory-roots/index-stats": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_index_stats",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshDirectories"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryIndexStats"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read"
+            ]
+          }
+        ],
+        "summary": "Read local index row count, cache bytes including sidecars, and scan progress"
+      }
+    },
     "/v1/directory-roots/read-file": {
       "post": {
         "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
@@ -26128,6 +26346,58 @@
           }
         ],
         "summary": "Read bounded UTF-8 text from an included file"
+      }
+    },
+    "/v1/directory-roots/refresh": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_refresh",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshDirectories"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DirectoryIndexStatus"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read",
+              "directory_roots.write"
+            ]
+          }
+        ],
+        "summary": "Queue a bounded background rescan; requires directory read and write access"
       }
     },
     "/v1/directory-roots/remove": {
@@ -26273,6 +26543,54 @@
           }
         ],
         "summary": "Save bounded text only against its unchanged disk baseline; requires directory read and write access"
+      }
+    },
+    "/v1/directory-roots/search": {
+      "post": {
+        "description": "Desktop-local only. Requires an explicitly requested scope and Agent-vouched first-party admission. Unavailable to ordinary MCP sessions, mobile and hosted gateways. Paths and file bytes do not enter native documents or synchronization.",
+        "operationId": "directory_roots_search",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectorySearchQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectorySearchPage"
+                }
+              }
+            },
+            "description": "Directory operation result"
+          },
+          "400": {
+            "description": "Invalid path or unsupported file"
+          },
+          "403": {
+            "description": "Required first-party directory scope is absent"
+          },
+          "409": {
+            "description": "Binding revision, overlap or root availability changed"
+          },
+          "503": {
+            "description": "Native directory capability or filesystem is unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "directory_roots.read"
+            ]
+          }
+        ],
+        "summary": "Search included local file names and supported text without exposing them to native AI or MCP search"
       }
     },
     "/v1/documents/{id}/location": {

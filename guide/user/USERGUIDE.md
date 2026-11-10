@@ -5798,6 +5798,34 @@ Explore view, with its own scrolling. It respects the folder's `.gitignore`
 rules and hides dot-prefixed files and folders. Linked folders are shown as
 links and open in their app instead of being expanded.
 
+Workspace search shows a separate **Local files** group with each result's
+folder and relative path. It searches included file and folder names, plus
+already-local UTF-8 text up to 5 MiB per file. Binary and larger files are found
+by name. Searching does not request downloads of cloud-only contents. These
+results stay on this device and are not added to AI mentions, MCP search or
+native document search history. Global search and native-only filters such as
+tags or Trash do not include this group.
+
+On Windows, supported Cloud Files folders are browsable when their folder
+contents are already available locally. If the folder itself still needs
+downloading or population, make it available in Explorer or your provider's
+app first. Koru can refuse both Open and Open in app until it can validate the
+containing folders. Opening an individual cloud-only file can request its
+download once those folders are available. Saving files with special cloud
+attributes currently requires their own app.
+
+Koru indexes a folder when it is opened and checks visible folders and open
+files on return. Use **Refresh** in Local files to rescan changes elsewhere in
+the tree. Indexing and incomplete-scan messages explain when results may be
+behind. An unavailable subfolder does not mean its unseen files were deleted;
+available observations can still appear. Removing a folder from the workspace
+removes its local search results without deleting its files. The local index is
+a disposable cache, separate from your documents.
+
+If another app changes or replaces a file, old content matches are hidden when
+Koru detects the changed file metadata. Its name can still be found; Refresh
+updates the indexed contents.
+
 UTF-8 text opens in a simple text editor, up to 64 KiB and 2,000 lines. Koru
 preserves the file's existing line endings and UTF-8 byte-order mark. Binary
 files, other encodings and larger files offer **Open in app**. Editing a local

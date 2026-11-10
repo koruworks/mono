@@ -25,6 +25,31 @@ Starting the isolated desktop from the harness records a pending observation,
 not a passing GUI journey. No probe copies real profiles or changes installed
 PATH, Explorer registration, or firewall permissions.
 
+`cargo run -p koru-api-gateway --example directory_index_probe -- --isolated-fixture`
+checks background text reads against fresh retained fixtures under
+`target/directory-index-probes`. It covers the independent 5 MiB indexing
+budget, UTF-8/BOM preservation, extensionless names, binary name-only behavior,
+changed ignore rules and metadata, and refused link traversal. Its JSON receipt
+reports read timings, not whole-index throughput. It does not create cloud
+placeholders or change provider configuration; no-hydration behavior still needs
+real-provider acceptance. Worker and index tests use fake filesystems and
+in-memory SQLite only.
+
+Reparse-classifier tests distinguish the sixteen documented Cloud Files tags
+from name-surrogate links and unknown tags for both files and folders. A
+recognized Cloud tag does not override offline/recall availability checks.
+These pure tests do not establish real-provider hydration behavior. Native
+read probes retain ordinary-file and symlink cases; they never create synthetic
+cloud placeholders or manipulate provider state.
+
+For the full local-search HTTP journey, build
+`cargo build -p koru-api-gateway --example directory_search_gateway_probe`, then
+run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev/directory-roots-acceptance.ps1 -Action SearchProbe`.
+The retained fixture covers permission denial, native search/history isolation,
+body budgets, ignore changes, a 10,000-file scan, concurrent queries, removal
+during scanning and rebuilding an empty cache. Reported query/scan timings do
+not establish desktop typing or real-provider acceptance.
+
 Windows installation integration has a separate opt-in native probe:
 `cargo run -p koru-url-scheme --example directory_integration_probe -- --isolated-fixture`.
 It remaps every key into a fresh retained `HKCU\Software\Koru\IntegrationProbes`

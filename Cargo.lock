@@ -5427,8 +5427,10 @@ dependencies = [
  "koru-events-server",
  "koru-ipc",
  "koru-network-bridge",
+ "koru-search",
  "koru-session-protocol",
  "koru-settings",
+ "koru-sqlite",
  "koru-store-server",
  "serde_json",
  "tempfile",
@@ -6771,6 +6773,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "unicode-normalization",
+ "uuid",
 ]
 
 [[package]]
@@ -6784,6 +6787,7 @@ dependencies = [
  "koru-draw",
  "koru-env",
  "koru-features",
+ "koru-i18n",
  "koru-keys",
  "koru-store-core",
  "koru-store-wire",

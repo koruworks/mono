@@ -2,6 +2,24 @@
 
 Generated from the route catalog. Do not edit.
 
+## POST `/v1/directory-roots/search`
+
+Search included local file names and supported text without exposing them to native AI or MCP search
+
+Requires explicitly requested `directory_roots.read` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
+## POST `/v1/directory-roots/refresh`
+
+Queue a bounded background rescan; requires directory read and write access
+
+Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
+## POST `/v1/directory-roots/index-stats`
+
+Read local index row count, cache bytes including sidecars, and scan progress
+
+Requires explicitly requested `directory_roots.read` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP and mobile.
+
 ## POST `/v1/directory-roots/check-file`
 
 Check bounded local text without hydrating placeholders

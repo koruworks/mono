@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub const READ_SCOPE: &str = "directory_roots.read";
 pub const WRITE_SCOPE: &str = "directory_roots.write";
 pub const CAPABILITY: &str = "directory-roots";
+pub const SEARCH_CAPABILITY: &str = "directory-search";
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct AttachDirectory {
@@ -82,6 +83,74 @@ pub struct CopyDirectoryFile {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct DirectoryWriteResult {
     pub file: DirectoryFile,
-    /// Verified recovery bytes retained when cleanup could not finish.
+    /// Original recovery files deliberately retained after Save, or candidates
+    /// retained after an ambiguous native outcome. No automatic pruning.
     pub recovery_paths: Vec<DirectoryPath>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DirectorySearchQuery {
+    pub workspace: WorkspaceId,
+    pub query: String,
+    #[serde(default)]
+    pub offset: u32,
+    /// Bounded by the gateway; zero uses the default page size.
+    #[serde(default)]
+    pub limit: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RefreshDirectories {
+    pub workspace: WorkspaceId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectoryMatchedField {
+    Name,
+    Contents,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DirectorySearchHit {
+    pub target: DirectoryTarget,
+    pub name: String,
+    pub kind: DirectoryEntryKind,
+    pub root_label: String,
+    pub path_label: String,
+    pub matched_field: DirectoryMatchedField,
+    pub snippet: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectoryIndexPhase {
+    NotIndexed,
+    Indexing,
+    Ready,
+    Unavailable,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DirectoryIndexStatus {
+    pub root: DirectoryRootId,
+    pub phase: DirectoryIndexPhase,
+    pub indexed_entries: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DirectorySearchPage {
+    pub hits: Vec<DirectorySearchHit>,
+    pub roots: Vec<DirectoryIndexStatus>,
+    pub next_offset: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DirectoryIndexStats {
+    pub rows: u64,
+    /// Local cache plus any SQLite sidecars; observed off the UI thread.
+    pub disk_bytes: u64,
+    pub roots: Vec<DirectoryIndexStatus>,
 }

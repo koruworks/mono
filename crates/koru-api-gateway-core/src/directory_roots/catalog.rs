@@ -13,6 +13,30 @@ pub(crate) struct Route {
 
 pub(crate) const ROUTES: &[Route] = &[
     Route {
+        id: "directory_roots_search",
+        method: "POST",
+        path: "/v1/directory-roots/search",
+        client: "directory_roots().search",
+        summary: "Search included local file names and supported text without exposing them to native AI or MCP search",
+        scope: READ_SCOPE,
+    },
+    Route {
+        id: "directory_roots_refresh",
+        method: "POST",
+        path: "/v1/directory-roots/refresh",
+        client: "directory_roots().refresh",
+        summary: "Queue a bounded background rescan; requires directory read and write access",
+        scope: WRITE_SCOPE,
+    },
+    Route {
+        id: "directory_roots_index_stats",
+        method: "POST",
+        path: "/v1/directory-roots/index-stats",
+        client: "directory_roots().index_stats",
+        summary: "Read local index row count, cache bytes including sidecars, and scan progress",
+        scope: READ_SCOPE,
+    },
+    Route {
         id: "directory_roots_check_file",
         method: "POST",
         path: "/v1/directory-roots/check-file",
@@ -98,6 +122,18 @@ pub(crate) fn extend_openapi(document: &mut serde_json::Value) {
     let mut schemas = schemars::generate::SchemaSettings::openapi3().into_generator();
     for route in ROUTES {
         let (request, response) = match route.id {
+            "directory_roots_search" => (
+                Some(schemas.subschema_for::<DirectorySearchQuery>()),
+                schemas.subschema_for::<DirectorySearchPage>(),
+            ),
+            "directory_roots_refresh" => (
+                Some(schemas.subschema_for::<RefreshDirectories>()),
+                schemas.subschema_for::<Vec<DirectoryIndexStatus>>(),
+            ),
+            "directory_roots_index_stats" => (
+                Some(schemas.subschema_for::<RefreshDirectories>()),
+                schemas.subschema_for::<DirectoryIndexStats>(),
+            ),
             "directory_roots_save_file" => (
                 Some(schemas.subschema_for::<SaveDirectoryFile>()),
                 schemas.subschema_for::<DirectoryWriteResult>(),
@@ -147,7 +183,7 @@ pub(crate) fn extend_openapi(document: &mut serde_json::Value) {
         });
         if matches!(
             route.id,
-            "directory_roots_save_file" | "directory_roots_copy_file"
+            "directory_roots_save_file" | "directory_roots_copy_file" | "directory_roots_refresh"
         ) {
             operation["security"] = serde_json::json!([{"bearerAuth": [READ_SCOPE, WRITE_SCOPE]}]);
         }

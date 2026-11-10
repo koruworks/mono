@@ -4,7 +4,9 @@
 //! every operation rechecks the root's native identity and its relative path.
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use koru_api_gateway_core::directory_roots::{DirectoryError, DirectoryFs, DirectoryResult};
+use koru_api_gateway_core::directory_roots::{
+    DirectoryError, DirectoryFs, DirectoryIndexFile, DirectoryResult,
+};
 use koru_api_wire::directory_roots::*;
 use std::{
     fs::{self, File, Metadata, OpenOptions},
@@ -13,6 +15,11 @@ use std::{
 };
 
 pub(super) struct NativeDirectoryFs;
+#[path = "directory_fs/indexing.rs"]
+pub(super) mod indexing;
+#[path = "directory_fs/reparse.rs"]
+mod reparse;
+use reparse::{linked_handle, linked_path};
 #[path = "directory_fs/writes.rs"]
 pub(super) mod writes;
 const MAX_TEXT_BYTES: u64 = 64 * 1024;
@@ -53,11 +60,13 @@ fn path(value: &DirectoryPath) -> DirectoryResult<PathBuf> {
 #[cfg(windows)]
 fn identity(path: &Path) -> DirectoryResult<String> {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL,
+    };
     let file = OpenOptions::new()
         .access_mode(0)
         .share_mode(7)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL)
         .open(path)
         .map_err(io_error)?;
     file_identity(&file)
@@ -111,7 +120,7 @@ fn local(meta: &Metadata) -> bool {
         use std::os::windows::fs::MetadataExt;
         // OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS. Metadata inspection
         // itself does not read file data or request placeholder hydration.
-        meta.file_attributes() & (0x1000 | 0x40000 | 0x400000) == 0
+        reparse::locally_available(meta.file_attributes())
     }
     #[cfg(not(windows))]
     {
@@ -127,9 +136,9 @@ fn linked(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        // Conservatively do not traverse any directory reparse point. Cloud
-        // placeholders are still displayed and can be opened externally.
-        if meta.is_dir() && meta.file_attributes() & 0x400 != 0 {
+        // Metadata alone has no tag. Callers that permit Cloud Files must use
+        // linked_path/linked_handle; mutation staging remains conservative.
+        if meta.file_attributes() & 0x400 != 0 {
             return true;
         }
     }
@@ -142,19 +151,29 @@ fn linked(meta: &Metadata) -> bool {
 fn hold_directory(path: &Path) -> DirectoryResult<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
     };
     let file = OpenOptions::new()
         .access_mode(0)
         .share_mode(3)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+        )
         .open(path)
         .map_err(io_error)?;
     let meta = file.metadata().map_err(io_error)?;
-    if !meta.is_dir() || linked(&meta) {
+    if !meta.is_dir() || linked_handle(&file, &meta)? {
         return Err(DirectoryError::new(
             "unsupported_file",
             "Linked folders must be opened in their app",
+        ));
+    }
+    // Before any child path or .gitignore lookup, refuse a parent whose
+    // namespace may need remote population. A Cloud tag alone is not enough.
+    if !local(&meta) {
+        return Err(DirectoryError::new(
+            "directory_unavailable",
+            "Folder is not locally available",
         ));
     }
     Ok(file)
@@ -210,7 +229,7 @@ fn open_text_mode(path: &Path, allow_hydration: bool) -> DirectoryResult<File> {
     let _ = allow_hydration;
     let file = options.open(path).map_err(io_error)?;
     let meta = file.metadata().map_err(io_error)?;
-    if !meta.is_file() || linked(&meta) {
+    if !meta.is_file() || linked_handle(&file, &meta)? {
         return Err(DirectoryError::new(
             "unsupported_file",
             "Open linked items in their app",
@@ -260,7 +279,7 @@ impl Rules {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(io_error(error)),
         };
-        if linked(&meta) || !meta.is_file() || !local(&meta) {
+        if !meta.is_file() || !local(&meta) || linked_path(&ignore_path, &meta)? {
             return Err(DirectoryError::new(
                 "directory_unavailable",
                 "Cannot safely read this folder's .gitignore",
@@ -371,13 +390,14 @@ fn checked(
                 "This path is excluded from the workspace",
             ));
         }
-        if linked(&meta) && !(allow_final_link && index + 1 == components.len()) {
+        let is_link = linked_path(&current, &meta)?;
+        if is_link && !(allow_final_link && index + 1 == components.len()) {
             return Err(DirectoryError::new(
                 "unsupported_file",
                 "Linked items must be opened in their app",
             ));
         }
-        if meta.is_dir() && !linked(&meta) {
+        if meta.is_dir() && !is_link {
             guards.push(hold_directory(&current)?);
         }
         if index + 1 != components.len() && (!meta.is_dir() || !local(&meta)) {
@@ -391,6 +411,21 @@ fn checked(
 }
 
 impl DirectoryFs for NativeDirectoryFs {
+    fn read_index_text(
+        &self,
+        root: &DirectoryRoot,
+        relative: &DirectoryPath,
+    ) -> DirectoryResult<Option<DirectoryIndexFile>> {
+        indexing::read(root, relative)
+    }
+    fn index_revision(
+        &self,
+        root: &DirectoryRoot,
+        relative: &DirectoryPath,
+    ) -> DirectoryResult<String> {
+        indexing::current_revision(root, relative)
+    }
+
     fn check_file(
         &self,
         root: &DirectoryRoot,
@@ -461,7 +496,7 @@ impl DirectoryFs for NativeDirectoryFs {
         let requested = path(value)?;
         let metadata = fs::symlink_metadata(&requested).map_err(io_error)?;
         let is_directory = fs::metadata(&requested).map_err(io_error)?.is_dir();
-        let value = if !is_directory && linked(&metadata) {
+        let value = if !is_directory && linked_path(&requested, &metadata)? {
             let parent = requested.parent().ok_or_else(|| {
                 DirectoryError::new("invalid_request", "File has no parent folder")
             })?;
@@ -512,7 +547,7 @@ impl DirectoryFs for NativeDirectoryFs {
     ) -> DirectoryResult<DirectoryListing> {
         let (directory, mut rules, _guards) = checked(root, relative, false)?;
         let meta = fs::symlink_metadata(&directory).map_err(io_error)?;
-        if !meta.is_dir() || !local(&meta) || linked(&meta) {
+        if !meta.is_dir() || !local(&meta) || linked_path(&directory, &meta)? {
             return Err(DirectoryError::new(
                 "directory_unavailable",
                 "Folder is not locally available",
@@ -528,7 +563,7 @@ impl DirectoryFs for NativeDirectoryFs {
             if rules.excluded(&entry_path, meta.is_dir()) {
                 continue;
             }
-            let kind = if linked(&meta) {
+            let kind = if linked_path(&entry_path, &meta)? {
                 DirectoryEntryKind::Link
             } else if meta.is_dir() {
                 DirectoryEntryKind::Directory
@@ -575,7 +610,7 @@ impl DirectoryFs for NativeDirectoryFs {
 
 fn read_handle(file: &mut File) -> DirectoryResult<DirectoryFile> {
     let before = file.metadata().map_err(io_error)?;
-    if !before.is_file() || linked(&before) || before.len() > MAX_TEXT_BYTES {
+    if !before.is_file() || linked_handle(file, &before)? || before.len() > MAX_TEXT_BYTES {
         return Err(DirectoryError::new(
             "unsupported_file",
             "Open this file in its app",

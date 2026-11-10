@@ -767,6 +767,15 @@ pub trait View {
         false
     }
 
+    fn open_directory_target(
+        &mut self,
+        _workspace: WorkspaceId,
+        _target: koru_api_client::directory_roots::DirectoryTarget,
+        _kind: koru_api_client::directory_roots::DirectoryEntryKind,
+    ) -> bool {
+        false
+    }
+
     /// A folder explicitly chosen for attachment, with no indexing yet.
     fn directory_root_chosen(&mut self, _path: std::path::PathBuf) -> bool {
         false
@@ -2899,6 +2908,11 @@ pub enum PaneRequest {
         request: u64,
         name: String,
     },
+    OpenDirectoryTarget {
+        workspace: WorkspaceId,
+        target: koru_api_client::directory_roots::DirectoryTarget,
+        kind: koru_api_client::directory_roots::DirectoryEntryKind,
+    },
     ChooseDirectoryRoot {
         title: String,
         start: Option<std::path::PathBuf>,
@@ -3151,6 +3165,7 @@ impl PaneRequest {
             Self::ChooseAiComputer { .. } => "request.choose_ai_computer",
             Self::ChooseDirectoryRoot { .. } => "request.choose_directory_root",
             Self::ChooseDirectoryFileCopy { .. } => "request.choose_directory_file_copy",
+            Self::OpenDirectoryTarget { .. } => "request.open_directory_target",
             Self::ImportAiWorkspaceFile { .. } => "request.import_ai_workspace_file",
             Self::RenameWorkspace(..) => "request.rename_workspace",
             Self::SetWorkspaceIcon { .. } => "request.workspace_icon",

@@ -33,6 +33,20 @@ fn ten_thousand_entries_only_layout_visible_rows() {
 }
 
 #[test]
+fn typed_search_reveal_waits_for_row_then_focuses_and_scrolls_it() {
+    let mut tree = Tree::default();
+    tree.enabled = true;
+    let band = Rect::new(0., 0., 300., 260.);
+    let target = file(99).target;
+    assert!(!tree.reveal(&target, band));
+    tree.set_rows((0..100).map(file).collect());
+    assert!(tree.reveal(&target, band));
+    assert_eq!(tree.list.selected, 100);
+    assert!(tree.list.scroll > 0.);
+    assert!(tree.has_focus());
+}
+
+#[test]
 fn unavailable_capability_cannot_add_and_links_only_open_externally() {
     let mut tree = Tree::default();
     tree.enabled = true;

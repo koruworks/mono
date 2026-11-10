@@ -21,6 +21,36 @@ fn state() -> DirectoryRootState {
 }
 
 #[test]
+fn local_search_refuses_stale_workspace_and_reveals_the_typed_active_root() {
+    let (mut view, _) = crate::mainview::harness::container();
+    let workspace = view.current_workspace().unwrap();
+    let mut root = state();
+    root.root.workspace = store_id(workspace);
+    let item = target(root.root.id, Path::new(""));
+    view.directory_ui.snapshot = Some(DirectoryRootsSnapshot {
+        revision: 1,
+        roots: vec![root],
+    });
+    view.directory_ui.expanded.push(item.clone());
+    view.search_only = true;
+    assert!(!view.open_directory_search_target(
+        workspace,
+        item.clone(),
+        DirectoryEntryKind::Directory
+    ));
+    view.search_only = false;
+    assert!(!view.open_directory_search_target(
+        WorkspaceId::new(),
+        item.clone(),
+        DirectoryEntryKind::Directory
+    ));
+    assert!(!view.explore.directory_tree.has_focus());
+    assert!(view.open_directory_search_target(workspace, item, DirectoryEntryKind::Directory));
+    assert!(view.explore.directory_tree.has_focus());
+    assert!(view.directory_ui.search_reveal.is_none());
+}
+
+#[test]
 fn cancel_clears_deferred_reveal_and_originating_path() {
     let mut ui = DirectoryUi::default();
     let intent = ui.generations.begin_launch();

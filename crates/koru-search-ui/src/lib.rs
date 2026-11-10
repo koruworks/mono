@@ -28,6 +28,11 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod catalog;
+mod directory_rows;
+mod directory_search;
+pub use directory_search::{
+    DirectoryAction, DirectorySelection, DirectorySemanticRow, DirectorySemantics,
+};
 mod due_picker;
 mod entity_search;
 mod filters;
@@ -321,6 +326,7 @@ const TAG_ROWS: usize = 8;
 const FILTER_ROWS: usize = 8;
 
 pub struct SearchSurface {
+    directory: directory_search::DirectoryResults,
     query: TextInput,
     page: SearchPage,
     next_cursor: Option<String>,
@@ -576,13 +582,14 @@ impl SearchSurface {
         let mut engine = TextEngine::new();
         let session = initial_session_state();
         let query = TextInput::with_text(&mut engine, theme::role::row(), &session.query);
-        let reader = Self::start_reader(root);
+        let reader = Self::start_reader(root.clone());
         let catalog_ready = reader.is_none();
         let selected_profile = match &scope {
             SearchScope::Workspace { profile, .. } => Some(*profile),
             SearchScope::Global => session.profile.as_deref().and_then(ProfileId::parse),
         };
         let mut surface = Self {
+            directory: directory_search::DirectoryResults::new(root),
             query,
             page: SearchPage {
                 hits: Vec::new(),
@@ -1700,7 +1707,7 @@ impl SearchSurface {
         if self.query.is_empty() {
             self.landing_opened_count()
         } else {
-            self.page.hits.len()
+            self.result_rows().len()
         }
     }
 
@@ -1740,7 +1747,7 @@ impl SearchSurface {
         if self.query.is_empty() {
             self.landing_content_height()
         } else {
-            self.page.hits.len() as f32 * self.list.row_height
+            self.result_rows().len() as f32 * self.list.row_height
         }
     }
 
@@ -1887,7 +1894,9 @@ impl SearchSurface {
 
     /// Whether the footer is the host's chips rather than the hint line.
     pub fn footer_shows_chips(&self) -> bool {
-        !self.footer_chips.is_empty() && !self.replacing_results()
+        !self.footer_chips.is_empty()
+            && !self.replacing_results()
+            && self.selected_directory().is_none()
     }
 
     /// CREATE is drawn while the host gave rows and there is something typed
@@ -2099,6 +2108,7 @@ impl SearchSurface {
 
     fn refresh(&mut self) {
         self.request_seq = self.request_seq.wrapping_add(1);
+        self.refresh_directory_results();
         // Empty workspace scope means *every partition the index knows*. Do
         // not issue that query before the catalog can name archived and softly
         // deleted workspaces for exclusion.
@@ -2241,9 +2251,9 @@ impl SearchSurface {
             self.list.selected = self
                 .list
                 .selected
-                .min(self.page.hits.len().saturating_sub(1));
+                .min(self.result_rows().len().saturating_sub(1));
             self.list
-                .ensure_visible(self.page.hits.len(), self.results_height());
+                .ensure_visible(self.result_rows().len(), self.results_height());
         }
     }
 
@@ -2503,6 +2513,7 @@ impl SearchSurface {
     /// selection, and lifecycle stay local to this reusable surface, while the
     /// result page is rebuilt from the latest committed index generation.
     pub fn resume(&mut self) {
+        self.renew_directory_semantics();
         self.prepare_selection_restore();
         if let Some(reader) = &self.reader {
             reader.request_catalog();
@@ -2559,6 +2570,7 @@ impl SearchSurface {
     }
 
     fn move_selection(&mut self, delta: isize) -> bool {
+        self.directory.refresh_focused = false;
         if self.query.is_empty() {
             return self.move_landing_selection(delta);
         }
@@ -2571,9 +2583,9 @@ impl SearchSurface {
                 Some(row) if delta > 0 => {
                     if row < last {
                         self.selected_create = Some(row + 1);
-                    } else if !self.page.hits.is_empty() {
+                    } else if self.result_rows().first().is_some() {
                         self.selected_create = None;
-                        self.list.selected = 0;
+                        self.list.selected = self.result_rows().first().unwrap_or(0);
                     }
                     return true;
                 }
@@ -2585,18 +2597,25 @@ impl SearchSurface {
                     self.selected_create = Some(last);
                     return true;
                 }
-                None if delta > 0 && self.page.hits.is_empty() => {
+                None if delta > 0 && self.result_rows().first().is_none() => {
                     self.selected_create = Some(0);
                     return true;
                 }
                 None => {}
             }
         }
-        let changed = self
-            .list
-            .step(delta, self.page.hits.len(), self.results_height());
+        let before = self.list.selected;
+        if let Some(index) = self.result_rows().step(before, delta) {
+            self.list.selected = index;
+            self.list
+                .ensure_visible(self.result_rows().len(), self.results_height());
+        }
+        let changed = self.list.selected != before;
         if delta > 0 && self.list.selected.saturating_add(5) >= self.page.hits.len() {
             self.load_more();
+        }
+        if delta > 0 && self.list.selected.saturating_add(5) >= self.result_rows().len() {
+            self.load_more_directories();
         }
         if changed {
             self.remember_current_selection();
@@ -2916,12 +2935,20 @@ impl SearchSurface {
         if self.replacing_results() {
             return;
         }
+        if let Some(directory_rows::ResultRow::Directory(index)) =
+            self.result_rows().row(self.list.selected)
+        {
+            if self.selected_create.is_none() {
+                self.open_directory_result(index, disposition);
+                return;
+            }
+        }
         if self.create_shown() {
             // The row the keyboard is on; with nothing found, `↵` on the typed
             // text means the first thing it could become.
             let row = match self.selected_create {
                 Some(row) => Some(row),
-                None if self.page.hits.is_empty() => Some(0),
+                None if self.result_rows().first().is_none() => Some(0),
                 None => None,
             };
             if let Some(row) = row {
@@ -3120,12 +3147,12 @@ impl SearchSurface {
         if self.create_shown() {
             self.paint_create(canvas, root);
         }
-        if self.unavailable.is_some() {
+        if self.unavailable.is_some() && !self.directory_shown() {
             // The warning is the result state. Painting an empty page below it
             // would falsely say that the query completed with no matches.
         } else if self.query.is_empty() {
             self.paint_landing(canvas, root);
-        } else if self.page.hits.is_empty() {
+        } else if self.page.hits.is_empty() && !self.directory_shown() {
             if let Some(heading) = self.indexing_heading() {
                 self.paint_indexing(canvas, root, &heading);
             } else {
@@ -3880,6 +3907,10 @@ impl SearchSurface {
             );
         }
         for index in 0..self.visible_hit_count() {
+            if index >= self.page.hits.len() {
+                self.paint_directory_row(canvas, root, index);
+                continue;
+            }
             let hit = self.page.hits[index].clone();
             let top = self.results_top()
                 + if self.query.is_empty() {
@@ -4450,6 +4481,9 @@ impl SearchSurface {
             Key::Named(NamedKey::PageDown) => self.move_selection(8),
             Key::Named(NamedKey::PageUp) => self.move_selection(-8),
             Key::Named(NamedKey::Enter) => {
+                if self.directory.refresh_focused && self.directory_shown() {
+                    return self.refresh_directory_index();
+                }
                 let disposition = if mods.control_key() || mods.super_key() {
                     Disposition::NewWindow
                 } else {
@@ -4458,8 +4492,22 @@ impl SearchSurface {
                 self.request_open(disposition);
                 true
             }
-            Key::Named(NamedKey::Tab) if !command_modifier => true,
+            Key::Named(NamedKey::Tab) if !command_modifier => {
+                if self.directory_shown() && !self.directory.filtered && !self.directory.pending {
+                    self.directory.refresh_focused = !self.directory.refresh_focused;
+                    if self.directory.refresh_focused {
+                        self.list.selected = self.page.hits.len();
+                        self.list
+                            .ensure_visible(self.result_rows().len(), self.results_height());
+                    }
+                }
+                true
+            }
             _ => {
+                if self.directory.refresh_focused && matches!(key, Key::Named(NamedKey::Space)) {
+                    return self.refresh_directory_index();
+                }
+                self.directory.refresh_focused = false;
                 self.edit_query(key, text, mods);
                 true
             }
@@ -4467,6 +4515,20 @@ impl SearchSurface {
     }
 
     pub fn mouse_down(&mut self, x: f32, y: f32, ctrl: bool) -> bool {
+        if self.menu == SearchMenu::None
+            && self.directory_shown()
+            && !self.directory.filtered
+            && !self.directory.pending
+            && self.results_rect().contains(x, y)
+            && self
+                .directory_refresh_bounds()
+                .is_some_and(|rect| rect.contains(x, y))
+        {
+            self.directory.refresh_focused = true;
+            self.refresh_directory_index();
+            return true;
+        }
+        self.directory.refresh_focused = false;
         self.pointer = (x, y);
         self.tooltip.clear();
         if self.menu != SearchMenu::None {
@@ -4542,6 +4604,7 @@ impl SearchSurface {
         if self.lifecycle == LifecycleFilter::Live
             && !self.filters.active()
             && self.page.hits.is_empty()
+            && !self.directory_shown()
             && !self.query.is_empty()
             && self
                 .profile_workspaces_rect()
@@ -4590,6 +4653,7 @@ impl SearchSurface {
         if self.lifecycle == LifecycleFilter::Live
             && !self.filters.active()
             && self.page.hits.is_empty()
+            && !self.directory_shown()
             && !self.query.is_empty()
             && self
                 .archived_workspaces_rect()
@@ -4601,6 +4665,7 @@ impl SearchSurface {
         if self.lifecycle == LifecycleFilter::Live
             && !self.filters.active()
             && self.page.hits.is_empty()
+            && !self.directory_shown()
             && !self.query.is_empty()
             && self.deleted_pages_rect().contains(x, y)
         {
@@ -4630,12 +4695,19 @@ impl SearchSurface {
                 self.visible_hit_count(),
             )
         {
+            if !self.query.is_empty() && !self.result_rows().actionable(row) {
+                return true;
+            }
             self.list.selected = row;
+            self.selected_create = None;
             self.selected_recent_query = None;
             self.selected_pin = None;
             self.remember_current_selection();
             if !self.query.is_empty() && row.saturating_add(5) >= self.page.hits.len() {
                 self.load_more();
+            }
+            if !self.query.is_empty() && row.saturating_add(5) >= self.result_rows().len() {
+                self.load_more_directories();
             }
             self.request_open(if ctrl {
                 Disposition::NewWindow
@@ -4759,6 +4831,9 @@ impl SearchSurface {
         {
             self.load_more();
         }
+        if visible_bottom + self.list.row_height * 5.0 >= self.scroll_content_height() {
+            self.load_more_directories();
+        }
     }
 
     pub fn set_viewport(&mut self, w: f32, h: f32) {
@@ -4782,6 +4857,7 @@ impl SearchSurface {
             .is_some_and(|picker| picker.animating(now))
             .then(|| now + READ_POLL);
         [
+            self.directory_deadline(),
             read,
             sliding,
             self.exiting.deadline(),
@@ -4797,7 +4873,11 @@ impl SearchSurface {
             .temporal
             .as_ref()
             .is_some_and(|picker| picker.animating(now));
-        let changed = self.apply_ready_reads() || self.tooltip.maintain(now) || sliding;
+        let local_selection = self.selected_directory();
+        let native_changed = self.apply_ready_reads();
+        self.restore_directory_selection(local_selection);
+        let local_changed = self.maintain_directory_results(now);
+        let changed = native_changed || local_changed || self.tooltip.maintain(now) || sliding;
         if self.exiting.maintain(now) {
             self.exiting_hits.clear();
             return true;
@@ -4827,6 +4907,7 @@ impl SearchSurface {
         let deleted = self.lifecycle == LifecycleFilter::Live
             && !self.filters.active()
             && self.page.hits.is_empty()
+            && !self.directory_shown()
             && !self.query.is_empty()
             && self
                 .deleted_pages_rect()
@@ -4834,6 +4915,7 @@ impl SearchSurface {
         let profile_workspaces = self.lifecycle == LifecycleFilter::Live
             && !self.filters.active()
             && self.page.hits.is_empty()
+            && !self.directory_shown()
             && !self.query.is_empty()
             && self
                 .profile_workspaces_rect()

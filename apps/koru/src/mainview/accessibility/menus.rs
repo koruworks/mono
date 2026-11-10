@@ -62,6 +62,11 @@ const ITEM: ControlPart = ControlPart::new("item");
 impl MainView {
     /// The blocking surface, alone.
     pub(super) fn blocker_semantics(&self, cx: &Shell, blockers: Blockers) -> SemanticNode {
+        if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Search)
+            && let Some(node) = self.local_search_semantics(cx)
+        {
+            return node;
+        }
         if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Confirm)
             && let Some(node) = self.directory_modal_semantics(cx)
         {
@@ -146,6 +151,11 @@ impl MainView {
     /// The menu's own highlight — the thing its arrows move and its rows are
     /// drawn from — rather than a second idea of focus.
     pub(super) fn blocker_focus(&self, cx: &Shell, blockers: Blockers) -> Occurrence {
+        if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Search)
+            && let Some(focus) = self.local_search_focus(cx)
+        {
+            return focus;
+        }
         if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Confirm)
             && let Some(focus) = self.directory_modal_focus(cx)
         {
@@ -396,6 +406,11 @@ fn prompt_keyword(kind: koru_workspace_host::routing::PromptKind) -> &'static st
 /// id from before the menu opened, and performing it would be the shell acting
 /// on a control the keyboard cannot currently reach.
 pub(super) fn is_blocker_target(view: &MainView, target: Occurrence) -> bool {
+    if view.blockers() == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Search)
+        && view.local_search_target(target)
+    {
+        return true;
+    }
     if view.directory_ui.modal() {
         return view.directory_modal_target(target);
     }

@@ -15,6 +15,31 @@ impl Client {
     }
 }
 impl DirectoryRootsClient<'_> {
+    pub fn search(&self, query: &DirectorySearchQuery) -> Result<DirectorySearchPage, PublicError> {
+        self.client
+            .store()
+            .post_public_json("/v1/directory-roots/search", query, RetryPolicy::Safe)
+    }
+    pub fn refresh(
+        &self,
+        request: &RefreshDirectories,
+    ) -> Result<Vec<DirectoryIndexStatus>, PublicError> {
+        self.client.store().post_public_json(
+            "/v1/directory-roots/refresh",
+            request,
+            RetryPolicy::AuthenticationOnly,
+        )
+    }
+    pub fn index_stats(
+        &self,
+        request: &RefreshDirectories,
+    ) -> Result<DirectoryIndexStats, PublicError> {
+        self.client.store().post_public_json(
+            "/v1/directory-roots/index-stats",
+            request,
+            RetryPolicy::Safe,
+        )
+    }
     /// Background focus check; unavailable placeholders are never read.
     pub fn check_file(&self, target: &DirectoryTarget) -> Result<DirectoryFile, PublicError> {
         self.client.store().post_public_json(

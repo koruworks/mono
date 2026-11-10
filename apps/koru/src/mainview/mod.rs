@@ -115,6 +115,7 @@ pub(crate) mod routing;
 mod run_trash;
 mod runs;
 mod schedules;
+mod search_accessibility;
 mod session;
 mod session_backend;
 mod session_lanes;
@@ -2585,6 +2586,7 @@ impl MainView {
         let bounds = self.search_bounds();
         View::set_viewport(&mut search, bounds.w, bounds.h);
         search.configure_modal(Self::command_bar_chips());
+        search.set_directory_warning(self.directory_ui.index_warning.clone());
         self.search = Some(search);
         // The observation, not the work: one channel send, a no-op under
         // `cargo test` (nothing starts the host there).
@@ -12371,6 +12373,15 @@ impl View for MainView {
 
     fn directory_path_requested(&mut self, path: std::path::PathBuf) -> bool {
         self.begin_directory_launch(path)
+    }
+
+    fn open_directory_target(
+        &mut self,
+        workspace: WorkspaceId,
+        target: koru_api_client::directory_roots::DirectoryTarget,
+        kind: koru_api_client::directory_roots::DirectoryEntryKind,
+    ) -> bool {
+        self.open_directory_search_target(workspace, target, kind)
     }
 
     fn directory_root_chosen(&mut self, path: std::path::PathBuf) -> bool {

@@ -65,6 +65,7 @@ enum Answer {
     Attached(PathBuf, DirectoryRootsSnapshot),
     Listing(DirectoryTarget, DirectoryListing),
     Opened,
+    IndexRefreshed(Result<(), String>),
     Unavailable,
 }
 #[derive(Clone)]
@@ -135,8 +136,11 @@ pub(super) struct DirectoryUi {
     release_dormant: Option<DirectoryRootId>,
     launch_path: Option<PathBuf>,
     reveal: Option<(u64, WorkspaceId, DirectoryTarget, bool)>,
+    search_reveal: Option<DirectoryTarget>,
     pub(super) supported: Option<bool>,
     pub(super) refresh_requested: std::cell::Cell<bool>,
+    indexed_roots: std::collections::HashSet<DirectoryRootId>,
+    pub(super) index_warning: Option<String>,
 }
 struct Job {
     ticket: Ticket,
@@ -230,6 +234,50 @@ impl DirectoryUi {
         }
         self.snapshot = Some(snapshot);
         self.supported = Some(true);
+        self.indexed_roots.retain(|id| {
+            self.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.roots.iter().any(|state| {
+                    state.root.id == *id && state.status == DirectoryRootStatus::Active
+                })
+            })
+        });
+        if let Some(workspace) = self.workspace {
+            let fresh: Vec<_> = self
+                .snapshot
+                .as_ref()
+                .into_iter()
+                .flat_map(|snapshot| &snapshot.roots)
+                .filter(|state| {
+                    state.root.workspace == store_id(workspace)
+                        && state.status == DirectoryRootStatus::Active
+                        && !self.indexed_roots.contains(&state.root.id)
+                })
+                .map(|state| state.root.id)
+                .collect();
+            if !fresh.is_empty() {
+                self.indexed_roots.extend(fresh);
+                if !cfg!(test) {
+                    self.work(RequestKind::Index, move |client| {
+                        if client.capabilities().iter().any(|capability| {
+                            capability == koru_api_client::directory_roots::SEARCH_CAPABILITY
+                        }) {
+                            return Ok(Answer::IndexRefreshed(
+                                client
+                                    .directory_roots()
+                                    .refresh(
+                                        &koru_api_client::directory_roots::RefreshDirectories {
+                                            workspace: store_id(workspace),
+                                        },
+                                    )
+                                    .map(|_| ())
+                                    .map_err(|error| error.to_string()),
+                            ));
+                        }
+                        Ok(Answer::Opened)
+                    });
+                }
+            }
+        }
         true
     }
 
@@ -754,6 +802,9 @@ impl MainView {
         if self.directory_ui.workspace != current {
             self.directory_ui.generations.workspace_changed();
             self.directory_ui.workspace = current;
+            self.directory_ui.indexed_roots.clear();
+            self.directory_ui.search_reveal = None;
+            self.directory_ui.index_warning = None;
             self.directory_ui.listings.clear();
             self.directory_ui.unavailable.clear();
             self.directory_ui.expanded.clear();
@@ -805,6 +856,13 @@ impl MainView {
             }
             match answer {
                 Err(error) => {
+                    if matches!(ticket.kind, RequestKind::Index) {
+                        self.directory_ui.index_warning = Some(error);
+                        if let Some(search) = &mut self.search {
+                            search.set_directory_warning(self.directory_ui.index_warning.clone());
+                        }
+                        continue;
+                    }
                     if let RequestKind::Listing(target) = &ticket.kind {
                         if !self.directory_ui.unavailable.contains(target) {
                             self.directory_ui.unavailable.push(target.clone());
@@ -919,6 +977,12 @@ impl MainView {
                     }
                 }
                 Ok(Answer::Opened) => {}
+                Ok(Answer::IndexRefreshed(result)) => {
+                    self.directory_ui.index_warning = result.err();
+                    if let Some(search) = &mut self.search {
+                        search.set_directory_warning(self.directory_ui.index_warning.clone());
+                    }
+                }
                 Ok(Answer::Unavailable) => {
                     self.directory_ui.supported = Some(false);
                     self.directory_ui.snapshot = None;
@@ -969,6 +1033,59 @@ impl MainView {
         changed
     }
 
+    pub(super) fn open_directory_search_target(
+        &mut self,
+        workspace: WorkspaceId,
+        item: DirectoryTarget,
+        kind: DirectoryEntryKind,
+    ) -> bool {
+        if self.search_only
+            || self.current_workspace() != Some(workspace)
+            || !self.directory_ui.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.roots.iter().any(|state| {
+                    state.root.id == item.root
+                        && state.root.workspace == store_id(workspace)
+                        && state.status == DirectoryRootStatus::Active
+                })
+            })
+        {
+            return false;
+        }
+        self.retained_search = self.search.take();
+        if kind == DirectoryEntryKind::Link {
+            self.directory_action(Action::OpenInApp(item));
+        } else {
+            if let Ok(relative) = item.relative.to_path_buf() {
+                let folder = if kind == DirectoryEntryKind::Directory {
+                    relative.as_path()
+                } else {
+                    relative.parent().unwrap_or(Path::new(""))
+                };
+                let mut ancestors: Vec<_> = folder.ancestors().map(Path::to_path_buf).collect();
+                ancestors.reverse();
+                for ancestor in ancestors {
+                    let branch = target(item.root, &ancestor);
+                    if !self.directory_ui.expanded.contains(&branch) {
+                        self.directory_action(Action::Toggle(branch));
+                    }
+                }
+            }
+            if kind == DirectoryEntryKind::File {
+                self.directory_action(Action::Open(item));
+            } else {
+                if !self.sidebar.is_open() {
+                    self.toggle_sidebar();
+                }
+                self.chrome_focus = None;
+                self.ai_focused = false;
+                self.explore.clear_focus();
+                self.directory_ui.search_reveal = Some(item);
+                self.refresh_directory_tree();
+            }
+        }
+        true
+    }
+
     fn refresh_directory_tree(&mut self) {
         let mut rows = Vec::new();
         if let (Some(workspace), Some(snapshot)) =
@@ -1003,6 +1120,12 @@ impl MainView {
         self.explore.directory_tree.enabled = self.current_workspace().is_some();
         self.explore.directory_tree.available = self.directory_ui.supported == Some(true);
         self.explore.directory_tree.set_rows(rows);
+        if let Some(target) = self.directory_ui.search_reveal.as_ref() {
+            let band = self.explore.directory_band(self.explore_area());
+            if self.explore.directory_tree.reveal(target, band) {
+                self.directory_ui.search_reveal = None;
+            }
+        }
     }
     fn directory_rows(
         &self,

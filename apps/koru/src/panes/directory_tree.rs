@@ -97,6 +97,13 @@ impl Tree {
             .ensure_visible(self.rows.len() + 1, (band.h - self.list.row_height).max(0.));
         true
     }
+    pub fn reveal(&mut self, target: &DirectoryTarget, band: Rect) -> bool {
+        let Some(index) = self.rows.iter().position(|row| &row.target == target) else {
+            return false;
+        };
+        self.list.selected = index + 1;
+        self.focus(band)
+    }
     fn row_rect(&self, band: Rect, index: usize) -> Rect {
         Rect::new(
             band.x,

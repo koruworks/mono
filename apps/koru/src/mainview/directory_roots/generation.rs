@@ -12,6 +12,7 @@ pub(super) enum Kind {
     Launch(u64),
     Mutation(u64),
     External,
+    Index,
 }
 
 #[derive(Clone, Debug)]
@@ -118,7 +119,7 @@ impl Generations {
             Kind::Launch(id) | Kind::Mutation(id) => {
                 self.launch_is_current(*id) && self.launch_order == Some(ticket.order)
             }
-            Kind::External => ticket.epoch == self.epoch,
+            Kind::External | Kind::Index => ticket.epoch == self.epoch,
         }
     }
 

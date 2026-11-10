@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 
 param(
-    [ValidateSet("Prepare", "Probe", "GatewayProbe", "SaveProbe", "BackupProbe", "Inspect", "LaunchNoProfile", "LaunchKnownRoot", "Grep")]
+    [ValidateSet("Prepare", "Probe", "GatewayProbe", "SearchProbe", "SaveProbe", "BackupProbe", "Inspect", "LaunchNoProfile", "LaunchKnownRoot", "Grep")]
     [string]$Action = "Probe",
     [string]$Root = "",
     [string]$ProbeExe = "target\debug\examples\directory_roots_probe.exe",
     [string]$GatewayProbeExe = "target\debug\examples\directory_gateway_probe.exe",
+    [string]$SearchProbeExe = "target\debug\examples\directory_search_gateway_probe.exe",
     [string]$SaveProbeExe = "target\debug\examples\directory_save_probe.exe",
     [string]$StoreExe = "target\debug\koru-store-server.exe",
     [string]$AppExe = "target\debug\koru.exe",
@@ -51,7 +52,7 @@ function Assert-NoReparseAncestors([string]$Candidate) {
 }
 
 if ($Root -eq "") {
-    if ($Action -notin @("Prepare", "Probe", "GatewayProbe", "SaveProbe")) {
+    if ($Action -notin @("Prepare", "Probe", "GatewayProbe", "SearchProbe", "SaveProbe")) {
         throw "$Action needs -Root <an earlier acceptance run directory>"
     }
     $unicode = [string][char]0x03B1 + [char]0x65E5
@@ -148,10 +149,18 @@ function Invoke-NativeProbe([string]$Name, [string]$Executable, [string[]]$Argum
 }
 
 if ($Action -eq "Prepare") { Prepare-Root; exit 0 }
-if ($Action -in @("Probe", "GatewayProbe", "SaveProbe") -and -not (Test-Path -LiteralPath $Root)) { Prepare-Root }
+if ($Action -in @("Probe", "GatewayProbe", "SearchProbe", "SaveProbe") -and -not (Test-Path -LiteralPath $Root)) { Prepare-Root }
 Read-Receipt
 
 switch ($Action) {
+    "SearchProbe" {
+        $probe = Built-Executable $SearchProbeExe
+        $backend = Assert-Within (Join-Path $Root "search-backend") $Root
+        Assert-NoReparseAncestors $backend
+        if (Test-Path -LiteralPath $backend) { throw "SearchProbe needs fresh backend state; use a new acceptance run" }
+        Invoke-NativeProbe "D4-D5-local-search" $probe @($backend)
+        Write-Output "Local indexing, scope/isolation and 10,000-file journey passed. Real cloud-provider and desktop interaction remain pending."
+    }
     "SaveProbe" {
         $probe = Built-Executable $SaveProbeExe
         $working = Assert-Within (Join-Path $Root "save-files") $Root
