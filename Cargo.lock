@@ -6390,6 +6390,7 @@ dependencies = [
  "koru-delegate-core",
  "koru-delegate-document",
  "koru-device",
+ "koru-events-server",
  "koru-network-iroh",
  "koru-oauth-credentials",
  "koru-pairing",

@@ -309,6 +309,17 @@ fn metered() -> wire::BlobPolicy {
     }
 }
 
+/// Run the retained document-pass adapter, not the deliberately unavailable
+/// root-wide staging recovery endpoint. These callers arm a hold or have an
+/// empty reference set, so reconciliation makes no network request.
+fn after_document_pass(host: &MobileHost, workspace: WorkspaceId) {
+    host.tokio().block_on(
+        host.blobs()
+            .expect("an engine")
+            .after_document_pass(workspace),
+    );
+}
+
 /// **The claim Plan B5 exists to make.** A phone composes the same engine the
 /// desktop does — the Store worker it already embeds built it — so asking a
 /// fresh host for a Workspace's blob status answers counts rather than
@@ -340,8 +351,7 @@ fn a_metered_pause_reaches_the_status_as_its_own_code() {
         .expect("a well-shaped value");
 
     host.set_blob_policy(&metered()).expect("policy accepted");
-    host.recover_blobs(&workspace.to_string())
-        .expect("a recovery pass runs");
+    after_document_pass(&host, workspace);
 
     let status = host
         .blob_status(&workspace.to_string())
@@ -392,7 +402,7 @@ fn every_hold_reaches_the_mobile_status_as_its_own_code() {
         ),
     ] {
         host.set_blob_policy(&policy).expect("policy accepted");
-        host.recover_blobs(&workspace.to_string()).expect("a pass");
+        after_document_pass(&host, workspace);
         let status = host.blob_status(&workspace.to_string()).expect("status");
         assert_eq!(status.pending_reason, expected);
         assert_ne!(
@@ -415,7 +425,7 @@ fn every_hold_reaches_the_mobile_status_as_its_own_code() {
     host.set_blob_policy(&wire::BlobPolicy::default())
         .expect("policy accepted");
     assert!(blobs.engine.engine().pause(workspace));
-    host.recover_blobs(&workspace.to_string()).expect("a pass");
+    after_document_pass(&host, workspace);
     let status = host.blob_status(&workspace.to_string()).expect("status");
     assert_eq!(status.pending_reason, "paused_by_person");
     assert!(seen.insert(status.pending_reason.clone()));
@@ -442,7 +452,7 @@ fn allowing_cellular_transfers_clears_the_pause() {
         .expect("a well-shaped value");
 
     host.set_blob_policy(&metered()).expect("policy accepted");
-    host.recover_blobs(&workspace.to_string()).expect("a pass");
+    after_document_pass(&host, workspace);
     assert_eq!(
         host.blob_status(&workspace.to_string())
             .expect("status")
@@ -458,7 +468,7 @@ fn allowing_cellular_transfers_clears_the_pause() {
     .expect("policy accepted");
     // The switch spawns its pass rather than waiting for one — a gesture must
     // return like a gesture — so the pass this asserts on is run here.
-    host.recover_blobs(&workspace.to_string()).expect("a pass");
+    after_document_pass(&host, workspace);
     assert_eq!(
         host.blob_status(&workspace.to_string())
             .expect("status")
@@ -486,7 +496,7 @@ fn a_paused_workspace_still_takes_document_work() {
         .install_access(&host.tokio(), access())
         .expect("a well-shaped value");
     host.set_blob_policy(&metered()).expect("policy accepted");
-    host.recover_blobs(&workspace.to_string()).expect("a pass");
+    after_document_pass(&host, workspace);
     assert_eq!(
         host.blob_status(&workspace.to_string())
             .expect("status")
@@ -538,7 +548,7 @@ fn a_workspace_paused_by_a_person_still_takes_document_work() {
         .expect("a well-shaped value");
 
     assert!(blobs.engine.engine().pause(workspace));
-    host.recover_blobs(&workspace.to_string()).expect("a pass");
+    after_document_pass(&host, workspace);
     let status = host.blob_status(&workspace.to_string()).expect("status");
     assert_eq!(status.pending_reason, "paused_by_person");
     assert!(
@@ -584,6 +594,9 @@ fn a_workspace_paused_by_a_person_still_takes_document_work() {
 fn a_non_image_blob_is_counted_like_any_other() {
     let (root, host) = host();
     let workspace = a_workspace(&host);
+    // Arm the hold before access/import can schedule a pass. Counting this
+    // local file must not upload it with the fixture's non-credential bearer.
+    host.set_blob_policy(&metered()).expect("policy accepted");
     host.blobs()
         .expect("an engine")
         .install_access(&host.tokio(), access())
@@ -592,7 +605,8 @@ fn a_non_image_blob_is_counted_like_any_other() {
     // Not a picture by any reading: an opaque type, no image extension, and
     // bytes that decode as nothing.
     let file = root.path().join("quarterly.bin");
-    std::fs::write(&file, vec![0x7fu8; 4_096]).expect("a file to import");
+    let bytes = vec![0x7fu8; 4_096];
+    std::fs::write(&file, &bytes).expect("a file to import");
     host.import_file(
         &workspace.to_string(),
         "quarterly.bin",
@@ -602,15 +616,34 @@ fn a_non_image_blob_is_counted_like_any_other() {
     )
     .expect("the file is imported");
 
+    let imported_hash = host
+        .store
+        .with_store(move |store| {
+            let blobs = store.blobs(workspace).expect("imported associations");
+            assert_eq!(blobs.len(), 1);
+            blobs[0].hash.clone()
+        })
+        .expect("the store answers");
+    let absent_request = hash(b"no-longer-referenced-placeholder");
+    assert_ne!(absent_request, imported_hash);
+
     // The walk reads the projection, and a projection sweep is asked for
     // rather than awaited — `Sweeps::request` documents that a query never
     // waits for its generation and the caller retries. So the pass is run
     // until the read model has caught up, bounded: this is a wait for a
     // read model, never a wait for a network.
+    // A request for an absent reference is allowed to sample under the metered
+    // hold; the real attachment remains parked because it was not requested.
+    // The engine iterates only the actual walk, so this absent hash can cause
+    // neither an upload nor a download. An ordinary automatic pass would stop
+    // before sampling under the hold and would not establish the count.
     let mut status = host.blob_status(&workspace.to_string()).expect("answers");
     for _ in 0..50 {
-        host.recover_blobs(&workspace.to_string())
-            .expect("a pass runs");
+        host.tokio().block_on(
+            host.blobs()
+                .expect("an engine")
+                .reconcile_request(workspace, absent_request.clone()),
+        );
         status = host
             .blob_status(&workspace.to_string())
             .expect("the engine answers");
@@ -628,6 +661,33 @@ fn a_non_image_blob_is_counted_like_any_other() {
     // a tick over an unsent file is the other half of D259.
     assert!(!status.current);
     assert_eq!(status.coverage_state, "");
+
+    after_document_pass(&host, workspace);
+    let before_refusal = host.blob_status(&workspace.to_string()).expect("status");
+    assert_eq!(before_refusal.referenced, 1);
+    assert_eq!(before_refusal.pending_reason, "network_metered");
+    assert_eq!(
+        host.load_blob(&workspace.to_string(), imported_hash.as_str())
+            .expect("installed bytes before refusal"),
+        bytes,
+    );
+    assert_eq!(
+        host.recover_blobs(&workspace.to_string()),
+        Err("blob_recovery_unavailable".to_owned()),
+    );
+    assert_eq!(
+        host.blob_status(&workspace.to_string()).expect("status"),
+        before_refusal,
+        "unsupported recovery must not alter the transfer report",
+    );
+    assert_eq!(
+        host.load_blob(&workspace.to_string(), imported_hash.as_str())
+            .expect("installed bytes remain after refusal"),
+        bytes,
+    );
+    // This reuses the existing imported-file fixture and proves installed-byte
+    // retention. Partial staging-file retention is source-verified by the
+    // missing sweep call; no physical staging-recovery test is claimed here.
 }
 
 /// **The setting without which a phone cannot be tested against a development
