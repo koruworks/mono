@@ -277,7 +277,15 @@ const MIGRATIONS: &[Migration] = &[
         sql: "",
         columns: &[],
     },
+    Migration {
+        to: 13,
+        name: "026_workspace_collaboration_migration.sql",
+        columns: &[],
+        sql: include_str!("../migrations/026_workspace_collaboration_migration.sql"),
+    },
 ];
+
+mod collaboration;
 
 /// The checksum a checkpoint is verified against.
 ///
@@ -399,6 +407,35 @@ impl SqliteWorkspace {
 }
 
 impl WorkspaceRepo for SqliteWorkspace {
+    fn shared_activation(
+        &self,
+    ) -> Result<Option<koru_store_core::collaboration::ActivationReceipt>> {
+        collaboration::activation(&self.connection)
+    }
+    fn resource_descriptor(
+        &self,
+        id: DocumentId,
+    ) -> Result<Option<koru_store_core::collaboration::ResourceDescriptor>> {
+        collaboration::descriptor(&self.connection, id)
+    }
+    fn resource_descriptors(
+        &self,
+    ) -> Result<Vec<koru_store_core::collaboration::ResourceDescriptor>> {
+        collaboration::descriptors(&self.connection)
+    }
+    fn activate_shared(
+        &mut self,
+        commit: &koru_store_core::collaboration::ActivationCommit,
+    ) -> Result<koru_store_core::collaboration::ActivationReceipt> {
+        self.activate_shared_atomic(commit)
+    }
+    fn commit_governance(
+        &mut self,
+        batch: &UpdateBatch,
+        expected: &loro::VersionVector,
+    ) -> Result<u64> {
+        self.commit_governance_atomic(batch, expected)
+    }
     // ------------------------------------------------------------- documents
 
     fn documents(&self) -> Result<Vec<DocumentState>> {
@@ -438,7 +475,8 @@ impl WorkspaceRepo for SqliteWorkspace {
         self.connection
             .execute(
                 "UPDATE loro_documents SET version_vector = ?2, frontiers = ?3
-                 WHERE id = ?1 AND length(version_vector) = 0",
+                 WHERE id = ?1 AND length(version_vector) = 0
+                   AND NOT EXISTS (SELECT 1 FROM shared_activation)",
                 params![id.to_storage(), version, frontiers],
             )
             .map(|rows| rows != 0)
@@ -446,8 +484,17 @@ impl WorkspaceRepo for SqliteWorkspace {
     }
 
     fn create_document(&mut self, id: DocumentId, kind: DocumentKind, at: Timestamp) -> Result<()> {
-        let n = self
+        if kind == DocumentKind::Governance {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        let tx = self
             .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_failed)?;
+        if collaboration::activation(&tx)?.is_some() {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        let n = tx
             .execute(
                 "INSERT OR IGNORE INTO loro_documents
                    (id, kind, latest_checkpoint_seq, version_vector, frontiers, updated_at)
@@ -461,11 +508,14 @@ impl WorkspaceRepo for SqliteWorkspace {
                 "already in this workspace",
             ));
         }
-        Ok(())
+        tx.commit().map_err(sql_failed)
     }
 
     fn seed_document(&mut self, seed: &SeedDocument) -> Result<SeededDocument> {
         let tx = self.connection.transaction().map_err(sql_failed)?;
+        if collaboration::activation(&tx)?.is_some() {
+            return Err(Error::bare(Code::Forbidden));
+        }
         tx.execute(
             "DELETE FROM document_creations WHERE created_at < ?1",
             params![seed.expires_before.millis()],
@@ -582,16 +632,22 @@ impl WorkspaceRepo for SqliteWorkspace {
     }
 
     fn drop_document(&mut self, id: DocumentId) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_failed)?;
+        if collaboration::activation(&tx)?.is_some() {
+            return Err(Error::bare(Code::Forbidden));
+        }
         // Cascades to checkpoints and updates. Always the *later* of the two
         // steps: the manifest unregisters first, so a crash between them leaves
         // unreferenced bytes rather than a reference to nothing.
-        self.connection
-            .execute(
-                "DELETE FROM loro_documents WHERE id = ?1",
-                params![id.to_storage()],
-            )
-            .map_err(sql_failed)?;
-        Ok(())
+        tx.execute(
+            "DELETE FROM loro_documents WHERE id = ?1",
+            params![id.to_storage()],
+        )
+        .map_err(sql_failed)?;
+        tx.commit().map_err(sql_failed)
     }
 
     // ----------------------------------------------------------- checkpoints
@@ -754,6 +810,9 @@ impl WorkspaceRepo for SqliteWorkspace {
 
     /// **One transaction**: the journal rows and the document's new position.
     fn commit_updates(&mut self, batch: &UpdateBatch) -> Result<u64> {
+        if self.shared_activation()?.is_some() {
+            return Err(Error::bare(Code::Forbidden));
+        }
         self.require_document(batch.document)?;
         let head = Self::head(&self.connection, batch.document)?;
         if batch.updates.is_empty() {
@@ -763,56 +822,14 @@ impl WorkspaceRepo for SqliteWorkspace {
             return Ok(head);
         }
 
-        let key = batch.document.to_storage();
-        if batch.origins.len() != batch.updates.len() {
-            return Err(Error::new(
-                Code::Internal,
-                "an update batch did not carry exactly one origin per update",
-            ));
-        }
         let tx = self
             .connection
             .transaction()
             .map_err(|e| Error::new(Code::StorageFailed, format!("begin commit: {e}")))?;
-
-        let mut seq = head;
-        {
-            let mut insert = tx
-                .prepare(
-                    "INSERT INTO loro_updates
-                       (document_id, seq, update_bytes, received_at, from_client, origin_json)
-                     VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
-                )
-                .map_err(sql_failed)?;
-            for (bytes, origin) in batch.updates.iter().zip(&batch.origins) {
-                seq += 1;
-                let origin = serde_json::to_vec(origin).map_err(|error| {
-                    Error::new(Code::Internal, format!("encode update origin: {error}"))
-                })?;
-                insert
-                    .execute(params![
-                        key,
-                        seq as i64,
-                        bytes.as_slice(),
-                        batch.received_at.millis(),
-                        origin
-                    ])
-                    .map_err(sql_failed)?;
-            }
+        if collaboration::activation(&tx)?.is_some() {
+            return Err(Error::bare(Code::Forbidden));
         }
-
-        tx.execute(
-            "UPDATE loro_documents
-               SET version_vector = ?2, frontiers = ?3, updated_at = ?4
-             WHERE id = ?1",
-            params![
-                key,
-                batch.version_vector.as_slice(),
-                batch.frontiers.as_slice(),
-                batch.received_at.millis()
-            ],
-        )
-        .map_err(sql_failed)?;
+        let seq = collaboration::append(&tx, batch)?;
 
         // The fsync. Nothing is acknowledged before this returns.
         tx.commit()
@@ -823,6 +840,9 @@ impl WorkspaceRepo for SqliteWorkspace {
     /// **One transaction**: write the checkpoint, move the position, prune what
     /// the checkpoint now covers.
     fn commit_checkpoint(&mut self, id: DocumentId, checkpoint: &Checkpoint) -> Result<usize> {
+        if self.shared_activation()?.is_some() {
+            return Err(Error::bare(Code::Forbidden));
+        }
         self.require_document(id)?;
         if checksum(&checkpoint.snapshot) != checkpoint.checksum {
             // Refusing here rather than at load is the difference between a
@@ -853,6 +873,9 @@ impl WorkspaceRepo for SqliteWorkspace {
             .connection
             .transaction()
             .map_err(|e| Error::new(Code::StorageFailed, format!("begin checkpoint: {e}")))?;
+        if collaboration::activation(&tx)?.is_some() {
+            return Err(Error::bare(Code::Forbidden));
+        }
 
         tx.execute(
             "INSERT OR REPLACE INTO loro_checkpoints

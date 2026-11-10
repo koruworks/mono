@@ -4,6 +4,13 @@ The CRDT that stores every document. `loro` 1.13.
 
 New to Rust syntax? [RUST.md](../RUST.md) first.
 
+`LoroDoc::fork()` is not a cheap copy. In pinned `loro-internal` 1.13.9,
+`src/loro.rs::fork` calls `encode_snapshot_inner` and `decode_snapshot_inner`:
+it serializes and reloads the entire snapshot/history. Do not fork for every
+ordinary private manifest update. Typed authority units can stage a complete
+candidate at their explicit trust boundary, but that cost must remain visible;
+it is not an incremental import optimization.
+
 ---
 
 ## What a CRDT is, and what it buys here

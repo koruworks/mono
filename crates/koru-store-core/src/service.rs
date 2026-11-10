@@ -71,6 +71,7 @@ pub use availability::{
     EnsuredWorkspace, VerifiedWorkspaceManifest, WorkspaceAuthority, WorkspaceAuthorityRead,
     WorkspaceAuthorityState, WorkspaceAvailabilityIssue, WorkspaceManifestInspection,
 };
+mod collaboration;
 mod pins;
 mod preparation;
 mod removal;
@@ -248,6 +249,7 @@ pub trait Backend {
 /// [`Open::is_manifest`] first, and there is exactly one copy of the answer.
 struct Open<W> {
     repo: W,
+    shared: Option<crate::collaboration::ActivationReceipt>,
     manifest: Manifest,
     /// Only the documents somebody has asked for — and never the manifest.
     documents: HashMap<DocumentId, LiveDocument>,
@@ -2331,6 +2333,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     ) -> Result<(std::collections::BTreeMap<String, u64>, Vec<Blob>)> {
         self.workspace_including_deleted(workspace)?;
         let usage = |repo: &B::Workspace| -> Result<_> {
+            if repo.shared_activation()?.is_some() {
+                return Err(Error::bare(Code::ReadOnly));
+            }
             let mut kinds = std::collections::BTreeMap::new();
             for entry in repo
                 .entries()?
@@ -4630,6 +4635,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let Some(open) = self.open.get_mut(&workspace) else {
             return Err(Error::bare(Code::WorkspaceNotFound));
         };
+        if open.shared.is_some() || open.repo.shared_activation()?.is_some() {
+            return Err(Error::bare(Code::ReadOnly));
+        }
         let Some((version_vector, frontiers)) = open.position(document) else {
             return Ok(None);
         };
@@ -4802,7 +4810,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .repo
             .documents()?
             .into_iter()
-            .filter(|d| d.kind != DocumentKind::Manifest)
+            .filter(|d| d.kind == DocumentKind::Document)
             .map(|d| (d.id, d.version_vector))
             .collect())
     }
@@ -5006,11 +5014,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     }
 
     fn ensure_open(&mut self, workspace: WorkspaceId) -> Result<()> {
-        self.open_workspace_state(workspace, false)
+        self.open_workspace_state(workspace, false)?;
+        let open = &self.open[&workspace];
+        if open.shared.is_some() || open.repo.shared_activation()?.is_some() {
+            return Err(Error::bare(Code::ReadOnly));
+        }
+        Ok(())
     }
 
     fn ensure_open_including_deleted(&mut self, workspace: WorkspaceId) -> Result<()> {
-        self.open_workspace_state(workspace, true)
+        self.open_workspace_state(workspace, true)?;
+        let open = &self.open[&workspace];
+        if open.shared.is_some() || open.repo.shared_activation()?.is_some() {
+            return Err(Error::bare(Code::ReadOnly));
+        }
+        Ok(())
     }
 
     fn open_workspace_state(
@@ -5056,6 +5074,25 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         let live = opened.into_value();
         let manifest = Manifest::from_snapshot(&live.export_snapshot()?)?;
+        let shared = repo.shared_activation()?;
+        match &shared {
+            Some(receipt) => {
+                let expected = crate::collaboration::descriptors_for(&manifest, receipt)?;
+                if manifest_id != receipt.genesis.body.manifest
+                    || repo.resource_descriptors()? != expected
+                {
+                    return Err(Error::bare(Code::CorruptState));
+                }
+            }
+            None if repo
+                .documents()?
+                .iter()
+                .any(|doc| doc.kind == DocumentKind::Governance) =>
+            {
+                return Err(Error::bare(Code::CorruptState));
+            }
+            None => {}
+        }
         manifest.set_peer_id(self.peer_id)?;
         let manifest_workspace = manifest_workspace_projection(&manifest);
 
@@ -5065,12 +5102,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             workspace,
             Open {
                 repo,
+                shared,
                 manifest,
                 documents: HashMap::new(),
                 windows: HashMap::new(),
                 manifest_id,
             },
         );
+        if self.open[&workspace].shared.is_some() {
+            return Ok(());
+        }
         self.reconcile_workspace_projection(workspace, manifest_workspace)?;
         self.reconcile_document_locations(workspace)?;
         // The entries index is the same disposable kind of projection as the

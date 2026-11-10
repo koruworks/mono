@@ -176,6 +176,14 @@ impl Bundle {
     /// importing half a workspace and then discovering the rest is unreadable
     /// leaves a workspace that looks present and is not.
     pub fn validate(&self) -> Result<()> {
+        if self
+            .manifest
+            .documents
+            .iter()
+            .any(|document| document.kind == DocumentKind::Governance)
+        {
+            return Err(Error::bare(Code::Forbidden));
+        }
         if self.manifest.format_version > BUNDLE_FORMAT_VERSION {
             return Err(Error::new(
                 Code::BundleFormatUnsupported,

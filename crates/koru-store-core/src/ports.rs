@@ -1052,6 +1052,36 @@ pub struct SeededDocument {
 
 /// One workspace's Loro state.
 pub trait WorkspaceRepo {
+    fn shared_activation(&self) -> Result<Option<crate::collaboration::ActivationReceipt>> {
+        Ok(None)
+    }
+    fn resource_descriptor(
+        &self,
+        _id: DocumentId,
+    ) -> Result<Option<crate::collaboration::ResourceDescriptor>> {
+        Ok(None)
+    }
+    fn resource_descriptors(&self) -> Result<Vec<crate::collaboration::ResourceDescriptor>> {
+        Ok(Vec::new())
+    }
+    /// One transaction: descriptor set, governance genesis, shared manifest and
+    /// exact retry receipt. A matching retry returns the original durable value.
+    /// Trusted service port: signed units and their complete positions have
+    /// already been validated under the host's current-authority fence. Never
+    /// deserialize caller-provided UpdateBatch values directly into this port.
+    fn activate_shared(
+        &mut self,
+        _commit: &crate::collaboration::ActivationCommit,
+    ) -> Result<crate::collaboration::ActivationReceipt> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    fn commit_governance(
+        &mut self,
+        _batch: &UpdateBatch,
+        _expected: &loro::VersionVector,
+    ) -> Result<u64> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
     fn documents(&self) -> Result<Vec<DocumentState>>;
     fn document(&self, id: DocumentId) -> Result<Option<DocumentState>>;
     /// Repair an absent position index from a successful full durable replay.

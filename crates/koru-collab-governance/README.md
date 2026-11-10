@@ -10,6 +10,14 @@ CRDT or generic policy framework.
 
 ## Input assumptions and boundary
 
+P02a adds an authority-only `SetAppearance` action. It requires an Owner at
+both the causal basis and current projection, changes no membership generation
+or predecessor, and is not a reduction. A separate directed test compares it
+with the independent oracle across three issuers, three ID assignments and six
+delivery permutations alongside removal and regrant (54 schedules). The P01
+finite-history counts below do not claim to cover this new action. The Store
+adapter separately checks concurrent appearance selection and causal removal.
+
 - A fact's signature, Profile/device binding, workspace/domain, canonical shape
   and content-bound identity are already verified. `Profile(u64)` and
   `FactId(u64)` are finite-model symbols, **not production identifiers or a wire

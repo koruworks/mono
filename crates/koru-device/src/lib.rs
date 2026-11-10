@@ -7,6 +7,7 @@
 
 mod authorization;
 pub mod cloud;
+pub mod collaboration;
 mod ids;
 mod keys;
 mod ports;

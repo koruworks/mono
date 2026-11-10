@@ -47,6 +47,9 @@ pub struct Expected {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    /// Owner-only nonmembership action. Payload and appearance projection live
+    /// with the production domain; this never advances a member predecessor.
+    SetAppearance,
     Grant(Role),
     SetRole(Role),
     Remove,
@@ -199,7 +202,7 @@ impl Model {
                     .get(&fact.target)
                     .and_then(|member| member.role)
                     .is_some_and(|old| role < old),
-                Action::Grant(_) => false,
+                Action::Grant(_) | Action::SetAppearance => false,
             };
             bases.insert(
                 id,
@@ -304,6 +307,9 @@ fn check(members: &Members, fact: &Fact) -> Result<(), Refusal> {
     } else if issuer_role != Role::Owner {
         return Err(Refusal::OwnerRequired);
     }
+    if fact.action == Action::SetAppearance {
+        return Ok(());
+    }
     let target = members.get(&fact.target);
     match (target, fact.expected) {
         (None, None) => {}
@@ -316,6 +322,7 @@ fn check(members: &Members, fact: &Fact) -> Result<(), Refusal> {
     }
     let old_role = target.and_then(|member| member.role);
     let new_role = match fact.action {
+        Action::SetAppearance => unreachable!("handled before membership checks"),
         Action::Grant(role) => {
             if old_role.is_some() {
                 return Err(Refusal::TargetAlreadyActive);
@@ -349,11 +356,15 @@ fn check(members: &Members, fact: &Fact) -> Result<(), Refusal> {
 }
 
 fn apply(members: &mut Members, fact: &Fact) {
+    if fact.action == Action::SetAppearance {
+        return;
+    }
     let generation = match fact.action {
         Action::Grant(_) => Generation::Granted(fact.id),
         _ => members[&fact.target].generation,
     };
     let role = match fact.action {
+        Action::SetAppearance => unreachable!("handled before membership mutation"),
         Action::Grant(role) | Action::SetRole(role) => Some(role),
         Action::Remove | Action::Leave => None,
     };

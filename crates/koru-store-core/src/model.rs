@@ -362,6 +362,8 @@ impl Workspace {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DocumentKind {
+    /// Internal signed authority unit; never ordinary content or a tree entry.
+    Governance,
     /// The one per workspace that lists the others.
     Manifest,
     /// Everything else.
@@ -371,6 +373,7 @@ pub enum DocumentKind {
 impl DocumentKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Governance => "governance",
             Self::Manifest => "manifest",
             Self::Document => "document",
         }
@@ -378,6 +381,7 @@ impl DocumentKind {
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
+            "governance" => Some(Self::Governance),
             "manifest" => Some(Self::Manifest),
             "document" => Some(Self::Document),
             _ => None,
@@ -744,7 +748,7 @@ impl ApiClient {
 /// Nothing else is enforced. Names are not normalised, not case-folded, not
 /// stripped of bidi controls: they are the person's, and the store is not the
 /// place that decides what a name may look like.
-fn validate_name(name: String, what: &'static str) -> Result<String> {
+pub(crate) fn validate_name(name: String, what: &'static str) -> Result<String> {
     const MAX_CHARS: usize = 200;
     let trimmed = name.trim();
     if trimmed.is_empty() {

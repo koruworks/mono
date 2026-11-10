@@ -7174,6 +7174,7 @@ name = "koru-store-core"
 version = "0.0.3"
 dependencies = [
  "blake3",
+ "koru-collab-governance",
  "koru-env",
  "loro",
  "schemars 1.2.2",

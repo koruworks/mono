@@ -421,6 +421,15 @@ impl ReplicationStore for LiveReplicationStore {
                 if root_exchange::admit_peer_description(&store, peer, workspace.id).is_err() {
                     continue;
                 }
+                // This legacy catalog cannot describe shared authority yet.
+                // Omit only an explicitly activated workspace so unrelated
+                // private sync continues; corruption and other errors surface.
+                if store
+                    .has_shared_authority(workspace.id)
+                    .map_err(map_error)?
+                {
+                    continue;
+                }
                 let placement = store
                     .current_placement_profile(workspace.id)
                     .map_err(map_error)?
@@ -1136,6 +1145,9 @@ const fn failed(code: &'static str) -> StoreFailure {
 fn peer_object_logs_enabled() -> bool {
     koru_env::switch(koru_env::name::KORU_PEER_OBJECT_LOGS)
 }
+
+#[cfg(test)]
+mod collaboration_tests;
 
 #[cfg(test)]
 mod tests {

@@ -6,6 +6,27 @@ const A: Profile = Profile(1);
 const B: Profile = Profile(2);
 const C: Profile = Profile(3);
 
+#[test]
+fn appearance_matches_independent_oracle_across_role_removal_and_regrant() {
+    let model = model([Role::Owner, Role::Owner, Role::Editor]);
+    // New P02a action evidence, separate from the original finite P01 bounds.
+    for issuer in [A, B, C] {
+        for ids in [[10, 20, 30], [30, 10, 20], [20, 30, 10]] {
+            let appearance = fact(ids[0], issuer, issuer, Action::SetAppearance);
+            let remove = fact(ids[1], A, B, Action::Remove);
+            let mut regrant = after(
+                fact(ids[2], A, B, Action::Grant(Role::Owner)),
+                &[ids[1]],
+                Some(ids[1]),
+            );
+            regrant.expected.as_mut().unwrap().generation = Generation::Initial;
+            for schedule in permutations(&[appearance.clone(), remove.clone(), regrant.clone()]) {
+                verify(&model, &schedule);
+            }
+        }
+    }
+}
+
 fn model(roles: [Role; 3]) -> Model {
     Model::new([A, B, C].into_iter().zip(roles)).unwrap()
 }
@@ -125,6 +146,9 @@ fn allowed(members: &Members, fact: &Fact) -> bool {
                 issuer.role == Some(Role::Owner)
             }
     });
+    if fact.action == Action::SetAppearance {
+        return valid_issuer;
+    }
     let expected = target.map(|target| Expected {
         generation: target.generation,
         predecessor: target.predecessor,
@@ -148,6 +172,7 @@ fn allowed(members: &Members, fact: &Fact) -> bool {
 
 fn specification_transition(members: &mut Members, fact: &Fact) {
     match fact.action {
+        Action::SetAppearance => {}
         Action::Grant(role) => {
             members.insert(
                 fact.target,

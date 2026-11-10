@@ -157,6 +157,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             manifest.set_appearance(icon, color, false, false)?;
             let mut open = Open {
                 repo,
+                shared: None,
                 manifest,
                 documents: HashMap::new(),
                 windows: HashMap::new(),

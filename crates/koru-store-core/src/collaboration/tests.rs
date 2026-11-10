@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use loro::{ExportMode, LoroDoc};
+
+// Model tests inject authenticated evidence; real Ed25519 is covered by the
+// device adapter. This deterministic MAC-like fixture is not production crypto.
+struct Evidence;
+fn signature(message: &[u8]) -> Vec<u8> {
+    blake3::hash(message).as_bytes().repeat(2)
+}
+impl Authority for Evidence {
+    fn verify_history(&self, _: WorkspaceId, _: &Actor, message: &[u8], sig: &[u8]) -> Result<()> {
+        if signature(message) == sig {
+            Ok(())
+        } else {
+            Err(refusal())
+        }
+    }
+    fn check_current(&self, _: WorkspaceId, _: &Actor) -> Result<()> {
+        Ok(())
+    }
+    fn check_activation(&self, _: &ActivationBasis) -> Result<()> {
+        Ok(())
+    }
+    fn with_current(
+        &self,
+        _: WorkspaceId,
+        _: &Actor,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        effect()
+    }
+}
+fn actor(n: u128) -> Actor {
+    Actor {
+        profile: ProfileId::from_uuid(uuid::Uuid::from_u128(n)),
+        device: [n as u8; 16],
+        binding: BindingEvidenceId([n as u8; 32]),
+    }
+}
+fn appearance(name: &str) -> Appearance {
+    Appearance {
+        name: name.into(),
+        icon: None,
+        color: None,
+    }
+}
+fn genesis() -> SignedGenesis {
+    let body = GenesisBody {
+        basis: ActivationBasis {
+            workspace: WorkspaceId::from_uuid(uuid::Uuid::from_u128(10)),
+            authority_id: [9; 32],
+            actor: actor(1),
+        },
+        request_id: [8; 16],
+        manifest: DocumentId::from_uuid(uuid::Uuid::from_u128(11)),
+        governance: DocumentId::from_uuid(uuid::Uuid::from_u128(12)),
+        manifest_version: vec![],
+        appearance: appearance("Original"),
+    };
+    SignedGenesis {
+        signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
+        body,
+    }
+}
+fn fact(
+    g: &SignedGenesis,
+    issuer: Actor,
+    generation: Generation,
+    dependencies: &[FactId],
+    action: Action,
+) -> SignedFact {
+    let body = FactBody {
+        workspace: g.body.basis.workspace,
+        governance: g.body.governance,
+        genesis: g.id().unwrap(),
+        actor: issuer,
+        issuer_generation: generation,
+        dependencies: dependencies.iter().copied().collect(),
+        action,
+    };
+    SignedFact {
+        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        body,
+    }
+}
+fn receipt(g: &SignedGenesis) -> ActivationReceipt {
+    ActivationReceipt {
+        genesis: g.clone(),
+        genesis_id: g.id().unwrap(),
+    }
+}
+fn raw(unit: &Governance) -> LoroDoc {
+    let doc = LoroDoc::new();
+    doc.import(&unit.snapshot().unwrap()).unwrap();
+    doc.set_peer_id(99).unwrap();
+    doc
+}
+
+#[test]
+fn appearance_requires_owner_and_does_not_change_membership_predecessor() {
+    let g = genesis();
+    let unit = Governance::create(&g, 7, &Evidence).unwrap();
+    let grant = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::Grant {
+            target: actor(2).profile,
+            expected: None,
+            role: Role::Editor,
+        },
+    );
+    let gid = grant.id().unwrap();
+    let unit = unit.with_fact(&grant, &Evidence).unwrap();
+    let edit = fact(
+        &g,
+        actor(2),
+        Generation::Granted(gid),
+        &[gid],
+        Action::SetAppearance(appearance("Editor")),
+    );
+    let unit = unit.with_fact(&edit, &Evidence).unwrap();
+    let owner = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[gid],
+        Action::SetAppearance(appearance("Owner")),
+    );
+    let result = unit
+        .with_fact(&owner, &Evidence)
+        .unwrap()
+        .project(&Evidence)
+        .unwrap();
+    assert_eq!(result.appearance.name, "Owner");
+    assert!(matches!(
+        result.outcomes[&edit.id().unwrap()],
+        Outcome::RejectedAtBasis(_)
+    ));
+    assert_eq!(
+        result.members[&actor(1).profile],
+        (Generation::Initial, None, Some(Role::Owner))
+    );
+    assert_eq!(
+        result.members[&actor(2).profile],
+        (Generation::Granted(gid), Some(gid), Some(Role::Editor))
+    );
+}
+
+#[test]
+fn late_removal_checks_current_authority_and_regrant_keeps_generation() {
+    let g = genesis();
+    let grant = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::Grant {
+            target: actor(2).profile,
+            expected: None,
+            role: Role::Owner,
+        },
+    );
+    let gid = grant.id().unwrap();
+    let rename = fact(
+        &g,
+        actor(2),
+        Generation::Granted(gid),
+        &[gid],
+        Action::SetAppearance(appearance("Concurrent")),
+    );
+    let remove = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[gid],
+        Action::Remove {
+            target: actor(2).profile,
+            expected: Expected {
+                generation: Generation::Granted(gid),
+                predecessor: Some(gid),
+            },
+        },
+    );
+    let rid = remove.id().unwrap();
+    let regrant = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[rid],
+        Action::Grant {
+            target: actor(2).profile,
+            expected: Some(Expected {
+                generation: Generation::Granted(gid),
+                predecessor: Some(rid),
+            }),
+            role: Role::Owner,
+        },
+    );
+    let mut unit = Governance::create(&g, 7, &Evidence).unwrap();
+    for f in [&grant, &rename] {
+        unit = unit.with_fact(f, &Evidence).unwrap();
+    }
+    assert_eq!(
+        unit.project(&Evidence).unwrap().appearance.name,
+        "Concurrent"
+    );
+    for f in [&remove, &regrant] {
+        unit = unit.with_fact(f, &Evidence).unwrap();
+    }
+    let result = unit.project(&Evidence).unwrap();
+    assert_eq!(result.appearance.name, "Original");
+    assert!(matches!(
+        result.outcomes[&rename.id().unwrap()],
+        Outcome::RejectedAtProjection(_)
+    ));
+    assert_eq!(
+        result.members[&actor(2).profile].0,
+        Generation::Granted(regrant.id().unwrap())
+    );
+    let mut reverse = Governance::create(&g, 8, &Evidence).unwrap();
+    for f in [&regrant, &remove, &rename, &grant] {
+        reverse = reverse.with_fact(f, &Evidence).unwrap();
+    }
+    let other = reverse.project(&Evidence).unwrap();
+    assert_eq!(other.members, result.members);
+    assert_eq!(other.outcomes, result.outcomes);
+    assert_eq!(other.appearance, result.appearance);
+}
+
+#[test]
+fn concurrent_appearance_order_and_causal_removal_are_deterministic() {
+    let g = genesis();
+    let grant = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::Grant {
+            target: actor(2).profile,
+            expected: None,
+            role: Role::Owner,
+        },
+    );
+    let gid = grant.id().unwrap();
+    let a = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[gid],
+        Action::SetAppearance(appearance("First")),
+    );
+    let b = fact(
+        &g,
+        actor(2),
+        Generation::Granted(gid),
+        &[gid],
+        Action::SetAppearance(appearance("Second")),
+    );
+    let remove = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[a.id().unwrap(), b.id().unwrap()],
+        Action::Remove {
+            target: actor(2).profile,
+            expected: Expected {
+                generation: Generation::Granted(gid),
+                predecessor: Some(gid),
+            },
+        },
+    );
+    let expected = if a.id().unwrap() > b.id().unwrap() {
+        "First"
+    } else {
+        "Second"
+    };
+    for order in [[&grant, &a, &b, &remove], [&remove, &b, &a, &grant]] {
+        let mut unit = Governance::create(&g, 7, &Evidence).unwrap();
+        for f in order {
+            unit = unit.with_fact(f, &Evidence).unwrap();
+        }
+        assert_eq!(unit.project(&Evidence).unwrap().appearance.name, expected);
+    }
+}
+
+#[test]
+fn unknown_references_round_trip_full_ids_despite_rank_insertion() {
+    let g = genesis();
+    let missing = [FactId([0; 32]), FactId([255; 32])];
+    let pending = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &missing,
+        Action::SetAppearance(appearance("Pending")),
+    );
+    let mut unit = Governance::create(&g, 7, &Evidence)
+        .unwrap()
+        .with_fact(&pending, &Evidence)
+        .unwrap();
+    for name in ["A", "B", "C"] {
+        let f = fact(
+            &g,
+            actor(1),
+            Generation::Initial,
+            &[],
+            Action::SetAppearance(appearance(name)),
+        );
+        unit = unit.with_fact(&f, &Evidence).unwrap();
+        assert_eq!(
+            unit.project(&Evidence).unwrap().outcomes[&pending.id().unwrap()],
+            Outcome::PendingDependencies(missing.into_iter().collect())
+        );
+    }
+}
+
+#[test]
+fn immutable_history_refuses_hidden_rewrite_delete_and_foreign_headers() {
+    let g = genesis();
+    let f = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::SetAppearance(appearance("Valid")),
+    );
+    let unit = Governance::create(&g, 7, &Evidence)
+        .unwrap()
+        .with_fact(&f, &Evidence)
+        .unwrap();
+    for attack in 0..3 {
+        let doc = raw(&unit);
+        if attack == 0 {
+            let mut invalid = f.clone();
+            invalid.signature[0] ^= 1;
+            doc.get_map("facts")
+                .insert(
+                    &f.id().unwrap().key(),
+                    serde_json::to_string(&invalid).unwrap(),
+                )
+                .unwrap();
+            doc.commit();
+            doc.get_map("facts")
+                .insert(&f.id().unwrap().key(), serde_json::to_string(&f).unwrap())
+                .unwrap();
+        } else if attack == 1 {
+            doc.get_map("facts").delete(&f.id().unwrap().key()).unwrap();
+            doc.commit();
+            doc.get_map("facts")
+                .insert(&f.id().unwrap().key(), serde_json::to_string(&f).unwrap())
+                .unwrap();
+        } else {
+            doc.get_map("meta")
+                .insert("workspace_id", WorkspaceId::new().to_storage())
+                .unwrap();
+            doc.commit();
+            doc.get_map("meta")
+                .insert("workspace_id", g.body.basis.workspace.to_storage())
+                .unwrap();
+        }
+        doc.commit();
+        assert!(
+            Governance::from_snapshot(
+                &doc.export(ExportMode::Snapshot).unwrap(),
+                &receipt(&g),
+                &Evidence
+            )
+            .is_err()
+        );
+    }
+    let doc = raw(&unit);
+    doc.get_map("meta").insert("schema_version", 2).unwrap();
+    doc.commit();
+    assert!(
+        Governance::from_snapshot(
+            &doc.export(ExportMode::Snapshot).unwrap(),
+            &receipt(&g),
+            &Evidence
+        )
+        .is_err()
+    );
+    assert_eq!(unit.project(&Evidence).unwrap().appearance.name, "Valid");
+}
+
+#[test]
+fn held_writer_and_signed_bytes_are_stable() {
+    let g = genesis();
+    let f = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::SetAppearance(appearance("Signed")),
+    );
+    let unit = Governance::create(&g, 7, &Evidence)
+        .unwrap()
+        .with_fact(&f, &Evidence)
+        .unwrap();
+    assert_eq!(unit.version().iter().count(), 1);
+    assert!(unit.version().get(&7).is_some());
+    // Frozen codec fingerprints cover domain separators, full IDs, enums,
+    // struct field order and escaping. Intentional changes need a new version.
+    assert_eq!(
+        g.id().unwrap().key(),
+        "fcf8f2d7a2a1cda29220fa4255549585b3cfbadf26692ff89765cedb29955867"
+    );
+    assert_eq!(
+        f.id().unwrap().key(),
+        "3975d9d2f63ffe99af9315025a68eb3bfa4812038604cca0e66a5226defc2f20"
+    );
+    let expected = concat!(
+        "koru:workspace-governance:genesis:v1\0",
+        r#"{"basis":{"workspace":"00000000-0000-0000-0000-00000000000a","authority_id":[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9],"actor":{"profile":"00000000-0000-0000-0000-000000000001","device":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"binding":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}},"request_id":[8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8],"manifest":"00000000-0000-0000-0000-00000000000b","governance":"00000000-0000-0000-0000-00000000000c","manifest_version":[],"appearance":{"name":"Original","icon":null,"color":null}}"#
+    );
+    assert_eq!(
+        SignedGenesis::signing_bytes(&g.body).unwrap(),
+        expected.as_bytes()
+    );
+}
+
+#[test]
+fn every_authority_field_is_bound_and_shared_appearance_is_bounded() {
+    let g = genesis();
+    let f = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::SetAppearance(appearance("Signed")),
+    );
+    for field in 0..10 {
+        let mut changed = f.body.clone();
+        match field {
+            0 => changed.workspace = WorkspaceId::new(),
+            1 => changed.governance = DocumentId::new(),
+            2 => changed.genesis = FactId([42; 32]),
+            3 => changed.actor.profile = actor(9).profile,
+            4 => changed.actor.device[0] ^= 1,
+            5 => changed.actor.binding.0[0] ^= 1,
+            6 => changed.issuer_generation = Generation::Granted(FactId([8; 32])),
+            7 => {
+                changed.dependencies.insert(FactId([7; 32]));
+            }
+            8 => changed.action = Action::SetAppearance(appearance("Changed")),
+            _ => {
+                changed.action = Action::Grant {
+                    target: actor(2).profile,
+                    expected: None,
+                    role: Role::Viewer,
+                }
+            }
+        }
+        assert!(
+            Evidence
+                .verify_history(
+                    changed.workspace,
+                    &changed.actor,
+                    &SignedFact::signing_bytes(&changed).unwrap(),
+                    &f.signature
+                )
+                .is_err()
+        );
+    }
+    let mut value = appearance("Shared");
+    value.icon = Some("🌿".repeat(1024));
+    value.color = Some("x".repeat(4096));
+    assert!(value.validate().is_ok());
+    value.icon.as_mut().unwrap().push('x');
+    assert_eq!(value.validate().unwrap_err().code(), Code::PayloadTooLarge);
+}
+
+#[test]
+fn staged_pending_and_foreign_snapshots_leave_held_authority_unchanged() {
+    let g = genesis();
+    let held = Governance::create(&g, 7, &Evidence).unwrap();
+    let first = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::SetAppearance(appearance("First")),
+    );
+    let a = held.with_fact(&first, &Evidence).unwrap();
+    let second = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[first.id().unwrap()],
+        Action::SetAppearance(appearance("Second")),
+    );
+    let b = a.with_fact(&second, &Evidence).unwrap();
+    let gap = b.updates_since(&a.version()).unwrap();
+    assert!(
+        held.staged_import(&[gap.clone()], &Evidence)
+            .unwrap()
+            .is_pending()
+    );
+    assert!(held.facts().unwrap().is_empty());
+    let complete = held
+        .staged_import(&[a.updates_since(&held.version()).unwrap(), gap], &Evidence)
+        .unwrap()
+        .applied()
+        .unwrap();
+    assert_eq!(
+        complete.project(&Evidence).unwrap().appearance.name,
+        "Second"
+    );
+    let mut foreign = g.clone();
+    foreign.body.basis.workspace = WorkspaceId::new();
+    foreign.signature = signature(&SignedGenesis::signing_bytes(&foreign.body).unwrap());
+    let foreign = Governance::create(&foreign, 1, &Evidence).unwrap();
+    assert!(
+        held.staged_import(&[foreign.snapshot().unwrap()], &Evidence)
+            .is_err()
+    );
+    assert!(held.facts().unwrap().is_empty());
+}

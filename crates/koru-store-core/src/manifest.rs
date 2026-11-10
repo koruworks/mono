@@ -56,6 +56,17 @@ use crate::model::{DocumentEntry, Timestamp};
 use crate::version::{CRDT_SCHEMA_VERSION, Compatibility};
 
 const C_META: &str = "meta";
+
+fn shared_operations(doc: &LoroDoc, from: &loro::VersionVector) -> bool {
+    doc.export_json_updates_without_peer_compression(from, &doc.oplog_vv()).changes.iter().any(|change| change.ops.iter().any(|op| {
+        if !matches!(&op.container, loro::ContainerID::Root { name, .. } if name.as_str() == "meta") { return false; }
+        match &op.content {
+            loro::JsonOpContent::Map(loro::JsonMapOp::Insert { key, value }) => key.as_str().starts_with("shared_") || (key.as_str() == K_SCHEMA && matches!(value, LoroValue::I64(version) if *version >= crate::collaboration::SHARED_MANIFEST_FORMAT)),
+            loro::JsonOpContent::Map(loro::JsonMapOp::Delete { key }) => key.as_str().starts_with("shared_"),
+            _ => false,
+        }
+    }))
+}
 const C_DOCUMENTS: &str = "documents";
 
 const K_WORKSPACE: &str = "workspace_id";
@@ -261,6 +272,7 @@ impl Manifest {
     }
 
     pub fn set_name(&self, name: &str) -> Result<()> {
+        self.writable()?;
         self.doc
             .get_map(C_META)
             .insert(K_NAME, name)
@@ -393,6 +405,35 @@ impl Manifest {
         self.meta_i64(K_SCHEMA)
     }
 
+    pub fn has_shared_history(&self) -> bool {
+        shared_operations(&self.doc, &loro::VersionVector::default())
+    }
+
+    pub(crate) fn stamp_shared(
+        &self,
+        governance: DocumentId,
+        genesis: crate::collaboration::FactId,
+    ) -> Result<()> {
+        self.writable()?;
+        let meta = self.doc.get_map(C_META);
+        meta.insert(K_SCHEMA, crate::collaboration::SHARED_MANIFEST_FORMAT)
+            .map_err(loro_failed)?;
+        meta.insert("shared_governance", governance.to_storage())
+            .map_err(loro_failed)?;
+        meta.insert("shared_genesis", genesis.key())
+            .map_err(loro_failed)?;
+        self.doc.commit();
+        Ok(())
+    }
+
+    pub fn matches_shared(&self, receipt: &crate::collaboration::ActivationReceipt) -> bool {
+        self.workspace_id() == Some(receipt.genesis.body.basis.workspace)
+            && self.schema_version() == Some(crate::collaboration::SHARED_MANIFEST_FORMAT)
+            && self.meta_string("shared_governance")
+                == Some(receipt.genesis.body.governance.to_storage())
+            && self.meta_string("shared_genesis") == Some(receipt.genesis_id.key())
+    }
+
     /// Whether this build may write to this manifest.
     ///
     /// A document reaches an older build through *sync*, not through a file, so
@@ -507,7 +548,12 @@ impl Manifest {
                 .map_err(loro_failed)?;
             self.doc
                 .get_map(C_META)
-                .insert(K_SCHEMA, CRDT_SCHEMA_VERSION)
+                .insert(
+                    K_SCHEMA,
+                    self.schema_version()
+                        .unwrap_or(CRDT_SCHEMA_VERSION)
+                        .max(CRDT_SCHEMA_VERSION),
+                )
                 .map_err(loro_failed)?;
             write_trash_hint(&meta, active_deletions(&meta))?;
         }
@@ -637,7 +683,12 @@ impl Manifest {
         }
         self.doc
             .get_map(C_META)
-            .insert(K_SCHEMA, CRDT_SCHEMA_VERSION)
+            .insert(
+                K_SCHEMA,
+                self.schema_version()
+                    .unwrap_or(CRDT_SCHEMA_VERSION)
+                    .max(CRDT_SCHEMA_VERSION),
+            )
             .map_err(loro_failed)?;
         write_trash_hint(&meta, active_deletions(&meta))?;
         self.doc.commit();
@@ -680,7 +731,12 @@ impl Manifest {
         }
         self.doc
             .get_map(C_META)
-            .insert(K_SCHEMA, CRDT_SCHEMA_VERSION)
+            .insert(
+                K_SCHEMA,
+                self.schema_version()
+                    .unwrap_or(CRDT_SCHEMA_VERSION)
+                    .max(CRDT_SCHEMA_VERSION),
+            )
             .map_err(loro_failed)?;
         write_trash_hint(&meta, active_deletions(&meta))?;
         self.doc.commit();

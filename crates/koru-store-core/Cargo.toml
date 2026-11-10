@@ -31,6 +31,7 @@ default = []
 schema = ["dep:schemars"]
 
 [dependencies]
+koru-collab-governance = { path = "../koru-collab-governance" }
 koru-env = { path = "../koru-env" }
 tracing = { workspace = true }
 schemars = { workspace = true, optional = true }

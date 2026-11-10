@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Internal authority entry points only. No public route calls these before
+//! scoped ingress, unique activation custody and Profile bindings are supplied.
+
+use super::*;
+use crate::collaboration::*;
+
+impl<C: Catalog, B: Backend> Store<C, B> {
+    /// Internal legacy-adapter fence. Only the durable authority receipt marks
+    /// sharing; private header text never does. This grants no reader access.
+    pub fn has_shared_authority(&self, workspace: WorkspaceId) -> Result<bool> {
+        self.workspace_including_deleted(workspace)?;
+        match self.open.get(&workspace) {
+            Some(open) => Ok(open.repo.shared_activation()?.is_some()),
+            None => Ok(self
+                .backend
+                .open_workspace(workspace)?
+                .shared_activation()?
+                .is_some()),
+        }
+    }
+
+    /// Flush the existing manifest before asking the Agent to sign. Caller owns
+    /// the request/resource IDs through retries; no durable half-activation.
+    pub fn prepare_shared_activation(
+        &mut self,
+        basis: ActivationBasis,
+        request_id: [u8; 16],
+        governance: DocumentId,
+        authority: &dyn Authority,
+        at: Timestamp,
+    ) -> Result<GenesisBody> {
+        authority.check_activation(&basis)?;
+        authority.check_current(basis.workspace, &basis.actor)?;
+        self.workspace(basis.workspace)?;
+        self.ensure_open(basis.workspace)?;
+        let pending: Vec<_> = self.open[&basis.workspace]
+            .windows
+            .keys()
+            .copied()
+            .collect();
+        for document in pending {
+            self.flush(basis.workspace, document, at)?;
+        }
+        let open = &self.open[&basis.workspace];
+        // Full history inspection occurs once at the private-to-shared boundary;
+        // editor-writable headers never confer authority on ordinary imports.
+        if open.manifest.has_shared_history() {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        require_complete_manifest(&open.repo, open.manifest_id, &open.manifest.version())?;
+        if governance == open.manifest_id || open.repo.document(governance)?.is_some() {
+            return Err(Error::bare(Code::DocumentExists));
+        }
+        let appearance = Appearance {
+            name: open
+                .manifest
+                .name()
+                .ok_or_else(|| Error::bare(Code::CorruptState))?,
+            icon: open.manifest.icon(),
+            color: open.manifest.color(),
+        };
+        appearance.validate()?;
+        Ok(GenesisBody {
+            basis,
+            request_id,
+            manifest: open.manifest_id,
+            governance,
+            manifest_version: open.manifest.version().encode(),
+            appearance,
+        })
+    }
+
+    pub fn activate_shared_workspace(
+        &mut self,
+        genesis: &SignedGenesis,
+        authority: &dyn Authority,
+        at: Timestamp,
+    ) -> Result<ActivationReceipt> {
+        let workspace = genesis.body.basis.workspace;
+        let mut result = None;
+        authority.with_current(workspace, &genesis.body.basis.actor, &mut || {
+            authority.check_activation(&genesis.body.basis)?;
+            // Recheck lifecycle after the signing wait, before returning a retry.
+            self.workspace(workspace)?;
+            self.open_workspace_state(workspace, false)?;
+            if let Some(existing) = self.open[&workspace].repo.shared_activation()? {
+                if existing.genesis != *genesis {
+                    return Err(Error::bare(Code::IdempotencyConflict));
+                }
+                result = Some(existing);
+                return Ok(());
+            }
+            if self.open[&workspace]
+                .windows
+                .values()
+                .any(|window| !window.is_empty())
+            {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
+            let before = loro::VersionVector::decode(&genesis.body.manifest_version)
+                .map_err(|_| Error::bare(Code::InvalidRequest))?;
+            let open = &self.open[&workspace];
+            if open.manifest.has_shared_history() {
+                return Err(Error::bare(Code::Forbidden));
+            }
+            require_complete_manifest(&open.repo, open.manifest_id, &open.manifest.version())?;
+            if open.manifest_id != genesis.body.manifest || open.manifest.version() != before {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
+            let appearance = Appearance {
+                name: open
+                    .manifest
+                    .name()
+                    .ok_or_else(|| Error::bare(Code::CorruptState))?,
+                icon: open.manifest.icon(),
+                color: open.manifest.color(),
+            };
+            if appearance != genesis.body.appearance {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
+            let governance = Governance::create(genesis, self.peer_id, authority)?;
+            let receipt = ActivationReceipt {
+                genesis: genesis.clone(),
+                genesis_id: genesis.id()?,
+            };
+            let manifest = Manifest::from_snapshot(&open.manifest.export_snapshot()?)?;
+            manifest.set_peer_id(self.peer_id)?;
+            manifest.stamp_shared(genesis.body.governance, receipt.genesis_id)?;
+            let descriptors = descriptors_for(&manifest, &receipt)?;
+            for descriptor in &descriptors {
+                if descriptor.kind == ResourceKind::Content
+                    && self
+                        .catalog
+                        .locate(descriptor.resource)?
+                        .is_some_and(|owner| owner != workspace)
+                {
+                    return Err(Error::bare(Code::Forbidden));
+                }
+            }
+            let commit = ActivationCommit {
+                receipt,
+                descriptors,
+                manifest_update: authority_batch(
+                    genesis.body.manifest,
+                    manifest.export_snapshot()?,
+                    manifest.version().encode(),
+                    manifest.frontiers().encode(),
+                    at,
+                ),
+                governance_update: authority_batch(
+                    genesis.body.governance,
+                    governance.snapshot()?,
+                    governance.version().encode(),
+                    governance.frontiers(),
+                    at,
+                ),
+            };
+            result = Some(
+                self.open
+                    .get_mut(&workspace)
+                    .expect("opened")
+                    .repo
+                    .activate_shared(&commit)?,
+            );
+            Ok(())
+        })?;
+        let receipt = result.ok_or_else(|| Error::bare(Code::Internal))?;
+        // Repair is after the atomic authority commit. If it fails, retry reads
+        // the same receipt and repairs again; it never mints another genesis.
+        self.open.remove(&workspace);
+        self.shared_governance_projection(workspace, authority)?;
+        Ok(receipt)
+    }
+
+    fn load_governance(
+        &mut self,
+        workspace: WorkspaceId,
+        authority: &dyn Authority,
+    ) -> Result<Governance> {
+        self.open_workspace_state(workspace, false)?;
+        let open = &self.open[&workspace];
+        let receipt = open
+            .shared
+            .as_ref()
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        let state = open
+            .repo
+            .document(receipt.genesis.body.governance)?
+            .ok_or_else(|| Error::bare(Code::CorruptState))?;
+        if state.kind != DocumentKind::Governance {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        let opened = open_document(&open.repo, receipt.genesis.body.governance)?;
+        // A recovered authority cut cannot silently stand in for the committed
+        // genesis/fact set. Retain recovery bytes and require explicit recovery.
+        let crate::ports::Opened::Normal(live) = opened else {
+            return Err(Error::bare(Code::CorruptState));
+        };
+        let governance = Governance::from_snapshot(&live.export_snapshot()?, receipt, authority)?;
+        governance.set_peer_id(self.peer_id)?;
+        Ok(governance)
+    }
+
+    /// Trusted internal projection. This is not a scoped reader API: P02b must
+    /// authorize the requesting principal before exposing any of this data.
+    pub fn shared_governance_projection(
+        &mut self,
+        workspace: WorkspaceId,
+        authority: &dyn Authority,
+    ) -> Result<GovernanceProjection> {
+        let projection = self
+            .load_governance(workspace, authority)?
+            .project(authority)?;
+        let mut row = self
+            .catalog
+            .workspace(workspace)?
+            .ok_or_else(|| Error::bare(Code::WorkspaceNotFound))?;
+        if row.name != projection.appearance.name
+            || row.icon != projection.appearance.icon
+            || row.color != projection.appearance.color
+        {
+            row.rename(&projection.appearance.name)?;
+            row.icon = projection.appearance.icon.clone();
+            row.color = projection.appearance.color.clone();
+            self.catalog.put_workspace(&row)?;
+        }
+        Ok(projection)
+    }
+
+    /// The local signed authority path. Imported reader-carried facts will use
+    /// the separate staged ingress contract in P02b; no ordinary route reaches it.
+    pub fn apply_governance_fact(
+        &mut self,
+        fact: &SignedFact,
+        authority: &dyn Authority,
+        at: Timestamp,
+    ) -> Result<GovernanceProjection> {
+        let workspace = fact.body.workspace;
+        self.workspace(workspace)?;
+        let held = self.load_governance(workspace, authority)?;
+        let expected = held.version();
+        // Complete replay can grow with retained history. Prepare outside the
+        // current-authority fence; the durable CAS below refuses any intervening
+        // governance change instead of carrying a stale allow into the commit.
+        let batch = if held.facts()?.get(&fact.id()?) == Some(fact) {
+            None
+        } else {
+            let candidate = held.with_fact(fact, authority)?;
+            if candidate.project(authority)?.outcomes.get(&fact.id()?) != Some(&Outcome::Applied) {
+                return Err(Error::bare(Code::Forbidden));
+            }
+            Some(authority_batch(
+                fact.body.governance,
+                candidate.updates_since(&expected)?,
+                candidate.version().encode(),
+                candidate.frontiers(),
+                at,
+            ))
+        };
+        authority.with_current(workspace, &fact.body.actor, &mut || {
+            authority.check_current(workspace, &fact.body.actor)?;
+            self.workspace(workspace)?;
+            if let Some(batch) = &batch {
+                self.open
+                    .get_mut(&workspace)
+                    .expect("opened")
+                    .repo
+                    .commit_governance(batch, &expected)?;
+            }
+            Ok(())
+        })?;
+        self.shared_governance_projection(workspace, authority)
+    }
+}
+
+fn authority_batch(
+    document: DocumentId,
+    snapshot: Vec<u8>,
+    version_vector: Vec<u8>,
+    frontiers: Vec<u8>,
+    at: Timestamp,
+) -> crate::ports::UpdateBatch {
+    crate::ports::UpdateBatch {
+        document,
+        updates: vec![snapshot],
+        version_vector,
+        frontiers,
+        received_at: at,
+        origins: vec![crate::ports::UpdateOrigin::Store],
+    }
+}
+
+fn require_complete_manifest(
+    repo: &impl WorkspaceRepo,
+    manifest: DocumentId,
+    version: &loro::VersionVector,
+) -> Result<()> {
+    // A successful private import can acknowledge bytes without applying them.
+    // Sealing that journal must not strand causally pending metadata. Read the
+    // retained raw frames only at this one-time authority transition.
+    for frame in repo.updates_after(manifest, None)? {
+        let metadata = loro::LoroDoc::decode_import_blob_meta(&frame.bytes, true)
+            .map_err(|_| Error::bare(Code::CorruptState))?;
+        if !version.includes_vv(&metadata.partial_end_vv) {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+    }
+    Ok(())
+}
