@@ -3,7 +3,7 @@
 use super::*;
 use crate::collaboration::*;
 use crate::{Manifest, Timestamp};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 pub struct ActivationStart {
     pub(crate) basis: ActivationBasis,
@@ -21,7 +21,7 @@ pub struct ActivationPreparation {
     manifest: Manifest,
     peer: u64,
     positions: Vec<StorageCut>,
-    remaining: BTreeSet<DocumentId>,
+    remaining: BTreeMap<DocumentId, String>,
     resources: Vec<ResourceCut>,
     lifecycle: crate::service::collaboration::ActivationLifecycleBasis,
 }
@@ -47,13 +47,22 @@ impl ActivationStart {
             color: manifest.color(),
         };
         appearance.validate()?;
-        let mut remaining = BTreeSet::new();
+        let mut remaining = BTreeMap::new();
         for entry in manifest.entries() {
-            for id in std::iter::once(entry.id).chain(entry.note) {
+            // File-note references have the established application kind even
+            // if their own manifest row is absent. Conflicting bindings refuse.
+            for (id, kind) in std::iter::once((entry.id, entry.kind.as_str()))
+                .chain(entry.note.map(|id| (id, "note")))
+            {
                 if id == position.resource || id == self.governance {
                     return Err(invalid());
                 }
-                remaining.insert(id);
+                if remaining
+                    .insert(id, kind.to_owned())
+                    .is_some_and(|known| known != kind)
+                {
+                    return Err(invalid());
+                }
             }
         }
         let body = GenesisBody {
@@ -81,7 +90,7 @@ impl ActivationPreparation {
         &self.body.basis
     }
     pub fn next_resource(&self) -> Option<DocumentId> {
-        self.remaining.first().copied()
+        self.remaining.first_key_value().map(|(id, _)| *id)
     }
     /// Trusted application composition consumes one immutable source. Hashes
     /// cannot be supplied by a wire request or an ordinary content reference.
@@ -92,11 +101,12 @@ impl ActivationPreparation {
     ) -> Result<()> {
         let (position, doc) = captured.decode()?;
         if position.kind != crate::DocumentKind::Document
-            || !self.remaining.contains(&position.resource)
+            || !self.remaining.contains_key(&position.resource)
         {
             return Err(invalid());
         }
-        let mut hashes = extractor.extract(doc)?;
+        let kind = self.remaining.get(&position.resource).ok_or_else(invalid)?;
+        let mut hashes = extractor.extract(kind, doc)?;
         for hash in &hashes {
             canonical_hash(hash)?;
         }

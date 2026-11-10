@@ -63,6 +63,11 @@ impl WorkspaceDoc {
             || self
                 .doc
                 .get_map(C_META)
+                .get("system_schema_version")
+                .is_some()
+            || self
+                .doc
+                .get_map(C_META)
                 .get(K_SCHEMA)
                 .is_some_and(|value| as_i64(value).is_none())
         {

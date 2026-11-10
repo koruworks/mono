@@ -303,8 +303,10 @@ This library finding is not production Cloud durability or capacity evidence.
 
 Loro 1.13.9's `get_value` and `get_deep_value` choose one preferred root per
 name, so they can hide a second same-name root with another container type.
-Typed getters materialize root handles; `has_container` accepts arbitrary root
-IDs and is not proof that a root existed in imported content. For a strict
+Typed getters materialize root handles; `has_container` returns true for every
+ordinary (nonmergeable) root ID without a storage lookup, so it is not proof
+that a root existed in imported content (`loro-internal` 1.13.9 `loro.rs:1135`
+and `state.rs:974`). For a strict
 pre-adoption audit, `doc.with_state(|state| state.get_all_container_value_flat())`
 exposes full container IDs for all current stored containers. Parse those IDs
 before calling typed getters, and do not reenter the document while the state
@@ -318,6 +320,25 @@ These behaviors are in pinned `loro-internal` `state.rs` (`preferred_root_contai
 `does_container_exist`, `get_all_container_value_flat`) and `loro-common`'s
 mergeable ContainerID implementation. The strict attachment audit has conflicting
 root and ordinary attribute regressions beside `schema/attachment_audit.rs`.
+
+The System metadata audit follows container IDs directly through that flat
+snapshot, rather than calling `get_map` for absent optional roots. Even a lazy
+meta-only System document must retain its exact raw registry, not just its VV.
+`SystemDoc::from_snapshot_on` also folds duplicate tags and may commit, so it is
+not a pure validator. Shared preparation uses `system/attachment_audit.rs`;
+ordinary private import and its tolerant/folding semantics are unchanged.
+
+The flat API's **values are raw**: mergeable parent-map slots contain binary
+markers, unlike the Container values returned by normal map reads. The marker
+is bound to parent ID, map key and child kind. System's pure audit uses
+`loro-common` 1.13.1's `parse_mergeable_marker` and `ContainerID::new_mergeable`
+on an owned flat view, not a copied marker codec or typed document getters.
+This is a direct, default-features-disabled edge to the exact package Loro
+already uses; it adds no package/version/features. A valid marker can name an
+empty deterministic map with no materialized child state. Only that verified
+case gets an empty value in the owned view; arbitrary missing references do not.
+The original registry and VV remain unchanged. See adjacent System audit tests
+for normal-writer, empty-map and wrong-parent/key/kind marker vectors.
 
 Koru's ordinary `reindex` and public walk intentionally tolerate malformed IDs:
 missing IDs are skipped and duplicate IDs can overwrite map entries. They alone

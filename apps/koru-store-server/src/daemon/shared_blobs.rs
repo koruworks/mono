@@ -28,9 +28,16 @@ impl ObjectReader for SqliteObjects {
 
 pub struct KoruReferences;
 impl ReferenceExtractor for KoruReferences {
-    fn extract(&self, doc: loro::LoroDoc) -> Result<Vec<String>> {
-        let references = koru_core::schema::WorkspaceDoc::audit_attachment_document(doc)
-            .map_err(|_| Error::bare(Code::CorruptState))?;
+    fn extract(&self, kind: &str, doc: loro::LoroDoc) -> Result<Vec<String>> {
+        use koru_core::explore::*;
+        let references = match kind {
+            KIND_SYSTEM => koru_core::system::SystemDoc::audit_attachment_document(doc),
+            KIND_DOCUMENT | KIND_FILE | KIND_NOTE | KIND_CANVAS | KIND_TASK_LIST => {
+                koru_core::schema::WorkspaceDoc::audit_attachment_document(doc)
+            }
+            _ => return Err(Error::bare(Code::ReadOnly)),
+        }
+        .map_err(|_| Error::bare(Code::CorruptState))?;
         // Validate original spellings before the shared parser normalizes hex.
         for hash in &references {
             canonical_hash(hash)?;

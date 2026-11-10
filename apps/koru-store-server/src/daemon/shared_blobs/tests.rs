@@ -217,6 +217,7 @@ struct Fixture {
     empty: DocumentId,
     trashed: DocumentId,
     note: DocumentId,
+    file: DocumentId,
     sibling: WorkspaceId,
     moved: DocumentId,
     hash: BlobHash,
@@ -387,6 +388,7 @@ fn fixture() -> Fixture {
         empty,
         trashed,
         note,
+        file,
         sibling,
         moved,
         hash,
@@ -530,6 +532,360 @@ async fn real_worker_extracts_current_trash_bin_notes_and_reads_only_initial_eli
     assert!(
         store.snapshot(f.sibling, f.moved).is_ok(),
         "unrelated private path remains available"
+    );
+}
+
+#[test]
+fn application_reference_dispatch_is_closed_and_rejects_mislabeled_system_markers() {
+    use koru_core::explore::*;
+    for kind in [
+        KIND_DOCUMENT,
+        KIND_FILE,
+        KIND_NOTE,
+        KIND_CANVAS,
+        KIND_TASK_LIST,
+    ] {
+        assert!(
+            KoruReferences
+                .extract(kind, loro::LoroDoc::new())
+                .unwrap()
+                .is_empty()
+        );
+    }
+    for kind in [
+        "koru-run",
+        "koru-schedule",
+        "koru-social-post",
+        "koru-social-channel",
+        "future",
+        "",
+    ] {
+        assert_eq!(
+            KoruReferences
+                .extract(kind, loro::LoroDoc::new())
+                .unwrap_err()
+                .code(),
+            Code::ReadOnly
+        );
+    }
+    for version in [1, 2] {
+        for kind in [KIND_DOCUMENT, KIND_SYSTEM] {
+            // LoroDoc::clone shares state; the consuming node audit adopts its
+            // owned input and can register handles. Each route gets its own doc.
+            let doc = loro::LoroDoc::new();
+            doc.get_map("meta")
+                .insert("system_schema_version", version)
+                .unwrap();
+            assert_eq!(
+                KoruReferences.extract(kind, doc).is_ok(),
+                kind == KIND_SYSTEM && version == 1
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn populated_system_activates_but_document_links_never_grant_blob_access() {
+    use koru_core::{ids::PageKey, system::SystemDoc};
+    let f = fixture();
+    let mut system = SystemDoc::create().unwrap();
+    let list = system
+        .create_list("Files", Some("blob:literal-color"), 1)
+        .unwrap();
+    let page = PageKey::List(list);
+    system.add_page_generation(page, 0).unwrap();
+    system
+        .set_page_override(page, 0, Some("blob:literal-title"))
+        .unwrap();
+    system.add_page_generation(page, 1).unwrap();
+    system.create_tag("Topic", Some("red"), 1).unwrap();
+    system.add_dictionary_word("opaque", "word").unwrap();
+    for id in [f.file, f.moved, DocumentId::new()] {
+        system
+            .attach_to_page(
+                page,
+                koru_core::ids::DocumentId::parse(&id.to_storage()).unwrap(),
+                1,
+            )
+            .unwrap();
+    }
+    let system_id = {
+        let mut store = f.state.store.lock().unwrap();
+        let id = store
+            .create_document(
+                f.basis.workspace,
+                "System",
+                koru_core::explore::KIND_SYSTEM,
+                None,
+                None,
+                at(),
+            )
+            .unwrap()
+            .0;
+        store
+            .apply_update(
+                f.basis.workspace,
+                id,
+                system.export_all_updates().unwrap(),
+                at(),
+                UpdateOrigin::Store,
+            )
+            .unwrap();
+        store.flush(f.basis.workspace, id, at()).unwrap();
+        write(
+            &mut *store,
+            f.basis.workspace,
+            f.file,
+            &image_page(&f.hash, false),
+        );
+        id
+    };
+    let (receipt, _) = activate(&f).await;
+    assert_eq!(
+        receipt
+            .genesis
+            .body
+            .initial_attachments
+            .as_ref()
+            .unwrap()
+            .resources,
+        6
+    );
+    let before = f.objects.calls.load(Ordering::SeqCst);
+    for (resource, hash) in [
+        (system_id, f.hash.clone()),
+        (system_id, f.private_hash.clone()),
+        (f.file, f.private_hash.clone()),
+        (f.moved, f.private_hash.clone()),
+    ] {
+        assert!(
+            read(
+                &f,
+                context(&f, &receipt, resource),
+                hash,
+                BlobRequest::Presence
+            )
+            .await
+            .is_err()
+        );
+    }
+    assert_eq!(
+        f.objects.calls.load(Ordering::SeqCst),
+        before,
+        "links confer no object-reader call"
+    );
+    assert!(
+        read(
+            &f,
+            context(&f, &receipt, f.file),
+            f.hash.clone(),
+            BlobRequest::Presence
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        f.objects.calls.load(Ordering::SeqCst) > before,
+        "owned file has its independently extracted grant"
+    );
+}
+
+fn change_manifest_field(f: &Fixture, document: DocumentId, field: &str, value: &str) {
+    let mut store = f.state.store.lock().unwrap();
+    let manifest = store.manifest_id(f.basis.workspace).unwrap();
+    let doc = loro::LoroDoc::new();
+    doc.import(&store.snapshot(f.basis.workspace, manifest).unwrap())
+        .unwrap();
+    let before = doc.oplog_vv();
+    let tree = doc.get_tree("documents");
+    let mut found = false;
+    for id in tree.children(loro::TreeParentId::Root).unwrap() {
+        let meta = tree.get_meta(id).unwrap();
+        if matches!(meta.get("doc_id"), Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id))) if id.as_str() == document.to_storage())
+        {
+            meta.insert(field, value).unwrap();
+            found = true;
+        }
+    }
+    assert!(found);
+    doc.commit();
+    store
+        .apply_update(
+            f.basis.workspace,
+            manifest,
+            doc.export(loro::ExportMode::updates(&before)).unwrap(),
+            at(),
+            UpdateOrigin::Store,
+        )
+        .unwrap();
+    store.flush(f.basis.workspace, manifest, at()).unwrap();
+}
+
+fn manifest_head(f: &Fixture) -> loro::VersionVector {
+    let mut store = f.state.store.lock().unwrap();
+    let manifest = store.manifest_id(f.basis.workspace).unwrap();
+    let doc = loro::LoroDoc::new();
+    doc.import(&store.snapshot(f.basis.workspace, manifest).unwrap())
+        .unwrap();
+    doc.oplog_vv()
+}
+
+#[tokio::test]
+async fn conflicting_note_kind_and_mislabeled_or_future_system_refuse_without_authority_writes() {
+    for case in 0..4 {
+        let f = fixture();
+        if case == 0 {
+            change_manifest_field(&f, f.file, "note_doc", &f.document.to_storage());
+        } else {
+            let mut store = f.state.store.lock().unwrap();
+            let kind = if case == 1 { "page" } else { "koru-system" };
+            let id = store
+                .create_document(f.basis.workspace, "System", kind, None, None, at())
+                .unwrap()
+                .0;
+            let doc = loro::LoroDoc::new();
+            doc.get_map("meta")
+                .insert("system_schema_version", if case == 2 { 2 } else { 1 })
+                .unwrap();
+            if case == 3 {
+                doc.get_map("future-root")
+                    .insert("blob", f.hash.as_str())
+                    .unwrap();
+            }
+            doc.commit();
+            store
+                .apply_update(
+                    f.basis.workspace,
+                    id,
+                    doc.export(loro::ExportMode::all_updates()).unwrap(),
+                    at(),
+                    UpdateOrigin::Store,
+                )
+                .unwrap();
+            store.flush(f.basis.workspace, id, at()).unwrap();
+        }
+        let before = manifest_head(&f);
+        assert!(
+            f.client
+                .prepare_sealed_activation(f.basis.clone(), [5; 16], DocumentId::new(), at())
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(manifest_head(&f), before);
+        assert!(
+            !f.state
+                .store
+                .lock()
+                .unwrap()
+                .has_shared_authority(f.basis.workspace)
+                .unwrap()
+        );
+        assert_eq!(f.objects.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_manifest_kind_change_after_extraction_invalidates_the_signed_cut() {
+    let f = fixture();
+    let preparation = f
+        .client
+        .prepare_sealed_activation(f.basis.clone(), [5; 16], DocumentId::new(), at())
+        .await
+        .unwrap()
+        .unwrap();
+    let genesis = koru_device::collaboration::sign_genesis(
+        preparation.signing_body().unwrap(),
+        &f.key,
+        f.authority.as_ref(),
+    )
+    .unwrap();
+    let staged = f
+        .client
+        .stage_sealed_activation(preparation, genesis, at())
+        .await
+        .unwrap()
+        .unwrap();
+    // Both kinds support this document, so only the captured manifest CAS can
+    // prevent an old format interpretation from authorizing the changed cut.
+    change_manifest_field(&f, f.document, "kind", "canvas");
+    let before = manifest_head(&f);
+    assert!(f.client.activate_sealed(staged).await.unwrap().is_err());
+    assert_eq!(manifest_head(&f), before);
+    assert!(
+        !f.state
+            .store
+            .lock()
+            .unwrap()
+            .has_shared_authority(f.basis.workspace)
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_system_content_change_after_extraction_invalidates_the_signed_cut() {
+    let f = fixture();
+    let mut system = koru_core::system::SystemDoc::create().unwrap();
+    let id = {
+        let mut store = f.state.store.lock().unwrap();
+        let id = store
+            .create_document(f.basis.workspace, "System", "koru-system", None, None, at())
+            .unwrap()
+            .0;
+        store
+            .apply_update(
+                f.basis.workspace,
+                id,
+                system.export_all_updates().unwrap(),
+                at(),
+                UpdateOrigin::Store,
+            )
+            .unwrap();
+        store.flush(f.basis.workspace, id, at()).unwrap();
+        id
+    };
+    let preparation = f
+        .client
+        .prepare_sealed_activation(f.basis.clone(), [5; 16], DocumentId::new(), at())
+        .await
+        .unwrap()
+        .unwrap();
+    let genesis = koru_device::collaboration::sign_genesis(
+        preparation.signing_body().unwrap(),
+        &f.key,
+        f.authority.as_ref(),
+    )
+    .unwrap();
+    let staged = f
+        .client
+        .stage_sealed_activation(preparation, genesis, at())
+        .await
+        .unwrap()
+        .unwrap();
+    system.add_dictionary_word("en", "later").unwrap();
+    {
+        let mut store = f.state.store.lock().unwrap();
+        store
+            .apply_update(
+                f.basis.workspace,
+                id,
+                system.export_all_updates().unwrap(),
+                at(),
+                UpdateOrigin::Store,
+            )
+            .unwrap();
+        store.flush(f.basis.workspace, id, at()).unwrap();
+    }
+    let before = manifest_head(&f);
+    assert!(f.client.activate_sealed(staged).await.unwrap().is_err());
+    assert_eq!(manifest_head(&f), before);
+    assert!(
+        !f.state
+            .store
+            .lock()
+            .unwrap()
+            .has_shared_authority(f.basis.workspace)
+            .unwrap()
     );
 }
 
