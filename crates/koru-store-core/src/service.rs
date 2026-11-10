@@ -71,6 +71,7 @@ pub use availability::{
     EnsuredWorkspace, VerifiedWorkspaceManifest, WorkspaceAuthority, WorkspaceAuthorityRead,
     WorkspaceAuthorityState, WorkspaceAvailabilityIssue, WorkspaceManifestInspection,
 };
+mod admission;
 mod collaboration;
 mod pins;
 mod preparation;

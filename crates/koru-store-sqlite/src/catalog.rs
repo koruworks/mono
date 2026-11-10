@@ -46,6 +46,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::db::{self, Migration, sql_failed};
 
+mod admission;
 mod profile_removal;
 mod root_catalog;
 pub use root_catalog::inspection::{
@@ -59,7 +60,7 @@ pub use root_catalog::inspection::{
 /// **This table ends at 12.** Catalog 13 is the root-catalog step, half SQL
 /// and half Rust in one transaction, which a SQL-only row cannot express; it
 /// runs from [`SqliteCatalog::from_connection`] after these steps, and
-/// `CATALOG_SCHEMA_VERSION` names 13. See [`root_catalog`].
+/// Later SQL steps run separately AFTER that conversion. See [`root_catalog`].
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         to: 1,
@@ -275,7 +276,8 @@ impl SqliteCatalog {
 
     fn from_connection(mut connection: Connection) -> Result<Self> {
         // The SQL-only steps bring the file to 12, or refuse one stamped
-        // above 13. Then the one step that needs Rust inside its transaction.
+        // above this build. Then the one step that needs Rust inside its
+        // transaction, followed by the separately ordered admission step.
         let reached = db::migrate(
             &mut connection,
             "catalog.db",
@@ -285,6 +287,12 @@ impl SqliteCatalog {
         if reached == root_catalog::FROM {
             root_catalog::migrate_to_root_catalog(&mut connection)?;
         }
+        db::migrate(
+            &mut connection,
+            "catalog.db",
+            admission::MIGRATIONS,
+            CATALOG_SCHEMA_VERSION,
+        )?;
         Ok(Self { connection })
     }
 
@@ -302,6 +310,56 @@ impl SqliteCatalog {
 }
 
 impl Catalog for SqliteCatalog {
+    fn admission_coordinator(
+        &self,
+        target: koru_store_core::admission::Target,
+    ) -> Result<Option<koru_store_core::admission::Coordinator>> {
+        self.admission_coordinator_impl(target)
+    }
+    fn admission_initialize(
+        &mut self,
+        target: koru_store_core::admission::Target,
+    ) -> Result<koru_store_core::admission::Coordinator> {
+        self.admission_initialize_impl(target)
+    }
+    fn admission_change(
+        &mut self,
+        change: &koru_store_core::admission::Change,
+    ) -> Result<koru_store_core::admission::Coordinator> {
+        self.admission_change_impl(change)
+    }
+    fn admission_reserve(
+        &mut self,
+        request: &koru_store_core::admission::Request,
+        actor: &koru_store_core::collaboration::Actor,
+        expected: &koru_store_core::admission::Coordinator,
+    ) -> Result<koru_store_core::admission::Claim> {
+        self.admission_reserve_impl(request, actor, expected)
+    }
+    fn admission_finish(
+        &mut self,
+        outcome: &koru_store_core::admission::Outcome,
+        expected: &koru_store_core::admission::Coordinator,
+    ) -> Result<koru_store_core::admission::Claim> {
+        self.admission_finish_impl(outcome, expected)
+    }
+    fn admission_read(
+        &self,
+        key: &koru_store_core::admission::ClaimKey,
+    ) -> Result<Option<koru_store_core::admission::Claim>> {
+        self.admission_read_impl(key)
+    }
+    fn admission_pending(
+        &self,
+        target: koru_store_core::admission::Target,
+        after: Option<&koru_store_core::admission::ClaimKey>,
+        limit: u16,
+    ) -> Result<Vec<koru_store_core::admission::Claim>> {
+        self.admission_pending_impl(target, after, limit)
+    }
+    fn admission_fence_recovery(&mut self) -> Result<()> {
+        self.admission_fence_recovery_impl()
+    }
     // -------------------------------------------------------------- profiles
 
     fn put_profile(&mut self, profile: &Profile) -> Result<()> {

@@ -20,6 +20,7 @@ use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use koru_store_core::errors::{Code, Error, Result};
+use koru_store_core::ports::Catalog;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
@@ -239,7 +240,11 @@ pub fn restore(root: &Path, source: &Path) -> Result<Option<PathBuf>> {
 
     // Opening the catalog proves its header/schema before the live directory is
     // touched. Workspace databases are likewise opened from staging.
-    let _ = koru_store_sqlite::SqliteCatalog::open(&staged.join("catalog.db"))?;
+    let mut staged_catalog = koru_store_sqlite::SqliteCatalog::open(&staged.join("catalog.db"))?;
+    // A copied active marker is not continuity evidence. Fence before any
+    // restored root is published; retained claims/results remain untouched.
+    staged_catalog.admission_fence_recovery()?;
+    drop(staged_catalog);
     let workspace_root = staged.join("workspaces");
     if let Ok(entries) = fs::read_dir(&workspace_root) {
         for entry in entries.flatten().filter(|entry| entry.path().is_dir()) {

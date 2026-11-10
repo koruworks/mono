@@ -46,6 +46,7 @@
 //! [`errors`], [`text`] and [`version`] are referenced from all of them, and
 //! [`fixtures`] is the text every suite in the store is tested against.
 
+pub mod admission;
 pub mod bundle;
 pub mod collaboration;
 pub mod commit_signal;

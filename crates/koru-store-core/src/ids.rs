@@ -131,6 +131,22 @@ id_type!(
     "ws"
 );
 id_type!(
+    /// Human conversation resource UUID. Lossless with chat's ConversationId;
+    /// not an AI ChatId, participant identity or a grant to read the resource.
+    ConversationId,
+    "conversation"
+);
+id_type!(
+    /// One immutable signed resource invitation instance, never device pairing.
+    AdmissionInvitationId,
+    "invitation"
+);
+id_type!(
+    /// One explicitly authorized coordinator transfer, not a consumption slot.
+    AdmissionTransferId,
+    "admission-transfer"
+);
+id_type!(
     /// One Loro document inside a workspace — including the manifest, which is
     /// a document like any other so that the persistence layer has one case
     /// rather than two.
