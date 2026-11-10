@@ -245,17 +245,7 @@ pub fn restore(root: &Path, source: &Path) -> Result<Option<PathBuf>> {
     // restored root is published; retained claims/results remain untouched.
     staged_catalog.admission_fence_recovery()?;
     drop(staged_catalog);
-    let workspace_root = staged.join("workspaces");
-    if let Ok(entries) = fs::read_dir(&workspace_root) {
-        for entry in entries.flatten().filter(|entry| entry.path().is_dir()) {
-            let database = entry
-                .path()
-                .join(koru_store_sqlite::backend::WORKSPACE_FILE);
-            if database.exists() {
-                let _ = koru_store_sqlite::SqliteWorkspace::open(&database)?;
-            }
-        }
-    }
+    fence_staged_workspaces(&staged.join("workspaces"))?;
 
     let previous = root.exists().then(|| {
         parent.join(format!(
@@ -362,6 +352,39 @@ fn stamp(millis: i64) -> String {
     millis.to_string()
 }
 
+/// Q7: every copied workspace admission fence starts inactive before anything
+/// restored is published. Fail closed: only an absent directory (a backup with
+/// no workspaces) is skipped; any other directory or entry error aborts the
+/// restore before the rename, rather than publishing a fence still active.
+/// Each recovery write is checkpointed into the main file, so no staged -wal
+/// can carry the un-fenced row past the rename.
+fn fence_staged_workspaces(workspace_root: &Path) -> Result<()> {
+    let entries = match fs::read_dir(workspace_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(failed("read restored workspaces", error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| failed("read restored workspace entry", error))?;
+        let path = entry.path();
+        let metadata = fs::metadata(&path)
+            .map_err(|error| failed("inspect restored workspace entry", error))?;
+        if !metadata.is_dir() {
+            continue;
+        }
+        let database = path.join(koru_store_sqlite::backend::WORKSPACE_FILE);
+        let present = database
+            .try_exists()
+            .map_err(|error| failed("inspect restored workspace database", error))?;
+        if present {
+            let mut repo = koru_store_sqlite::SqliteWorkspace::open(&database)?;
+            repo.admission_fence_recovery()?;
+            drop(repo);
+        }
+    }
+    Ok(())
+}
+
 fn failed(context: &str, error: impl std::fmt::Display) -> Error {
     Error::new(Code::StorageFailed, format!("{context}: {error}"))
 }
@@ -416,5 +439,183 @@ mod tests {
         let mut store = open(&restored);
         assert_eq!(store.workspaces().unwrap()[0].name, "Kept");
         assert_eq!(store.get_blob(workspace, &hash).unwrap(), b"image bytes");
+    }
+
+    mod admission_fence {
+        use koru_store_core::admission::{self, Change, Outcome, Request, Status, Target};
+        use koru_store_core::collaboration::*;
+        use koru_store_core::ids::AdmissionTransferId;
+        use koru_store_core::{Code, DocumentId, Error, Result, WorkspaceId};
+
+        fn signature(bytes: &[u8]) -> Vec<u8> {
+            blake3::hash(bytes).as_bytes().repeat(2)
+        }
+        struct Signatures;
+        impl Authority for Signatures {
+            fn verify_history(&self, _: WorkspaceId, _: &Actor, m: &[u8], s: &[u8]) -> Result<()> {
+                if signature(m) == s {
+                    Ok(())
+                } else {
+                    Err(Error::bare(Code::Forbidden))
+                }
+            }
+            fn check_current(&self, _: WorkspaceId, _: &Actor) -> Result<()> {
+                Ok(())
+            }
+            fn check_activation(&self, _: &ActivationBasis) -> Result<()> {
+                Ok(())
+            }
+            fn with_current(
+                &self,
+                _: WorkspaceId,
+                _: &Actor,
+                effect: &mut dyn FnMut() -> Result<()>,
+            ) -> Result<()> {
+                effect()
+            }
+        }
+        struct Administrator;
+        impl admission::Authority for Administrator {
+            fn verify_request(&self, _: &Request) -> Result<()> {
+                Err(Error::bare(Code::Forbidden))
+            }
+            fn verify_outcome(&self, _: &Outcome) -> Result<()> {
+                Err(Error::bare(Code::Forbidden))
+            }
+            fn verify_change(&self, _: &Change) -> Result<()> {
+                Ok(())
+            }
+            fn verify_resource_change(&self, _: &Change) -> Result<()> {
+                Ok(())
+            }
+            fn verify_recovery(&self, _: Target, _: &Actor) -> Result<()> {
+                Ok(())
+            }
+            fn with_current(
+                &self,
+                _: Target,
+                _: &Actor,
+                effect: &mut dyn FnMut() -> Result<()>,
+            ) -> Result<()> {
+                effect()
+            }
+        }
+
+        // Q7: a supported restore never resumes a copied active workspace
+        // admission fence, and leaves no staged -wal holding the old row.
+        // File-backed, so ignored by default as TESTING.md asks; run with
+        // `cargo test -p koru-store-server --lib store_backup -- --ignored`.
+        #[test]
+        #[ignore = "file-backed: creates temporary directories"]
+        fn restore_starts_a_copied_workspace_admission_fence_inactive() {
+            let source = tempfile::tempdir().unwrap();
+            let archive_dir = tempfile::tempdir().unwrap();
+            let archive = archive_dir.path().join("shared.koru-store");
+            let restored = archive_dir.path().join("restored-store");
+            let at = super::Timestamp::from_millis(1_770_000_000_000);
+            let administrator = Actor {
+                profile: koru_store_core::ProfileId::new(),
+                device: [9; 16],
+                binding: BindingEvidenceId([9; 32]),
+            };
+            let (workspace, active) = {
+                let mut store = super::open(source.path());
+                let profile = store
+                    .create_profile("Owner", None, None, super::Locale::parse("en").unwrap(), at)
+                    .unwrap();
+                let workspace = store.create_workspace(profile.id, "Shared", at).unwrap().id;
+                let mut prep = store
+                    .begin_sealed_activation(
+                        ActivationBasis {
+                            workspace,
+                            authority_id: [1; 32],
+                            actor: Actor {
+                                profile: profile.id,
+                                device: [2; 16],
+                                binding: BindingEvidenceId([2; 32]),
+                            },
+                        },
+                        [4; 16],
+                        DocumentId::new(),
+                        &Signatures,
+                        at,
+                    )
+                    .unwrap()
+                    .decode()
+                    .unwrap();
+                prep.enable_invitations();
+                let body = prep.signing_body().unwrap();
+                let genesis = SignedGenesis {
+                    signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
+                    body,
+                };
+                let sealed = prep.stage(genesis, &Signatures, at).unwrap();
+                store
+                    .commit_sealed_activation(&sealed, &Signatures)
+                    .unwrap();
+                let inactive = store
+                    .initialize_workspace_admission(
+                        workspace,
+                        &administrator,
+                        &Signatures,
+                        &Administrator,
+                    )
+                    .unwrap();
+                let active = store
+                    .change_workspace_admission(
+                        &Change::Activate {
+                            expected: inactive,
+                            generation: 1,
+                            transfer: AdmissionTransferId::new(),
+                        },
+                        &administrator,
+                        &Administrator,
+                    )
+                    .unwrap();
+                (workspace, active)
+            };
+            assert_eq!(active.status, Status::Active);
+            super::create(source.path(), &archive).unwrap();
+            super::restore(&restored, &archive).unwrap();
+            let directory = restored.join("workspaces").join(workspace.to_storage());
+            let wal = directory.join("workspace.db-wal");
+            assert!(
+                !wal.exists() || std::fs::metadata(&wal).unwrap().len() == 0,
+                "the fence write is in the main database file"
+            );
+            let mut store = super::open(&restored);
+            let fence = store.admission_fence(workspace).unwrap().unwrap();
+            assert_eq!(fence.status, Status::Inactive);
+            assert_eq!(fence.generation, active.generation);
+            assert_eq!(fence.revision, active.revision + 1);
+            // The copied generation cannot simply be reactivated.
+            assert!(
+                store
+                    .change_workspace_admission(
+                        &Change::Activate {
+                            expected: fence.clone(),
+                            generation: fence.generation,
+                            transfer: AdmissionTransferId::new(),
+                        },
+                        &administrator,
+                        &Administrator,
+                    )
+                    .is_err()
+            );
+        }
+
+        // Fail closed: a staged workspaces path that cannot be listed aborts
+        // the restore instead of skipping every fence. File-backed (a real
+        // filesystem error is the thing under test), so ignored by default.
+        #[test]
+        #[ignore = "file-backed: creates temporary directories"]
+        fn an_unreadable_staged_workspaces_directory_fails_the_restore() {
+            let staged = tempfile::tempdir().unwrap();
+            let not_a_directory = staged.path().join("workspaces");
+            std::fs::write(&not_a_directory, b"not a directory").unwrap();
+            assert!(super::super::fence_staged_workspaces(&not_a_directory).is_err());
+            let missing = staged.path().join("absent");
+            assert!(super::super::fence_staged_workspaces(&missing).is_ok());
+        }
     }
 }

@@ -84,6 +84,7 @@ mod root_move;
 mod root_repair;
 mod scoped_content;
 mod shared_blobs;
+mod workspace_admission;
 pub use pins::PinnedWorkspace;
 pub use replacement::{ListingState, MovedWorkspace, RemovedWorkspace, Replacement};
 pub use root_conflict::{
@@ -98,6 +99,7 @@ pub use root_lifecycle::{
 pub use root_repair::{
     BootstrapRepair, K_BOOTSTRAP_REPAIR_PREFIX, RepairedWorkspace, bootstrap_repair_key,
 };
+pub use workspace_admission::{AdmissionPreparation, Preflight};
 mod profile_projection;
 pub use preparation::{CreateProfileWithWorkspace, CreatedProfile, FirstWorkspace};
 mod profile_identity;
@@ -242,6 +244,18 @@ pub trait Backend {
     /// operation reserves the writer and verifies private metadata at publication.
     fn prepare_private_workspace_read(&self, _id: WorkspaceId) -> Result<PreparedWorkspaceRead> {
         Err(Error::bare(Code::ReadOnly))
+    }
+
+    /// Detached committed-read admission probe over existing storage only (no
+    /// CREATE or migration). Its own connection uses committed isolation and
+    /// fails busy rather than wait for, or read, an uncommitted row. Run it
+    /// outside every Store turn, writer guard and catalog transaction.
+    /// Only `Store::prepare_admission_probe` turns this reader into a probe.
+    fn prepare_admission_reader(
+        &self,
+        _id: WorkspaceId,
+    ) -> Result<crate::admission::workspace::AdmissionReader> {
+        Err(Error::bare(Code::Forbidden))
     }
 
     /// Destructive-action classification of existing committed storage only.
@@ -972,6 +986,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
 
     pub fn peer_id(&self) -> u64 {
         self.peer_id
+    }
+
+    /// Close the catalog and every open repository, keeping only the backend:
+    /// what a process restart leaves of in-memory storage. Restart fixtures
+    /// reopen a new Store over it; nothing is flushed or migrated here.
+    pub fn into_backend(self) -> B {
+        self.backend
     }
 
     pub fn recoveries(&self) -> &[String] {

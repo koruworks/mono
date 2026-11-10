@@ -4,17 +4,21 @@
 //! is enabled. ActivationBasis is supplied by trusted host authority, never
 //! inferred from root placement, a caller's Profile ID or an empty database.
 
+use crate::ids::{AdmissionInvitationId, AdmissionTransferId};
 use crate::{Code, DocumentId, Error, ProfileId, Result, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod projection;
 mod unit;
-pub use projection::GovernanceProjection;
+pub use projection::{GovernanceProjection, InvitationState, IssuedInvitation};
 pub use unit::Governance;
 
 pub const GOVERNANCE_FORMAT: i64 = 1;
 pub const SEALED_GOVERNANCE_FORMAT: i64 = 2;
+/// Fresh sealed, invitation-capable genesis (Q34). Formats 1 and 2 stay
+/// readable, are never rewritten, and can neither issue nor redeem.
+pub const INVITATION_GOVERNANCE_FORMAT: i64 = 3;
 pub const SHARED_MANIFEST_FORMAT: i64 = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -69,6 +73,99 @@ impl Appearance {
     }
 }
 
+/// The exact history and Trash disclosure a claimant explicitly accepts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Disclosure {
+    pub history: bool,
+    pub trash: bool,
+}
+
+/// The resource authority an invitation designates as its redeemer: the
+/// workspace admission fence's activated generation and transfer. A new write
+/// needs that exact fence; it is neither a participant nor a claim slot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Designation {
+    pub generation: i64,
+    pub transfer: AdmissionTransferId,
+}
+
+/// One immutable signed invitation definition. The issuer Actor and its
+/// membership generation are the fact's own signed fields; the workspace,
+/// governance and genesis are bound by the fact body. Its policy basis is the
+/// fact's causal dependencies. No bearer secret, only its digest.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvitationPolicy {
+    pub instance: AdmissionInvitationId,
+    pub mode: crate::admission::Mode,
+    pub role: Role,
+    pub disclosure: Disclosure,
+    pub expires_at_ms: i64,
+    pub secret_digest: [u8; 32],
+    pub redeemer: Designation,
+}
+
+impl InvitationPolicy {
+    pub fn validate(&self) -> Result<()> {
+        // Finite: a real authority deadline, never an open-ended sentinel.
+        if self.expires_at_ms <= 0
+            || self.expires_at_ms == i64::MAX
+            || self.redeemer.generation <= 0
+        {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
+        Ok(())
+    }
+    /// Digest of the complete canonical definition; the `Invitation.digest`
+    /// that every claim/result pins. Not possession proof.
+    pub fn digest(&self) -> Result<crate::admission::Digest> {
+        self.validate()?;
+        Ok(crate::admission::Digest(
+            *blake3::hash(&canonical(b"koru:workspace-invitation:v1\0", self)?).as_bytes(),
+        ))
+    }
+    /// The exact offered effect a claimant must explicitly accept.
+    pub fn effect(&self) -> Result<crate::admission::Digest> {
+        effect_digest(self.role, self.disclosure)
+    }
+}
+
+/// Store-role view of the governance model's invitation capability rule:
+/// who may issue or cancel, and which role the Store accepts as the signer of
+/// a redeeming Grant. It does not decide whether that Grant applies; the
+/// reducer's own membership rule does. Never compare a role inline for these.
+pub fn can_manage_invitations(role: Role) -> bool {
+    koru_collab_governance::can_manage_invitations(projection::to_role(role))
+}
+
+/// Store-role view of the model's rule for which role an invitation may
+/// offer; the reducer applies it at the Issue's basis and at redemption.
+pub fn can_offer_role(issuer: Role, offered: Role) -> bool {
+    koru_collab_governance::can_offer_role(
+        projection::to_role(issuer),
+        projection::to_role(offered),
+    )
+}
+
+/// `Request.effect` for a Workspace target: requested role plus explicit
+/// history/Trash disclosure, in a fixed domain.
+pub fn effect_digest(role: Role, disclosure: Disclosure) -> Result<crate::admission::Digest> {
+    #[derive(Serialize)]
+    struct Effect {
+        role: Role,
+        disclosure: Disclosure,
+    }
+    Ok(crate::admission::Digest(
+        *blake3::hash(&canonical(
+            b"koru:workspace-admission-effect:v1\0",
+            &Effect { role, disclosure },
+        )?)
+        .as_bytes(),
+    ))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Action {
     Grant {
@@ -89,6 +186,19 @@ pub enum Action {
         expected: Expected,
     },
     SetAppearance(Appearance),
+    /// Owner-only invitation policy; invitation-capable governance only.
+    /// Never a membership change, never a predecessor or generation step.
+    Issue(InvitationPolicy),
+    /// Owner-only and terminal for the instance; invitation-capable only.
+    Cancel {
+        invitation: AdmissionInvitationId,
+    },
+}
+
+impl Action {
+    pub fn is_invitation_policy(&self) -> bool {
+        matches!(self, Self::Issue(_) | Self::Cancel { .. })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -127,9 +237,13 @@ pub struct SignedFact {
 
 impl SignedFact {
     pub fn signing_bytes(body: &FactBody) -> Result<Vec<u8>> {
-        if let Action::SetAppearance(value) = &body.action {
-            value.validate()?;
+        match &body.action {
+            Action::SetAppearance(value) => value.validate()?,
+            Action::Issue(policy) => policy.validate()?,
+            _ => {}
         }
+        // One fact domain: an added enum variant is tagged in the JSON, so
+        // earlier facts' canonical bytes are unchanged.
         canonical(b"koru:workspace-governance:fact:v1\0", body)
     }
     pub fn id(&self) -> Result<FactId> {
@@ -163,15 +277,38 @@ pub struct GenesisBody {
     /// governance format 2; old readers reject the unknown field/version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_attachments: Option<crate::shared_blobs::Commitment>,
+    /// Absent for formats 1 and 2, whose bytes are unchanged. Present selects
+    /// v3 signing and governance format 3, which also requires the sealed
+    /// attachment commitment. Only a fresh activation can carry it: an
+    /// existing unit's header and genesis are immutable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitations: Option<InvitationRules>,
+}
+
+/// The invitation reducer and redemption rule a format-3 genesis adopts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvitationRules {
+    pub version: u32,
+}
+
+impl InvitationRules {
+    pub const V1: Self = Self { version: 1 };
 }
 
 impl GenesisBody {
     pub fn governance_format(&self) -> i64 {
-        if self.initial_attachments.is_some() {
+        if self.invitations.is_some() {
+            INVITATION_GOVERNANCE_FORMAT
+        } else if self.initial_attachments.is_some() {
             SEALED_GOVERNANCE_FORMAT
         } else {
             GOVERNANCE_FORMAT
         }
+    }
+    /// Only fresh format-3 governance can issue or redeem invitations.
+    pub fn issues_invitations(&self) -> bool {
+        self.invitations.is_some()
     }
     pub fn manifest_head(&self) -> Result<loro::VersionVector> {
         if self.initial_attachments.is_some() {
@@ -193,7 +330,13 @@ pub struct SignedGenesis {
 impl SignedGenesis {
     pub fn signing_bytes(body: &GenesisBody) -> Result<Vec<u8>> {
         body.appearance.validate()?;
-        if body.initial_attachments.is_some() {
+        if let Some(rules) = body.invitations {
+            if rules != InvitationRules::V1 || body.initial_attachments.is_none() {
+                return Err(Error::bare(Code::InvalidRequest));
+            }
+            body.manifest_head()?;
+            canonical(b"koru:workspace-governance:genesis:v3\0", body)
+        } else if body.initial_attachments.is_some() {
             body.manifest_head()?;
             canonical(b"koru:workspace-governance:genesis:v2\0", body)
         } else {

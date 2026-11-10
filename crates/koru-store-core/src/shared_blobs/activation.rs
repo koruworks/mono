@@ -73,6 +73,7 @@ impl ActivationStart {
             manifest_version: position.version.bytes()?,
             appearance,
             initial_attachments: None,
+            invitations: None,
         };
         Ok(ActivationPreparation {
             body,
@@ -135,6 +136,11 @@ impl ActivationPreparation {
             manifest_version: SemanticVersion::from_bytes(&self.body.manifest_version)?,
             resources,
         })
+    }
+    /// Select the fresh invitation-capable genesis (governance format 3) for
+    /// this newly activated resource. An existing unit can never acquire it.
+    pub fn enable_invitations(&mut self) {
+        self.body.invitations = Some(InvitationRules::V1);
     }
     pub fn signing_body(&self) -> Result<GenesisBody> {
         let mut body = self.body.clone();

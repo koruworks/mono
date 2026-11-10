@@ -242,6 +242,9 @@ pub struct AppState {
     /// Internal admission only; production composition leaves this absent.
     admission_authority:
         std::sync::OnceLock<Arc<dyn koru_store_core::admission::Authority + Send + Sync>>,
+    /// Workspace admission's batch evidence fence, authority clock and the
+    /// coordinator custodian. Host composition only; absence refuses.
+    workspace_admission: std::sync::OnceLock<Arc<koru_store_core::admission::workspace::Host>>,
     /// Trusted host composition only. No public route installs a resolver.
     collaboration_authority:
         std::sync::OnceLock<Arc<dyn koru_store_core::collaboration::Authority + Send + Sync>>,
@@ -391,6 +394,7 @@ impl AppState {
             shared_blob_objects: std::sync::OnceLock::new(),
             collaboration_authority: std::sync::OnceLock::new(),
             admission_authority: std::sync::OnceLock::new(),
+            workspace_admission: std::sync::OnceLock::new(),
             sessions: Sessions::with_ttl(session_ttl),
             store: Mutex::new(store),
             root,
@@ -461,6 +465,17 @@ impl AppState {
         authority: Arc<dyn koru_store_core::admission::Authority + Send + Sync>,
     ) -> bool {
         self.admission_authority.set(authority).is_ok()
+    }
+
+    pub fn set_workspace_admission(
+        &self,
+        host: Arc<koru_store_core::admission::workspace::Host>,
+    ) -> bool {
+        self.workspace_admission.set(host).is_ok()
+    }
+
+    pub fn workspace_admission(&self) -> Option<Arc<koru_store_core::admission::workspace::Host>> {
+        self.workspace_admission.get().cloned()
     }
 
     pub fn admission_authority(

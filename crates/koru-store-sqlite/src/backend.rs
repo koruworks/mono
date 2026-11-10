@@ -230,6 +230,18 @@ impl Backend for SqliteBackend {
         }))
     }
 
+    fn prepare_admission_reader(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<koru_store_core::admission::workspace::AdmissionReader> {
+        // Existing storage only, read-only on disk; committed isolation is
+        // set on this connection by the reader itself.
+        let connection = self.prepare_existing_connection(id, false)?;
+        Ok(Box::new(move |key| {
+            SqliteWorkspace::probe_admission_result(connection, key)
+        }))
+    }
+
     fn reserve_private_workspace(
         &self,
         id: WorkspaceId,

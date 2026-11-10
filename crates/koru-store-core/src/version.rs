@@ -108,7 +108,10 @@ pub const CATALOG_SCHEMA_VERSION: i64 = 14;
 /// `15` stores immutable initial attachment seals/grants; migration grants nothing.
 /// `16` retains locally issued creation custody beside the initial manifest.
 /// Existing workspaces receive no seal or new authority from migration.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 16;
+/// `17` adds workspace-owned admission: the resource authority fence, immutable
+/// logical results/closures and their outbox. Migration creates empty tables:
+/// no fence, no result, no grant. Governance stays the membership truth.
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 17;
 
 /// The manifest `LoroDoc`'s shape, stored as `meta.schema_version`.
 ///

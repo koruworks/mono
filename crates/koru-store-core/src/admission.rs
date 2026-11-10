@@ -169,10 +169,26 @@ pub enum Change {
         transfer: AdmissionTransferId,
     },
 }
+/// Which durable fence record a [`Change`] is for. Each has its own canonical
+/// domain, so a transition verified for the catalog coordinator can never be
+/// replayed against a workspace resource fence, or the reverse.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FenceRecord {
+    Coordinator,
+    Resource,
+}
+
 impl Change {
+    /// The coordinator record's bytes, unchanged since catalog 14.
     pub fn canonical(&self) -> Vec<u8> {
+        self.canonical_for(FenceRecord::Coordinator)
+    }
+    pub fn canonical_for(&self, record: FenceRecord) -> Vec<u8> {
         let expected = self.expected();
-        let mut out = b"koru:admission-transition:v1\0".to_vec();
+        let mut out = match record {
+            FenceRecord::Coordinator => b"koru:admission-transition:v1\0".to_vec(),
+            FenceRecord::Resource => b"koru:admission-resource-transition:v1\0".to_vec(),
+        };
         expected.target.encode(&mut out);
         out.extend(expected.generation.to_be_bytes());
         out.extend(expected.revision.to_be_bytes());
@@ -302,10 +318,25 @@ pub trait Authority {
     /// expiry; a new admission's deadline belongs to the resource transaction.
     fn verify_request(&self, request: &Request) -> Result<()>;
     fn verify_outcome(&self, outcome: &Outcome) -> Result<()>;
+    /// Bounded exact comparison with a local committed-read observation of
+    /// the owning resource. Never a lookup, never `block_on` the Store worker.
+    /// Absent support refuses.
+    fn verify_observation(
+        &self,
+        _outcome: &Outcome,
+        _observation: &workspace::Observation,
+    ) -> Result<()> {
+        Err(refused())
+    }
     /// Authenticate designated coordinator custody and both installed cuts for
     /// this exact transition. Invitation possession cannot activate authority.
     /// Rechecked inside with_current; no signing or resource wait is allowed.
     fn verify_change(&self, change: &Change) -> Result<()>;
+    /// The same decision for a workspace resource fence, over
+    /// `change.canonical_for(FenceRecord::Resource)`. Absent support refuses.
+    fn verify_resource_change(&self, _change: &Change) -> Result<()> {
+        Err(refused())
+    }
     /// Coordinator administration: initialization, custody changes, pending
     /// enumeration and historical recovery. Ordinary claimant access is not
     /// sufficient. Called inside the exact actor's current fence.
@@ -352,6 +383,8 @@ pub(crate) fn invalid() -> Error {
 pub(crate) fn refused() -> Error {
     Error::bare(Code::Forbidden)
 }
+
+pub mod workspace;
 
 #[cfg(test)]
 mod tests;

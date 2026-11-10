@@ -1,0 +1,567 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Workspace-owned admission effects for one bounded Store worker turn each.
+//! Signing happens between `workspace_admission_prepare` and
+//! `workspace_admission_commit`, outside every Store turn, SQL lock and
+//! current-evidence fence. Commit re-derives every decision input from the
+//! durable governance cut rather than trusting the round-tripped preparation.
+
+use super::*;
+use crate::admission::workspace::{
+    AdmissionCommit, CommitReply, Committed, CurrentEvidence, Deferral, DesignationStanding, Host,
+    OutcomeProbe, Plan, ResourceFence, Standing, WorkspaceResult, request_matches,
+};
+use crate::admission::{self, Change, Coordinator, Digest, Outcome, Request, Status, Target};
+use crate::collaboration::*;
+
+/// What the worker answers before any signature exists.
+#[derive(Debug)]
+pub enum AdmissionPreparation {
+    /// The slot already holds an immutable result: return it, unchanged.
+    Replay(Outcome),
+    /// Ask a current authorized device to sign exactly this body, then commit.
+    Sign(FactBody),
+    /// Expired, cancelled or AlreadyMember: commit a closure, no signature.
+    Close,
+    /// Nothing to sign or write now; the claim stays Pending.
+    Deferred(Deferral),
+}
+
+/// Read-only answers before any reservation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Preflight {
+    /// The exact claimant's active membership generation, if any.
+    pub member: Option<Generation>,
+    /// How this fence sees the invitation's designation. Unknown means no
+    /// commit could ever write for it, so nothing may be reserved.
+    pub designation: DesignationStanding,
+}
+
+/// Every input of the final decision, derived from one governance cut.
+struct Assessment {
+    workspace: WorkspaceId,
+    governance: DocumentId,
+    held: Governance,
+    basis: loro::VersionVector,
+    issued: IssuedInvitation,
+    standing: DesignationStanding,
+    kind: Kind,
+}
+
+enum Kind {
+    Close(admission::workspace::Closure, Option<Generation>),
+    Admit {
+        signer_generation: Generation,
+        expected: Option<Expected>,
+        dependencies: BTreeSet<FactId>,
+    },
+}
+
+fn workspace_of(request: &Request) -> Result<WorkspaceId> {
+    match request.invitation.target {
+        Target::Workspace(workspace) => Ok(workspace),
+        // The workspace adapter never admits into another resource kind.
+        Target::Conversation(_) => Err(admission::refused()),
+    }
+}
+
+impl<C: Catalog, B: Backend> Store<C, B> {
+    fn invitation_governance(
+        &mut self,
+        workspace: WorkspaceId,
+        authority: &dyn Authority,
+    ) -> Result<(Governance, ActivationReceipt)> {
+        self.workspace(workspace)?;
+        let held = self.load_governance(workspace, authority)?;
+        let receipt = self.open[&workspace]
+            .shared
+            .clone()
+            .ok_or_else(admission::refused)?;
+        // Formats 1 and 2 are readable but can never issue or redeem.
+        if !receipt.genesis.body.issues_invitations() {
+            return Err(admission::refused());
+        }
+        Ok((held, receipt))
+    }
+
+    fn admission_repo(&mut self, workspace: WorkspaceId) -> Result<&mut B::Workspace> {
+        self.open_workspace_state(workspace, false)?;
+        Ok(&mut self.open.get_mut(&workspace).expect("opened").repo)
+    }
+
+    /// Exact retained result for the caller's logical slot, read under the
+    /// current claimant's fence. Historical replay needs neither a current
+    /// issuer nor an unexpired invitation, but a revoked device cannot read.
+    pub fn workspace_admission_read(
+        &mut self,
+        request: &Request,
+        claimant: &Actor,
+        admission_authority: &dyn admission::Authority,
+        evidence: &dyn CurrentEvidence,
+    ) -> Result<Option<Outcome>> {
+        let workspace = workspace_of(request)?;
+        if request.claimant != claimant.profile {
+            return Err(admission::refused());
+        }
+        admission_authority.verify_request(request)?;
+        self.workspace(workspace)?;
+        let repo = self.admission_repo(workspace)?;
+        let mut found = None;
+        evidence.with_batch(
+            request.invitation.target,
+            &[(Standing::Claimant, claimant)],
+            &mut || {
+                found = Some(repo.admission_result(&request.key())?);
+                Ok(())
+            },
+        )?;
+        match found.flatten() {
+            None => Ok(None),
+            Some(result) if result.request == *request => Ok(Some(result.outcome()?)),
+            Some(_) => Err(Error::bare(Code::IdempotencyConflict)),
+        }
+    }
+
+    /// Read-only preflight before any reservation: is the exact claimant
+    /// already an active member at the current cut?
+    pub fn workspace_admission_preflight(
+        &mut self,
+        request: &Request,
+        claimant: &Actor,
+        authority: &dyn Authority,
+        admission_authority: &dyn admission::Authority,
+    ) -> Result<Preflight> {
+        let workspace = workspace_of(request)?;
+        if request.claimant != claimant.profile {
+            return Err(admission::refused());
+        }
+        admission_authority.verify_request(request)?;
+        let (held, _) = self.invitation_governance(workspace, authority)?;
+        let projection = held.project(authority)?;
+        let member = projection
+            .members
+            .get(&claimant.profile)
+            .filter(|member| member.2.is_some())
+            .map(|member| member.0);
+        // The exact retained definition this request names, and how this
+        // fence's own history sees its designation. Unknown can never write,
+        // not even an expiry closure, so it must refuse before Reserve.
+        let state = projection
+            .invitations
+            .get(&request.invitation.instance)
+            .ok_or_else(admission::refused)?;
+        let mut matching = Vec::new();
+        for issued in &state.issued {
+            if request_matches(request, workspace, issued.fact, &issued.policy)? {
+                matching.push(issued.policy.redeemer);
+            }
+        }
+        let [designation] = matching.as_slice() else {
+            return Err(admission::refused());
+        };
+        let designation = self
+            .admission_repo(workspace)?
+            .admission_designation(designation)?;
+        Ok(Preflight {
+            member,
+            designation,
+        })
+    }
+
+    fn assess(
+        &mut self,
+        request: &Request,
+        signer: Option<&Actor>,
+        now_ms: i64,
+        authority: &dyn Authority,
+    ) -> Result<Assessment> {
+        use admission::workspace::Closure;
+        let workspace = workspace_of(request)?;
+        let (held, receipt) = self.invitation_governance(workspace, authority)?;
+        let projection = held.project(authority)?;
+        let state = projection
+            .invitations
+            .get(&request.invitation.instance)
+            .ok_or_else(admission::refused)?;
+        // The request must name exactly one retained signed definition.
+        let mut matching = Vec::new();
+        for issued in &state.issued {
+            if request_matches(request, workspace, issued.fact, &issued.policy)? {
+                matching.push(issued.clone());
+            }
+        }
+        let [issued] = matching.as_slice() else {
+            return Err(admission::refused());
+        };
+        let issued = issued.clone();
+        let member = projection.members.get(&request.claimant).copied();
+        // Cancellation, then expiry, are decided before AlreadyMember.
+        let kind = if state.cancelled {
+            Kind::Close(Closure::Cancelled, None)
+        } else if now_ms >= request.invitation.expires_at_ms {
+            Kind::Close(Closure::Expired, None)
+        } else {
+            // Issuer standing and conflicts refuse and stay Pending; they are
+            // never terminal closures.
+            let eligible = projection
+                .redeemable(request.invitation.instance)
+                .map_err(|_| admission::refused())?;
+            if eligible.fact != issued.fact {
+                return Err(admission::refused());
+            }
+            match (member, signer) {
+                (Some((generation, _, Some(_))), _) => {
+                    Kind::Close(Closure::AlreadyMember, Some(generation))
+                }
+                (_, None) => Kind::Admit {
+                    signer_generation: Generation::Initial,
+                    expected: None,
+                    dependencies: BTreeSet::new(),
+                },
+                (_, Some(signer)) => {
+                    // A current member allowed to manage invitations, never
+                    // the claimant; the reducer also enforces its Grant rule.
+                    let (signer_generation, _, signer_role) = projection
+                        .members
+                        .get(&signer.profile)
+                        .copied()
+                        .ok_or_else(admission::refused)?;
+                    if signer.profile == request.claimant
+                        || !signer_role.is_some_and(crate::collaboration::can_manage_invitations)
+                    {
+                        return Err(admission::refused());
+                    }
+                    // Causal heads: the Grant observes the whole held cut.
+                    let facts = held.facts()?;
+                    let mut dependencies: BTreeSet<_> = facts.keys().copied().collect();
+                    for fact in facts.values() {
+                        for dependency in &fact.body.dependencies {
+                            dependencies.remove(dependency);
+                        }
+                    }
+                    Kind::Admit {
+                        signer_generation,
+                        // A removed member's regrant names its exact closed
+                        // generation and predecessor from this same cut.
+                        expected: member.map(|(generation, predecessor, _)| Expected {
+                            generation,
+                            predecessor,
+                        }),
+                        dependencies,
+                    }
+                }
+            }
+        };
+        // The designation is judged from the fence's own retained history.
+        let standing = self
+            .admission_repo(workspace)?
+            .admission_designation(&issued.policy.redeemer)?;
+        if standing == DesignationStanding::Unknown {
+            return Err(admission::refused());
+        }
+        Ok(Assessment {
+            workspace,
+            governance: receipt.genesis.body.governance,
+            basis: held.version(),
+            held,
+            issued,
+            standing,
+            kind,
+        })
+    }
+
+    fn grant_body(
+        assessment: &Assessment,
+        request: &Request,
+        signer: &Actor,
+    ) -> Result<Option<FactBody>> {
+        let Kind::Admit {
+            signer_generation,
+            expected,
+            dependencies,
+        } = &assessment.kind
+        else {
+            return Ok(None);
+        };
+        let genesis = assessment.held.genesis()?;
+        Ok(Some(FactBody {
+            workspace: assessment.workspace,
+            governance: assessment.governance,
+            genesis: genesis.id()?,
+            actor: signer.clone(),
+            issuer_generation: *signer_generation,
+            dependencies: dependencies.clone(),
+            action: Action::Grant {
+                target: request.claimant,
+                expected: *expected,
+                role: assessment.issued.policy.role,
+            },
+        }))
+    }
+
+    /// First the exact retained result; otherwise the body to sign or a
+    /// closure to commit. No signature is requested inside this turn.
+    pub fn workspace_admission_prepare(
+        &mut self,
+        request: &Request,
+        claimant: &Actor,
+        signer: &Actor,
+        authority: &dyn Authority,
+        admission_authority: &dyn admission::Authority,
+        evidence: &dyn CurrentEvidence,
+    ) -> Result<AdmissionPreparation> {
+        if let Some(outcome) =
+            self.workspace_admission_read(request, claimant, admission_authority, evidence)?
+        {
+            return Ok(AdmissionPreparation::Replay(outcome));
+        }
+        let now = evidence.now_ms()?;
+        let assessment = self.assess(request, Some(signer), now, authority)?;
+        Ok(match Self::grant_body(&assessment, request, signer)? {
+            // No signature for an admission this resource cannot write now.
+            Some(_) if assessment.standing == DesignationStanding::Superseded => {
+                AdmissionPreparation::Deferred(Deferral::SupersededDesignation)
+            }
+            Some(body) => AdmissionPreparation::Sign(body),
+            None => AdmissionPreparation::Close,
+        })
+    }
+
+    /// The owning transaction. Proof walks, replay and projection happen here,
+    /// before the single batch fence; inside it only the bounded SQL runs.
+    /// The custodian and evidence come from the host, and the commit is bound
+    /// to the exact active coordinator record the caller reserved against.
+    #[allow(clippy::too_many_arguments)]
+    pub fn workspace_admission_commit(
+        &mut self,
+        request: &Request,
+        claimant: &Actor,
+        coordinator: &Coordinator,
+        signed: Option<&SignedFact>,
+        at: Timestamp,
+        authority: &dyn Authority,
+        admission_authority: &dyn admission::Authority,
+        host: &Host,
+    ) -> Result<CommitReply> {
+        let workspace = workspace_of(request)?;
+        if request.claimant != claimant.profile {
+            return Err(admission::refused());
+        }
+        admission_authority.verify_request(request)?;
+        if coordinator.target != request.invitation.target
+            || coordinator.status != Status::Active
+            || self
+                .catalog
+                .admission_coordinator(coordinator.target)?
+                .as_ref()
+                != Some(coordinator)
+        {
+            return Err(admission::refused());
+        }
+        let custodian = &host.custodian;
+        let evidence = host.evidence.as_ref();
+        let signer = signed.map(|fact| &fact.body.actor);
+        let now = evidence.now_ms()?;
+        let assessment = self.assess(request, signer, now, authority)?;
+        let plan = match (
+            Self::grant_body(&assessment, request, signer.unwrap_or(claimant))?,
+            signed,
+        ) {
+            (Some(body), Some(fact)) => {
+                if fact.body != body {
+                    // Equal causal heads mean the same fact set, so the cut
+                    // did not move: the signer signed something else, which
+                    // is refused outright. Only a moved cut retries.
+                    if fact.body.dependencies == body.dependencies {
+                        return Err(Error::new(
+                            Code::Forbidden,
+                            "the signed admission differs from the prepared one",
+                        ));
+                    }
+                    return Ok(CommitReply::Deferred(Deferral::StaleCut));
+                }
+                let candidate = assessment.held.with_fact(fact, authority)?;
+                let id = fact.id()?;
+                let projection = candidate.project(authority)?;
+                if projection.outcomes.get(&id) != Some(&crate::collaboration::Outcome::Applied)
+                    || projection
+                        .members
+                        .get(&request.claimant)
+                        .map(|member| member.0)
+                        != Some(Generation::Granted(id))
+                {
+                    return Err(admission::refused());
+                }
+                Plan::Admit {
+                    fact: fact.clone(),
+                    batch: super::collaboration::authority_batch(
+                        assessment.governance,
+                        candidate.updates_since(&assessment.basis)?,
+                        candidate.version().encode(),
+                        candidate.frontiers(),
+                        at,
+                    ),
+                }
+            }
+            (None, None) => match assessment.kind {
+                Kind::Close(reason, membership) => Plan::Close(reason, membership),
+                Kind::Admit { .. } => return Ok(CommitReply::Deferred(Deferral::StaleCut)),
+            },
+            // A fresh admission without a signature, or a signature for a
+            // decision that is now a closure: prepare again.
+            _ => return Ok(CommitReply::Deferred(Deferral::StaleCut)),
+        };
+        let commit = AdmissionCommit {
+            request: request.clone(),
+            policy: assessment.issued.fact,
+            designation: assessment.issued.policy.redeemer,
+            governance: assessment.governance,
+            basis: assessment.basis.clone(),
+            plan,
+        };
+        let issuer = assessment.issued.issuer.clone();
+        let mut actors = vec![
+            (Standing::Claimant, claimant),
+            (Standing::Custodian, custodian),
+        ];
+        if let Plan::Admit { fact, .. } = &commit.plan {
+            actors.push((Standing::Signer, &fact.body.actor));
+            actors.push((Standing::Issuer, &issuer));
+        }
+        self.open_workspace_state(workspace, false)?;
+        let peer = self.peer_id;
+        let catalog = &self.catalog;
+        let repo = &mut self.open.get_mut(&workspace).expect("opened").repo;
+        let mut committed = None;
+        evidence.with_batch(request.invitation.target, &actors, &mut || {
+            committed = Some(repo.commit_admission(
+                &commit,
+                &mut || evidence.now_ms(),
+                // Fresh lifecycle under the workspace writer, as activation:
+                // a workspace deleted or moved to Trash meanwhile writes nothing.
+                &mut || {
+                    super::collaboration::activation_lifecycle(catalog, workspace, peer)?;
+                    Ok(())
+                },
+            )?);
+            Ok(())
+        })?;
+        match committed.ok_or_else(admission::refused)? {
+            Committed::New(result) => {
+                // The live governance view reloads from the committed rows; a
+                // cached open state must not outlive the membership change.
+                // Subscriber invalidation is not wired here (see the report).
+                self.open.remove(&workspace);
+                Ok(CommitReply::Outcome(result.outcome()?))
+            }
+            Committed::Existing(result) => Ok(CommitReply::Outcome(result.outcome()?)),
+            Committed::Deferred(reason) => Ok(CommitReply::Deferred(reason)),
+        }
+    }
+
+    /// Prepared in this turn, run outside it: an existing-only committed
+    /// reader for one workspace. It opens no writer and migrates nothing.
+    /// The only constructor of a probe: this Store's own Backend reader.
+    pub fn prepare_admission_probe(&mut self, workspace: WorkspaceId) -> Result<OutcomeProbe> {
+        self.workspace(workspace)?;
+        Ok(OutcomeProbe::new(
+            workspace,
+            self.backend.prepare_admission_reader(workspace)?,
+        ))
+    }
+
+    /// Bounded page of durable undelivered outcomes, for administrator
+    /// recovery. Reconstructed from rows, never from in-memory callbacks.
+    pub fn workspace_admission_outbox(
+        &mut self,
+        workspace: WorkspaceId,
+        administrator: &Actor,
+        after: Option<Digest>,
+        limit: u16,
+        admission_authority: &dyn admission::Authority,
+    ) -> Result<Vec<Outcome>> {
+        let target = Target::Workspace(workspace);
+        self.workspace(workspace)?;
+        let repo = self.admission_repo(workspace)?;
+        let mut page = None;
+        admission_authority.with_current(target, administrator, &mut || {
+            admission_authority.verify_recovery(target, administrator)?;
+            page = Some(repo.admission_outbox(after, limit)?);
+            Ok(())
+        })?;
+        page.ok_or_else(admission::refused)?
+            .iter()
+            .map(WorkspaceResult::outcome)
+            .collect()
+    }
+
+    /// Mark delivery only once the catalog durably holds this exact terminal
+    /// outcome. The retained result is never removed.
+    pub fn acknowledge_workspace_admission(
+        &mut self,
+        outcome: &Outcome,
+        at: Timestamp,
+    ) -> Result<()> {
+        let workspace = workspace_of(&outcome.request)?;
+        let recorded = self.catalog.admission_read(&outcome.request.key())?;
+        if recorded.and_then(|claim| claim.outcome).as_ref() != Some(outcome) {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        self.workspace(workspace)?;
+        self.admission_repo(workspace)?
+            .acknowledge_admission(outcome.result_id, at.millis())
+    }
+
+    pub fn admission_fence(&mut self, workspace: WorkspaceId) -> Result<Option<ResourceFence>> {
+        self.workspace(workspace)?;
+        self.admission_repo(workspace)?.admission_fence()
+    }
+
+    /// Create the inactive fence for fresh invitation-capable governance. It
+    /// grants nothing; activation is a separately authorized transition.
+    pub fn initialize_workspace_admission(
+        &mut self,
+        workspace: WorkspaceId,
+        administrator: &Actor,
+        authority: &dyn Authority,
+        admission_authority: &dyn admission::Authority,
+    ) -> Result<ResourceFence> {
+        let target = Target::Workspace(workspace);
+        self.invitation_governance(workspace, authority)?;
+        let repo = self.admission_repo(workspace)?;
+        let mut result = None;
+        admission_authority.with_current(target, administrator, &mut || {
+            admission_authority.verify_recovery(target, administrator)?;
+            result = Some(repo.initialize_admission_fence(target)?);
+            Ok(())
+        })?;
+        result.ok_or_else(admission::refused)
+    }
+
+    /// Fence or activate the resource authority. Coordinator generation alone
+    /// cannot do this: the trusted host must verify this exact transition.
+    pub fn change_workspace_admission(
+        &mut self,
+        change: &Change,
+        administrator: &Actor,
+        admission_authority: &dyn admission::Authority,
+    ) -> Result<ResourceFence> {
+        let workspace = match change.expected().target {
+            Target::Workspace(workspace) => workspace,
+            Target::Conversation(_) => return Err(admission::refused()),
+        };
+        // The resource fence's own canonical domain: a transition verified
+        // for the catalog coordinator does not authorize this record.
+        admission_authority.verify_resource_change(change)?;
+        self.workspace(workspace)?;
+        let repo = self.admission_repo(workspace)?;
+        let mut result = None;
+        admission_authority.with_current(change.expected().target, administrator, &mut || {
+            admission_authority.verify_recovery(change.expected().target, administrator)?;
+            admission_authority.verify_resource_change(change)?;
+            result = Some(repo.change_admission_fence(change)?);
+            Ok(())
+        })?;
+        result.ok_or_else(admission::refused)
+    }
+}

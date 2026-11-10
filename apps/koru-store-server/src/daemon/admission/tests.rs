@@ -5,7 +5,7 @@
 use super::*;
 use koru_store_api::AppState;
 use koru_store_core::collaboration::BindingEvidenceId;
-use koru_store_core::ids::{AdmissionInvitationId, AdmissionTransferId};
+use koru_store_core::ids::{AdmissionInvitationId, AdmissionTransferId, ConversationId};
 use koru_store_core::{Locale, ProfileId, Timestamp, WorkspaceId, ports::Catalog};
 use koru_store_sqlite::{SqliteBackend, SqliteCatalog};
 use std::sync::{
@@ -110,7 +110,9 @@ fn fixture(install: bool) -> Fixture {
         binding: BindingEvidenceId([9; 32]),
     };
     let invitation = Invitation {
-        target: Target::Workspace(WorkspaceId::new()),
+        // Resource-neutral journal behavior with an opaque resource result: a
+        // Workspace outcome is only ever finished from its committed read.
+        target: Target::Conversation(ConversationId::new()),
         instance: AdmissionInvitationId::new(),
         mode: Mode::OneOff,
         policy: Digest([3; 32]),
@@ -529,6 +531,7 @@ async fn already_durable_result_wait_releases_worker_and_revocation_requires_adm
             Command::Recover {
                 outcome: owner.outcome.clone(),
                 expected,
+                observation: None,
             },
             f.evidence.administrator.clone(),
         )
@@ -613,6 +616,7 @@ async fn coordinator_change_during_resource_wait_refuses_stale_finish_but_preser
             Command::Recover {
                 outcome: owner.outcome.clone(),
                 expected: next,
+                observation: None,
             },
             f.evidence.administrator.clone(),
         )
@@ -691,7 +695,8 @@ async fn forged_or_cross_target_outcomes_and_unprivileged_recovery_do_not_finali
             .admission(
                 Command::Finish {
                     outcome: forged,
-                    expected: expected.clone()
+                    expected: expected.clone(),
+                    observation: None
                 },
                 f.actor.clone()
             )
@@ -706,7 +711,8 @@ async fn forged_or_cross_target_outcomes_and_unprivileged_recovery_do_not_finali
             .admission(
                 Command::Recover {
                     outcome: changed,
-                    expected: expected.clone()
+                    expected: expected.clone(),
+                    observation: None
                 },
                 f.evidence.administrator.clone()
             )
@@ -719,7 +725,8 @@ async fn forged_or_cross_target_outcomes_and_unprivileged_recovery_do_not_finali
             .admission(
                 Command::Recover {
                     outcome: accepted(&f.request),
-                    expected
+                    expected,
+                    observation: None
                 },
                 f.retry.clone()
             )

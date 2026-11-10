@@ -1220,6 +1220,69 @@ pub trait WorkspaceRepo {
     ) -> Result<u64> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
     }
+    /// The workspace's admission authority fence, if initialized.
+    fn admission_fence(&self) -> Result<Option<crate::admission::workspace::ResourceFence>> {
+        Ok(None)
+    }
+    /// Create the inactive fence bound to the exact invitation-capable
+    /// genesis, or return it. Grants nothing.
+    fn initialize_admission_fence(
+        &mut self,
+        _target: crate::admission::Target,
+    ) -> Result<crate::admission::workspace::ResourceFence> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    fn change_admission_fence(
+        &mut self,
+        _change: &crate::admission::Change,
+    ) -> Result<crate::admission::workspace::ResourceFence> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    fn admission_result(
+        &self,
+        _key: &crate::admission::ClaimKey,
+    ) -> Result<Option<crate::admission::workspace::WorkspaceResult>> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    /// **One transaction:** recheck the logical slot, the fence and the
+    /// governance position; sample `now` after every wait; then append the
+    /// signed fact (when admitting), the exact result and its outbox row. An
+    /// existing result for the same request returns unchanged. Trusted port:
+    /// the candidate was replayed and projected under the host's authority.
+    /// After acquiring the writer, invoke `recheck_lifecycle` against fresh
+    /// catalog state before any write (workspace then catalog, as activation;
+    /// it must not reenter Store or take a catalog writer).
+    fn commit_admission(
+        &mut self,
+        _commit: &crate::admission::workspace::AdmissionCommit,
+        _now: &mut dyn FnMut() -> Result<i64>,
+        _recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<crate::admission::workspace::Committed> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    /// How this fence's own retained history sees a designation.
+    fn admission_designation(
+        &self,
+        _designation: &crate::collaboration::Designation,
+    ) -> Result<crate::admission::workspace::DesignationStanding> {
+        Ok(crate::admission::workspace::DesignationStanding::Unknown)
+    }
+    /// Bounded keyset page of undelivered results, from durable rows.
+    fn admission_outbox(
+        &self,
+        _after: Option<crate::admission::Digest>,
+        _limit: u16,
+    ) -> Result<Vec<crate::admission::workspace::WorkspaceResult>> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    /// Record delivery once; the retained result is never removed.
+    fn acknowledge_admission(
+        &mut self,
+        _result_id: crate::admission::Digest,
+        _at_ms: i64,
+    ) -> Result<()> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
     fn documents(&self) -> Result<Vec<DocumentState>>;
     fn document(&self, id: DocumentId) -> Result<Option<DocumentState>>;
     /// Repair an absent position index from a successful full durable replay.
