@@ -171,6 +171,9 @@ fn a_stale_replica_cannot_resurrect_a_purged_workspace_or_re_delete_a_restored_o
     let ab = all_data_peer(relationship());
     sync(&a, &b, &ab);
     assert_eq!(b.placement(w), Some(p1.id));
+    // The later local purge requires the durable private manifest, not merely
+    // root placement and the empty storage provisioned by sync().
+    sync_manifest(&a, &b, &ab, w);
 
     // A trashes and purges W while B is away.
     a.store().delete_workspace(w, later(10)).unwrap();

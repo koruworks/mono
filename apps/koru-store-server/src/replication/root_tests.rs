@@ -336,6 +336,22 @@ fn sync(source: &Device, target: &Device, peer: &AuthenticatedPeer) {
     exchange_personal(source, target, peer);
 }
 
+/// Provisioning alone leaves an empty placeholder, not proof of private
+/// authority. Destructive acceptance scenarios receive the actual manifest.
+fn sync_manifest(
+    source: &Device,
+    target: &Device,
+    peer: &AuthenticatedPeer,
+    workspace: WorkspaceId,
+) {
+    let manifest = source.store().manifest_id(workspace).unwrap();
+    let snapshot = source.adapter.snapshot(peer, workspace, manifest).unwrap();
+    target
+        .adapter
+        .apply_remote_updates(peer, workspace, manifest, vec![snapshot])
+        .unwrap();
+}
+
 fn unit_of(workspace: WorkspaceId) -> CatalogUnitRef {
     CatalogUnitRef::Workspace { workspace }
 }
@@ -1228,6 +1244,14 @@ fn three_devices_converge_on_one_placement_and_one_lifecycle_in_every_delivery_o
     let ac = all_data_peer(relationship());
     sync(&a, &c, &ac);
     assert_eq!(c.placement(w), Some(p1.id));
+
+    assert_eq!(
+        c.store().delete_workspace(w, later(10)).unwrap_err().code(),
+        koru_store_core::Code::ReadOnly,
+        "a provisioned placeholder is not verified private authority"
+    );
+    assert!(c.deleted_at(w).is_none());
+    sync_manifest(&a, &c, &ac, w);
 
     // Concurrent: A moves W to P2, C trashes W.
     a.store().move_workspace(w, p2.id).unwrap();

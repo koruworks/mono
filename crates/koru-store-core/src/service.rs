@@ -80,6 +80,7 @@ mod root_conflict;
 mod root_lifecycle;
 mod root_move;
 mod root_repair;
+mod scoped_content;
 pub use pins::PinnedWorkspace;
 pub use replacement::{ListingState, MovedWorkspace, RemovedWorkspace, Replacement};
 pub use root_conflict::{
@@ -184,14 +185,47 @@ impl WorkspaceDeletionReservation {
     }
 }
 
-/// Where a workspace's own storage comes from. Core requests storage; each
-/// backend owns its representation, inspection and reservation semantics.
+/// Owns a private workspace's publication reservation until drop. This grants
+/// no shared access and carries no mutation API. Acquire outside the Store lock.
+pub struct WorkspaceReadReservation {
+    _guard: Box<dyn Send>,
+}
+
+impl WorkspaceReadReservation {
+    pub fn hold(guard: impl Send + 'static) -> Self {
+        Self {
+            _guard: Box::new(guard),
+        }
+    }
+}
+
+pub type PreparedWorkspaceRead = Box<dyn FnOnce() -> Result<WorkspaceReadReservation> + Send>;
+
+/// The seam that keeps SQL out of this file: core says "give me the storage for
+/// this workspace" and a backend decides what that means. A mobile build can
+/// answer differently without a single operation below noticing.
 pub trait Backend {
     type Workspace: WorkspaceRepo + DocumentIndex;
     type Blobs: BlobStore;
 
     /// Open (or create) one workspace's storage.
     fn open_workspace(&self, id: WorkspaceId) -> Result<Self::Workspace>;
+
+    /// Refusal-only authority classification of existing storage. Never create
+    /// or migrate; false requires positively recognized private metadata.
+    /// Missing, unsupported and inconsistent storage must return an error.
+    fn inspect_workspace_authority(&self, _id: WorkspaceId) -> Result<bool> {
+        Err(Error::new(
+            Code::StorageFailed,
+            "authority inspection is unsupported",
+        ))
+    }
+
+    /// Open existing storage only, without waiting for its writer. The detached
+    /// operation reserves the writer and verifies private metadata at publication.
+    fn prepare_private_workspace_read(&self, _id: WorkspaceId) -> Result<PreparedWorkspaceRead> {
+        Err(Error::bare(Code::ReadOnly))
+    }
 
     /// Destructive-action classification of existing committed storage only.
     /// It grants no access and must not create, migrate or repair a repository.

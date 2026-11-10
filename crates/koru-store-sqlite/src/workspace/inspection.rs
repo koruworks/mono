@@ -94,6 +94,75 @@ impl SqliteWorkspace {
         Ok(Self { connection })
     }
 
+    /// Refusal-only legacy reader classification. This scans document-type
+    /// metadata, never Loro snapshots or history, and never migrates. The
+    /// transaction makes schema and authority rows one consistent read view.
+    pub(crate) fn inspect_authority_metadata(
+        connection: Connection,
+        workspace: WorkspaceId,
+    ) -> Result<bool> {
+        connection
+            .execute_batch("PRAGMA query_only = ON; BEGIN DEFERRED")
+            .map_err(sql_failed)?;
+        Self::authority_metadata(&connection, workspace)
+    }
+
+    pub(crate) fn authority_metadata(
+        connection: &Connection,
+        workspace: WorkspaceId,
+    ) -> Result<bool> {
+        let version = db::user_version(&connection)?;
+        if version == 0 || version > WORKSPACE_SCHEMA_VERSION {
+            return Err(Error::bare(if version > WORKSPACE_SCHEMA_VERSION {
+                Code::SchemaTooNew
+            } else {
+                Code::CorruptState
+            }));
+        }
+        let authority_tables: i64 = connection.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('shared_activation', 'resource_descriptors')", [], |row| row.get(0)
+        ).map_err(sql_failed)?;
+        if authority_tables != if version >= 13 { 2 } else { 0 } {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        // Every supported pre-13 schema has this same type metadata. Unknown
+        // kinds and orphan governance cannot establish private custody.
+        let manifests: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM (SELECT 1 FROM loro_documents WHERE kind='manifest' LIMIT 2)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sql_failed)?;
+        // Explicit binary ranges allow a kind index to prove absence without
+        // scanning every content row. Old schemas can answer without migrating.
+        let foreign: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM loro_documents WHERE kind < 'document' OR (kind > 'document' AND kind < 'manifest') OR kind > 'manifest')", [], |row| row.get(0)
+        ).map_err(sql_failed)?;
+        if version >= 13 {
+            if let Some(receipt) = super::collaboration::activation(&connection)? {
+                if receipt.genesis.body.basis.workspace != workspace {
+                    return Err(Error::bare(Code::CorruptState));
+                }
+                return Ok(true);
+            }
+            let descriptors: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM resource_descriptors)",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(sql_failed)?;
+            if descriptors {
+                return Err(Error::bare(Code::CorruptState));
+            }
+        }
+        if manifests != 1 || foreign {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        Ok(false)
+    }
+
     /// Pin the SQLite snapshot while serialized with Store catalog changes.
     /// Reading user_version starts the deferred transaction's read view.
     pub(crate) fn prepare_manifest_inspection(connection: Connection) -> Result<Self> {

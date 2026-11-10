@@ -9,6 +9,131 @@ fn at() -> Timestamp {
 }
 
 #[test]
+fn authority_metadata_inspection_never_creates_or_migrates_missing_or_old_storage() {
+    let backend = SqliteBackend::in_memory();
+    let missing = WorkspaceId::new();
+    assert!(backend.inspect_workspace_authority(missing).is_err());
+    assert!(
+        backend
+            .memory
+            .as_ref()
+            .unwrap()
+            .held
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+    let id = WorkspaceId::new();
+    let mut repo = backend.create_workspace(id).unwrap();
+    assert!(
+        backend.inspect_workspace_authority(id).is_err(),
+        "an empty database is not established private custody"
+    );
+    repo.create_document(
+        koru_store_core::DocumentId::new(),
+        DocumentKind::Manifest,
+        at(),
+    )
+    .unwrap();
+    assert!(!backend.inspect_workspace_authority(id).unwrap());
+    let connection = backend.prepare_existing_connection(id, true).unwrap();
+    connection
+        .execute_batch(
+            "DROP TABLE resource_descriptors; DROP TABLE shared_activation; DROP INDEX loro_documents_kind; PRAGMA user_version=12",
+        )
+        .unwrap();
+    assert!(!backend.inspect_workspace_authority(id).unwrap());
+    assert_eq!(crate::db::user_version(&connection).unwrap(), 12);
+    let tables: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='shared_activation'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0, "inspection did not migrate old private storage");
+    connection.execute_batch("PRAGMA user_version=999").unwrap();
+    assert_eq!(
+        backend.inspect_workspace_authority(id).unwrap_err().code(),
+        koru_store_core::Code::SchemaTooNew
+    );
+    connection
+        .execute_batch("PRAGMA user_version=12; UPDATE loro_documents SET kind='governance'")
+        .unwrap();
+    assert!(backend.inspect_workspace_authority(id).is_err());
+    connection
+        .execute_batch("DROP TABLE loro_documents")
+        .unwrap();
+    assert!(backend.inspect_workspace_authority(id).is_err());
+}
+
+#[test]
+fn detached_private_read_reserves_only_after_preparation_and_rolls_back_on_drop() {
+    let backend = SqliteBackend::in_memory();
+    let id = WorkspaceId::new();
+    backend
+        .create_workspace(id)
+        .unwrap()
+        .create_document(
+            koru_store_core::DocumentId::new(),
+            DocumentKind::Manifest,
+            at(),
+        )
+        .unwrap();
+    let other = backend.prepare_existing_connection(id, true).unwrap();
+    let prepared = backend.prepare_private_workspace_read(id).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE; ROLLBACK").unwrap();
+    let version: i64 = other
+        .query_row("PRAGMA data_version", [], |row| row.get(0))
+        .unwrap();
+    let guard = prepared().unwrap();
+    assert!(other.execute_batch("BEGIN IMMEDIATE").is_err());
+    drop(guard);
+    assert_eq!(
+        other
+            .query_row::<i64, _, _>("PRAGMA data_version", [], |row| row.get(0))
+            .unwrap(),
+        version
+    );
+    other.execute_batch("BEGIN IMMEDIATE; ROLLBACK").unwrap();
+}
+
+#[test]
+fn authority_metadata_many_document_measurement() {
+    let backend = SqliteBackend::in_memory();
+    let id = WorkspaceId::new();
+    backend
+        .create_workspace(id)
+        .unwrap()
+        .create_document(
+            koru_store_core::DocumentId::new(),
+            DocumentKind::Manifest,
+            at(),
+        )
+        .unwrap();
+    let connection = backend.prepare_existing_connection(id, true).unwrap();
+    connection.execute_batch("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000) INSERT INTO loro_documents(id,kind,latest_checkpoint_seq,version_vector,frontiers,updated_at) SELECT printf('%08x-0000-4000-8000-%012x',i,i),'document',NULL,x'',x'',1 FROM n").unwrap();
+    let measure = || {
+        let began = std::time::Instant::now();
+        for _ in 0..100 {
+            assert!(!backend.inspect_workspace_authority(id).unwrap());
+        }
+        began.elapsed()
+    };
+    connection
+        .execute_batch("DROP INDEX loro_documents_kind")
+        .unwrap();
+    let scan = measure();
+    connection
+        .execute_batch("CREATE INDEX loro_documents_kind ON loro_documents(kind)")
+        .unwrap();
+    let indexed = measure();
+    eprintln!(
+        "authority metadata: 1 named-memory workspace, 20001 document rows, 100 fresh read connections, native cargo test profile: scan={scan:?}, kind-index={indexed:?}; no Loro payload/history"
+    );
+}
+
+#[test]
 fn a_workspaces_paths_are_all_derived_from_its_id() {
     let dir = tempfile::tempdir().unwrap();
     let backend = SqliteBackend::new(dir.path());

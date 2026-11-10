@@ -81,31 +81,40 @@ impl AttributeService for AttributePort {
         query: &wire::AttributeQuery,
     ) -> Result<wire::AttributeQueryResponse, AttributeServiceError> {
         let started = std::time::Instant::now();
-        let row_query = translate(query)?;
+        let mut row_query = translate(query)?;
         let grouping = group_by(query.group_by.as_deref())?;
 
         // The scope is what the caller named, or every workspace the store
         // knows. Resolved from the authoritative catalog rather than from the
         // projection, so a workspace nothing has swept yet is still *named*
         // in `updating_workspaces` instead of silently absent.
-        let scope: Vec<WorkspaceId> = if query.workspaces.is_empty() {
-            match self.state.upgrade() {
-                Some(state) => state
-                    .store
-                    .lock()
-                    .map_err(|_| {
-                        AttributeServiceError::Failed("the store lock is poisoned".into())
-                    })?
-                    .workspaces()
-                    .map_err(|e| AttributeServiceError::Failed(e.to_string()))?
-                    .into_iter()
-                    .map(|w| w.id)
-                    .collect(),
-                None => Vec::new(),
+        let state = self.state.upgrade().ok_or(AttributeServiceError::Refused(
+            koru_store_core::Code::Forbidden,
+        ))?;
+        let allowed = crate::legacy_private::requested(&state, &query.workspaces)
+            .map_err(|e| AttributeServiceError::Refused(e.code()))?;
+        let scope: Vec<WorkspaceId> = allowed.iter().copied().collect();
+        if scope.is_empty() {
+            if !query.workspaces.is_empty() {
+                return Err(AttributeServiceError::Refused(
+                    koru_store_core::Code::Forbidden,
+                ));
             }
-        } else {
-            query.workspaces.clone()
-        };
+            return Ok(wire::AttributeQueryResponse {
+                rows: vec![],
+                definitions: koru_core::attributes::system_definitions()
+                    .iter()
+                    .map(definition_to_wire)
+                    .collect(),
+                tags: vec![],
+                groups: vec![],
+                projected: true,
+                updating_workspaces: vec![],
+                limit: row_query.limit,
+                offset: row_query.offset,
+            });
+        }
+        row_query.workspaces = scope.clone();
         // Sweep-first, the ReadPort rule: a cold workspace converges because
         // somebody asked, not because somebody edited.
         for workspace in &scope {
@@ -209,6 +218,12 @@ impl AttributeService for AttributePort {
             offset: row_query.offset,
         };
 
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| AttributeServiceError::Refused(koru_store_core::Code::Internal))?;
+        crate::legacy_private::validate(&store, &allowed)
+            .map_err(|e| AttributeServiceError::Refused(e.code()))?;
         let millis = started.elapsed().as_millis() as u64;
         let queries = self.queries.fetch_add(1, Ordering::Relaxed) + 1;
         let rows_answered = self

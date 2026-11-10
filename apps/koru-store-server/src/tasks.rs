@@ -105,7 +105,7 @@ pub fn task_port(
 impl TaskService for TaskPort {
     fn query(&self, query: &wire::TaskQuery) -> Result<wire::TaskQueryResponse, TaskServiceError> {
         let started = std::time::Instant::now();
-        let row_query = translate(query)?;
+        let mut row_query = translate(query)?;
         let grouping = group_by(query.group_by.as_deref())?;
         windows_are_present(&row_query, grouping)?;
         // **The overdue windows are the caller's, and they only split counts.**
@@ -129,22 +129,36 @@ impl TaskService for TaskPort {
         // `updating_workspaces` instead of silently absent — which for a task
         // list is the difference between "still counting" and "you have
         // nothing to do".
-        let scope: Vec<WorkspaceId> = if query.workspaces.is_empty() {
-            match self.state.upgrade() {
-                Some(state) => state
-                    .store
-                    .lock()
-                    .map_err(|_| TaskServiceError::Failed("the store lock is poisoned".into()))?
-                    .workspaces()
-                    .map_err(|e| TaskServiceError::Failed(e.to_string()))?
-                    .into_iter()
-                    .map(|w| w.id)
-                    .collect(),
-                None => Vec::new(),
+        let state = self
+            .state
+            .upgrade()
+            .ok_or(TaskServiceError::Refused(koru_store_core::Code::Forbidden))?;
+        let allowed = crate::legacy_private::requested(&state, &query.workspaces)
+            .map_err(|e| TaskServiceError::Refused(e.code()))?;
+        let scope: Vec<WorkspaceId> = allowed.iter().copied().collect();
+        // Projection's empty filter means all rows. An empty authorization set
+        // must return before that query, never widen into the stale shared cache.
+        if scope.is_empty() {
+            if !query.workspaces.is_empty() || !query.covering.is_empty() {
+                return Err(TaskServiceError::Refused(koru_store_core::Code::Forbidden));
             }
-        } else {
-            query.workspaces.clone()
-        };
+            return Ok(wire::TaskQueryResponse {
+                rows: vec![],
+                definitions: koru_core::attributes::system_definitions()
+                    .iter()
+                    .map(definition_to_wire)
+                    .collect(),
+                tags: vec![],
+                groups: vec![],
+                projected: true,
+                updating_workspaces: vec![],
+                limit: row_query.limit,
+                next_after: None,
+                restarted: false,
+                covered: Some(true),
+            });
+        }
+        row_query.attributes.workspaces = scope.clone();
         // Sweep-first, the ReadPort rule: a cold workspace converges because
         // somebody asked, not because somebody edited.
         for workspace in &scope {
@@ -269,6 +283,12 @@ impl TaskService for TaskPort {
             covered: Some(covered),
         };
 
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| TaskServiceError::Refused(koru_store_core::Code::Internal))?;
+        crate::legacy_private::validate(&store, &allowed)
+            .map_err(|e| TaskServiceError::Refused(e.code()))?;
         let millis = started.elapsed().as_millis() as u64;
         let queries = self.queries.fetch_add(1, Ordering::Relaxed) + 1;
         let rows_answered = self
@@ -543,6 +563,7 @@ fn invalid(error: koru_store_api::routes::attributes::AttributeServiceError) -> 
     match error {
         Attr::Invalid(why) => TaskServiceError::Invalid(why),
         Attr::Failed(why) => TaskServiceError::Failed(why),
+        Attr::Refused(code) => TaskServiceError::Refused(code),
     }
 }
 

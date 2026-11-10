@@ -26,6 +26,8 @@ use crate::state::AppState;
 /// one string made every typo in a priority token look like storage trouble.
 #[derive(Debug)]
 pub enum AttributeServiceError {
+    /// Current resource policy refused the derived read.
+    Refused(Code),
     /// The query itself is malformed — an unknown sort token, a bound naming
     /// both domains, a tag that is not a `TagId`.
     Invalid(String),
@@ -74,5 +76,9 @@ pub async fn query(
         Ok(response) => Ok(Json(response)),
         Err(AttributeServiceError::Invalid(why)) => Err(ApiError::new(Code::InvalidRequest, why)),
         Err(AttributeServiceError::Failed(why)) => Err(ApiError::new(Code::StorageFailed, why)),
+        Err(AttributeServiceError::Refused(code)) => Err(ApiError::new(
+            code,
+            "resource unavailable through this interface",
+        )),
     }
 }

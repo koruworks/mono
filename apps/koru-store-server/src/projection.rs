@@ -310,6 +310,9 @@ const IDLE: std::time::Duration = std::time::Duration::from_millis(250);
 struct StoreSource {
     state: Arc<AppState>,
     history: Mutex<HashMap<(WorkspaceId, DocumentId), AutoHistory>>,
+    /// Classification failures must not acknowledge a pending wake. One latest
+    /// record per document, like Store's existing commit coalescer.
+    pending_classification: Mutex<HashMap<(WorkspaceId, DocumentId), Committed>>,
     /// Whether this Store keeps automatic history at all. A device does. An
     /// in-memory composition does not: history is device-local, a replica held
     /// in memory is ephemeral, and markers nobody can ever read would only
@@ -345,6 +348,7 @@ impl StoreSource {
         Self {
             state,
             history: Mutex::new(HashMap::new()),
+            pending_classification: Mutex::new(HashMap::new()),
             automatic,
         }
     }
@@ -551,13 +555,34 @@ impl Source for StoreSource {
             .workspaces()
             .map_err(|e| e.to_string())?
             .into_iter()
+            .filter(|w| matches!(store.has_shared_authority(w.id), Ok(false)))
             .map(|w| (w.id, w.name))
             .collect())
     }
 
     fn take_committed(&self) -> Vec<Committed> {
         let committed = match self.state.store.lock() {
-            Ok(mut store) => store.take_committed(),
+            Ok(mut store) => {
+                let mut pending = self
+                    .pending_classification
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                for change in store.take_committed() {
+                    pending.insert((change.workspace, change.document), change);
+                }
+                let mut private = Vec::new();
+                pending.retain(
+                    |_, change| match store.has_shared_authority(change.workspace) {
+                        Ok(false) => {
+                            private.push(change.clone());
+                            false
+                        }
+                        Ok(true) => false, // Unsupported shared projection has no legacy consumer.
+                        Err(_) => true,
+                    },
+                );
+                private
+            }
             Err(_) => Vec::new(),
         };
         if !committed.is_empty() {

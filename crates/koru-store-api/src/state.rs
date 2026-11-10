@@ -233,6 +233,9 @@ pub trait ReminderProjectionService: Send + Sync {
 
 /// Everything a request can reach.
 pub struct AppState {
+    /// Trusted host composition only. No public route installs a resolver.
+    collaboration_authority:
+        std::sync::OnceLock<Arc<dyn koru_store_core::collaboration::Authority + Send + Sync>>,
     /// Credentials minted over the rendezvous. In memory, so none of them
     /// outlives this process — which is the whole reason `store.secret` is
     /// gone. See `sessions.rs`.
@@ -368,6 +371,7 @@ impl AppState {
         let cloud_changes = crate::cloud_changes::Changes::default();
         store.set_commit_signal(Arc::new(cloud_changes.clone()));
         Self {
+            collaboration_authority: std::sync::OnceLock::new(),
             sessions: Sessions::with_ttl(session_ttl),
             store: Mutex::new(store),
             root,
@@ -412,6 +416,19 @@ impl AppState {
         service: Arc<dyn crate::routes::search::SearchService>,
     ) -> bool {
         self.search_service.set(service).is_ok()
+    }
+
+    pub fn set_collaboration_authority(
+        &self,
+        authority: Arc<dyn koru_store_core::collaboration::Authority + Send + Sync>,
+    ) -> bool {
+        self.collaboration_authority.set(authority).is_ok()
+    }
+
+    pub fn collaboration_authority(
+        &self,
+    ) -> Option<Arc<dyn koru_store_core::collaboration::Authority + Send + Sync>> {
+        self.collaboration_authority.get().cloned()
     }
 
     pub fn search_service(&self) -> Option<Arc<dyn crate::routes::search::SearchService>> {

@@ -837,6 +837,10 @@ pub struct StoredUpdate {
 #[derive(Clone, PartialEq, Eq, Debug, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UpdateOrigin {
+    /// Authenticated delivery, not historical authorship or an access grant.
+    SharedContentV1 {
+        delivery: crate::scoped_content::Delivery,
+    },
     Store,
     /// Durable replica identity only; never a device, route or credential.
     Cloud {
@@ -862,6 +866,9 @@ impl<'de> serde::Deserialize<'de> for UpdateOrigin {
         #[derive(serde::Deserialize)]
         #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
         enum Wire {
+            SharedContentV1 {
+                delivery: crate::scoped_content::Delivery,
+            },
             Store {},
             Cloud {
                 logical_replica_id: [u8; 16],
@@ -877,6 +884,10 @@ impl<'de> serde::Deserialize<'de> for UpdateOrigin {
         }
         Ok(
             match <Wire as serde::Deserialize>::deserialize(deserializer)? {
+                Wire::SharedContentV1 { delivery } => {
+                    delivery.validate().map_err(serde::de::Error::custom)?;
+                    Self::SharedContentV1 { delivery }
+                }
                 Wire::Store {} => Self::Store,
                 Wire::Cloud { logical_replica_id } => Self::Cloud { logical_replica_id },
                 Wire::LocalClient { client_id } => Self::LocalClient { client_id },
@@ -1056,6 +1067,19 @@ pub struct SeededDocument {
 
 /// One workspace's Loro state.
 pub trait WorkspaceRepo {
+    /// Typed internal shared-content effect; all guards and both version CASes
+    /// belong to this same transaction. No generic UpdateBatch bypass.
+    fn commit_shared_content(&mut self, _commit: &crate::scoped_content::Commit) -> Result<u64> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    /// Read-only consistent authority/resource/position check before publication.
+    fn publish_shared_content(
+        &mut self,
+        _commit: &crate::scoped_content::Commit,
+        _publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
     fn shared_activation(&self) -> Result<Option<crate::collaboration::ActivationReceipt>> {
         Ok(None)
     }

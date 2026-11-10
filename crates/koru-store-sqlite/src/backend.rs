@@ -153,16 +153,14 @@ impl SqliteBackend {
 }
 
 impl SqliteBackend {
-    fn prepare_existing_reader(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
-        SqliteWorkspace::prepare_manifest_inspection(self.prepare_existing_connection(id, false)?)
-    }
-
     fn prepare_existing_connection(
         &self,
         id: WorkspaceId,
         writable: bool,
     ) -> Result<rusqlite::Connection> {
         let connection = if let Some(memory) = &self.memory {
+            // Hold the keeper until the new connection has joined. Unlike
+            // open(), this never inserts a missing entry in the map.
             let held = memory.held.lock().unwrap_or_else(|e| e.into_inner());
             let Some((name, _)) = held.get(&id) else {
                 return Err(koru_store_core::Error::new(
@@ -190,11 +188,47 @@ impl SqliteBackend {
         };
         Ok(connection)
     }
+
+    fn prepare_existing_reader(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
+        SqliteWorkspace::prepare_manifest_inspection(self.prepare_existing_connection(id, false)?)
+    }
 }
 
 impl Backend for SqliteBackend {
     type Workspace = SqliteWorkspace;
     type Blobs = crate::blobs::SqliteBlobs;
+
+    fn inspect_workspace_authority(&self, id: WorkspaceId) -> Result<bool> {
+        SqliteWorkspace::inspect_authority_metadata(
+            self.prepare_existing_connection(id, false)?,
+            id,
+        )
+    }
+
+    fn prepare_private_workspace_read(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<koru_store_core::service::PreparedWorkspaceRead> {
+        let connection = self.prepare_existing_connection(id, true)?;
+        Ok(Box::new(move || {
+            connection
+                .busy_timeout(std::time::Duration::from_secs(2))
+                .map_err(crate::db::sql_failed)?;
+            connection
+                .execute_batch("BEGIN IMMEDIATE; PRAGMA query_only = ON")
+                .map_err(crate::db::sql_failed)?;
+            if SqliteWorkspace::authority_metadata(&connection, id)? {
+                return Err(koru_store_core::Error::bare(
+                    koru_store_core::Code::ReadOnly,
+                ));
+            }
+            // Dropping the connection rolls back, including on sink failure.
+            // Never commit an empty reservation (shared-cache data_version).
+            Ok(koru_store_core::service::WorkspaceReadReservation::hold(
+                connection,
+            ))
+        }))
+    }
 
     fn reserve_private_workspace(
         &self,

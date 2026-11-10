@@ -18,6 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Weak};
 
 use koru_events_server::{BaselineEntry, EventsHandle, FeedNote, IdentityWake, ReminderWake};
 use koru_projection::model::apply_inherited_trash;
@@ -27,7 +28,11 @@ use koru_store_core::ids::{DocumentId, WorkspaceId};
 /// Seed the baseline and build the consumer. **Not fatal**, like the search
 /// feed's `prepare`: a bus that will not open is a store whose events are
 /// missing, not a store that has lost anything.
-pub fn prepare(root: &Path, handle: EventsHandle) -> Option<Box<dyn Consumer>> {
+pub fn prepare(
+    root: &Path,
+    handle: EventsHandle,
+    state: &Arc<koru_store_api::AppState>,
+) -> Option<Box<dyn Consumer>> {
     let projections = match Projections::open(root) {
         Ok(projections) => projections,
         Err(why) => {
@@ -37,8 +42,8 @@ pub fn prepare(root: &Path, handle: EventsHandle) -> Option<Box<dyn Consumer>> {
     };
     match handle.status() {
         Ok(status) if !status.disabled && !status.baseline_seeded => {
-            match baseline(&projections) {
-                Ok(entries) => {
+            match private_baseline(&projections, state) {
+                Ok((entries, _reservations)) => {
                     if let Err(why) = handle.seed_baseline(&entries) {
                         tracing::error!("the events baseline did not seed: {why}");
                         // Feeding an unseeded journal records without
@@ -61,6 +66,7 @@ pub fn prepare(root: &Path, handle: EventsHandle) -> Option<Box<dyn Consumer>> {
         sink: Box::new(handle),
         projections,
         pending: BTreeMap::new(),
+        state: Arc::downgrade(state),
     }))
 }
 
@@ -91,6 +97,56 @@ fn baseline(projections: &Projections) -> Result<Vec<BaselineEntry>, String> {
         }
     }
     Ok(entries)
+}
+
+/// Seeding has one global completion marker. Reserve all positively private
+/// workspaces in stable order, then seed once; unknown custody defers the whole
+/// baseline. No Store mutex is held while acquiring writers or journaling.
+fn private_baseline(
+    projections: &Projections,
+    state: &koru_store_api::AppState,
+) -> Result<
+    (
+        Vec<BaselineEntry>,
+        Vec<koru_store_core::service::WorkspaceReadReservation>,
+    ),
+    String,
+> {
+    let mut entries = baseline(projections)?;
+    let workspaces: std::collections::BTreeSet<_> = entries
+        .iter()
+        .map(|entry| {
+            WorkspaceId::parse(&entry.workspace)
+                .ok_or_else(|| "invalid baseline workspace".to_string())
+        })
+        .collect::<Result<_, _>>()?;
+    let mut prepared = Vec::new();
+    let mut private = std::collections::BTreeSet::new();
+    {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "the Store lock is poisoned")?;
+        for workspace in workspaces {
+            if !store
+                .has_shared_authority(workspace)
+                .map_err(|e| e.to_string())?
+            {
+                prepared.push(
+                    store
+                        .prepare_private_workspace_read(workspace)
+                        .map_err(|e| e.to_string())?,
+                );
+                private.insert(workspace.to_string());
+            }
+        }
+    }
+    entries.retain(|entry| private.contains(&entry.workspace));
+    let reservations = prepared
+        .into_iter()
+        .map(|prepare| prepare().map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((entries, reservations))
 }
 
 /// The other half of this seam: **the Store's own committed catalog facts**.
@@ -137,6 +193,7 @@ struct EventsFeed {
     /// Latest undelivered fact per content-free identity. Repeated writes to
     /// one document/reminder collapse while the journal is unavailable.
     pending: BTreeMap<String, FeedNote>,
+    state: Weak<koru_store_api::AppState>,
 }
 
 trait FeedSink: Send {
@@ -161,12 +218,59 @@ impl EventsFeed {
         if self.pending.is_empty() {
             return;
         }
-        let notes: Vec<_> = self.pending.values().cloned().collect();
-        if let Err(why) = self.sink.feed(&notes) {
-            tracing::warn!("the events worker missed a feed note: {why}");
-            return;
+        let mut groups: BTreeMap<Option<String>, Vec<(String, FeedNote)>> = BTreeMap::new();
+        for (key, note) in &self.pending {
+            groups
+                .entry(note_workspace(note).map(str::to_owned))
+                .or_default()
+                .push((key.clone(), note.clone()));
         }
-        self.pending.clear();
+        for (workspace, group) in groups {
+            let _reservation = if let Some(workspace) = workspace {
+                let Some(workspace) = WorkspaceId::parse(&workspace) else {
+                    continue;
+                };
+                let Some(state) = self.state.upgrade() else {
+                    continue;
+                };
+                let prepared = {
+                    let Ok(store) = state.store.lock() else {
+                        continue;
+                    };
+                    store.prepare_private_workspace_read(workspace)
+                };
+                let Ok(prepared) = prepared else { continue };
+                // May wait for this workspace's writer, never the Store mutex.
+                // Shared/unknown notes stay pending; they are not acknowledged.
+                let Ok(reservation) = prepared() else {
+                    continue;
+                };
+                Some(reservation)
+            } else {
+                None
+            };
+            let notes: Vec<_> = group.iter().map(|(_, note)| note.clone()).collect();
+            if let Err(why) = self.sink.feed(&notes) {
+                tracing::warn!("the events worker missed a feed note: {why}");
+                continue;
+            }
+            for (key, _) in group {
+                self.pending.remove(&key);
+            }
+        }
+    }
+}
+
+fn note_workspace(note: &FeedNote) -> Option<&str> {
+    match note {
+        FeedNote::Projected { workspace, .. }
+        | FeedNote::Removed { workspace, .. }
+        | FeedNote::Listing { workspace, .. }
+        | FeedNote::DueChanged { workspace, .. }
+        | FeedNote::EntityRemoved { workspace, .. } => Some(workspace),
+        FeedNote::ReminderChanged { .. }
+        | FeedNote::DictionaryChanged { .. }
+        | FeedNote::ProfileIdentityChanged { .. } => None,
     }
 }
 

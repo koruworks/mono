@@ -433,7 +433,10 @@ fn schema_thirteen_creates_no_authority_and_fences_older_writers() {
         .unwrap();
     crate::db::migrate(&mut connection, "workspace.db", &MIGRATIONS[..thirteen], 12).unwrap();
     let mut repo = SqliteWorkspace::from_connection(connection).unwrap();
-    assert_eq!(repo.schema_version().unwrap(), 13);
+    assert_eq!(
+        repo.schema_version().unwrap(),
+        koru_store_core::version::WORKSPACE_SCHEMA_VERSION
+    );
     assert!(repo.shared_activation().unwrap().is_none());
     assert!(repo.resource_descriptors().unwrap().is_empty());
     assert_eq!(

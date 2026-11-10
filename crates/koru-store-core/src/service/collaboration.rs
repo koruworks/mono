@@ -56,14 +56,17 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// sharing; private header text never does. This grants no reader access.
     pub fn has_shared_authority(&self, workspace: WorkspaceId) -> Result<bool> {
         self.workspace_including_deleted(workspace)?;
-        match self.open.get(&workspace) {
-            Some(open) => Ok(open.repo.shared_activation()?.is_some()),
-            None => Ok(self
-                .backend
-                .open_workspace(workspace)?
-                .shared_activation()?
-                .is_some()),
-        }
+        self.backend.inspect_workspace_authority(workspace)
+    }
+
+    /// Legacy private event publication only. Preparation captures a noncreating
+    /// backend handle; callers acquire the returned reservation outside Store.
+    pub fn prepare_private_workspace_read(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<PreparedWorkspaceRead> {
+        self.workspace_including_deleted(workspace)?;
+        self.backend.prepare_private_workspace_read(workspace)
     }
 
     /// Flush the existing manifest before asking the Agent to sign. Caller owns
@@ -232,7 +235,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(receipt)
     }
 
-    fn load_governance(
+    pub(super) fn load_governance(
         &mut self,
         workspace: WorkspaceId,
         authority: &dyn Authority,
