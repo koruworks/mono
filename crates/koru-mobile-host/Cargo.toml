@@ -53,6 +53,10 @@ tracing-subscriber.workspace = true
 koru-core = { path = "../koru-core" }
 
 [dev-dependencies]
+# Tests embed the Store worker. Dependency crates do not inherit cfg(test),
+# so keep any events worker they compose from sending fixture telemetry.
+koru-events-server = { path = "../../apps/koru-events-server", features = ["no-sink"] }
+koru-store-sqlite = { path = "../koru-store-sqlite" }
 koru-account-runtime = { path = "../koru-account-runtime", features = ["test-support"] }
 base64.workspace = true
 tempfile.workspace = true

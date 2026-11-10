@@ -217,7 +217,9 @@ private func decode<T: Decodable>(_ type: T.Type, from json: String) throws -> T
 }
 
 private func failure(_ code: String) -> AppFailure {
-    AppFailure(code: .unavailable, detail: code)
+    if code == "workspace_update_needed" { return AppFailure(code: .workspaceUpdateNeeded, detail: code) }
+    if code == "workspace_unavailable" { return AppFailure(code: .unavailable, detail: code) }
+    return AppFailure(code: .unavailable, detail: code)
 }
 
 // ---------------------------------------------------------------- broadcast
@@ -387,7 +389,8 @@ actor KoruStoreCore {
                 modifiedAtMillis: $0.modifiedAtMillis,
                 icon: $0.hasIcon ? $0.icon : nil, color: $0.hasColor ? $0.color : nil,
                 leadingEmoji: $0.hasLeadingEmoji ? $0.leadingEmoji : nil,
-                displayTitle: $0.displayName)
+                displayTitle: $0.displayName,
+                openability: WorkspaceOpenability(rawValue: $0.openability.rawValue) ?? .unavailable)
         }
         let documents = parsed.documents.map {
             DocumentSummary(
@@ -872,7 +875,7 @@ final class KoruContentServices: ProfileService, WorkspaceService, DocumentServi
                     leadingEmoji: $0.icon ?? $0.leadingEmoji, color: $0.color)
             },
             workspaces: inventory.workspaces
-                .filter { !$0.archived && !$0.deleted }
+                .filter { !$0.archived && !$0.deleted && $0.openability.canOpen }
                 .map {
                     ShareDestinations.Workspace(
                         id: $0.id.value, profileId: $0.profileID.value,

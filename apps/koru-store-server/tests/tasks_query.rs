@@ -204,49 +204,31 @@ impl Fixture {
     }
 }
 
-/// **A workspace the read model cannot answer for is named, never omitted.**
-///
-/// The rule ADR-274 states as *sweep first, never wait*: the answer comes back
-/// with the rows it has, `projected` false, and the workspace it may be behind
-/// on listed by name. The difference that matters to a Tasks view is between
-/// "you have nothing to do" and "still counting", and a silently missing
-/// workspace reads as the first.
+/// An explicit selection containing unknown storage refuses as a whole. It
+/// cannot silently become a complete-looking answer about the private subset.
+/// Known-private projection lag is exercised deterministically in the adjacent
+/// legacy_private memory fixtures, where no sweep worker races the assertion.
 #[test]
-fn a_workspace_the_read_model_cannot_answer_for_is_named_rather_than_omitted() {
+fn an_explicit_unknown_workspace_refuses_without_hiding_private_results_globally() {
     let root = root_for("updating");
     let store = Store::start(&root);
     let client = store.client();
     let fixture = Fixture::build(&store, &root, 4);
 
-    // A workspace this store has never held. It cannot converge — which is what
-    // makes it a *deterministic* stand-in for one whose sweep has not landed,
-    // where a real cold workspace converges while the assertion is being made.
+    // A random ID is not evidence of private custody or projection lag.
     let unreachable = WorkspaceId::new();
     let answer = client
         .query_tasks(&TaskQuery {
             workspaces: vec![fixture.workspace, unreachable],
             ..TaskQuery::default()
         })
-        .expect("query");
-
-    assert_eq!(
-        answer.updating_workspaces,
-        vec![unreachable],
-        "the one it cannot answer for is named"
-    );
-    assert!(
-        !answer.projected,
-        "and `projected` is that list being empty"
-    );
-    assert_eq!(
-        answer.rows.len(),
-        4,
-        "while the workspace it can answer for still answers"
-    );
-
-    // The port asked for a sweep of both — that is what makes a cold workspace
-    // converge because somebody looked rather than because somebody typed.
-    assert!(counter(&client, "tasks", "sweeps_requested") >= 2);
+        .unwrap_err();
+    assert_eq!(answer.code(), koru_store_core::Code::Forbidden);
+    let global = client
+        .query_tasks(&TaskQuery::default())
+        .expect("global private query");
+    assert_eq!(global.rows.len(), 4);
+    assert!(global.projected && global.updating_workspaces.is_empty());
 
     // And a scope of only the workspace that is ready is clean, so `projected`
     // is a fact about the scope rather than about the store.
@@ -257,6 +239,7 @@ fn a_workspace_the_read_model_cannot_answer_for_is_named_rather_than_omitted() {
         })
         .expect("query");
     assert!(ready.projected && ready.updating_workspaces.is_empty());
+    assert_eq!(ready.rows.len(), 4);
 }
 
 /// **A page boundary holds over the wire, and a boundary that stopped meaning

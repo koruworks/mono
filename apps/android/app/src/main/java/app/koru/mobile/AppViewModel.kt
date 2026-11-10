@@ -84,7 +84,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private val activeDocument = MutableStateFlow<DocumentId?>(null)
     val workspaces = activeProfile.flatMapLatest { id -> id?.let(container.workspaces::observeWorkspaces) ?: flowOf(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val documents = activeWorkspace.flatMapLatest { id -> id?.let(container.documents::observeDocuments) ?: flowOf(emptyList()) }
+    val documents = combine(activeWorkspace, workspaces) { id, rows ->
+        id?.takeIf { selected -> rows.any { it.id == selected && it.openability.canOpen } }
+    }.flatMapLatest { id -> id?.let(container.documents::observeDocuments) ?: flowOf(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private val mutableShare = MutableStateFlow(ShareUiState())
     val share = mutableShare.asStateFlow()
@@ -115,13 +117,17 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     val run = mutableRun.asStateFlow()
     private var runJob: Job? = null
     private var session: DocumentSession? = null
+    private var compatibilityGeneration = 0L
     val documentEdits = app.koru.mobile.services.DocumentEdits(viewModelScope) { id, command ->
         // Keep an already admitted write bound to its document even if navigation changes.
+        val generation = compatibilityGeneration
         val writer = container.documents.open(id)
         try {
             writer.execute(command)
             writer.snapshots.first().also { snapshot ->
-                if (activeDocument.value == id) acceptDocumentSnapshot(snapshot)
+                val workspace = container.workspaces.get(snapshot.workspaceId)
+                if (activeDocument.value == id && generation == compatibilityGeneration
+                    && workspace.openability.canOpen) acceptDocumentSnapshot(snapshot)
             }
         } finally { writer.close() }
     }
@@ -131,6 +137,25 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     init {
         mutableState.update { it.copy(loading = false) }
+        viewModelScope.launch {
+            combine(activeWorkspace, workspaces) { id, _ -> id }
+                .collect { id ->
+                    // Resolve against the complete current inventory, not a
+                    // previous Profile's rows during a followed-link transition.
+                    val workspace = id?.let { runCatching { container.workspaces.get(it) }.getOrNull() }
+                    if (id != null && id == activeWorkspace.value && workspace?.openability?.canOpen != true) {
+                        compatibilityGeneration += 1
+                        snapshotJob?.cancel(); eventJob?.cancel(); runJob?.cancel()
+                        val stopped = session
+                        session = null
+                        mutableDocument.value = null; mutableRun.value = null
+                        // DocumentEdits owns drafts: no reset/discard on compatibility loss.
+                        if (workspace != null) runCatching { workspace.requireOpen() }.onFailure(::showError)
+                        else showError(AppFailure(AppErrorCode.Unavailable, "workspace is unavailable"))
+                        stopped?.close()
+                    }
+                }
+        }
         viewModelScope.launch {
             container.pendingLink.filterNotNull().collect { link ->
                 container.pendingLink.value = null
@@ -155,6 +180,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun selectWorkspace(id: WorkspaceId) {
+        val known = workspaces.value.firstOrNull { it.id == id }
+        if (known != null && !known.openability.canOpen) { runCatching { known.requireOpen() }.onFailure(::showError); return }
         activeWorkspace.value = id
         activeDocument.value = null
         updateActive()
@@ -166,16 +193,27 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         updateActive()
         viewModelScope.launch {
             runCatching {
+                if (activeDocument.value != id) return@runCatching
                 snapshotJob?.cancel()
                 eventJob?.cancel()
-                session?.close()
+                val previous = session
+                session = null
+                previous?.close()
+                if (activeDocument.value != id) return@runCatching
                 mutableDocument.value = null
+                val generation = compatibilityGeneration
                 val opened = container.documents.open(id)
+                if (generation != compatibilityGeneration || activeDocument.value != id) {
+                    opened.close()
+                    return@runCatching
+                }
                 session = opened
                 snapshotJob = launch {
                     try {
                         opened.snapshots.collect { snapshot ->
-                            if (activeDocument.value != id) return@collect
+                            if (activeDocument.value != id || generation != compatibilityGeneration) return@collect
+                            container.workspaces.get(snapshot.workspaceId).requireOpen()
+                            if (generation != compatibilityGeneration || activeDocument.value != id) return@collect
                             acceptDocumentSnapshot(snapshot)
                             landIn(snapshot.workspaceId)
                         }
@@ -218,6 +256,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         runJob = viewModelScope.launch {
             try {
                 container.runs.observe(id).collect { snapshot ->
+                    container.workspaces.get(snapshot.workspaceId).requireOpen()
                     mutableRun.value = snapshot
                     landIn(snapshot.workspaceId)
                 }
@@ -324,6 +363,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             runCatching {
                 val workspace = container.workspaces.get(workspaceId)
+                workspace.requireOpen()
                 if (workspace.profileId != profileId) {
                     throw AppFailure(AppErrorCode.InvalidData, "workspace does not belong to the selected profile")
                 }
@@ -522,7 +562,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private fun showError(error: Throwable) {
-        val failure = error as? AppFailure ?: AppFailure(AppErrorCode.Unknown, error.message ?: "unknown error")
+        val failure = error as? AppFailure ?: AppFailure(when (error.message) {
+            "workspace_update_needed" -> AppErrorCode.WorkspaceUpdateNeeded
+            "workspace_unavailable", "blob_recovery_unavailable" -> AppErrorCode.Unavailable
+            else -> AppErrorCode.Unknown
+        }, error.message ?: "unknown error")
         mutableState.update { it.copy(error = failure) }
         container.logger.event("application_error", mapOf(
             "code" to failure.code.name,

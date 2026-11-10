@@ -11,6 +11,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.koru.mobile.KoruApplication
+import app.koru.mobile.domain.WorkspaceOpenability
 
 /**
  * Resume a blob transfer the operating system interrupted.
@@ -29,9 +30,9 @@ import app.koru.mobile.KoruApplication
  * backing off forever, because the thing that clears a pause is a connection
  * change and `AndroidBlobPolicy` already answers that one without a worker.
  *
- * The engine does the deciding. This calls `recover_blobs`, which is the
- * staging sweep plus one pass, and reads the status back to decide whether
- * anything is still moving.
+ * A host that refuses unscoped staging cleanup ends this one-shot without
+ * retry. No retained bytes are discarded. A supported host would read status
+ * after recovery to decide whether anything is still moving.
  */
 class BlobRecoveryWorker(
     context: Context,
@@ -44,6 +45,7 @@ class BlobRecoveryWorker(
         val workspaces = runCatching { container.deviceLink.inventory() }
             .getOrNull()
             ?.workspaces
+            ?.filter { WorkspaceOpenability.fromWire(it.openability).canOpen }
             ?.map { it.id }
             .orEmpty()
         if (workspaces.isEmpty()) return Result.success()
@@ -51,13 +53,17 @@ class BlobRecoveryWorker(
         var moving = false
         var held = false
         for (workspace in workspaces) {
-            runCatching { container.deviceLink.recoverBlobs(workspace) }
+            val recovery = runCatching { container.deviceLink.recoverBlobs(workspace) }
                 .onFailure {
                     logger.event(
                         "blob_recovery_error",
                         mapOf("workspace_id" to workspace, "message" to (it.message ?: "?")),
                     )
                 }
+            // This build cannot prove custody for the root-wide staging sweep.
+            // Finish the one-shot instead of retrying an unsupported operation;
+            // ordinary foreground reconciliation retains/resumes partial bytes.
+            if (recovery.exceptionOrNull()?.message == "blob_recovery_unavailable") return Result.success()
             val status = runCatching { container.deviceLink.blobStatus(workspace) }.getOrNull()
                 ?: continue
             when (status.phase) {

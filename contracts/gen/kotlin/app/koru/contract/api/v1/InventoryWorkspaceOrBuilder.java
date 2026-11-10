@@ -131,4 +131,15 @@ public interface InventoryWorkspaceOrBuilder extends
    * @return The modifiedAtMillis.
    */
   long getModifiedAtMillis();
+
+  /**
+   * <code>.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];</code>
+   * @return The enum numeric value on the wire for openability.
+   */
+  int getOpenabilityValue();
+  /**
+   * <code>.koru.api.v1.MobileWorkspaceOpenability openability = 11 [json_name = "openability"];</code>
+   * @return The openability.
+   */
+  app.koru.contract.api.v1.MobileWorkspaceOpenability getOpenability();
 }

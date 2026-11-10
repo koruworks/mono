@@ -107,7 +107,7 @@ actor MockKoruStore {
 
     func createWorkspace(profileID: ProfileID, title: String) throws -> Workspace {
         _ = try profile(id: profileID)
-        let value = Workspace(id: WorkspaceID(), profileID: profileID, title: try label(title))
+        let value = Workspace(id: WorkspaceID(), profileID: profileID, title: try label(title), openability: .privateCompatible)
         workspaces.append(value)
         workspaceObservers[profileID]?.values.forEach { $0.yield(workspaces.filter { $0.profileID == profileID }) }
         logger.event("workspace_create", id: value.id.value)
@@ -369,7 +369,7 @@ actor MockKoruStore {
         blobs: [BlobID: Data]
     ) {
         let profile = Profile(id: ProfileID("10000000-0000-4000-8000-000000000001"), displayName: "Koru Demo", locale: "en-US")
-        let workspace = Workspace(id: WorkspaceID("10000000-0000-4000-8000-000000000002"), profileID: profile.id, title: "Mobile foundation")
+        let workspace = Workspace(id: WorkspaceID("10000000-0000-4000-8000-000000000002"), profileID: profile.id, title: "Mobile foundation", openability: .privateCompatible)
         let documentID = DocumentID("10000000-0000-4000-8000-000000000003")
         let referenceID = DocumentID("10000000-0000-4000-8000-000000000004")
         let heading = Block(id: BlockID(), properties: BlockProperties(headingLevel: 1), content: .paragraph(RichText(text: "A semantic Koru document", marks: [TextMark(range: UTF8Range(start: 0, end: 10), kind: .bold)])))
@@ -419,22 +419,22 @@ struct MockWorkspaceService: WorkspaceService {
     func createWorkspace(profileID: ProfileID, title: String) async throws -> Workspace { try await store.createWorkspace(profileID: profileID, title: title) }
     func rename(id: WorkspaceID, title: String) async throws -> Workspace {
         try await store.mutateWorkspace(id: id) { row in
-            Workspace(id: row.id, profileID: row.profileID, title: title, archived: row.archived, deletedAtMillis: row.deletedAtMillis, modifiedAtMillis: row.modifiedAtMillis, icon: row.icon, color: row.color, leadingEmoji: row.leadingEmoji)
+            Workspace(id: row.id, profileID: row.profileID, title: title, archived: row.archived, deletedAtMillis: row.deletedAtMillis, modifiedAtMillis: row.modifiedAtMillis, icon: row.icon, color: row.color, leadingEmoji: row.leadingEmoji, openability: row.openability)
         }
     }
     func setArchived(id: WorkspaceID, archived: Bool) async throws -> Workspace {
         try await store.mutateWorkspace(id: id) { row in
-            Workspace(id: row.id, profileID: row.profileID, title: row.title, archived: archived, deletedAtMillis: row.deletedAtMillis, modifiedAtMillis: row.modifiedAtMillis, icon: row.icon, color: row.color, leadingEmoji: row.leadingEmoji, displayTitle: row.displayTitle)
+            Workspace(id: row.id, profileID: row.profileID, title: row.title, archived: archived, deletedAtMillis: row.deletedAtMillis, modifiedAtMillis: row.modifiedAtMillis, icon: row.icon, color: row.color, leadingEmoji: row.leadingEmoji, displayTitle: row.displayTitle, openability: row.openability)
         }
     }
     func delete(id: WorkspaceID) async throws -> Workspace {
         try await store.mutateWorkspace(id: id) { row in
-            Workspace(id: row.id, profileID: row.profileID, title: row.title, archived: row.archived, deletedAtMillis: Int64(Date().timeIntervalSince1970 * 1000), modifiedAtMillis: row.modifiedAtMillis, icon: row.icon, color: row.color, leadingEmoji: row.leadingEmoji, displayTitle: row.displayTitle)
+            Workspace(id: row.id, profileID: row.profileID, title: row.title, archived: row.archived, deletedAtMillis: Int64(Date().timeIntervalSince1970 * 1000), modifiedAtMillis: row.modifiedAtMillis, icon: row.icon, color: row.color, leadingEmoji: row.leadingEmoji, displayTitle: row.displayTitle, openability: row.openability)
         }
     }
     func restore(id: WorkspaceID) async throws -> Workspace {
         try await store.mutateWorkspace(id: id) { row in
-            Workspace(id: row.id, profileID: row.profileID, title: row.title, archived: row.archived, deletedAtMillis: nil, modifiedAtMillis: row.modifiedAtMillis, icon: row.icon, color: row.color, leadingEmoji: row.leadingEmoji, displayTitle: row.displayTitle)
+            Workspace(id: row.id, profileID: row.profileID, title: row.title, archived: row.archived, deletedAtMillis: nil, modifiedAtMillis: row.modifiedAtMillis, icon: row.icon, color: row.color, leadingEmoji: row.leadingEmoji, displayTitle: row.displayTitle, openability: row.openability)
         }
     }
 }

@@ -8,6 +8,8 @@
 // For information on using the generated types, please see the documentation:
 //   https://github.com/apple/swift-protobuf/
 
+// SPDX-License-Identifier: MPL-2.0
+
 #if canImport(FoundationEssentials)
 import FoundationEssentials
 #else
@@ -23,6 +25,49 @@ import SwiftProtobuf
 fileprivate nonisolated struct _GeneratedWithProtocGenSwiftVersion: SwiftProtobuf.ProtobufAPIVersionCheck {
   struct _2: SwiftProtobuf.ProtobufAPIVersion_2 {}
   typealias Version = _2
+}
+
+/// Local compatibility only; absence/unknown values never permit opening.
+public nonisolated enum KORAPIMobileWorkspaceOpenability: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case privateCompatible // = 1
+  case sharedUnsupported // = 2
+  case unavailable // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .privateCompatible
+    case 2: self = .sharedUnsupported
+    case 3: self = .unavailable
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .privateCompatible: return 1
+    case .sharedUnsupported: return 2
+    case .unavailable: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [KORAPIMobileWorkspaceOpenability] = [
+    .unspecified,
+    .privateCompatible,
+    .sharedUnsupported,
+    .unavailable,
+  ]
+
 }
 
 /// The relay connection as the host's network runtime reads it now — the
@@ -1893,6 +1938,8 @@ public nonisolated struct KORAPIInventoryWorkspace: Sendable {
   public mutating func clearDeletedAtMillis() {self._deletedAtMillis = nil}
 
   public var modifiedAtMillis: Int64 = 0
+
+  public var openability: KORAPIMobileWorkspaceOpenability = .unspecified
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -4008,6 +4055,10 @@ public nonisolated struct KORAPIAccountPlatformRequest: Sendable {
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "koru.api.v1"
+
+nonisolated extension KORAPIMobileWorkspaceOpenability: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MOBILE_WORKSPACE_OPENABILITY_UNSPECIFIED\0\u{1}MOBILE_WORKSPACE_OPENABILITY_PRIVATE_COMPATIBLE\0\u{1}MOBILE_WORKSPACE_OPENABILITY_SHARED_UNSUPPORTED\0\u{1}MOBILE_WORKSPACE_OPENABILITY_UNAVAILABLE\0")
+}
 
 nonisolated extension KORAPIRelayState: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0RELAY_STATE_UNSPECIFIED\0\u{1}RELAY_STATE_OFF\0\u{1}RELAY_STATE_CONNECTING\0\u{1}RELAY_STATE_CONNECTED\0\u{1}RELAY_STATE_DISCONNECTED\0")
@@ -6560,7 +6611,7 @@ nonisolated extension KORAPIInventoryProfile: SwiftProtobuf.Message, SwiftProtob
 
 nonisolated extension KORAPIInventoryWorkspace: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".InventoryWorkspace"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{3}profile_id\0\u{1}name\0\u{1}icon\0\u{1}color\0\u{3}leading_emoji\0\u{3}display_name\0\u{1}archived\0\u{3}deleted_at_millis\0\u{3}modified_at_millis\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{3}profile_id\0\u{1}name\0\u{1}icon\0\u{1}color\0\u{3}leading_emoji\0\u{3}display_name\0\u{1}archived\0\u{3}deleted_at_millis\0\u{3}modified_at_millis\0\u{1}openability\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -6578,6 +6629,7 @@ nonisolated extension KORAPIInventoryWorkspace: SwiftProtobuf.Message, SwiftProt
       case 8: try { try decoder.decodeSingularBoolField(value: &self.archived) }()
       case 9: try { try decoder.decodeSingularInt64Field(value: &self._deletedAtMillis) }()
       case 10: try { try decoder.decodeSingularInt64Field(value: &self.modifiedAtMillis) }()
+      case 11: try { try decoder.decodeSingularEnumField(value: &self.openability) }()
       default: break
       }
     }
@@ -6618,6 +6670,9 @@ nonisolated extension KORAPIInventoryWorkspace: SwiftProtobuf.Message, SwiftProt
     if self.modifiedAtMillis != 0 {
       try visitor.visitSingularInt64Field(value: self.modifiedAtMillis, fieldNumber: 10)
     }
+    if self.openability != .unspecified {
+      try visitor.visitSingularEnumField(value: self.openability, fieldNumber: 11)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -6632,6 +6687,7 @@ nonisolated extension KORAPIInventoryWorkspace: SwiftProtobuf.Message, SwiftProt
     if lhs.archived != rhs.archived {return false}
     if lhs._deletedAtMillis != rhs._deletedAtMillis {return false}
     if lhs.modifiedAtMillis != rhs.modifiedAtMillis {return false}
+    if lhs.openability != rhs.openability {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -318,8 +318,11 @@ impl MobileBlobs {
     /// Somebody is looking at a placeholder (§10's sixth trigger, D50's
     /// override). The blob goes to the front and carries through a metered
     /// pause.
-    pub(crate) async fn request(&self, workspace: WorkspaceId, hash: BlobHash) {
-        self.engine.request(workspace, &hash);
+    pub(crate) fn queue_request(&self, workspace: WorkspaceId, hash: &BlobHash) {
+        self.engine.request(workspace, hash);
+    }
+
+    pub(crate) async fn reconcile_request(&self, workspace: WorkspaceId, hash: BlobHash) {
         self.engine
             .reconcile(workspace, Trigger::Requested(hash))
             .await;
@@ -338,11 +341,6 @@ impl MobileBlobs {
         self.engine.release_local(workspace).await
     }
 
-    pub(crate) async fn recover(&self, workspace: WorkspaceId) {
-        self.engine.recover(workspace).await;
-        self.engine.reconcile(workspace, Trigger::Recovery).await;
-    }
-
     /// **After the document pass, never instead of it.** A pass has just
     /// established what this Workspace holds, which is exactly when the
     /// referenced set is worth walking — and it runs after the coordinator has
@@ -350,7 +348,8 @@ impl MobileBlobs {
     /// say. This is the same order `cloud_driver::run_session` takes on the
     /// desktop.
     pub(crate) async fn after_document_pass(&self, workspace: WorkspaceId) {
-        self.engine.recover(workspace).await;
+        // Root-wide hash-only staging cleanup has no workspace custody fence.
+        // Preserve partial downloads; ordinary reconciliation can resume them.
         self.engine
             .reconcile(workspace, Trigger::MappingChanged)
             .await;

@@ -31,7 +31,14 @@ pub(crate) fn requested(
     workspaces: &[WorkspaceId],
 ) -> Result<BTreeSet<WorkspaceId>> {
     let ids = workspaces.iter().copied().collect();
-    resolve(state, (!workspaces.is_empty()).then_some(&ids))
+    let allowed = resolve(state, (!workspaces.is_empty()).then_some(&ids))?;
+    // An explicit query promises an answer about its entire requested scope.
+    // Silently dropping an unavailable member would turn "cannot answer" into
+    // a complete-looking empty result. Global queries may still omit it.
+    if !workspaces.is_empty() && ids != allowed {
+        return Err(Error::bare(Code::Forbidden));
+    }
+    Ok(allowed)
 }
 
 /// Recheck after deriving an answer, never hold Store while waiting on its

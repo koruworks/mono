@@ -42,6 +42,7 @@ final class AppModel: ObservableObject {
     private var thisDeviceTask: Task<Void, Never>?
     private var relayStatusTask: Task<Void, Never>?
     private var session: (any DocumentSession)?
+    private var compatibilityGeneration: UInt64 = 0
 
     init(services: AppServices) {
         self.services = services
@@ -87,13 +88,39 @@ final class AppModel: ObservableObject {
 
     func selectProfile(_ id: ProfileID) {
         activeProfileID = id; activeWorkspaceID = nil; activeDocumentID = nil
+        observeWorkspaces(id)
+        logger.event("navigate_workspaces", id: id.value)
+    }
+
+    private func observeWorkspaces(_ id: ProfileID) {
         workspaceTask?.cancel()
         workspaceTask = Task { [weak self] in
             guard let self else { return }
-            do { for try await rows in await services.workspaces.observeWorkspaces(profileID: id) { workspaces = rows } }
+            do { for try await rows in await services.workspaces.observeWorkspaces(profileID: id) {
+                guard !Task.isCancelled, activeProfileID == id else { return }
+                workspaces = rows
+                let selected = activeWorkspaceID
+                let current = if let selected { try? await services.workspaces.workspace(id: selected) } else { nil as Workspace? }
+                guard !Task.isCancelled, activeProfileID == id else { return }
+                if selected != nil && selected == activeWorkspaceID && current?.openability.canOpen != true {
+                    let status = current?.openability
+                    compatibilityGeneration &+= 1
+                    documentTask?.cancel(); snapshotTask?.cancel(); eventTask?.cancel()
+                    let stopped = session
+                    session = nil
+                    documents = []; snapshot = nil
+                    show(AppFailure(code: status == .sharedUnsupported ? .workspaceUpdateNeeded : .unavailable, detail: "workspace is unavailable on this client"))
+                    await stopped?.close()
+                }
+            } }
             catch is CancellationError {} catch { show(error) }
         }
-        logger.event("navigate_workspaces", id: id.value)
+    }
+
+    private func requireOpen(_ workspace: Workspace) throws {
+        if !workspace.openability.canOpen {
+            throw AppFailure(code: workspace.openability == .sharedUnsupported ? .workspaceUpdateNeeded : .unavailable, detail: "workspace is unavailable on this client")
+        }
     }
 
     func selectWorkspace(_ id: WorkspaceID) {
@@ -101,7 +128,14 @@ final class AppModel: ObservableObject {
         documentTask?.cancel()
         documentTask = Task { [weak self] in
             guard let self else { return }
-            do { for try await rows in await services.documents.observeDocuments(workspaceID: id) { documents = rows } }
+            do {
+                let workspace = try await services.workspaces.workspace(id: id)
+                try requireOpen(workspace)
+                for try await rows in await services.documents.observeDocuments(workspaceID: id) {
+                    guard !Task.isCancelled, activeWorkspaceID == id else { return }
+                    documents = rows
+                }
+            }
             catch is CancellationError {} catch { show(error) }
         }
         logger.event("navigate_documents", id: id.value)
@@ -111,18 +145,28 @@ final class AppModel: ObservableObject {
         activeDocumentID = id
         snapshotTask?.cancel(); eventTask?.cancel()
         Task { [weak self] in
-            guard let self else { return }
-            await session?.close()
+            guard let self, activeDocumentID == id else { return }
+            let previous = session
+            session = nil
+            await previous?.close()
+            guard activeDocumentID == id else { return }
             do {
+                let generation = compatibilityGeneration
                 let opened = try await services.documents.openDocument(id: id)
+                guard generation == compatibilityGeneration, activeDocumentID == id else {
+                    await opened.close()
+                    return
+                }
                 session = opened
                 snapshotTask = Task { [weak self] in
                     do {
                         for try await value in opened.snapshots {
-                            await MainActor.run {
-                                self?.snapshot = value
-                                self?.landIn(value.workspaceID)
-                            }
+                            guard let self else { return }
+                            let workspace = try await self.services.workspaces.workspace(id: value.workspaceID)
+                            try self.requireOpen(workspace)
+                            guard generation == self.compatibilityGeneration, self.activeDocumentID == id else { continue }
+                            self.snapshot = value
+                            self.landIn(value.workspaceID)
                         }
                     } catch is CancellationError {
                     } catch { await MainActor.run { self?.show(error) } }
@@ -139,7 +183,7 @@ final class AppModel: ObservableObject {
     /// A followed link may land in another workspace — the catalog, not the
     /// list the person came from, says where a document lives. Keep the
     /// active workspace and profile truthful about what is on screen without
-    /// restarting the observers; Back still returns along the pushed path.
+    /// restarting content observers; Back still returns along the pushed path.
     private func landIn(_ workspaceID: WorkspaceID) {
         guard activeWorkspaceID != workspaceID else { return }
         activeWorkspaceID = workspaceID
@@ -148,8 +192,10 @@ final class AppModel: ObservableObject {
                 let workspace = try? await services.workspaces.workspace(id: workspaceID)
             else { return }
             await MainActor.run {
+                guard self.activeWorkspaceID == workspaceID else { return }
                 if self.activeProfileID != workspace.profileID {
                     self.activeProfileID = workspace.profileID
+                    self.observeWorkspaces(workspace.profileID)
                 }
             }
         }
@@ -280,6 +326,8 @@ final class AppModel: ObservableObject {
     /// extension-picked path) keeps the staged names and notes.
     func importShare(_ entry: ShareInbox.Entry, into workspace: WorkspaceID, names: [String]? = nil, notes: [String]? = nil) async {
         guard let files = services.files else { return }
+        do { try requireOpen(try await services.workspaces.workspace(id: workspace)) }
+        catch { show(error); return }
         let share = IncomingShare(
             files: entry.manifest.files.enumerated().map { index, file in
                 let url = entry.directory.appendingPathComponent(file.file)
@@ -319,7 +367,7 @@ final class AppModel: ObservableObject {
         for entry in ShareRecentDestinations.read() {
             guard let workspace = try? await services.workspaces.workspace(
                 id: WorkspaceID(entry.workspaceId)),
-                !workspace.archived, !workspace.deleted
+                !workspace.archived, !workspace.deleted, workspace.openability.canOpen
             else { continue }
             let profile = profiles.first { $0.id == workspace.profileID }
             rows.append(RecentShareDestination(workspace: workspace, profile: profile))
