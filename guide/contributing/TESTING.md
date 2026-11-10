@@ -25,6 +25,14 @@ Starting the isolated desktop from the harness records a pending observation,
 not a passing GUI journey. No probe copies real profiles or changes installed
 PATH, Explorer registration, or firewall permissions.
 
+Windows installation integration has a separate opt-in native probe:
+`cargo run -p koru-url-scheme --example directory_integration_probe -- --isolated-fixture`.
+It remaps every key into a fresh retained `HKCU\Software\Koru\IntegrationProbes`
+subtree. It never updates the real PATH or Explorer handlers, broadcasts a
+change, or launches an application. Ordinary integration tests use an in-memory
+registry and the OS's in-memory argument parser; installer/tray interaction
+still needs explicit physical acceptance.
+
 `cargo run -p koru-api-gateway --example directory_handle_rename_probe -- --isolated-fixture`
 creates a fresh retained tree below `target/directory-handle-rename-probes`.
 It exercises Windows handle renames, pinned-stage copying, ACL/attribute and

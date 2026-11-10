@@ -5538,10 +5538,32 @@ than bringing back something they removed.
 
 ## Installing Koru
 
-**A release is one zip file, and there is nothing to install.** Download it,
-extract it wherever you like — a folder in your documents, a second drive, a
-memory stick — and run **`koru.bat`**, or `koru.exe` directly. No installer, no
-administrator, no registry.
+**On Windows, use Setup or the portable zip.** Setup installs for your user
+without administrator rights. The zip can be extracted wherever you like;
+run **`koru.bat`** or `koru.exe` directly.
+
+Setup offers **Add Koru to PATH and the right-click menu**, checked on the
+first installation. It remembers the last choice for that channel on upgrades
+and reinstalls; uninstall removes owned integration without changing that choice.
+With integration enabled, open a new terminal and use `koru .`, or right-click
+one folder (or its background) and choose **Open in Koru**. This does not change
+file associations or offer multi-folder opening.
+
+You can enable or disable it later in the Agent tray's **Links → Terminal and
+folder menus** section. The tray shows whether this installation is in PATH and
+which installation owns the folder menu. Existing PATH entries keep their order,
+so an earlier entry can still decide which `koru` a terminal runs. Enabling a
+different installation changes the folder-menu owner; disabling or uninstalling
+one removes only the entries it still owns, preserving other channels and PATH
+entries you added yourself. An isolated development `--root` cannot change this
+integration. If cleanup cannot complete safely, uninstall keeps the installed
+programs and reports the failure so you can resolve it and retry.
+
+Before installing, upgrading or uninstalling, save your edits and close all Koru
+windows, including other copies or channels. Setup checks this before stopping
+background services, so an unsaved window keeps the service it needs to save.
+If a process remains in the installation folder, Setup stops and preserves the
+programs instead of forcing it to quit.
 
 Inside the zip are six programs and everything they need: `koru.exe`, which is
 the workspace window; `koru-agent.exe`, which owns the notification-area icon, global shortcuts,

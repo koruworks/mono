@@ -341,3 +341,25 @@ fn the_url_scheme_verbs_parse() {
         Command::UnregisterUrlScheme
     );
 }
+
+#[test]
+fn directory_integration_commands_parse_without_losing_explicit_root() {
+    for (command, expected) in [
+        (
+            "register-directory-integration",
+            Command::RegisterDirectoryIntegration,
+        ),
+        (
+            "unregister-directory-integration",
+            Command::UnregisterDirectoryIntegration,
+        ),
+        (
+            "cleanup-directory-integration",
+            Command::CleanupDirectoryIntegration,
+        ),
+    ] {
+        let parsed = parse_args(&[command, "--root", "isolated"]).unwrap();
+        assert_eq!(parsed.command, expected);
+        assert_eq!(parsed.root, Some(PathBuf::from("isolated")));
+    }
+}

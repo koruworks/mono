@@ -2,8 +2,8 @@
 ;
 ; The Windows installer (docs/features/linux/NIGHTLY.rev2.md §12, N18 and N19):
 ; the zip's files, installed for this user only, with a Start-menu and a
-; desktop shortcut and an entry in Settings -> Apps. It is for the first
-; install only. Koru updates itself from the zip in the feed afterwards, which
+; desktop shortcut and an entry in Settings -> Apps. Setup also upgrades an
+; existing installation. Koru updates itself from the zip in the feed afterwards, which
 ; works because the directory is the user's own and writable.
 ;
 ; Not run by hand: `koru-release` (crates/koru-release/src/installer.rs) writes
@@ -19,6 +19,7 @@
 ;   IDENTITY    the channel's notification identity, "Koru.Desktop.Nightly";
 ;               also the name of the uninstall key
 ;   AUTOSTART   the channel's start-at-sign-in value, "Koru (nightly)"
+;   CHANNEL     the state-root segment, also the integration preference name
 ;   UNINSTALL_SIGN_COMMAND  optional: signs the uninstaller, "%1" the file
 
 Unicode true
@@ -74,15 +75,46 @@ VIAddVersionKey "LegalCopyright" "Koru Works, Inc. Mozilla Public License 2.0."
 ; that says what Setup does, then the folder, whose button reads Install
 ; because it is the last page before the files.
 Var Situation
+Var DirectoryIntegration
+Var DirectoryIntegrationCheckbox
 !define MUI_WELCOMEPAGE_TITLE "Install ${PRODUCT}"
-!define MUI_WELCOMEPAGE_TEXT "Setup will install ${PRODUCT} ${VERSION} for you only. No administrator rights are needed, and Koru keeps itself up to date after this.$\r$\n$\r$\n$Situation$\r$\n$\r$\nClick Next to choose where it goes."
+!define MUI_WELCOMEPAGE_TEXT "Setup will install ${PRODUCT} ${VERSION} for you only. No administrator rights are needed, and Koru keeps itself up to date after this.$\r$\n$\r$\n$Situation$\r$\n$\r$\nClick Next to choose how and where it goes."
 
 Function .onInit
-  ${If} ${FileExists} "$INSTDIR\koru.exe"
-    StrCpy $Situation "${PRODUCT} is already installed in $INSTDIR, so Setup will upgrade it. If it is running, Setup closes it first; your workspaces are not touched."
-  ${Else}
-    StrCpy $Situation "If ${PRODUCT} is running from somewhere else, Setup closes it first; your workspaces are not touched."
+  ; First installation is checked. A previous explicit setup/tray choice wins
+  ; on upgrades, including silent upgrades where the custom page is not shown.
+  StrCpy $DirectoryIntegration ${BST_CHECKED}
+  ClearErrors
+  ReadRegDWORD $0 HKCU "Software\Koru\DirectoryIntegration\Preferences" "${CHANNEL}"
+  ${IfNot} ${Errors}
+    ${If} $0 == 0
+      StrCpy $DirectoryIntegration ${BST_UNCHECKED}
+    ${EndIf}
   ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\koru.exe"
+    StrCpy $Situation "${PRODUCT} is already installed in $INSTDIR, so Setup will upgrade it. Save local edits and close all Koru windows, including other copies, before continuing. Your workspaces are not touched."
+  ${Else}
+    StrCpy $Situation "Save local edits and close all Koru windows, including other copies, before continuing. Setup can then stop this channel's background services safely; your workspaces are not touched."
+  ${EndIf}
+FunctionEnd
+
+Function DirectoryIntegrationPage
+  !insertmacro MUI_HEADER_TEXT "Open folders in Koru" "Choose how to start ${PRODUCT}."
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateCheckbox} 0 8u 100% 16u "Add Koru to PATH and the right-click menu"
+  Pop $DirectoryIntegrationCheckbox
+  ${NSD_SetState} $DirectoryIntegrationCheckbox $DirectoryIntegration
+  ${NSD_CreateLabel} 0 34u 100% 40u "Use koru . in a new terminal, or right-click a folder and choose Open in Koru. Existing PATH entries keep their order. You can change this later from Koru Agent's tray menu."
+  Pop $0
+  nsDialogs::Show
+FunctionEnd
+
+Function DirectoryIntegrationLeave
+  ${NSD_GetState} $DirectoryIntegrationCheckbox $DirectoryIntegration
 FunctionEnd
 
 ; **A folder Setup may later delete, and Koru may later write.** The
@@ -120,6 +152,7 @@ FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckDirectory
 
 !insertmacro MUI_PAGE_WELCOME
+Page custom DirectoryIntegrationPage DirectoryIntegrationLeave
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -186,19 +219,32 @@ UninstPage custom un.FeedbackPage un.FeedbackLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-; **Every Koru process running from the install directory, ended.** The
-; agent is asked first, as the updater asks it (`koru-agent.exe stop`), so
-; the Store closes cleanly; what is still running from the directory after
-; fifteen seconds — a window, a worker — is ended, because files in use cannot
-; be replaced or deleted. The directory reaches PowerShell through the
-; environment, never inside the command, so no path needs quoting.
+; All frontends must be closed BEFORE asking the Agent to stop: otherwise a
+; dirty window would lose the gateway it needs to save. The conservative
+; cross-copy preflight is Q12. After stopping this channel's services, only
+; processes in this install directory are checked. Nothing is force-killed.
+; The directory reaches PowerShell through the environment, never as code.
 !macro STOP_KORU AGENT
+  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "if (@(Get-Process -Name koru -ErrorAction SilentlyContinue).Count -gt 0) { exit 1 }"`
+  Pop $0
+  ${If} $0 != 0
+    DetailPrint "Could not confirm that every Koru window is closed. Nothing was stopped or replaced."
+    IfSilent +2
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Close Koru windows, including other copies, then retry. Save local edits before closing. No Koru service has been stopped and no installed programs have been changed."
+    Abort
+  ${EndIf}
   ${If} ${FileExists} "${AGENT}"
     ExecWait '"${AGENT}" stop'
   ${EndIf}
   System::Call 'Kernel32::SetEnvironmentVariable(t "KORU_INSTALL_DIR", t "$INSTDIR")'
-  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = $$env:KORU_INSTALL_DIR.TrimEnd('\') + '\'; $$deadline = (Get-Date).AddSeconds(15); do { $$running = @(Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$dir, [StringComparison]::OrdinalIgnoreCase) }); if (-not $$running) { break }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $$deadline); $$running | Stop-Process -Force -ErrorAction SilentlyContinue"`
+  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = $$env:KORU_INSTALL_DIR.TrimEnd('\') + '\'; $$deadline = (Get-Date).AddSeconds(15); do { $$running = @(Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$dir, [StringComparison]::OrdinalIgnoreCase) }); if (-not $$running) { break }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $$deadline); if ($$running) { exit 1 }"`
   Pop $0
+  ${If} $0 != 0
+    DetailPrint "Koru is still open; installed programs were preserved."
+    IfSilent +2
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Koru is still open. Return to its windows and resolve any Save, Discard or Cancel prompt, then close Koru and retry. No installed programs have been replaced or removed."
+    Abort
+  ${EndIf}
 !macroend
 
 Section "Install"
@@ -220,6 +266,22 @@ Section "Install"
     Abort "Could not install koru-agent.exe"
   ${EndIf}
   WriteUninstaller "$INSTDIR\${UNINSTALLER}"
+
+  ClearErrors
+  StrCpy $0 -1
+  ${If} $DirectoryIntegration == ${BST_CHECKED}
+    ExecWait '"$INSTDIR\koru-agent.exe" register-directory-integration' $0
+  ${Else}
+    ExecWait '"$INSTDIR\koru-agent.exe" unregister-directory-integration' $0
+  ${EndIf}
+  ${If} ${Errors}
+    StrCpy $0 -1
+  ${EndIf}
+  ${If} $0 != 0
+    DetailPrint "Koru was installed, but PATH/folder integration could not be updated. Retry from the Agent tray."
+    IfSilent +2
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Koru was installed, but PATH or folder-menu integration could not be updated. Retry from Koru Agent's tray menu."
+  ${EndIf}
 
   CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\koru.exe" "" "$INSTDIR\koru.exe" 0
   CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\koru.exe" "" "$INSTDIR\koru.exe" 0
@@ -250,6 +312,18 @@ Section "Uninstall"
   ; Workspaces and settings live under %LOCALAPPDATA%\Koru and stay.
   ${If} ${FileExists} "$INSTDIR\koru-agent.exe"
     ExecWait '"$INSTDIR\koru-agent.exe" unregister-url-scheme'
+    ClearErrors
+    StrCpy $0 -1
+    ExecWait '"$INSTDIR\koru-agent.exe" cleanup-directory-integration' $0
+    ${If} ${Errors}
+      StrCpy $0 -1
+    ${EndIf}
+    ${If} $0 != 0
+      DetailPrint "PATH/folder integration cleanup failed; installed programs were preserved."
+      IfSilent +2
+      MessageBox MB_ICONEXCLAMATION|MB_OK "Koru could not remove its PATH or folder-menu integration safely. The installed programs have been kept. Resolve the integration error from the Agent tray, then retry uninstalling."
+      Abort
+    ${EndIf}
   ${EndIf}
   DeleteRegValue HKCU "${RUN_KEY}" "${AUTOSTART}"
   nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-AppxPackage -Name '${IDENTITY}' | Remove-AppxPackage"`

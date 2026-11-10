@@ -7441,6 +7441,7 @@ dependencies = [
 name = "koru-url-scheme"
 version = "0.0.3"
 dependencies = [
+ "blake3",
  "windows-sys 0.59.0",
 ]
 
