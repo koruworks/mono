@@ -15,6 +15,7 @@ pub struct FirstWorkspace {
 pub struct CreateProfileWithWorkspace {
     pub id: ProfileId,
     pub name: String,
+    pub collaboration_display_name: Option<String>,
     pub locale: Locale,
     pub purpose: Option<String>,
     pub avatar: Option<String>,
@@ -42,6 +43,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         request: &CreateProfileWithWorkspace,
         at: Timestamp,
     ) -> Result<CreatedProfile> {
+        let display_name = request
+            .collaboration_display_name
+            .as_ref()
+            .map(|name| crate::model::validate_name(name.clone(), "collaboration display name"))
+            .transpose()?;
         if let Some(existing) = self.catalog.profile_including_removed(request.id)? {
             if self.catalog.profile_catalog_state(request.id)? == Some(ProfileCatalogState::Active)
                 && self
@@ -50,6 +56,18 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     .as_deref()
                     == Some(ORIGIN_CREATED_HERE)
                 && existing.name == request.name
+                && self
+                    .catalog
+                    .profile_unit(ProfileUnitRef::Identity {
+                        profile: request.id,
+                    })?
+                    .map(|state| {
+                        IdentityManifest::from_snapshot(&state.snapshot)
+                            .map(|identity| identity.collaboration_display_name())
+                    })
+                    .transpose()?
+                    .flatten()
+                    == display_name
                 && let Some(workspace) = self.catalog.workspaces()?.into_iter().find(|w| {
                     w.owner == request.id
                         && w.name == request.workspace.name
@@ -83,6 +101,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .with_appearance(request.icon.as_deref(), request.color.as_deref());
         profile.id = request.id;
         let identity = IdentityManifest::create(&profile)?;
+        if let Some(name) = &display_name {
+            identity.set_collaboration_display_name(name)?;
+        }
         let private = PrivateManifest::create(profile.id)?;
         identity.set_peer_id(self.peer_id)?;
         private.set_peer_id(self.peer_id)?;

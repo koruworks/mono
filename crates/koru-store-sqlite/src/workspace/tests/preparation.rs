@@ -14,6 +14,7 @@ use std::{
 mod acceptance;
 mod lifecycle;
 mod pins;
+mod profile_identity;
 mod replacement;
 mod rollout;
 mod root_catalog;
@@ -26,6 +27,7 @@ struct BackendState {
     /// A `Cell` so a test can arm the cleanup fault for one step and lift it
     /// for the retry (root-catalog Plan 4.1's purge step 4).
     cleanup_fails: Cell<bool>,
+    before_reservation: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
 #[derive(Clone)]
@@ -39,6 +41,7 @@ impl FaultBackend {
             deleted: RefCell::new(vec![]),
             fault: Cell::new(fault),
             cleanup_fails: Cell::new(cleanup_fails),
+            before_reservation: RefCell::new(None),
         }))
     }
 }
@@ -46,6 +49,22 @@ impl FaultBackend {
 impl Backend for FaultBackend {
     type Workspace = SqliteWorkspace;
     type Blobs = crate::blobs::SqliteBlobs;
+    fn reserve_private_workspace(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<koru_store_core::service::WorkspaceDeletionReservation> {
+        let hook = self.0.before_reservation.borrow_mut().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        self.0.backend.reserve_private_workspace(id)
+    }
+    fn inspect_workspace_retention(
+        &self,
+        id: WorkspaceId,
+    ) -> koru_store_core::service::WorkspaceRetentionInspection {
+        self.0.backend.inspect_workspace_retention(id)
+    }
     fn open_workspace(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
         self.0.backend.open_workspace(id)
     }
@@ -87,6 +106,7 @@ fn request() -> CreateProfileWithWorkspace {
     CreateProfileWithWorkspace {
         id: ProfileId::new(),
         name: "Owner".into(),
+        collaboration_display_name: None,
         locale: Locale::default(),
         purpose: None,
         avatar: None,

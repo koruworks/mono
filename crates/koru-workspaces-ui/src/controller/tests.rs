@@ -145,6 +145,7 @@ fn profile_creation_waits_for_its_keyed_answer_and_preserves_typed_refusal() {
         koru_api_client::CreateProfileWithWorkspace {
             id: ProfileId::new(),
             name: "Owner".into(),
+            collaboration_display_name: None,
             locale: None,
             purpose: None,
             avatar: None,

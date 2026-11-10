@@ -21,6 +21,8 @@ use koru_store_core::service::{
 use koru_store_core::transport::{TransportMode, TransportSubject};
 use koru_store_core::{Manifest, TRASH_RETENTION_MS};
 
+mod shared_retention;
+
 fn after_retention(from: Timestamp) -> Timestamp {
     Timestamp::from_millis(from.millis() + TRASH_RETENTION_MS)
 }

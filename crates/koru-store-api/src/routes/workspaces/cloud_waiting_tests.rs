@@ -187,6 +187,7 @@ impl Fixture {
             hello.session_id,
             ControlRequest::ReplaceAuthorization {
                 snapshot: AuthorizationSnapshot {
+                    evidence_fingerprint: [0; 32],
                     session_id: hello.session_id,
                     sequence: 1,
                     local_device: local,

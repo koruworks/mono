@@ -7,6 +7,7 @@ fn publication_conflict_is_distinct_from_a_retryable_transport_failure() {
     let result = create_onboarding_profile(
         None,
         koru_core::ProfileId::new(),
+        "Ana",
         "Personal",
         "Notes",
         "empty",
@@ -14,7 +15,9 @@ fn publication_conflict_is_distinct_from_a_retryable_transport_failure() {
         None,
         None,
         None,
-        |_| {
+        |request| {
+            assert_eq!(request.collaboration_display_name.as_deref(), Some("Ana"));
+            assert_eq!(request.name, "Personal");
             Err(koru_store_core::Error::bare(
                 koru_store_core::Code::ProfileExists,
             ))

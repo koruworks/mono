@@ -93,6 +93,22 @@ pub fn purged_subject_export_key(workspace: WorkspaceId) -> String {
     format!("{K_PURGED_SUBJECT_EXPORT_PREFIX}{}", workspace.to_storage())
 }
 
+fn private_purge_key(workspace: WorkspaceId) -> String {
+    format!("root_catalog.verified_private_purge.{workspace}")
+}
+
+/// Local crash-retry evidence only, never shared access or transport authority.
+/// Exact root version and purge IDs bind the workspace incarnation and jobs.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrivatePurgeReceipt {
+    format: u8,
+    scope: UserScopeId,
+    workspace: WorkspaceId,
+    root_version: Vec<u8>,
+    purges: Vec<DeletionId>,
+}
+
 /// What a purged Workspace's unit may still do, recorded in the purge's own
 /// transaction. Two booleans, because two is what an export asks: §4.4's
 /// ladder is already collapsed into them by the effective admission, and
@@ -539,6 +555,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// Workspace.
     pub fn delete_workspace(&mut self, id: WorkspaceId, at: Timestamp) -> Result<Workspace> {
         let row = self.workspace_including_deleted(id)?;
+        self.require_private_workspace_deletion(id)?;
         self.refuse_profile_removal(row.owner)?;
         if self.effective_deleted_at(id, row.deleted_at)?.is_some() {
             return Ok(row);
@@ -647,6 +664,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         documents: &[DocumentId],
         mutate: impl Fn(&WorkspaceCatalogUnit) -> Result<()>,
     ) -> Result<()> {
+        // Lock order everywhere: workspace reservation, then catalog. The
+        // activation transaction rechecks lifecycle after taking this lock.
+        let _reservation = if matches!(lifecycle, Lifecycle::Deleted) {
+            Some(self.backend.reserve_private_workspace(projected.id)?)
+        } else {
+            None
+        };
         let scope = self.catalog.local_user_scope()?;
         let write = self.plan_workspace_write(projected, mutate)?;
         let projection = match lifecycle {
@@ -692,7 +716,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 continue;
             }
             if self.effective_deleted_at(row.id, row.deleted_at)?.is_none() {
-                targets.push(row.id);
+                if matches!(
+                    self.backend.inspect_workspace_retention(row.id),
+                    WorkspaceRetentionInspection::Private
+                ) {
+                    targets.push(row.id);
+                }
             }
         }
         Ok(targets)
@@ -737,6 +766,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         ))
     }
 
+    pub(super) fn require_private_workspace_deletion(&self, workspace: WorkspaceId) -> Result<()> {
+        match self.backend.inspect_workspace_retention(workspace) {
+            WorkspaceRetentionInspection::Private => Ok(()),
+            WorkspaceRetentionInspection::Shared => Err(Error::new(
+                Code::ReadOnly,
+                "shared workspace retained; Profile removal cannot delete it or complete cleanup",
+            )),
+            WorkspaceRetentionInspection::Missing
+            | WorkspaceRetentionInspection::Unavailable(_) => Err(Error::new(
+                Code::ReadOnly,
+                "workspace authority unavailable; bytes retained and cleanup incomplete",
+            )),
+        }
+    }
+
     /// **Shared deletion of a Profile** (§6.1 last paragraph, §6.3): refuse a
     /// Holder, a removed Profile and a live removal attempt; recompute the
     /// targets and their revision under the Store lock and refuse a stale
@@ -772,6 +816,22 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 "the Profile deletion preview is stale; refresh it before confirming",
             ));
         }
+        // Stable order prevents two Profile batches from acquiring opposite
+        // workspace orders. No catalog write transaction is held while waiting.
+        let mut ordered = targets.clone();
+        ordered.sort();
+        let reservations = ordered
+            .into_iter()
+            .map(|workspace| self.backend.reserve_private_workspace(workspace))
+            .collect::<Result<Vec<_>>>()?;
+        if self.live_targets(profile)? != preview.targets
+            || self.placement_revision(profile, &targets)? != preview.placement_revision
+        {
+            return Err(Error::new(
+                Code::IdempotencyConflict,
+                "the Profile deletion preview changed while reserving storage",
+            ));
+        }
         let scope = self.catalog.local_user_scope()?;
         let batch = BatchId::new();
         let profile_deletion = DeletionId::new();
@@ -785,6 +845,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let mut captured = Vec::with_capacity(targets.len());
         let mut projected_rows = Vec::with_capacity(targets.len());
         for workspace in &targets {
+            self.require_private_workspace_deletion(*workspace)?;
             let deletion = DeletionId::new();
             let mut row = self.workspace_including_deleted(*workspace)?;
             row.deleted_at = Some(at);
@@ -812,6 +873,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .map(RootProjection::WorkspaceDeleted)
             .collect();
         projections.push(RootProjection::ProfileHidden { profile, at });
+        if self.placement_revision(profile, &targets)? != preview.placement_revision {
+            return Err(Error::new(
+                Code::IdempotencyConflict,
+                "the Profile deletion basis changed while preparing publication",
+            ));
+        }
         self.catalog.publish_root(
             scope,
             &RootPublication {
@@ -820,6 +887,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 state: vec![Self::job_state(&job)?],
             },
         )?;
+        drop(reservations);
         // Fence writers first (§6.3): the targets leave the open set, and the
         // Profile's identity/private documents are dropped from memory.
         for (workspace, _) in &captured {
@@ -1101,7 +1169,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             if expired.is_empty() && !already_purged {
                 continue;
             }
-            match self.purge_one(scope, row, &expired, already_purged, before) {
+            match self.purge_one(
+                scope,
+                row,
+                &expired,
+                already_purged,
+                &unit.version(),
+                before,
+            ) {
                 Ok(None) => outcome.purged.push(workspace),
                 Ok(Some(hold)) => outcome.held.push((workspace, hold)),
                 Err(error) => {
@@ -1123,16 +1198,80 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         row: &Workspace,
         expired: &[DeletionId],
         already_purged: bool,
+        expected_root: &loro::VersionVector,
         at: Timestamp,
     ) -> Result<Option<PurgeHold>> {
         let workspace = row.id;
+        let missing = match self.backend.inspect_workspace_retention(workspace) {
+            WorkspaceRetentionInspection::Shared => return Ok(Some(PurgeHold::SharedAuthority)),
+            WorkspaceRetentionInspection::Unavailable(_) => {
+                return Ok(Some(PurgeHold::UnknownAuthority));
+            }
+            WorkspaceRetentionInspection::Missing => {
+                let matches = (|| -> Result<bool> {
+                    let Some(text) = self.catalog.state(&private_purge_key(workspace))? else {
+                        return Ok(false);
+                    };
+                    let receipt: PrivatePurgeReceipt =
+                        serde_json::from_str(&text).map_err(|_| Error::bare(Code::CorruptState))?;
+                    let Some(unit) = self.effective_workspace_unit(workspace)? else {
+                        return Ok(false);
+                    };
+                    let version = loro::VersionVector::decode(&receipt.root_version)
+                        .map_err(|_| Error::bare(Code::CorruptState))?;
+                    Ok(already_purged
+                        && receipt.format == 1
+                        && receipt.scope == scope
+                        && receipt.workspace == workspace
+                        && version == unit.version()
+                        && receipt.purges == unit.purged().keys().copied().collect::<Vec<_>>())
+                })();
+                if !matches.unwrap_or(false) {
+                    return Ok(Some(PurgeHold::UnknownAuthority));
+                }
+                true
+            }
+            WorkspaceRetentionInspection::Private => false,
+        };
+        let reservation = if missing {
+            None
+        } else {
+            Some(self.backend.reserve_private_workspace(workspace)?)
+        };
+        let current = self
+            .effective_workspace_unit(workspace)?
+            .ok_or_else(|| Error::bare(Code::IdempotencyConflict))?;
+        let deletions = current.deletions();
+        let current_expired: Vec<_> = current
+            .active_deletions()
+            .into_iter()
+            .filter(|id| {
+                deletions
+                    .get(id)
+                    .is_some_and(|record| expires_at(record) <= at.millis())
+            })
+            .collect();
+        if current.version() != *expected_root
+            || current_expired != expired
+            || !current.purged().is_empty() != already_purged
+        {
+            return Err(Error::new(
+                Code::IdempotencyConflict,
+                "workspace lifecycle changed while reserving purge",
+            ));
+        }
         // (1) Intent first. A restart finds the evidence and resumes from
         // step 2 without writing it twice.
-        if !already_purged {
+        if !missing {
             let at_ms = at.millis();
             let write = self.plan_workspace_write(row, |unit| {
-                for id in expired {
-                    unit.record_purge(*id, &PurgeRecord { at_ms })?;
+                if unit.version() != *expected_root {
+                    return Err(Error::bare(Code::IdempotencyConflict));
+                }
+                if !already_purged {
+                    for id in expired {
+                        unit.record_purge(*id, &PurgeRecord { at_ms })?;
+                    }
                 }
                 Ok(())
             })?;
@@ -1140,17 +1279,40 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             // the choice is recorded here, in the evidence's own
             // transaction: the evidence §6.4 asks for is of no use on a
             // returning device if it can never travel.
-            let export = self.plan_purged_subject_export(workspace)?;
+            let snapshot = match &write.1 {
+                crate::ports::RootUnitWrite::Durable { commit, .. } => &commit.snapshot,
+                crate::ports::RootUnitWrite::Overlay(overlay) => &overlay.private_snapshot,
+            };
+            let unit = WorkspaceCatalogUnit::from_snapshot(snapshot, workspace, self.peer_id)?;
+            let receipt = PrivatePurgeReceipt {
+                format: 1,
+                scope,
+                workspace,
+                root_version: unit.version().encode(),
+                purges: unit.purged().keys().copied().collect(),
+            };
+            let mut state = vec![(
+                private_purge_key(workspace),
+                Some(serde_json::to_string(&receipt).map_err(|_| Error::bare(Code::CorruptState))?),
+            )];
+            if !already_purged {
+                state.push(self.plan_purged_subject_export(workspace)?);
+            }
             self.catalog.publish_root(
                 scope,
                 &RootPublication {
                     units: vec![write],
                     projections: Vec::new(),
-                    state: vec![export],
+                    state,
                 },
             )?;
             tracing::info!(workspace = %workspace, "root lifecycle: purge evidence recorded");
         }
+        // The root now contains irreversible purge evidence and its exact
+        // private retry receipt. Activation waiting on this reservation must
+        // re-read that root after acquiring its write transaction and refuse.
+        // Release before Windows file deletion; no live DB handle spans unlink.
+        drop(reservation);
         // (2) No reader keeps the bytes about to go.
         self.open.remove(&workspace);
         // (3) This scope's personal unit, and only it. A foreign unit holds.
@@ -1165,7 +1327,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             tracing::info!(workspace = %workspace, "personal unit retired for purge");
         }
         // (4) Bytes, then (5) the row. The unit row stays.
-        self.backend.delete_workspace(workspace)?;
+        if !missing {
+            self.backend.delete_workspace(workspace)?;
+        }
         self.catalog.purge_workspace(workspace)?;
         tracing::info!(workspace = %workspace, "root lifecycle: workspace purged");
         Ok(None)

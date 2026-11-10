@@ -62,7 +62,10 @@ mod profile_deletion;
 pub use profile_deletion::*;
 pub mod bundle;
 mod creation;
-pub use creation::{CreateProfileWithWorkspace, CreatedProfile, FirstWorkspace};
+pub use creation::{
+    CollaborationDisplayName, ConfirmCollaborationDisplayName, CreateProfileWithWorkspace,
+    CreatedProfile, FirstWorkspace,
+};
 pub mod internal;
 pub mod profile_lifecycle;
 pub mod search;

@@ -118,7 +118,7 @@ pub const CRDT_SCHEMA_VERSION: i64 = 2;
 pub const PROFILE_CRDT_SCHEMA_VERSION: i64 = 3;
 
 /// Independent fresh Profile identity, personal and private unit formats (D170).
-pub const PROFILE_IDENTITY_CRDT_SCHEMA_VERSION: i64 = 1;
+pub const PROFILE_IDENTITY_CRDT_SCHEMA_VERSION: i64 = 2;
 /// The personal unit as first shipped: scoped to `(owner Profile, Workspace)`
 /// and stamped with both ids. Still the version a legacy source is validated
 /// against before the root-catalog migration unions its history.

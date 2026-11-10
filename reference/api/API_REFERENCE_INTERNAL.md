@@ -13,6 +13,8 @@ Generated from the route catalog. Do not edit.
 - PUT `/v1/internal/welcome-progress/{row}` — Tick one Welcome page row for every Profile on this installation (Internal)
 - POST `/v1/profiles` — Create a profile. Requires no account and no network. (Public)
 - POST `/v1/profiles/with-workspace` — Create a Profile and its first workspace atomically; retry with the same Profile id (Public)
+- GET `/v1/profiles/{id}/collaboration-name` — Read the saved person name for an own Profile; not a foreign identity proof (Public)
+- PUT `/v1/profiles/{id}/collaboration-name` — Confirm an own Profile's person name independently of its organizational label (Public)
 - POST `/v1/profiles/{owner}/workspaces/ensure-live` — Resolve verified live content or prepare a workspace after confirming none is available (Public)
 - GET `/v1/profiles/{owner}/workspaces/authority` — Inspect committed workspace lifecycle without creating, migrating or repairing storage (Public)
 - PUT `/v1/workspaces/{workspace}/pinned` — Commit only the synced workspace pin and project its listing (Public)

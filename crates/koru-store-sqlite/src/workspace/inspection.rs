@@ -13,6 +13,87 @@ use koru_store_core::service::{VerifiedWorkspaceManifest, WorkspaceManifestInspe
 mod disk_tests;
 
 impl SqliteWorkspace {
+    /// A retention decision over the already pinned, read-only snapshot. It
+    /// grants no access and never authenticates a member. Unknown bytes stay.
+    pub(crate) fn inspect_retention(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<koru_store_core::service::WorkspaceRetentionInspection> {
+        use koru_store_core::service::WorkspaceRetentionInspection;
+        if self.shared_activation()?.is_some() {
+            return Ok(WorkspaceRetentionInspection::Shared);
+        }
+        let documents = self.documents()?;
+        if !self.resource_descriptors()?.is_empty()
+            || documents
+                .iter()
+                .any(|row| row.kind == DocumentKind::Governance)
+        {
+            return Err(Error::new(
+                Code::CorruptState,
+                "orphaned shared authority is retained",
+            ));
+        }
+        let mut manifests = documents
+            .iter()
+            .filter(|row| row.kind == DocumentKind::Manifest);
+        let state = manifests
+            .next()
+            .ok_or_else(|| Error::bare(Code::CorruptState))?;
+        if manifests.next().is_some() {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        let Opened::Normal(live) = koru_store_core::recovery::open_document(self, state.id)? else {
+            return Err(Error::new(
+                Code::CorruptState,
+                "unverified manifest is retained",
+            ));
+        };
+        let manifest = Manifest::from_snapshot(&live.export_snapshot()?)?;
+        if manifest.workspace_id() != Some(workspace)
+            || !matches!(manifest.schema_version(), Some(1..=2))
+            || manifest.version().is_empty()
+            || manifest.has_shared_history()
+            || manifest.created_at().is_none()
+            || manifest.name().is_none_or(|name| name.trim().is_empty())
+        {
+            return Err(Error::new(
+                Code::CorruptState,
+                "unknown workspace authority is retained",
+            ));
+        }
+        let version = manifest.version();
+        for frame in self.updates_after(state.id, None)? {
+            let metadata = loro::LoroDoc::decode_import_blob_meta(&frame.bytes, true)
+                .map_err(|_| Error::bare(Code::CorruptState))?;
+            if !version.includes_vv(&metadata.partial_end_vv) {
+                return Err(Error::new(
+                    Code::CrdtRejected,
+                    "pending manifest authority is retained",
+                ));
+            }
+        }
+        Ok(WorkspaceRetentionInspection::Private)
+    }
+
+    pub(crate) fn prepare_retention_reservation(connection: Connection) -> Result<Self> {
+        // Match koru-sqlite's existing bounded busy policy. No configure/DDL or
+        // migration: the caller opened only an existing repository.
+        connection
+            .busy_timeout(std::time::Duration::from_secs(2))
+            .map_err(sql_failed)?;
+        connection
+            .execute_batch("BEGIN IMMEDIATE; PRAGMA query_only=ON;")
+            .map_err(sql_failed)?;
+        if db::user_version(&connection)? != WORKSPACE_SCHEMA_VERSION {
+            return Err(Error::new(
+                Code::ReadOnly,
+                "unknown workspace schema is retained",
+            ));
+        }
+        Ok(Self { connection })
+    }
+
     /// Pin the SQLite snapshot while serialized with Store catalog changes.
     /// Reading user_version starts the deferred transaction's read view.
     pub(crate) fn prepare_manifest_inspection(connection: Connection) -> Result<Self> {

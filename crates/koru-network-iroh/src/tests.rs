@@ -1412,6 +1412,7 @@ async fn a_durable_change_hint_discovers_a_document_created_after_connect() {
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     a.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: a_id,
@@ -1429,6 +1430,7 @@ async fn a_durable_change_hint_discovers_a_document_created_after_connect() {
         local_build: None,
     });
     b.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: b_id,
@@ -1545,6 +1547,7 @@ async fn profile_scope_discovers_workspace_content_without_an_exact_workspace_gr
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
 
     let authorization = |local_device, peer_device, endpoint_id| AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device,
@@ -1966,6 +1969,7 @@ async fn simultaneous_crossed_dials_settle_on_one_connection() {
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     let snapshot = |local_device, device_id, endpoint_id| AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device,
@@ -2018,6 +2022,7 @@ async fn stale_edge_disconnect_does_not_hide_a_replacement_connection() {
     let edge = RuntimeHandle::spawn(IrohNetworkConfig::isolated());
     let runtime = SessionRuntimeHandle::new(store, Arc::new(EdgeEgress(edge.clone())));
     runtime.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: local,
@@ -2284,6 +2289,7 @@ async fn a_sync_request_arriving_before_its_connected_event_still_starts_a_pass(
     let egress = Arc::new(PendingEgress::default());
     let runtime = SessionRuntimeHandle::new(store, egress.clone());
     runtime.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: local,
@@ -2330,6 +2336,7 @@ async fn a_hung_sync_announcement_records_failure() {
     let egress = Arc::new(PendingEgress::default());
     let runtime = SessionRuntimeHandle::new(store, egress);
     runtime.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: local,
@@ -2395,6 +2402,7 @@ async fn opaque_iroh_edges_leave_replication_parsing_with_session_runtimes() {
     b_edge.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a_edge.endpoint_addr().is_some() && b_edge.endpoint_addr().is_some()).await;
     let a_grant = AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: a_id,
@@ -2412,6 +2420,7 @@ async fn opaque_iroh_edges_leave_replication_parsing_with_session_runtimes() {
         local_build: None,
     };
     let b_grant = AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: b_id,
@@ -2486,6 +2495,7 @@ async fn durable_change_hints_wait_for_half_a_second_of_quiet() {
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     a.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: a_id,
@@ -2503,6 +2513,7 @@ async fn durable_change_hints_wait_for_half_a_second_of_quiet() {
         local_build: None,
     });
     b.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: b_id,
@@ -2644,6 +2655,7 @@ async fn a_parked_hydration_answers_the_asker_and_still_finishes_later() {
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     a.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: a_id,
@@ -2661,6 +2673,7 @@ async fn a_parked_hydration_answers_the_asker_and_still_finishes_later() {
         }],
     });
     b.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: b_id,
@@ -2805,6 +2818,7 @@ async fn offline_blob_hydration_wakes_once_and_deduplicates_a_multi_chunk_transf
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     a.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: a_id,
@@ -2822,6 +2836,7 @@ async fn offline_blob_hydration_wakes_once_and_deduplicates_a_multi_chunk_transf
         local_build: None,
     });
     b.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: b_id,
@@ -2907,6 +2922,7 @@ async fn blob_hydration_falls_back_when_the_first_authorized_peer_is_missing_the
         build: Some(build_on_protocol(PEER_PROTOCOL_VERSION)),
     };
     missing.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: missing_id,
@@ -2914,6 +2930,7 @@ async fn blob_hydration_falls_back_when_the_first_authorized_peer_is_missing_the
         local_build: None,
     });
     source.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: source_id,
@@ -2921,6 +2938,7 @@ async fn blob_hydration_falls_back_when_the_first_authorized_peer_is_missing_the
         local_build: None,
     });
     target.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: target_id,
@@ -3015,6 +3033,7 @@ async fn blob_hydration_asks_a_known_holder_first() {
     .await;
     let grants = |local_device: DeviceId, peers: Vec<(DeviceId, &ReplicationEndpointSecret)>| {
         AuthorizationSnapshot {
+            evidence_fingerprint: [0; 32],
             session_id: ControlSessionId::new(),
             sequence: 1,
             local_device,
@@ -3092,6 +3111,7 @@ async fn a_parked_hydration_names_the_offline_holder() {
     target.provision_endpoint(target_endpoint.secret_bytes());
     wait_until(|| holder.endpoint_addr().is_some() && target.endpoint_addr().is_some()).await;
     holder.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: holder_id,
@@ -3109,6 +3129,7 @@ async fn a_parked_hydration_names_the_offline_holder() {
         local_build: None,
     });
     target.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: target_id,
@@ -3183,6 +3204,7 @@ async fn a_parked_hydration_names_the_durable_origin_after_the_session_forgets()
     target.provision_endpoint(target_endpoint.secret_bytes());
     wait_until(|| origin.endpoint_addr().is_some() && target.endpoint_addr().is_some()).await;
     origin.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: origin_id,
@@ -3200,6 +3222,7 @@ async fn a_parked_hydration_names_the_durable_origin_after_the_session_forgets()
         local_build: None,
     });
     target.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: target_id,
@@ -3278,6 +3301,7 @@ async fn blob_hydration_rejects_bytes_that_do_not_match_the_announced_hash() {
     target.provision_endpoint(target_endpoint.secret_bytes());
     wait_until(|| source.endpoint_addr().is_some() && target.endpoint_addr().is_some()).await;
     source.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: source_id,
@@ -3295,6 +3319,7 @@ async fn blob_hydration_rejects_bytes_that_do_not_match_the_announced_hash() {
         local_build: None,
     });
     target.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: target_id,
@@ -3352,6 +3377,7 @@ async fn connected_pair(
     target.provision_endpoint(target_endpoint.secret_bytes());
     wait_until(|| source.endpoint_addr().is_some() && target.endpoint_addr().is_some()).await;
     source.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: source_id,
@@ -3369,6 +3395,7 @@ async fn connected_pair(
         local_build: None,
     });
     target.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: target_id,
@@ -3430,6 +3457,7 @@ async fn peers_on_different_protocol_numbers_stay_connected_but_do_not_sync() {
     let snapshot =
         |local, local_protocol, peer, endpoint: &ReplicationEndpointSecret, peer_protocol| {
             AuthorizationSnapshot {
+                evidence_fingerprint: [0; 32],
                 session_id: ControlSessionId::new(),
                 sequence: 1,
                 local_device: local,
@@ -3605,6 +3633,7 @@ async fn a_durable_change_hint_transfers_new_manifest_crdt_bytes() {
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     a.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: a_id,
@@ -3622,6 +3651,7 @@ async fn a_durable_change_hint_transfers_new_manifest_crdt_bytes() {
         local_build: None,
     });
     b.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: b_id,
@@ -3691,6 +3721,7 @@ async fn an_unchanged_large_inventory_does_not_delay_a_later_manifest() {
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     a.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: a_id,
@@ -3708,6 +3739,7 @@ async fn an_unchanged_large_inventory_does_not_delay_a_later_manifest() {
         local_build: None,
     });
     b.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: b_id,
@@ -4060,6 +4092,7 @@ async fn trust_gossip_batches_arrive_without_interrupting_the_connection() {
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     a.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: a_id,
@@ -4077,6 +4110,7 @@ async fn trust_gossip_batches_arrive_without_interrupting_the_connection() {
         local_build: None,
     });
     b.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: b_id,
@@ -4226,6 +4260,7 @@ async fn a_connection_that_dies_on_first_use_accumulates_backoff() {
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     a.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: a_id,
@@ -4265,6 +4300,7 @@ async fn a_connection_that_proves_itself_resets_its_backoff() {
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     let snapshot = |local_device, device_id, endpoint_id| AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device,
@@ -4325,6 +4361,7 @@ async fn urgent_lifecycle_and_revocation_records_cross_before_authorization_chan
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     a.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: a_id,
@@ -4342,6 +4379,7 @@ async fn urgent_lifecycle_and_revocation_records_cross_before_authorization_chan
         local_build: None,
     });
     b.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: b_id,
@@ -4601,6 +4639,7 @@ async fn storeless_pair() -> (
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     let grant = |local_device, device_id, endpoint_id| AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device,
@@ -4782,6 +4821,7 @@ async fn an_inbound_connection_survives_the_outbound_retry_loop() {
     b.provision_endpoint(b_endpoint.secret_bytes());
     wait_until(|| a.endpoint_addr().is_some() && b.endpoint_addr().is_some()).await;
     let grant = |local_device, device_id, endpoint_id| AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device,
@@ -4863,6 +4903,7 @@ async fn a_released_runtime_clears_after_grace_unless_retained() {
 
 fn snapshot(peer: DeviceId, endpoint_id: ReplicationEndpointId) -> AuthorizationSnapshot {
     AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: DeviceId::new(),
@@ -4963,6 +5004,7 @@ async fn a_relay_only_peer_connects_with_path_kind_relay() {
     runtime.provision_endpoint(secret.secret_bytes());
     wait_until(|| runtime.endpoint_addr().is_some()).await;
     runtime.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device,
@@ -5410,6 +5452,7 @@ async fn switching_relays_off_leaves_a_direct_connection_untouched() {
 
     let authorize =
         |local: DeviceId, peer: DeviceId, endpoint: ReplicationEndpointId| AuthorizationSnapshot {
+            evidence_fingerprint: [0; 32],
             session_id: ControlSessionId::new(),
             sequence: 1,
             local_device: local,
@@ -5865,6 +5908,7 @@ async fn switching_relays_off_and_on_keeps_identity_and_restores_the_peer() {
         build: Some(build_on_protocol(PEER_PROTOCOL_VERSION)),
     };
     runtime.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device,
@@ -6023,6 +6067,7 @@ async fn switching_relays_off_keeps_a_direct_peer_connected() {
     runtime.provision_endpoint(secret.secret_bytes());
     wait_until(|| runtime.endpoint_addr().is_some()).await;
     runtime.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: DeviceId::new(),
@@ -6209,6 +6254,7 @@ fn a_cloud_connection_event_never_becomes_a_peer() {
     let store = Arc::new(InventoryStore::new(WorkspaceId::new(), DocumentId::new()));
     let runtime = SessionRuntimeHandle::new(store, Arc::new(PendingEgress::default()));
     runtime.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
         session_id: ControlSessionId::new(),
         sequence: 1,
         local_device: DeviceId::new(),
