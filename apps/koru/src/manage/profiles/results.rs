@@ -110,28 +110,74 @@ impl ProfilesController {
         true
     }
 
-    pub fn connected_profile_creation_failed(&mut self, message: &str) -> bool {
-        let Some(creation) = self
-            .profile_creation
+    /// The open creation form, only if it is the one that proposed
+    /// `profile`. A form closed and reopened in this window proposes another
+    /// Profile, so a late callback for the old one cannot touch it.
+    fn creation_form_for(
+        &mut self,
+        profile: ProfileId,
+    ) -> Option<&mut koru_workspace_host::onboarding::OnboardingView> {
+        self.profile_creation
             .as_mut()
             .map(std::cell::RefCell::get_mut)
-        else {
-            return false;
-        };
-        creation.creation_failed(message);
-        true
+            .filter(|creation| creation.proposed_profile() == profile)
     }
 
-    pub fn connected_profile_creation_conflict(&mut self) -> bool {
-        let Some(creation) = self
-            .profile_creation
-            .as_mut()
-            .map(std::cell::RefCell::get_mut)
-        else {
+    /// Whether this controller still holds the form that proposed `profile`,
+    /// in the active account scope or a parked one.
+    pub fn holds_profile_creation(&self, profile: ProfileId) -> bool {
+        self.profile_creation
+            .as_ref()
+            .is_some_and(|creation| creation.borrow().proposed_profile() == profile)
+            || self.parked_creation_proposes(profile)
+    }
+
+    /// Apply a creation result to the form that proposed `profile`, in
+    /// whichever account scope holds it, and to no other form.
+    fn settle_creation_form(
+        &mut self,
+        profile: ProfileId,
+        mut settle: impl FnMut(&mut koru_workspace_host::onboarding::OnboardingView),
+    ) -> bool {
+        if let Some(creation) = self.creation_form_for(profile) {
+            settle(creation);
+            return true;
+        }
+        if !self.parked_creation_proposes(profile) {
             return false;
-        };
-        creation.creation_conflict();
-        true
+        }
+        self.apply_to_forms(|form| {
+            form.creation_form_for(profile)
+                .map(|creation| settle(creation))
+                .is_some()
+        })
+    }
+
+    pub fn connected_profile_creation_uncertain(
+        &mut self,
+        profile: ProfileId,
+        required: bool,
+        message: &str,
+    ) -> bool {
+        self.settle_creation_form(profile, |creation| {
+            creation.creation_uncertain(required, message)
+        })
+    }
+
+    pub fn connected_profile_creation_retry_lost(
+        &mut self,
+        profile: ProfileId,
+        message: &str,
+    ) -> bool {
+        self.settle_creation_form(profile, |creation| creation.creation_retry_lost(message))
+    }
+
+    pub fn connected_profile_creation_failed(&mut self, profile: ProfileId, message: &str) -> bool {
+        self.settle_creation_form(profile, |creation| creation.creation_failed(message))
+    }
+
+    pub fn connected_profile_creation_conflict(&mut self, profile: ProfileId) -> bool {
+        self.settle_creation_form(profile, |creation| creation.creation_conflict())
     }
 
     pub fn local_profile_restore_failed(&mut self, message: &str) -> bool {

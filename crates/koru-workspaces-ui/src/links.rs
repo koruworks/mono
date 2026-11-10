@@ -70,6 +70,7 @@ enum Command {
     /// Read the profiles, which is where a move can send a workspace.
     Profiles,
     CreateProfile(koru_api_client::CreateProfileWithWorkspace),
+    Create(koru_api_client::creation::Request),
     KeepProfile(ProfileId, koru_store_core::ids::RemovalAttemptId),
     EnsureLive {
         owner: ProfileId,
@@ -372,6 +373,10 @@ impl WorkspaceLinks {
         ));
     }
 
+    pub(crate) fn create(&self, id: crate::CommandId, request: koru_api_client::creation::Request) {
+        self.send(Command::Keyed(id, Box::new(Command::Create(request))));
+    }
+
     pub(crate) fn create_profile(
         &self,
         id: crate::CommandId,
@@ -476,11 +481,27 @@ fn serve(
         })
         .ok();
 
+    dispatch_loop(orders, answers, &*wake, |command| run(&client, command));
+}
+
+fn dispatch_loop(
+    orders: &Receiver<Command>,
+    answers: &Sender<Answer>,
+    wake: &dyn Fn(),
+    mut execute: impl FnMut(Command) -> Answer,
+) {
     while let Ok(command) = orders.recv() {
-        let answer = run(&client, command);
-        if !publish_answer(answers, &*wake, answer) {
+        let answer = dispatch(command, &mut execute);
+        if !publish_answer(answers, wake, answer) {
             return; // the surface is gone
         }
+    }
+}
+
+fn dispatch(command: Command, execute: &mut impl FnMut(Command) -> Answer) -> Answer {
+    match command {
+        Command::Keyed(id, command) => Answer::Settled(id, Box::new(dispatch(*command, execute))),
+        command => execute(command),
     }
 }
 
@@ -511,6 +532,7 @@ fn connect(segment: &str, root: Option<&std::path::Path>) -> Option<Client> {
 
 fn run(client: &Client, command: Command) -> Answer {
     match command {
+        Command::Create(request) => Answer::Created(request.execute(client)),
         Command::Keyed(id, command) => Answer::Settled(id, Box::new(run(client, *command))),
         Command::Pin(workspace, pinned) => {
             Answer::Pinned(client.store().set_workspace_pinned(workspace, pinned))

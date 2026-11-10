@@ -335,6 +335,7 @@ impl Notice {
 /// What came back from a management call, in the surface's own vocabulary.
 #[derive(Debug)]
 pub(crate) enum Answer {
+    Created(koru_api_client::creation::Outcome),
     Pinned(koru_store_core::errors::Result<koru_store_core::service::PinnedWorkspace>),
     ListingReconciled(koru_store_core::errors::Result<koru_store_core::Workspace>),
     /// Only this command's terminal answer may remove its pending projection.

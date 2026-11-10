@@ -9,6 +9,10 @@ use koru_store_core::ids::{ProfileId, WorkspaceId};
 pub struct CommandId(pub(crate) u64);
 
 pub(crate) enum Pending {
+    Create {
+        request: koru_api_client::creation::Request,
+        reply: std::sync::mpsc::Sender<koru_api_client::creation::Outcome>,
+    },
     Pin {
         workspace: WorkspaceId,
         pinned: bool,

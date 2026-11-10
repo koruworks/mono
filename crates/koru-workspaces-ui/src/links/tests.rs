@@ -12,6 +12,93 @@ use super::*;
 use crate::{Authorization, WorkspacesController};
 
 #[test]
+fn creation_uses_the_real_queue_while_the_window_processes_another_event() {
+    use koru_api_client::creation::{Published, Request};
+    use std::time::Duration;
+    let mut links = WorkspaceLinks::inert();
+    let live = links.live.as_mut().unwrap();
+    let orders = live._inert_orders.take().unwrap();
+    let answers = live._inert_answers.take().unwrap();
+    let (entered, entry) = channel();
+    let (release, held) = channel();
+    let (wake, woken) = channel();
+    let (done, finished) = channel();
+    struct Release(Sender<()>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    let release = Release(release);
+    let worker = std::thread::spawn(move || {
+        dispatch_loop(
+            &orders,
+            &answers,
+            &|| {
+                let _ = wake.send(());
+            },
+            |command| match command {
+                Command::Create(request) => Answer::Created(request.execute_with(
+                    || Ok(koru_api_client::CreationAttempt::LegacyUnsealed),
+                    |request| {
+                        entered.send(()).unwrap();
+                        held.recv_timeout(Duration::from_secs(5))
+                            .expect("release watchdog");
+                        let Request::Workspace(body) = request else {
+                            panic!("wrong creation")
+                        };
+                        Ok(Published::Workspace(
+                            koru_store_core::Workspace::new(
+                                body.owner,
+                                &body.name,
+                                koru_store_core::Timestamp::from_millis(1),
+                            )
+                            .unwrap(),
+                        ))
+                    },
+                )),
+                _ => Answer::Unavailable,
+            },
+        );
+        let _ = done.send(());
+    });
+    let mut controller = WorkspacesController::with_links(links);
+    let (reply, answer) = channel();
+    controller.create(
+        Request::Workspace(koru_api_client::NewWorkspace {
+            creation: None,
+            owner: ProfileId::new(),
+            name: "Queued".into(),
+        }),
+        reply,
+    );
+    entry.recv_timeout(Duration::from_secs(5)).unwrap();
+    // A genuine window-controller selection event runs while issuance is held.
+    let selected = WorkspaceId::new();
+    controller.set_selected(Some(selected));
+    assert_eq!(controller.selected(), Some(selected));
+    controller.poll();
+    assert!(controller.has_pending());
+    assert!(
+        matches!(answer.try_recv(), Err(TryRecvError::Empty)),
+        "cannot install before durable acknowledgement"
+    );
+    drop(release);
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    controller.poll();
+    assert!(
+        answer
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .result
+            .is_ok()
+    );
+    drop(controller);
+    finished.recv_timeout(Duration::from_secs(5)).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
 fn answers_are_queued_before_the_wake_including_late_settlements() {
     let (tx, rx) = channel();
     let seen = std::cell::Cell::new(0);

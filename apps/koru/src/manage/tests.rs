@@ -507,7 +507,8 @@ fn a_conflicting_profile_create_opens_manage_without_another_creation_request() 
     let (mut view, personal, _) = manage();
     view.show(Page::NewProfile);
     view.delegate(|c| {
-        assert!(c.connected_profile_creation_conflict());
+        let proposed = c.creation_form().expect("open form").proposed_profile();
+        assert!(c.connected_profile_creation_conflict(proposed));
         c.with_creation_form(|form| {
             // The conflict offers Open Manage even with the name field empty.
             form.key(&Key::Named(NamedKey::Tab), None, ModifiersState::SHIFT);

@@ -189,6 +189,16 @@ impl AccountForm {
 }
 
 impl ProfilesController {
+    /// Whether a parked account scope holds the creation form that proposed
+    /// `profile`.
+    pub(super) fn parked_creation_proposes(&self, profile: ProfileId) -> bool {
+        self.account_forms.values().any(|form| {
+            form.profile_creation
+                .as_ref()
+                .is_some_and(|creation| creation.borrow().proposed_profile() == profile)
+        })
+    }
+
     pub fn connection_paused(
         &mut self,
         owner_scope: u64,
@@ -197,6 +207,7 @@ impl ProfilesController {
     ) -> bool {
         let active = self.account.active_scope;
         self.activate_scope(owner_scope);
+        // The host sends this only while `holds_profile_creation(profile)`.
         if let Some(form) = self
             .profile_creation
             .as_mut()
@@ -207,6 +218,7 @@ impl ProfilesController {
         self.activate_scope(active);
         true
     }
+    /// The host sends this only while `holds_profile_creation(profile)`.
     pub fn connection_ready(&mut self, owner_scope: u64, profile: ProfileId) -> bool {
         let active = self.account.active_scope;
         self.activate_scope(owner_scope);

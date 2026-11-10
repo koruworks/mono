@@ -215,6 +215,19 @@ impl WorkspacesController {
         self.links.keep_profile(id, owner, attempt);
     }
 
+    /// Retained creation uses the same window worker as management commands.
+    pub fn create(
+        &mut self,
+        request: koru_api_client::creation::Request,
+        reply: std::sync::mpsc::Sender<koru_api_client::creation::Outcome>,
+    ) {
+        let id = self.start_command(Pending::Create {
+            request: request.clone(),
+            reply,
+        });
+        self.links.create(id, request);
+    }
+
     /// The embedded form's already validated draft uses this window's worker.
     /// The host's template worker waits for this exact command's result.
     pub fn create_profile(
@@ -645,6 +658,24 @@ impl WorkspacesController {
                 let Some(pending) = self.pending.remove(&id) else {
                     return false;
                 };
+                if let Pending::Create { request, reply } = pending {
+                    let outcome = match *answer {
+                        Answer::Created(outcome) => outcome,
+                        _ => request.failed(
+                            true,
+                            koru_store_core::Error::new(
+                                koru_store_core::Code::StorageFailed,
+                                "creation worker did not acknowledge publication",
+                            ),
+                        ),
+                    };
+                    if outcome.result.is_ok() {
+                        self.links.fetch_catalog();
+                        self.links.fetch_profiles();
+                    }
+                    let _ = reply.send(outcome);
+                    return true;
+                }
                 if let Pending::Pin { workspace, .. } = &pending {
                     if let Answer::Pinned(result) = *answer {
                         self.pin_settled(*workspace, result, std::time::Instant::now());
@@ -770,7 +801,8 @@ impl WorkspacesController {
                 self.recovery = recovery;
                 changed
             }
-            Answer::ProfileCreated(_)
+            Answer::Created(_)
+            | Answer::ProfileCreated(_)
             | Answer::Pinned(_)
             | Answer::ListingReconciled(_)
             | Answer::ProfileKept(_)

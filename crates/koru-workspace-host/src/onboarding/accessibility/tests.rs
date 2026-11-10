@@ -1231,3 +1231,71 @@ fn the_password_eye_reveals_and_says_so() {
     view.email_password.press_end_icon();
     view.draw(&mut Scene::new(), Affine::IDENTITY);
 }
+
+/// **An unconfirmed creation is published frozen, the way it is drawn.** The
+/// fields stay readable but disabled and refuse a value, the warning is the
+/// status at the rectangle it is painted in, and only *Retry this creation*
+/// and *Start over* act.
+#[test]
+fn an_uncertain_creation_is_published_frozen_where_it_is_drawn() {
+    let (window, slot) = slots();
+    let mut view = at_workspace_ready();
+    let nodes = flatten(&view.accessibility_semantics(window, slot));
+    let create = at(&nodes, parts::PRIMARY);
+    assert!(view.accessibility_action(create, Action::Click, None));
+    let Some(FormAction::CreateLocalProfile { id, .. }) = view.take_action() else {
+        panic!("the form submitted");
+    };
+    view.creation_uncertain(true, "the response was lost");
+    let lang = view.language;
+    let frozen = flatten(&view.accessibility_semantics(window, slot));
+
+    let name = find(&frozen, parts::WORKSPACE_NAME).expect("still readable");
+    assert!(name.disabled);
+    let typed = name.value.clone();
+    assert!(find(&frozen, parts::WORKSPACE_ICON).unwrap().disabled);
+    for part in parts::TEMPLATE {
+        assert!(find(&frozen, part).unwrap().disabled, "{part} is fixed");
+    }
+    let status = find(&frozen, parts::STATUS).expect("the warning, said out loud");
+    assert_eq!(
+        status.label.as_deref(),
+        Some(t(lang, Key::CreationUncertain))
+    );
+    assert_eq!(
+        status.bounds,
+        view.workspace_notice_rect(),
+        "said where it is drawn"
+    );
+    assert_eq!(
+        find(&frozen, parts::PRIMARY).unwrap().label.as_deref(),
+        Some(t(lang, Key::CreationRetry))
+    );
+    assert_eq!(
+        find(&frozen, parts::BACK).unwrap().label.as_deref(),
+        Some(t(lang, Key::CreationStartOver))
+    );
+
+    // Nothing reaches the fixed fields, by value, focus or press.
+    let name = name.occurrence;
+    assert!(!view.accessibility_action(name, Action::SetValue, Some(&value("Changed"))));
+    assert!(!view.accessibility_action(name, Action::Focus, None));
+    assert!(!view.accessibility_action(name, Action::Click, None));
+    let card = at(&frozen, parts::TEMPLATE[0]);
+    assert!(!view.accessibility_action(card, Action::Click, None));
+    assert_eq!(
+        find(
+            &flatten(&view.accessibility_semantics(window, slot)),
+            parts::WORKSPACE_NAME
+        )
+        .unwrap()
+        .value,
+        typed
+    );
+    assert!(view.take_action().is_none());
+
+    // The retry is the token, not a new submission.
+    let retry = at(&frozen, parts::PRIMARY);
+    assert!(view.accessibility_action(retry, Action::Click, None));
+    assert_eq!(view.take_action(), Some(FormAction::RetryLocalProfile(id)));
+}

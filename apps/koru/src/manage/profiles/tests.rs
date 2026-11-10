@@ -673,6 +673,7 @@ fn a_creation_draft_leaves_with_its_owner_scope() {
     c.set_account(scoped_account(4));
     c.take_request();
     c.profile_creation_request = Some(ConnectedProfileDraft {
+        retry: false,
         id: koru_core::ProfileId::new(),
         owner_display_name: "Steven".into(),
         profile_name: "Work".into(),
@@ -773,4 +774,110 @@ fn the_removal_notice_does_not_follow_the_person_to_another_profile() {
         None,
         "the last Profile's notice stayed under a different one"
     );
+}
+
+fn type_text(view: &mut OnboardingView, text: &str) {
+    for character in text.chars() {
+        let value = character.to_string();
+        view.key(
+            &Key::Character(value.clone().into()),
+            Some(&value),
+            ModifiersState::empty(),
+        );
+    }
+}
+
+fn press(view: &mut OnboardingView, key: NamedKey) {
+    view.key(&Key::Named(key), None, ModifiersState::empty());
+}
+
+/// Fill and submit the embedded local form through its keyboard path.
+fn submit_local_form(c: &mut ProfilesController) -> ConnectedProfileDraft {
+    let creation = form(c);
+    creation.show_profile();
+    type_text(creation, "Ana");
+    press(creation, NamedKey::Tab);
+    press(creation, NamedKey::Enter); // the Work purpose names the Profile
+    for _ in 0..4 {
+        press(creation, NamedKey::Tab);
+    }
+    press(creation, NamedKey::Enter); // Profile name: continue
+    type_text(creation, "Notes");
+    press(creation, NamedKey::Enter);
+    c.drain_profile_creation_action();
+    c.take_profile_creation_request()
+        .expect("a complete form raises one creation request")
+}
+
+#[test]
+fn a_retry_travels_as_the_submitted_draft_marked_as_a_retry() {
+    let mut c = ProfilesController::new();
+    c.begin_profile_creation();
+    let first = submit_local_form(&mut c);
+    assert!(!first.retry);
+    assert_eq!(first.id, form(&mut c).proposed_profile());
+    assert!(c.connected_profile_creation_uncertain(first.id, true, "lost"));
+    press(form(&mut c), NamedKey::Enter);
+    c.drain_profile_creation_action();
+    let retry = c
+        .take_profile_creation_request()
+        .expect("Retry this creation");
+    assert!(
+        retry.retry,
+        "the host must find the retained request or refuse"
+    );
+    assert_eq!(
+        ConnectedProfileDraft {
+            retry: false,
+            ..retry
+        },
+        first,
+        "nothing was re-read from the form"
+    );
+}
+
+#[test]
+fn a_retry_with_no_submitted_action_is_refused_on_the_form() {
+    let mut c = ProfilesController::new();
+    c.begin_profile_creation();
+    let id = form(&mut c).proposed_profile();
+    assert!(c.connected_profile_creation_uncertain(id, true, "lost"));
+    press(form(&mut c), NamedKey::Enter);
+    c.drain_profile_creation_action();
+    assert!(
+        c.take_profile_creation_request().is_none(),
+        "never a fresh creation"
+    );
+}
+
+/// **The confirmed same-window replacement bug.** The page's X closes the
+/// form even while it is Finishing, and reopening it in the same window and
+/// Profile generation makes a new form. A late result for the first form
+/// names its proposed Profile and cannot reach the replacement.
+#[test]
+fn a_late_creation_result_cannot_touch_a_replacement_form_in_the_same_window() {
+    let mut c = ProfilesController::new();
+    c.begin_profile_creation();
+    let first = submit_local_form(&mut c);
+    c.cancel_profile_creation();
+    c.begin_profile_creation();
+    let second = form(&mut c).proposed_profile();
+    assert_ne!(first.id, second);
+    assert!(
+        !c.holds_profile_creation(first.id),
+        "the host retires the first form's continuation"
+    );
+    assert!(c.holds_profile_creation(second));
+
+    assert!(!c.connected_profile_creation_uncertain(first.id, true, "late"));
+    assert!(!c.connected_profile_creation_retry_lost(first.id, "late"));
+    assert!(!c.connected_profile_creation_failed(first.id, "late"));
+    assert!(!c.connected_profile_creation_conflict(first.id));
+    // The replacement is still a fresh, editable form: it submits its own
+    // Profile, not a retry of the first.
+    let replacement = submit_local_form(&mut c);
+    assert_eq!(replacement.id, second);
+    assert!(!replacement.retry);
+    // Its own result still lands.
+    assert!(c.connected_profile_creation_failed(second, "refused before publication"));
 }

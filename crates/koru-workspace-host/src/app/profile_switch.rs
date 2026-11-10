@@ -52,6 +52,7 @@ impl<H: Host> App<H> {
             }
             return;
         }
+        self.creation_generation = self.creation_generation.wrapping_add(1);
         let origin = if removed_profile.is_some() {
             // Cancel can choose another Profile or close the window, but must
             // never return to content whose removal already committed.
