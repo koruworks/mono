@@ -188,7 +188,7 @@ fn stop_restart_and_disable_enablement_preserve_new_writes() {
     );
 }
 
-/// A build that understands catalog 12 refuses the 13 file and leaves its
+/// A build that understands catalog 12 refuses the current file and leaves its
 /// stamp alone; the legacy personal tables are gone; the v1 personal write
 /// port refuses; and the old owner projection, written on its own, moves
 /// nothing the Store reasons from. Nothing a rollback could ship revives a
@@ -204,11 +204,15 @@ fn rollback_cannot_restore_old_owner_lifecycle_or_personal_writers() {
 
     // 1. The older build meets the file: refused, and the file is untouched.
     let refused = match SqliteCatalog::open_named_memory_as_twelve(&f.catalog) {
-        Ok(_) => panic!("a 12 build opened a 13 catalog"),
+        Ok(_) => panic!("a 12 build opened the current catalog"),
         Err(error) => error,
     };
     assert_eq!(refused.code(), Code::SchemaTooNew);
-    assert_eq!(count(&f, "PRAGMA user_version"), 13, "never rewritten");
+    assert_eq!(
+        count(&f, "PRAGMA user_version"),
+        koru_store_core::version::CATALOG_SCHEMA_VERSION as i64,
+        "never rewritten"
+    );
     assert_eq!(
         count(
             &f,

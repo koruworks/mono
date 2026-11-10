@@ -233,6 +233,9 @@ pub trait ReminderProjectionService: Send + Sync {
 
 /// Everything a request can reach.
 pub struct AppState {
+    /// Internal admission only; production composition leaves this absent.
+    admission_authority:
+        std::sync::OnceLock<Arc<dyn koru_store_core::admission::Authority + Send + Sync>>,
     /// Trusted host composition only. No public route installs a resolver.
     collaboration_authority:
         std::sync::OnceLock<Arc<dyn koru_store_core::collaboration::Authority + Send + Sync>>,
@@ -372,6 +375,7 @@ impl AppState {
         store.set_commit_signal(Arc::new(cloud_changes.clone()));
         Self {
             collaboration_authority: std::sync::OnceLock::new(),
+            admission_authority: std::sync::OnceLock::new(),
             sessions: Sessions::with_ttl(session_ttl),
             store: Mutex::new(store),
             root,
@@ -423,6 +427,19 @@ impl AppState {
         authority: Arc<dyn koru_store_core::collaboration::Authority + Send + Sync>,
     ) -> bool {
         self.collaboration_authority.set(authority).is_ok()
+    }
+
+    pub fn set_admission_authority(
+        &self,
+        authority: Arc<dyn koru_store_core::admission::Authority + Send + Sync>,
+    ) -> bool {
+        self.admission_authority.set(authority).is_ok()
+    }
+
+    pub fn admission_authority(
+        &self,
+    ) -> Option<Arc<dyn koru_store_core::admission::Authority + Send + Sync>> {
+        self.admission_authority.get().cloned()
     }
 
     pub fn collaboration_authority(

@@ -41,6 +41,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub mod admission;
 pub mod blob_sync;
 pub mod cloud_driver;
 pub mod cloud_sync;
@@ -386,6 +387,11 @@ pub struct StoreWorkerInfo {
 }
 
 enum WorkerCommand {
+    Admission {
+        command: admission::Command,
+        actor: koru_store_core::collaboration::Actor,
+        reply: tokio::sync::oneshot::Sender<koru_store_core::Result<admission::Reply>>,
+    },
     CommitSharedContent {
         target: koru_store_core::scoped_content::Target,
         context: koru_store_core::scoped_content::Context,

@@ -301,6 +301,60 @@ pub struct SyncStateEvent {
 /// this is the only thing opened at startup, and opening anything else is a
 /// response to a request.
 pub trait Catalog {
+    /// Trusted local admission journal. Defaults refuse; these ports never
+    /// accept bearer tokens or imply that a resource committed membership.
+    fn admission_coordinator(
+        &self,
+        _target: crate::admission::Target,
+    ) -> Result<Option<crate::admission::Coordinator>> {
+        Err(crate::admission::refused())
+    }
+    fn admission_initialize(
+        &mut self,
+        _target: crate::admission::Target,
+    ) -> Result<crate::admission::Coordinator> {
+        Err(crate::admission::refused())
+    }
+    fn admission_change(
+        &mut self,
+        _change: &crate::admission::Change,
+    ) -> Result<crate::admission::Coordinator> {
+        Err(crate::admission::refused())
+    }
+    fn admission_reserve(
+        &mut self,
+        _request: &crate::admission::Request,
+        _actor: &crate::collaboration::Actor,
+        _expected: &crate::admission::Coordinator,
+    ) -> Result<crate::admission::Claim> {
+        Err(crate::admission::refused())
+    }
+    fn admission_finish(
+        &mut self,
+        _outcome: &crate::admission::Outcome,
+        _expected: &crate::admission::Coordinator,
+    ) -> Result<crate::admission::Claim> {
+        Err(crate::admission::refused())
+    }
+    fn admission_read(
+        &self,
+        _key: &crate::admission::ClaimKey,
+    ) -> Result<Option<crate::admission::Claim>> {
+        Err(crate::admission::refused())
+    }
+    fn admission_pending(
+        &self,
+        _target: crate::admission::Target,
+        _after: Option<&crate::admission::ClaimKey>,
+        _limit: u16,
+    ) -> Result<Vec<crate::admission::Claim>> {
+        Err(crate::admission::refused())
+    }
+    /// Supported restore/import staging only, before publication. Preserve all
+    /// rows while making every installed coordinator admission-inactive.
+    fn admission_fence_recovery(&mut self) -> Result<()> {
+        Err(crate::admission::refused())
+    }
     fn put_profile(&mut self, profile: &Profile) -> Result<()>;
     fn profile(&self, id: ProfileId) -> Result<Option<Profile>>;
     /// Exact retained row, including one hidden by local Profile removal.

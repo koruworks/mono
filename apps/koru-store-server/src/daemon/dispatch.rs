@@ -25,6 +25,23 @@ pub(crate) async fn serve(
     let trusted_router = koru_store_api::router_for_trusted_requests(Arc::clone(&state));
     while let Some(command) = requests.recv().await {
         match command {
+            WorkerCommand::Admission {
+                command,
+                actor,
+                reply,
+            } => {
+                let result = (|| {
+                    let authority = state
+                        .admission_authority()
+                        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+                    let mut store = state
+                        .store
+                        .lock()
+                        .map_err(|_| Error::bare(Code::Internal))?;
+                    super::admission::run(&mut store, command, &actor, authority.as_ref())
+                })();
+                let _ = reply.send(result);
+            }
             WorkerCommand::CommitSharedContent {
                 target,
                 context,

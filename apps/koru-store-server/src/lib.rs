@@ -26,6 +26,7 @@ mod tagnames;
 mod tasks;
 mod tray;
 
+pub use daemon::admission;
 pub use daemon::blob_sync;
 pub use daemon::cloud_driver;
 pub use daemon::cloud_sync;
