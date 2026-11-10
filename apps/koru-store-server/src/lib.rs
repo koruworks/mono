@@ -36,6 +36,9 @@ pub use daemon::cloud_sync;
 pub use daemon::fake_cloud;
 pub use daemon::memory;
 pub use daemon::shared_blobs;
+// The workspace ResourceOwner, exported as `admission` is: it awaits the
+// production evidence/signer provider and has no in-crate caller yet.
+pub use daemon::workspace_admission;
 pub use daemon::{
     INTERNAL_READY_ENV, StandaloneReady, StoreJobs, StoreReply, StoreRootClaim, StoreWorker,
     StoreWorkerClient, StoreWorkerInfo, WorkerConfig, WorkerError, WorkerExit, WorkerHandle,
