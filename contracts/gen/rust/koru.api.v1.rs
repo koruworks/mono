@@ -745,6 +745,8 @@ pub struct InventoryWorkspace {
     pub deleted_at_millis: ::core::option::Option<i64>,
     #[prost(int64, tag="10")]
     pub modified_at_millis: i64,
+    #[prost(enumeration="MobileWorkspaceOpenability", tag="11")]
+    pub openability: i32,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1545,6 +1547,39 @@ pub mod account_platform_request {
         Foreground(bool),
         #[prost(message, tag="7")]
         Browser(super::BrowserSignInReply),
+    }
+}
+/// Local compatibility only; absence/unknown values never permit opening.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum MobileWorkspaceOpenability {
+    Unspecified = 0,
+    PrivateCompatible = 1,
+    SharedUnsupported = 2,
+    Unavailable = 3,
+}
+impl MobileWorkspaceOpenability {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            MobileWorkspaceOpenability::Unspecified => "MOBILE_WORKSPACE_OPENABILITY_UNSPECIFIED",
+            MobileWorkspaceOpenability::PrivateCompatible => "MOBILE_WORKSPACE_OPENABILITY_PRIVATE_COMPATIBLE",
+            MobileWorkspaceOpenability::SharedUnsupported => "MOBILE_WORKSPACE_OPENABILITY_SHARED_UNSUPPORTED",
+            MobileWorkspaceOpenability::Unavailable => "MOBILE_WORKSPACE_OPENABILITY_UNAVAILABLE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "MOBILE_WORKSPACE_OPENABILITY_UNSPECIFIED" => Some(Self::Unspecified),
+            "MOBILE_WORKSPACE_OPENABILITY_PRIVATE_COMPATIBLE" => Some(Self::PrivateCompatible),
+            "MOBILE_WORKSPACE_OPENABILITY_SHARED_UNSUPPORTED" => Some(Self::SharedUnsupported),
+            "MOBILE_WORKSPACE_OPENABILITY_UNAVAILABLE" => Some(Self::Unavailable),
+            _ => None,
+        }
     }
 }
 /// The relay connection as the host's network runtime reads it now — the

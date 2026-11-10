@@ -159,12 +159,14 @@ private struct WorkspaceList: View {
             title: "workspaces", rows: model.visibleWorkspaces,
             primary: { $0.displayTitle },
             secondary: { row in
+                if row.openability == .sharedUnsupported { return String(localized: "workspace_update_needed") }
+                if !row.openability.canOpen { return String(localized: "error_unavailable") }
                 if row.deleted { return String(localized: "workspace_deleted") }
                 if row.archived { return String(localized: "workspace_archived") }
                 return String(localized: "workspace_subtitle")
             },
             open: { row in
-                model.selectWorkspace(row.id); path.append(.documents(row.id))
+                if row.openability.canOpen { model.selectWorkspace(row.id); path.append(.documents(row.id)) }
             },
             menu: { row in
                 Button("rename", systemImage: "pencil") { renameTitle = row.title; renaming = row }
@@ -748,6 +750,7 @@ private func localizedError(_ code: AppErrorCode) -> LocalizedStringKey {
     case .unavailable: "error_unavailable"
     case .invalidData: "error_invalid"
     case .unsupported: "error_unsupported"
+    case .workspaceUpdateNeeded: "workspace_update_needed"
     case .unknown: "error_unknown"
     }
 }

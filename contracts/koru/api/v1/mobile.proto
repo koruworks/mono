@@ -470,6 +470,14 @@ message InventoryProfile {
   optional string color = 7;
   string account_binding = 8;
 }
+
+// Local compatibility only; absence/unknown values never permit opening.
+enum MobileWorkspaceOpenability {
+  MOBILE_WORKSPACE_OPENABILITY_UNSPECIFIED = 0;
+  MOBILE_WORKSPACE_OPENABILITY_PRIVATE_COMPATIBLE = 1;
+  MOBILE_WORKSPACE_OPENABILITY_SHARED_UNSUPPORTED = 2;
+  MOBILE_WORKSPACE_OPENABILITY_UNAVAILABLE = 3;
+}
 message InventoryWorkspace {
   string id = 1;
   string profile_id = 2;
@@ -481,6 +489,7 @@ message InventoryWorkspace {
   bool archived = 8;
   optional int64 deleted_at_millis = 9;
   int64 modified_at_millis = 10;
+  MobileWorkspaceOpenability openability = 11;
 }
 message InventoryDocument {
   string id = 1;
@@ -899,6 +908,7 @@ message MobileAccountResult {
   // account. A Profile absent from the list has no Cloud sync state here.
   repeated MobileCloudSyncProfile cloud_sync = 13;
 }
+
 // One Profile's Cloud sync state on this device. Ids, booleans, counts and a
 // stable code only — never a Workspace name, a path or a credential.
 message MobileCloudSyncProfile {
@@ -933,6 +943,7 @@ message AccountVaultPrompt {
   // Only STORE carries this opaque credential. Never in status or results.
   optional bytes credential = 4;
 }
+
 // Open this provider page in a browser tab. A new request_id means a new page
 // (the collision proof opens a second one); open each request_id once.
 message BrowserSignInPrompt {
@@ -960,6 +971,7 @@ message AccountVaultReply {
   // LOAD only; absent means no stored credential. STORE success means durable.
   optional bytes credential = 3;
 }
+
 // The App Link URL the browser returned to (it carries the one-use grant:
 // never log it), or cancelled when the person backed out of the tab.
 message BrowserSignInReply {

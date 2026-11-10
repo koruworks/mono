@@ -106,6 +106,7 @@
     <string name="error_title">Koru could not complete that</string>
     <string name="error_not_found">The requested item no longer exists.</string>
     <string name="error_permission">You do not have permission for this action.</string>
+    <string name="workspace_update_needed">Needs an update to open here</string>
     <string name="error_unavailable">The service is temporarily unavailable.</string>
     <string name="error_invalid">The requested change is not valid.</string>
     <string name="error_unsupported">This version of Koru does not support that content.</string>

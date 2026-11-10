@@ -53,6 +53,7 @@ tracing-subscriber.workspace = true
 koru-core = { path = "../koru-core" }
 
 [dev-dependencies]
+koru-store-sqlite = { path = "../koru-store-sqlite" }
 koru-account-runtime = { path = "../koru-account-runtime", features = ["test-support"] }
 base64.workspace = true
 tempfile.workspace = true

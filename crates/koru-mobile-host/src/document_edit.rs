@@ -24,6 +24,7 @@ impl MobileHost {
                 .locate(document)
                 .map_err(store_error)?
                 .ok_or("document_not_found")?;
+            require_private(store, workspace)?;
             let entry = store
                 .documents(workspace)
                 .map_err(store_error)?

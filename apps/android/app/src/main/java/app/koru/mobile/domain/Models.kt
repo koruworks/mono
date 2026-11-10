@@ -21,6 +21,18 @@ data class Profile(
     val color: String? = null,
     val accountBinding: String = "",
 )
+enum class WorkspaceOpenability {
+    PrivateCompatible, SharedUnsupported, Unavailable;
+    val canOpen: Boolean get() = this == PrivateCompatible
+    companion object {
+        fun fromWire(value: Int) = when (value) {
+            1 -> PrivateCompatible
+            2 -> SharedUnsupported
+            else -> Unavailable
+        }
+    }
+}
+
 data class Workspace(
     val id: WorkspaceId,
     val profileId: ProfileId,
@@ -32,7 +44,15 @@ data class Workspace(
     val color: String? = null,
     val leadingEmoji: String? = null,
     val displayTitle: String = title,
+    val openability: WorkspaceOpenability = WorkspaceOpenability.Unavailable,
 )
+fun Workspace.requireOpen() {
+    if (!openability.canOpen) throw AppFailure(
+        if (openability == WorkspaceOpenability.SharedUnsupported) AppErrorCode.WorkspaceUpdateNeeded else AppErrorCode.Unavailable,
+        "workspace is unavailable on this client",
+    )
+}
+
 data class DocumentSummary(
     val id: DocumentId,
     val workspaceId: WorkspaceId,
@@ -171,7 +191,7 @@ data class DocumentSnapshot(
  * (`blob_waiting_for_peer`, `no_linked_devices`, or one of the engine's hold
  * reasons), and the sentence is chosen from it — see `blobHeldMessage`.
  */
-enum class AppErrorCode { NotFound, PermissionDenied, Unavailable, InvalidData, Unsupported, Unknown, BlobHeld }
+enum class AppErrorCode { NotFound, PermissionDenied, Unavailable, InvalidData, Unsupported, WorkspaceUpdateNeeded, Unknown, BlobHeld }
 data class AppFailure(val code: AppErrorCode, override val message: String) : Exception(message)
 
 sealed interface DocumentCommand {

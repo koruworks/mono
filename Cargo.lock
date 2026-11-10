@@ -6397,6 +6397,7 @@ dependencies = [
  "koru-store-api",
  "koru-store-core",
  "koru-store-server",
+ "koru-store-sqlite",
  "koru-store-wire",
  "koru-sync-control",
  "koru-title",
