@@ -10,12 +10,12 @@ use tokio::sync::mpsc;
 
 pub mod wire;
 
-/// 2 advances with [`wire::WIRE_VERSION`] for the HOST-CONTROL §3 principal
-/// and target union. All the internal launch/build-stamp compatibility checks
+/// 3 advances with [`wire::WIRE_VERSION`] for supervised creation custody.
+/// All the internal launch/build-stamp compatibility checks
 /// advance together, and a mismatch between a local Agent and gateway is a
 /// visible [`BridgeRefusal::Version`] on that machine — never a silent
 /// downgrade and never a sync failure attributed to the network.
-pub const BRIDGE_VERSION: u32 = 2;
+pub const BRIDGE_VERSION: u32 = 3;
 pub const SESSION_CAPACITY: usize = 32;
 pub const DATA_FRAME_CAPACITY: usize = 8;
 
@@ -248,14 +248,14 @@ mod tests {
     }
 
     /// **A bridge version mismatch is a visible refusal, not a downgrade.**
-    /// HOST-CONTROL §3 moves both halves of the bridge to 2 together; an Agent
+    /// Supervised creation moves both halves of the bridge to 3 together; an Agent
     /// or gateway still on 1 is refused here, on this machine, before a single
     /// session crosses. ACCEPTANCE.md lists that refusal so it is not read as a
     /// Cloud sync failure.
     #[tokio::test]
     async fn a_bridge_on_the_previous_version_is_refused_rather_than_accepted() {
-        assert_eq!(BRIDGE_VERSION, 2);
-        assert_eq!(wire::WIRE_VERSION, 2);
+        assert_eq!(BRIDGE_VERSION, 3);
+        assert_eq!(wire::WIRE_VERSION, 3);
         let bootstrap = bootstrap();
         let mut authority = BridgeAuthority::new(&bootstrap);
         let mut previous = bootstrap.identity();

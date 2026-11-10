@@ -10,8 +10,9 @@ description = "Private bounded Agent/gateway network-edge bridge contracts."
 [dependencies]
 blake3.workspace = true
 koru-device = { path = "../koru-device" }
+koru-store-core = { path = "../koru-store-core" }
 koru-network-edge = { path = "../koru-network-edge" }
-koru-ipc = { path = "../koru-ipc" }
+koru-ipc = { path = "../koru-ipc", features = ["tokio"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -19,4 +20,5 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+koru-account-runtime = { path = "../koru-account-runtime", features = ["test-support"] }
 tempfile = "3"

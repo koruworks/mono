@@ -37,8 +37,10 @@ koru-autostart = { path = "../koru-autostart" }
 koru-api-wire = { path = "../koru-api-wire" }
 koru-channel = { path = "../koru-channel" }
 koru-network-bridge = { path = "../koru-network-bridge" }
-koru-ipc = { path = "../koru-ipc" }
+koru-ipc = { path = "../koru-ipc", features = ["tokio"] }
 koru-store-server = { path = "../../apps/koru-store-server" }
+koru-store-api = { path = "../koru-store-api" }
+koru-store-core = { path = "../koru-store-core" }
 koru-session-protocol = { path = "../koru-session-protocol" }
 # The settings authority. This process hosts it: it resolves the locations and
 # hands it down once, before serving.

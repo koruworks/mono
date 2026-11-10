@@ -24,6 +24,7 @@
 //!   `apps/koru-agent/tests/gateway_host_parity.rs` is what fails if that
 //!   changes.
 
+mod creation;
 mod settings;
 
 use std::path::Path;
@@ -63,6 +64,9 @@ pub(crate) fn open(
     // and `events/`, and under `--root` with everything else.
     let artifacts_root = koru_channel::artifacts_root_beside(store_root);
     let legacy_events_root = store_root.join("events");
+    // Configuration selects the mode before looking at live bridge state.
+    // A configured but absent/disconnected issuer can never become legacy.
+    let creation = creation::composition(config.bootstrap.is_some(), bridge.clone());
 
     let (worker_config, bridge_forwarders) = match bridge {
         Some(bridge) => {
@@ -118,7 +122,7 @@ pub(crate) fn open(
         Some(events) => worker_config.with_events(events),
         None => worker_config,
     };
-    let worker = koru_store_server::StoreWorker::new(worker_config)
+    let worker = koru_store_server::StoreWorker::new(worker_config.with_creation(creation))
         .spawn()
         .map_err(|error| error.to_string())?;
     let store_client = worker.client();

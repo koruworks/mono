@@ -65,22 +65,24 @@ pub(crate) async fn connect_agent_bridge(
         identity: bootstrap.identity(),
         capability: bootstrap.capability.clone(),
     };
-    let stream = tokio::task::spawn_blocking(move || {
-        let mut stream = koru_ipc::connect_timed(&endpoint, std::time::Duration::from_secs(10))
+    let stream = tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+        let mut stream = koru_ipc::connect_async(&endpoint)
+            .await
             .map_err(|error| error.to_string())?;
         if !koru_ipc::same_user(&stream) {
             return Err("Agent bridge belongs to another user".to_owned());
         }
-        koru_ipc::frame::write_frame(
+        koru_network_bridge::wire::write_registration(
             &mut stream,
             koru_network_bridge::wire::WIRE_VERSION,
             &registration,
         )
+        .await
         .map_err(|error| error.to_string())?;
-        let (version, reply) = koru_ipc::frame::read_frame::<
-            _,
+        let (version, reply) = koru_network_bridge::wire::read_registration::<
             koru_network_bridge::wire::RegistrationReply,
         >(&mut stream)
+        .await
         .map_err(|error| error.to_string())?;
         if version != koru_network_bridge::wire::WIRE_VERSION {
             return Err("Agent bridge frame version mismatch".to_owned());
@@ -93,7 +95,7 @@ pub(crate) async fn connect_agent_bridge(
         }
     })
     .await
-    .map_err(|error| error.to_string())??;
+    .map_err(|_| "Agent bridge handshake timed out".to_owned())??;
     koru_network_bridge::wire::Link::attach(stream, koru_network_bridge::wire::Side::Gateway, None)
 }
 

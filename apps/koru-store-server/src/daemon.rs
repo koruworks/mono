@@ -139,6 +139,7 @@ pub const WORKER_COMMAND_CAPACITY: usize = 64;
 
 #[derive(Clone)]
 pub struct WorkerConfig {
+    creation: koru_store_api::creation::Composition,
     root: PathBuf,
     channel: String,
     console: bool,
@@ -202,6 +203,7 @@ impl WorkerConfig {
         standalone_ready: Option<PathBuf>,
     ) -> Self {
         Self {
+            creation: koru_store_api::creation::Composition::legacy_unsealed(),
             root,
             channel: channel.into(),
             console,
@@ -223,6 +225,7 @@ impl WorkerConfig {
     /// legacy Store rendezvous nor process-owned logging/tray UI.
     pub fn embedded(root: PathBuf, channel: impl Into<String>) -> Self {
         Self {
+            creation: koru_store_api::creation::Composition::legacy_unsealed(),
             root,
             channel: channel.into(),
             console: true,
@@ -240,7 +243,13 @@ impl WorkerConfig {
         }
     }
 
-    /// Attach the events worker the commit feed will forward into.
+    /// Fix creation mode/provider before opening or serving the worker.
+    pub fn with_creation(mut self, creation: koru_store_api::creation::Composition) -> Self {
+        self.creation = creation;
+        self
+    }
+
+    /// Attach the events worker the commit feed forwards into.
     pub fn with_events(mut self, events: koru_events_server::EventsHandle) -> Self {
         self.events = Some(events);
         self
@@ -979,6 +988,7 @@ async fn run(
         }
     };
     let WorkerConfig {
+        creation,
         root,
         gate_transport_modes,
         channel: channel_name,
@@ -1088,13 +1098,16 @@ async fn run(
     }
     let started_at = Timestamp::now().millis();
 
-    let state = Arc::new(AppState::with_session_ttl(
-        store,
-        root.display().to_string(),
-        channel_name.clone(),
-        started_at,
-        session_ttl,
-    ));
+    let state = Arc::new(
+        AppState::with_session_ttl(
+            store,
+            root.display().to_string(),
+            channel_name.clone(),
+            started_at,
+            session_ttl,
+        )
+        .with_creation(creation),
+    );
     let _ = state.set_backup_service(Arc::new(crate::store_backup::LiveBackup::new(&root)));
     // **Before anything is served**, so the first request's mutation already
     // has somewhere to report itself. A host that opened no journal leaves this

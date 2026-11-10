@@ -11,6 +11,7 @@ use koru_network_edge::{
 };
 
 use crate::Paths;
+pub(crate) mod creation;
 
 static NETWORK: std::sync::OnceLock<AgentNetwork> = std::sync::OnceLock::new();
 
@@ -32,7 +33,11 @@ pub struct AgentNetwork {
 }
 
 impl AgentNetwork {
-    pub fn start(paths: &Paths, endpoint_secret: [u8; 32]) -> Result<Self, String> {
+    pub fn start(
+        paths: &Paths,
+        endpoint_secret: [u8; 32],
+        creation: Option<Arc<koru_network_bridge::wire::creation::IssuerHandle>>,
+    ) -> Result<Self, String> {
         // The startup read (decision №7): the shared machine-local value —
         // redirected under an explicit `--root` — or the default when it was
         // never written. This is where another channel's saved switch takes
@@ -51,7 +56,6 @@ impl AgentNetwork {
             &paths.store_dir(),
         )
         .map_err(|error| error.to_string())?;
-        let listener = koru_ipc::Listener::bind(endpoint).map_err(|error| error.to_string())?;
         let authority = Arc::new(Mutex::new(None));
         let active = Arc::new(RwLock::new(None));
         let ingress = Arc::new(CurrentBridge {
@@ -74,6 +78,13 @@ impl AgentNetwork {
                     }
                 };
                 let _entered = runtime.enter();
+                let listener = match koru_ipc::AsyncListener::bind(endpoint) {
+                    Ok(listener) => listener,
+                    Err(error) => {
+                        let _ = ready.send(Err(error.to_string()));
+                        return;
+                    }
+                };
                 let edge = koru_network_iroh::RuntimeHandle::spawn_with_opaque_ingress(
                     network_config(relay_enabled),
                     ingress,
@@ -82,16 +93,13 @@ impl AgentNetwork {
                 let _ = ready.send(Ok((edge.clone(), runtime.handle().clone())));
                 let egress: Arc<dyn NetworkEgress> = Arc::new(IrohEgress(edge));
                 runtime.block_on(async move {
-                    let handle = tokio::runtime::Handle::current();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        serve_bridge(
-                            listener,
-                            listener_authority,
-                            listener_active,
-                            egress,
-                            handle,
-                        )
-                    })
+                    serve_bridge(
+                        listener,
+                        listener_authority,
+                        listener_active,
+                        egress,
+                        creation,
+                    )
                     .await;
                 });
             })
@@ -170,11 +178,20 @@ impl AgentNetwork {
     }
 
     pub fn expect_gateway(&self, bootstrap: &koru_network_bridge::LaunchBootstrap) {
-        *self
+        // Registration and replacement share this order: authority then active.
+        // Retire the old attempt before a new launch can register.
+        let mut authority = self
             .authority
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) =
-            Some(koru_network_bridge::BridgeAuthority::new(bootstrap));
+            .unwrap_or_else(|error| error.into_inner());
+        let mut active = self
+            .active
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(old) = active.take() {
+            old.close();
+        }
+        *authority = Some(koru_network_bridge::BridgeAuthority::new(bootstrap));
     }
 
     /// True only after a gateway bridge was installed and subsequently died.
@@ -239,75 +256,73 @@ impl NetworkEgress for IrohEgress {
     }
 }
 
-fn serve_bridge(
-    listener: koru_ipc::Listener,
+async fn serve_bridge(
+    listener: koru_ipc::AsyncListener,
     authority: Arc<Mutex<Option<koru_network_bridge::BridgeAuthority>>>,
     active: Arc<RwLock<Option<koru_network_bridge::wire::Link>>>,
     egress: Arc<dyn NetworkEgress>,
-    runtime: tokio::runtime::Handle,
+    creation: Option<Arc<koru_network_bridge::wire::creation::IssuerHandle>>,
 ) {
     loop {
-        let Ok(mut stream) = listener.accept() else {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+        let Ok(mut stream) = listener.accept().await else {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             continue;
         };
         if !koru_ipc::same_user(&stream) {
             continue;
         }
-        let Ok((version, registration)) =
-            koru_ipc::frame::read_frame::<_, koru_network_bridge::wire::Registration>(&mut stream)
+        let Ok(Ok((version, registration))) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            koru_network_bridge::wire::read_registration::<koru_network_bridge::wire::Registration>(
+                &mut stream,
+            ),
+        )
+        .await
         else {
             continue;
         };
-        let accepted = version == koru_network_bridge::wire::WIRE_VERSION
-            && authority
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .as_mut()
-                .is_some_and(|authority| {
+        let mut stream = Some(stream);
+        {
+            // Registration, replacement and installation share this order.
+            // Attaching is synchronous; its writer owns the Accepted preamble.
+            // No frame write or other await holds either of these guards.
+            let mut expected = authority.lock().unwrap_or_else(|error| error.into_inner());
+            let accepted = version == koru_network_bridge::wire::WIRE_VERSION
+                && expected.as_mut().is_some_and(|authority| {
                     authority
                         .register(&registration.identity, &registration.capability)
                         .is_ok()
                 });
-        if !accepted {
-            let _ = koru_ipc::frame::write_frame(
-                &mut stream,
-                koru_network_bridge::wire::WIRE_VERSION,
-                &koru_network_bridge::wire::RegistrationReply::Refused(
-                    "launch capability or identity mismatch".into(),
-                ),
+            if accepted {
+                let mut installed = active.write().unwrap_or_else(|error| error.into_inner());
+                match koru_network_bridge::wire::Link::attach_registered_agent(
+                    stream.take().expect("owned handshake"),
+                    Arc::clone(&egress),
+                    creation.clone(),
+                ) {
+                    Ok(link) => {
+                        if let Some(old) = installed.replace(link) {
+                            old.close();
+                        }
+                    }
+                    Err(error) => koru_ipc::ipc_debug!("gateway bridge: {error}"),
+                }
+            }
+        }
+        if let Some(mut stream) = stream {
+            let refusal = koru_network_bridge::wire::RegistrationReply::Refused(
+                "launch capability or identity mismatch".into(),
             );
-            continue;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                koru_network_bridge::wire::write_registration(
+                    &mut stream,
+                    koru_network_bridge::wire::WIRE_VERSION,
+                    &refusal,
+                ),
+            )
+            .await;
         }
-        // **Admitted and installed under one write guard**, so there is no
-        // moment in which a child has been told `Accepted` and the link it
-        // registered is not yet the current one. The reply has to precede the
-        // attach — `Link::attach` consumes the stream — so the lock, rather
-        // than the ordering, is what closes the window. It was safe before only
-        // because of what the child does next (open Store, AI and a listener
-        // before publishing discovery), and an ordering that is safe only
-        // because of what happens next is worth making safe on its own terms.
-        // It is held for one frame write and one attach, both local.
-        let mut installed = active.write().unwrap_or_else(|error| error.into_inner());
-        if koru_ipc::frame::write_frame(
-            &mut stream,
-            koru_network_bridge::wire::WIRE_VERSION,
-            &koru_network_bridge::wire::RegistrationReply::Accepted,
-        )
-        .is_err()
-        {
-            continue;
-        }
-        let _entered = runtime.enter();
-        match koru_network_bridge::wire::Link::attach(
-            stream,
-            koru_network_bridge::wire::Side::Agent,
-            Some(Arc::clone(&egress)),
-        ) {
-            Ok(link) => *installed = Some(link),
-            Err(error) => koru_ipc::ipc_debug!("gateway bridge: {error}"),
-        }
-        drop(installed);
     }
 }
 
