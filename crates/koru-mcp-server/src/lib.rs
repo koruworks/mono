@@ -1699,8 +1699,40 @@ impl LocalBackend {
 
     fn search(
         &self,
-        request: SearchRequest,
+        context: &RequestContext,
+        mut request: SearchRequest,
     ) -> Result<koru_store_wire::search::SearchResponse, ToolError> {
+        if let WorkspaceAccess::Selected(allowed) = &context.workspace_access {
+            // Preserve scope at this semantic boundary for BOTH transports.
+            // The HTTP client's empty workspace filter otherwise means global.
+            request.query.workspaces = if request.query.workspaces.is_empty() {
+                allowed.iter().copied().collect()
+            } else {
+                request
+                    .query
+                    .workspaces
+                    .into_iter()
+                    .filter(|id| allowed.contains(id))
+                    .collect()
+            };
+            if request.query.workspaces.is_empty() {
+                return Ok(koru_store_wire::search::SearchResponse {
+                    page: koru_store_wire::search::SearchPage {
+                        hits: vec![],
+                        next_offset: None,
+                        updating_workspaces: vec![],
+                        request_seq: request.query.request_seq,
+                        corrected_query: None,
+                    },
+                    facets: request.include_facets.then(Default::default),
+                    recent_queries: None,
+                });
+            }
+        } else if self.embedded.is_some() && request.query.workspaces.is_empty() {
+            // Only the trusted local bridge's All capability expands catalog
+            // scope. The worker's empty Allowed set remains deny-all.
+            request.query.workspaces = self.workspaces()?.into_iter().map(|row| row.id).collect();
+        }
         match &self.embedded {
             Some(store) => store.search(request),
             None => self.store(|client| client.store().search(&request)),
@@ -3405,7 +3437,7 @@ impl Backend for LocalBackend {
                     include_facets: false,
                     recent_queries: None,
                 };
-                let response = self.search(request)?;
+                let response = self.search(context, request)?;
                 let hits = response
                     .page
                     .hits
@@ -12665,6 +12697,7 @@ mod tests {
         snapshots: Mutex<HashMap<StoreDocumentId, Vec<u8>>>,
         blobs: Mutex<Vec<Blob>>,
         search_hits: Mutex<Vec<koru_store_wire::search::SearchHit>>,
+        search_requests: Mutex<Vec<SearchRequest>>,
         /// Every history marker captured, with the document as it stood.
         markers: Mutex<Vec<(HistoryEntry, Vec<u8>)>>,
         /// Each `create_document` idempotency key: the request hash, the
@@ -12682,6 +12715,7 @@ mod tests {
                 snapshots: Mutex::new(HashMap::new()),
                 blobs: Mutex::new(Vec::new()),
                 search_hits: Mutex::new(Vec::new()),
+                search_requests: Mutex::new(Vec::new()),
                 markers: Mutex::new(Vec::new()),
                 seeds: Mutex::new(HashMap::new()),
                 task_queries: Mutex::new(Vec::new()),
@@ -12835,8 +12869,9 @@ mod tests {
 
         fn search(
             &self,
-            _request: SearchRequest,
+            request: SearchRequest,
         ) -> Result<koru_store_wire::search::SearchResponse, ToolError> {
+            self.search_requests.lock().unwrap().push(request);
             Ok(koru_store_wire::search::SearchResponse {
                 page: koru_store_wire::search::SearchPage {
                     hits: self.search_hits.lock().unwrap().clone(),
@@ -13379,6 +13414,85 @@ mod tests {
                 koru_core::explore::KIND_NOTE
             ]
         );
+    }
+
+    #[test]
+    fn embedded_search_expands_only_the_trusted_context_workspace_scope() {
+        let store = MemoryStore::new();
+        let backend = store.backend();
+        backend
+            .invoke(
+                &RequestContext::local(),
+                "search_documents",
+                json!({"query": "plan"}),
+            )
+            .unwrap();
+        let global = store.search_requests.lock().unwrap().pop().unwrap();
+        assert_eq!(global.query.workspaces, vec![store.workspace]);
+        assert!(global.recent_queries.is_none());
+        let other = StoreWorkspaceId::new();
+        let mut selected = RequestContext::local();
+        selected.workspace_access = WorkspaceAccess::selected([other]);
+        backend
+            .invoke(&selected, "search_documents", json!({"query": "plan"}))
+            .unwrap();
+        let scoped = store.search_requests.lock().unwrap().pop().unwrap();
+        assert_eq!(scoped.query.workspaces, vec![other]);
+        assert!(scoped.recent_queries.is_none());
+        selected.workspace_access = WorkspaceAccess::selected([]);
+        backend
+            .invoke(&selected, "search_documents", json!({"query": "plan"}))
+            .unwrap();
+        assert!(store.search_requests.lock().unwrap().is_empty());
+        selected.workspace_access = WorkspaceAccess::selected([other]);
+        backend
+            .invoke(
+                &selected,
+                "search_documents",
+                json!({"query": "plan", "workspace_ids": [store.workspace.to_storage()]}),
+            )
+            .unwrap();
+        assert!(
+            store.search_requests.lock().unwrap().is_empty(),
+            "outside Selected never reaches embedded search"
+        );
+        backend.invoke(&selected, "search_documents", json!({"query": "plan", "workspace_ids": [store.workspace.to_storage(), other.to_storage()]})).unwrap();
+        assert_eq!(
+            store
+                .search_requests
+                .lock()
+                .unwrap()
+                .pop()
+                .unwrap()
+                .query
+                .workspaces,
+            vec![other]
+        );
+    }
+
+    #[test]
+    fn selected_http_search_refuses_empty_and_outside_scope_before_dialing() {
+        let backend = LocalBackend::with_client_factory(Arc::new(|| {
+            panic!("denied search must not dial or enumerate a real Store")
+        }));
+        let allowed = StoreWorkspaceId::new();
+        let outside = StoreWorkspaceId::new();
+        let mut context = RequestContext::local();
+        for (scope, requested) in [
+            (Vec::new(), Vec::new()),
+            (Vec::new(), vec![outside.to_storage()]),
+            (vec![allowed], vec![outside.to_storage()]),
+        ] {
+            context.workspace_access = WorkspaceAccess::selected(scope);
+            let answer = backend
+                .invoke(
+                    &context,
+                    "search_documents",
+                    json!({"query": "private-canary", "workspace_ids": requested}),
+                )
+                .unwrap();
+            assert!(answer["hits"].as_array().unwrap().is_empty());
+        }
     }
 
     /// An agent no longer invents a UUID for each block: through the real

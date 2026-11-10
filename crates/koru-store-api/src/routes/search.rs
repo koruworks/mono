@@ -50,6 +50,10 @@ use crate::state::AppState;
 /// the query model's convenient empty-means-everywhere spelling.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkspaceSearchScope {
+    /// Existing authenticated local all-data capability, including this
+    /// machine's personal query history. Never constructed from a query body
+    /// by a scoped/embedded caller. Workspace content is still filtered by the
+    /// real server adapter's private-only compatibility boundary.
     AllLocal,
     Allowed(BTreeSet<koru_store_core::WorkspaceId>),
 }

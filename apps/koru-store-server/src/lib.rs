@@ -13,6 +13,7 @@ mod daemon;
 mod derived;
 mod events_feed;
 pub mod host;
+mod legacy_private;
 pub mod log;
 mod projection;
 mod replication;

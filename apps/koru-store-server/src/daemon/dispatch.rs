@@ -25,6 +25,48 @@ pub(crate) async fn serve(
     let trusted_router = koru_store_api::router_for_trusted_requests(Arc::clone(&state));
     while let Some(command) = requests.recv().await {
         match command {
+            WorkerCommand::CommitSharedContent {
+                target,
+                context,
+                batch,
+                at,
+                reply,
+            } => {
+                let result = (|| {
+                    let authority = state
+                        .collaboration_authority()
+                        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+                    let mut store = state
+                        .store
+                        .lock()
+                        .map_err(|_| Error::bare(Code::Internal))?;
+                    store.commit_shared_content(target, &context, batch, authority.as_ref(), at)
+                })();
+                let _ = reply.send(result);
+            }
+            WorkerCommand::PublishSharedContent {
+                target,
+                context,
+                publish,
+                reply,
+            } => {
+                let result = (|| {
+                    let authority = state
+                        .collaboration_authority()
+                        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+                    let mut store = state
+                        .store
+                        .lock()
+                        .map_err(|_| Error::bare(Code::Internal))?;
+                    store.with_shared_content_snapshot(
+                        target,
+                        &context,
+                        authority.as_ref(),
+                        publish,
+                    )
+                })();
+                let _ = reply.send(result);
+            }
             WorkerCommand::Noop(reply) => {
                 let _ = reply.send(());
             }
@@ -200,13 +242,12 @@ pub(crate) fn search(
     state: &AppState,
     request: &koru_store_wire::search::SearchRequest,
 ) -> Result<koru_store_wire::search::SearchResponse, Error> {
-    let scope = if request.query.workspaces.is_empty() {
-        koru_store_api::routes::search::WorkspaceSearchScope::AllLocal
-    } else {
-        koru_store_api::routes::search::WorkspaceSearchScope::Allowed(
-            request.query.workspaces.iter().copied().collect(),
-        )
-    };
+    // Empty is deny-all on the worker port. Only the authenticated local HTTP
+    // adapter owns AllLocal (including its personal-query-history capability).
+    // A trusted global semantic caller must expand its explicit workspace grant.
+    let scope = koru_store_api::routes::search::WorkspaceSearchScope::Allowed(
+        request.query.workspaces.iter().copied().collect(),
+    );
     state
         .search_service()
         .ok_or_else(|| Error::new(Code::SearchUnavailable, "search is unavailable"))

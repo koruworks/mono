@@ -67,6 +67,7 @@ fn has_table(connection: &Connection, table: &str) -> bool {
 
 fn schema_seven(origin_json: bool, mime: bool) -> Connection {
     let connection = db::open_in_memory().unwrap();
+    original_loro_documents(&connection);
     connection
         .execute_batch(&format!(
             "CREATE TABLE loro_updates (from_client TEXT{});
@@ -86,6 +87,19 @@ fn schema_seven(origin_json: bool, mime: bool) -> Connection {
         ))
         .unwrap();
     connection
+}
+
+fn original_loro_documents(connection: &Connection) {
+    // Present since schema 1. Migration 14 indexes its immutable type metadata;
+    // partial repair fixtures must retain this real historical table too.
+    connection
+        .execute_batch(
+            "CREATE TABLE loro_documents (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, latest_checkpoint_seq INTEGER,
+        version_vector BLOB NOT NULL, frontiers BLOB NOT NULL, updated_at INTEGER NOT NULL
+    )",
+        )
+        .unwrap();
 }
 
 #[test]
@@ -989,6 +1003,7 @@ fn a_fresh_workspace_is_at_the_current_schema_and_passes_its_check() {
 #[test]
 fn a_version_six_workspace_missing_update_origins_is_repaired() {
     let connection = rusqlite::Connection::open_in_memory().unwrap();
+    original_loro_documents(&connection);
     connection
         .execute_batch(
             // **The tables a real version-six database had, not only the one

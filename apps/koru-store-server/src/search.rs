@@ -16,7 +16,7 @@
 //! the thread once the projector exists. `daemon.rs` does them in that order,
 //! before anything is served.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use koru_projection::Consumer;
 use koru_projection::worker::Sweeps;
@@ -85,7 +85,86 @@ pub fn prepare(derived: &crate::derived::Derived) -> Option<(Box<dyn Consumer>, 
 /// A newtype rather than an impl on `Search` itself, because the trait belongs
 /// to the HTTP crate and `Search` belongs to `koru-search` — neither should
 /// have to name the other, and this file is where they already meet.
-struct Port(Arc<Search>);
+#[derive(Clone)]
+struct Port {
+    search: Arc<Search>,
+    state: Weak<AppState>,
+}
+
+impl Port {
+    fn search_before_publication(
+        &self,
+        ceiling: &koru_store_api::routes::search::WorkspaceSearchScope,
+        request: &SearchRequest,
+        before_publication: impl FnOnce(),
+    ) -> Result<SearchResponse, Error> {
+        let state = self
+            .state
+            .upgrade()
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        // Preserve the original trusted local personal-history capability;
+        // never infer it from a query body or the effective private workspace set.
+        let recent_queries = request
+            .recent_queries
+            .filter(|_| {
+                matches!(
+                    ceiling,
+                    koru_store_api::routes::search::WorkspaceSearchScope::AllLocal
+                )
+            })
+            .map(|limit| self.search.recent_queries(limit))
+            .transpose()
+            .map_err(failed)?;
+        let scope = private_scope(&state, ceiling)?;
+        let Some(query) = scoped_query(&scope, &request.query) else {
+            let mut answer = empty_response(request);
+            answer.recent_queries = recent_queries;
+            return Ok(answer);
+        };
+        // Search can wait for the projector; never hold Store's lock while it
+        // does so. A derived index is neither membership nor classification.
+        let page = self.search.query(&query).map_err(failed)?;
+        let response = SearchResponse {
+            page,
+            facets: request
+                .include_facets
+                .then(|| scoped_facets(&scope, self.search.facets()?))
+                .transpose()
+                .map_err(failed)?,
+            recent_queries,
+        };
+        before_publication();
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| Error::bare(Code::Internal))?;
+        validate_private_scope(&store, &scope)?;
+        Ok(response)
+    }
+}
+
+fn private_scope(
+    state: &AppState,
+    ceiling: &koru_store_api::routes::search::WorkspaceSearchScope,
+) -> Result<koru_store_api::routes::search::WorkspaceSearchScope, Error> {
+    use koru_store_api::routes::search::WorkspaceSearchScope;
+    let requested = match ceiling {
+        WorkspaceSearchScope::AllLocal => None,
+        WorkspaceSearchScope::Allowed(ids) => Some(ids),
+    };
+    let allowed = crate::legacy_private::resolve(state, requested)?;
+    Ok(koru_store_api::routes::search::WorkspaceSearchScope::Allowed(allowed))
+}
+
+fn validate_private_scope(
+    store: &crate::WorkerStore,
+    scope: &koru_store_api::routes::search::WorkspaceSearchScope,
+) -> Result<(), Error> {
+    let koru_store_api::routes::search::WorkspaceSearchScope::Allowed(allowed) = scope else {
+        return Err(Error::bare(Code::Forbidden));
+    };
+    crate::legacy_private::validate(store, allowed)
+}
 
 impl koru_store_api::routes::search::SearchService for Port {
     fn search(
@@ -93,32 +172,7 @@ impl koru_store_api::routes::search::SearchService for Port {
         scope: &koru_store_api::routes::search::WorkspaceSearchScope,
         request: &SearchRequest,
     ) -> Result<SearchResponse, Error> {
-        let Some(query) = scoped_query(scope, &request.query) else {
-            return Ok(empty_response(request));
-        };
-        let page = self.0.query(&query).map_err(failed)?;
-        Ok(SearchResponse {
-            page,
-            facets: request
-                .include_facets
-                .then(|| scoped_facets(scope, self.0.facets()?))
-                .transpose()
-                .map_err(failed)?,
-            recent_queries: request
-                .recent_queries
-                // Recent query text is not attributable to one workspace.
-                // Suppress it under a restricted grant rather than risk
-                // leaking a query made in another profile/workspace.
-                .filter(|_| {
-                    matches!(
-                        scope,
-                        koru_store_api::routes::search::WorkspaceSearchScope::AllLocal
-                    )
-                })
-                .map(|limit| self.0.recent_queries(limit))
-                .transpose()
-                .map_err(failed)?,
-        })
+        self.search_before_publication(scope, request, || {})
     }
 
     fn record_navigation(
@@ -132,7 +186,19 @@ impl koru_store_api::routes::search::SearchService for Port {
                 "the search grant does not include that workspace",
             ));
         }
-        self.0
+        let state = self
+            .state
+            .upgrade()
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| Error::bare(Code::Internal))?;
+        store.workspace(navigation.workspace)?;
+        if store.has_shared_authority(navigation.workspace)? {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        self.search
             .record_navigation(
                 &navigation.workspace.to_storage(),
                 navigation.document.as_deref(),
@@ -234,7 +300,10 @@ pub fn spawn(
     // point, a query waiting for a cold workspace's sweep is not holding it
     // while it waits.
     let search = Arc::new(Search::new(reader, queue, sweeps));
-    state.set_search_service(Arc::new(Port(Arc::clone(&search))));
+    state.set_search_service(Arc::new(Port {
+        search: Arc::clone(&search),
+        state: Arc::downgrade(&state),
+    }));
 
     let published = state.search.clone();
     let handle = std::thread::Builder::new()
@@ -360,6 +429,9 @@ pub fn report_to_console(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod collaboration_tests;
 
 #[cfg(test)]
 mod scope_tests {

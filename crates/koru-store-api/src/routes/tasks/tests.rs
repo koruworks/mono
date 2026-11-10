@@ -69,6 +69,7 @@ impl TaskService for Refuses {
         Err(match &self.0 {
             TaskServiceError::Invalid(why) => TaskServiceError::Invalid(why.clone()),
             TaskServiceError::Failed(why) => TaskServiceError::Failed(why.clone()),
+            TaskServiceError::Refused(code) => TaskServiceError::Refused(*code),
         })
     }
 }

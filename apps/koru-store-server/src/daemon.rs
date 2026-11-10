@@ -45,11 +45,20 @@ pub mod blob_sync;
 pub mod cloud_driver;
 pub mod cloud_sync;
 mod dispatch;
+
+#[cfg(test)]
+pub(crate) fn search_for_test(
+    state: &AppState,
+    request: &koru_store_wire::search::SearchRequest,
+) -> koru_store_core::Result<koru_store_wire::search::SearchResponse> {
+    dispatch::search(state, request)
+}
 #[cfg(any(test, feature = "test-support"))]
 // The exported fixture API includes faults used by downstream host tests.
 #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
 pub mod fake_cloud;
 pub mod memory;
+mod scoped_content;
 mod session_io;
 mod store_jobs;
 pub use store_jobs::{StoreJobs, StoreReply};
@@ -377,6 +386,22 @@ pub struct StoreWorkerInfo {
 }
 
 enum WorkerCommand {
+    CommitSharedContent {
+        target: koru_store_core::scoped_content::Target,
+        context: koru_store_core::scoped_content::Context,
+        batch: koru_store_core::scoped_content::ContentBatch,
+        at: Timestamp,
+        reply: tokio::sync::oneshot::Sender<koru_store_core::Result<u64>>,
+    },
+    PublishSharedContent {
+        target: koru_store_core::scoped_content::Target,
+        context: koru_store_core::scoped_content::Context,
+        publish: Box<
+            dyn FnOnce(koru_store_core::scoped_content::Snapshot) -> koru_store_core::Result<()>
+                + Send,
+        >,
+        reply: tokio::sync::oneshot::Sender<koru_store_core::Result<()>>,
+    },
     WatchCloud {
         dataset: koru_store_api::cloud_changes::Dataset,
         reply: tokio::sync::oneshot::Sender<koru_store_api::cloud_changes::Subscription>,
@@ -1212,7 +1237,7 @@ async fn run(
     // own listings first (an upgrade must not announce every document as
     // born today), then one more consumer on the same commit feed.
     if let Some(events) = events
-        && let Some(feed) = crate::events_feed::prepare(&root, events)
+        && let Some(feed) = crate::events_feed::prepare(&root, events, &state)
     {
         consumers.push(feed);
     }

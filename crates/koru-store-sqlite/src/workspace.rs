@@ -283,9 +283,16 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[],
         sql: include_str!("../migrations/026_workspace_collaboration_migration.sql"),
     },
+    Migration {
+        to: 14,
+        name: "027_workspace_shared_content_origin_migration.sql",
+        columns: &[],
+        sql: include_str!("../migrations/027_workspace_shared_content_origin_migration.sql"),
+    },
 ];
 
 mod collaboration;
+mod scoped_content;
 
 /// The checksum a checkpoint is verified against.
 ///
@@ -407,6 +414,19 @@ impl SqliteWorkspace {
 }
 
 impl WorkspaceRepo for SqliteWorkspace {
+    fn commit_shared_content(
+        &mut self,
+        commit: &koru_store_core::scoped_content::Commit,
+    ) -> Result<u64> {
+        self.commit_scoped_content(commit)
+    }
+    fn publish_shared_content(
+        &mut self,
+        commit: &koru_store_core::scoped_content::Commit,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_scoped_content(commit, publish)
+    }
     fn shared_activation(
         &self,
     ) -> Result<Option<koru_store_core::collaboration::ActivationReceipt>> {

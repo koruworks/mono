@@ -1204,21 +1204,32 @@ pub async fn cloud_sync_status(
         )
     };
     let sync = cloud_status::state(policy, runtime);
-    let local = provenance.ok().map(|provenance| CloudLocalChange {
-        changed_at: provenance.updated_at.millis(),
-        origin: match provenance.origin {
-            None | Some(UpdateOrigin::Store) => CloudChangeOrigin::Store,
-            Some(UpdateOrigin::LocalClient { .. }) => CloudChangeOrigin::ThisDevice,
-            Some(UpdateOrigin::Cloud { .. }) => CloudChangeOrigin::Cloud,
-            Some(UpdateOrigin::RemoteDevice { .. }) => CloudChangeOrigin::PeerDevice,
-        },
-        device_id: match provenance.origin {
-            Some(UpdateOrigin::RemoteDevice { device_id, .. }) => {
-                Some(uuid::Uuid::from_bytes(device_id).to_string())
-            }
-            _ => None,
-        },
-    });
+    let local = provenance
+        .ok()
+        .filter(|provenance| {
+            !matches!(
+                provenance.origin,
+                Some(UpdateOrigin::SharedContentV1 { .. })
+            )
+        })
+        .map(|provenance| CloudLocalChange {
+            changed_at: provenance.updated_at.millis(),
+            origin: match provenance.origin {
+                None | Some(UpdateOrigin::Store) => CloudChangeOrigin::Store,
+                Some(UpdateOrigin::LocalClient { .. }) => CloudChangeOrigin::ThisDevice,
+                Some(UpdateOrigin::Cloud { .. }) => CloudChangeOrigin::Cloud,
+                Some(UpdateOrigin::RemoteDevice { .. }) => CloudChangeOrigin::PeerDevice,
+                Some(UpdateOrigin::SharedContentV1 { .. }) => {
+                    unreachable!("scoped provenance is not a legacy Cloud status")
+                }
+            },
+            device_id: match provenance.origin {
+                Some(UpdateOrigin::RemoteDevice { device_id, .. }) => {
+                    Some(uuid::Uuid::from_bytes(device_id).to_string())
+                }
+                _ => None,
+            },
+        });
 
     // **The one place** (D256). The blob half arrives with the document half
     // rather than through a second poll: two polls are two moments, and a

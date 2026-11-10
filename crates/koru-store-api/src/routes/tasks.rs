@@ -45,6 +45,8 @@ use crate::state::AppState;
 /// like storage trouble.
 #[derive(Debug)]
 pub enum TaskServiceError {
+    /// Current resource policy refused the derived read.
+    Refused(Code),
     /// The query itself is malformed — an unknown priority token, a due bound
     /// naming neither window, a tag that is not a `TagId`.
     Invalid(String),
@@ -83,6 +85,10 @@ pub async fn query(
         Ok(Ok(response)) => Ok(Json(response)),
         Ok(Err(TaskServiceError::Invalid(why))) => Err(ApiError::new(Code::InvalidRequest, why)),
         Ok(Err(TaskServiceError::Failed(why))) => Err(ApiError::new(Code::StorageFailed, why)),
+        Ok(Err(TaskServiceError::Refused(code))) => Err(ApiError::new(
+            code,
+            "resource unavailable through this interface",
+        )),
         Err(join) => Err(ApiError::new(
             Code::Internal,
             format!("the tasks thread did not finish: {join}"),
@@ -128,6 +134,7 @@ impl TaskServiceError {
     /// caller's mistake, a broken read model is storage — the route's split.
     pub fn into_error(self) -> koru_store_core::errors::Error {
         match self {
+            Self::Refused(code) => koru_store_core::errors::Error::bare(code),
             Self::Invalid(why) => koru_store_core::errors::Error::new(Code::InvalidRequest, why),
             Self::Failed(why) => koru_store_core::errors::Error::new(Code::StorageFailed, why),
         }
