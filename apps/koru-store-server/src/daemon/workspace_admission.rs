@@ -14,7 +14,7 @@ use koru_store_core::admission::workspace::{
     CommitReply, Observation, OutcomeProbe, ResourceFence,
 };
 use koru_store_core::admission::{Change, Coordinator, Digest, Outcome, Request, Status, Target};
-use koru_store_core::collaboration::{Actor, FactBody, Generation, SignedFact};
+use koru_store_core::collaboration::{Actor, FactBody, SignedFact};
 use koru_store_core::service::{AdmissionPreparation, Preflight};
 use koru_store_core::{Code, Error, Result, Timestamp, WorkspaceId};
 use std::{future::Future, pin::Pin, sync::Arc};
