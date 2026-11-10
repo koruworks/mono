@@ -34,6 +34,8 @@ pub(crate) async fn serve(
                 actor,
                 reply,
             } => {
+                #[cfg(test)]
+                super::workspace_admission::IN_WORKER_TURN.set(true);
                 let result = (|| {
                     let authority = state
                         .admission_authority()
@@ -44,6 +46,18 @@ pub(crate) async fn serve(
                         .map_err(|_| Error::bare(Code::Internal))?;
                     super::admission::run(&mut store, command, &actor, authority.as_ref())
                 })();
+                #[cfg(test)]
+                super::workspace_admission::IN_WORKER_TURN.set(false);
+                let _ = reply.send(result);
+            }
+            WorkerCommand::WorkspaceAdmission {
+                command,
+                actor,
+                evidence,
+                reply,
+            } => {
+                let result =
+                    super::workspace_admission::run(&state, command, &actor, evidence.as_ref());
                 let _ = reply.send(result);
             }
             WorkerCommand::CommitSharedContent {

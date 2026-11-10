@@ -46,6 +46,7 @@ pub mod blob_sync;
 pub mod cloud_driver;
 pub mod cloud_sync;
 mod dispatch;
+pub mod workspace_admission;
 
 #[cfg(test)]
 pub(crate) fn search_for_test(
@@ -405,6 +406,12 @@ enum WorkerCommand {
         command: admission::Command,
         actor: koru_store_core::collaboration::Actor,
         reply: tokio::sync::oneshot::Sender<koru_store_core::Result<admission::Reply>>,
+    },
+    WorkspaceAdmission {
+        command: workspace_admission::Command,
+        actor: koru_store_core::collaboration::Actor,
+        evidence: Arc<dyn koru_store_core::admission::workspace::CurrentEvidence>,
+        reply: tokio::sync::oneshot::Sender<koru_store_core::Result<workspace_admission::Reply>>,
     },
     CommitSharedContent {
         target: koru_store_core::scoped_content::Target,
