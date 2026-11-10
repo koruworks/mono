@@ -15,7 +15,7 @@ use koru_store_core::admission::workspace::{
 };
 use koru_store_core::admission::{Change, Coordinator, Digest, Outcome, Request, Status, Target};
 use koru_store_core::collaboration::{Actor, FactBody, Generation, SignedFact};
-use koru_store_core::service::AdmissionPreparation;
+use koru_store_core::service::{AdmissionPreparation, Preflight};
 use koru_store_core::{Code, Error, Result, Timestamp, WorkspaceId};
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -46,7 +46,7 @@ pub enum Command {
 
 pub enum Reply {
     Outcome(Option<Outcome>),
-    Preflight(Option<Generation>),
+    Preflight(Preflight),
     Prepared(AdmissionPreparation),
     Committed(CommitReply),
     Probe(OutcomeProbe),
@@ -233,12 +233,12 @@ impl WorkspaceOwner {
     /// Before any reservation: an exact claimant already active returns its
     /// generation, and nothing is reserved. Cannot eliminate the race after
     /// Reserve; the resource transaction closes that slot (Q24).
-    pub async fn preflight(&self, request: &Request, actor: &Actor) -> Result<Option<Generation>> {
+    pub async fn preflight(&self, request: &Request, actor: &Actor) -> Result<Preflight> {
         match self
             .turn(Command::Preflight(request.clone()), actor)
             .await?
         {
-            Reply::Preflight(member) => Ok(member),
+            Reply::Preflight(preflight) => Ok(preflight),
             _ => Err(Error::bare(Code::Internal)),
         }
     }
@@ -350,6 +350,29 @@ pub struct Drained {
 }
 
 impl ResourceOwner for WorkspaceOwner {
+    fn before_reserve<'a>(
+        &'a self,
+        request: &'a Request,
+        actor: &'a Actor,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            if !matches!(request.invitation.target, Target::Workspace(_)) {
+                return Err(Error::bare(Code::Forbidden));
+            }
+            // A designation this fence never activated can never be written
+            // for, not even as an expiry closure: reserve nothing.
+            if self.preflight(request, actor).await?.designation
+                == koru_store_core::admission::workspace::DesignationStanding::Unknown
+            {
+                return Err(Error::new(
+                    Code::Forbidden,
+                    "the invitation names no authority this resource has activated",
+                ));
+            }
+            Ok(())
+        })
+    }
+
     fn admit_or_replay<'a>(
         &'a self,
         request: &'a Request,

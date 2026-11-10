@@ -127,6 +127,10 @@ impl StoreWorkerClient {
         expected: Coordinator,
         owner: &dyn ResourceOwner,
     ) -> std::result::Result<Result<Resolution>, WorkerError> {
+        // Resource-owned refusals that must reserve nothing at all.
+        if let Err(error) = owner.before_reserve(&request, &actor).await {
+            return Ok(Err(error));
+        }
         let reserved = match self
             .admission(
                 Command::Reserve {
@@ -236,6 +240,14 @@ pub trait ResourceOwner: Send + Sync {
         actor: &'a Actor,
         coordinator: &'a Coordinator,
     ) -> Pin<Box<dyn Future<Output = Result<ResourceReply>> + Send + 'a>>;
+    /// Refuse before any reservation when no commit could ever close the slot.
+    fn before_reserve<'a>(
+        &'a self,
+        _request: &'a Request,
+        _actor: &'a Actor,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async { Ok(()) })
+    }
     /// A local committed-read observation of a durable outcome, taken outside
     /// every Store turn. Owners without one leave the host's own verification.
     fn observe<'a>(

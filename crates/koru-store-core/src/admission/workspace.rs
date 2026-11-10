@@ -324,63 +324,77 @@ impl CurrentEvidence for Unavailable {
 /// Reusable conformance check for a [`CurrentEvidence`] provider. `revoke`
 /// must revoke `actor` through the provider's real revocation path. The check
 /// blocks an effect, revokes from another thread, and fails if revocation
-/// returns before the effect drains, if `now_ms` blocks under the guard, or if
-/// the revoked actor is still admitted afterwards. Blocking only in the effect
-/// and in `revoke`; nothing here touches a Store.
+/// returns before the effect drains, if `now_ms` blocks or fails under the
+/// guard, if either side never finishes, or if the revoked actor is still
+/// admitted afterwards. Nothing here touches a Store.
+///
+/// Every wait is bounded and the effect and revocation run on DETACHED
+/// threads, so a deadlocked provider makes the check return a failure rather
+/// than hang. A thread stuck inside such a provider is deliberately leaked:
+/// acceptable in a conformance check, never in production code.
 pub fn conformance(
-    provider: &dyn CurrentEvidence,
+    provider: std::sync::Arc<dyn CurrentEvidence>,
     target: Target,
-    actor: &Actor,
-    revoke: &(dyn Fn() + Sync),
+    actor: Actor,
+    revoke: std::sync::Arc<dyn Fn() + Send + Sync>,
 ) -> std::result::Result<(), &'static str> {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::channel;
     use std::time::Duration;
-    let revoked = AtomicBool::new(false);
+    const BOUND: Duration = Duration::from_secs(5);
     let (entered, entered_rx) = channel();
     let (release, release_rx) = channel::<()>();
-    let revoked = &revoked;
-    std::thread::scope(|scope| {
-        let effect = scope.spawn(move || {
-            provider.with_batch(target, &[(Standing::Claimant, actor)], &mut || {
+    let (finished, finished_rx) = channel();
+    {
+        let provider = provider.clone();
+        let actor = actor.clone();
+        std::thread::spawn(move || {
+            let result = provider.with_batch(target, &[(Standing::Claimant, &actor)], &mut || {
                 let _ = entered.send(provider.now_ms().is_ok());
-                let _ = release_rx.recv_timeout(Duration::from_secs(10));
+                let _ = release_rx.recv_timeout(Duration::from_secs(30));
                 Ok(())
-            })
+            });
+            let _ = finished.send(result.is_ok());
         });
-        let fail = |message| {
+    }
+    match entered_rx.recv_timeout(BOUND) {
+        Ok(true) => {}
+        Ok(false) => {
             let _ = release.send(());
-            Err(message)
-        };
-        match entered_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(true) => {}
-            Ok(false) => return fail("now_ms failed under the guard"),
-            Err(_) => return fail("the effect never ran, or now_ms blocked under the guard"),
+            return Err("now_ms failed under the guard");
         }
-        let revoker = scope.spawn(move || {
-            revoke();
-            revoked.store(true, Ordering::SeqCst);
-        });
-        std::thread::sleep(Duration::from_millis(200));
-        if revoked.load(Ordering::SeqCst) {
-            return fail("revocation returned while an admitted effect was running");
-        }
+        Err(_) => return Err("the effect never ran, or now_ms blocked under the guard"),
+    }
+    let (revoked, revoked_rx) = channel();
+    std::thread::spawn(move || {
+        revoke();
+        let _ = revoked.send(());
+    });
+    // Revocation must still be waiting while the admitted effect runs.
+    if revoked_rx.recv_timeout(Duration::from_millis(200)).is_ok() {
         let _ = release.send(());
-        if !matches!(effect.join(), Ok(Ok(()))) {
-            return Err("the admitted effect did not complete");
-        }
-        let _ = revoker.join();
-        if !revoked.load(Ordering::SeqCst) {
-            return Err("revocation never completed");
-        }
-        if provider
-            .with_batch(target, &[(Standing::Claimant, actor)], &mut || Ok(()))
-            .is_ok()
-        {
-            return Err("a revoked actor is still admitted");
-        }
-        Ok(())
-    })
+        return Err("revocation returned while an admitted effect was running");
+    }
+    let _ = release.send(());
+    match finished_rx.recv_timeout(BOUND) {
+        Ok(true) => {}
+        Ok(false) => return Err("the admitted effect did not complete"),
+        Err(_) => return Err("the admitted effect never returned"),
+    }
+    if revoked_rx.recv_timeout(BOUND).is_err() {
+        return Err("revocation never completed");
+    }
+    let (after, after_rx) = channel();
+    std::thread::spawn(move || {
+        let admitted = provider
+            .with_batch(target, &[(Standing::Claimant, &actor)], &mut || Ok(()))
+            .is_ok();
+        let _ = after.send(admitted);
+    });
+    match after_rx.recv_timeout(BOUND) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err("a revoked actor is still admitted"),
+        Err(_) => Err("the provider blocked after revocation"),
+    }
 }
 
 /// The Backend's raw read of one retained result over its own

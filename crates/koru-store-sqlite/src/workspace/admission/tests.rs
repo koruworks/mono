@@ -19,12 +19,26 @@ use std::sync::{Arc, Mutex};
 /// instead of the shared cache, so a second connection's writer makes this
 /// one genuinely WAIT on its busy timeout (the shared cache fails at once).
 struct Memory(koru_sqlite::MemoryName, bool);
+
+/// The memdb busy handler: the first BUSY of a wait hands the held-writer
+/// test its release signal, then the waiter keeps retrying until the lock is
+/// free. Deterministic: the holder releases only once a wait really began.
+static MEMDB_RELEASE: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
+static MEMDB_BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn memdb_busy(attempt: i32) -> bool {
+    MEMDB_BUSY.fetch_add(1, Ordering::SeqCst);
+    if let Some(release) = MEMDB_RELEASE.lock().unwrap().take() {
+        let _ = release.send(());
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    attempt < 1_000_000
+}
 impl Memory {
     fn connect(&self) -> Result<Connection> {
         if !self.1 {
             return koru_sqlite::open_memory(&self.0).map_err(sql_failed);
         }
-        let connection = Connection::open_with_flags(
+        let mut connection = Connection::open_with_flags(
             format!("file:{}?vfs=memdb", self.0.as_str()),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
                 | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
@@ -33,6 +47,9 @@ impl Memory {
         .map_err(sql_failed)?;
         koru_sqlite::configure("store", &connection)
             .map_err(|error| Error::new(Code::StorageFailed, error.to_string()))?;
+        connection
+            .busy_handler(Some(memdb_busy))
+            .map_err(sql_failed)?;
         Ok(connection)
     }
 }
@@ -939,10 +956,13 @@ fn wrong_signer_claimant_effect_digest_and_target_create_nothing() {
         signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
         body,
     };
-    assert!(!matches!(
-        f.commit(&request, &claimant, Some(&forged)),
-        Ok(CommitReply::Outcome(_))
-    ));
+    // Same cut, different body: refused outright, never retried as stale.
+    assert_eq!(
+        f.commit(&request, &claimant, Some(&forged))
+            .unwrap_err()
+            .code(),
+        Code::Forbidden
+    );
     assert_eq!(f.count("admission_results"), 0);
     assert_eq!(f.count("admission_outbox"), 0);
     assert!(f.store_projection().active_role(claimant.profile).is_none());
@@ -1629,10 +1649,14 @@ fn authority_time_is_sampled_after_the_writer_lock_including_a_waited_one() {
         body,
     };
     // Another connection takes the writer right before this commit's BEGIN
-    // IMMEDIATE, after every pre-transaction check, and holds it while the
-    // deadline passes.
+    // IMMEDIATE, after every pre-transaction check. It releases only when the
+    // waiting connection's busy handler has run, which proves the wait, and
+    // the deadline passes during that wait. No wall-clock margin is involved.
     let name = f.name.clone();
     let clock = f.evidence.clone();
+    let (release, released) = std::sync::mpsc::channel();
+    *MEMDB_RELEASE.lock().unwrap() = Some(release);
+    let busy_before = MEMDB_BUSY.load(Ordering::SeqCst);
     let holder: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
     let handle = holder.clone();
     BEFORE_ADMISSION_LOCK.with(|slot| {
@@ -1640,23 +1664,24 @@ fn authority_time_is_sampled_after_the_writer_lock_including_a_waited_one() {
             let writer = Memory(name, true).connect().unwrap();
             writer.execute_batch("BEGIN IMMEDIATE").unwrap();
             *handle.lock().unwrap() = Some(std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(400));
+                released
+                    .recv_timeout(std::time::Duration::from_secs(120))
+                    .expect("the commit never waited for the writer");
                 clock.now.store(EXPIRES + 1, Ordering::SeqCst);
                 writer.execute_batch("COMMIT").unwrap();
             }));
         }))
     });
-    let started = std::time::Instant::now();
     let governance = f.governance_rows();
     let reply = f.commit(&request, &claimant, Some(&signed)).unwrap();
     holder.lock().unwrap().take().unwrap().join().unwrap();
-    let CommitReply::Outcome(closed) = reply else {
-        panic!("decided: {reply:?}, after {:?}", started.elapsed())
-    };
     assert!(
-        started.elapsed() >= std::time::Duration::from_millis(300),
+        MEMDB_BUSY.load(Ordering::SeqCst) > busy_before,
         "the commit really waited for the other writer"
     );
+    let CommitReply::Outcome(closed) = reply else {
+        panic!("decided: {reply:?}")
+    };
     assert_eq!(closed.terminal, journal::Terminal::Closed);
     assert_eq!(closed.decided_at_ms, EXPIRES + 1);
     assert_eq!(reason(&f.result(&request).unwrap()), Some(Closure::Expired));

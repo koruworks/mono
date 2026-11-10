@@ -27,6 +27,16 @@ pub enum AdmissionPreparation {
     Deferred(Deferral),
 }
 
+/// Read-only answers before any reservation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Preflight {
+    /// The exact claimant's active membership generation, if any.
+    pub member: Option<Generation>,
+    /// How this fence sees the invitation's designation. Unknown means no
+    /// commit could ever write for it, so nothing may be reserved.
+    pub designation: DesignationStanding,
+}
+
 /// Every input of the final decision, derived from one governance cut.
 struct Assessment {
     workspace: WorkspaceId,
@@ -120,7 +130,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         claimant: &Actor,
         authority: &dyn Authority,
         admission_authority: &dyn admission::Authority,
-    ) -> Result<Option<Generation>> {
+    ) -> Result<Preflight> {
         let workspace = workspace_of(request)?;
         if request.claimant != claimant.profile {
             return Err(admission::refused());
@@ -128,11 +138,34 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         admission_authority.verify_request(request)?;
         let (held, _) = self.invitation_governance(workspace, authority)?;
         let projection = held.project(authority)?;
-        Ok(projection
+        let member = projection
             .members
             .get(&claimant.profile)
             .filter(|member| member.2.is_some())
-            .map(|member| member.0))
+            .map(|member| member.0);
+        // The exact retained definition this request names, and how this
+        // fence's own history sees its designation. Unknown can never write,
+        // not even an expiry closure, so it must refuse before Reserve.
+        let state = projection
+            .invitations
+            .get(&request.invitation.instance)
+            .ok_or_else(admission::refused)?;
+        let mut matching = Vec::new();
+        for issued in &state.issued {
+            if request_matches(request, workspace, issued.fact, &issued.policy)? {
+                matching.push(issued.policy.redeemer);
+            }
+        }
+        let [designation] = matching.as_slice() else {
+            return Err(admission::refused());
+        };
+        let designation = self
+            .admission_repo(workspace)?
+            .admission_designation(designation)?;
+        Ok(Preflight {
+            member,
+            designation,
+        })
     }
 
     fn assess(
@@ -335,8 +368,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             signed,
         ) {
             (Some(body), Some(fact)) => {
-                // A changed cut changes the body: retry preparation.
                 if fact.body != body {
+                    // Equal causal heads mean the same fact set, so the cut
+                    // did not move: the signer signed something else, which
+                    // is refused outright. Only a moved cut retries.
+                    if fact.body.dependencies == body.dependencies {
+                        return Err(Error::new(
+                            Code::Forbidden,
+                            "the signed admission differs from the prepared one",
+                        ));
+                    }
                     return Ok(CommitReply::Deferred(Deferral::StaleCut));
                 }
                 let candidate = assessment.held.with_fact(fact, authority)?;

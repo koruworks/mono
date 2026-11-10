@@ -223,13 +223,18 @@ fn conformance_rejects_a_provider_that_drops_its_guard_before_the_effect() {
     };
     let target = Target::Workspace(WorkspaceId::new());
     for hold in [false, true] {
-        let provider = Racy {
+        let provider = std::sync::Arc::new(Racy {
             revoked: std::sync::RwLock::new(vec![]),
             hold,
-        };
-        let result = conformance(&provider, target, &actor, &|| {
-            provider.revoked.write().unwrap().push(actor.device)
         });
+        let revoking = provider.clone();
+        let device = actor.device;
+        let result = conformance(
+            provider,
+            target,
+            actor.clone(),
+            std::sync::Arc::new(move || revoking.revoked.write().unwrap().push(device)),
+        );
         if hold {
             assert_eq!(result, Ok(()));
         } else {
@@ -239,4 +244,48 @@ fn conformance_rejects_a_provider_that_drops_its_guard_before_the_effect() {
             );
         }
     }
+}
+
+/// `now_ms` re-takes the same non-reentrant lock `with_batch` holds through
+/// the effect: a deadlocked provider. The check must RETURN a failure.
+struct Reentrant {
+    lock: std::sync::Mutex<Vec<[u8; 16]>>,
+}
+impl CurrentEvidence for Reentrant {
+    fn with_batch(
+        &self,
+        _: Target,
+        _: &[(Standing, &Actor)],
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let _held = self.lock.lock().unwrap();
+        effect()
+    }
+    fn now_ms(&self) -> Result<i64> {
+        Ok(self.lock.lock().unwrap().len() as i64)
+    }
+}
+
+#[test]
+fn conformance_returns_a_failure_when_now_ms_deadlocks_under_the_guard() {
+    let provider = std::sync::Arc::new(Reentrant {
+        lock: std::sync::Mutex::new(vec![]),
+    });
+    let started = std::time::Instant::now();
+    let result = conformance(
+        provider,
+        Target::Workspace(WorkspaceId::new()),
+        Actor {
+            profile: ProfileId::new(),
+            device: [8; 16],
+            binding: crate::collaboration::BindingEvidenceId([8; 32]),
+        },
+        std::sync::Arc::new(|| {}),
+    );
+    assert_eq!(
+        result,
+        Err("the effect never ran, or now_ms blocked under the guard")
+    );
+    // Bounded: it returned instead of joining the leaked, stuck thread.
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
 }

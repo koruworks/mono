@@ -99,7 +99,7 @@ pub use root_lifecycle::{
 pub use root_repair::{
     BootstrapRepair, K_BOOTSTRAP_REPAIR_PREFIX, RepairedWorkspace, bootstrap_repair_key,
 };
-pub use workspace_admission::AdmissionPreparation;
+pub use workspace_admission::{AdmissionPreparation, Preflight};
 mod profile_projection;
 pub use preparation::{CreateProfileWithWorkspace, CreatedProfile, FirstWorkspace};
 mod profile_identity;

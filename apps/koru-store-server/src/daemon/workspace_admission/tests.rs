@@ -616,7 +616,7 @@ async fn preflight_active_member_reserves_nothing() {
     f.apply(&grant);
     let request = f.request(&policy, fact, claimant.profile);
     assert_eq!(
-        f.owner.preflight(&request, &claimant).await.unwrap(),
+        f.owner.preflight(&request, &claimant).await.unwrap().member,
         Some(Generation::Granted(grant.id().unwrap()))
     );
     assert!(f.claim(&request).is_none(), "no reservation was made");
@@ -1076,12 +1076,13 @@ async fn the_test_evidence_provider_passes_the_batch_fence_conformance_check() {
     let device = actor(ProfileId::new(), 61);
     let evidence = f.evidence.clone();
     let revoke_target = device.clone();
+    let revoking = evidence.clone();
     let result = tokio::task::spawn_blocking(move || {
         koru_store_core::admission::workspace::conformance(
-            evidence.as_ref(),
+            evidence,
             Target::Workspace(WorkspaceId::new()),
-            &device,
-            &|| evidence.revoke(&revoke_target),
+            device,
+            Arc::new(move || revoking.revoke(&revoke_target)),
         )
     })
     .await
@@ -1124,4 +1125,49 @@ async fn issuer_revocation_racing_the_effect_is_either_before_it_or_after_it() {
     let next = f.request(&policy, fact, second.profile);
     assert!(f.resolve(&next, &second).await.is_err());
     assert!(f.projection().active_role(second.profile).is_none());
+}
+
+#[tokio::test]
+async fn a_never_activated_designation_reserves_nothing_and_consumes_nothing() {
+    let f = fixture().await;
+    for generation in [1, 7] {
+        let policy = InvitationPolicy {
+            instance: AdmissionInvitationId::new(),
+            mode: Mode::OneOff,
+            role: Role::Editor,
+            disclosure: Disclosure {
+                history: true,
+                trash: true,
+            },
+            expires_at_ms: EXPIRES,
+            secret_digest: [3; 32],
+            // Generation 1 with a transfer this fence never activated, and a
+            // future generation 7: neither is this resource's authority.
+            redeemer: Designation {
+                generation,
+                transfer: AdmissionTransferId::new(),
+            },
+        };
+        let issue = f.sign(
+            &f.issuer,
+            &f.projection().order,
+            Action::Issue(policy.clone()),
+        );
+        f.apply(&issue);
+        let claimant = actor(ProfileId::new(), 11);
+        let request = f.request(&policy, issue.id().unwrap(), claimant.profile);
+        let calls = f.signer.calls.load(Ordering::SeqCst);
+        assert_eq!(
+            f.resolve(&request, &claimant).await.unwrap_err().code(),
+            Code::Forbidden
+        );
+        assert!(f.claim(&request).is_none(), "nothing reserved");
+        assert_eq!(f.signer.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(f.pending_outbox().await, 0);
+        // Not even at expiry does a reservation appear.
+        f.evidence.now.store(EXPIRES, Ordering::SeqCst);
+        assert!(f.resolve(&request, &claimant).await.is_err());
+        assert!(f.claim(&request).is_none());
+        f.evidence.now.store(EXPIRES - 5_000, Ordering::SeqCst);
+    }
 }

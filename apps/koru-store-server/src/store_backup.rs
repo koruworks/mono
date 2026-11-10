@@ -245,23 +245,7 @@ pub fn restore(root: &Path, source: &Path) -> Result<Option<PathBuf>> {
     // restored root is published; retained claims/results remain untouched.
     staged_catalog.admission_fence_recovery()?;
     drop(staged_catalog);
-    let workspace_root = staged.join("workspaces");
-    if let Ok(entries) = fs::read_dir(&workspace_root) {
-        for entry in entries.flatten().filter(|entry| entry.path().is_dir()) {
-            let database = entry
-                .path()
-                .join(koru_store_sqlite::backend::WORKSPACE_FILE);
-            if database.exists() {
-                // Q7: a copied workspace admission fence must start inactive
-                // before anything restored is published. The recovery write
-                // is checkpointed into the main file before the rename, so no
-                // staged -wal can carry the un-fenced row past it.
-                let mut repo = koru_store_sqlite::SqliteWorkspace::open(&database)?;
-                repo.admission_fence_recovery()?;
-                drop(repo);
-            }
-        }
-    }
+    fence_staged_workspaces(&staged.join("workspaces"))?;
 
     let previous = root.exists().then(|| {
         parent.join(format!(
@@ -366,6 +350,39 @@ fn stamp(millis: i64) -> String {
     // Stable, sortable and filesystem-safe without pulling a calendar into the
     // daemon. Milliseconds also avoid two backups naming one file.
     millis.to_string()
+}
+
+/// Q7: every copied workspace admission fence starts inactive before anything
+/// restored is published. Fail closed: only an absent directory (a backup with
+/// no workspaces) is skipped; any other directory or entry error aborts the
+/// restore before the rename, rather than publishing a fence still active.
+/// Each recovery write is checkpointed into the main file, so no staged -wal
+/// can carry the un-fenced row past the rename.
+fn fence_staged_workspaces(workspace_root: &Path) -> Result<()> {
+    let entries = match fs::read_dir(workspace_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(failed("read restored workspaces", error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| failed("read restored workspace entry", error))?;
+        let path = entry.path();
+        let metadata = fs::metadata(&path)
+            .map_err(|error| failed("inspect restored workspace entry", error))?;
+        if !metadata.is_dir() {
+            continue;
+        }
+        let database = path.join(koru_store_sqlite::backend::WORKSPACE_FILE);
+        let present = database
+            .try_exists()
+            .map_err(|error| failed("inspect restored workspace database", error))?;
+        if present {
+            let mut repo = koru_store_sqlite::SqliteWorkspace::open(&database)?;
+            repo.admission_fence_recovery()?;
+            drop(repo);
+        }
+    }
+    Ok(())
 }
 
 fn failed(context: &str, error: impl std::fmt::Display) -> Error {
@@ -486,7 +503,10 @@ mod tests {
 
         // Q7: a supported restore never resumes a copied active workspace
         // admission fence, and leaves no staged -wal holding the old row.
+        // File-backed, so ignored by default as TESTING.md asks; run with
+        // `cargo test -p koru-store-server --lib store_backup -- --ignored`.
         #[test]
+        #[ignore = "file-backed: creates temporary directories"]
         fn restore_starts_a_copied_workspace_admission_fence_inactive() {
             let source = tempfile::tempdir().unwrap();
             let archive_dir = tempfile::tempdir().unwrap();
@@ -582,6 +602,20 @@ mod tests {
                     )
                     .is_err()
             );
+        }
+
+        // Fail closed: a staged workspaces path that cannot be listed aborts
+        // the restore instead of skipping every fence. File-backed (a real
+        // filesystem error is the thing under test), so ignored by default.
+        #[test]
+        #[ignore = "file-backed: creates temporary directories"]
+        fn an_unreadable_staged_workspaces_directory_fails_the_restore() {
+            let staged = tempfile::tempdir().unwrap();
+            let not_a_directory = staged.path().join("workspaces");
+            std::fs::write(&not_a_directory, b"not a directory").unwrap();
+            assert!(super::super::fence_staged_workspaces(&not_a_directory).is_err());
+            let missing = staged.path().join("absent");
+            assert!(super::super::fence_staged_workspaces(&missing).is_ok());
         }
     }
 }
