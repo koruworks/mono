@@ -219,15 +219,18 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     dependencies: BTreeSet::new(),
                 },
                 (_, Some(signer)) => {
-                    // A current member allowed to manage invitations, never
-                    // the claimant; the reducer also enforces its Grant rule.
+                    // A current member that may give the offered role (an
+                    // Owner, or an Admin for Editor and Viewer), never the
+                    // claimant; the reducer enforces the same rule on the Grant.
                     let (signer_generation, _, signer_role) = projection
                         .members
                         .get(&signer.profile)
                         .copied()
                         .ok_or_else(admission::refused)?;
                     if signer.profile == request.claimant
-                        || !signer_role.is_some_and(crate::collaboration::can_manage_invitations)
+                        || !signer_role.is_some_and(|role| {
+                            crate::collaboration::can_offer_role(role, issued.policy.role)
+                        })
                     {
                         return Err(admission::refused());
                     }

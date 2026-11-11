@@ -219,7 +219,7 @@ struct Fixture {
     workspace: WorkspaceId,
     genesis: SignedGenesis,
     owner_actor: Actor,
-    /// A second Owner who issues: the issuer and the signer are distinct.
+    /// An Admin who issues: the issuer and the signer are distinct.
     issuer: Actor,
     custodian: Actor,
     host: Arc<Host>,
@@ -396,7 +396,7 @@ async fn fixture() -> Fixture {
         Action::Grant {
             target: f.issuer.profile,
             expected: None,
-            role: Role::Owner,
+            role: Role::Admin,
         },
     );
     f.apply(&grant);

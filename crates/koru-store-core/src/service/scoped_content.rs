@@ -3,7 +3,7 @@
 //! Internal scoped path. Legacy paths stay refused; no shared bytes enter
 //! unfiltered rooms, generic exports, or the ordinary commit notification drain.
 use super::*;
-use crate::collaboration::{Authority, ResourceDescriptor, ResourceKind, Role};
+use crate::collaboration::{Authority, ResourceDescriptor, ResourceKind, can_write_content};
 use crate::scoped_content::{Ceiling, Commit, ContentBatch, Context, Delivery, Snapshot, Target};
 
 impl<C: Catalog, B: Backend> Store<C, B> {
@@ -36,9 +36,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .members
             .get(&context.actor.profile)
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        // Any active member reads; writers are Editor, Admin and Owner.
         if *generation != context.generation
             || role.is_none()
-            || (write && !matches!(role, Some(Role::Owner | Role::Editor)))
+            || (write && !role.is_some_and(can_write_content))
         {
             return Err(Error::bare(Code::Forbidden));
         }

@@ -183,8 +183,8 @@ fn appearance_requires_owner_and_does_not_change_membership_predecessor() {
 }
 
 #[test]
-fn late_removal_checks_current_authority_and_regrant_keeps_generation() {
-    let g = genesis();
+fn late_removal_draws_the_line_and_regrant_keeps_generation() {
+    let g = sealed(genesis(), true);
     let grant = fact(
         &g,
         actor(1),
@@ -193,16 +193,21 @@ fn late_removal_checks_current_authority_and_regrant_keeps_generation() {
         Action::Grant {
             target: actor(2).profile,
             expected: None,
-            role: Role::Owner,
+            role: Role::Admin,
         },
     );
     let gid = grant.id().unwrap();
-    let rename = fact(
+    // The Admin's grant the Owner's removing device had not seen.
+    let concurrent = fact(
         &g,
         actor(2),
         Generation::Granted(gid),
         &[gid],
-        Action::SetAppearance(appearance("Concurrent")),
+        Action::Grant {
+            target: actor(3).profile,
+            expected: None,
+            role: Role::Editor,
+        },
     );
     let remove = fact(
         &g,
@@ -229,32 +234,34 @@ fn late_removal_checks_current_authority_and_regrant_keeps_generation() {
                 generation: Generation::Granted(gid),
                 predecessor: Some(rid),
             }),
-            role: Role::Owner,
+            role: Role::Admin,
         },
     );
     let mut unit = Governance::create(&g, 7, &Evidence).unwrap();
-    for f in [&grant, &rename] {
+    for f in [&grant, &concurrent] {
         unit = unit.with_fact(f, &Evidence).unwrap();
     }
     assert_eq!(
-        unit.project(&Evidence).unwrap().appearance.name,
-        "Concurrent"
+        unit.project(&Evidence)
+            .unwrap()
+            .active_role(actor(3).profile),
+        Some(Role::Editor)
     );
     for f in [&remove, &regrant] {
         unit = unit.with_fact(f, &Evidence).unwrap();
     }
     let result = unit.project(&Evidence).unwrap();
-    assert_eq!(result.appearance.name, "Original");
-    assert!(matches!(
-        result.outcomes[&rename.id().unwrap()],
-        Outcome::RejectedAtProjection(_)
-    ));
+    assert_eq!(result.active_role(actor(3).profile), None);
+    assert_eq!(
+        result.outcomes[&concurrent.id().unwrap()],
+        Outcome::RejectedAtProjection(koru_collab_governance::Refusal::OutsideRemovalLine)
+    );
     assert_eq!(
         result.members[&actor(2).profile].0,
         Generation::Granted(regrant.id().unwrap())
     );
     let mut reverse = Governance::create(&g, 8, &Evidence).unwrap();
-    for f in [&regrant, &remove, &rename, &grant] {
+    for f in [&regrant, &remove, &concurrent, &grant] {
         reverse = reverse.with_fact(f, &Evidence).unwrap();
     }
     let other = reverse.project(&Evidence).unwrap();
@@ -274,10 +281,12 @@ fn concurrent_appearance_order_and_causal_removal_are_deterministic() {
         Action::Grant {
             target: actor(2).profile,
             expected: None,
-            role: Role::Owner,
+            role: Role::Editor,
         },
     );
     let gid = grant.id().unwrap();
+    // Two of the Owner's devices rename concurrently; an Editor's rename
+    // never applies.
     let a = fact(
         &g,
         actor(1),
@@ -287,16 +296,23 @@ fn concurrent_appearance_order_and_causal_removal_are_deterministic() {
     );
     let b = fact(
         &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::SetAppearance(appearance("Second")),
+    );
+    let editor = fact(
+        &g,
         actor(2),
         Generation::Granted(gid),
         &[gid],
-        Action::SetAppearance(appearance("Second")),
+        Action::SetAppearance(appearance("Editor")),
     );
     let remove = fact(
         &g,
         actor(1),
         Generation::Initial,
-        &[a.id().unwrap(), b.id().unwrap()],
+        &[a.id().unwrap(), b.id().unwrap(), editor.id().unwrap()],
         Action::Remove {
             target: actor(2).profile,
             expected: Expected {
@@ -310,7 +326,10 @@ fn concurrent_appearance_order_and_causal_removal_are_deterministic() {
     } else {
         "Second"
     };
-    for order in [[&grant, &a, &b, &remove], [&remove, &b, &a, &grant]] {
+    for order in [
+        [&grant, &a, &b, &editor, &remove],
+        [&remove, &editor, &b, &a, &grant],
+    ] {
         let mut unit = Governance::create(&g, 7, &Evidence).unwrap();
         for f in order {
             unit = unit.with_fact(f, &Evidence).unwrap();
@@ -720,10 +739,11 @@ fn issuer_eligibility_and_conflicts_project_through_the_store_domain() {
         Action::Grant {
             target: actor(2).profile,
             expected: None,
-            role: Role::Owner,
+            role: Role::Admin,
         },
     );
     let gid = grant.id().unwrap();
+    // An Admin issues an Editor invitation.
     let issue = fact(
         &g,
         actor(2),
@@ -753,7 +773,7 @@ fn issuer_eligibility_and_conflicts_project_through_the_store_domain() {
             .unwrap()
             .redeemable(policy(40).instance)
             .unwrap_err(),
-        koru_collab_governance::Refusal::OwnerRequired
+        koru_collab_governance::Refusal::NotPermitted
     );
     let promote = fact(
         &g,
@@ -766,7 +786,7 @@ fn issuer_eligibility_and_conflicts_project_through_the_store_domain() {
                 generation: Generation::Granted(gid),
                 predecessor: Some(demote.id().unwrap()),
             },
-            role: Role::Owner,
+            role: Role::Admin,
         },
     );
     unit = unit.with_fact(&promote, &Evidence).unwrap();
@@ -830,7 +850,12 @@ fn formats_one_and_two_stay_readable_but_cannot_carry_invitation_policy() {
                 invitation: policy(50).instance,
             },
         );
-        for f in [&issue, &cancel] {
+        // Admin and ownership transfer are format 3 only as well.
+        let format_three: Vec<_> = format_three_actions()
+            .into_iter()
+            .map(|action| fact(&g, actor(1), Generation::Initial, &[], action))
+            .collect();
+        for f in [&issue, &cancel].into_iter().chain(&format_three) {
             assert!(unit.with_fact(f, &Evidence).is_err());
             // Raw history carrying the fact refuses the whole unit.
             let doc = raw(&unit);
@@ -881,5 +906,249 @@ fn header_rewrite_or_replacement_genesis_cannot_upgrade_or_downgrade_a_unit() {
             assert!(Governance::from_snapshot(&bytes, &receipt(held), &Evidence).is_err());
             assert!(Governance::from_snapshot(&bytes, &receipt(other), &Evidence).is_err());
         }
+    }
+}
+
+/// One of each action that only governance format 3 carries.
+fn format_three_actions() -> Vec<Action> {
+    vec![
+        Action::Grant {
+            target: actor(2).profile,
+            expected: None,
+            role: Role::Admin,
+        },
+        Action::SetRole {
+            target: actor(2).profile,
+            expected: Expected {
+                generation: Generation::Initial,
+                predecessor: None,
+            },
+            role: Role::Admin,
+        },
+        Action::OfferOwnership {
+            target: actor(2).profile,
+            generation: Generation::Initial,
+        },
+        Action::AcceptOwnership {
+            offer: FactId([7; 32]),
+        },
+        Action::WithdrawOwnership {
+            offer: FactId([7; 32]),
+        },
+        Action::YieldOwnership,
+    ]
+}
+
+#[test]
+fn admin_and_transfer_actions_have_fixed_tagged_encodings() {
+    // Regression fingerprints of this codec. The actions are tagged enum
+    // variants under the unchanged fact domain, so no earlier fact's bytes
+    // move; the legacy and v3 vectors above stay byte-for-byte as they were.
+    let sevens = format!("[{}]", ["7"; 32].join(","));
+    let expected = [
+        r#"{"Grant":{"target":"00000000-0000-0000-0000-000000000002","expected":null,"role":"Admin"}}"#.to_string(),
+        r#"{"SetRole":{"target":"00000000-0000-0000-0000-000000000002","expected":{"generation":"Initial","predecessor":null},"role":"Admin"}}"#.to_string(),
+        r#"{"OfferOwnership":{"target":"00000000-0000-0000-0000-000000000002","generation":"Initial"}}"#.to_string(),
+        format!(r#"{{"AcceptOwnership":{{"offer":{sevens}}}}}"#),
+        format!(r#"{{"WithdrawOwnership":{{"offer":{sevens}}}}}"#),
+        r#""YieldOwnership""#.to_string(),
+    ];
+    for (action, literal) in format_three_actions().iter().zip(&expected) {
+        assert_eq!(&serde_json::to_string(action).unwrap(), literal);
+        assert_eq!(&serde_json::from_str::<Action>(literal).unwrap(), action);
+        assert!(action.needs_format_three());
+    }
+    // A full signed body, pinned the same way as the Issue vector.
+    let g = sealed(genesis(), true);
+    let accept = fact(
+        &g,
+        actor(2),
+        Generation::Initial,
+        &[FactId([7; 32])],
+        Action::AcceptOwnership {
+            offer: FactId([7; 32]),
+        },
+    );
+    let literal = format!(
+        "koru:workspace-governance:fact:v1\0{}",
+        concat!(
+            r#"{"workspace":"00000000-0000-0000-0000-00000000000a","governance":"00000000-0000-0000-0000-00000000000c","genesis":GENESIS,"actor":{"profile":"00000000-0000-0000-0000-000000000002","device":[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],"binding":[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2]},"issuer_generation":"Initial","dependencies":[SEVENS],"action":{"AcceptOwnership":{"offer":SEVENS}}}"#
+        )
+        .replace(
+            "GENESIS",
+            &serde_json::to_string(&g.id().unwrap()).unwrap()
+        )
+        .replace("SEVENS", &sevens)
+    );
+    assert_eq!(
+        SignedFact::signing_bytes(&accept.body).unwrap(),
+        literal.as_bytes()
+    );
+    assert_eq!(
+        accept.id().unwrap().key(),
+        blake3::hash(literal.as_bytes()).to_hex().to_string()
+    );
+    // Existing roles keep their names; Admin is a new name, not a renumbering.
+    for (role, name) in [
+        (Role::Viewer, "\"Viewer\""),
+        (Role::Editor, "\"Editor\""),
+        (Role::Owner, "\"Owner\""),
+        (Role::Admin, "\"Admin\""),
+    ] {
+        assert_eq!(serde_json::to_string(&role).unwrap(), name);
+    }
+}
+
+fn grant(g: &SignedGenesis, target: Actor) -> SignedFact {
+    fact(
+        g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::Grant {
+            target: target.profile,
+            expected: None,
+            role: Role::Editor,
+        },
+    )
+}
+
+#[test]
+fn format_three_transfers_ownership_by_offer_and_accept_through_the_store_domain() {
+    let g = sealed(genesis(), true);
+    let grant = grant(&g, actor(2));
+    let gid = grant.id().unwrap();
+    let offer = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[gid],
+        Action::OfferOwnership {
+            target: actor(2).profile,
+            generation: Generation::Granted(gid),
+        },
+    );
+    let accept = fact(
+        &g,
+        actor(2),
+        Generation::Granted(gid),
+        &[offer.id().unwrap()],
+        Action::AcceptOwnership {
+            offer: offer.id().unwrap(),
+        },
+    );
+    let mut unit = Governance::create(&g, 7, &Evidence).unwrap();
+    for f in [&grant, &offer, &accept] {
+        unit = unit.with_fact(f, &Evidence).unwrap();
+    }
+    let reopened =
+        Governance::from_snapshot(&unit.snapshot().unwrap(), &receipt(&g), &Evidence).unwrap();
+    let projection = reopened.project(&Evidence).unwrap();
+    assert_eq!(projection.owner(), Some(actor(2).profile));
+    assert_eq!(projection.active_role(actor(1).profile), Some(Role::Admin));
+    assert_eq!(projection.dispute, None);
+    // The former Owner's backdated rename is outside the transfer line.
+    let rename = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[gid],
+        Action::SetAppearance(appearance("Backdated")),
+    );
+    let projection = reopened
+        .with_fact(&rename, &Evidence)
+        .unwrap()
+        .project(&Evidence)
+        .unwrap();
+    assert_eq!(projection.appearance.name, "Original");
+    assert_eq!(
+        projection.outcomes[&rename.id().unwrap()],
+        Outcome::RejectedAtProjection(koru_collab_governance::Refusal::OutsideRemovalLine)
+    );
+}
+
+#[test]
+fn a_double_transfer_is_a_dispute_in_the_store_projection_until_a_yield() {
+    let g = sealed(genesis(), true);
+    let mut unit = Governance::create(&g, 7, &Evidence).unwrap();
+    let mut accepts = Vec::new();
+    for n in [2, 3] {
+        let grant = grant(&g, actor(n));
+        let gid = grant.id().unwrap();
+        let offer = fact(
+            &g,
+            actor(1),
+            Generation::Initial,
+            &[gid],
+            Action::OfferOwnership {
+                target: actor(n).profile,
+                generation: Generation::Granted(gid),
+            },
+        );
+        let accept = fact(
+            &g,
+            actor(n),
+            Generation::Granted(gid),
+            &[offer.id().unwrap()],
+            Action::AcceptOwnership {
+                offer: offer.id().unwrap(),
+            },
+        );
+        for f in [&grant, &offer, &accept] {
+            unit = unit.with_fact(f, &Evidence).unwrap();
+        }
+        accepts.push((accept, gid));
+    }
+    let projection = unit.project(&Evidence).unwrap();
+    assert_eq!(
+        projection.dispute,
+        Some([actor(2).profile, actor(3).profile].into())
+    );
+    assert_eq!(projection.owner(), Some(actor(1).profile));
+    let heads: Vec<_> = accepts.iter().map(|(f, _)| f.id().unwrap()).collect();
+    let yielded = fact(
+        &g,
+        actor(2),
+        Generation::Granted(accepts[0].1),
+        &heads,
+        Action::YieldOwnership,
+    );
+    let projection = unit
+        .with_fact(&yielded, &Evidence)
+        .unwrap()
+        .project(&Evidence)
+        .unwrap();
+    assert_eq!(projection.dispute, None);
+    assert_eq!(projection.owner(), Some(actor(3).profile));
+    assert_eq!(projection.active_role(actor(2).profile), Some(Role::Admin));
+    assert_eq!(projection.active_role(actor(1).profile), Some(Role::Admin));
+}
+
+#[test]
+fn one_reducer_for_every_format_refuses_a_second_owner() {
+    for g in [genesis(), sealed(genesis(), false), sealed(genesis(), true)] {
+        let second = fact(
+            &g,
+            actor(1),
+            Generation::Initial,
+            &[],
+            Action::Grant {
+                target: actor(2).profile,
+                expected: None,
+                role: Role::Owner,
+            },
+        );
+        let projection = Governance::create(&g, 7, &Evidence)
+            .unwrap()
+            .with_fact(&second, &Evidence)
+            .unwrap()
+            .project(&Evidence)
+            .unwrap();
+        assert_eq!(
+            projection.outcomes[&second.id().unwrap()],
+            Outcome::RejectedAtBasis(koru_collab_governance::Refusal::NotPermitted)
+        );
+        assert_eq!(projection.owner(), Some(actor(1).profile));
+        assert_eq!(projection.active_role(actor(2).profile), None);
     }
 }

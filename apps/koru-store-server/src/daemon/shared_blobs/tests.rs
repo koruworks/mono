@@ -136,6 +136,8 @@ struct Evidence {
     actor: Actor,
     key: koru_device::DevicePublicKey,
     current: RwLock<bool>,
+    /// Further members' devices a test registers.
+    members: RwLock<Vec<(Actor, koru_device::DevicePublicKey)>>,
 }
 impl koru_device::collaboration::TrustedBindings for Evidence {
     fn historical_key(
@@ -143,11 +145,19 @@ impl koru_device::collaboration::TrustedBindings for Evidence {
         workspace: WorkspaceId,
         actor: &Actor,
     ) -> Result<koru_device::DevicePublicKey> {
-        if workspace == self.workspace && actor == &self.actor {
-            Ok(self.key)
-        } else {
-            Err(Error::bare(Code::Forbidden))
+        if workspace != self.workspace {
+            return Err(Error::bare(Code::Forbidden));
         }
+        if actor == &self.actor {
+            return Ok(self.key);
+        }
+        self.members
+            .read()
+            .unwrap()
+            .iter()
+            .find(|(member, _)| member == actor)
+            .map(|(_, key)| *key)
+            .ok_or_else(|| Error::bare(Code::Forbidden))
     }
     fn check_current(&self, workspace: WorkspaceId, actor: &Actor) -> Result<()> {
         if !*self.current.read().unwrap() {
@@ -369,6 +379,7 @@ fn fixture() -> Fixture {
         actor,
         key: key.public_key(),
         current: RwLock::new(true),
+        members: RwLock::new(Vec::new()),
     });
     let state = Arc::new(AppState::new(store, "memory".into(), "test".into(), 1));
     assert!(state.set_collaboration_authority(authority.clone()));
@@ -1229,19 +1240,36 @@ async fn signed_governance_change_after_object_read_refuses_stale_publication() 
 async fn role_change_and_leave_after_preparation_stop_publication() {
     let f = fixture();
     let (receipt, _) = activate(&f).await;
+    // The reading member is an Editor with its own device: the Owner can
+    // neither demote itself nor Leave.
+    let member_key = koru_device::DeviceSigningKey::from_secret_bytes([8; 32]);
+    let member = Actor {
+        profile: koru_store_core::ProfileId::new(),
+        device: [5; 16],
+        binding: BindingEvidenceId([6; 32]),
+    };
+    f.authority
+        .members
+        .write()
+        .unwrap()
+        .push((member.clone(), member_key.public_key()));
+    let owner = f.basis.actor.clone();
     let mut dependencies = std::collections::BTreeSet::new();
-    let mut apply = |action: Action| {
+    let mut apply = |signer: &Actor,
+                     key: &koru_device::DeviceSigningKey,
+                     issuer_generation: Generation,
+                     action: Action| {
         let fact = koru_device::collaboration::sign_fact(
             FactBody {
                 workspace: f.basis.workspace,
                 governance: receipt.genesis.body.governance,
                 genesis: receipt.genesis_id,
-                actor: f.basis.actor.clone(),
-                issuer_generation: Generation::Initial,
+                actor: signer.clone(),
+                issuer_generation,
                 dependencies: dependencies.clone(),
                 action,
             },
-            &f.key,
+            key,
             f.authority.as_ref(),
         )
         .unwrap();
@@ -1254,14 +1282,25 @@ async fn role_change_and_leave_after_preparation_stop_publication() {
         dependencies.insert(fact.id().unwrap());
         fact.id().unwrap()
     };
-    apply(Action::Grant {
-        target: koru_store_core::ProfileId::new(),
-        expected: None,
-        role: Role::Owner,
-    });
-    let mut predecessor = None;
+    let grant = apply(
+        &owner,
+        &f.key,
+        Generation::Initial,
+        Action::Grant {
+            target: member.profile,
+            expected: None,
+            role: Role::Editor,
+        },
+    );
+    let generation = Generation::Granted(grant);
+    let member_context = || Context {
+        actor: member.clone(),
+        generation,
+        ..context(&f, &receipt, f.document)
+    };
+    let mut predecessor = Some(grant);
     for leaving in [false, true] {
-        let context = context(&f, &receipt, f.document);
+        let context = member_context();
         let prepared = f
             .client
             .prepare_shared_blob(
@@ -1277,18 +1316,23 @@ async fn role_change_and_leave_after_preparation_stop_publication() {
             .await
             .unwrap();
         let expected = Expected {
-            generation: Generation::Initial,
+            generation,
             predecessor,
         };
-        predecessor = Some(apply(if leaving {
-            Action::Leave { expected }
+        predecessor = Some(if leaving {
+            apply(&member, &member_key, generation, Action::Leave { expected })
         } else {
-            Action::SetRole {
-                target: f.basis.actor.profile,
-                expected,
-                role: Role::Viewer,
-            }
-        }));
+            apply(
+                &owner,
+                &f.key,
+                Generation::Initial,
+                Action::SetRole {
+                    target: member.profile,
+                    expected,
+                    role: Role::Viewer,
+                },
+            )
+        });
         let called = Arc::new(AtomicUsize::new(0));
         let output = called.clone();
         assert!(
@@ -1304,14 +1348,9 @@ async fn role_change_and_leave_after_preparation_stop_publication() {
         assert_eq!(called.load(Ordering::SeqCst), 0);
     }
     assert!(
-        read(
-            &f,
-            context(&f, &receipt, f.document),
-            f.hash.clone(),
-            BlobRequest::Presence
-        )
-        .await
-        .is_err()
+        read(&f, member_context(), f.hash.clone(), BlobRequest::Presence)
+            .await
+            .is_err()
     );
 }
 

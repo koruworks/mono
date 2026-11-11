@@ -115,8 +115,23 @@ struct Fixture {
 fn at() -> Timestamp {
     Timestamp::from_millis(1000)
 }
+/// The page has no attachments for the sealed cut to classify.
+struct NoReferences;
+impl koru_store_core::shared_blobs::ReferenceExtractor for NoReferences {
+    fn extract(&self, _: &str, _: loro::LoroDoc) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
+}
 impl Fixture {
     fn new() -> Self {
+        Self::build(false)
+    }
+    /// Governance format 3 (sealed, invitation-capable): the format that
+    /// carries the Admin role.
+    fn format_three() -> Self {
+        Self::build(true)
+    }
+    fn build(format_three: bool) -> Self {
         let uri = format!("file:scoped-{}?mode=memory&cache=shared", DocumentId::new());
         let connection = connect(&uri);
         let catalog = koru_sqlite::MemoryName::fresh("scoped-catalog");
@@ -159,26 +174,51 @@ impl Fixture {
             current: Cell::new(true),
             actors: RefCell::new(vec![actor.clone()]),
         };
-        let body = store
-            .prepare_shared_activation(
-                ActivationBasis {
-                    workspace,
-                    actor,
-                    authority_id: [1; 32],
-                },
-                [4; 16],
-                DocumentId::new(),
-                &authority,
-                at(),
-            )
-            .unwrap();
-        let genesis = SignedGenesis {
-            signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
-            body,
+        let basis = ActivationBasis {
+            workspace,
+            actor,
+            authority_id: [1; 32],
         };
-        store
-            .activate_shared_workspace(&genesis, &authority, at())
-            .unwrap();
+        let genesis = if format_three {
+            let mut prep = store
+                .begin_sealed_activation(
+                    basis.clone(),
+                    [4; 16],
+                    DocumentId::new(),
+                    &authority,
+                    at(),
+                )
+                .unwrap()
+                .decode()
+                .unwrap();
+            while let Some(id) = prep.next_resource() {
+                let source = store
+                    .capture_sealed_content(&basis, id, &authority)
+                    .unwrap();
+                prep.extract(source, &NoReferences).unwrap();
+            }
+            prep.enable_invitations();
+            let body = prep.signing_body().unwrap();
+            let genesis = SignedGenesis {
+                signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
+                body,
+            };
+            let sealed = prep.stage(genesis.clone(), &authority, at()).unwrap();
+            store.commit_sealed_activation(&sealed, &authority).unwrap();
+            genesis
+        } else {
+            let body = store
+                .prepare_shared_activation(basis, [4; 16], DocumentId::new(), &authority, at())
+                .unwrap();
+            let genesis = SignedGenesis {
+                signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
+                body,
+            };
+            store
+                .activate_shared_workspace(&genesis, &authority, at())
+                .unwrap();
+            genesis
+        };
         let target = Target {
             workspace,
             resource: document,
@@ -275,6 +315,44 @@ fn batch(frame: Vec<u8>) -> ContentBatch {
         frames: vec![frame],
         reported_author: None,
     }
+}
+
+#[test]
+fn an_admin_writes_like_an_editor_and_a_viewer_still_cannot() {
+    // The write check is `can_write_content`; an inline Owner|Editor test
+    // would silently refuse an Admin.
+    let mut f = Fixture::format_three();
+    let (admin, _) = f.member(Role::Admin);
+    let (viewer, _) = f.member(Role::Viewer);
+    let frame = f.update("admin");
+    f.store
+        .commit_shared_content(f.target, &admin, batch(frame), &f.authority, at())
+        .unwrap();
+    let frame = f.update("viewer");
+    assert_eq!(
+        f.store
+            .commit_shared_content(f.target, &viewer, batch(frame), &f.authority, at())
+            .unwrap_err()
+            .code(),
+        Code::Forbidden
+    );
+    // Formats 1 and 2 cannot even grant the role.
+    let mut legacy = Fixture::new();
+    let grant = signed_fact(
+        &legacy.genesis,
+        &[],
+        Action::Grant {
+            target: ProfileId::new(),
+            expected: None,
+            role: Role::Admin,
+        },
+    );
+    assert!(
+        legacy
+            .store
+            .apply_governance_fact(&grant, &legacy.authority, at())
+            .is_err()
+    );
 }
 
 #[test]

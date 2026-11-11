@@ -11,6 +11,9 @@ pub struct GovernanceProjection {
     /// Instances with at least one applied Issue or Cancel. Format 1/2
     /// governance can carry none, so this is always empty there.
     pub invitations: BTreeMap<AdmissionInvitationId, InvitationState>,
+    /// The claimants while ownership is disputed. No management applies
+    /// until one of them yields; the Owner keeps its role meanwhile.
+    pub dispute: Option<BTreeSet<ProfileId>>,
 }
 
 /// One applied (causal-basis authorized) invitation definition.
@@ -32,8 +35,9 @@ pub struct InvitationState {
 }
 
 impl GovernanceProjection {
-    /// The single eligible definition with its issuer still an Owner of the
-    /// exact generation at this cut. Exact replay never asks this question.
+    /// The single eligible definition whose issuer's exact generation may
+    /// still offer its role at this cut, with no ownership dispute. Exact
+    /// replay never asks this question.
     pub fn redeemable(
         &self,
         instance: AdmissionInvitationId,
@@ -52,6 +56,13 @@ impl GovernanceProjection {
     /// Current active role, if any. A tombstone keeps its generation.
     pub fn active_role(&self, profile: ProfileId) -> Option<Role> {
         self.members.get(&profile).and_then(|member| member.2)
+    }
+    /// The member holding the Owner role; there is always exactly one.
+    pub fn owner(&self) -> Option<ProfileId> {
+        self.members
+            .iter()
+            .find(|(_, member)| member.2 == Some(Role::Owner))
+            .map(|(profile, _)| *profile)
     }
 }
 
@@ -82,12 +93,19 @@ impl Governance {
                     include_expected(&mut ids, Some(expected));
                 }
                 Action::Leave { expected } => include_expected(&mut ids, Some(expected)),
-                Action::SetAppearance(_) => {}
+                Action::SetAppearance(_) | Action::YieldOwnership => {}
                 Action::Issue(ref policy) => {
                     invitations.insert(policy.instance);
                 }
                 Action::Cancel { invitation } => {
                     invitations.insert(invitation);
+                }
+                Action::OfferOwnership { target, generation } => {
+                    profiles.insert(target);
+                    include_generation(&mut ids, generation);
+                }
+                Action::AcceptOwnership { offer } | Action::WithdrawOwnership { offer } => {
+                    ids.insert(offer);
                 }
             }
         }
@@ -161,6 +179,23 @@ impl Governance {
                         None,
                         model::Action::Cancel(iid(*invitation)),
                     ),
+                    Action::OfferOwnership {
+                        target,
+                        generation: g,
+                    } => (*target, None, model::Action::OfferOwnership(generation(*g))),
+                    Action::AcceptOwnership { offer } => (
+                        fact.body.actor.profile,
+                        None,
+                        model::Action::AcceptOwnership(fid(*offer)),
+                    ),
+                    Action::WithdrawOwnership { offer } => (
+                        fact.body.actor.profile,
+                        None,
+                        model::Action::WithdrawOwnership(fid(*offer)),
+                    ),
+                    Action::YieldOwnership => {
+                        (fact.body.actor.profile, None, model::Action::YieldOwnership)
+                    }
                 };
                 model::Fact {
                     id: fid(*id),
@@ -210,6 +245,13 @@ impl Governance {
                 }
             }
         }
+        let dispute = result.dispute.as_ref().map(|dispute| {
+            dispute
+                .claimants
+                .iter()
+                .map(|profile| profiles[profile.0 as usize])
+                .collect()
+        });
         let members = result
             .members
             .into_iter()
@@ -265,6 +307,7 @@ impl Governance {
                 .map(|id| ids[id.0 as usize])
                 .collect(),
             invitations: states,
+            dispute,
         })
     }
 }
@@ -283,6 +326,7 @@ fn include_expected(ids: &mut BTreeSet<FactId>, expected: Option<Expected>) {
 pub(super) fn to_role(role: Role) -> model::Role {
     match role {
         Role::Owner => model::Role::Owner,
+        Role::Admin => model::Role::Admin,
         Role::Editor => model::Role::Editor,
         Role::Viewer => model::Role::Viewer,
     }
@@ -290,6 +334,7 @@ pub(super) fn to_role(role: Role) -> model::Role {
 fn from_role(role: model::Role) -> Role {
     match role {
         model::Role::Owner => Role::Owner,
+        model::Role::Admin => Role::Admin,
         model::Role::Editor => Role::Editor,
         model::Role::Viewer => Role::Viewer,
     }

@@ -12,7 +12,8 @@ struct Scope {
     workspace: WorkspaceId,
     governance: DocumentId,
     genesis: FactId,
-    /// Fixed by the immutable genesis, never by a header write.
+    /// Format 3: invitations, Admin and transfer. Fixed by the immutable
+    /// genesis, never by a header write.
     invitations: bool,
 }
 
@@ -118,8 +119,12 @@ impl Scope {
         {
             return Err(refusal());
         }
-        // Formats 1 and 2 stay readable but can never carry invitation policy.
-        if fact.body.action.is_invitation_policy() && !self.invitations {
+        // Formats 1 and 2 stay readable but can never carry invitation
+        // policy, the Admin role or ownership transfer: those exist only in
+        // format 3, the invitation-capable genesis.
+        if (fact.body.action.is_invitation_policy() || fact.body.action.needs_format_three())
+            && !self.invitations
+        {
             return Err(refusal());
         }
         match &fact.body.action {
