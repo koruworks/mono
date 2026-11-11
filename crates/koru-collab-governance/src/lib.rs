@@ -5,9 +5,8 @@
 //! Inputs stand for immutable, content-identified facts whose resource, Profile,
 //! device binding and signatures have already been verified. Numeric identities
 //! are finite-model symbols, not a wire encoding. See the crate README for the
-//! rules, the ordering contract, the finite evidence and the production limits.
+//! rules, the finite evidence and the production limits.
 
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -21,8 +20,8 @@ pub struct FactId(pub u64);
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Invitation(pub u64);
 
-/// Ordered by authority. A workspace has exactly one Owner, or an ownership
-/// dispute naming its claimants.
+/// Ordered by authority. A workspace has exactly one Owner, the Profile named
+/// at genesis, for its whole life.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Role {
     Viewer,
@@ -62,39 +61,12 @@ pub enum Action {
     /// Invitation policy; never advances a member predecessor or generation.
     /// Carries the role the invitation offers; see [`can_offer_role`].
     Issue(Invitation, Role),
-    /// Terminal for the instance; judged against the Issue it has seen.
+    /// Terminal for the instance; judged against the Issues it has seen.
     Cancel(Invitation),
     Grant(Role),
     SetRole(Role),
     Remove,
     Leave,
-    /// Transfer step 1: the Owner offers ownership to `target`, a current
-    /// member, at the named membership generation.
-    OfferOwnership(Generation),
-    /// Step 2: the recipient of the named offer accepts. Inert by itself.
-    AcceptOwnership(FactId),
-    /// Step 3: the Owner confirms the named acceptance, which must be in its
-    /// causal closure. Ownership moves when this applies, and only then.
-    ConfirmOwnership(FactId),
-    /// The Owner withdraws its named offer; meaningful only before a Confirm.
-    WithdrawOwnership(FactId),
-    /// A claimant in an ownership dispute withdraws its claim.
-    YieldOwnership,
-}
-
-impl Action {
-    /// Actions whose `target` must be the issuer itself and that carry no
-    /// target expectation (Leave carries its own).
-    fn self_only(&self) -> bool {
-        matches!(
-            self,
-            Action::Leave
-                | Action::AcceptOwnership(_)
-                | Action::ConfirmOwnership(_)
-                | Action::WithdrawOwnership(_)
-                | Action::YieldOwnership
-        )
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -115,7 +87,7 @@ pub enum Refusal {
     IssuerInactive,
     /// The issuer's role may not take this action on this target or role.
     NotPermitted,
-    /// A self-only action names someone else, or carries an expectation.
+    /// Leave names someone else.
     LeaveOtherMember,
     TargetGeneration,
     TargetPredecessor,
@@ -123,25 +95,19 @@ pub enum Refusal {
     TargetInactive,
     /// Nobody grants, promotes to, changes, demotes or removes the Owner.
     OwnerProtected,
-    /// The Owner cannot Leave; it transfers ownership first.
+    /// The Owner cannot Leave.
     OwnerCannotLeave,
     InvitationUnknown,
     /// More than one distinct applied definition of one instance.
     InvitationConflict,
     InvitationCancelled,
-    /// Issued under authority that an applied fact concurrent with it ended
-    /// or reduced (a removal, a demotion, or the issuer's own Confirm).
+    /// Issued under authority that an applied removal or demotion by the
+    /// Owner, concurrent with it, ended or reduced, and seen by no applied
+    /// Owner fact concurrent with that removal.
     OutsideRemovalLine,
-    /// Owner-level authority is suspended by an open ownership dispute.
-    OwnershipDisputed,
-    /// A claim its claimant withdrew with a Yield.
-    Yielded,
-    /// The named offer or acceptance is not standing for this issuer.
-    OfferNotStanding,
-    /// Ownership is offered only to another current member.
-    OfferTarget,
-    /// A Yield needs an ownership dispute in which the issuer is a claimant.
-    NotClaimant,
+    /// A removal or role change against the Owner's concurrent, applied
+    /// promotion of the same member to a role its issuer may not manage.
+    OwnerPrecedence,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -154,27 +120,6 @@ pub enum Outcome {
     RejectedAtProjection(Refusal),
 }
 
-/// A standing ownership offer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Offer {
-    pub offerer: Profile,
-    pub offerer_generation: Generation,
-    pub recipient: Profile,
-    pub recipient_generation: Generation,
-}
-
-/// Two applied Confirms of one tenure, neither in the other's closure, whose
-/// recipients each survive the other's world. While it lasts nobody holds the
-/// Owner role, Owner-level authority is suspended, everything else continues.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Dispute {
-    /// The Owner of the tenure, who signed the rival Confirms.
-    pub owner: Profile,
-    pub claimants: BTreeSet<Profile>,
-    /// The rival Confirms.
-    pub claims: BTreeSet<FactId>,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Projection {
     pub members: Members,
@@ -183,13 +128,6 @@ pub struct Projection {
     pub order: Vec<FactId>,
     /// Derived from applied Issue/Cancel facts only.
     pub invitations: BTreeMap<Invitation, InvitationState>,
-    /// Offers made by the current Owner, not withdrawn and not yet confirmed.
-    pub offers: BTreeMap<FactId, Offer>,
-    /// Applied acceptances, by acceptance, naming their offer.
-    pub acceptances: BTreeMap<FactId, FactId>,
-    /// Applied Confirms; with the Owner it names the current tenure.
-    pub transfers: u64,
-    pub dispute: Option<Dispute>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -202,20 +140,20 @@ pub struct InvitationState {
 }
 
 impl Projection {
-    /// The Owner, or None while an ownership dispute is open: then nobody is
-    /// the acting Owner and [`Projection::dispute`] names the claimants.
-    pub fn owner(&self) -> Option<Profile> {
-        if self.dispute.is_some() {
-            None
-        } else {
-            owner_of(&self.members)
-        }
+    /// The Owner: the Profile named at genesis, always.
+    pub fn owner(&self) -> Profile {
+        let mut owners = self
+            .members
+            .iter()
+            .filter(|(_, member)| member.role == Some(Role::Owner))
+            .map(|(profile, _)| *profile);
+        let owner = owners.next().expect("a workspace always has its Owner");
+        debug_assert!(owners.next().is_none(), "a workspace has one Owner");
+        owner
     }
 
     /// New-redemption eligibility at this projection's cut. Exact replay of an
-    /// already durable result never asks this question again. During a
-    /// dispute an invitation keeps working if its issuer may still give the
-    /// role without Owner authority.
+    /// already durable result never asks this question again.
     pub fn redeemable(&self, invitation: Invitation) -> Result<FactId, Refusal> {
         let state = self
             .invitations
@@ -229,9 +167,6 @@ impl Projection {
             issued.next().ok_or(Refusal::InvitationUnknown)?;
         if issued.next().is_some() {
             return Err(Refusal::InvitationConflict);
-        }
-        if self.dispute.is_some() && dispute_suspends(Action::Grant(*offered), None) {
-            return Err(Refusal::OwnershipDisputed);
         }
         let member = self.members.get(issuer).ok_or(Refusal::IssuerInactive)?;
         if member.generation != *generation {
@@ -258,7 +193,7 @@ pub fn can_manage_invitations(role: Role) -> bool {
 
 /// Which role a member may give someone else: by invitation, by Grant, or by
 /// a role change. The Owner gives Viewer, Editor or Admin; an Admin gives
-/// Viewer or Editor; nobody gives Owner, which moves only by transfer.
+/// Viewer or Editor; nobody gives Owner.
 pub fn can_offer_role(issuer: Role, offered: Role) -> bool {
     match issuer {
         Role::Owner => matches!(offered, Role::Viewer | Role::Editor | Role::Admin),
@@ -285,11 +220,6 @@ pub fn can_set_appearance(role: Role) -> bool {
     matches!(role, Role::Owner)
 }
 
-/// Offer, confirm and withdraw ownership.
-pub fn can_transfer_ownership(role: Role) -> bool {
-    matches!(role, Role::Owner)
-}
-
 pub fn can_leave(role: Role) -> bool {
     !matches!(role, Role::Owner)
 }
@@ -300,42 +230,15 @@ pub fn can_write_content(role: Role) -> bool {
     matches!(role, Role::Editor | Role::Admin | Role::Owner)
 }
 
-/// Whether an action on a target holding `target` needs Owner authority:
-/// the Owner may take it and an Admin may not.
-pub fn needs_owner_authority(action: Action, target: Option<Role>) -> bool {
-    permits(Role::Owner, action, target) && !permits(Role::Admin, action, target)
-}
-
-/// Open product question (Q41, R4): what an open ownership dispute suspends.
-/// Default: exactly the actions that need Owner authority. Admin-level and
-/// member-level actions continue and are judged normally.
-pub fn dispute_suspends(action: Action, target: Option<Role>) -> bool {
-    needs_owner_authority(action, target)
-}
-
-/// Open product question: what the former Owner becomes once a Confirm
-/// stands, and how its acts are judged during a dispute. Default: Admin.
-pub fn former_owner_role() -> Role {
-    Role::Admin
-}
-
-/// Open product question: whether ownership may be offered to someone who is
-/// not a current member. Default: no. Turning it on is fail-closed but not a
-/// feature: an acceptance still requires an active member at the offered
-/// generation, so such an offer could never be accepted until designed.
-pub fn ownership_recipient_must_be_member() -> bool {
-    true
-}
-
 /// Open product question (Q41, R5): whether "seen by the Owner" means seen by
-/// any of the Owner's facts concurrent with a removal, not only by the
-/// removing fact. Default: yes.
+/// any applied Owner fact concurrent with a removal, not only by the removing
+/// fact. Default: yes.
 pub fn owner_sight_spans_devices() -> bool {
     true
 }
 
 /// The permission matrix alone, from the issuer's role and the target's role
-/// at the time: no generation, predecessor or offer state.
+/// at the time: no generation, predecessor or invitation state.
 fn permits(role: Role, action: Action, target: Option<Role>) -> bool {
     match action {
         Action::SetAppearance => can_set_appearance(role),
@@ -348,21 +251,7 @@ fn permits(role: Role, action: Action, target: Option<Role>) -> bool {
         }
         Action::Remove => target.is_some_and(|held| can_manage_member(role, held)),
         Action::Leave => can_leave(role),
-        Action::OfferOwnership(_) | Action::ConfirmOwnership(_) | Action::WithdrawOwnership(_) => {
-            can_transfer_ownership(role)
-        }
-        Action::AcceptOwnership(_) | Action::YieldOwnership => true,
     }
-}
-
-fn owner_of(members: &Members) -> Option<Profile> {
-    let mut owners = members
-        .iter()
-        .filter(|(_, member)| member.role == Some(Role::Owner))
-        .map(|(profile, _)| *profile);
-    let owner = owners.next();
-    debug_assert!(owners.next().is_none(), "a workspace has one Owner");
-    owner
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -378,6 +267,7 @@ pub enum InputError {
 #[derive(Clone, Debug)]
 pub struct Model {
     initial: Members,
+    owner: Profile,
 }
 
 /// What a fact's own causal basis says about it. Everything here depends only
@@ -387,37 +277,8 @@ struct Basis {
     outcome: Result<(), Refusal>,
     reducing: bool,
     issuer_role: Option<Role>,
-    /// Owner and applied Confirms at the basis; None while disputed there.
-    tenure: Option<(Profile, u64)>,
-    /// For a Yield: the claims in the dispute it saw whose recipient it is.
-    claims_seen: BTreeSet<FactId>,
     target_role: Option<Role>,
-    /// For a removal or demotion: the member and the generation it lowers.
-    ends: Option<(Profile, Generation)>,
-}
-
-/// One tenure of the settled chain: its Owner and, once it has ended, the
-/// standing Confirms that ended it (more than one only if they agree on the
-/// recipient).
-struct Tenure {
-    owner: Profile,
-    count: u64,
-    confirms: BTreeSet<FactId>,
-}
-
-/// The order-independent part of one evaluation: the settled tenure chain,
-/// the dispute, which facts carry live Owner authority, and the facts an
-/// Owner's removal must be ordered after (R5).
-#[derive(Default)]
-struct Classified {
-    yielded: BTreeSet<FactId>,
-    dispute: Option<Dispute>,
-    owner_live: BTreeSet<FactId>,
-    /// The live facts allowed to order a removal after what they saw (R5),
-    /// or to order a raise after the window of a lowering: narrowed to the
-    /// ones that apply, until every one that remains does.
-    sighted: BTreeSet<FactId>,
-    seen_first: BTreeMap<FactId, BTreeSet<FactId>>,
+    target_generation: Option<Generation>,
 }
 
 impl Model {
@@ -438,13 +299,17 @@ impl Model {
                 return Err(InputError::DuplicateInitialProfile(profile));
             }
         }
-        match members
-            .values()
-            .filter(|member| member.role == Some(Role::Owner))
-            .count()
-        {
-            0 => Err(InputError::NoInitialOwner),
-            1 => Ok(Self { initial: members }),
+        let owners: Vec<Profile> = members
+            .iter()
+            .filter(|(_, member)| member.role == Some(Role::Owner))
+            .map(|(profile, _)| *profile)
+            .collect();
+        match owners.as_slice() {
+            [] => Err(InputError::NoInitialOwner),
+            [owner] => Ok(Self {
+                owner: *owner,
+                initial: members,
+            }),
             _ => Err(InputError::SeveralInitialOwners),
         }
     }
@@ -490,7 +355,6 @@ impl Model {
         }
 
         // Ancestor count gives a topological order for computing basis metadata.
-        // It does NOT determine the actual governance traversal below.
         let mut ids: Vec<_> = closures.keys().copied().collect();
         ids.sort_by_key(|id| (closures[id].len(), *id));
         let mut bases = BTreeMap::new();
@@ -498,38 +362,15 @@ impl Model {
             let ancestors = closures.remove(&id).expect("known closure");
             let view = self.evaluate(&ancestors, &index, &bases);
             let fact = index[&id];
-            let outcome = check(&view, fact);
+            let outcome = check(&view, fact, &index, None);
             let issuer_role = view
                 .members
                 .get(&fact.issuer)
                 .and_then(|member| member.role);
-            let target_role = view
-                .members
-                .get(&fact.target)
-                .and_then(|member| member.role);
-            let claims_seen = match (&fact.action, &view.dispute) {
-                (Action::YieldOwnership, Some(dispute)) => dispute
-                    .claims
-                    .iter()
-                    .copied()
-                    .filter(|claim| recipient_of(*claim, &index) == Some(fact.issuer))
-                    .collect(),
-                _ => BTreeSet::new(),
-            };
-            let generation = view
-                .members
-                .get(&fact.target)
-                .map(|member| member.generation);
-            let ends = match fact.action {
-                Action::Remove => generation.map(|generation| (fact.target, generation)),
-                Action::SetRole(role) if target_role.is_some_and(|old| role < old) => {
-                    generation.map(|generation| (fact.target, generation))
-                }
-                _ => None,
-            }
-            .filter(|_| outcome.is_ok());
+            let target = view.members.get(&fact.target);
+            let target_role = target.and_then(|member| member.role);
             let reducing = match fact.action {
-                Action::Remove | Action::Leave | Action::ConfirmOwnership(_) => true,
+                Action::Remove | Action::Leave => true,
                 Action::SetRole(role) => target_role.is_some_and(|old| role < old),
                 _ => false,
             };
@@ -540,10 +381,8 @@ impl Model {
                     outcome,
                     reducing,
                     issuer_role,
-                    tenure: view.owner().map(|owner| (owner, view.transfers)),
-                    claims_seen,
                     target_role,
-                    ends,
+                    target_generation: target.map(|member| member.generation),
                 },
             );
         }
@@ -555,495 +394,226 @@ impl Model {
 
     /// The projection of a complete, dependency-closed subset whose members
     /// all have a computed basis.
+    ///
+    /// The removal line and Owner precedence are drawn only by facts that
+    /// apply: the Owner's facts and members' own Leaves. Which of them apply
+    /// depends on those rules, so the set is found as a fixpoint: start from
+    /// every basis-lawful one, replay, keep the ones that applied, and repeat
+    /// until the set is stable. If the sequence cycles instead, the outcome
+    /// among the cycle that applies the fewest facts by members other than
+    /// the Owner is taken.
     fn evaluate(
         &self,
         included: &BTreeSet<FactId>,
         index: &BTreeMap<FactId, &Fact>,
         bases: &BTreeMap<FactId, Basis>,
     ) -> Projection {
-        let mut classified = self.classify(included, index, bases);
-        classified.sighted = classified.owner_live.clone();
+        // The facts that may draw: the Owner's, and every member's own Leave.
+        let owner_facts: BTreeSet<FactId> = included
+            .iter()
+            .copied()
+            .filter(|id| {
+                bases[id].outcome.is_ok()
+                    && (index[id].issuer == self.owner || index[id].action == Action::Leave)
+            })
+            .collect();
+        let mut drawing = owner_facts.clone();
+        let mut tried: Vec<(BTreeSet<FactId>, Projection)> = Vec::new();
         loop {
-            constrain(&mut classified, included, index, bases);
-            let mut projection = replay(self.initial.clone(), included, index, bases, &classified);
-            // Only facts that apply may order others (R2): narrow and replay
-            // again until every fact that orders others applies.
-            let sighted: BTreeSet<FactId> = classified
-                .sighted
+            let (outside, blocked) = self.rules(included, index, bases, &drawing);
+            let projection = replay(
+                self.initial.clone(),
+                included,
+                index,
+                bases,
+                &outside,
+                &blocked,
+            );
+            let applied: BTreeSet<FactId> = owner_facts
                 .iter()
                 .copied()
                 .filter(|id| projection.outcomes.get(id) == Some(&Outcome::Applied))
                 .collect();
-            if sighted == classified.sighted {
-                projection.dispute = classified.dispute;
+            if applied == drawing {
                 return projection;
             }
-            classified.sighted = sighted;
+            if let Some(start) = tried.iter().position(|(set, _)| *set == applied) {
+                tried.push((drawing, projection));
+                let others = |projection: &Projection| {
+                    projection
+                        .outcomes
+                        .iter()
+                        .filter(|(id, outcome)| {
+                            **outcome == Outcome::Applied && index[id].issuer != self.owner
+                        })
+                        .count()
+                };
+                return tried
+                    .into_iter()
+                    .skip(start)
+                    .min_by(|(a, pa), (b, pb)| {
+                        others(pa)
+                            .cmp(&others(pb))
+                            .then_with(|| a.iter().cmp(b.iter()))
+                    })
+                    .map(|(_, projection)| projection)
+                    .expect("a cycle has members");
+            }
+            tried.push((drawing, projection));
+            drawing = applied;
         }
     }
 
-    fn classify(
+    /// The removal line and Owner precedence, drawn by the given facts.
+    ///
+    /// - Removal line: an Owner removal or demotion of a member, or the
+    ///   member's own Leave, at the member's generation, makes every fact of
+    ///   that member at that generation concurrent with it, other than a
+    ///   Leave, that needs more than the role it keeps, outside the line,
+    ///   unless an Owner fact of the set concurrent with that ending fact has
+    ///   it in its causal closure (R5). Each ending's line is judged on its
+    ///   own; a fact must survive every line that covers it.
+    /// - Owner precedence (R1): a removal or role change by anyone but the
+    ///   Owner is blocked when an Owner fact of the set, concurrent with it,
+    ///   sets the same member at the same generation to a role its issuer
+    ///   may not manage.
+    fn rules(
         &self,
         included: &BTreeSet<FactId>,
         index: &BTreeMap<FactId, &Fact>,
         bases: &BTreeMap<FactId, Basis>,
-    ) -> Classified {
-        let lawful = |id: &FactId| bases[id].outcome.is_ok();
-        let mut classified = Classified::default();
-
-        // 1. A Yield withdraws its issuer's claims in the dispute it saw.
-        for id in included {
-            if matches!(index[id].action, Action::YieldOwnership) && lawful(id) {
-                classified
-                    .yielded
-                    .extend(bases[id].claims_seen.intersection(included));
-            }
-        }
-
-        // 2. The tenure chain, from the initial Owner. A tenure's Confirms are
-        // its Owner's basis-lawful, unyielded Confirms. One recipient moves
-        // ownership on. Several recipients are rivals only if each survives
-        // as a member in the world where the other's Confirm stands; a
-        // rival that does not is not a claim, and if exactly one recipient
-        // is credible its Confirm stands. Otherwise: a dispute.
-        let mut chain = vec![Tenure {
-            owner: owner_of(&self.initial).expect("one initial Owner"),
-            count: 0,
-            confirms: BTreeSet::new(),
-        }];
-        loop {
-            let (owner, count) = {
-                let last = chain.last().expect("chain");
-                (last.owner, last.count)
-            };
-            let mut by_recipient: BTreeMap<Profile, BTreeSet<FactId>> = BTreeMap::new();
-            for id in included {
-                if matches!(index[id].action, Action::ConfirmOwnership(_))
-                    && lawful(id)
-                    && !classified.yielded.contains(id)
-                    && bases[id].tenure == Some((owner, count))
-                {
-                    let recipient = recipient_of(*id, index).expect("lawful Confirm");
-                    by_recipient.entry(recipient).or_default().insert(*id);
-                }
-            }
-            if by_recipient.is_empty() {
-                break;
-            }
-            let stands = if by_recipient.len() == 1 {
-                by_recipient.keys().next().copied()
-            } else {
-                let credible: Vec<Profile> = by_recipient
-                    .keys()
-                    .copied()
-                    .filter(|recipient| {
-                        let generation = offered_generation(
-                            *by_recipient[recipient].first().expect("one"),
-                            index,
-                        );
-                        by_recipient
-                            .keys()
-                            .filter(|other| *other != recipient)
-                            .all(|other| {
-                                let world = self.world(included, &by_recipient, *other, bases);
-                                let projection = self.evaluate(&world, index, bases);
-                                projection.members.get(recipient).is_some_and(|member| {
-                                    member.role.is_some() && Some(member.generation) == generation
-                                })
-                            })
-                    })
-                    .collect();
-                if credible.len() == 1 {
-                    Some(credible[0])
-                } else {
-                    let claimants: BTreeSet<Profile> = if credible.is_empty() {
-                        by_recipient.keys().copied().collect()
-                    } else {
-                        credible.into_iter().collect()
+        drawing: &BTreeSet<FactId>,
+    ) -> (BTreeSet<FactId>, BTreeSet<FactId>) {
+        let concurrent = |a: &FactId, b: &FactId| {
+            a != b && !bases[a].ancestors.contains(b) && !bases[b].ancestors.contains(a)
+        };
+        let mut outside = BTreeSet::new();
+        let mut blocked = BTreeSet::new();
+        for ending in drawing {
+            let fact = index[ending];
+            let basis = &bases[ending];
+            let (member, generation, keeps) = match fact.action {
+                Action::Leave => (fact.issuer, fact.issuer_generation, None),
+                Action::Remove if fact.issuer == self.owner => {
+                    let Some(generation) = basis.target_generation else {
+                        continue;
                     };
-                    let claims = claimants
-                        .iter()
-                        .flat_map(|recipient| by_recipient[recipient].iter().copied())
-                        .collect();
-                    classified.dispute = Some(Dispute {
-                        owner,
-                        claimants,
-                        claims,
-                    });
-                    None
+                    (fact.target, generation, None)
                 }
-            };
-            let Some(recipient) = stands else {
-                break;
-            };
-            chain.last_mut().expect("chain").confirms = by_recipient[&recipient].clone();
-            chain.push(Tenure {
-                owner: recipient,
-                count: count + 1,
-                confirms: BTreeSet::new(),
-            });
-        }
-
-        // 3. Live Owner authority: a fact by the Owner of a tenure of the
-        // chain, at that tenure, that the tenure's ending Confirm saw (or the
-        // Confirm itself), or any such fact of the current tenure. During a
-        // dispute only what a claim saw. Everything else by a former Owner is
-        // judged with the role it then holds.
-        let current = chain.len() - 1;
-        for id in included {
-            let basis = &bases[id];
-            let Some((owner, count)) = basis.tenure else {
-                continue;
-            };
-            if basis.outcome.is_err()
-                || basis.issuer_role != Some(Role::Owner)
-                || index[id].issuer != owner
-            {
-                continue;
-            }
-            let Some(tenure) = chain.get(count as usize) else {
-                continue;
-            };
-            if tenure.owner != owner {
-                continue;
-            }
-            let seen_by = |confirms: &BTreeSet<FactId>| {
-                confirms.contains(id)
-                    || confirms
-                        .iter()
-                        .any(|confirm| bases[confirm].ancestors.contains(id))
-            };
-            let live = if (count as usize) < current {
-                seen_by(&tenure.confirms)
-            } else {
-                match &classified.dispute {
-                    Some(dispute) => seen_by(&dispute.claims),
-                    None => true,
+                Action::SetRole(role)
+                    if fact.issuer == self.owner
+                        && basis.target_role.is_some_and(|old| role < old) =>
+                {
+                    let Some(generation) = basis.target_generation else {
+                        continue;
+                    };
+                    (fact.target, generation, Some(role))
                 }
+                _ => continue,
             };
-            if live {
-                classified.owner_live.insert(*id);
-            }
-        }
-
-        classified
-    }
-
-    /// The world in which `kept`'s Confirms are the tenure's only ones: the
-    /// other recipients' Confirms and everything after them are absent.
-    fn world(
-        &self,
-        included: &BTreeSet<FactId>,
-        by_recipient: &BTreeMap<Profile, BTreeSet<FactId>>,
-        kept: Profile,
-        bases: &BTreeMap<FactId, Basis>,
-    ) -> BTreeSet<FactId> {
-        let removed: BTreeSet<FactId> = by_recipient
-            .iter()
-            .filter(|(recipient, _)| **recipient != kept)
-            .flat_map(|(_, confirms)| confirms.iter().copied())
-            .collect();
-        included
-            .iter()
-            .copied()
-            .filter(|id| !removed.contains(id) && bases[id].ancestors.is_disjoint(&removed))
-            .collect()
-    }
-}
-
-/// Ordering constraints, from live facts that are still sighted (those that
-/// apply, once narrowed):
-///
-/// - R5: a live removal or demotion of a member is ordered after that
-///   member's facts which a sighted fact of the same Owner and tenure,
-///   concurrent with the removal, has seen;
-/// - the line holds whatever comes later: a sighted fact raising a member
-///   again (a promotion, or a Confirm making it Owner) is ordered after that
-///   member's facts concurrent with the live fact that had lowered it, so
-///   those are judged while it is lowered.
-fn constrain(
-    classified: &mut Classified,
-    included: &BTreeSet<FactId>,
-    index: &BTreeMap<FactId, &Fact>,
-    bases: &BTreeMap<FactId, Basis>,
-) {
-    let concurrent = |a: &FactId, b: &FactId| {
-        a != b && !bases[a].ancestors.contains(b) && !bases[b].ancestors.contains(a)
-    };
-    let mut seen_first: BTreeMap<FactId, BTreeSet<FactId>> = BTreeMap::new();
-    if owner_sight_spans_devices() {
-        for id in &classified.owner_live {
-            let Some((member, generation)) = bases[id].ends else {
-                continue;
-            };
-            let mut seen = BTreeSet::new();
-            for other in &classified.sighted {
-                if other == id
-                    || index[other].issuer != index[id].issuer
-                    || bases[other].tenure != bases[id].tenure
-                    || !concurrent(id, other)
+            for id in included {
+                let fact = index[id];
+                if fact.issuer != member
+                    || fact.issuer_generation != generation
+                    || fact.action == Action::Leave
+                    || !concurrent(id, ending)
+                    || keeps.is_some_and(|role| permits(role, fact.action, bases[id].target_role))
                 {
                     continue;
                 }
-                for ancestor in &bases[other].ancestors {
-                    let fact = index[ancestor];
-                    if fact.issuer == member
-                        && fact.issuer_generation == generation
-                        && concurrent(id, ancestor)
-                    {
-                        seen.insert(*ancestor);
-                        seen.extend(bases[ancestor].ancestors.iter().copied());
-                    }
+                let seen = owner_sight_spans_devices()
+                    && drawing.iter().any(|other| {
+                        other != ending
+                            && index[other].issuer == self.owner
+                            && concurrent(other, ending)
+                            && bases[other].ancestors.contains(id)
+                    });
+                if !seen {
+                    outside.insert(*id);
                 }
             }
-            seen.retain(|fact| included.contains(fact) && concurrent(id, fact));
-            if !seen.is_empty() {
-                seen_first.entry(*id).or_default().extend(seen);
-            }
         }
-    }
-    let mut endings: Vec<(FactId, Profile, Generation)> = Vec::new();
-    for id in &classified.owner_live {
-        if let Some((member, generation)) = bases[id].ends {
-            endings.push((*id, member, generation));
-        }
-        if matches!(index[id].action, Action::ConfirmOwnership(_)) {
-            endings.push((*id, index[id].issuer, index[id].issuer_generation));
-        }
-    }
-    for raise in &classified.sighted {
-        let raised = match index[raise].action {
-            Action::SetRole(role) if bases[raise].target_role.is_some_and(|old| old < role) => {
-                Some(index[raise].target)
-            }
-            Action::ConfirmOwnership(_) => recipient_of(*raise, index),
-            _ => None,
-        };
-        let Some(raised) = raised else {
-            continue;
-        };
-        for (ending, member, generation) in &endings {
-            if *member != raised || !bases[raise].ancestors.contains(ending) {
+        for id in included {
+            let fact = index[id];
+            let basis = &bases[id];
+            if fact.issuer == self.owner
+                || !matches!(fact.action, Action::Remove | Action::SetRole(_))
+            {
                 continue;
             }
-            let mut window = BTreeSet::new();
-            for id in included {
-                let fact = index[id];
-                if fact.issuer == *member
-                    && fact.issuer_generation == *generation
-                    && concurrent(id, ending)
-                    && concurrent(id, raise)
-                {
-                    window.insert(*id);
-                    window.extend(
-                        bases[id]
-                            .ancestors
-                            .iter()
-                            .copied()
-                            .filter(|ancestor| concurrent(ancestor, raise)),
-                    );
-                }
-            }
-            if !window.is_empty() {
-                seen_first.entry(*raise).or_default().extend(window);
+            let Some(issuer) = basis.issuer_role else {
+                continue;
+            };
+            let overridden = drawing.iter().any(|promotion| {
+                let raise = index[promotion];
+                matches!(raise.action, Action::SetRole(role) if !can_manage_member(issuer, role))
+                    && raise.target == fact.target
+                    && bases[promotion].target_generation == basis.target_generation
+                    && concurrent(promotion, id)
+            });
+            if overridden {
+                blocked.insert(*id);
             }
         }
+        (outside, blocked)
     }
-    classified.seen_first = seen_first;
 }
 
-/// The recipient of a Confirm, through its acceptance.
-fn recipient_of(confirm: FactId, index: &BTreeMap<FactId, &Fact>) -> Option<Profile> {
-    let Action::ConfirmOwnership(acceptance) = index.get(&confirm)?.action else {
-        return None;
-    };
-    Some(index.get(&acceptance)?.issuer)
-}
-
-/// The recipient generation a Confirm's offer named.
-fn offered_generation(confirm: FactId, index: &BTreeMap<FactId, &Fact>) -> Option<Generation> {
-    let Action::ConfirmOwnership(acceptance) = index.get(&confirm)?.action else {
-        return None;
-    };
-    let Action::AcceptOwnership(offer) = index.get(&acceptance)?.action else {
-        return None;
-    };
-    let Action::OfferOwnership(generation) = index.get(&offer)?.action else {
-        return None;
-    };
-    Some(generation)
-}
-
-/// Replay priority, highest first. A fact refused at its own basis comes
-/// last and so never draws its past forward. Then live Owner authority,
-/// later tenures before earlier ones and a Confirm first within its tenure;
-/// then facts by a member holding management authority at its basis; then
-/// the rest. Within a class, reductions first, then stable fact ID.
-fn priority(
-    id: FactId,
-    index: &BTreeMap<FactId, &Fact>,
-    bases: &BTreeMap<FactId, Basis>,
-    classified: &Classified,
-) -> (bool, u8, u64, bool, bool, Reverse<FactId>) {
-    let basis = &bases[&id];
-    let live = classified.owner_live.contains(&id);
-    // A class for ordering only, never an authorization.
-    let class = if live {
-        2
-    } else if basis.issuer_role.is_some_and(can_manage_invitations) {
-        1
-    } else {
-        0
-    };
-    let count = if live {
-        basis.tenure.map_or(0, |tenure| tenure.1)
-    } else {
-        0
-    };
-    let confirm = live && matches!(index[&id].action, Action::ConfirmOwnership(_));
-    (
-        basis.outcome.is_ok(),
-        class,
-        count,
-        confirm,
-        basis.reducing,
-        Reverse(id),
-    )
-}
-
-/// The next fact: the highest-priority pending fact, reached through its own
-/// pending ancestors (and, for a live removal, the facts it is ordered after),
-/// highest priority first, so that a high-priority fact is replayed as early
-/// as its past allows.
-fn select(
-    pending: &BTreeSet<FactId>,
-    index: &BTreeMap<FactId, &Fact>,
-    bases: &BTreeMap<FactId, Basis>,
-    classified: &Classified,
-) -> FactId {
-    let key = |id: &FactId| priority(*id, index, bases, classified);
-    let mut target = *pending.iter().max_by_key(|id| key(id)).expect("pending");
-    let mut visited = BTreeSet::from([target]);
-    loop {
-        let before = |candidate: &FactId| {
-            bases[&target].ancestors.contains(candidate)
-                || classified
-                    .seen_first
-                    .get(&target)
-                    .is_some_and(|seen| seen.contains(candidate))
-        };
-        let next = pending
-            .iter()
-            .filter(|candidate| before(candidate) && !visited.contains(candidate))
-            .max_by_key(|id| key(id));
-        match next {
-            Some(next) => {
-                target = *next;
-                visited.insert(target);
-            }
-            None => break,
-        }
-    }
-    if pending
-        .iter()
-        .any(|candidate| bases[&target].ancestors.contains(candidate))
-    {
-        // An ordering preference closed a loop: fall back to the
-        // highest-priority fact whose own past is complete.
-        target = *pending
-            .iter()
-            .filter(|id| bases[id].ancestors.is_disjoint(pending))
-            .max_by_key(|id| key(id))
-            .expect("complete acyclic closure has a ready fact");
-    }
-    target
-}
-
+/// Dependency-ready replay, one fact at a time: the Owner's facts first
+/// (Owner precedence: reductions-first holds only between equals), then
+/// reductions, then stable fact ID. Issuer authority was judged at each
+/// fact's causal basis; the removal line and Owner precedence were decided
+/// beforehand; here each fact meets the replayed target state.
 fn replay(
     initial: Members,
     included: &BTreeSet<FactId>,
     index: &BTreeMap<FactId, &Fact>,
     bases: &BTreeMap<FactId, Basis>,
-    classified: &Classified,
+    outside: &BTreeSet<FactId>,
+    blocked: &BTreeSet<FactId>,
 ) -> Projection {
+    let owner = initial
+        .iter()
+        .find(|(_, member)| member.role == Some(Role::Owner))
+        .map(|(profile, _)| *profile)
+        .expect("one Owner");
     let mut result = Projection {
         members: initial,
         outcomes: BTreeMap::new(),
         order: Vec::new(),
         invitations: BTreeMap::new(),
-        offers: BTreeMap::new(),
-        acceptances: BTreeMap::new(),
-        transfers: 0,
-        dispute: None,
     };
-    let concurrent = |a: &FactId, b: &FactId| {
-        a != b && !bases[a].ancestors.contains(b) && !bases[b].ancestors.contains(a)
-    };
-    let claims = classified
-        .dispute
-        .as_ref()
-        .map(|dispute| dispute.claims.clone())
-        .unwrap_or_default();
-    // Applied facts that lowered a member's authority, for naming refusals.
-    let mut lowered: Vec<(FactId, Profile)> = Vec::new();
-    let mut replayed_claims = 0;
-    let mut pending = included.clone();
-    while !pending.is_empty() {
-        let id = select(&pending, index, bases, classified);
-        pending.remove(&id);
+    let mut remaining = included.clone();
+    while !remaining.is_empty() {
+        let id = *remaining
+            .iter()
+            .filter(|id| {
+                bases[id]
+                    .ancestors
+                    .iter()
+                    .all(|ancestor| result.outcomes.contains_key(ancestor))
+            })
+            .min_by_key(|id| (index[id].issuer != owner, !bases[id].reducing, **id))
+            .expect("complete acyclic closure has a ready fact");
         let fact = index[&id];
         let outcome = if let Err(reason) = bases[&id].outcome {
             Outcome::RejectedAtBasis(reason)
-        } else if classified.yielded.contains(&id) {
-            Outcome::RejectedAtProjection(Refusal::Yielded)
-        } else if claims.contains(&id) {
-            // Once every rival Confirm has been replayed (each after its own
-            // past, with the Owner still the Owner) the dispute is open: from
-            // here on the tenure's Owner is judged with the former-Owner role.
-            replayed_claims += 1;
-            if replayed_claims == claims.len() {
-                let owner = classified.dispute.as_ref().expect("dispute").owner;
-                if let Some(member) = result.members.get_mut(&owner) {
-                    member.role = Some(former_owner_role());
-                    member.predecessor = Some(id);
-                    lowered.push((id, owner));
-                }
-            }
-            Outcome::RejectedAtProjection(Refusal::OwnershipDisputed)
-        } else if let Action::YieldOwnership = fact.action {
-            // Authorized at the basis only; its withdrawal is part of the
-            // classification. It changes no membership.
-            Outcome::Applied
+        } else if outside.contains(&id) {
+            Outcome::RejectedAtProjection(Refusal::OutsideRemovalLine)
+        } else if blocked.contains(&id) {
+            Outcome::RejectedAtProjection(Refusal::OwnerPrecedence)
         } else {
-            match check(&result, fact) {
+            match check(&result, fact, index, bases[&id].issuer_role) {
                 Ok(()) => {
-                    match fact.action {
-                        Action::Remove | Action::SetRole(_) if bases[&id].ends.is_some() => {
-                            lowered.push((id, fact.target));
-                        }
-                        Action::ConfirmOwnership(_) => lowered.push((id, fact.issuer)),
-                        _ => {}
-                    }
                     apply(&mut result, fact);
                     Outcome::Applied
                 }
-                Err(reason) => {
-                    let after_claim = !bases[&id].ancestors.is_disjoint(&claims);
-                    let outside = lowered
-                        .iter()
-                        .any(|(by, member)| *member == fact.issuer && concurrent(by, &id));
-                    Outcome::RejectedAtProjection(if after_claim {
-                        Refusal::OwnershipDisputed
-                    } else if outside {
-                        Refusal::OutsideRemovalLine
-                    } else {
-                        reason
-                    })
-                }
+                Err(reason) => Outcome::RejectedAtProjection(reason),
             }
         };
         result.order.push(id);
         result.outcomes.insert(id, outcome);
+        remaining.remove(&id);
     }
     result
 }
@@ -1084,31 +654,30 @@ fn collect(
     cyclic
 }
 
-/// Authorization against one view: a fact's causal basis, or the projection
-/// while replaying. A basis view carries the dispute; a replay view does not,
-/// because during replay a disputed tenure simply has no Owner.
-fn check(view: &Projection, fact: &Fact) -> Result<(), Refusal> {
+/// Authorization against one view. At a fact's causal basis (`judged_as`
+/// None) the issuer's exact membership and role are checked. During replay
+/// the issuer is judged with the role its basis gave it, because the
+/// removal line already decided which facts issued under lost authority
+/// apply; the target is always met as it stands in the view.
+fn check(
+    view: &Projection,
+    fact: &Fact,
+    index: &BTreeMap<FactId, &Fact>,
+    judged_as: Option<Role>,
+) -> Result<(), Refusal> {
     let members = &view.members;
-    let issuer = members.get(&fact.issuer).ok_or(Refusal::IssuerInactive)?;
-    if issuer.generation != fact.issuer_generation {
-        return Err(Refusal::IssuerGeneration);
-    }
-    let role = issuer.role.ok_or(Refusal::IssuerInactive)?;
-    if fact.action.self_only()
-        && (fact.issuer != fact.target || (fact.action != Action::Leave && fact.expected.is_some()))
-    {
-        return Err(Refusal::LeaveOtherMember);
-    }
+    let role = match judged_as {
+        Some(role) => role,
+        None => {
+            let issuer = members.get(&fact.issuer).ok_or(Refusal::IssuerInactive)?;
+            if issuer.generation != fact.issuer_generation {
+                return Err(Refusal::IssuerGeneration);
+            }
+            issuer.role.ok_or(Refusal::IssuerInactive)?
+        }
+    };
     let target = members.get(&fact.target);
     let target_role = target.and_then(|member| member.role);
-    if let Some(dispute) = &view.dispute {
-        // A claimant settles the dispute with a Yield before it can Leave.
-        if dispute_suspends(fact.action, target_role)
-            || (fact.action == Action::Leave && dispute.claimants.contains(&fact.issuer))
-        {
-            return Err(Refusal::OwnershipDisputed);
-        }
-    }
     let allowed = |refusal| {
         if permits(role, fact.action, target_role) {
             Ok(())
@@ -1136,83 +705,27 @@ fn check(view: &Projection, fact: &Fact) -> Result<(), Refusal> {
                 Err(Refusal::NotPermitted)
             };
         }
-        Action::YieldOwnership => {
-            return if view
-                .dispute
-                .as_ref()
-                .is_some_and(|dispute| dispute.claimants.contains(&fact.issuer))
-            {
-                Ok(())
-            } else {
-                Err(Refusal::NotClaimant)
-            };
-        }
-        Action::OfferOwnership(generation) => {
-            allowed(Refusal::NotPermitted)?;
-            if fact.target == fact.issuer || fact.expected.is_some() {
-                return Err(Refusal::OfferTarget);
-            }
-            return match target {
-                Some(member) if member.role.is_some() => {
-                    if member.generation == generation {
-                        Ok(())
-                    } else {
-                        Err(Refusal::TargetGeneration)
-                    }
-                }
-                _ if ownership_recipient_must_be_member() => Err(Refusal::OfferTarget),
-                _ => Ok(()),
-            };
-        }
-        Action::WithdrawOwnership(offer) => {
-            allowed(Refusal::NotPermitted)?;
-            return match view.offers.get(&offer) {
-                Some(standing)
-                    if standing.offerer == fact.issuer
-                        && standing.offerer_generation == fact.issuer_generation =>
-                {
-                    Ok(())
-                }
-                _ => Err(Refusal::OfferNotStanding),
-            };
-        }
-        Action::AcceptOwnership(offer) => {
-            return match view.offers.get(&offer) {
-                Some(standing)
-                    if standing.recipient == fact.issuer
-                        && standing.recipient_generation == fact.issuer_generation =>
-                {
-                    Ok(())
-                }
-                _ => Err(Refusal::OfferNotStanding),
-            };
-        }
-        Action::ConfirmOwnership(acceptance) => {
-            allowed(Refusal::NotPermitted)?;
-            let standing = view
-                .acceptances
-                .get(&acceptance)
-                .and_then(|offer| view.offers.get(offer))
-                .filter(|standing| {
-                    standing.offerer == fact.issuer
-                        && standing.offerer_generation == fact.issuer_generation
-                })
-                .ok_or(Refusal::OfferNotStanding)?;
-            return match members.get(&standing.recipient) {
-                Some(member)
-                    if member.role.is_some()
-                        && member.generation == standing.recipient_generation =>
-                {
-                    Ok(())
-                }
-                _ => Err(Refusal::TargetInactive),
-            };
-        }
+        Action::Leave if fact.issuer != fact.target => return Err(Refusal::LeaveOtherMember),
         Action::Grant(_) | Action::SetRole(_) | Action::Remove | Action::Leave => {}
     }
+    // A removal or demotion of a member who has already left that generation
+    // by its own Leave still stands, as a no-op: leaving never dodges it.
+    let left = |member: &Membership| {
+        member.role.is_none()
+            && member
+                .predecessor
+                .and_then(|id| index.get(&id))
+                .is_some_and(|by| by.action == Action::Leave && by.issuer == fact.target)
+    };
     match (target, fact.expected) {
         (None, None) => {}
         (Some(member), Some(expected)) if member.generation == expected.generation => {
+            if judged_as.is_some()
+                && matches!(fact.action, Action::Remove | Action::SetRole(_))
+                && left(member)
+            {
+                return Ok(());
+            }
             // A member's own Leave names only its generation: a concurrent
             // role change never keeps it in.
             if member.predecessor != expected.predecessor && fact.action != Action::Leave {
@@ -1237,7 +750,7 @@ fn check(view: &Projection, fact: &Fact) -> Result<(), Refusal> {
 fn apply(result: &mut Projection, fact: &Fact) {
     let members = &mut result.members;
     match fact.action {
-        Action::SetAppearance | Action::YieldOwnership => {}
+        Action::SetAppearance => {}
         Action::Issue(invitation, offered) => {
             result
                 .invitations
@@ -1254,39 +767,6 @@ fn apply(result: &mut Projection, fact: &Fact) {
                 .cancelled
                 .insert(fact.id);
         }
-        Action::OfferOwnership(recipient_generation) => {
-            result.offers.insert(
-                fact.id,
-                Offer {
-                    offerer: fact.issuer,
-                    offerer_generation: fact.issuer_generation,
-                    recipient: fact.target,
-                    recipient_generation,
-                },
-            );
-        }
-        Action::AcceptOwnership(offer) => {
-            result.acceptances.insert(fact.id, offer);
-        }
-        Action::WithdrawOwnership(offer) => {
-            result.offers.remove(&offer);
-            result.acceptances.retain(|_, named| *named != offer);
-        }
-        Action::ConfirmOwnership(acceptance) => {
-            let offer = result.offers[&result.acceptances[&acceptance]];
-            for (profile, role) in [
-                (offer.recipient, Role::Owner),
-                (offer.offerer, former_owner_role()),
-            ] {
-                let member = members.get_mut(&profile).expect("checked member");
-                member.role = Some(role);
-                member.predecessor = Some(fact.id);
-            }
-            // Offers and acceptances belong to the tenure that made them.
-            result.offers.clear();
-            result.acceptances.clear();
-            result.transfers += 1;
-        }
         Action::Grant(role) => {
             members.insert(
                 fact.target,
@@ -1299,13 +779,18 @@ fn apply(result: &mut Projection, fact: &Fact) {
         }
         Action::SetRole(role) => {
             let member = members.get_mut(&fact.target).expect("checked member");
-            member.role = Some(role);
-            member.predecessor = Some(fact.id);
+            // Changing a member who already left is a standing no-op.
+            if member.role.is_some() {
+                member.role = Some(role);
+                member.predecessor = Some(fact.id);
+            }
         }
         Action::Remove | Action::Leave => {
             let member = members.get_mut(&fact.target).expect("checked member");
-            member.role = None;
-            member.predecessor = Some(fact.id);
+            if member.role.is_some() {
+                member.role = None;
+                member.predecessor = Some(fact.id);
+            }
         }
     }
 }
