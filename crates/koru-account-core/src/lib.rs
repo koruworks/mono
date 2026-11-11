@@ -12,6 +12,7 @@ pub mod cloud_leases;
 pub mod cloud_selection;
 mod creation;
 mod device_ownership;
+mod device_vouch;
 mod email;
 mod ids;
 mod model;
@@ -29,6 +30,7 @@ pub mod workspace_lifecycle;
 
 pub use creation::*;
 pub use device_ownership::*;
+pub use device_vouch::*;
 pub use email::*;
 pub use ids::{
     AccountSessionId, AppConnectionId, AuthFlowId, AuthIdentityId, CatalogScopeId, IdParseError,
