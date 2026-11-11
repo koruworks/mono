@@ -23,6 +23,7 @@ fn record() -> DeviceVouchWithdrawalRecord {
     DeviceVouchWithdrawalRecord {
         withdrawal_id: DeviceVouchWithdrawalId([0x02; 16]),
         statement: statement(),
+        decided_at_millis: 25,
         withdrawn_at_millis: 20,
         reason: WithdrawalReason::DeviceRevoked,
         sealed: None,
@@ -88,14 +89,11 @@ fn verified() -> VerifiedVouch {
 }
 
 #[test]
-fn the_issue_day_is_the_start_of_the_utc_day() {
-    assert_eq!(device_vouch_issue_day(1_700_000_000_000), 1_699_920_000_000);
-    assert_eq!(device_vouch_issue_day(1_699_920_000_000), 1_699_920_000_000);
-    assert_eq!(
-        device_vouch_issue_day(1_699_920_000_000 - 1),
-        1_699_833_600_000
-    );
-    assert_eq!(device_vouch_issue_day(86_400_000), 86_400_000);
+fn the_signed_day_is_the_start_of_the_utc_day() {
+    assert_eq!(device_vouch_day(1_700_000_000_000), 1_699_920_000_000);
+    assert_eq!(device_vouch_day(1_699_920_000_000), 1_699_920_000_000);
+    assert_eq!(device_vouch_day(1_699_920_000_000 - 1), 1_699_833_600_000);
+    assert_eq!(device_vouch_day(DEVICE_VOUCH_DAY_MILLIS), 86_400_000);
 }
 
 #[test]
@@ -119,11 +117,9 @@ fn the_committed_device_is_the_statement_device() {
         DeviceVouchIssue::Live(statement()).statement(),
         &statement()
     );
+    // Withdrawals are ordered by the exact decision time, not the signed day.
     assert_eq!(
-        record().cursor(),
-        DeviceVouchWithdrawalCursor {
-            withdrawn_at_millis: 20,
-            withdrawal_id: DeviceVouchWithdrawalId([0x02; 16]),
-        }
+        record().position(),
+        (25, DeviceVouchWithdrawalId([0x02; 16]))
     );
 }

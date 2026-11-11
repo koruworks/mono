@@ -10,9 +10,12 @@
 //! [`DeviceVouchWithdrawalV1`]; the expected bytes of a known input are frozen
 //! in `koru-device`'s vouch tests.
 //!
-//! The issuer rounds a statement's issue time down to the start of its UTC
-//! day, so the record does not tell coworkers the moment of a sign-in; a
-//! reader must not assume more precision. Withdrawal times are exact.
+//! The issuer rounds both signed times — a statement's issue time and a
+//! withdrawal's withdrawal time — down to the start of their UTC day, so a
+//! record does not tell coworkers when its owner signed in (issuing, and the
+//! owner's withdraw and revoke, follow a sign-in). A reader must not assume
+//! more precision. This is the issuer's contract, not a decoding rule: the
+//! codec accepts any positive time.
 //!
 //! This module is only the codec. It holds no cryptography: `koru-device`'s
 //! `vouch` module checks the signature with `verify_strict` against keys the

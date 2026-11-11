@@ -24,6 +24,11 @@ const WITHDRAWAL_HEX: &str = "6b6f72753a6465766963652d766f7563682d77697468647261
 const SERVICE_PUBLIC_HEX: &str = "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737";
 const DEVICE_PUBLIC_HEX: &str = "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0";
 
+/// The vectors' issue and withdrawal time. It is **not** the start of a UTC
+/// day (1,700,000,000,000 mod 86,400,000 = 80,000,000), so these are codec
+/// vectors, which accept any positive time. Rounding both signed times down to
+/// the UTC day is the issuer's contract, held by the hosted service and the
+/// public fake, not by the codec or the verifier.
 const AT: i64 = 1_700_000_000_000;
 
 fn hex(text: &str) -> Vec<u8> {

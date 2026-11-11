@@ -168,7 +168,7 @@ fn statement_ids_are_lowercase_hex_and_never_nil() {
 }
 
 #[test]
-fn the_withdrawal_cursor_is_strict() {
+fn the_list_cursor_names_a_record_by_kind_and_id_and_is_strict() {
     let id = DeviceVouchWithdrawalIdV1::new(DeviceVouchWithdrawalId([0x02; 16])).unwrap();
     assert_eq!(id.to_text(), "02020202020202020202020202020202");
     assert_eq!(DeviceVouchWithdrawalIdV1::parse(&id.to_text()), Some(id));
@@ -176,19 +176,41 @@ fn the_withdrawal_cursor_is_strict() {
     assert!(DeviceVouchWithdrawalIdV1::parse("00000000000000000000000000000000").is_none());
     let mut nil_id = withdrawal();
     nil_id.withdrawal_id = DeviceVouchWithdrawalId([0; 16]);
-    assert!(DeviceVouchWithdrawalCursorV1::after(&nil_id).is_none());
+    assert!(DeviceVouchListCursorV1::after_withdrawal(&nil_id).is_none());
+
+    let by_statement = DeviceVouchListCursorV1::after_statement(&statement()).unwrap();
+    assert_eq!(
+        serde_json::to_value(by_statement).unwrap(),
+        serde_json::json!({"kind": "statement", "statement_id": "01010101010101010101010101010101"})
+    );
+    assert_eq!(
+        by_statement.query_values(),
+        ("statement", "01010101010101010101010101010101".to_owned())
+    );
+    let by_withdrawal = DeviceVouchListCursorV1::after_withdrawal(&withdrawal()).unwrap();
+    assert_eq!(
+        serde_json::to_value(by_withdrawal).unwrap(),
+        serde_json::json!({"kind": "withdrawal", "withdrawal_id": "02020202020202020202020202020202"})
+    );
+    assert_eq!(
+        by_withdrawal.query_values(),
+        ("withdrawal", "02020202020202020202020202020202".to_owned())
+    );
     for invalid in [
-        serde_json::json!({"withdrawn_at_millis": 1}),
+        serde_json::json!({"kind": "withdrawal"}),
         serde_json::json!({"withdrawal_id": "02020202020202020202020202020202"}),
-        serde_json::json!({"withdrawn_at_millis": 1, "withdrawal_id": "0202"}),
+        serde_json::json!({"kind": "withdrawal", "withdrawal_id": "0202"}),
+        serde_json::json!({"kind": "statement", "withdrawal_id": "02020202020202020202020202020202"}),
+        serde_json::json!({"kind": "other", "withdrawal_id": "02020202020202020202020202020202"}),
+        // A cursor reveals no time.
         serde_json::json!({
-            "withdrawn_at_millis": 1,
+            "kind": "withdrawal",
             "withdrawal_id": "02020202020202020202020202020202",
-            "profile_id": "30000000-0000-4000-8000-000000000003"
+            "withdrawn_at_millis": 1
         }),
     ] {
         assert!(
-            serde_json::from_value::<DeviceVouchWithdrawalCursorV1>(invalid.clone()).is_err(),
+            serde_json::from_value::<DeviceVouchListCursorV1>(invalid.clone()).is_err(),
             "{invalid}"
         );
     }
@@ -215,11 +237,10 @@ fn requests_and_responses_round_trip_and_are_strict() {
         version: Version1,
         statement,
     });
-    let cursor = DeviceVouchWithdrawalCursorV1::after(withdrawal.record()).unwrap();
+    let cursor = DeviceVouchListCursorV1::after_withdrawal(withdrawal.record()).unwrap();
     let last_page = round_trip(DeviceVouchListResponseV1 {
         version: Version1,
         statements: vec![statement],
-        statements_truncated: false,
         withdrawals: vec![withdrawal],
         next: None,
     });
@@ -228,14 +249,13 @@ fn requests_and_responses_round_trip_and_are_strict() {
     let page = round_trip(DeviceVouchListResponseV1 {
         version: Version1,
         statements: vec![statement],
-        statements_truncated: false,
         withdrawals: vec![withdrawal],
         next: Some(cursor),
     });
     assert_eq!(
         page["next"],
         serde_json::json!({
-            "withdrawn_at_millis": 1_700_000_000_001i64,
+            "kind": "withdrawal",
             "withdrawal_id": "02020202020202020202020202020202"
         })
     );
@@ -265,13 +285,28 @@ fn requests_and_responses_round_trip_and_are_strict() {
         round_trip(RevokeDeviceRequestV1 { version: Version1 }),
         serde_json::json!({"version": 1})
     );
-    let revoked = round_trip(RevokeDeviceResponseV1 {
-        version: Version1,
-        revoked_at_millis: 5,
-        withdrawals: vec![withdrawal],
-        truncated: true,
-    });
-    assert_eq!(revoked["truncated"], serde_json::json!(true));
+    // The two flags travel independently.
+    for (truncated, pending_signature) in [(true, false), (false, true), (true, true)] {
+        let revoked = round_trip(RevokeDeviceResponseV1 {
+            version: Version1,
+            revoked_at_millis: 5,
+            withdrawals: vec![withdrawal],
+            truncated,
+            pending_signature,
+        });
+        assert_eq!(revoked["truncated"], serde_json::json!(truncated));
+        assert_eq!(
+            revoked["pending_signature"],
+            serde_json::json!(pending_signature)
+        );
+    }
+    assert!(
+        serde_json::from_value::<RevokeDeviceResponseV1>(serde_json::json!({
+            "version": 1, "revoked_at_millis": 5, "withdrawals": [], "truncated": false
+        }))
+        .is_err(),
+        "pending_signature is required"
+    );
 
     // No body may name the account, the device or another Profile, and an
     // unknown version is refused.
@@ -308,9 +343,8 @@ fn lists_are_bounded_when_read() {
     let at_limit = DeviceVouchListResponseV1 {
         version: Version1,
         statements: vec![statement; MAX_DEVICE_VOUCH_LIST_ENTRIES],
-        statements_truncated: true,
         withdrawals: vec![withdrawal; MAX_DEVICE_VOUCH_LIST_ENTRIES],
-        next: DeviceVouchWithdrawalCursorV1::after(withdrawal.record()),
+        next: DeviceVouchListCursorV1::after_withdrawal(withdrawal.record()),
     };
     let json = serde_json::to_vec(&at_limit).unwrap();
     assert!(json.len() < crate::MAX_RESPONSE_BODY_BYTES);
@@ -333,6 +367,7 @@ fn lists_are_bounded_when_read() {
         revoked_at_millis: 1,
         withdrawals: vec![withdrawal; MAX_DEVICE_VOUCH_LIST_ENTRIES + 1],
         truncated: true,
+        pending_signature: false,
     };
     assert!(
         serde_json::from_value::<RevokeDeviceResponseV1>(serde_json::to_value(over).unwrap())
@@ -351,9 +386,8 @@ fn debug_output_names_no_profile_device_or_record() {
             DeviceVouchListResponseV1 {
                 version: Version1,
                 statements: vec![statement],
-                statements_truncated: false,
                 withdrawals: vec![withdrawal],
-                next: DeviceVouchWithdrawalCursorV1::after(withdrawal.record()),
+                next: DeviceVouchListCursorV1::after_withdrawal(withdrawal.record()),
             }
         ),
         format!(
@@ -370,6 +404,7 @@ fn debug_output_names_no_profile_device_or_record() {
                 revoked_at_millis: 1,
                 withdrawals: vec![withdrawal],
                 truncated: false,
+                pending_signature: false,
             }
         ),
     ];

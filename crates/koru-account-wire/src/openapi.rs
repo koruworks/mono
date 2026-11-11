@@ -152,17 +152,17 @@ pub fn extend_openapi(document: &mut serde_json::Value) {
             }
             if route.id == RouteId::ListDeviceVouches {
                 parameters.push(serde_json::json!({
-                    "name": "after_withdrawn_at",
+                    "name": "after_kind",
                     "in": "query",
                     "required": false,
-                    "description": "Withdrawal cursor from the previous page's next value; given together with after_withdrawal_id or not at all.",
-                    "schema": {"type": "integer", "format": "int64"}
+                    "description": "Cursor from the previous page's next value: the kind of the last record carried. Given together with after_id or not at all.",
+                    "schema": {"type": "string", "enum": ["statement", "withdrawal"]}
                 }));
                 parameters.push(serde_json::json!({
-                    "name": "after_withdrawal_id",
+                    "name": "after_id",
                     "in": "query",
                     "required": false,
-                    "description": "Withdrawal cursor from the previous page's next value; given together with after_withdrawn_at or not at all.",
+                    "description": "Cursor from the previous page's next value: the statement or withdrawal id of the last record carried. Given together with after_kind or not at all.",
                     "schema": {"type": "string", "minLength": 32, "maxLength": 32, "pattern": "^[0-9a-f]{32}$"}
                 }));
             }

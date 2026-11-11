@@ -77,6 +77,16 @@ impl DeviceVouchKeyRing {
     /// must check what it stores against the trust root the builds actually
     /// carry, not against this: a ring holding a key the builds do not trust
     /// would otherwise store statements every client refuses.
+    ///
+    /// **"The builds' trust root" means every supported build's.** A key may
+    /// sign — statements or withdrawals — only once every supported build
+    /// carries it as trusted. A withdrawal signed with a newer key is refused
+    /// by an older build as an unknown key, and since statements never expire
+    /// that build then keeps accepting the withdrawn statement: it fails open,
+    /// and the first seal fixes those bytes for good. Rotation is therefore:
+    /// ship the new public key in builds as trusted, wait until those builds
+    /// are the oldest supported, then make it the active key here. The old key
+    /// stays trusted in every build.
     pub fn trust_root_json(&self) -> String {
         let keys: Vec<String> = self
             .public_keys()

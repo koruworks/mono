@@ -1003,42 +1003,59 @@ impl AccountClient {
         Ok(response)
     }
 
-    /// One page of a Profile's withdrawals, oldest first, with its live
-    /// statements. Pass the previous page's `next` as `after` to continue;
-    /// `next` is `None` on the last page. Every record is checked to name that
-    /// Profile, and the page to continue strictly after `after` and to end
-    /// where `next` says; signatures are the caller's to verify.
+    /// One page of a walk through a Profile's live statements, then its
+    /// withdrawals. Pass the previous page's `next` as `after` to continue;
+    /// `next` is `None` on the last page.
+    ///
+    /// Checked here: every record names that Profile; a page carries at most
+    /// [`MAX_DEVICE_VOUCH_LIST_ENTRIES`] records in all and no record twice; a
+    /// page that continues after a withdrawal carries no statements, and none
+    /// starts with the record it continues after; `next`, when set, names the
+    /// last record carried. The service orders by positions this side cannot
+    /// see, so a caller walking to the end should also bound the number of
+    /// pages. Signatures are the caller's to verify.
     pub fn device_vouches(
         &self,
         profile_id: koru_account_core::ProfileId,
-        after: Option<&DeviceVouchWithdrawalCursorV1>,
+        after: Option<&DeviceVouchListCursorV1>,
         authorization: &AccountAuthorization<'_>,
     ) -> Result<DeviceVouchListResponseV1, ClientError> {
         let mut path = render_route_path(RouteId::ListDeviceVouches, profile_id, None)?;
         if let Some(cursor) = after {
-            path = format!(
-                "{path}?after_withdrawn_at={}&after_withdrawal_id={}",
-                cursor.withdrawn_at_millis,
-                cursor.withdrawal_id.to_text()
-            );
+            let (kind, id) = cursor.query_values();
+            path = format!("{path}?after_kind={kind}&after_id={id}");
         }
         let response: DeviceVouchListResponseV1 =
             self.send_empty_at(RouteId::ListDeviceVouches, path, authorization)?;
-        let positions: Vec<_> = response
-            .withdrawals
+        let carried: Vec<DeviceVouchListCursorV1> =
+            response
+                .statements
+                .iter()
+                .map(|statement| DeviceVouchListCursorV1::after_statement(statement.record()))
+                .chain(response.withdrawals.iter().map(|withdrawal| {
+                    DeviceVouchListCursorV1::after_withdrawal(withdrawal.record())
+                }))
+                .collect::<Option<_>>()
+                .ok_or(ClientError::InvalidResponse)?;
+        let mut unique = std::collections::BTreeSet::new();
+        let distinct = carried
             .iter()
-            .map(|withdrawal| DeviceVouchWithdrawalCursorV1::after(withdrawal.record()))
-            .collect::<Option<_>>()
-            .ok_or(ClientError::InvalidResponse)?;
-        let ordered = positions.windows(2).all(|pair| pair[0] < pair[1])
-            && after.is_none_or(|after| positions.first().is_none_or(|first| first > after));
-        // A next cursor must be the last withdrawal carried, so a walk always
-        // moves forward and ends.
+            .all(|cursor| unique.insert(cursor.query_values()));
+        let continues = match after {
+            None => true,
+            Some(after @ DeviceVouchListCursorV1::Withdrawal { .. }) => {
+                response.statements.is_empty() && carried.first() != Some(after)
+            }
+            Some(after) => carried.first() != Some(after),
+        };
+        // A next cursor must be the last record carried, so a walk moves on.
         let next_matches = match response.next {
             None => true,
-            Some(next) => positions.last() == Some(&next),
+            Some(next) => carried.last() == Some(&next),
         };
-        if !ordered
+        if carried.len() > MAX_DEVICE_VOUCH_LIST_ENTRIES
+            || !distinct
+            || !continues
             || !next_matches
             || response
                 .statements
@@ -1083,10 +1100,11 @@ impl AccountClient {
         Ok(response)
     }
 
-    /// Removes a device from the account. The withdrawals answered are
-    /// checked to be about that device. When `truncated` is set the answer
-    /// does not carry them all (too many, or not yet signed): fetch the rest
-    /// with [`Self::device_vouches`] for each Profile.
+    /// Removes a device from the account, permanently. The withdrawals
+    /// answered are checked to be about that device. When `truncated` is set,
+    /// more exist than fit; when `pending_signature` is set, some are not yet
+    /// signed and so not carried. Either way, fetch the rest later with
+    /// [`Self::device_vouches`] for each Profile.
     pub fn revoke_device(
         &self,
         device_id: koru_account_core::DeviceId,

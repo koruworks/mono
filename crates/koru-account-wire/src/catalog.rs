@@ -1041,8 +1041,9 @@ pub const ROUTES: &[Route] = &[
         "Read one discovery receipt: scope, authorization generation, projection coverage and results grouped by current placement"
     ),
     // The account vouches for a device. Issue is the calling native device's
-    // own statement; listing is per Profile and pages withdrawals with
-    // `after_*` query values; withdraw and revoke need recent authentication.
+    // own statement; listing is per Profile and pages statements, then
+    // withdrawals, with `after_*` query values; withdraw and revoke need
+    // recent authentication.
     // There is deliberately no accountless lookup of withdrawals by statement
     // id here: whether to offer one is undecided.
     route!(
@@ -1063,7 +1064,7 @@ pub const ROUTES: &[Route] = &[
         empty_request,
         device_vouch_list_response,
         None,
-        "List one Profile's live device statements and one page of its signed withdrawals, oldest first"
+        "Walk one Profile's live device statements, then its signed withdrawals, one page at a time"
     ),
     route!(
         WithdrawDeviceVouch,

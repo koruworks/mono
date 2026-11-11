@@ -3,7 +3,8 @@
 //! The in-memory fake's device vouch half, driven the way the hosted service
 //! drives the port: prepare, sign with the vouch ring, verify against the
 //! builds' trust root, commit; withdraw or let another write withdraw; sign,
-//! verify and seal the withdrawal.
+//! verify and seal the withdrawal. The list and revoke routes are modelled by
+//! small helpers here, so their contract (never omit, two flags) is shown.
 
 use super::*;
 use crate::DeviceVouchKeyRing;
@@ -13,8 +14,9 @@ use koru_device::vouch::{VouchError, VouchKeys, verify_vouch, verify_withdrawal}
 const NOW: i64 = 1_700_000_000_000;
 /// `NOW` rounded down to the start of its UTC day.
 const TODAY: i64 = 1_699_920_000_000;
+const DAY: i64 = DEVICE_VOUCH_DAY_MILLIS;
 
-/// One account with one Profile, signed in on one device.
+/// One account's sign-in on one device, for one Profile.
 #[derive(Clone, Copy)]
 struct Seat {
     identity: KoruIdentityId,
@@ -45,6 +47,11 @@ struct Fixture {
     device: DeviceId,
     session: AccountSessionId,
 }
+
+/// The list route asked the caller to retry: it could not sign every
+/// withdrawal on the page, and it never omits one.
+#[derive(Debug, PartialEq, Eq)]
+struct Retry;
 
 fn binding(profile: ProfileId, identity: KoruIdentityId) -> ProfileBinding {
     ProfileBinding {
@@ -106,8 +113,21 @@ fn session(
     }
 }
 
-/// Seeds an account, its Profile, its registration of `device` and a native
-/// session there, straight into the fake's tables.
+fn auth_identity(id: AuthIdentityId, identity: KoruIdentityId) -> AuthIdentity {
+    AuthIdentity {
+        id,
+        koru_identity_id: identity,
+        provider: AuthProvider::Google,
+        issuer: "https://accounts.example.test".into(),
+        subject: id.to_string(),
+        verified_email: None,
+        created_at_millis: 1,
+        last_authenticated_at_millis: 1,
+    }
+}
+
+/// Seeds an account with one sign-in and one Profile linked to it, its
+/// registration of `device` and a native session there.
 fn seat(repository: &Repository, device: DeviceId, device_seed: u8) -> Seat {
     let seat = Seat {
         identity: KoruIdentityId::mint(),
@@ -117,6 +137,9 @@ fn seat(repository: &Repository, device: DeviceId, device_seed: u8) -> Seat {
         session: AccountSessionId::mint(),
     };
     let mut state = repository.0.lock().unwrap();
+    state
+        .auth
+        .insert(seat.auth, auth_identity(seat.auth, seat.identity));
     state
         .profiles
         .insert(seat.profile, binding(seat.profile, seat.identity));
@@ -162,14 +185,54 @@ impl Fixture {
         }
     }
 
-    /// What the builds carry: the service verifies against this before it
-    /// commits or seals.
+    /// Another device of the same account for the same Profile, with a
+    /// native session of the same sign-in.
+    fn another_device(&self, id: u128, seed: u8) -> Seat {
+        let seat = Seat {
+            device: DeviceId::from_uuid(uuid::Uuid::from_u128(id)),
+            session: AccountSessionId::mint(),
+            ..self.seat
+        };
+        let mut state = self.repository.0.lock().unwrap();
+        state.devices.insert(
+            (self.identity, seat.device),
+            account_device(self.identity, seat.device, seed),
+        );
+        state.sessions.insert(
+            seat.session,
+            session(
+                seat.session,
+                seat.identity,
+                seat.auth,
+                Some(seat.device),
+                SessionKind::Native,
+            ),
+        );
+        seat
+    }
+
+    /// What every supported build carries: the service verifies against
+    /// this before it commits or seals.
     fn trust_root(&self) -> VouchKeys {
         VouchKeys::parse(&self.ring.trust_root_json()).unwrap()
     }
 
     fn caller(&self) -> DeviceVouchCaller {
         self.seat.caller()
+    }
+
+    /// The owner on the website, with the same sign-in: a session revoking
+    /// the device does not end.
+    fn web_caller(&self) -> DeviceVouchCaller {
+        let id = AccountSessionId::mint();
+        self.repository.0.lock().unwrap().sessions.insert(
+            id,
+            session(id, self.identity, self.auth, None, SessionKind::Web),
+        );
+        DeviceVouchCaller {
+            session_id: id,
+            ..self.caller()
+        }
     }
 
     fn prepare_for(
@@ -187,10 +250,15 @@ impl Fixture {
         self.prepare_for(&self.seat)
     }
 
-    /// Signs with the ring and verifies against the builds' trust root, as
-    /// the service must before committing.
-    fn verified(&self, statement: DeviceVouchV1) -> VerifiedVouch {
-        verify_vouch(&self.trust_root(), &statement.encode().unwrap()).unwrap()
+    fn commit_verified(
+        &self,
+        seat: &Seat,
+        statement: VerifiedVouch,
+    ) -> Result<DeviceVouchIssue, DeviceVouchRepositoryError> {
+        pollster::block_on(self.repository.commit_device_vouch(CommitDeviceVouch {
+            caller: seat.caller(),
+            statement,
+        }))
     }
 
     fn commit_as(
@@ -198,10 +266,8 @@ impl Fixture {
         seat: &Seat,
         statement: DeviceVouchV1,
     ) -> Result<DeviceVouchIssue, DeviceVouchRepositoryError> {
-        pollster::block_on(self.repository.commit_device_vouch(CommitDeviceVouch {
-            caller: seat.caller(),
-            statement: self.verified(statement),
-        }))
+        let verified = verify_vouch(&self.trust_root(), &statement.encode().unwrap()).unwrap();
+        self.commit_verified(seat, verified)
     }
 
     /// The service's issue path, with `seed` as the fresh statement id.
@@ -235,15 +301,31 @@ impl Fixture {
         self.issue_for(&self.seat, seed)
     }
 
-    fn withdraw(
+    /// The deliberate re-authorization of a device for a Profile: attaching
+    /// the Profile from that device (recent authentication, in the service).
+    fn reauthorize(&self, seat: &Seat) {
+        pollster::block_on(self.repository.attach_profile(
+            binding(seat.profile, seat.identity),
+            ProfileAuthBinding {
+                profile_id: seat.profile,
+                auth_identity_id: seat.auth,
+                created_at_millis: 1,
+            },
+            Some(seat.device),
+        ))
+        .unwrap();
+    }
+
+    fn withdraw_as(
         &self,
+        caller: DeviceVouchCaller,
         profile: ProfileId,
         device: DeviceId,
         statement: DeviceVouchId,
         seed: u8,
     ) -> Result<DeviceVouchWithdrawalOutcome, DeviceVouchRepositoryError> {
         pollster::block_on(self.repository.withdraw_device_vouch(WithdrawDeviceVouch {
-            caller: self.caller(),
+            caller,
             profile_id: profile,
             device_id: device,
             statement_id: statement,
@@ -251,9 +333,19 @@ impl Fixture {
         }))
     }
 
+    fn withdraw(
+        &self,
+        profile: ProfileId,
+        device: DeviceId,
+        statement: DeviceVouchId,
+        seed: u8,
+    ) -> Result<DeviceVouchWithdrawalOutcome, DeviceVouchRepositoryError> {
+        self.withdraw_as(self.caller(), profile, device, statement, seed)
+    }
+
     fn list_page(
         &self,
-        after: Option<DeviceVouchWithdrawalCursor>,
+        after: Option<DeviceVouchListCursor>,
         limit: usize,
     ) -> Result<DeviceVouchListing, DeviceVouchRepositoryError> {
         pollster::block_on(self.repository.list_device_vouches(DeviceVouchQuery {
@@ -265,33 +357,99 @@ impl Fixture {
     }
 
     fn list(&self) -> Result<DeviceVouchListing, DeviceVouchRepositoryError> {
-        self.list_page(None, 128)
+        self.list_page(None, MAX_DEVICE_VOUCH_PAGE)
     }
 
     fn unsealed(&self) -> Vec<DeviceVouchWithdrawalRecord> {
         pollster::block_on(self.repository.unsealed_device_vouch_withdrawals(128)).unwrap()
     }
 
-    /// The service's seal path: sign each unsealed withdrawal, verify it
-    /// against the builds' trust root, store it.
+    fn sign(&self, record: &DeviceVouchWithdrawalRecord) -> VerifiedWithdrawal {
+        let signed = self
+            .ring
+            .sign_withdrawal(
+                record.withdrawal_id,
+                &record.statement,
+                record.withdrawn_at_millis,
+                record.reason,
+            )
+            .unwrap();
+        verify_withdrawal(&self.trust_root(), &signed.encode().unwrap()).unwrap()
+    }
+
+    fn seal(
+        &self,
+        verified: Vec<VerifiedWithdrawal>,
+    ) -> Vec<Result<DeviceVouchWithdrawalV1, DeviceVouchSealRefusal>> {
+        pollster::block_on(self.repository.seal_device_vouch_withdrawals(verified)).unwrap()
+    }
+
+    /// The service's sweep: sign, verify and seal every unsealed withdrawal.
     fn seal_all(&self) -> Vec<DeviceVouchWithdrawalV1> {
         let verified = self
             .unsealed()
             .iter()
-            .map(|record| {
-                let signed = self
-                    .ring
-                    .sign_withdrawal(
-                        record.withdrawal_id,
-                        &record.statement,
-                        record.withdrawn_at_millis,
-                        record.reason,
-                    )
-                    .unwrap();
-                verify_withdrawal(&self.trust_root(), &signed.encode().unwrap()).unwrap()
-            })
+            .map(|record| self.sign(record))
             .collect();
-        pollster::block_on(self.repository.seal_device_vouch_withdrawals(verified)).unwrap()
+        self.seal(verified)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// The list route: one page, every withdrawal on it signed before it is
+    /// answered, or the whole request refused for a retry. `can_sign` false
+    /// models a service that cannot sign now (or has no key).
+    #[allow(clippy::type_complexity)]
+    fn list_route(
+        &self,
+        after: Option<DeviceVouchListCursor>,
+        limit: usize,
+        can_sign: bool,
+    ) -> Result<
+        (
+            Vec<DeviceVouchV1>,
+            Vec<DeviceVouchWithdrawalV1>,
+            Option<DeviceVouchListCursor>,
+        ),
+        Retry,
+    > {
+        let page = self.list_page(after, limit).unwrap();
+        let mut signed = Vec::new();
+        for record in &page.withdrawals {
+            match (record.sealed, can_sign) {
+                (Some(bytes), _) => signed.push(bytes),
+                (None, true) => signed.push(self.seal(vec![self.sign(record)])[0].unwrap()),
+                (None, false) => return Err(Retry),
+            }
+        }
+        Ok((page.statements, signed, page.next))
+    }
+
+    /// The revoke route after `revoke_device`: the caller's visible
+    /// withdrawals of the device, signed where possible, with the two flags.
+    fn revoke_route(
+        &self,
+        caller: DeviceVouchCaller,
+        device: DeviceId,
+        limit: usize,
+        can_sign: bool,
+    ) -> (Vec<DeviceVouchWithdrawalV1>, bool, bool) {
+        let answer = pollster::block_on(
+            self.repository
+                .device_vouch_withdrawals(caller, device, limit),
+        )
+        .unwrap();
+        let mut signed = Vec::new();
+        let mut pending = false;
+        for record in &answer.records {
+            match (record.sealed, can_sign) {
+                (Some(bytes), _) => signed.push(bytes),
+                (None, true) => signed.push(self.seal(vec![self.sign(record)])[0].unwrap()),
+                (None, false) => pending = true,
+            }
+        }
+        (signed, answer.truncated, pending)
     }
 
     fn is_live(&self, statement: &DeviceVouchV1) -> bool {
@@ -300,6 +458,11 @@ impl Fixture {
             .live_vouches
             .values()
             .any(|id| *id == statement.statement_id)
+    }
+
+    fn row(&self, seat: &Seat) -> Option<DeviceProfileState> {
+        self.repository
+            .device_profile_state(seat.device, seat.profile)
     }
 }
 
@@ -330,13 +493,12 @@ fn issue_is_idempotent_per_profile_and_device_and_answers_identical_bytes() {
     );
     let listing = fixture.list().unwrap();
     assert_eq!(listing.statements, vec![first]);
-    assert!(!listing.statements_truncated);
     assert!(listing.withdrawals.is_empty());
     assert_eq!(listing.next, None);
 }
 
 #[test]
-fn the_issue_time_is_the_start_of_the_utc_day() {
+fn the_issue_time_is_today_or_yesterday_as_a_utc_day_start() {
     let fixture = Fixture::new();
     let DeviceVouchPreparation::Sign {
         profile_id,
@@ -347,8 +509,9 @@ fn the_issue_time_is_the_start_of_the_utc_day() {
         panic!("sign");
     };
     assert_eq!(issued_at_millis, TODAY);
-    // The exact moment, or a later day, is refused at commit.
-    for at in [NOW, TODAY + 1, TODAY + 86_400_000] {
+    // The exact moment, a non-boundary, a future day, or an older day are
+    // refused at commit.
+    for at in [NOW, TODAY + 1, TODAY + DAY, TODAY - 2 * DAY] {
         let statement = fixture
             .ring
             .sign_vouch(DeviceVouchId([1; 16]), profile_id, device, at)
@@ -359,22 +522,40 @@ fn the_issue_time_is_the_start_of_the_utc_day() {
             "{at}"
         );
     }
-    let issued = *fixture.issue(2).unwrap().statement();
-    assert_eq!(issued.issued_at_millis, TODAY);
+    // Yesterday's start is accepted: another instance may have prepared it
+    // just before midnight.
+    let yesterday = fixture
+        .ring
+        .sign_vouch(DeviceVouchId([2; 16]), profile_id, device, TODAY - DAY)
+        .unwrap();
+    assert!(matches!(
+        fixture.commit_as(&fixture.seat, yesterday),
+        Ok(DeviceVouchIssue::Issued(_))
+    ));
 }
 
 #[test]
-fn issue_after_withdrawal_gets_a_new_id_and_the_old_stays_withdrawn() {
+fn the_owners_withdraw_stops_the_device_until_it_is_reauthorized() {
     let fixture = Fixture::new();
     let old = *fixture.issue(1).unwrap().statement();
     let outcome = fixture
         .withdraw(fixture.profile, fixture.device, old.statement_id, 0x21)
         .unwrap();
-    let record = outcome.record;
     assert_eq!(outcome.live_statement, None);
-    assert_eq!(record.reason, WithdrawalReason::OwnerWithdrew);
-    assert_eq!(record.statement, old);
-    assert_eq!(record.sealed, None);
+    assert_eq!(outcome.record.reason, WithdrawalReason::OwnerWithdrew);
+    assert_eq!(outcome.record.statement, old);
+    assert_eq!(outcome.record.sealed, None);
+    // The device is stopped for this Profile, not rotated.
+    assert_eq!(
+        fixture.row(&fixture.seat),
+        Some(DeviceProfileState::Revoked)
+    );
+    assert_eq!(
+        fixture.prepare(),
+        Err(DeviceVouchRepositoryError::PermissionDenied)
+    );
+    // A deliberate re-authorization lets it ask again, for a new statement.
+    fixture.reauthorize(&fixture.seat);
     // The old id is never reused, even though nothing is live.
     assert_eq!(fixture.issue(1), Err(DeviceVouchRepositoryError::Conflict));
     let new = match fixture.issue(2).unwrap() {
@@ -382,50 +563,94 @@ fn issue_after_withdrawal_gets_a_new_id_and_the_old_stays_withdrawn() {
         other => panic!("unexpected {other:?}"),
     };
     assert_ne!(new.statement_id, old.statement_id);
-    let listing = fixture.list().unwrap();
-    assert_eq!(listing.statements, vec![new]);
-    assert_eq!(listing.withdrawals, vec![record]);
-
-    // A stale retry naming the old statement answers the same decision and
-    // says a newer statement is still live, so nobody reports "withdrawn".
+    assert!(!fixture.is_live(&old));
+    // A stale retry naming the old statement answers the same decision, says
+    // the newer statement is live, and changes nothing: the re-authorization
+    // stands.
     assert_eq!(
         fixture.withdraw(fixture.profile, fixture.device, old.statement_id, 0x22),
         Ok(DeviceVouchWithdrawalOutcome {
-            record,
+            record: outcome.record,
             live_statement: Some(new),
         })
     );
+    assert_eq!(fixture.prepare(), Ok(DeviceVouchPreparation::Live(new)));
+}
 
-    // Sealing: the service signs the decision and the first seal is kept.
+#[test]
+fn withdrawal_times_are_signed_as_the_day_and_kept_exact_inside() {
+    let fixture = Fixture::new();
+    let statement = *fixture.issue(1).unwrap().statement();
+    let record = fixture
+        .withdraw(
+            fixture.profile,
+            fixture.device,
+            statement.statement_id,
+            0x21,
+        )
+        .unwrap()
+        .record;
+    assert_eq!(record.decided_at_millis, NOW);
+    assert_eq!(record.withdrawn_at_millis, TODAY);
     let sealed = fixture.seal_all();
-    assert_eq!(sealed.len(), 1);
+    assert_eq!(sealed[0].withdrawn_at_millis, TODAY);
+    // The same holds for a withdrawal another write records.
+    let other = fixture.another_device(0x0e, 20);
+    let second = *fixture.issue_for(&other, 2).unwrap().statement();
+    pollster::block_on(
+        fixture
+            .repository
+            .revoke_device(fixture.identity, other.device, NOW + 5),
+    )
+    .unwrap();
+    let pending = fixture.unsealed();
+    assert_eq!(pending[0].statement, second);
+    assert_eq!(pending[0].decided_at_millis, NOW + 5);
+    assert_eq!(pending[0].withdrawn_at_millis, TODAY);
+}
+
+#[test]
+fn sealing_is_per_record_and_the_first_seal_wins() {
+    let fixture = Fixture::new();
+    let old = *fixture.issue(1).unwrap().statement();
+    let record = fixture
+        .withdraw(fixture.profile, fixture.device, old.statement_id, 0x21)
+        .unwrap()
+        .record;
     let keys = fixture.trust_root();
-    let withdrawal = verify_withdrawal(&keys, &sealed[0].encode().unwrap()).unwrap();
-    let old_verified = verify_vouch(&keys, &old.encode().unwrap()).unwrap();
-    let new_verified = verify_vouch(&keys, &new.encode().unwrap()).unwrap();
-    assert!(old_verified.is_withdrawn_by(&withdrawal));
-    assert!(!new_verified.is_withdrawn_by(&withdrawal));
-    assert!(fixture.unsealed().is_empty());
-    // A seal of another decision is refused, though correctly signed.
-    let other_time = fixture
+    let good = fixture.sign(&record);
+    // Correctly signed, but not the decided withdrawal (another day).
+    let other_day = fixture
         .ring
         .sign_withdrawal(
             record.withdrawal_id,
             &old,
-            record.withdrawn_at_millis + 1,
+            record.withdrawn_at_millis + DAY,
             record.reason,
         )
         .unwrap();
-    let other_time = verify_withdrawal(&keys, &other_time.encode().unwrap()).unwrap();
-    assert_eq!(
-        pollster::block_on(
-            fixture
-                .repository
-                .seal_device_vouch_withdrawals(vec![other_time])
-        ),
-        Err(DeviceVouchRepositoryError::Conflict)
-    );
-    // Re-sealing the same decision with another key keeps the stored bytes.
+    let other_day = verify_withdrawal(&keys, &other_day.encode().unwrap()).unwrap();
+    // A withdrawal of a statement nothing decided to withdraw.
+    let mut undecided_statement = old;
+    undecided_statement.statement_id = DeviceVouchId([0x0f; 16]);
+    let undecided = fixture
+        .ring
+        .sign_withdrawal(
+            DeviceVouchWithdrawalId([0x0f; 16]),
+            &undecided_statement,
+            TODAY,
+            WithdrawalReason::OwnerWithdrew,
+        )
+        .unwrap();
+    let undecided = verify_withdrawal(&keys, &undecided.encode().unwrap()).unwrap();
+    // One call: the refused ones do not block the good one.
+    let results = fixture.seal(vec![other_day, good, undecided]);
+    assert_eq!(results[0], Err(DeviceVouchSealRefusal::Mismatch));
+    assert_eq!(results[1], Ok(*good.record()));
+    assert_eq!(results[2], Err(DeviceVouchSealRefusal::NotDecided));
+    assert!(fixture.unsealed().is_empty());
+    // A later seal of the same decision under another key keeps the bytes
+    // already stored.
     let rotated = DeviceVouchKeyRing::new(
         "vouch-2".into(),
         [("vouch-2".into(), SigningKey::from_bytes(&[0x12; 32]))],
@@ -444,63 +669,127 @@ fn issue_after_withdrawal_gets_a_new_id_and_the_old_stays_withdrawn() {
         &resigned.encode().unwrap(),
     )
     .unwrap();
-    assert_eq!(
-        pollster::block_on(
-            fixture
-                .repository
-                .seal_device_vouch_withdrawals(vec![resigned])
-        ),
-        Ok(vec![sealed[0]]),
-        "an already sealed withdrawal keeps its stored bytes"
-    );
-    assert_eq!(
-        fixture.list().unwrap().withdrawals[0].sealed,
-        Some(sealed[0])
-    );
+    assert_eq!(fixture.seal(vec![resigned]), vec![Ok(*good.record())]);
+    let verified_old = verify_vouch(&keys, &old.encode().unwrap()).unwrap();
+    assert!(verified_old.is_withdrawn_by(&good));
 }
 
 #[test]
-fn withdrawals_page_oldest_first_to_the_end() {
+fn the_walk_pages_live_statements_then_withdrawals_to_the_end() {
     let fixture = Fixture::new();
-    // Five statements in turn, each withdrawn: five withdrawals.
-    let mut expected = Vec::new();
-    for seed in 1..=5u8 {
-        let statement = *fixture.issue(seed).unwrap().statement();
-        expected.push(
-            fixture
-                .withdraw(
-                    fixture.profile,
-                    fixture.device,
-                    statement.statement_id,
-                    0x20 + seed,
-                )
+    // Five devices for one Profile, each with a statement; two withdrawn.
+    let seats: Vec<Seat> = std::iter::once(fixture.seat)
+        .chain((1..5u8).map(|index| fixture.another_device(0x100 + u128::from(index), 30 + index)))
+        .collect();
+    let statements: Vec<DeviceVouchV1> = seats
+        .iter()
+        .enumerate()
+        .map(|(index, seat)| {
+            *fixture
+                .issue_for(seat, index as u8 + 1)
                 .unwrap()
-                .record,
-        );
+                .statement()
+        })
+        .collect();
+    for (index, seat) in seats.iter().enumerate().skip(3) {
+        fixture
+            .withdraw(
+                seat.profile,
+                seat.device,
+                statements[index].statement_id,
+                0x40 + index as u8,
+            )
+            .unwrap();
     }
-    let mut walked = Vec::new();
+    let mut live: Vec<DeviceVouchV1> = statements[..3].to_vec();
+    live.sort_by_key(|statement| (statement.issued_at_millis, statement.statement_id));
+    let mut withdrawn: Vec<DeviceVouchWithdrawalRecord> = fixture.list().unwrap().withdrawals;
+    withdrawn.sort_by_key(DeviceVouchWithdrawalRecord::position);
+    assert_eq!(withdrawn.len(), 2);
+
+    let mut walked_statements = Vec::new();
+    let mut walked_withdrawals = Vec::new();
     let mut after = None;
     let mut pages = 0;
-    loop {
+    // Bounded: a cursor that stops moving fails here instead of hanging.
+    for _ in 0..10 {
         let page = fixture.list_page(after, 2).unwrap();
         pages += 1;
-        assert!(page.withdrawals.len() <= 2);
-        walked.extend(page.withdrawals);
-        match page.next {
-            Some(next) => after = Some(next),
-            None => break,
+        assert!(page.statements.len() + page.withdrawals.len() <= 2);
+        walked_statements.extend(page.statements);
+        walked_withdrawals.extend(page.withdrawals);
+        after = page.next;
+        if after.is_none() {
+            break;
         }
     }
-    assert_eq!(pages, 3);
-    expected.sort_by_key(DeviceVouchWithdrawalRecord::cursor);
-    assert_eq!(walked, expected);
-    // A page that ends exactly at the last withdrawal has no next.
+    assert!(after.is_none(), "the walk ended");
+    assert_eq!(pages, 3, "[s, s], [s, w], [w]");
+    assert_eq!(walked_statements, live);
+    assert_eq!(walked_withdrawals, withdrawn);
+    // A page that ends exactly at the last record has no next.
     let all = fixture.list_page(None, 5).unwrap();
-    assert_eq!(all.withdrawals.len(), 5);
+    assert_eq!(all.statements.len() + all.withdrawals.len(), 5);
     assert_eq!(all.next, None);
-    let after_last = fixture.list_page(Some(expected[4].cursor()), 5).unwrap();
-    assert!(after_last.withdrawals.is_empty());
-    assert_eq!(after_last.next, None);
+}
+
+#[test]
+fn the_walk_refuses_a_bad_limit_or_cursor() {
+    let fixture = Fixture::new();
+    let statement = *fixture.issue(1).unwrap().statement();
+    for limit in [0, MAX_DEVICE_VOUCH_PAGE + 1] {
+        assert_eq!(
+            fixture.list_page(None, limit),
+            Err(DeviceVouchRepositoryError::InvalidRequest),
+            "{limit}"
+        );
+    }
+    assert!(fixture.list_page(None, MAX_DEVICE_VOUCH_PAGE).is_ok());
+    assert!(fixture.list_page(None, 1).is_ok());
+    // A cursor naming no record of this Profile.
+    let neighbour = seat(&fixture.repository, fixture.device, 9);
+    let theirs = *fixture.issue_for(&neighbour, 2).unwrap().statement();
+    for cursor in [
+        DeviceVouchListCursor::Statement(DeviceVouchId([0x0f; 16])),
+        DeviceVouchListCursor::Withdrawal(DeviceVouchWithdrawalId([0x0f; 16])),
+        DeviceVouchListCursor::Statement(theirs.statement_id),
+    ] {
+        assert_eq!(
+            fixture.list_page(Some(cursor), 10),
+            Err(DeviceVouchRepositoryError::InvalidRequest),
+            "{cursor:?}"
+        );
+    }
+    let mine = DeviceVouchListCursor::Statement(statement.statement_id);
+    assert_eq!(fixture.list_page(Some(mine), 10).unwrap().next, None);
+}
+
+#[test]
+fn the_list_route_signs_its_page_or_refuses_it_but_never_omits() {
+    let fixture = Fixture::new();
+    let statement = *fixture.issue(1).unwrap().statement();
+    let record = fixture
+        .withdraw(
+            fixture.profile,
+            fixture.device,
+            statement.statement_id,
+            0x21,
+        )
+        .unwrap()
+        .record;
+    // Without a signature the route refuses the whole page for a retry...
+    assert_eq!(fixture.list_route(None, 10, false), Err(Retry));
+    // ...and the record is still there, unsealed, not dropped.
+    assert_eq!(fixture.unsealed(), vec![record]);
+    // With one it seals before answering, and answers it.
+    let (statements, withdrawals, next) = fixture.list_route(None, 10, true).unwrap();
+    assert!(statements.is_empty());
+    assert_eq!(next, None);
+    assert_eq!(withdrawals.len(), 1);
+    let verified =
+        verify_withdrawal(&fixture.trust_root(), &withdrawals[0].encode().unwrap()).unwrap();
+    assert_eq!(verified.statement_id(), statement.statement_id);
+    assert!(fixture.unsealed().is_empty());
 }
 
 #[test]
@@ -530,6 +819,11 @@ fn withdrawing_an_unknown_or_mismatched_statement_is_refused() {
             Err(DeviceVouchRepositoryError::NotFound)
         );
     }
+    // A nil withdrawal id is refused when the withdrawal would be recorded.
+    assert_eq!(
+        fixture.withdraw(fixture.profile, fixture.device, statement.statement_id, 0),
+        Err(DeviceVouchRepositoryError::InvalidRequest)
+    );
     // A device or Profile outside the account is not even looked up.
     let stranger_device = DeviceId::from_uuid(uuid::Uuid::from_u128(0x0f));
     assert_eq!(
@@ -569,6 +863,117 @@ fn withdrawing_an_unknown_or_mismatched_statement_is_refused() {
         Err(DeviceVouchRepositoryError::NotFound)
     );
     assert_eq!(fixture.list().unwrap().statements, Vec::new());
+    // Withdrawal ids are unique: reusing one for another statement is refused.
+    let other = fixture.another_device(0x10, 21);
+    let second = *fixture.issue_for(&other, 2).unwrap().statement();
+    assert_eq!(
+        fixture.withdraw(other.profile, other.device, second.statement_id, 0x21),
+        Err(DeviceVouchRepositoryError::Conflict)
+    );
+}
+
+#[test]
+fn the_owners_withdraw_follows_the_documented_preconditions() {
+    let fixture = Fixture::new();
+    let statement = *fixture.issue(1).unwrap().statement();
+    // Revoking the device first does not stop the owner's retry from being
+    // answered: a revoked registration still counts as the account's.
+    pollster::block_on(
+        fixture
+            .repository
+            .revoke_device(fixture.identity, fixture.device, NOW + 1),
+    )
+    .unwrap();
+    let outcome = fixture
+        .withdraw_as(
+            fixture.web_caller(),
+            fixture.profile,
+            fixture.device,
+            statement.statement_id,
+            0x21,
+        )
+        .unwrap();
+    assert_eq!(outcome.record.reason, WithdrawalReason::DeviceRevoked);
+    // A deleted Profile needs no linked sign-in, only the owning account.
+    let fixture = Fixture::new();
+    let statement = *fixture.issue(1).unwrap().statement();
+    pollster::block_on(fixture.repository.delete_profile(DeleteProfileRequest {
+        koru_identity_id: fixture.identity,
+        profile_id: fixture.profile,
+        authenticated_by: fixture.auth,
+        device_id: fixture.device,
+        operation_id: ProfileLifecycleMutationId::mint(),
+        expected_revision: ProfileLifecycleRevision::INITIAL,
+        now_millis: NOW + 7,
+    }))
+    .unwrap();
+    assert!(
+        !fixture
+            .repository
+            .0
+            .lock()
+            .unwrap()
+            .profile_auth
+            .contains(&(fixture.profile, fixture.auth))
+    );
+    let outcome = fixture
+        .withdraw(
+            fixture.profile,
+            fixture.device,
+            statement.statement_id,
+            0x21,
+        )
+        .unwrap();
+    assert_eq!(outcome.record.reason, WithdrawalReason::ProfileDeleted);
+}
+
+#[test]
+fn concurrent_withdrawals_of_one_statement_keep_the_first() {
+    // The owner first, then the revocation: both succeed, the owner's stays.
+    let fixture = Fixture::new();
+    let statement = *fixture.issue(1).unwrap().statement();
+    let owners = fixture
+        .withdraw(
+            fixture.profile,
+            fixture.device,
+            statement.statement_id,
+            0x21,
+        )
+        .unwrap()
+        .record;
+    pollster::block_on(
+        fixture
+            .repository
+            .revoke_device(fixture.identity, fixture.device, NOW + 1),
+    )
+    .unwrap();
+    assert_eq!(fixture.unsealed(), vec![owners]);
+    // The revocation first, then the owner: the owner is answered the
+    // revocation's record.
+    let fixture = Fixture::new();
+    let statement = *fixture.issue(1).unwrap().statement();
+    pollster::block_on(
+        fixture
+            .repository
+            .revoke_device(fixture.identity, fixture.device, NOW + 1),
+    )
+    .unwrap();
+    let revocations = fixture.unsealed()[0];
+    assert_eq!(revocations.reason, WithdrawalReason::DeviceRevoked);
+    assert_eq!(
+        fixture
+            .withdraw_as(
+                fixture.web_caller(),
+                fixture.profile,
+                fixture.device,
+                statement.statement_id,
+                0x21
+            )
+            .unwrap()
+            .record,
+        revocations
+    );
+    assert_eq!(fixture.unsealed(), vec![revocations]);
 }
 
 #[test]
@@ -582,7 +987,7 @@ fn revoking_the_device_withdraws_its_statements_and_stops_issue() {
     )
     .unwrap();
     let answer = pollster::block_on(fixture.repository.device_vouch_withdrawals(
-        fixture.identity,
+        fixture.caller(),
         fixture.device,
         128,
     ))
@@ -591,7 +996,7 @@ fn revoking_the_device_withdraws_its_statements_and_stops_issue() {
     assert_eq!(answer.records.len(), 1);
     assert_eq!(answer.records[0].statement, statement);
     assert_eq!(answer.records[0].reason, WithdrawalReason::DeviceRevoked);
-    assert_eq!(answer.records[0].withdrawn_at_millis, NOW + 5);
+    assert_eq!(answer.records[0].decided_at_millis, NOW + 5);
     assert_eq!(
         fixture.prepare(),
         Err(DeviceVouchRepositoryError::PermissionDenied)
@@ -603,10 +1008,14 @@ fn revoking_the_device_withdraws_its_statements_and_stops_issue() {
         verified.verify_withdrawal(&keys, &sealed[0].encode().unwrap()),
         Ok(verify_withdrawal(&keys, &sealed[0].encode().unwrap()).unwrap())
     );
-    // Another account's view of its own device is not this one's.
+    // Another account's view of the same device is its own.
+    let stranger = DeviceVouchCaller {
+        koru_identity_id: KoruIdentityId::mint(),
+        ..fixture.caller()
+    };
     assert!(
         pollster::block_on(fixture.repository.device_vouch_withdrawals(
-            KoruIdentityId::mint(),
+            stranger,
             fixture.device,
             128
         ))
@@ -614,22 +1023,126 @@ fn revoking_the_device_withdraws_its_statements_and_stops_issue() {
         .records
         .is_empty()
     );
-    // A limit below the count says so.
-    let limited = pollster::block_on(fixture.repository.device_vouch_withdrawals(
-        fixture.identity,
+}
+
+#[test]
+fn revoke_answers_only_the_profiles_this_sign_in_can_see() {
+    let fixture = Fixture::new();
+    // A second sign-in Y of the same account, and a Profile P linked only to
+    // Y, on the same device.
+    let other_auth = AuthIdentityId::mint();
+    let hidden = Seat {
+        auth: other_auth,
+        profile: ProfileId::new(),
+        session: AccountSessionId::mint(),
+        ..fixture.seat
+    };
+    {
+        let mut state = fixture.repository.0.lock().unwrap();
+        state
+            .auth
+            .insert(other_auth, auth_identity(other_auth, fixture.identity));
+        state
+            .profiles
+            .insert(hidden.profile, binding(hidden.profile, fixture.identity));
+        state.profile_auth.insert((hidden.profile, other_auth));
+        state.sessions.insert(
+            hidden.session,
+            session(
+                hidden.session,
+                fixture.identity,
+                other_auth,
+                Some(fixture.device),
+                SessionKind::Native,
+            ),
+        );
+    }
+    let visible = *fixture.issue(1).unwrap().statement();
+    let hidden_statement = *fixture.issue_for(&hidden, 2).unwrap().statement();
+    // Signed in with X, the owner revokes the device.
+    pollster::block_on(
+        fixture
+            .repository
+            .revoke_device(fixture.identity, fixture.device, NOW + 1),
+    )
+    .unwrap();
+    // Both are withdrawn...
+    assert!(!fixture.is_live(&visible));
+    assert!(!fixture.is_live(&hidden_statement));
+    assert_eq!(fixture.unsealed().len(), 2);
+    // ...but X is answered only P's sibling it can see, and Y only P.
+    let for_x = pollster::block_on(fixture.repository.device_vouch_withdrawals(
+        fixture.caller(),
         fixture.device,
-        0,
+        128,
     ))
     .unwrap();
-    assert!(limited.records.is_empty());
-    assert!(limited.truncated);
+    assert_eq!(
+        for_x
+            .records
+            .iter()
+            .map(|record| record.statement)
+            .collect::<Vec<_>>(),
+        vec![visible]
+    );
+    let for_y = pollster::block_on(fixture.repository.device_vouch_withdrawals(
+        hidden.caller(),
+        fixture.device,
+        128,
+    ))
+    .unwrap();
+    assert_eq!(
+        for_y
+            .records
+            .iter()
+            .map(|record| record.statement)
+            .collect::<Vec<_>>(),
+        vec![hidden_statement]
+    );
+}
+
+#[test]
+fn the_revoke_flags_say_truncated_and_pending_independently() {
+    // Two visible statements on one device.
+    let fixture = Fixture::new();
+    let second_profile = ProfileId::new();
+    {
+        let mut state = fixture.repository.0.lock().unwrap();
+        state
+            .profiles
+            .insert(second_profile, binding(second_profile, fixture.identity));
+        state.profile_auth.insert((second_profile, fixture.auth));
+    }
+    let second_seat = Seat {
+        profile: second_profile,
+        ..fixture.seat
+    };
+    fixture.issue(1).unwrap();
+    fixture.issue_for(&second_seat, 2).unwrap();
+    pollster::block_on(
+        fixture
+            .repository
+            .revoke_device(fixture.identity, fixture.device, NOW + 1),
+    )
+    .unwrap();
+    // Unsigned and all present: pending only.
+    let (withdrawals, truncated, pending) =
+        fixture.revoke_route(fixture.caller(), fixture.device, 128, false);
+    assert!(withdrawals.is_empty());
+    assert!(!truncated);
+    assert!(pending);
+    // Signed but more than fit: truncated only.
+    let (withdrawals, truncated, pending) =
+        fixture.revoke_route(fixture.caller(), fixture.device, 1, true);
+    assert_eq!(withdrawals.len(), 1);
+    assert!(truncated);
+    assert!(!pending);
 }
 
 #[test]
 fn revoking_the_devices_row_for_one_profile_withdraws_that_statement_only() {
     let fixture = Fixture::new();
     let statement = *fixture.issue(1).unwrap().statement();
-    // A second Profile of the same account on the same device.
     let second = ProfileId::new();
     {
         let mut state = fixture.repository.0.lock().unwrap();
@@ -655,7 +1168,7 @@ fn revoking_the_devices_row_for_one_profile_withdraws_that_statement_only() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].statement, statement);
     assert_eq!(pending[0].reason, WithdrawalReason::DeviceRevoked);
-    assert_eq!(pending[0].withdrawn_at_millis, NOW + 9);
+    assert_eq!(pending[0].decided_at_millis, NOW + 9);
     assert!(!fixture.is_live(&statement));
     assert!(fixture.is_live(&other));
     assert_eq!(
@@ -733,6 +1246,13 @@ fn deleting_the_profile_withdraws_its_statements() {
 #[test]
 fn account_erasure_withdraws_its_profiles_statements_and_they_outlive_the_account() {
     let fixture = Fixture::new();
+    // An earlier withdrawal of the account's, on another device.
+    let other = fixture.another_device(0x0e, 20);
+    let earlier = *fixture.issue_for(&other, 3).unwrap().statement();
+    let earlier = fixture
+        .withdraw(other.profile, other.device, earlier.statement_id, 0x23)
+        .unwrap()
+        .record;
     let statement = *fixture.issue(1).unwrap().statement();
     // Another account, signed in on the same physical device, with a
     // statement for its own Profile. Erasing the first account must leave it.
@@ -742,9 +1262,13 @@ fn account_erasure_withdraws_its_profiles_statements_and_they_outlive_the_accoun
 
     fixture.repository.erase_hosted_identity(fixture.identity);
     let pending = fixture.unsealed();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].statement, statement);
-    assert_eq!(pending[0].reason, WithdrawalReason::AccountErased);
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0], earlier);
+    let erased = pending[1];
+    assert_eq!(erased.statement, statement);
+    assert_eq!(erased.reason, WithdrawalReason::AccountErased);
+    // It is decided after every earlier withdrawal, so it sorts after them.
+    assert!(erased.position() > earlier.position());
     assert!(fixture.is_live(&neighbours));
     {
         let state = fixture.repository.0.lock().unwrap();
@@ -763,13 +1287,85 @@ fn account_erasure_withdraws_its_profiles_statements_and_they_outlive_the_accoun
     }
     let sealed = fixture.seal_all();
     let keys = fixture.trust_root();
-    let withdrawal = verify_withdrawal(&keys, &sealed[0].encode().unwrap()).unwrap();
+    let withdrawal = verify_withdrawal(&keys, &sealed[1].encode().unwrap()).unwrap();
     assert_eq!(withdrawal.reason(), WithdrawalReason::AccountErased);
     assert!(
         verify_vouch(&keys, &statement.encode().unwrap())
             .unwrap()
             .is_withdrawn_by(&withdrawal)
     );
+}
+
+#[test]
+fn a_distrusted_key_has_its_live_statements_withdrawn_in_batches() {
+    let fixture = Fixture::new();
+    let compromised = DeviceVouchKeyRing::new(
+        "old".into(),
+        [("old".into(), SigningKey::from_bytes(&[0x13; 32]))],
+    )
+    .unwrap();
+    // A trust root that still trusts both, as builds before the distrust do.
+    let both = VouchKeys::parse(&format!(
+        r#"{{"trusted":["{}","{}"]}}"#,
+        to_hex(&fixture.ring.active_public_key().unwrap()),
+        to_hex(&compromised.active_public_key().unwrap())
+    ))
+    .unwrap();
+    let seats: Vec<Seat> = (0..3u8)
+        .map(|index| fixture.another_device(0x200 + u128::from(index), 40 + index))
+        .collect();
+    let mut signed_by_compromised = Vec::new();
+    for (index, seat) in seats.iter().enumerate() {
+        let DeviceVouchPreparation::Sign {
+            profile_id,
+            device,
+            issued_at_millis,
+        } = fixture.prepare_for(seat).unwrap()
+        else {
+            panic!("sign");
+        };
+        let ring = if index < 2 {
+            &compromised
+        } else {
+            &fixture.ring
+        };
+        let statement = ring
+            .sign_vouch(
+                DeviceVouchId([index as u8 + 1; 16]),
+                profile_id,
+                device,
+                issued_at_millis,
+            )
+            .unwrap();
+        let verified = verify_vouch(&both, &statement.encode().unwrap()).unwrap();
+        fixture.commit_verified(seat, verified).unwrap();
+        if index < 2 {
+            signed_by_compromised.push(statement);
+        }
+    }
+    let key = compromised.active_public_key().unwrap();
+    let batch = |limit| {
+        pollster::block_on(fixture.repository.withdraw_device_vouches_signed_by(
+            key,
+            NOW + 3,
+            limit,
+        ))
+        .unwrap()
+    };
+    assert_eq!(batch(1), 1);
+    assert_eq!(batch(1), 1);
+    assert_eq!(batch(1), 0);
+    let pending = fixture.unsealed();
+    assert_eq!(pending.len(), 2);
+    for record in &pending {
+        assert_eq!(record.reason, WithdrawalReason::KeyDistrusted);
+        assert!(signed_by_compromised.contains(&record.statement));
+    }
+    assert_eq!(fixture.list().unwrap().statements.len(), 1);
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[test]
@@ -783,41 +1379,25 @@ fn the_service_lets_an_account_squat_an_unattached_profile_id() {
     // Profile pinned as device-anchored refuses an account statement however
     // well it verifies (`koru_device::vouch::VerifiedVouch`).
     let fixture = Fixture::new();
-    let peer_to_peer_profile = ProfileId::new();
-    let squatter = fixture.seat;
-    // The squatter's own sign-in (attach checks that it belongs to them).
-    fixture.repository.0.lock().unwrap().auth.insert(
-        squatter.auth,
-        AuthIdentity {
-            id: squatter.auth,
-            koru_identity_id: squatter.identity,
-            provider: AuthProvider::Google,
-            issuer: "https://accounts.example.test".into(),
-            subject: "squatter".into(),
-            verified_email: None,
-            created_at_millis: 1,
-            last_authenticated_at_millis: 1,
-        },
-    );
+    let squatting = Seat {
+        profile: ProfileId::new(),
+        ..fixture.seat
+    };
     // Attaching a ProfileId it never held succeeds: first come, first served.
     let attached = pollster::block_on(fixture.repository.attach_profile(
-        binding(peer_to_peer_profile, squatter.identity),
+        binding(squatting.profile, squatting.identity),
         ProfileAuthBinding {
-            profile_id: peer_to_peer_profile,
-            auth_identity_id: squatter.auth,
+            profile_id: squatting.profile,
+            auth_identity_id: squatting.auth,
             created_at_millis: 1,
         },
         None,
     ))
     .unwrap();
     assert!(matches!(attached, ProfileAttachOutcome::Attached(_)));
-    let squatting = Seat {
-        profile: peer_to_peer_profile,
-        ..squatter
-    };
     let statement = *fixture.issue_for(&squatting, 7).unwrap().statement();
     let verified = verify_vouch(&fixture.trust_root(), &statement.encode().unwrap()).unwrap();
-    assert_eq!(verified.profile(), peer_to_peer_profile);
+    assert_eq!(verified.profile(), squatting.profile);
 }
 
 #[test]
@@ -898,6 +1478,10 @@ fn issue_is_refused_unless_every_precondition_holds() {
             "{name}"
         );
     }
+    // A missing per-Profile row counts as not revoked.
+    let fixture = Fixture::new();
+    assert_eq!(fixture.row(&fixture.seat), None);
+    assert!(matches!(fixture.issue(1), Ok(DeviceVouchIssue::Issued(_))));
 }
 
 #[test]
