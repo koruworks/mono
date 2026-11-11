@@ -625,6 +625,14 @@ impl Repository {
             .copied()
     }
 
+    /// Device vouches: the account's statements (those for its Profiles) are
+    /// withdrawn with `AccountErased` and their rows removed; the withdrawal
+    /// records, each holding its statement whole, stay. **This helper has no
+    /// clock** and its signature is used by the hosted service's tests, so it
+    /// keeps it: the fake dates those withdrawals at the newest affected
+    /// statement's issue time. The hosted erasure dates them at the time of
+    /// erasure.
+    ///
     /// Test-only model of PostgreSQL's identity-owned cascade. Local content
     /// is intentionally not an argument: the hosted repository cannot reach
     /// it, which the API erasure journey test holds as a separate sentinel.
@@ -2138,6 +2146,13 @@ impl DeviceRepository for Repository {
                 state
                     .pending_enrollment
                     .remove(&(binding.device_id, binding.profile_id));
+                // Issuing needs this row unrevoked, so revoking it ends what
+                // was issued for this device and Profile.
+                state.withdraw_vouches(
+                    |profile, device| profile == binding.profile_id && device == binding.device_id,
+                    binding.updated_at_millis,
+                    WithdrawalReason::DeviceRevoked,
+                );
             }
             Ok(())
         })
@@ -2200,6 +2215,7 @@ impl DeviceVouchRepository for Repository {
             Ok(DeviceVouchPreparation::Sign {
                 profile_id: request.profile_id,
                 device,
+                issued_at_millis: device_vouch_issue_day(request.caller.now_millis),
             })
         })
     }
@@ -2209,11 +2225,16 @@ impl DeviceVouchRepository for Repository {
         request: CommitDeviceVouch,
     ) -> PortFuture<'a, Result<DeviceVouchIssue, DeviceVouchRepositoryError>> {
         Box::pin(async move {
+            // The one mutex is this fake's serialization against the
+            // withdrawing writes; the hosted repository takes row locks.
             let mut state = self.0.lock().unwrap();
-            let statement = request.statement;
+            let statement = *request.statement.record();
             let device_id = request.device_id();
             let device = state.check_vouch_issue(&request.caller, statement.profile, device_id)?;
-            if statement.validate().is_err() || statement.device != device {
+            if statement.device != device
+                || statement.issued_at_millis != device_vouch_issue_day(statement.issued_at_millis)
+                || statement.issued_at_millis > request.caller.now_millis
+            {
                 return Err(DeviceVouchRepositoryError::Conflict);
             }
             if let Some(id) = state.live_vouches.get(&(statement.profile, device_id)) {
@@ -2250,20 +2271,28 @@ impl DeviceVouchRepository for Repository {
             statements.sort_by(|a, b| {
                 (b.issued_at_millis, b.statement_id).cmp(&(a.issued_at_millis, a.statement_id))
             });
+            let statements_truncated = statements.len() > query.limit;
+            statements.truncate(query.limit);
             let mut withdrawals: Vec<_> = state
                 .vouch_withdrawals
                 .values()
-                .filter(|record| record.statement.profile == query.profile_id)
+                .filter(|record| {
+                    record.statement.profile == query.profile_id
+                        && query.after.is_none_or(|after| record.cursor() > after)
+                })
                 .copied()
                 .collect();
-            newest_withdrawals_first(&mut withdrawals);
-            let truncated = statements.len() > query.limit || withdrawals.len() > query.limit;
-            statements.truncate(query.limit);
+            withdrawals.sort_by_key(DeviceVouchWithdrawalRecord::cursor);
+            let more = withdrawals.len() > query.limit;
             withdrawals.truncate(query.limit);
+            let next = more
+                .then(|| withdrawals.last().map(DeviceVouchWithdrawalRecord::cursor))
+                .flatten();
             Ok(DeviceVouchListing {
                 statements,
+                statements_truncated,
                 withdrawals,
-                truncated,
+                next,
             })
         })
     }
@@ -2271,7 +2300,7 @@ impl DeviceVouchRepository for Repository {
     fn withdraw_device_vouch<'a>(
         &'a self,
         request: WithdrawDeviceVouch,
-    ) -> PortFuture<'a, Result<DeviceVouchWithdrawalRecord, DeviceVouchRepositoryError>> {
+    ) -> PortFuture<'a, Result<DeviceVouchWithdrawalOutcome, DeviceVouchRepositoryError>> {
         Box::pin(async move {
             let mut state = self.0.lock().unwrap();
             if !state.vouch_session_live(&request.caller, None)
@@ -2286,9 +2315,18 @@ impl DeviceVouchRepository for Repository {
                 statement.profile == request.profile_id
                     && statement.device.device == request.device_id.as_uuid().into_bytes()
             };
+            let live_of_pair = |state: &State| {
+                state
+                    .live_vouches
+                    .get(&(request.profile_id, request.device_id))
+                    .map(|id| state.vouches[id])
+            };
             if let Some(record) = state.vouch_withdrawals.get(&request.statement_id) {
                 return if names_pair(&record.statement) {
-                    Ok(*record)
+                    Ok(DeviceVouchWithdrawalOutcome {
+                        record: *record,
+                        live_statement: live_of_pair(&*state),
+                    })
                 } else {
                     Err(DeviceVouchRepositoryError::NotFound)
                 };
@@ -2312,7 +2350,10 @@ impl DeviceVouchRepository for Repository {
                 sealed: None,
             };
             state.vouch_withdrawals.insert(request.statement_id, record);
-            Ok(record)
+            Ok(DeviceVouchWithdrawalOutcome {
+                record,
+                live_statement: None,
+            })
         })
     }
 
@@ -2321,7 +2362,7 @@ impl DeviceVouchRepository for Repository {
         koru_identity_id: KoruIdentityId,
         device_id: DeviceId,
         limit: usize,
-    ) -> PortFuture<'a, Result<Vec<DeviceVouchWithdrawalRecord>, DeviceVouchRepositoryError>> {
+    ) -> PortFuture<'a, Result<DeviceWithdrawals, DeviceVouchRepositoryError>> {
         Box::pin(async move {
             let state = self.0.lock().unwrap();
             let mut records: Vec<_> = state
@@ -2337,8 +2378,9 @@ impl DeviceVouchRepository for Repository {
                 .copied()
                 .collect();
             newest_withdrawals_first(&mut records);
+            let truncated = records.len() > limit;
             records.truncate(limit);
-            Ok(records)
+            Ok(DeviceWithdrawals { records, truncated })
         })
     }
 
@@ -2363,10 +2405,14 @@ impl DeviceVouchRepository for Repository {
 
     fn seal_device_vouch_withdrawals<'a>(
         &'a self,
-        withdrawals: Vec<DeviceVouchWithdrawalV1>,
+        withdrawals: Vec<VerifiedWithdrawal>,
     ) -> PortFuture<'a, Result<Vec<DeviceVouchWithdrawalV1>, DeviceVouchRepositoryError>> {
         Box::pin(async move {
             let mut state = self.0.lock().unwrap();
+            let withdrawals: Vec<DeviceVouchWithdrawalV1> = withdrawals
+                .iter()
+                .map(|verified| *verified.record())
+                .collect();
             // All or nothing: check every seal before storing any.
             for signed in &withdrawals {
                 if !state

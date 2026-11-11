@@ -70,6 +70,34 @@ fn a_seal_must_be_the_decided_withdrawal_field_for_field() {
     }
 }
 
+/// A statement signed for real, so the verifier can make the `VerifiedVouch`
+/// a commit takes.
+fn verified() -> VerifiedVouch {
+    let key = koru_device::DeviceSigningKey::from_secret_bytes([0x11; 32]);
+    let mut record = statement();
+    record.signer = *key.public_key().as_bytes();
+    record.signature = *key
+        .sign_message(&record.signing_bytes().unwrap())
+        .as_bytes();
+    let keys = koru_device::vouch::VouchKeys::parse(&format!(
+        r#"{{"trusted":["{}"]}}"#,
+        key.public_key().to_storage()
+    ))
+    .unwrap();
+    koru_device::vouch::verify_vouch(&keys, &record.encode().unwrap()).unwrap()
+}
+
+#[test]
+fn the_issue_day_is_the_start_of_the_utc_day() {
+    assert_eq!(device_vouch_issue_day(1_700_000_000_000), 1_699_920_000_000);
+    assert_eq!(device_vouch_issue_day(1_699_920_000_000), 1_699_920_000_000);
+    assert_eq!(
+        device_vouch_issue_day(1_699_920_000_000 - 1),
+        1_699_833_600_000
+    );
+    assert_eq!(device_vouch_issue_day(86_400_000), 86_400_000);
+}
+
 #[test]
 fn the_committed_device_is_the_statement_device() {
     let commit = CommitDeviceVouch {
@@ -79,7 +107,7 @@ fn the_committed_device_is_the_statement_device() {
             session_id: "10000000-0000-4000-8000-000000000008".parse().unwrap(),
             now_millis: 1,
         },
-        statement: statement(),
+        statement: verified(),
     };
     assert_eq!(
         commit.device_id(),
@@ -90,5 +118,12 @@ fn the_committed_device_is_the_statement_device() {
     assert_eq!(
         DeviceVouchIssue::Live(statement()).statement(),
         &statement()
+    );
+    assert_eq!(
+        record().cursor(),
+        DeviceVouchWithdrawalCursor {
+            withdrawn_at_millis: 20,
+            withdrawal_id: DeviceVouchWithdrawalId([0x02; 16]),
+        }
     );
 }
