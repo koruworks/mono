@@ -119,8 +119,7 @@ pub enum RouteId {
     IssueCloudSyncTokenV2,
     DescribeCloudWorkspaceV2,
     DiscoverCloudCatalog,
-    // The account's statement that a device speaks for a Profile
-    // (collaboration device-vouch brief). Appended.
+    // The account's statement that a device speaks for a Profile. Appended.
     IssueDeviceVouch,
     ListDeviceVouches,
     WithdrawDeviceVouch,
@@ -1041,10 +1040,11 @@ pub const ROUTES: &[Route] = &[
         None,
         "Read one discovery receipt: scope, authorization generation, projection coverage and results grouped by current placement"
     ),
-    // The account vouches for a device (device-vouch brief). Issue is the
-    // calling native device's own statement; listing is per Profile; withdraw
-    // and revoke need recent authentication. The accountless lookup of
-    // withdrawals by statement id is not here: it is an open decision.
+    // The account vouches for a device. Issue is the calling native device's
+    // own statement; listing is per Profile and pages withdrawals with
+    // `after_*` query values; withdraw and revoke need recent authentication.
+    // There is deliberately no accountless lookup of withdrawals by statement
+    // id here: whether to offer one is undecided.
     route!(
         IssueDeviceVouch,
         Post,
@@ -1053,7 +1053,7 @@ pub const ROUTES: &[Route] = &[
         issue_device_vouch_request,
         device_vouch_response,
         Body,
-        "Obtain this device's signed statement that it speaks for one Profile; asking again answers the same statement until it is withdrawn"
+        "Obtain this device's signed statement that it speaks for one Profile; asking again answers the same statement until it is withdrawn. It does not prove the account held the Profile: accept it only where membership pins the account-anchored kind"
     ),
     route!(
         ListDeviceVouches,
@@ -1063,7 +1063,7 @@ pub const ROUTES: &[Route] = &[
         empty_request,
         device_vouch_list_response,
         None,
-        "List one Profile's live device statements and its signed withdrawals"
+        "List one Profile's live device statements and one page of its signed withdrawals, oldest first"
     ),
     route!(
         WithdrawDeviceVouch,

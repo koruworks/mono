@@ -2049,8 +2049,21 @@
       },
       "DeviceVouchListResponseV1": {
         "additionalProperties": false,
-        "description": "One Profile's live statements and its withdrawals, newest first, each list\nbounded by [`MAX_DEVICE_VOUCH_LIST_ENTRIES`]. A device records each\nwithdrawal into the governance of every shared Workspace the Profile is in.",
+        "description": "One page of a Profile's withdrawals, with its live statements.\n\n`withdrawals` are ordered oldest first by withdrawal time, then withdrawal\nid, starting after the request's `after_*` cursor; `next` continues the\nwalk and is explicitly null on the last page. A device records each\nwithdrawal into the governance of every shared Workspace the Profile is\nin, so one that needs them all walks to the end.\n\n`statements` are the Profile's live statements, the same on every page,\nnewest first; `statements_truncated` says more are live than it carries.",
         "properties": {
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceVouchWithdrawalCursorV1"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
           "statements": {
             "items": {
               "$ref": "#/components/schemas/SignedDeviceVouchV1"
@@ -2058,8 +2071,7 @@
             "maxItems": 128,
             "type": "array"
           },
-          "truncated": {
-            "description": "More exist than either list carries.",
+          "statements_truncated": {
             "type": "boolean"
           },
           "version": {
@@ -2076,14 +2088,14 @@
         "required": [
           "version",
           "statements",
-          "withdrawals",
-          "truncated"
+          "statements_truncated",
+          "withdrawals"
         ],
         "type": "object"
       },
       "DeviceVouchResponseV1": {
         "additionalProperties": false,
-        "description": "The live statement for this Profile and device. Asking again answers the\nsame bytes until it is withdrawn.",
+        "description": "The live statement for this Profile and device. Asking again answers the\nsame bytes until it is withdrawn. Its issue time is the start of the UTC\nday it was issued on.",
         "properties": {
           "statement": {
             "$ref": "#/components/schemas/SignedDeviceVouchV1"
@@ -2105,10 +2117,48 @@
         "pattern": "^[0-9a-f]{32}$",
         "type": "string"
       },
+      "DeviceVouchWithdrawalCursorV1": {
+        "additionalProperties": false,
+        "description": "Where a walk through a Profile's withdrawals stopped: the last withdrawal\na page carried. It is echoed back as the `after_withdrawn_at` and\n`after_withdrawal_id` query values, both or neither. It is a position for\none walk, not a sync token: a withdrawal recorded during a walk may sort\nbefore it, so a device that needs every withdrawal walks again from the\nstart rather than resuming an old cursor.",
+        "properties": {
+          "withdrawal_id": {
+            "$ref": "#/components/schemas/DeviceVouchWithdrawalIdV1"
+          },
+          "withdrawn_at_millis": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "withdrawn_at_millis",
+          "withdrawal_id"
+        ],
+        "type": "object"
+      },
+      "DeviceVouchWithdrawalIdV1": {
+        "description": "A device vouch withdrawal id: 16 bytes as lowercase hex, never all zero.",
+        "maxLength": 32,
+        "minLength": 32,
+        "pattern": "^[0-9a-f]{32}$",
+        "type": "string"
+      },
       "DeviceVouchWithdrawalResponseV1": {
         "additionalProperties": false,
-        "description": "The signed withdrawal. Withdrawing an already withdrawn statement answers\nthe withdrawal it already has.",
+        "description": "The signed withdrawal. Withdrawing an already withdrawn statement answers\nthe withdrawal it already has, so a retry is safe.\n\n`live_statement_id` is the Profile-and-device pair's live statement after\nthis call, or null when the device no longer speaks for the Profile. A\nstale request naming an older statement succeeds while a newer one stays\nlive; this field is how a client avoids telling a person \"withdrawn\"\nwhile the device still speaks.",
         "properties": {
+          "live_statement_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceVouchStatementIdV1"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
           "version": {
             "$ref": "#/components/schemas/AccountWireVersion1"
           },
@@ -4504,11 +4554,14 @@
       },
       "RevokeDeviceResponseV1": {
         "additionalProperties": false,
-        "description": "The device is revoked. `withdrawals` are the signed withdrawals of every\nstatement it held, so the caller can pass them on at once.",
+        "description": "The device is revoked. `withdrawals` are signed withdrawals of statements\nit held, so the caller can pass them on at once.\n\n`truncated` is true when this answer does not carry every withdrawal of\nthe device: more exist than fit, or some are recorded but not yet signed\n(a service with no signing key still revokes). The caller then fetches\nthem with the list route of each Profile. An empty, untruncated list\nmeans the device held no statements.",
         "properties": {
           "revoked_at_millis": {
             "format": "int64",
             "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
           },
           "version": {
             "$ref": "#/components/schemas/AccountWireVersion1"
@@ -4524,7 +4577,8 @@
         "required": [
           "version",
           "revoked_at_millis",
-          "withdrawals"
+          "withdrawals",
+          "truncated"
         ],
         "type": "object"
       },
@@ -6965,7 +7019,7 @@
                 }
               }
             },
-            "description": "Obtain this device's signed statement that it speaks for one Profile; asking again answers the same statement until it is withdrawn"
+            "description": "Obtain this device's signed statement that it speaks for one Profile; asking again answers the same statement until it is withdrawn. It does not prove the account held the Profile: accept it only where membership pins the account-anchored kind"
           },
           "400": {
             "content": {
@@ -6993,13 +7047,35 @@
             "accountBearer": []
           }
         ],
-        "summary": "Obtain this device's signed statement that it speaks for one Profile; asking again answers the same statement until it is withdrawn"
+        "summary": "Obtain this device's signed statement that it speaks for one Profile; asking again answers the same statement until it is withdrawn. It does not prove the account held the Profile: accept it only where membership pins the account-anchored kind"
       }
     },
     "/v1/account/profiles/{profile_id}/device-vouches": {
       "get": {
         "operationId": "account.device_vouches_list",
         "parameters": [
+          {
+            "description": "Withdrawal cursor from the previous page's next value; given together with after_withdrawal_id or not at all.",
+            "in": "query",
+            "name": "after_withdrawn_at",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Withdrawal cursor from the previous page's next value; given together with after_withdrawn_at or not at all.",
+            "in": "query",
+            "name": "after_withdrawal_id",
+            "required": false,
+            "schema": {
+              "maxLength": 32,
+              "minLength": 32,
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
           {
             "in": "path",
             "name": "profile_id",
@@ -7021,7 +7097,7 @@
                 }
               }
             },
-            "description": "List one Profile's live device statements and its signed withdrawals"
+            "description": "List one Profile's live device statements and one page of its signed withdrawals, oldest first"
           },
           "400": {
             "content": {
@@ -7052,7 +7128,7 @@
             "accountWebSession": []
           }
         ],
-        "summary": "List one Profile's live device statements and its signed withdrawals"
+        "summary": "List one Profile's live device statements and one page of its signed withdrawals, oldest first"
       }
     },
     "/v1/account/profiles/{profile_id}/devices/{device_id}/provisioning": {

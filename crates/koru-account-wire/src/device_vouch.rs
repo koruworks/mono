@@ -9,13 +9,22 @@
 //! check that the bytes are one well-formed record of the right kind; they do
 //! **not** check the signature, which needs the build's keys
 //! (`koru_device::vouch::verify_vouch`). A record read here is a claim.
+//!
+//! **A statement that verifies is still not proof that the account held the
+//! Profile.** The service attaches an unattached ProfileId to the first
+//! account that asks, so a statement may be accepted only for a ProfileId
+//! whose membership already pins the account-anchored kind.
+//!
+//! A statement's issue time is rounded down by the issuer to the start of its
+//! UTC day, so it does not tell coworkers the moment of a sign-in; do not
+//! assume more precision. Withdrawal times are exact.
 
 use std::fmt;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use koru_device::vouch::{
     DEVICE_VOUCH_BYTES, DEVICE_VOUCH_WITHDRAWAL_BYTES, DeviceVouchId, DeviceVouchV1,
-    DeviceVouchWithdrawalV1,
+    DeviceVouchWithdrawalId, DeviceVouchWithdrawalV1,
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -52,7 +61,9 @@ fn bytes_schema(description: &'static str, length: usize) -> Schema {
     })
 }
 
-/// One `DeviceVouchV1`, exactly as the service signed it.
+/// One `DeviceVouchV1`, exactly as the service signed it. Even once verified
+/// it does not prove the account held the Profile: accept it only for a
+/// ProfileId whose membership pins the account-anchored kind.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SignedDeviceVouchV1(DeviceVouchV1);
 
@@ -162,72 +173,115 @@ impl JsonSchema for SignedDeviceVouchWithdrawalV1 {
     }
 }
 
-/// A statement id as 32 lowercase hex characters. Never nil.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DeviceVouchStatementIdV1(DeviceVouchId);
+/// A 16-byte id on the wire: 32 lowercase hex characters, never all zero.
+macro_rules! hex_id {
+    ($(#[$doc:meta])* $name:ident, $inner:ident, $what:literal) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name($inner);
 
-impl DeviceVouchStatementIdV1 {
-    pub fn new(id: DeviceVouchId) -> Option<Self> {
-        (id.0 != [0; 16]).then_some(Self(id))
-    }
+        impl $name {
+            pub fn new(id: $inner) -> Option<Self> {
+                (id.0 != [0; 16]).then_some(Self(id))
+            }
 
-    pub fn get(self) -> DeviceVouchId {
-        self.0
-    }
+            pub fn get(self) -> $inner {
+                self.0
+            }
 
-    pub fn parse(text: &str) -> Option<Self> {
-        let digits = text.as_bytes();
-        if digits.len() != 32 {
-            return None;
+            pub fn parse(text: &str) -> Option<Self> {
+                let digits = text.as_bytes();
+                if digits.len() != 32 {
+                    return None;
+                }
+                let mut id = [0u8; 16];
+                for (index, pair) in digits.chunks_exact(2).enumerate() {
+                    let nibble = |digit: u8| match digit {
+                        b'0'..=b'9' => Some(digit - b'0'),
+                        b'a'..=b'f' => Some(digit - b'a' + 10),
+                        _ => None,
+                    };
+                    id[index] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+                }
+                Self::new($inner(id))
+            }
+
+            pub fn to_text(self) -> String {
+                self.0.0.iter().map(|byte| format!("{byte:02x}")).collect()
+            }
         }
-        let mut id = [0u8; 16];
-        for (index, pair) in digits.chunks_exact(2).enumerate() {
-            let nibble = |digit: u8| match digit {
-                b'0'..=b'9' => Some(digit - b'0'),
-                b'a'..=b'f' => Some(digit - b'a' + 10),
-                _ => None,
-            };
-            id[index] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($name), "(<redacted>)"))
+            }
         }
-        Self::new(DeviceVouchId(id))
-    }
 
-    pub fn to_text(self) -> String {
-        self.0.0.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&self.to_text())
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = String::deserialize(deserializer)?;
+                Self::parse(&text).ok_or_else(|| de::Error::custom(concat!("invalid ", $what)))
+            }
+        }
+
+        impl JsonSchema for $name {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                std::borrow::Cow::Borrowed(stringify!($name))
+            }
+
+            fn json_schema(_: &mut SchemaGenerator) -> Schema {
+                schemars::json_schema!({
+                    "type": "string",
+                    "minLength": 32,
+                    "maxLength": 32,
+                    "pattern": "^[0-9a-f]{32}$",
+                    "description": concat!("A ", $what, ": 16 bytes as lowercase hex, never all zero.")
+                })
+            }
+        }
+    };
 }
 
-impl fmt::Debug for DeviceVouchStatementIdV1 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("DeviceVouchStatementIdV1(<redacted>)")
-    }
+hex_id!(
+    /// A statement id as 32 lowercase hex characters. Never nil.
+    DeviceVouchStatementIdV1,
+    DeviceVouchId,
+    "device vouch statement id"
+);
+hex_id!(
+    /// A withdrawal id as 32 lowercase hex characters. Never nil.
+    DeviceVouchWithdrawalIdV1,
+    DeviceVouchWithdrawalId,
+    "device vouch withdrawal id"
+);
+
+/// Where a walk through a Profile's withdrawals stopped: the last withdrawal
+/// a page carried. It is echoed back as the `after_withdrawn_at` and
+/// `after_withdrawal_id` query values, both or neither. It is a position for
+/// one walk, not a sync token: a withdrawal recorded during a walk may sort
+/// before it, so a device that needs every withdrawal walks again from the
+/// start rather than resuming an old cursor.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceVouchWithdrawalCursorV1 {
+    pub withdrawn_at_millis: i64,
+    pub withdrawal_id: DeviceVouchWithdrawalIdV1,
 }
 
-impl Serialize for DeviceVouchStatementIdV1 {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_text())
-    }
-}
-
-impl<'de> Deserialize<'de> for DeviceVouchStatementIdV1 {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Self::parse(&text).ok_or_else(|| de::Error::custom("invalid device vouch statement id"))
-    }
-}
-
-impl JsonSchema for DeviceVouchStatementIdV1 {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        std::borrow::Cow::Borrowed("DeviceVouchStatementIdV1")
-    }
-
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        schemars::json_schema!({
-            "type": "string",
-            "minLength": 32,
-            "maxLength": 32,
-            "pattern": "^[0-9a-f]{32}$",
-            "description": "A device vouch statement id: 16 bytes as lowercase hex, never all zero."
+impl DeviceVouchWithdrawalCursorV1 {
+    /// The cursor that continues after `withdrawal`.
+    pub fn after(withdrawal: &DeviceVouchWithdrawalV1) -> Option<Self> {
+        Some(Self {
+            withdrawn_at_millis: withdrawal.withdrawn_at_millis,
+            withdrawal_id: DeviceVouchWithdrawalIdV1::new(withdrawal.withdrawal_id)?,
         })
     }
 }
@@ -253,7 +307,8 @@ pub struct IssueDeviceVouchRequestV1 {
 }
 
 /// The live statement for this Profile and device. Asking again answers the
-/// same bytes until it is withdrawn.
+/// same bytes until it is withdrawn. Its issue time is the start of the UTC
+/// day it was issued on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceVouchResponseV1 {
@@ -261,9 +316,16 @@ pub struct DeviceVouchResponseV1 {
     pub statement: SignedDeviceVouchV1,
 }
 
-/// One Profile's live statements and its withdrawals, newest first, each list
-/// bounded by [`MAX_DEVICE_VOUCH_LIST_ENTRIES`]. A device records each
-/// withdrawal into the governance of every shared Workspace the Profile is in.
+/// One page of a Profile's withdrawals, with its live statements.
+///
+/// `withdrawals` are ordered oldest first by withdrawal time, then withdrawal
+/// id, starting after the request's `after_*` cursor; `next` continues the
+/// walk and is explicitly null on the last page. A device records each
+/// withdrawal into the governance of every shared Workspace the Profile is
+/// in, so one that needs them all walks to the end.
+///
+/// `statements` are the Profile's live statements, the same on every page,
+/// newest first; `statements_truncated` says more are live than it carries.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceVouchListResponseV1 {
@@ -271,11 +333,11 @@ pub struct DeviceVouchListResponseV1 {
     #[serde(deserialize_with = "bounded")]
     #[schemars(length(max = 128))]
     pub statements: Vec<SignedDeviceVouchV1>,
+    pub statements_truncated: bool,
     #[serde(deserialize_with = "bounded")]
     #[schemars(length(max = 128))]
     pub withdrawals: Vec<SignedDeviceVouchWithdrawalV1>,
-    /// More exist than either list carries.
-    pub truncated: bool,
+    pub next: Option<DeviceVouchWithdrawalCursorV1>,
 }
 
 /// Withdraw the live statement of the Profile and device in the path. The id
@@ -288,12 +350,19 @@ pub struct WithdrawDeviceVouchRequestV1 {
 }
 
 /// The signed withdrawal. Withdrawing an already withdrawn statement answers
-/// the withdrawal it already has.
+/// the withdrawal it already has, so a retry is safe.
+///
+/// `live_statement_id` is the Profile-and-device pair's live statement after
+/// this call, or null when the device no longer speaks for the Profile. A
+/// stale request naming an older statement succeeds while a newer one stays
+/// live; this field is how a client avoids telling a person "withdrawn"
+/// while the device still speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceVouchWithdrawalResponseV1 {
     pub version: Version1,
     pub withdrawal: SignedDeviceVouchWithdrawalV1,
+    pub live_statement_id: Option<DeviceVouchStatementIdV1>,
 }
 
 /// Remove the device in the path from the account.
@@ -303,8 +372,14 @@ pub struct RevokeDeviceRequestV1 {
     pub version: Version1,
 }
 
-/// The device is revoked. `withdrawals` are the signed withdrawals of every
-/// statement it held, so the caller can pass them on at once.
+/// The device is revoked. `withdrawals` are signed withdrawals of statements
+/// it held, so the caller can pass them on at once.
+///
+/// `truncated` is true when this answer does not carry every withdrawal of
+/// the device: more exist than fit, or some are recorded but not yet signed
+/// (a service with no signing key still revokes). The caller then fetches
+/// them with the list route of each Profile. An empty, untruncated list
+/// means the device held no statements.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RevokeDeviceResponseV1 {
@@ -313,6 +388,7 @@ pub struct RevokeDeviceResponseV1 {
     #[serde(deserialize_with = "bounded")]
     #[schemars(length(max = 128))]
     pub withdrawals: Vec<SignedDeviceVouchWithdrawalV1>,
+    pub truncated: bool,
 }
 
 #[cfg(test)]

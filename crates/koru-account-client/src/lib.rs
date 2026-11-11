@@ -978,13 +978,15 @@ impl AccountClient {
     }
 
     /// This native device's statement that it speaks for `profile_id`; asking
-    /// again answers the same statement until it is withdrawn. The answer is
-    /// checked to be a statement about that Profile. Its signature is not:
-    /// the caller verifies it against its build's keys
+    /// again answers the same statement until it is withdrawn. `device` is the
+    /// caller's own device identity (id, signing key, endpoint): the answer
+    /// must name that Profile and exactly that device. Its signature is not
+    /// checked here: the caller verifies it against its build's keys
     /// (`koru_device::vouch::verify_vouch`) before relying on it.
     pub fn issue_device_vouch(
         &self,
         profile_id: koru_account_core::ProfileId,
+        device: &koru_account_core::VouchedDevice,
         request: &IssueDeviceVouchRequestV1,
         authorization: &AccountAuthorization<'_>,
     ) -> Result<DeviceVouchResponseV1, ClientError> {
@@ -994,28 +996,54 @@ impl AccountClient {
             request,
             authorization,
         )?;
-        if response.statement.record().profile != profile_id {
+        let statement = response.statement.record();
+        if statement.profile != profile_id || statement.device != *device {
             return Err(ClientError::InvalidResponse);
         }
         Ok(response)
     }
 
-    /// One Profile's live statements and its withdrawals. Every record is
-    /// checked to name that Profile; signatures are the caller's to verify.
+    /// One page of a Profile's withdrawals, oldest first, with its live
+    /// statements. Pass the previous page's `next` as `after` to continue;
+    /// `next` is `None` on the last page. Every record is checked to name that
+    /// Profile, and the page to continue strictly after `after` and to end
+    /// where `next` says; signatures are the caller's to verify.
     pub fn device_vouches(
         &self,
         profile_id: koru_account_core::ProfileId,
+        after: Option<&DeviceVouchWithdrawalCursorV1>,
         authorization: &AccountAuthorization<'_>,
     ) -> Result<DeviceVouchListResponseV1, ClientError> {
-        let response: DeviceVouchListResponseV1 = self.send_empty_at(
-            RouteId::ListDeviceVouches,
-            render_route_path(RouteId::ListDeviceVouches, profile_id, None)?,
-            authorization,
-        )?;
-        if response
-            .statements
+        let mut path = render_route_path(RouteId::ListDeviceVouches, profile_id, None)?;
+        if let Some(cursor) = after {
+            path = format!(
+                "{path}?after_withdrawn_at={}&after_withdrawal_id={}",
+                cursor.withdrawn_at_millis,
+                cursor.withdrawal_id.to_text()
+            );
+        }
+        let response: DeviceVouchListResponseV1 =
+            self.send_empty_at(RouteId::ListDeviceVouches, path, authorization)?;
+        let positions: Vec<_> = response
+            .withdrawals
             .iter()
-            .any(|statement| statement.record().profile != profile_id)
+            .map(|withdrawal| DeviceVouchWithdrawalCursorV1::after(withdrawal.record()))
+            .collect::<Option<_>>()
+            .ok_or(ClientError::InvalidResponse)?;
+        let ordered = positions.windows(2).all(|pair| pair[0] < pair[1])
+            && after.is_none_or(|after| positions.first().is_none_or(|first| first > after));
+        // A next cursor must be the last withdrawal carried, so a walk always
+        // moves forward and ends.
+        let next_matches = match response.next {
+            None => true,
+            Some(next) => positions.last() == Some(&next),
+        };
+        if !ordered
+            || !next_matches
+            || response
+                .statements
+                .iter()
+                .any(|statement| statement.record().profile != profile_id)
             || response
                 .withdrawals
                 .iter()
@@ -1027,7 +1055,10 @@ impl AccountClient {
     }
 
     /// Withdraws the named statement of one Profile and device. The answer is
-    /// checked to withdraw exactly that statement, Profile and device.
+    /// checked to withdraw exactly that statement, Profile and device, and its
+    /// `live_statement_id` never to name the statement just withdrawn. A
+    /// caller must read `live_statement_id`: when it is set, the device still
+    /// speaks for the Profile through a newer statement.
     pub fn withdraw_device_vouch(
         &self,
         profile_id: koru_account_core::ProfileId,
@@ -1045,6 +1076,7 @@ impl AccountClient {
         if withdrawal.statement_id != request.statement_id.get()
             || withdrawal.profile != profile_id
             || withdrawal.device.device != device_id.as_uuid().into_bytes()
+            || response.live_statement_id == Some(request.statement_id)
         {
             return Err(ClientError::InvalidResponse);
         }
@@ -1052,7 +1084,9 @@ impl AccountClient {
     }
 
     /// Removes a device from the account. The withdrawals answered are
-    /// checked to be about that device.
+    /// checked to be about that device. When `truncated` is set the answer
+    /// does not carry them all (too many, or not yet signed): fetch the rest
+    /// with [`Self::device_vouches`] for each Profile.
     pub fn revoke_device(
         &self,
         device_id: koru_account_core::DeviceId,

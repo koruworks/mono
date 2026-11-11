@@ -29,33 +29,41 @@ fn device_id() -> DeviceId {
     DeviceId::parse("20000000-0000-4000-8000-000000000002").unwrap()
 }
 
+fn device_of(device: DeviceId) -> VouchedDevice {
+    VouchedDevice {
+        device: device.as_uuid().into_bytes(),
+        public_key: [0x05; 32],
+        endpoint: [0x33; 32],
+    }
+}
+
+/// The calling device's own identity, as the Agent knows it.
+fn my_device() -> VouchedDevice {
+    device_of(device_id())
+}
+
 fn statement_for(profile: ProfileId, device: DeviceId) -> DeviceVouchV1 {
     ring()
-        .sign_vouch(
-            DeviceVouchId([0x01; 16]),
-            profile,
-            VouchedDevice {
-                device: device.as_uuid().into_bytes(),
-                public_key: [0x05; 32],
-                endpoint: [0x33; 32],
-            },
-            AT,
-        )
+        .sign_vouch(DeviceVouchId([0x01; 16]), profile, device_of(device), AT)
         .unwrap()
 }
 
-fn withdrawal_of(statement: &DeviceVouchV1) -> SignedDeviceVouchWithdrawalV1 {
+fn withdrawal_at(statement: &DeviceVouchV1, id: u8, at: i64) -> SignedDeviceVouchWithdrawalV1 {
     SignedDeviceVouchWithdrawalV1::new(
         ring()
             .sign_withdrawal(
-                DeviceVouchWithdrawalId([0x02; 16]),
+                DeviceVouchWithdrawalId([id; 16]),
                 statement,
-                AT + 1,
+                at,
                 WithdrawalReason::OwnerWithdrew,
             )
             .unwrap(),
     )
     .unwrap()
+}
+
+fn withdrawal_of(statement: &DeviceVouchV1) -> SignedDeviceVouchWithdrawalV1 {
+    withdrawal_at(statement, 0x02, AT + 1)
 }
 
 fn signed(statement: DeviceVouchV1) -> SignedDeviceVouchV1 {
@@ -70,6 +78,34 @@ fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
+fn answering<T: Serialize>(values: &[T]) -> Arc<FakeTransport> {
+    Arc::new(FakeTransport {
+        requests: Mutex::new(Vec::new()),
+        responses: Mutex::new(
+            values
+                .iter()
+                .map(|value| HttpResponse {
+                    status: 200,
+                    body: serde_json::to_vec(value).unwrap(),
+                })
+                .collect(),
+        ),
+    })
+}
+
+fn issue(
+    transport: Arc<FakeTransport>,
+    device: &VouchedDevice,
+) -> Result<DeviceVouchResponseV1, ClientError> {
+    let token = AccessToken("device-session".into());
+    AccountClient::with_transport(transport).issue_device_vouch(
+        profile(),
+        device,
+        &IssueDeviceVouchRequestV1 { version: Version1 },
+        &AccountAuthorization::Bearer(&token),
+    )
+}
+
 #[test]
 fn issue_posts_an_empty_versioned_body_for_the_profile_and_decodes_the_statement() {
     let statement = statement_for(profile(), device_id());
@@ -78,15 +114,7 @@ fn issue_posts_an_empty_versioned_body_for_the_profile_and_decodes_the_statement
         statement: signed(statement),
     };
     let transport = FakeTransport::responding(&response);
-    let client = AccountClient::with_transport(transport.clone());
-    let token = AccessToken("device-session".into());
-    let answer = client
-        .issue_device_vouch(
-            profile(),
-            &IssueDeviceVouchRequestV1 { version: Version1 },
-            &AccountAuthorization::Bearer(&token),
-        )
-        .unwrap();
+    let answer = issue(transport.clone(), &my_device()).unwrap();
     assert_eq!(answer, response);
     let verified = verify_vouch(&trust_root(), &answer.statement.to_bytes()).unwrap();
     assert_eq!(*verified.record(), statement);
@@ -112,66 +140,169 @@ fn issue_posts_an_empty_versioned_body_for_the_profile_and_decodes_the_statement
 }
 
 #[test]
-fn issue_refuses_a_statement_about_another_profile() {
+fn issue_refuses_a_statement_about_another_profile_or_device() {
     let other = ProfileId::parse("30000000-0000-4000-8000-00000000000a").unwrap();
     let transport = FakeTransport::responding(&DeviceVouchResponseV1 {
         version: Version1,
         statement: signed(statement_for(other, device_id())),
     });
-    let token = AccessToken("device-session".into());
     assert_eq!(
-        AccountClient::with_transport(transport).issue_device_vouch(
-            profile(),
-            &IssueDeviceVouchRequestV1 { version: Version1 },
-            &AccountAuthorization::Bearer(&token),
-        ),
+        issue(transport, &my_device()),
         Err(ClientError::InvalidResponse)
     );
+    // The caller's own id, signing key and endpoint must all match.
+    for field in 0..3 {
+        let mut mine = my_device();
+        match field {
+            0 => mine.device[15] ^= 1,
+            1 => mine.public_key[0] ^= 1,
+            _ => mine.endpoint[0] ^= 1,
+        }
+        let transport = FakeTransport::responding(&DeviceVouchResponseV1 {
+            version: Version1,
+            statement: signed(statement_for(profile(), device_id())),
+        });
+        assert_eq!(
+            issue(transport, &mine),
+            Err(ClientError::InvalidResponse),
+            "{field}"
+        );
+    }
 }
 
 #[test]
-fn listing_gets_the_profile_path_and_refuses_a_foreign_record() {
+fn listing_walks_every_page_to_the_end() {
     let statement = statement_for(profile(), device_id());
-    let response = DeviceVouchListResponseV1 {
-        version: Version1,
-        statements: vec![signed(statement)],
-        withdrawals: vec![withdrawal_of(&statement)],
-        truncated: false,
-    };
-    let transport = FakeTransport::responding(&response);
+    let first = withdrawal_at(&statement, 0x02, AT + 1);
+    let second = withdrawal_at(&statement, 0x03, AT + 2);
+    let third = withdrawal_at(&statement, 0x04, AT + 2);
+    let pages = [
+        DeviceVouchListResponseV1 {
+            version: Version1,
+            statements: vec![signed(statement)],
+            statements_truncated: false,
+            withdrawals: vec![first, second],
+            next: DeviceVouchWithdrawalCursorV1::after(second.record()),
+        },
+        DeviceVouchListResponseV1 {
+            version: Version1,
+            statements: vec![signed(statement)],
+            statements_truncated: false,
+            withdrawals: vec![third],
+            next: None,
+        },
+    ];
+    let transport = answering(&pages);
+    let client = AccountClient::with_transport(transport.clone());
     let token = AccessToken("account-session".into());
-    let answer = AccountClient::with_transport(transport.clone())
-        .device_vouches(profile(), &AccountAuthorization::Bearer(&token))
-        .unwrap();
-    assert_eq!(answer, response);
-    let withdrawal = verify_withdrawal(&trust_root(), &answer.withdrawals[0].to_bytes()).unwrap();
-    assert_eq!(withdrawal.statement_id(), statement.statement_id);
+    let mut all = Vec::new();
+    let mut after = None;
+    loop {
+        let page = client
+            .device_vouches(
+                profile(),
+                after.as_ref(),
+                &AccountAuthorization::Bearer(&token),
+            )
+            .unwrap();
+        all.extend(page.withdrawals);
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(all, vec![first, second, third]);
+    for withdrawal in &all {
+        assert!(verify_withdrawal(&trust_root(), &withdrawal.to_bytes()).is_ok());
+    }
     let requests = transport.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].method, HttpMethod::Get);
     assert_eq!(
         requests[0].path_and_query,
         "/v1/account/profiles/30000000-0000-4000-8000-000000000003/device-vouches"
     );
+    assert_eq!(
+        requests[1].path_and_query,
+        format!(
+            "/v1/account/profiles/30000000-0000-4000-8000-000000000003/device-vouches?after_withdrawn_at={}&after_withdrawal_id=03030303030303030303030303030303",
+            AT + 2
+        )
+    );
     assert!(requests[0].body.is_empty());
     assert_eq!(header(&requests[0], "content-type"), None);
-    drop(requests);
+}
 
+#[test]
+fn listing_refuses_a_foreign_record_or_a_page_that_does_not_move_forward() {
+    let statement = statement_for(profile(), device_id());
+    let first = withdrawal_at(&statement, 0x02, AT + 1);
+    let second = withdrawal_at(&statement, 0x03, AT + 2);
+    let page = DeviceVouchListResponseV1 {
+        version: Version1,
+        statements: vec![signed(statement)],
+        statements_truncated: false,
+        withdrawals: vec![first, second],
+        next: None,
+    };
+    let token = AccessToken("account-session".into());
     let other = ProfileId::parse("30000000-0000-4000-8000-00000000000a").unwrap();
-    for response in [
-        DeviceVouchListResponseV1 {
-            statements: vec![signed(statement_for(other, device_id()))],
-            ..response.clone()
-        },
-        DeviceVouchListResponseV1 {
-            withdrawals: vec![withdrawal_of(&statement_for(other, device_id()))],
-            ..response.clone()
-        },
-    ] {
+    let cases = [
+        (
+            None,
+            DeviceVouchListResponseV1 {
+                statements: vec![signed(statement_for(other, device_id()))],
+                ..page.clone()
+            },
+        ),
+        (
+            None,
+            DeviceVouchListResponseV1 {
+                withdrawals: vec![withdrawal_of(&statement_for(other, device_id()))],
+                ..page.clone()
+            },
+        ),
+        // Out of order.
+        (
+            None,
+            DeviceVouchListResponseV1 {
+                withdrawals: vec![second, first],
+                ..page.clone()
+            },
+        ),
+        // A next cursor that is not the last withdrawal carried.
+        (
+            None,
+            DeviceVouchListResponseV1 {
+                next: DeviceVouchWithdrawalCursorV1::after(first.record()),
+                ..page.clone()
+            },
+        ),
+        // A next cursor with nothing carried would never end.
+        (
+            None,
+            DeviceVouchListResponseV1 {
+                withdrawals: Vec::new(),
+                next: DeviceVouchWithdrawalCursorV1::after(first.record()),
+                ..page.clone()
+            },
+        ),
+        // A page that does not start after the cursor asked for.
+        (
+            DeviceVouchWithdrawalCursorV1::after(first.record()),
+            page.clone(),
+        ),
+    ];
+    for (index, (after, response)) in cases.into_iter().enumerate() {
         let transport = FakeTransport::responding(&response);
         assert_eq!(
-            AccountClient::with_transport(transport)
-                .device_vouches(profile(), &AccountAuthorization::Bearer(&token)),
-            Err(ClientError::InvalidResponse)
+            AccountClient::with_transport(transport).device_vouches(
+                profile(),
+                after.as_ref(),
+                &AccountAuthorization::Bearer(&token)
+            ),
+            Err(ClientError::InvalidResponse),
+            "{index}"
         );
     }
 }
@@ -186,6 +317,7 @@ fn withdraw_posts_the_statement_id_and_refuses_a_withdrawal_of_anything_else() {
     let response = DeviceVouchWithdrawalResponseV1 {
         version: Version1,
         withdrawal: withdrawal_of(&statement),
+        live_statement_id: None,
     };
     let transport = FakeTransport::responding(&response);
     let token = AccessToken("recent".into());
@@ -222,6 +354,7 @@ fn withdraw_posts_the_statement_id_and_refuses_a_withdrawal_of_anything_else() {
         let transport = FakeTransport::responding(&DeviceVouchWithdrawalResponseV1 {
             version: Version1,
             withdrawal: wrong,
+            live_statement_id: None,
         });
         assert_eq!(
             AccountClient::with_transport(transport).withdraw_device_vouch(
@@ -236,11 +369,52 @@ fn withdraw_posts_the_statement_id_and_refuses_a_withdrawal_of_anything_else() {
 }
 
 #[test]
+fn a_stale_withdraw_reports_the_newer_live_statement() {
+    let statement = statement_for(profile(), device_id());
+    let request = WithdrawDeviceVouchRequestV1 {
+        version: Version1,
+        statement_id: DeviceVouchStatementIdV1::new(statement.statement_id).unwrap(),
+    };
+    let token = AccessToken("recent".into());
+    let newer = DeviceVouchStatementIdV1::new(DeviceVouchId([0x09; 16])).unwrap();
+    let transport = FakeTransport::responding(&DeviceVouchWithdrawalResponseV1 {
+        version: Version1,
+        withdrawal: withdrawal_of(&statement),
+        live_statement_id: Some(newer),
+    });
+    let answer = AccountClient::with_transport(transport)
+        .withdraw_device_vouch(
+            profile(),
+            device_id(),
+            &request,
+            &AccountAuthorization::Bearer(&token),
+        )
+        .unwrap();
+    assert_eq!(answer.live_statement_id, Some(newer));
+    // The statement just withdrawn cannot still be the live one.
+    let transport = FakeTransport::responding(&DeviceVouchWithdrawalResponseV1 {
+        version: Version1,
+        withdrawal: withdrawal_of(&statement),
+        live_statement_id: Some(request.statement_id),
+    });
+    assert_eq!(
+        AccountClient::with_transport(transport).withdraw_device_vouch(
+            profile(),
+            device_id(),
+            &request,
+            &AccountAuthorization::Bearer(&token),
+        ),
+        Err(ClientError::InvalidResponse)
+    );
+}
+
+#[test]
 fn withdraw_from_the_web_account_page_sends_the_csrf_proof() {
     let statement = statement_for(profile(), device_id());
     let transport = FakeTransport::responding(&DeviceVouchWithdrawalResponseV1 {
         version: Version1,
         withdrawal: withdrawal_of(&statement),
+        live_statement_id: None,
     });
     let client = AccountClient::with_transport(transport.clone())
         .with_browser_origin("https://app.example.test".into())
@@ -276,6 +450,7 @@ fn revoke_posts_to_the_device_path_and_refuses_another_devices_withdrawal() {
         version: Version1,
         revoked_at_millis: AT + 1,
         withdrawals: vec![withdrawal_of(&statement)],
+        truncated: true,
     };
     let transport = FakeTransport::responding(&response);
     let token = AccessToken("recent".into());
@@ -287,6 +462,7 @@ fn revoke_posts_to_the_device_path_and_refuses_another_devices_withdrawal() {
         )
         .unwrap();
     assert_eq!(answer, response);
+    assert!(answer.truncated);
     let requests = transport.requests.lock().unwrap();
     assert_eq!(requests[0].method, HttpMethod::Post);
     assert_eq!(
@@ -316,7 +492,6 @@ fn revoke_posts_to_the_device_path_and_refuses_another_devices_withdrawal() {
 
 #[test]
 fn refusals_and_malformed_records_surface_as_client_errors() {
-    let token = AccessToken("device-session".into());
     let refused = Arc::new(FakeTransport {
         requests: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from([HttpResponse {
@@ -330,33 +505,18 @@ fn refusals_and_malformed_records_surface_as_client_errors() {
         }])),
     });
     assert!(matches!(
-        AccountClient::with_transport(refused).issue_device_vouch(
-            profile(),
-            &IssueDeviceVouchRequestV1 { version: Version1 },
-            &AccountAuthorization::Bearer(&token),
-        ),
+        issue(refused, &my_device()),
         Err(ClientError::Api { status: 403, code }) if code.as_str() == ErrorCode::PERMISSION_DENIED
     ));
     // A success whose record is not one well-formed statement is invalid.
     let mut bytes = statement_for(profile(), device_id()).encode().unwrap();
     bytes[21..37].fill(0);
-    let malformed = Arc::new(FakeTransport {
-        requests: Mutex::new(Vec::new()),
-        responses: Mutex::new(VecDeque::from([HttpResponse {
-            status: 200,
-            body: serde_json::to_vec(&serde_json::json!({
-                "version": 1,
-                "statement": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes),
-            }))
-            .unwrap(),
-        }])),
-    });
+    let malformed = answering(&[serde_json::json!({
+        "version": 1,
+        "statement": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes),
+    })]);
     assert_eq!(
-        AccountClient::with_transport(malformed).issue_device_vouch(
-            profile(),
-            &IssueDeviceVouchRequestV1 { version: Version1 },
-            &AccountAuthorization::Bearer(&token),
-        ),
+        issue(malformed, &my_device()),
         Err(ClientError::InvalidResponse)
     );
 }
