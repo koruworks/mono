@@ -2,28 +2,33 @@
 
 This dependency-free crate is the executable model of workspace membership
 governance: the collaboration Technical plan §5.2 as amended by amendment 2
-part 1 (`docs/features/collaboration/notes/amendment-2.md`: one Owner,
-Admins, transfer by offer and accept). It projects verified
-immutable facts. It does not activate collaboration, grant real access or
-change stored data. The Store adapts its signed facts to this model
+part 1 (`docs/features/collaboration/notes/amendment-2.md`: one Owner, Admins)
+and by the integrator's decisions recorded as Q41 (Owner precedence,
+three-step transfer, the dispute's scope, what "seen by the Owner" means,
+which invitations an Admin may cancel). It projects verified immutable facts.
+It does not activate collaboration, grant real access or change stored data.
+The Store adapts its signed facts to this model
 (`koru-store-core/src/collaboration/projection.rs`) and asks it every
 authorization question.
 
-## Input assumptions and boundary
+## Threat model and boundary
+
+Every member keeps their signing key forever. A removed, demoted or
+former-Owner member can sign any fact, omit dependencies to look older or
+concurrent, grind the fact ID, and deliver in any order. Nobody can forge
+another member's signature. Nothing outside the model serializes anything.
 
 - A fact's signature, Profile/device binding, workspace/domain, canonical shape
   and content-bound identity are already verified. `Profile(u64)`,
   `FactId(u64)` and `Invitation(u64)` are finite-model symbols, **not
-  production identifiers or a wire format**. A caller cannot use this model as
-  authentication.
+  production identifiers or a wire format**.
 - The trusted initial cut has distinct Profiles and **exactly one Owner**;
   `Model::new` refuses anything else.
 - Facts and their dependency sets never change. Identical duplicate delivery is
   idempotent; conflicting contents under one ID refuse the input. Numeric ID
   order stands for an agreed stable content-ID order, never arrival time.
-- The model is at Profile level. Revoking one of the Owner's own devices, and
-  accepting governance from other devices at all (Q10's ingress), are outside
-  it.
+- The model is at Profile level: revoking one of the Owner's own devices, and
+  accepting governance from other devices at all, are outside it.
 
 ## The rules
 
@@ -34,232 +39,207 @@ inline.
 | Function | Rule |
 | --- | --- |
 | `can_offer_role(issuer, offered)` | Owner: Viewer, Editor, Admin. Admin: Viewer, Editor. Nobody: Owner. Governs Grant, the new role of a role change, and the role an invitation offers. |
-| `can_manage_member(issuer, target)` | The same table, for the role the target holds: the Owner changes and removes Admins, Editors and Viewers; an Admin changes and removes Editors and Viewers; nobody touches the Owner. |
-| `can_manage_invitations(role)` | Owner and Admin: Issue and Cancel, and the Store's signer of a redeeming Grant. |
-| `can_set_appearance(role)` | Owner. |
-| `can_transfer_ownership(role)` | Owner: offer and withdraw. |
+| `can_manage_member(issuer, target)` | The same table for the role the target holds: nobody touches the Owner; an Admin does not touch an Admin. |
+| `can_manage_invitations(role)` | Owner and Admin: Issue and Cancel. |
+| `can_cancel_invitation(canceller, offered)` | R6 (Q41): a Cancel applies only against the Issues it has seen, and only if the canceller may itself offer every role they offer. The Owner cancels any. |
+| `can_set_appearance`, `can_transfer_ownership` | Owner. |
 | `can_leave(role)` | Everyone but the Owner. |
-| `can_write_content(role)` | Editor, Admin, Owner (used by the Store, kept here with the other rules). |
+| `can_write_content(role)` | Editor, Admin, Owner (used by the Store). |
+| `needs_owner_authority`, `dispute_suspends` | What only the Owner may do; what an open dispute suspends (Q41, R4: by default exactly that). |
 
-**Exactly one Owner, always.** Nobody is granted or promoted to Owner; the
-Owner cannot be demoted, removed or Leave. Ownership moves only by transfer,
-and at every step of every replay exactly one member holds the Owner role.
+**Exactly one Owner, or a dispute naming its claimants.** Nobody is granted
+or promoted to Owner; the Owner cannot be demoted, removed or Leave.
+Ownership moves only by a Confirm.
 
 **Membership facts.** Removal closes but retains a generation. Regrant must
 observe and name the closed generation and its removal predecessor; it creates
 a generation named by the granting fact. Role changes preserve generation but
-replace predecessor. Expected predecessor is the most recent **applied
-membership fact for that target**, checked at basis and current projection.
-Leave is self-only. Old issuer authority and old target references never
-become valid because the same Profile rejoined.
+replace predecessor. Expected predecessor is the most recent applied
+membership fact for that target, checked at the fact's causal basis and when
+replayed; a member's own Leave names only its generation, so a concurrent role
+change never keeps it in.
 
-**Invitations.** `Issue` and `Cancel` are authorized at the **causal basis
-only** and change no membership. `Projection::redeemable` answers
-new-redemption eligibility at the current cut: one basis-authorized
-definition (two distinct facts for one instance are a conflict, both
-retained), no basis-authorized Cancel, no ownership dispute, and the issuer's
-exact generation still holding a role that `can_offer_role` allows for the
-offered role. Demotion blocks while it lasts, same-generation re-promotion
-requalifies, removal or regrant never does; after a transfer the former
-Owner's Admin invitations stop redeeming and its Editor ones do not.
+### A fact that does not apply has no effect (R2)
 
-**Transfer is offer and accept.** `OfferOwnership(generation)` by the Owner to
-another current member at that member's generation; `AcceptOwnership(offer)`
-by that member; `WithdrawOwnership(offer)` by the Owner before acceptance. An
-acceptance applies when its offer stands and its offerer is still the Owner:
-the recipient becomes Owner, the offerer takes `former_owner_role()`, both
-predecessors become the acceptance, and every other standing offer lapses.
+Every line, tenure, claim and ordering below is derived only from facts that
+apply. The removal line is not a static list of voided facts: it is what
+replay order does. Replay picks the highest-priority pending fact and first
+replays its own pending past, highest priority first, so a high-priority fact
+lands as early as its past allows:
+
+1. a fact refused at its own causal basis comes last and draws nothing
+   forward;
+2. **live Owner authority** — a fact by the Owner of a tenure of the settled
+   chain, at that tenure, that the tenure's ending Confirm saw, or any such
+   fact of the current tenure — later tenures before earlier ones, a Confirm
+   first within its tenure;
+3. facts by a member holding management authority at its basis;
+4. everything else; within a class, reductions first, then stable fact ID.
+
+Each replayed fact must pass the same checks against the replayed state as at
+its causal basis (Yield is basis-only).
 
 ### The removal line
 
-When a fact **ends or reduces a member's authority**, every fact that member
-issued at the same generation **concurrently** with it (neither in the other's
-causal closure) that needs more authority than the member keeps is recorded
-`OutsideRemovalLine` and **never applied**, whatever its ID or arrival order.
-"Needs more" is the permission table asked with the kept role (none after a
-removal) and the target's role at the fact's own basis. Facts in the ending
-fact's ancestor closure apply normally; facts that observe the ending fact are
-judged by their own basis, so a re-promoted member's later facts are fine.
+When the Owner removes or demotes a member, that member's facts concurrent
+with the removal are replayed after it and judged with the role the member
+then holds, so a fact issued under the lost authority never applies, whatever
+its ID or arrival order. Facts in the removal's causal closure apply. A later
+re-promotion, or a later Confirm making the member Owner again, is ordered
+after the member's facts concurrent with the removal, so the window holds.
 
-| Ending fact | Member | Keeps | Drawn when |
-| --- | --- | --- | --- |
-| Remove | the target | nothing | the removal is basis-authorized, not yielded, not itself outside a transfer line, not frozen by a dispute |
-| SetRole to a lower role | the target | the new role | as above |
-| An acceptance | the offerer | `former_owner_role()` | the acceptance completes a tenure, or is a claim in the dispute |
+**"Seen by the Owner" (R5, Q41).** The member's facts in the closure of any
+applied Owner-authority fact by the same Owner, of the same tenure,
+concurrent with the removal, are replayed before the removal and apply. Not
+Owner facts that come causally after the removal: a later sync never
+ratifies a forgery. "Applied" is exact: the model narrows the set of such
+facts to those that apply and replays again until every remaining one does.
 
-**Not covered by the line**, by rule: the member's own Leave and Yield, and
-acceptances (which have their own rule below); after an acceptance, the
-former Owner's offers (harmless once it is not the Owner, and the rival offer
-of a double transfer must reach the dispute rule). A demoted Admin's
-Editor-level behavior is unaffected: in governance that is Leave, which is
-exempt; content writes are outside this model. Facts the member is still
-entitled to (an Admin demoting nobody it may not; the former Owner's
-Admin-level acts) are judged normally.
+The member's own Leave and Yield are unaffected. A demoted Admin's Editor-level
+behavior is unaffected (in governance that is Leave; content writes are outside
+this model).
 
-### Acceptances racing other facts
+### Owner precedence (R1)
 
-- **A concurrent removal of the recipient by anyone but the offerer**, or the
-  recipient's own concurrent Leave, ends the membership the acceptance was
-  issued under: the acceptance is outside the line and the transfer does not
-  happen. This is the existing rule that a removal beats a concurrent
-  promotion.
-- **The offerer's own concurrent removal of the recipient** (same tenure) is a
-  rival claim, not a removal: see disputes. Amendment 2's two lines read
-  literally would void both facts here, which lets a former Owner regain
-  ownership by backdating a removal of the new Owner; see "Where amendment 2
-  needed a rule" below.
-- **A concurrent withdrawal** is a former-Owner fact outside the acceptance's
-  closure: void, and the acceptance stands.
-- **A concurrent demotion of the recipient** does not stop the acceptance; the
-  Owner's demotion of an Admin recipient is outside the transfer line, and an
-  Admin's demotion of an Editor recipient commutes with it.
+A live Owner fact is replayed before a concurrent Admin fact, so an Admin's
+removal or demotion of a member is never applied against the Owner's
+concurrent promotion of that member to a role the Admin may not manage, nor
+against a Confirm making that member Owner. Between issuers of equal standing
+over the target, reductions first still decides.
 
-### Ownership disputes
+### Transfer: Offer, Accept, Confirm (R3)
 
-Acceptances are grouped by the tenure they were issued in (the Owner and the
-number of completed transfers at their basis). Walking tenures from the
-initial Owner, a tenure's live acceptances (basis-authorized, not yielded, not
-blocked as above) either all come from one recipient, who becomes the next
-Owner, or name **two or more claimants**: rival recipients (a double
-transfer), or a recipient and the offerer that concurrently removed it. That
-is an **ownership dispute** and nothing after it is decided:
+The Owner offers ownership to a current member at its generation; the member
+accepts; the Owner signs a **Confirm with the acceptance in its causal
+closure**. Ownership moves when the Confirm applies, and only then: the
+recipient becomes Owner, the former Owner takes `former_owner_role()`, both
+predecessors become the Confirm, standing offers and acceptances lapse.
 
-- the Owner the dispute started from keeps the Owner role (so there is always
-  exactly one), and `Projection::dispute` names the claimants and claims;
-- the claims, and every management fact (grant, role change, removal,
-  invitation issue or cancel, appearance, offer, withdraw, accept) issued after
-  any claim, are `OwnershipDisputed`; management whose own basis shows the
-  dispute is refused there;
-- Leave still applies, except for a claimant, which yields first;
-- nothing picks a winner. **A claimant's `YieldOwnership`** (basis-authorized:
-  it saw the dispute and is a claimant) withdraws that claimant's claims
-  (`Yielded`); the projection is then recomputed without them. A yielding
-  recipient becomes `yielded_claimant_role()` if still an active non-Owner
-  member. If both claimants yield, no claim remains and the Owner the dispute
-  started from stays Owner.
+- Before the Confirm nothing has changed: the Owner may withdraw, remove or
+  demote the recipient. An acceptance alone gives nothing, whatever its
+  dependencies claim. The Confirm is refused if its own closure shows the
+  offer withdrawn, or the recipient no longer the member at the offered
+  generation (a Leave the Confirm saw included).
+- **The Confirm is the former Owner's own line.** The former Owner's facts
+  not in the Confirm's closure are replayed after it and judged as
+  `former_owner_role()`: anything needing Owner authority — a withdrawal, a
+  removal or demotion of the recipient, management backdated to look
+  concurrent — never applies. Admin-level acts are judged normally.
+- Anyone else's concurrent removal or demotion of the recipient acts on the
+  Owner (R1): never applied. The recipient's own concurrent Leave is void (the
+  Owner cannot Leave).
 
-Facts concurrent with every claim, issued without knowledge of the dispute
-and not depending on a claim, are judged as usual: an Admin's ordinary act
-does not wait on a dispute it never saw, and the offerer's Owner-level acts
-are already void under the transfer line.
+### Ownership disputes (R4)
 
-### Where amendment 2 needed a rule
+The only remaining conflict: **two Confirms of the same Owner tenure, neither
+in the other's closure**. A rival counts only if its recipient is still a
+member in the world where the other Confirm stands; a puppet whose backdated
+Grant is void in that world is not a claimant, and if exactly one recipient
+survives, its Confirm stands.
 
-- **Offerer's removal of the recipient racing the acceptance.** Literally, the
-  removal line voids the acceptance and the transfer line voids the removal;
-  both void leaves the offerer Owner, so a former Owner who backdates
-  `Remove(new Owner)` after a genuine transfer regains ownership. Picking
-  either side by any fact-order rule lets the forger grind IDs. The model
-  makes it an ownership dispute (vector:
-  `a_former_owners_backdated_second_transfer_after_a_real_one_cannot_win_alone`).
-- **Withdraw racing accept** is not settled by the amendment; the transfer
-  line decides it for the acceptance.
-- **A three-way knot** — the Owner demotes Admin C, C removes recipient B, B
-  accepts, all concurrently — has no consistent assignment. Acceptance blocking
-  is computed from basis-authorized removals before removal lines are drawn,
-  so C's removal (then voided by the demotion's line) still stops the
-  transfer. It grants nobody anything; the Owner offers again
-  (`a_removal_outside_the_line_can_still_stop_a_concurrent_transfer_but_grants_nothing`).
+**This cannot be prevented inside the model: a former Owner can always sign a
+second, backdated Confirm to a member they control.** Only a serializing Owner
+device or Koru Cloud stops it.
+
+While a dispute is open:
+
+- nobody holds the Owner role and `owner()` is None; the dispute names its
+  claimants (the recipients) and the Owner who signed both Confirms, who is
+  judged as `former_owner_role()` once every rival Confirm is in force;
+- only Owner-level authority is suspended (`dispute_suspends`): managing
+  Admins, transfer steps, appearance, Admin invitations. Everything an Admin
+  may do continues and is judged normally; Editors and Viewers keep their
+  roles; Leave applies, except a claimant's, who yields first;
+- the dispute is not retroactive below Owner level. A claimant's acts issued
+  as Owner after its Confirm are suspended, not voided: they apply if and when
+  it becomes the undisputed Owner, never otherwise;
+- **Yield** withdraws the yielder's claim and changes no membership: the
+  claimant keeps the role applied facts gave it, never higher. When one
+  claimant remains it is the Owner and its suspended acts apply. **If every
+  claimant yields there is no transfer: the Owner of that tenure is the Owner
+  again**, the claimants' suspended acts never apply, and that Owner's own
+  acts concurrent with the rival Confirms apply as the Owner's (no Confirm
+  stands to draw a line).
 
 ### Open product questions, each one function
 
 | Function | Default | Alternative |
 | --- | --- | --- |
-| `former_owner_role()` | Admin | Editor or Viewer: the former Owner keeps less, and more of its concurrent acts fall outside the transfer line. |
-| `yielded_claimant_role()` | Admin | the claimant's role before the offer: a Viewer offered ownership would not gain Admin by losing a dispute. |
-| `ownership_recipient_must_be_member()` | true | false lets an offer name a non-member, but no acceptance path admits one; it fails closed until designed. |
-
-## Executed reducer
-
-Each complete acyclic fact obtains an independently projected transitive causal
-basis: the full projection of its ancestors. Rights, issuer generation, target
-generation, expected predecessor, offer state and the dispute must hold there.
-Missing ancestors remain pending. A cycle, including one in a fact's ancestor
-closure, is malformed; a known cycle takes precedence over missing
-dependencies. A rejected but well-formed ancestor stays in history.
-
-Before replay, an order-independent classification of the known set, layered
-so no rule depends on its own result: yields; blocked acceptances and rival
-removals; tenures and the dispute; the freeze; the transfer line; the removal
-line. Each layer reads only causal bases and earlier layers.
-
-Replay selects **one dependency-ready fact at a time**: reductions first, then
-stable fact ID. Remove, Leave and acceptances reduce privileges; SetRole is
-reducing when its new role is below the target's role at its causal basis; a
-Yield is reducing when its new role is below the yielder's. Re-evaluate the
-ready set after each fact, including refused facts. The selected fact must
-pass the same checks against the current projection, except Issue, Cancel and
-Yield, which are basis-only.
-
-Recompute from the known fact set when a late branch arrives. Earlier
-outcomes can change; accepted immutable facts are never erased. Outcomes
-distinguish pending, malformed, basis refusal and current refusal (including
-`OutsideRemovalLine`, `OwnershipDisputed` and `Yielded`). This is convergent
-derived governance, not irrevocable admission acknowledgement.
+| `former_owner_role()` | Admin | Editor or Viewer: the former Owner keeps less after a Confirm and during a dispute. |
+| `dispute_suspends(action, target)` | what needs Owner authority | wider (all management) or narrower; the user may widen it. |
+| `can_cancel_invitation(canceller, offered)` | what the canceller may offer | any invitation for any manager. |
+| `owner_sight_spans_devices()` | true (R5) | false: only the removing fact's own closure counts. |
+| `ownership_recipient_must_be_member()` | true | false lets an offer name a non-member, but no acceptance path admits one; fails closed. |
 
 ## Reproducible finite evidence
 
 ```sh
 cargo test --locked -p koru-collab-governance --lib
-cargo test --locked -p koru-collab-governance --lib -- --include-ignored   # with the largest bounds
+cargo test --locked -p koru-collab-governance --lib -- --ignored   # the largest bounds
 cargo fmt -p koru-collab-governance -- --check
 ```
 
 The colocated tests use no disk, Store, network, browser, vault or telemetry.
-The independent specification in `tests.rs` is written from amendment 2 and
-this page, not from the reducer: it shares only the data types (no capability
-function, no check, classification, replay or traversal helper), derives every
-causal basis by recursion on strict subsets, and picks the replay order by
-enumerating every causal linearization and taking the least
-`(reduction priority, ID)` sequence. Every generated and directed history is
-checked for:
 
-- **convergence**: the same projection from every arrival order, and every
-  arrival prefix equal to the specification over its greatest complete subset;
-- **agreement** with the specification on members, applied facts, standing
-  offers, transfers and the dispute;
-- **authority**: every applied fact permitted at its causal basis and (except
-  basis-only policy and Yield) at the replayed state;
-- **one Owner**: exactly one Owner role at every replay step, and a dispute
-  only with two or more claimants;
-- **the line**: no applied fact by a member concurrent with an applied fact
-  that ended or reduced that member's authority needs more than the member
-  kept — stated on applied facts, independent of the classification;
-- **the freeze**: during a dispute no claim and no management fact issued
-  after a claim is applied.
+**The specification** in `tests.rs` shares only the data types with the
+reducer and computes the replay order differently (built from the end,
+placing last the lowest-priority fact nothing still unplaced must follow),
+but its rule layers mirror this page. Agreement with it is therefore checked
+alongside **properties that do not depend on either implementation**, on
+every generated and directed history, every arrival order and every prefix:
 
-Generated authors name the target state and generation visible in their own
-causal basis. Every generator starts from one Owner (A) and two members (B,
-C) and runs over the listed role mixes of B and C. "Shapes" are forward-edge
-DAGs on the slots, with IDs deliberately out of topological order. Each
-history is checked under all `n!` arrival orders and every prefix of each.
+- **P1 non-interference:** for every fact that does not apply, the history
+  without its descendants projects to the same memberships, Owner or dispute,
+  and invitation eligibility with and without it. Rival Confirms count as
+  applied, including those a Yield later withdrew (they opened the dispute
+  the Yield resolved).
+- **P2 no escalation:** walking the replay, a role rises only through an
+  applied fact whose issuer may then give it, and the Owner changes only by an
+  applied Confirm of the Owner of that moment.
+- **P3:** no applied removal or demotion whose issuer could not manage the
+  target's highest role among the applied facts concurrent with it.
+- **P4:** exactly one Owner, or a dispute naming at least two claimants who
+  are members, with no Owner role held and no Owner-level fact applied that no
+  rival Confirm saw.
+- **P5** (its own generator): a member without management authority acting
+  alone — any of its own backdated facts, any dependency set, its current or a
+  closed generation — changes neither the Owner, nor any other member's role,
+  nor the applied status of any other member's fact. The single exemption is
+  a former Owner's second Confirm opening a dispute; then the test checks that
+  only the dispute, the claimants' roles and the claimants' suspended acts
+  differ.
+- **P6 convergence:** the same projection from every arrival order; every
+  prefix equal to the specification over its greatest complete subset.
 
-| Generator | Bound | Histories | Arrival orders | Prefixes |
+Bounds actually run. Every generator starts from one Owner (A) and two members
+(B, C); "shapes" are forward-edge DAGs on the slots, with IDs out of
+topological order; generated authors name the target state, the generation
+and the offered generation their own causal basis shows. Every history is
+checked under all `n!` arrival orders and every prefix of each (P6), and for
+P1 to P4.
+
+| Generator | Bound | Histories | Orders | Prefixes |
 | --- | --- | --- | --- | --- |
-| Two facts, every action | 9 mixes; 47 steps per fact: removals and role changes (Viewer, Admin) between every issuer/target pair, Leave, a grant to a newcomer, Issue, Cancel, appearance, offers, removals of the recipient, yields, accept and withdraw naming the other slot; both shapes; IDs `[20,10]` | 39,762 | 79,524 | 159,048 |
-| Three facts, management | Admin+Admin, Admin+Editor, Viewer+Admin; the 33 management steps per fact; all 8 shapes; IDs `[30,10,20]` | 862,488 | 5,174,928 | 15,524,784 |
-| Three facts, management, all mixes (`#[ignore]`) | as above, 9 mixes | 2,587,464 | 15,524,784 | 46,574,352 |
-| Three facts, transfer | 9 mixes; 17 steps per fact: offers to B or C, the Owner's and the members' removals, Leave, Yield, appearance, accept and withdraw naming another slot; all 8 shapes; IDs `[30,10,20]` | 353,736 | 2,122,416 | 6,367,248 |
-| Four facts after an accepted offer | Editor+Admin, Admin+Editor, Viewer+Viewer; slot 0 offers to B, slot 1 is B's acceptance of it, slots 2 and 3 take 20 transfer steps each; the 32 shapes in which the acceptance observes the offer; IDs `[40,10,30,20]` | 38,400 | 921,600 | 3,686,400 |
-| Four facts after an accepted offer, all mixes (`#[ignore]`) | as above, 9 mixes | 115,200 | 2,764,800 | 11,059,200 |
-| Five facts, double transfer | Editor+Viewer; two offers (ordered or concurrent), both accepted (the second observing the first or not), then one of 11 facts — a yield by A, B or C, B's Leave, appearance by B or A, the former Owner's removal of B, B removing C, B's next offer, A's withdrawal, C accepting the wrong offer — with every dependency subset; IDs `[10,20,30,40,25]` | 704 | 84,480 | 422,400 |
+| Two facts, every action | 9 role mixes; 48 steps per fact (the 33 management steps below plus offers, the Owner's and members' removals, Leave, Yield, appearance, and accept, confirm and withdraw naming the other slot); both shapes | 41,472 | 82,944 | 165,888 |
+| Three facts, management | Admin+Admin, Admin+Editor; per issuer: removal and role change (Viewer, Admin) of each other member, Leave, a grant to a newcomer, Issue, Cancel, appearance (33); all 8 shapes | 574,992 | 3,449,952 | 10,349,856 |
+| …all mixes (`#[ignore]`) | as above, 9 mixes | 2,587,464 | 15,524,784 | 46,574,352 |
+| Three facts, transfer | Editor+Admin, Admin+Editor, Viewer+Viewer; 19 steps per fact including accept, Confirm and withdraw naming another slot; all 8 shapes | 164,616 | 987,696 | 2,963,088 |
+| …all mixes (`#[ignore]`) | as above, 9 mixes | 493,848 | 2,963,088 | 8,889,264 |
+| Four facts after an offer and its acceptance | Editor+Admin, Admin+Editor; slots 2 and 3 take 23 transfer steps each (the Owner's Confirm among them); the 32 shapes in which the acceptance observes the offer | 33,856 | 812,544 | 3,250,176 |
+| Five facts around a completed transfer | Editor+Admin; Offer, Accept, Confirm, then two of 15 steps (the new Owner removing or demoting the former Owner, granting, offering on; the former Owner removing the new Owner or a member, minting a puppet grant, offering, confirming again, renaming, withdrawing; a member removing the new Owner; Leaves), each depending on nothing, on the offer only (backdated) or on the Confirm, the last optionally on the first | 4,050 | 486,000 | 2,430,000 |
+| P5: forgery by a member without authority | 5 honest histories (an Admin removed, an Admin demoted, a member removed and regranted, the former Owner removed, the former Owner demoted with an old acceptance standing); 11 forged actions × every dependency subset × current or closed generation | 3,432 | reversed | — |
 
-The default `cargo test` runs 1,295,090 generated histories (about two and a
-half minutes in the optimized test profile); the two ignored bounds add
-2,702,664, for 3,997,754 in all.
+The default `cargo test` runs 819,986 generated histories plus the P5 forgeries
+and 40 directed tests in about five minutes in the optimized test profile; the
+two ignored bounds add 3,081,312.
 
-Named vectors cover: an Admin's forged removal concurrent with its own
-removal in both arrival orders with the forged ID first and last; a demoted
-Admin's management and its own Leave; two Admins acting on one member; an
-Admin acting on another Admin; everything touching the Owner; the former
-Owner's backdated Owner acts and its Admin-level acts; withdraw racing accept;
-a double transfer from two devices, the freeze and a non-claimant's Leave;
-yields, including both claimants yielding; a former Owner's backdated second
-transfer and backdated removal of the new Owner; a transfer racing an Admin's
-removal of the recipient, the recipient's own Leave and the offerer's removal;
-successive tenures and lapsed offers; the three-way knot; invitation issue,
-cancel, conflict and redemption under Admins, demotion, re-promotion, removal,
-transfer and dispute; cycles, pending ancestors, duplicates and late branches.
+Named vectors cover the reviewer's nineteen attack histories (`attack_t1` …
+`attack_t17`, with T2b and T7b), each asserting the outcome under these rules,
+and every rule above (`r1_`, `r3_`, `r4_`, `r5_`, `r6_` and the management
+vectors). Shapes larger than the generators reach — the double transfer (six
+facts and more), the puppet chain (eight facts), chains of five and six facts
+around a transfer — are directed vectors checked against the specification,
+P1 to P4 and a fixed sample of arrival orders and prefixes, not every order.
 
 No counterexample to the implemented rules was found within these bounds.
 This is finite evidence, **not a universal proof** or a claim of production
@@ -267,13 +247,15 @@ security.
 
 ## Limits and downstream obligations
 
-The model stores ancestor closures and recomputes the classification for each
-fact's basis. Its cost is deliberately unsuitable for an unbounded hostile
-ingress or a UI thread; no production latency or size limit has been
-established. The specification enumerates permutations and must stay
-restricted to small DAGs. These tests do not prove arbitrary graph sizes, every
-stable-ID ordering, cryptographic identity, cross-resource isolation, durable
-admission, restart behavior, signed storage immutability or real replica
-transport. A real system serializes transfers through one Owner device or Koru
-Cloud; the model only guarantees that it converges, safely, when that is not
-the case.
+The model stores ancestor closures, recomputes the classification for each
+fact's basis, evaluates a counterfactual world per rival Confirm and narrows
+ratifiers by replaying again. Its cost is deliberately unsuitable for an
+unbounded hostile ingress or a UI thread. Replay ordering preferences that
+would form a loop (crossing removals and ratifications) fall back to the
+highest-priority fact whose past is complete; no bounded run reached one.
+The tests do not prove arbitrary graph sizes, every stable-ID ordering,
+cryptographic identity, durable admission, restart behavior or real replica
+transport. A redeeming Grant cannot be linked to the invitation it redeemed
+without a marker in the signed fact, so the voiding of an invitation does not
+void a Grant an honest Admin already signed for it; that is owed to the
+format.
