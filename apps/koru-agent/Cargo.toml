@@ -19,6 +19,13 @@ path = "src/lib.rs"
 name = "koru-agent"
 path = "src/main.rs"
 
+[features]
+# `network::test_support`: the creation issuer and the bridge accept loop, so
+# the gateway process suites' stand-in Agent serves a supervised gateway's
+# creation requests with the Agent's own code. Off in every product build; this
+# package's dev-dependency on itself below is what turns it on for its tests.
+test-support = []
+
 [dependencies]
 koru-socials-publisher = { path = "../../crates/koru-socials-publisher" }
 koru-features = { path = "../../crates/koru-features" }
@@ -253,6 +260,10 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# This package's own `test-support`, for its integration suites. A
+# dev-dependency on self is the only way a test target can enable a feature of
+# the library it tests; resolver 2+ keeps it out of the shipped binary.
+koru-agent = { path = ".", features = ["test-support"] }
 koru-socials-publisher = { path = "../../crates/koru-socials-publisher", features = ["no-network"] }
 # Every surface on by default in tests; `koru_features::testing::with` opts
 # one test into the simplified product.
