@@ -13566,7 +13566,7 @@ impl View for MainView {
 
     fn holds_profile_creation(&mut self, profile: ProfileId) -> bool {
         self.each_tab_mut(|tab| match &tab.view {
-            TabView::Manage(view) => view.controller().holds_profile_creation(profile),
+            TabView::Manage(view) => view.holds_profile_creation(profile),
             _ => false,
         })
     }

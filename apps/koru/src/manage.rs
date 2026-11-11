@@ -243,6 +243,14 @@ impl ManageView {
         result
     }
 
+    /// Whether a creation form that proposed `profile` is still shown here,
+    /// active or parked under another account. A read-only question the host
+    /// asks on every pass of its loop, so it does not go through `delegate`,
+    /// which would also re-apply the controller's state to the view.
+    pub(crate) fn holds_profile_creation(&self, profile: ProfileId) -> bool {
+        self.c.holds_profile_creation(profile)
+    }
+
     pub fn take_effect(&mut self) -> Option<Effect> {
         self.delegate(|c| c.take_effect())
     }
