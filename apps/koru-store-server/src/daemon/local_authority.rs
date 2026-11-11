@@ -14,6 +14,13 @@
 //! decision exists (collaboration QUESTIONS Q37). That refusal is the seam,
 //! not a stub: nothing here may grow a fallback that permits.
 //!
+//! **The identity is only as fresh as the evidence.** The Agent's fingerprint
+//! covers this device's own public key and endpoint, so any fingerprint
+//! change clears the installed identity and asks for it again: a device
+//! re-keyed under the same id must not keep verifying old-key signatures.
+//! Only a sequence-only publication (the peers moved, the evidence did not)
+//! keeps it, and one that finds no identity asks again too.
+//!
 //! **The fence is two things, as the peer fence is** (STORE.md, "The fence is
 //! two things"). `active` is an atomic any check reads at any depth; the
 //! `barrier` is an `RwLock<()>` that only [`TrustedBindings::with_current`]
@@ -26,10 +33,11 @@
 //! Lock order: Store mutex (worker), then `barrier` (read), then the SQL
 //! writer inside the effect. A revocation takes `barrier` (write) and then the
 //! leaf lock, runs on the control thread after the `ControlHost` mutex is
-//! released or on the identity refresher, and calls nothing — no Store, no
-//! bridge, no Agent — while it holds the write side. The leaf lock is held for
-//! an `Arc` clone or a swap, never across an effect or a wait. A poisoned lock
-//! refuses; nothing here ever recovers a poisoned guard.
+//! released or on a blocking task for the identity refresher (never a Tokio
+//! worker), and calls nothing — no Store, no bridge, no Agent — while it holds
+//! the write side. The leaf lock is held for an `Arc` clone or a swap, never
+//! across an effect or a wait. A poisoned lock refuses, permanently, with one
+//! warning; nothing here ever recovers a poisoned guard.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -117,6 +125,9 @@ pub struct LocalAuthority {
     /// identity, so the refresher never wakes to inputs it has already seen.
     refresh: tokio::sync::watch::Sender<u64>,
     bindings: Arc<dyn LocalBindings>,
+    /// Set the first time a poisoned lock is observed, so the permanent
+    /// refusal is said once rather than on every call.
+    poison_reported: AtomicBool,
 }
 
 fn refused() -> Error {
@@ -127,6 +138,16 @@ fn device_bytes(device: DeviceId) -> [u8; 16] {
     *device.as_uuid().as_bytes()
 }
 
+/// Whether `inputs` are still the ones an identity fetch was made for: the
+/// epoch, not the `Arc`, because a sequence-only publication that found an
+/// identity swaps the value without changing what the identity is for.
+fn fetched_for(inputs: &Inputs, waiting: &Inputs) -> bool {
+    inputs.epoch == waiting.epoch
+        && inputs.session == waiting.session
+        && inputs.local_device == waiting.local_device
+        && inputs.identity.is_none()
+}
+
 impl LocalAuthority {
     pub fn new(bindings: Arc<dyn LocalBindings>) -> Self {
         Self {
@@ -135,11 +156,13 @@ impl LocalAuthority {
             inputs: Mutex::new(Leaf::default()),
             refresh: tokio::sync::watch::channel(0).0,
             bindings,
+            poison_reported: AtomicBool::new(false),
         }
     }
 
-    /// The device identity installed for the live session, if any. For
-    /// diagnostics and the joint bridge test; it authorizes nothing.
+    /// The device identity installed for the live session, if any. For tests
+    /// and the joint bridge test; it authorizes nothing.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn identity(&self) -> Option<DeviceIdentity> {
         self.load()?.inputs?.identity
     }
@@ -171,9 +194,11 @@ impl LocalAuthority {
     /// The Agent's authorization publication for the live session, after the
     /// `ControlHost` validated it and released its mutex. Another session or
     /// a sequence that is not newer is ignored. An unchanged fingerprint and
-    /// local device only advance the sequence, with no drain; anything else
-    /// revokes, keeping the identity only for the same local device.
+    /// local device only advance the sequence, with no drain, and keep the
+    /// identity; if there is none it is asked for again. Anything else
+    /// revokes, clears the identity and asks for it again.
     pub fn authorized(&self, snapshot: &AuthorizationSnapshot) {
+        let next_epoch = *self.refresh.borrow() + 1;
         loop {
             let Some(current) = self.load() else {
                 return;
@@ -188,33 +213,38 @@ impl LocalAuthority {
                 if inputs.fingerprint == snapshot.evidence_fingerprint
                     && inputs.local_device == snapshot.local_device
                 {
+                    // No identity yet (a fetch failed, or is still in
+                    // flight): this publication is the retry, without a
+                    // timer. The new epoch supersedes any fetch in flight.
+                    let retry = inputs.identity.is_none();
                     let next = Leaf {
                         session: current.session,
                         inputs: Some(Arc::new(Inputs {
                             sequence: snapshot.sequence,
+                            epoch: if retry { next_epoch } else { inputs.epoch },
                             ..(**inputs).clone()
                         })),
                     };
                     // Only the identity refresher can have swapped meanwhile;
                     // then decide again against what it installed.
                     match self.swap_if(&current, next) {
-                        Some(true) | None => return,
+                        Some(true) => {
+                            if retry {
+                                self.refresh.send_replace(next_epoch);
+                            }
+                            return;
+                        }
+                        None => return,
                         Some(false) => continue,
                     }
                 }
             }
             break;
         }
-        let next_epoch = *self.refresh.borrow() + 1;
         let installed = self.replace(|leaf| {
             if leaf.session != Some(snapshot.session_id) {
                 return leaf.clone();
             }
-            let identity = leaf
-                .inputs
-                .as_ref()
-                .and_then(|inputs| inputs.identity)
-                .filter(|identity| identity.device == device_bytes(snapshot.local_device));
             Leaf {
                 session: leaf.session,
                 inputs: Some(Arc::new(Inputs {
@@ -222,11 +252,8 @@ impl LocalAuthority {
                     sequence: snapshot.sequence,
                     fingerprint: snapshot.evidence_fingerprint,
                     local_device: snapshot.local_device,
-                    epoch: match (identity, &leaf.inputs) {
-                        (Some(_), Some(inputs)) => inputs.epoch,
-                        _ => next_epoch,
-                    },
-                    identity,
+                    identity: None,
+                    epoch: next_epoch,
                 })),
             }
         });
@@ -243,8 +270,9 @@ impl LocalAuthority {
     /// bridge call runs outside every lock; the result installs only if the
     /// epoch it was fetched under is still current and the issuer is this
     /// snapshot's local device. Any error, LegacyUnsealed and a missing
-    /// issuer leave the identity absent until the next epoch.
-    pub async fn refresh_identity(&self, creation: &Composition) {
+    /// issuer leave the identity absent until the next publication. The swap
+    /// itself drains, so it runs on a blocking task, never on a Tokio worker.
+    pub async fn refresh_identity(self: &Arc<Self>, creation: &Composition) {
         let Some(waiting) = self.waiting() else {
             return;
         };
@@ -267,35 +295,36 @@ impl LocalAuthority {
             Err(error) => {
                 tracing::info!(
                     code = error.code().as_str(),
-                    "local authority: the device identity is unavailable until the next epoch"
+                    "local authority: the device identity is unavailable until the next publication"
                 );
                 return;
             }
         };
-        // The epoch, not the `Arc`: a sequence-only update (the Agent's peers
-        // moved, its evidence did not) swaps the value without changing what
-        // this identity is for, and must not discard it. Checked cheaply
-        // first so a stale fetch does not even drain, then again under the
-        // write side.
-        let fresh = |inputs: &Inputs| {
-            inputs.epoch == waiting.epoch
-                && inputs.session == waiting.session
-                && inputs.local_device == waiting.local_device
-                && inputs.identity.is_none()
-        };
-        if !self.waiting().is_some_and(|now| fresh(&now)) {
+        // Cheaply first, so a stale fetch does not even drain; then again
+        // under the write side.
+        if !self
+            .waiting()
+            .is_some_and(|now| fetched_for(&now, &waiting))
+        {
             return;
         }
-        self.replace(|leaf| match &leaf.inputs {
-            Some(inputs) if fresh(inputs) => Leaf {
-                session: leaf.session,
-                inputs: Some(Arc::new(Inputs {
-                    identity: Some(identity),
-                    ..(**inputs).clone()
-                })),
-            },
-            _ => leaf.clone(),
-        });
+        let local = Arc::clone(self);
+        let installed = tokio::task::spawn_blocking(move || {
+            local.replace(|leaf| match &leaf.inputs {
+                Some(inputs) if fetched_for(inputs, &waiting) => Leaf {
+                    session: leaf.session,
+                    inputs: Some(Arc::new(Inputs {
+                        identity: Some(identity),
+                        ..(**inputs).clone()
+                    })),
+                },
+                _ => leaf.clone(),
+            });
+        })
+        .await;
+        if installed.is_err() {
+            tracing::warn!("local authority: the identity swap did not complete");
+        }
     }
 
     /// The inputs of the live session that still need an identity.
@@ -313,6 +342,9 @@ impl LocalAuthority {
         self.active.store(false, Ordering::SeqCst);
         let drained = self.barrier.write();
         let healthy = drained.is_ok();
+        if !healthy {
+            self.poisoned();
+        }
         let installed = loop {
             let Some(current) = self.load() else {
                 break None;
@@ -335,20 +367,47 @@ impl LocalAuthority {
         installed
     }
 
+    /// The one warning a permanently refusing fence gives. Names nothing.
+    fn poisoned(&self) {
+        if !self.poison_reported.swap(true, Ordering::SeqCst) {
+            tracing::warn!(
+                "local authority: a fence lock is poisoned; every collaboration effect \
+                 refuses until the Store restarts"
+            );
+        }
+    }
+
     /// An `Arc` clone under the leaf lock. `None` when it is poisoned.
     fn load(&self) -> Option<Leaf> {
-        self.inputs.lock().ok().map(|leaf| leaf.clone())
+        match self.inputs.lock() {
+            Ok(leaf) => Some(leaf.clone()),
+            Err(_) => {
+                self.poisoned();
+                None
+            }
+        }
     }
 
     /// A swap under the leaf lock if nothing swapped since `expected` was
     /// loaded. `None` when the lock is poisoned.
     fn swap_if(&self, expected: &Leaf, next: Leaf) -> Option<bool> {
-        let mut leaf = self.inputs.lock().ok()?;
+        let Ok(mut leaf) = self.inputs.lock() else {
+            self.poisoned();
+            return None;
+        };
         if !leaf.same(expected) {
             return Some(false);
         }
         *leaf = next;
         Some(true)
+    }
+
+    /// The read side, once per effect. A poisoned barrier refuses.
+    fn admit(&self) -> Result<std::sync::RwLockReadGuard<'_, ()>> {
+        self.barrier.read().map_err(|_| {
+            self.poisoned();
+            refused()
+        })
     }
 
     /// The live inputs, only while the fence is up.
@@ -405,7 +464,7 @@ impl TrustedBindings for LocalAuthority {
         actor: &Actor,
         effect: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
-        let _admitted = self.barrier.read().map_err(|_| refused())?;
+        let _admitted = self.admit()?;
         if !self.admits(actor) {
             return Err(refused());
         }
@@ -422,7 +481,7 @@ impl CurrentEvidence for LocalAuthority {
         actors: &[(Standing, &Actor)],
         effect: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
-        let _admitted = self.barrier.read().map_err(|_| refused())?;
+        let _admitted = self.admit()?;
         if !matches!(target, Target::Workspace(_))
             || actors.is_empty()
             || !actors.iter().all(|(_, actor)| self.admits(actor))
@@ -464,15 +523,22 @@ pub async fn refresh(state: Arc<AppState>, local: Arc<LocalAuthority>) {
 /// and its refresher. Workspace admission's host and the admission authority
 /// are deliberately not installed: a `Host` custodian needs a bound actor,
 /// and custody has no production meaning yet.
-pub(crate) fn install(state: &Arc<AppState>) -> Arc<LocalAuthority> {
+///
+/// `None` when another collaboration authority was already installed: then
+/// that one governs, no refresher runs, and no fence is handed to sync
+/// control to revoke pointlessly.
+pub(crate) fn install(state: &Arc<AppState>) -> Option<Arc<LocalAuthority>> {
     let local = Arc::new(LocalAuthority::new(Arc::new(Unanchored)));
     if !state.set_collaboration_authority(Arc::new(koru_device::collaboration::Verified(
         Arc::clone(&local),
     ))) {
-        tracing::warn!("local authority: a collaboration authority was already installed");
+        tracing::warn!(
+            "local authority: a collaboration authority was already installed; no local fence"
+        );
+        return None;
     }
     tokio::spawn(refresh(Arc::clone(state), Arc::clone(&local)));
-    local
+    Some(local)
 }
 
 #[cfg(test)]

@@ -120,7 +120,7 @@ pub fn start(
     replication: impl Into<ReplicationRuntime>,
     grace: std::time::Duration,
     store: crate::StoreWorkerClient,
-    local: Arc<LocalAuthority>,
+    local: Option<Arc<LocalAuthority>>,
 ) -> Result<(), String> {
     let replication = replication.into();
     let endpoint = koru_ipc::Endpoint::for_service_root(CONTROL_SERVICE, channel, root)
@@ -134,17 +134,18 @@ pub fn start(
 }
 
 /// Begin a control session in the host, then in the local collaboration
-/// fence. The host mutex is released before the fence drains.
+/// fence. The host mutex is released before the fence drains. `local` is
+/// `None` only when another collaboration authority governs this Store.
 pub(crate) fn open_session(
     host: &Mutex<ControlHost>,
-    local: &LocalAuthority,
+    local: Option<&LocalAuthority>,
     hello: &ControlHello,
 ) -> bool {
     let opened = match host.lock() {
         Ok(mut state) => state.begin_session(hello).is_ok(),
         Err(_) => false,
     };
-    if opened {
+    if opened && let Some(local) = local {
         local.begin(hello.session_id);
     }
     opened
@@ -155,13 +156,57 @@ pub(crate) fn open_session(
 /// poisoned: a session that is gone must never keep authorizing.
 pub(crate) fn close_session(
     host: &Mutex<ControlHost>,
-    local: &LocalAuthority,
+    local: Option<&LocalAuthority>,
     session: koru_sync_control::ControlSessionId,
 ) {
     if let Ok(mut state) = host.lock() {
         state.end_session(session);
     }
-    local.end(session);
+    if let Some(local) = local {
+        local.end(session);
+    }
+}
+
+/// Ends one session in the host and the local fence on **every** exit from
+/// it, an unwind included. A panic on the control thread also kills this
+/// listener, so no later session could ever revoke a fence it left up: the
+/// workspace builds with `panic = "unwind"`, and this drop is the only code
+/// that still runs.
+struct SessionEnd<'a> {
+    host: &'a Mutex<ControlHost>,
+    local: Option<&'a LocalAuthority>,
+    session: koru_sync_control::ControlSessionId,
+}
+
+impl Drop for SessionEnd<'_> {
+    fn drop(&mut self) {
+        close_session(self.host, self.local, self.session);
+    }
+}
+
+/// One control session: opened in the host and the fence, `body` run, then
+/// closed — explicitly on a normal exit and by [`SessionEnd`] on an unwind.
+/// `None` when the host would not open it.
+pub(crate) fn with_session<R>(
+    host: &Mutex<ControlHost>,
+    local: Option<&LocalAuthority>,
+    hello: &ControlHello,
+    body: impl FnOnce() -> R,
+) -> Option<R> {
+    if !open_session(host, local, hello) {
+        return None;
+    }
+    let end = SessionEnd {
+        host,
+        local,
+        session: hello.session_id,
+    };
+    let result = body();
+    // The local collaboration fence ends with the session (Q37): its
+    // identity is cleared too, so nothing verifies or authorizes until the
+    // next session's snapshot and identity arrive.
+    drop(end);
+    Some(result)
 }
 
 /// One request of an open session, answered exactly as the socket loop
@@ -174,7 +219,7 @@ pub(crate) fn answer(
     session: koru_sync_control::ControlSessionId,
     replication: &ReplicationRuntime,
     store: &crate::StoreWorkerClient,
-    local: &LocalAuthority,
+    local: Option<&LocalAuthority>,
     request: koru_sync_control::ControlRequest,
     frame_bytes: usize,
 ) -> Option<koru_sync_control::ControlResponse> {
@@ -223,8 +268,9 @@ fn serve(
     replication: ReplicationRuntime,
     grace: std::time::Duration,
     store: crate::StoreWorkerClient,
-    local: Arc<LocalAuthority>,
+    local: Option<Arc<LocalAuthority>>,
 ) {
+    let local = local.as_deref();
     loop {
         let Ok(mut stream) = listener.accept() else {
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -259,78 +305,77 @@ fn serve(
         if !matches!(greeting, ControlGreeting::Welcome { .. }) {
             continue;
         }
-        if !open_session(&host, &local, &hello) {
+        let served = with_session(&host, local, &hello, || {
+            // **Reclaim, do not rebuild.** This used to clear — closing every
+            // peer and dropping the iroh endpoint — so the reconnecting
+            // agent's first authorization had to bind an endpoint and redial
+            // the whole mesh, for a grant that had not moved. `retain`
+            // cancels the release the last session scheduled; if that
+            // release already fired, provisioning and authorizing rebuild
+            // exactly what a clear would have forced.
+            replication.retain();
+
+            loop {
+                let Ok((version, body)) = koru_ipc::frame::read_raw(&mut stream) else {
+                    break;
+                };
+                if version != CONTROL_FRAME_VERSION {
+                    break;
+                }
+                let Ok(request) = koru_ipc::frame::decode::<RequestFrame>(&body) else {
+                    break;
+                };
+                let request_kind = request_kind_name(&request.request);
+                let Some(response) = answer(
+                    &host,
+                    hello.session_id,
+                    &replication,
+                    &store,
+                    local,
+                    request.request,
+                    body.len(),
+                ) else {
+                    break;
+                };
+                let response = ResponseFrame {
+                    id: request.id,
+                    response,
+                };
+                if let Err(error) =
+                    koru_ipc::frame::write_frame(&mut stream, CONTROL_FRAME_VERSION, &response)
+                {
+                    // Said out loud: a session that ends here is an agent
+                    // that will reconnect and replace the whole
+                    // authorization. That used to close every peer; it no
+                    // longer does — an unchanged grant is a no-op and the
+                    // runtime is only released, not cleared — but the
+                    // *reply* is still gone, which is the part below. A reply
+                    // too large for a frame was this exact silence for a day.
+                    tracing::warn!(
+                        request = %request_kind,
+                        error = %error,
+                        "sync control: could not answer; the control session ends"
+                    );
+                    // **A reply that never left took its payload with it.**
+                    // `take_pairing_events` drains the queue when the
+                    // response is built, so an unsent reply is not a delayed
+                    // delivery but a lost one — which is what made the
+                    // oversized batch a silent failure rather than a retry.
+                    // Recovery happened to work only because the reconnect
+                    // closed every peer and made them gossip again; putting
+                    // them back is the part that does not depend on that.
+                    if let koru_sync_control::ControlResponse::PairingEvents { events } =
+                        response.response
+                    {
+                        replication.restore_pairing_events(events);
+                    }
+                    break;
+                }
+            }
+        });
+        if served.is_none() {
             continue;
         }
-        // **Reclaim, do not rebuild.** This used to clear — closing every peer
-        // and dropping the iroh endpoint — so the reconnecting agent's first
-        // authorization had to bind an endpoint and redial the whole mesh, for
-        // a grant that had not moved. `retain` cancels the release the last
-        // session scheduled; if that release already fired, provisioning and
-        // authorizing rebuild exactly what a clear would have forced.
-        replication.retain();
-
-        loop {
-            let Ok((version, body)) = koru_ipc::frame::read_raw(&mut stream) else {
-                break;
-            };
-            if version != CONTROL_FRAME_VERSION {
-                break;
-            }
-            let Ok(request) = koru_ipc::frame::decode::<RequestFrame>(&body) else {
-                break;
-            };
-            let request_kind = request_kind_name(&request.request);
-            let Some(response) = answer(
-                &host,
-                hello.session_id,
-                &replication,
-                &store,
-                &local,
-                request.request,
-                body.len(),
-            ) else {
-                break;
-            };
-            let response = ResponseFrame {
-                id: request.id,
-                response,
-            };
-            if let Err(error) =
-                koru_ipc::frame::write_frame(&mut stream, CONTROL_FRAME_VERSION, &response)
-            {
-                // Said out loud: a session that ends here is an agent that
-                // will reconnect and replace the whole authorization. That
-                // used to close every peer; it no longer does — an unchanged
-                // grant is a no-op and the runtime is only released, not
-                // cleared — but the *reply* is still gone, which is the part
-                // below. A reply too large for a frame was this exact silence
-                // for a day.
-                tracing::warn!(
-                    request = %request_kind,
-                    error = %error,
-                    "sync control: could not answer; the control session ends"
-                );
-                // **A reply that never left took its payload with it.**
-                // `take_pairing_events` drains the queue when the response is
-                // built, so an unsent reply is not a delayed delivery but a
-                // lost one — which is what made the oversized batch a silent
-                // failure rather than a retry. Recovery happened to work only
-                // because the reconnect closed every peer and made them gossip
-                // again; putting them back is the part that does not depend on
-                // that.
-                if let koru_sync_control::ControlResponse::PairingEvents { events } =
-                    response.response
-                {
-                    replication.restore_pairing_events(events);
-                }
-                break;
-            }
-        }
-        // The local collaboration fence ends with the session (Q37): its
-        // identity is cleared too, so nothing verifies or authorizes until
-        // the next session's snapshot and identity arrive.
-        close_session(&host, &local, hello.session_id);
         // **The host clears; the data plane is only released.** Host
         // bookkeeping is what a status surface reads, and with no session
         // there is honestly none — but the endpoint, the connections and the
@@ -578,7 +623,7 @@ impl RuntimeAction {
         self,
         runtime: &ReplicationRuntime,
         store: &crate::StoreWorkerClient,
-        local: &LocalAuthority,
+        local: Option<&LocalAuthority>,
         response: koru_sync_control::ControlResponse,
     ) -> koru_sync_control::ControlResponse {
         match self {
@@ -622,7 +667,9 @@ impl RuntimeAction {
                 // written, so the Agent's acknowledgement means "nothing
                 // admitted under the previous evidence is still running".
                 runtime.replace_authorization(snapshot.clone());
-                local.authorized(&snapshot);
+                if let Some(local) = local {
+                    local.authorized(&snapshot);
+                }
             }
             Self::Connect(peer) => {
                 if let ReplicationRuntime::Iroh(runtime) = runtime {
@@ -1152,10 +1199,10 @@ mod tests {
 
     /// The production fence: these socket tests never reach a
     /// collaboration effect, and it refuses everything anyway.
-    fn unanchored() -> Arc<LocalAuthority> {
-        Arc::new(LocalAuthority::new(Arc::new(
+    fn unanchored() -> Option<Arc<LocalAuthority>> {
+        Some(Arc::new(LocalAuthority::new(Arc::new(
             crate::daemon::local_authority::Unanchored,
-        )))
+        ))))
     }
 
     use super::*;

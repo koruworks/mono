@@ -1105,15 +1105,17 @@ async fn run(
     }
     let started_at = Timestamp::now().millis();
 
-    let state = Arc::new(
-        AppState::with_session_ttl(
-            store,
-            root.display().to_string(),
-            channel_name.clone(),
-            started_at,
-            session_ttl,
-        )
-        .with_creation(creation),
+    // The local collaboration fence is installed with the state, before any
+    // control session can begin. It authorizes no actor (Q37); every
+    // collaboration command runs under it and is revoked by the Agent's
+    // control publications below, through this same value.
+    let (state, local_authority) = compose_state(
+        store,
+        root.display().to_string(),
+        channel_name.clone(),
+        started_at,
+        session_ttl,
+        creation,
     );
     let _ = state.set_backup_service(Arc::new(crate::store_backup::LiveBackup::new(&root)));
     // **Before anything is served**, so the first request's mutation already
@@ -1125,10 +1127,6 @@ async fn run(
             state.set_catalog_event_sink(Arc::new(crate::events_feed::CatalogEvents::new(events)));
     }
     tracing::info!("store startup: backup service ready");
-    // The local collaboration fence, before any control session can begin.
-    // It authorizes no actor (Q37); every collaboration command runs under it
-    // and is revoked by the Agent's control publications below.
-    let local_authority = local_authority::install(&state);
     let mut peer_hydration: Option<Arc<dyn koru_store_api::state::BlobHydrationService>> = None;
     // Filled once the read model opens, below. The Cloud acceptor has to exist
     // before the first bridged session can arrive and the engine cannot exist
@@ -1167,7 +1165,7 @@ async fn run(
             replication.clone(),
             SYNC_SESSION_GRACE,
             store_client.clone(),
-            Arc::clone(&local_authority),
+            local_authority.clone(),
         )
         .map_err(|error| Error::new(Code::StorageFailed, format!("sync control: {error}")))?;
         Some(crate::sync_control::ReplicationRuntime::Iroh(replication))
@@ -1196,7 +1194,7 @@ async fn run(
             crate::sync_control::ReplicationRuntime::Session(replication.clone()),
             SYNC_SESSION_GRACE,
             store_client.clone(),
-            Arc::clone(&local_authority),
+            local_authority.clone(),
         )
         .map_err(|error| Error::new(Code::StorageFailed, format!("sync control: {error}")))?;
         // The Cloud owner is installed before the first bridged session can
@@ -1496,6 +1494,27 @@ async fn run(
     koru_store_core::stats::report("koru-store-server, where the time went");
     tracing::info!("koru-store-server stopped");
     Ok(())
+}
+
+/// The served state and its local collaboration fence, composed together so
+/// the fence sync control revokes is, by construction, the one the Store
+/// consults. `None` only if another collaboration authority was installed
+/// first; then no fence reaches sync control. Spawns the identity refresher,
+/// so it runs inside the Store's runtime.
+fn compose_state(
+    store: crate::WorkerStore,
+    root: String,
+    channel: String,
+    started_at: i64,
+    session_ttl: SessionTtl,
+    creation: koru_store_api::creation::Composition,
+) -> (Arc<AppState>, Option<Arc<local_authority::LocalAuthority>>) {
+    let state = Arc::new(
+        AppState::with_session_ttl(store, root, channel, started_at, session_ttl)
+            .with_creation(creation),
+    );
+    let local = local_authority::install(&state);
+    (state, local)
 }
 
 /// Deployment-only network selection. This never reaches trust records or the
