@@ -30,6 +30,7 @@ pub mod personal_migration;
 mod private;
 mod public;
 mod validation;
+pub mod vouch;
 pub use identity::IdentityManifest;
 pub use personal::PersonalManifest;
 pub use personal_migration::{

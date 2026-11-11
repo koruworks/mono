@@ -13,6 +13,7 @@ mod keys;
 mod ports;
 mod records;
 mod signing;
+pub mod vouch;
 
 pub use authorization::{
     Authorization, AuthorizationDecision, AuthorizationEntry, AuthorizationSnapshot,
