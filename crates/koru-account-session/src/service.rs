@@ -1598,6 +1598,17 @@ impl SessionSecurity<'_> {
                 field(&mut value, device.to_string().as_bytes());
                 (DEVICE_RATE, "rate-device-operation", value, Some(identity))
             }
+            RateLimitSubject::DeviceVouch { identity, device } => {
+                let mut value = Vec::new();
+                field(&mut value, identity.to_string().as_bytes());
+                field(&mut value, device.to_string().as_bytes());
+                (
+                    crate::DEVICE_VOUCH_RATE,
+                    "rate-device-vouch",
+                    value,
+                    Some(identity),
+                )
+            }
         };
         let digest = self.digest(purpose, &raw_subject);
         raw_subject.zeroize();

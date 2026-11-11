@@ -534,6 +534,25 @@ impl Ed25519KeyRing {
             compact: OpaqueSecret(format!("{input}.{signature}").into_bytes()),
         })
     }
+
+    /// The active key's public half, for a fixed-width format that names its
+    /// signer inside the signed bytes (the device vouch).
+    pub(crate) fn active_public_key(&self) -> Result<[u8; 32], CryptoError> {
+        self.keys
+            .get(&self.active)
+            .map(|key| key.verifying_key().to_bytes())
+            .ok_or(CryptoError::KeyUnavailable)
+    }
+
+    /// Raw Ed25519 over bytes a purpose-specific signer has already built and
+    /// validated, with the active key. Like `sign_compact`, a mechanism only:
+    /// no public arbitrary-bytes signer exists.
+    pub(crate) fn sign_raw(&self, bytes: &[u8]) -> Result<[u8; 64], CryptoError> {
+        self.keys
+            .get(&self.active)
+            .map(|key| key.sign(bytes).to_bytes())
+            .ok_or(CryptoError::KeyUnavailable)
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JwtVerificationError {

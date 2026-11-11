@@ -15,6 +15,8 @@ use koru_account_session::{
 };
 use koru_device::{DeviceId, DevicePublicKey, ReplicationEndpointId};
 
+mod device_vouch;
+
 struct FakeTransport {
     requests: Mutex<Vec<HttpRequest>>,
     responses: Mutex<VecDeque<HttpResponse>>,

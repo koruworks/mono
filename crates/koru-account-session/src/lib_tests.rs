@@ -2,6 +2,7 @@
 
 use super::*;
 mod cloud_rate;
+mod vouch_rate;
 use base64::Engine as _;
 use ed25519_dalek::{Signer, SigningKey};
 use koru_account_core::*;

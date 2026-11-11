@@ -10,6 +10,9 @@ use std::sync::{
     atomic::{AtomicI64, AtomicU64, Ordering},
 };
 
+#[cfg(test)]
+mod device_vouch;
+
 impl koru_account_core::workspace_lifecycle::WorkspaceCloudLifecycleRepository for Repository {
     fn begin_activation<'a>(
         &'a self,
@@ -218,6 +221,15 @@ struct State {
     cloud_members: BTreeMap<(ProfileId, WorkspaceId), bool>,
     /// Retained manifest mapping per Workspace: (logical replica, manifest id).
     cloud_manifests: BTreeMap<WorkspaceId, (uuid::Uuid, uuid::Uuid)>,
+    /// Device vouch statements by id, as signed. Erasure removes an account's.
+    vouches: BTreeMap<DeviceVouchId, DeviceVouchV1>,
+    /// The one live statement per (Profile, device).
+    live_vouches: BTreeMap<(ProfileId, DeviceId), DeviceVouchId>,
+    /// Every statement id ever stored, so none is reused even after erasure.
+    used_vouch_ids: BTreeSet<DeviceVouchId>,
+    /// Withdrawals by the statement they withdraw. No account column: they
+    /// survive erasure.
+    vouch_withdrawals: BTreeMap<DeviceVouchId, DeviceVouchWithdrawalRecord>,
     lose_link_ack_once: bool,
     lose_rebind_ack_once: bool,
     lose_collision_ack_once: bool,
@@ -302,6 +314,115 @@ impl State {
             DeviceRegistrationOutcome::Registered(device)
         })
     }
+}
+
+/// The device vouch half of the fake: the checks the hosted repository makes
+/// in its transactions, and the withdrawals its other writes record.
+impl State {
+    fn vouch_session_live(
+        &self,
+        caller: &DeviceVouchCaller,
+        native_device: Option<DeviceId>,
+    ) -> bool {
+        self.sessions
+            .get(&caller.session_id)
+            .is_some_and(|session| {
+                session.koru_identity_id == caller.koru_identity_id
+                    && session.authenticated_by == caller.authenticated_by
+                    && session.revoked_at_millis.is_none()
+                    && caller.now_millis < session.idle_expires_at_millis
+                    && caller.now_millis < session.absolute_expires_at_millis
+                    && native_device.is_none_or(|device| {
+                        session.kind == SessionKind::Native && session.device_id == Some(device)
+                    })
+            })
+    }
+
+    /// The account owns the Profile and, while it is active, the sign-in is
+    /// linked to it.
+    fn vouch_profile_visible(&self, caller: &DeviceVouchCaller, profile_id: ProfileId) -> bool {
+        self.profiles.get(&profile_id).is_some_and(|profile| {
+            profile.koru_identity_id == caller.koru_identity_id
+                && (profile.lifecycle_state != ProfileLifecycleState::Active
+                    || self
+                        .profile_auth
+                        .contains(&(profile_id, caller.authenticated_by)))
+        })
+    }
+
+    fn check_vouch_issue(
+        &self,
+        caller: &DeviceVouchCaller,
+        profile_id: ProfileId,
+        device_id: DeviceId,
+    ) -> Result<VouchedDevice, DeviceVouchRepositoryError> {
+        let profile_active = self.profiles.get(&profile_id).is_some_and(|profile| {
+            profile.koru_identity_id == caller.koru_identity_id
+                && profile.lifecycle_state == ProfileLifecycleState::Active
+        });
+        let device = self
+            .devices
+            .get(&(caller.koru_identity_id, device_id))
+            .filter(|device| device.registration.revoked_at_millis.is_none());
+        match device {
+            Some(device)
+                if self.vouch_session_live(caller, Some(device_id))
+                    && profile_active
+                    && self
+                        .profile_auth
+                        .contains(&(profile_id, caller.authenticated_by))
+                    && self.device_profiles.get(&(device_id, profile_id))
+                        != Some(&DeviceProfileState::Revoked) =>
+            {
+                Ok(VouchedDevice {
+                    device: device_id.as_uuid().into_bytes(),
+                    public_key: *device.descriptor.signing_public_key.as_bytes(),
+                    endpoint: *device.descriptor.endpoint_id.as_bytes(),
+                })
+            }
+            _ => Err(DeviceVouchRepositoryError::PermissionDenied),
+        }
+    }
+
+    /// Records the withdrawal of every live statement `ends` selects, in the
+    /// caller's write. The fake derives each withdrawal id from the statement
+    /// id; the hosted repository draws a random one.
+    fn withdraw_vouches(
+        &mut self,
+        ends: impl Fn(ProfileId, DeviceId) -> bool,
+        at: UnixMillis,
+        reason: WithdrawalReason,
+    ) {
+        let ended: Vec<_> = self
+            .live_vouches
+            .iter()
+            .filter(|((profile, device), _)| ends(*profile, *device))
+            .map(|(key, id)| (*key, *id))
+            .collect();
+        for (key, statement_id) in ended {
+            self.live_vouches.remove(&key);
+            let statement = self.vouches[&statement_id];
+            let digest = Sha256::digest([b"fake-withdrawal".as_slice(), &statement_id.0].concat());
+            let mut withdrawal_id = [0u8; 16];
+            withdrawal_id.copy_from_slice(&digest[..16]);
+            self.vouch_withdrawals
+                .entry(statement_id)
+                .or_insert(DeviceVouchWithdrawalRecord {
+                    withdrawal_id: DeviceVouchWithdrawalId(withdrawal_id),
+                    statement,
+                    withdrawn_at_millis: at,
+                    reason,
+                    sealed: None,
+                });
+        }
+    }
+}
+
+fn newest_withdrawals_first(records: &mut [DeviceVouchWithdrawalRecord]) {
+    records.sort_by(|a, b| {
+        (b.withdrawn_at_millis, b.statement.statement_id)
+            .cmp(&(a.withdrawn_at_millis, a.statement.statement_id))
+    });
 }
 
 #[derive(Clone)]
@@ -504,6 +625,14 @@ impl Repository {
             .copied()
     }
 
+    /// Device vouches: the account's statements (those for its Profiles) are
+    /// withdrawn with `AccountErased` and their rows removed; the withdrawal
+    /// records, each holding its statement whole, stay. **This helper has no
+    /// clock** and its signature is used by the hosted service's tests, so it
+    /// keeps it: the fake dates those withdrawals at the newest affected
+    /// statement's issue time. The hosted erasure dates them at the time of
+    /// erasure.
+    ///
     /// Test-only model of PostgreSQL's identity-owned cascade. Local content
     /// is intentionally not an argument: the hosted repository cannot reach
     /// it, which the API erasure journey test holds as a separate sentinel.
@@ -554,6 +683,23 @@ impl Repository {
                 .count() as u64,
             rate_buckets: 0,
         };
+        // Withdraw before the rows go; the withdrawals outlive the account.
+        // This helper has no clock, so the fake dates the withdrawal at the
+        // newest affected statement's issue time; the hosted erasure uses now.
+        // A statement is the account's when its Profile is: a device of this
+        // account may also speak for another account's Profile.
+        let ends = |profile: ProfileId, _: DeviceId| profile_ids.contains(&profile);
+        let at = state
+            .live_vouches
+            .iter()
+            .filter(|((profile, device), _)| ends(*profile, *device))
+            .map(|(_, id)| state.vouches[id].issued_at_millis)
+            .max()
+            .unwrap_or(1);
+        state.withdraw_vouches(ends, at, WithdrawalReason::AccountErased);
+        state
+            .vouches
+            .retain(|_, statement| !profile_ids.contains(&statement.profile));
         state.identities.remove(&identity);
         state.auth.retain(|id, _| !auth_ids.contains(id));
         state.profiles.retain(|id, _| !profile_ids.contains(id));
@@ -1793,6 +1939,11 @@ impl ProfileRepository for Repository {
             state
                 .profile_auth
                 .retain(|(profile_id, _)| *profile_id != request.profile_id);
+            state.withdraw_vouches(
+                |profile, _| profile == request.profile_id,
+                request.now_millis,
+                WithdrawalReason::ProfileDeleted,
+            );
             let updated = state.profiles.get_mut(&request.profile_id).unwrap();
             updated.lifecycle_state = ProfileLifecycleState::Deleted;
             updated.lifecycle_revision = updated
@@ -1995,6 +2146,13 @@ impl DeviceRepository for Repository {
                 state
                     .pending_enrollment
                     .remove(&(binding.device_id, binding.profile_id));
+                // Issuing needs this row unrevoked, so revoking it ends what
+                // was issued for this device and Profile.
+                state.withdraw_vouches(
+                    |profile, device| profile == binding.profile_id && device == binding.device_id,
+                    binding.updated_at_millis,
+                    WithdrawalReason::DeviceRevoked,
+                );
             }
             Ok(())
         })
@@ -2014,6 +2172,19 @@ impl DeviceRepository for Repository {
                 .ok_or(RepositoryError::Conflict)?;
             device.registration.revoked_at_millis.get_or_insert(at);
             let device = device.clone();
+            // Only statements for this account's Profiles: one physical
+            // device may be registered to several accounts.
+            let owned: BTreeSet<ProfileId> = state
+                .profiles
+                .values()
+                .filter(|profile| profile.koru_identity_id == identity)
+                .map(|profile| profile.profile_id)
+                .collect();
+            state.withdraw_vouches(
+                |profile, device| device == id && owned.contains(&profile),
+                at,
+                WithdrawalReason::DeviceRevoked,
+            );
             for session in state.sessions.values_mut().filter(|session| {
                 session.kind == SessionKind::Native
                     && session.koru_identity_id == identity
@@ -2022,6 +2193,247 @@ impl DeviceRepository for Repository {
                 session.revoked_at_millis.get_or_insert(at);
             }
             Ok(device)
+        })
+    }
+}
+
+impl DeviceVouchRepository for Repository {
+    fn prepare_device_vouch<'a>(
+        &'a self,
+        request: PrepareDeviceVouch,
+    ) -> PortFuture<'a, Result<DeviceVouchPreparation, DeviceVouchRepositoryError>> {
+        Box::pin(async move {
+            let state = self.0.lock().unwrap();
+            let device =
+                state.check_vouch_issue(&request.caller, request.profile_id, request.device_id)?;
+            if let Some(id) = state
+                .live_vouches
+                .get(&(request.profile_id, request.device_id))
+            {
+                return Ok(DeviceVouchPreparation::Live(state.vouches[id]));
+            }
+            Ok(DeviceVouchPreparation::Sign {
+                profile_id: request.profile_id,
+                device,
+                issued_at_millis: device_vouch_issue_day(request.caller.now_millis),
+            })
+        })
+    }
+
+    fn commit_device_vouch<'a>(
+        &'a self,
+        request: CommitDeviceVouch,
+    ) -> PortFuture<'a, Result<DeviceVouchIssue, DeviceVouchRepositoryError>> {
+        Box::pin(async move {
+            // The one mutex is this fake's serialization against the
+            // withdrawing writes; the hosted repository takes row locks.
+            let mut state = self.0.lock().unwrap();
+            let statement = *request.statement.record();
+            let device_id = request.device_id();
+            let device = state.check_vouch_issue(&request.caller, statement.profile, device_id)?;
+            if statement.device != device
+                || statement.issued_at_millis != device_vouch_issue_day(statement.issued_at_millis)
+                || statement.issued_at_millis > request.caller.now_millis
+            {
+                return Err(DeviceVouchRepositoryError::Conflict);
+            }
+            if let Some(id) = state.live_vouches.get(&(statement.profile, device_id)) {
+                return Ok(DeviceVouchIssue::Live(state.vouches[id]));
+            }
+            if !state.used_vouch_ids.insert(statement.statement_id) {
+                return Err(DeviceVouchRepositoryError::Conflict);
+            }
+            state.vouches.insert(statement.statement_id, statement);
+            state
+                .live_vouches
+                .insert((statement.profile, device_id), statement.statement_id);
+            Ok(DeviceVouchIssue::Issued(statement))
+        })
+    }
+
+    fn list_device_vouches<'a>(
+        &'a self,
+        query: DeviceVouchQuery,
+    ) -> PortFuture<'a, Result<DeviceVouchListing, DeviceVouchRepositoryError>> {
+        Box::pin(async move {
+            let state = self.0.lock().unwrap();
+            if !state.vouch_session_live(&query.caller, None)
+                || !state.vouch_profile_visible(&query.caller, query.profile_id)
+            {
+                return Err(DeviceVouchRepositoryError::PermissionDenied);
+            }
+            let mut statements: Vec<DeviceVouchV1> = state
+                .live_vouches
+                .iter()
+                .filter(|((profile, _), _)| *profile == query.profile_id)
+                .map(|(_, id)| state.vouches[id])
+                .collect();
+            statements.sort_by(|a, b| {
+                (b.issued_at_millis, b.statement_id).cmp(&(a.issued_at_millis, a.statement_id))
+            });
+            let statements_truncated = statements.len() > query.limit;
+            statements.truncate(query.limit);
+            let mut withdrawals: Vec<_> = state
+                .vouch_withdrawals
+                .values()
+                .filter(|record| {
+                    record.statement.profile == query.profile_id
+                        && query.after.is_none_or(|after| record.cursor() > after)
+                })
+                .copied()
+                .collect();
+            withdrawals.sort_by_key(DeviceVouchWithdrawalRecord::cursor);
+            let more = withdrawals.len() > query.limit;
+            withdrawals.truncate(query.limit);
+            let next = more
+                .then(|| withdrawals.last().map(DeviceVouchWithdrawalRecord::cursor))
+                .flatten();
+            Ok(DeviceVouchListing {
+                statements,
+                statements_truncated,
+                withdrawals,
+                next,
+            })
+        })
+    }
+
+    fn withdraw_device_vouch<'a>(
+        &'a self,
+        request: WithdrawDeviceVouch,
+    ) -> PortFuture<'a, Result<DeviceVouchWithdrawalOutcome, DeviceVouchRepositoryError>> {
+        Box::pin(async move {
+            let mut state = self.0.lock().unwrap();
+            if !state.vouch_session_live(&request.caller, None)
+                || !state.vouch_profile_visible(&request.caller, request.profile_id)
+                || !state
+                    .devices
+                    .contains_key(&(request.caller.koru_identity_id, request.device_id))
+            {
+                return Err(DeviceVouchRepositoryError::PermissionDenied);
+            }
+            let names_pair = |statement: &DeviceVouchV1| {
+                statement.profile == request.profile_id
+                    && statement.device.device == request.device_id.as_uuid().into_bytes()
+            };
+            let live_of_pair = |state: &State| {
+                state
+                    .live_vouches
+                    .get(&(request.profile_id, request.device_id))
+                    .map(|id| state.vouches[id])
+            };
+            if let Some(record) = state.vouch_withdrawals.get(&request.statement_id) {
+                return if names_pair(&record.statement) {
+                    Ok(DeviceVouchWithdrawalOutcome {
+                        record: *record,
+                        live_statement: live_of_pair(&*state),
+                    })
+                } else {
+                    Err(DeviceVouchRepositoryError::NotFound)
+                };
+            }
+            if state
+                .live_vouches
+                .get(&(request.profile_id, request.device_id))
+                != Some(&request.statement_id)
+                || request.withdrawal_id.0 == [0; 16]
+            {
+                return Err(DeviceVouchRepositoryError::NotFound);
+            }
+            state
+                .live_vouches
+                .remove(&(request.profile_id, request.device_id));
+            let record = DeviceVouchWithdrawalRecord {
+                withdrawal_id: request.withdrawal_id,
+                statement: state.vouches[&request.statement_id],
+                withdrawn_at_millis: request.caller.now_millis,
+                reason: WithdrawalReason::OwnerWithdrew,
+                sealed: None,
+            };
+            state.vouch_withdrawals.insert(request.statement_id, record);
+            Ok(DeviceVouchWithdrawalOutcome {
+                record,
+                live_statement: None,
+            })
+        })
+    }
+
+    fn device_vouch_withdrawals<'a>(
+        &'a self,
+        koru_identity_id: KoruIdentityId,
+        device_id: DeviceId,
+        limit: usize,
+    ) -> PortFuture<'a, Result<DeviceWithdrawals, DeviceVouchRepositoryError>> {
+        Box::pin(async move {
+            let state = self.0.lock().unwrap();
+            let mut records: Vec<_> = state
+                .vouch_withdrawals
+                .values()
+                .filter(|record| {
+                    record.statement.device.device == device_id.as_uuid().into_bytes()
+                        && state
+                            .profiles
+                            .get(&record.statement.profile)
+                            .is_some_and(|profile| profile.koru_identity_id == koru_identity_id)
+                })
+                .copied()
+                .collect();
+            newest_withdrawals_first(&mut records);
+            let truncated = records.len() > limit;
+            records.truncate(limit);
+            Ok(DeviceWithdrawals { records, truncated })
+        })
+    }
+
+    fn unsealed_device_vouch_withdrawals<'a>(
+        &'a self,
+        limit: usize,
+    ) -> PortFuture<'a, Result<Vec<DeviceVouchWithdrawalRecord>, DeviceVouchRepositoryError>> {
+        Box::pin(async move {
+            let state = self.0.lock().unwrap();
+            let mut records: Vec<_> = state
+                .vouch_withdrawals
+                .values()
+                .filter(|record| record.sealed.is_none())
+                .copied()
+                .collect();
+            newest_withdrawals_first(&mut records);
+            records.reverse();
+            records.truncate(limit);
+            Ok(records)
+        })
+    }
+
+    fn seal_device_vouch_withdrawals<'a>(
+        &'a self,
+        withdrawals: Vec<VerifiedWithdrawal>,
+    ) -> PortFuture<'a, Result<Vec<DeviceVouchWithdrawalV1>, DeviceVouchRepositoryError>> {
+        Box::pin(async move {
+            let mut state = self.0.lock().unwrap();
+            let withdrawals: Vec<DeviceVouchWithdrawalV1> = withdrawals
+                .iter()
+                .map(|verified| *verified.record())
+                .collect();
+            // All or nothing: check every seal before storing any.
+            for signed in &withdrawals {
+                if !state
+                    .vouch_withdrawals
+                    .get(&signed.statement_id)
+                    .is_some_and(|record| record.is_sealed_by(signed))
+                {
+                    return Err(DeviceVouchRepositoryError::Conflict);
+                }
+            }
+            Ok(withdrawals
+                .into_iter()
+                .map(|signed| {
+                    *state
+                        .vouch_withdrawals
+                        .get_mut(&signed.statement_id)
+                        .expect("checked above")
+                        .sealed
+                        .get_or_insert(signed)
+                })
+                .collect())
         })
     }
 }

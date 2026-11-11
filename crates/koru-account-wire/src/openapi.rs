@@ -150,6 +150,22 @@ pub fn extend_openapi(document: &mut serde_json::Value) {
                     "schema": {"type": "string", "format": "uuid", "minLength": 36, "maxLength": 36}
                 }));
             }
+            if route.id == RouteId::ListDeviceVouches {
+                parameters.push(serde_json::json!({
+                    "name": "after_withdrawn_at",
+                    "in": "query",
+                    "required": false,
+                    "description": "Withdrawal cursor from the previous page's next value; given together with after_withdrawal_id or not at all.",
+                    "schema": {"type": "integer", "format": "int64"}
+                }));
+                parameters.push(serde_json::json!({
+                    "name": "after_withdrawal_id",
+                    "in": "query",
+                    "required": false,
+                    "description": "Withdrawal cursor from the previous page's next value; given together with after_withdrawn_at or not at all.",
+                    "schema": {"type": "string", "minLength": 32, "maxLength": 32, "pattern": "^[0-9a-f]{32}$"}
+                }));
+            }
             if route.id == RouteId::ReadCloudRootCatalog {
                 parameters.push(serde_json::json!({
                     "name": "after",

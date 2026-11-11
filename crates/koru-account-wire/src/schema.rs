@@ -181,4 +181,17 @@ define_catalogue!(
     CloudProfileResultV2,
     CloudDiscoveryCursorV2,
     CloudDiscoveryReceiptV2,
+    // The account's statement that a device speaks for a Profile.
+    SignedDeviceVouchV1,
+    SignedDeviceVouchWithdrawalV1,
+    DeviceVouchStatementIdV1,
+    DeviceVouchWithdrawalIdV1,
+    DeviceVouchWithdrawalCursorV1,
+    IssueDeviceVouchRequestV1,
+    DeviceVouchResponseV1,
+    DeviceVouchListResponseV1,
+    WithdrawDeviceVouchRequestV1,
+    DeviceVouchWithdrawalResponseV1,
+    RevokeDeviceRequestV1,
+    RevokeDeviceResponseV1,
 );

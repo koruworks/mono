@@ -2047,6 +2047,131 @@
         ],
         "type": "object"
       },
+      "DeviceVouchListResponseV1": {
+        "additionalProperties": false,
+        "description": "One page of a Profile's withdrawals, with its live statements.\n\n`withdrawals` are ordered oldest first by withdrawal time, then withdrawal\nid, starting after the request's `after_*` cursor; `next` continues the\nwalk and is explicitly null on the last page. A device records each\nwithdrawal into the governance of every shared Workspace the Profile is\nin, so one that needs them all walks to the end.\n\n`statements` are the Profile's live statements, the same on every page,\nnewest first; `statements_truncated` says more are live than it carries.",
+        "properties": {
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceVouchWithdrawalCursorV1"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "statements": {
+            "items": {
+              "$ref": "#/components/schemas/SignedDeviceVouchV1"
+            },
+            "maxItems": 128,
+            "type": "array"
+          },
+          "statements_truncated": {
+            "type": "boolean"
+          },
+          "version": {
+            "$ref": "#/components/schemas/AccountWireVersion1"
+          },
+          "withdrawals": {
+            "items": {
+              "$ref": "#/components/schemas/SignedDeviceVouchWithdrawalV1"
+            },
+            "maxItems": 128,
+            "type": "array"
+          }
+        },
+        "required": [
+          "version",
+          "statements",
+          "statements_truncated",
+          "withdrawals"
+        ],
+        "type": "object"
+      },
+      "DeviceVouchResponseV1": {
+        "additionalProperties": false,
+        "description": "The live statement for this Profile and device. Asking again answers the\nsame bytes until it is withdrawn. Its issue time is the start of the UTC\nday it was issued on.",
+        "properties": {
+          "statement": {
+            "$ref": "#/components/schemas/SignedDeviceVouchV1"
+          },
+          "version": {
+            "$ref": "#/components/schemas/AccountWireVersion1"
+          }
+        },
+        "required": [
+          "version",
+          "statement"
+        ],
+        "type": "object"
+      },
+      "DeviceVouchStatementIdV1": {
+        "description": "A device vouch statement id: 16 bytes as lowercase hex, never all zero.",
+        "maxLength": 32,
+        "minLength": 32,
+        "pattern": "^[0-9a-f]{32}$",
+        "type": "string"
+      },
+      "DeviceVouchWithdrawalCursorV1": {
+        "additionalProperties": false,
+        "description": "Where a walk through a Profile's withdrawals stopped: the last withdrawal\na page carried. It is echoed back as the `after_withdrawn_at` and\n`after_withdrawal_id` query values, both or neither. It is a position for\none walk, not a sync token: a withdrawal recorded during a walk may sort\nbefore it, so a device that needs every withdrawal walks again from the\nstart rather than resuming an old cursor.",
+        "properties": {
+          "withdrawal_id": {
+            "$ref": "#/components/schemas/DeviceVouchWithdrawalIdV1"
+          },
+          "withdrawn_at_millis": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "withdrawn_at_millis",
+          "withdrawal_id"
+        ],
+        "type": "object"
+      },
+      "DeviceVouchWithdrawalIdV1": {
+        "description": "A device vouch withdrawal id: 16 bytes as lowercase hex, never all zero.",
+        "maxLength": 32,
+        "minLength": 32,
+        "pattern": "^[0-9a-f]{32}$",
+        "type": "string"
+      },
+      "DeviceVouchWithdrawalResponseV1": {
+        "additionalProperties": false,
+        "description": "The signed withdrawal. Withdrawing an already withdrawn statement answers\nthe withdrawal it already has, so a retry is safe.\n\n`live_statement_id` is the Profile-and-device pair's live statement after\nthis call, or null when the device no longer speaks for the Profile. A\nstale request naming an older statement succeeds while a newer one stays\nlive; this field is how a client avoids telling a person \"withdrawn\"\nwhile the device still speaks.",
+        "properties": {
+          "live_statement_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceVouchStatementIdV1"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "version": {
+            "$ref": "#/components/schemas/AccountWireVersion1"
+          },
+          "withdrawal": {
+            "$ref": "#/components/schemas/SignedDeviceVouchWithdrawalV1"
+          }
+        },
+        "required": [
+          "version",
+          "withdrawal"
+        ],
+        "type": "object"
+      },
       "EmailCompleteRequestV1": {
         "properties": {
           "accepted_terms": {
@@ -3357,6 +3482,19 @@
         ],
         "type": "object"
       },
+      "IssueDeviceVouchRequestV1": {
+        "additionalProperties": false,
+        "description": "Ask for this device's statement for the Profile in the path. The device\ncomes from the native device session, never from this body.",
+        "properties": {
+          "version": {
+            "$ref": "#/components/schemas/AccountWireVersion1"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "type": "object"
+      },
       "JwkV1": {
         "description": "Public Ed25519 verification key in RFC 7517/8037 form.",
         "properties": {
@@ -4401,6 +4539,49 @@
         ],
         "type": "object"
       },
+      "RevokeDeviceRequestV1": {
+        "additionalProperties": false,
+        "description": "Remove the device in the path from the account.",
+        "properties": {
+          "version": {
+            "$ref": "#/components/schemas/AccountWireVersion1"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "type": "object"
+      },
+      "RevokeDeviceResponseV1": {
+        "additionalProperties": false,
+        "description": "The device is revoked. `withdrawals` are signed withdrawals of statements\nit held, so the caller can pass them on at once.\n\n`truncated` is true when this answer does not carry every withdrawal of\nthe device: more exist than fit, or some are recorded but not yet signed\n(a service with no signing key still revokes). The caller then fetches\nthem with the list route of each Profile. An empty, untruncated list\nmeans the device held no statements.",
+        "properties": {
+          "revoked_at_millis": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "version": {
+            "$ref": "#/components/schemas/AccountWireVersion1"
+          },
+          "withdrawals": {
+            "items": {
+              "$ref": "#/components/schemas/SignedDeviceVouchWithdrawalV1"
+            },
+            "maxItems": 128,
+            "type": "array"
+          }
+        },
+        "required": [
+          "version",
+          "revoked_at_millis",
+          "withdrawals",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "SessionSummaryV1": {
         "properties": {
           "auth_identity_id": {
@@ -4496,6 +4677,20 @@
           "endpoint_binding_signature"
         ],
         "type": "object"
+      },
+      "SignedDeviceVouchV1": {
+        "description": "The 237 signed bytes of one DeviceVouchV1, base64url without padding. Verify it against the build's device vouch keys before relying on it.",
+        "maxLength": 316,
+        "minLength": 316,
+        "pattern": "^[A-Za-z0-9_-]{316}$",
+        "type": "string"
+      },
+      "SignedDeviceVouchWithdrawalV1": {
+        "description": "The 265 signed bytes of one DeviceVouchWithdrawalV1, base64url without padding. Verify it against the build's device vouch keys before relying on it.",
+        "maxLength": 354,
+        "minLength": 354,
+        "pattern": "^[A-Za-z0-9_-]{354}$",
+        "type": "string"
       },
       "SubjectLifecycle": {
         "description": "A subject's lifecycle as the unit's facts reduce it (§4.2: deleted while\na deletion id is named by no restore; purge evidence is terminal).",
@@ -5124,6 +5319,23 @@
       "WebSessionToken": {
         "description": "Opaque website session secret.",
         "type": "string"
+      },
+      "WithdrawDeviceVouchRequestV1": {
+        "additionalProperties": false,
+        "description": "Withdraw the live statement of the Profile and device in the path. The id\nmust be that statement's, so a stale screen cannot withdraw a newer one.",
+        "properties": {
+          "statement_id": {
+            "$ref": "#/components/schemas/DeviceVouchStatementIdV1"
+          },
+          "version": {
+            "$ref": "#/components/schemas/AccountWireVersion1"
+          }
+        },
+        "required": [
+          "version",
+          "statement_id"
+        ],
+        "type": "object"
       },
       "WorkspaceCloudActivationChallengeV1": {
         "properties": {
@@ -6168,6 +6380,75 @@
         "summary": "Issue fresh device ownership evidence for account registration"
       }
     },
+    "/v1/account/devices/{device_id}/revoke": {
+      "post": {
+        "operationId": "account.device_revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeDeviceRequestV1"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeDeviceResponseV1"
+                }
+              }
+            },
+            "description": "Remove a device from the account, ending its sessions and withdrawing its statements"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeveloperErrorV1"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeveloperErrorV1"
+                }
+              }
+            },
+            "description": "Account capability unavailable"
+          }
+        },
+        "security": [
+          {
+            "accountBearer": []
+          },
+          {
+            "accountWebSession": []
+          }
+        ],
+        "summary": "Remove a device from the account, ending its sessions and withdrawing its statements"
+      }
+    },
     "/v1/account/profiles": {
       "get": {
         "operationId": "account.profiles_list",
@@ -6703,6 +6984,153 @@
         "summary": "Issue a short-lived device enrollment attestation"
       }
     },
+    "/v1/account/profiles/{profile_id}/device-vouch": {
+      "post": {
+        "operationId": "account.device_vouch_issue",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueDeviceVouchRequestV1"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceVouchResponseV1"
+                }
+              }
+            },
+            "description": "Obtain this device's signed statement that it speaks for one Profile; asking again answers the same statement until it is withdrawn. It does not prove the account held the Profile: accept it only where membership pins the account-anchored kind"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeveloperErrorV1"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeveloperErrorV1"
+                }
+              }
+            },
+            "description": "Account capability unavailable"
+          }
+        },
+        "security": [
+          {
+            "accountBearer": []
+          }
+        ],
+        "summary": "Obtain this device's signed statement that it speaks for one Profile; asking again answers the same statement until it is withdrawn. It does not prove the account held the Profile: accept it only where membership pins the account-anchored kind"
+      }
+    },
+    "/v1/account/profiles/{profile_id}/device-vouches": {
+      "get": {
+        "operationId": "account.device_vouches_list",
+        "parameters": [
+          {
+            "description": "Withdrawal cursor from the previous page's next value; given together with after_withdrawal_id or not at all.",
+            "in": "query",
+            "name": "after_withdrawn_at",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Withdrawal cursor from the previous page's next value; given together with after_withdrawn_at or not at all.",
+            "in": "query",
+            "name": "after_withdrawal_id",
+            "required": false,
+            "schema": {
+              "maxLength": 32,
+              "minLength": 32,
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceVouchListResponseV1"
+                }
+              }
+            },
+            "description": "List one Profile's live device statements and one page of its signed withdrawals, oldest first"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeveloperErrorV1"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeveloperErrorV1"
+                }
+              }
+            },
+            "description": "Account capability unavailable"
+          }
+        },
+        "security": [
+          {
+            "accountBearer": []
+          },
+          {
+            "accountWebSession": []
+          }
+        ],
+        "summary": "List one Profile's live device statements and one page of its signed withdrawals, oldest first"
+      }
+    },
     "/v1/account/profiles/{profile_id}/devices/{device_id}/provisioning": {
       "put": {
         "operationId": "account.device_provisioning_update",
@@ -6781,6 +7209,86 @@
           }
         ],
         "summary": "Record completed local enrollment provisioning metadata"
+      }
+    },
+    "/v1/account/profiles/{profile_id}/devices/{device_id}/vouch/withdraw": {
+      "post": {
+        "operationId": "account.device_vouch_withdraw",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawDeviceVouchRequestV1"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceVouchWithdrawalResponseV1"
+                }
+              }
+            },
+            "description": "Withdraw the named live statement of one Profile and device, and answer the signed withdrawal"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeveloperErrorV1"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeveloperErrorV1"
+                }
+              }
+            },
+            "description": "Account capability unavailable"
+          }
+        },
+        "security": [
+          {
+            "accountBearer": []
+          },
+          {
+            "accountWebSession": []
+          }
+        ],
+        "summary": "Withdraw the named live statement of one Profile and device, and answer the signed withdrawal"
       }
     },
     "/v1/account/profiles/{profile_id}/enrollment-candidates": {

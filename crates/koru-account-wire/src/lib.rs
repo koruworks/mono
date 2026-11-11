@@ -8,6 +8,7 @@
 pub mod app_connections;
 mod catalog;
 pub mod cloud_sync;
+pub mod device_vouch;
 mod openapi;
 pub mod regional_bootstrap;
 pub mod root_catalog;
@@ -21,6 +22,7 @@ pub use catalog::{
 pub use cloud_sync::{
     DatasetRouteResultV1, SyncCredential, SyncTokenRequestV1, SyncTokenResponseV1,
 };
+pub use device_vouch::*;
 pub use openapi::{extend_openapi, openapi};
 pub use regional_bootstrap::{CloudSyncRouteV1, CloudSyncSeedV1, RegionalBootstrapV1};
 pub use root_catalog::*;
