@@ -204,47 +204,19 @@ pub enum Action {
     Cancel {
         invitation: AdmissionInvitationId,
     },
-    /// Format 3 only. The Owner offers ownership to a current member at that
-    /// member's exact generation. Changes no membership by itself.
-    OfferOwnership {
-        target: ProfileId,
-        generation: Generation,
-    },
-    /// Format 3 only. The offer's recipient, the signer, accepts. Inert until
-    /// the Owner confirms it.
-    AcceptOwnership {
-        offer: FactId,
-    },
-    /// Format 3 only. The Owner withdraws its offer before acceptance.
-    WithdrawOwnership {
-        offer: FactId,
-    },
-    /// Format 3 only. A claimant in an ownership dispute withdraws its claims.
-    YieldOwnership,
-    /// Format 3 only. The Owner confirms `acceptance`, which must be in this
-    /// fact's causal closure; ownership moves when this applies, and only
-    /// then. Appended, so no earlier variant's encoding moves.
-    ConfirmOwnership {
-        acceptance: FactId,
-    },
 }
 
 impl Action {
     pub fn is_invitation_policy(&self) -> bool {
         matches!(self, Self::Issue(_) | Self::Cancel { .. })
     }
-    /// The Admin role and ownership transfer exist only in governance format
-    /// 3, which is unreleased and extended in place; formats 1 and 2 refuse
-    /// them. A format gate on the encoded role, not an authorization rule.
+    /// The Admin role exists only in governance format 3, which is
+    /// unreleased and extended in place; formats 1 and 2 refuse it. A format
+    /// gate on the encoded role, not an authorization rule.
     pub fn needs_format_three(&self) -> bool {
         match self {
             Self::Grant { role, .. } | Self::SetRole { role, .. } => matches!(role, Role::Admin),
             Self::Issue(policy) => matches!(policy.role, Role::Admin),
-            Self::OfferOwnership { .. }
-            | Self::AcceptOwnership { .. }
-            | Self::ConfirmOwnership { .. }
-            | Self::WithdrawOwnership { .. }
-            | Self::YieldOwnership => true,
             Self::Remove { .. }
             | Self::Leave { .. }
             | Self::SetAppearance(_)
