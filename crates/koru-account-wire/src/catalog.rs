@@ -119,6 +119,12 @@ pub enum RouteId {
     IssueCloudSyncTokenV2,
     DescribeCloudWorkspaceV2,
     DiscoverCloudCatalog,
+    // The account's statement that a device speaks for a Profile
+    // (collaboration device-vouch brief). Appended.
+    IssueDeviceVouch,
+    ListDeviceVouches,
+    WithdrawDeviceVouch,
+    RevokeDevice,
 }
 
 impl RouteId {
@@ -191,6 +197,10 @@ impl RouteId {
             Self::IssueCloudSyncTokenV2 => "account.cloud_sync_token_issue_v2",
             Self::DescribeCloudWorkspaceV2 => "account.cloud_workspace_descriptor_read_v2",
             Self::DiscoverCloudCatalog => "account.cloud_discovery_read",
+            Self::IssueDeviceVouch => "account.device_vouch_issue",
+            Self::ListDeviceVouches => "account.device_vouches_list",
+            Self::WithdrawDeviceVouch => "account.device_vouch_withdraw",
+            Self::RevokeDevice => "account.device_revoke",
         }
     }
 }
@@ -1031,7 +1041,62 @@ pub const ROUTES: &[Route] = &[
         None,
         "Read one discovery receipt: scope, authorization generation, projection coverage and results grouped by current placement"
     ),
+    // The account vouches for a device (device-vouch brief). Issue is the
+    // calling native device's own statement; listing is per Profile; withdraw
+    // and revoke need recent authentication. The accountless lookup of
+    // withdrawals by statement id is not here: it is an open decision.
+    route!(
+        IssueDeviceVouch,
+        Post,
+        "/v1/account/profiles/{profile_id}/device-vouch",
+        NativeDeviceSession,
+        issue_device_vouch_request,
+        device_vouch_response,
+        Body,
+        "Obtain this device's signed statement that it speaks for one Profile; asking again answers the same statement until it is withdrawn"
+    ),
+    route!(
+        ListDeviceVouches,
+        Get,
+        "/v1/account/profiles/{profile_id}/device-vouches",
+        AccountSession,
+        empty_request,
+        device_vouch_list_response,
+        None,
+        "List one Profile's live device statements and its signed withdrawals"
+    ),
+    route!(
+        WithdrawDeviceVouch,
+        Post,
+        "/v1/account/profiles/{profile_id}/devices/{device_id}/vouch/withdraw",
+        RecentAuthentication,
+        withdraw_device_vouch_request,
+        device_vouch_withdrawal_response,
+        Body,
+        "Withdraw the named live statement of one Profile and device, and answer the signed withdrawal"
+    ),
+    route!(
+        RevokeDevice,
+        Post,
+        "/v1/account/devices/{device_id}/revoke",
+        RecentAuthentication,
+        revoke_device_request,
+        revoke_device_response,
+        Body,
+        "Remove a device from the account, ending its sessions and withdrawing its statements"
+    ),
 ];
+
+schema_fn!(issue_device_vouch_request, IssueDeviceVouchRequestV1);
+schema_fn!(device_vouch_response, DeviceVouchResponseV1);
+schema_fn!(device_vouch_list_response, DeviceVouchListResponseV1);
+schema_fn!(withdraw_device_vouch_request, WithdrawDeviceVouchRequestV1);
+schema_fn!(
+    device_vouch_withdrawal_response,
+    DeviceVouchWithdrawalResponseV1
+);
+schema_fn!(revoke_device_request, RevokeDeviceRequestV1);
+schema_fn!(revoke_device_response, RevokeDeviceResponseV1);
 
 schema_fn!(cloud_catalog_binding_request, CloudCatalogBindingRequestV2);
 schema_fn!(cloud_catalog_binding, CloudCatalogBindingV2);

@@ -4922,6 +4922,135 @@
     "title": "DeviceSummaryV1",
     "type": "object"
   },
+  "DeviceVouchListResponseV1": {
+    "$defs": {
+      "AccountWireVersion1": {
+        "const": 1,
+        "type": "integer"
+      },
+      "SignedDeviceVouchV1": {
+        "description": "The 237 signed bytes of one DeviceVouchV1, base64url without padding. Verify it against the build's device vouch keys before relying on it.",
+        "maxLength": 316,
+        "minLength": 316,
+        "pattern": "^[A-Za-z0-9_-]{316}$",
+        "type": "string"
+      },
+      "SignedDeviceVouchWithdrawalV1": {
+        "description": "The 265 signed bytes of one DeviceVouchWithdrawalV1, base64url without padding. Verify it against the build's device vouch keys before relying on it.",
+        "maxLength": 354,
+        "minLength": 354,
+        "pattern": "^[A-Za-z0-9_-]{354}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "One Profile's live statements and its withdrawals, newest first, each list\nbounded by [`MAX_DEVICE_VOUCH_LIST_ENTRIES`]. A device records each\nwithdrawal into the governance of every shared Workspace the Profile is in.",
+    "properties": {
+      "statements": {
+        "items": {
+          "$ref": "#/$defs/SignedDeviceVouchV1"
+        },
+        "maxItems": 128,
+        "type": "array"
+      },
+      "truncated": {
+        "description": "More exist than either list carries.",
+        "type": "boolean"
+      },
+      "version": {
+        "$ref": "#/$defs/AccountWireVersion1"
+      },
+      "withdrawals": {
+        "items": {
+          "$ref": "#/$defs/SignedDeviceVouchWithdrawalV1"
+        },
+        "maxItems": 128,
+        "type": "array"
+      }
+    },
+    "required": [
+      "version",
+      "statements",
+      "withdrawals",
+      "truncated"
+    ],
+    "title": "DeviceVouchListResponseV1",
+    "type": "object"
+  },
+  "DeviceVouchResponseV1": {
+    "$defs": {
+      "AccountWireVersion1": {
+        "const": 1,
+        "type": "integer"
+      },
+      "SignedDeviceVouchV1": {
+        "description": "The 237 signed bytes of one DeviceVouchV1, base64url without padding. Verify it against the build's device vouch keys before relying on it.",
+        "maxLength": 316,
+        "minLength": 316,
+        "pattern": "^[A-Za-z0-9_-]{316}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The live statement for this Profile and device. Asking again answers the\nsame bytes until it is withdrawn.",
+    "properties": {
+      "statement": {
+        "$ref": "#/$defs/SignedDeviceVouchV1"
+      },
+      "version": {
+        "$ref": "#/$defs/AccountWireVersion1"
+      }
+    },
+    "required": [
+      "version",
+      "statement"
+    ],
+    "title": "DeviceVouchResponseV1",
+    "type": "object"
+  },
+  "DeviceVouchStatementIdV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "A device vouch statement id: 16 bytes as lowercase hex, never all zero.",
+    "maxLength": 32,
+    "minLength": 32,
+    "pattern": "^[0-9a-f]{32}$",
+    "title": "DeviceVouchStatementIdV1",
+    "type": "string"
+  },
+  "DeviceVouchWithdrawalResponseV1": {
+    "$defs": {
+      "AccountWireVersion1": {
+        "const": 1,
+        "type": "integer"
+      },
+      "SignedDeviceVouchWithdrawalV1": {
+        "description": "The 265 signed bytes of one DeviceVouchWithdrawalV1, base64url without padding. Verify it against the build's device vouch keys before relying on it.",
+        "maxLength": 354,
+        "minLength": 354,
+        "pattern": "^[A-Za-z0-9_-]{354}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The signed withdrawal. Withdrawing an already withdrawn statement answers\nthe withdrawal it already has.",
+    "properties": {
+      "version": {
+        "$ref": "#/$defs/AccountWireVersion1"
+      },
+      "withdrawal": {
+        "$ref": "#/$defs/SignedDeviceVouchWithdrawalV1"
+      }
+    },
+    "required": [
+      "version",
+      "withdrawal"
+    ],
+    "title": "DeviceVouchWithdrawalResponseV1",
+    "type": "object"
+  },
   "EmailCompleteRequestV1": {
     "$defs": {
       "AccountWireVersion1": {
@@ -6965,6 +7094,27 @@
       "client_state"
     ],
     "title": "GoogleWebStartRequestV1",
+    "type": "object"
+  },
+  "IssueDeviceVouchRequestV1": {
+    "$defs": {
+      "AccountWireVersion1": {
+        "const": 1,
+        "type": "integer"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Ask for this device's statement for the Profile in the path. The device\ncomes from the native device session, never from this body.",
+    "properties": {
+      "version": {
+        "$ref": "#/$defs/AccountWireVersion1"
+      }
+    },
+    "required": [
+      "version"
+    ],
+    "title": "IssueDeviceVouchRequestV1",
     "type": "object"
   },
   "JwkV1": {
@@ -9155,6 +9305,68 @@
     "title": "RestoreProfileRequestV1",
     "type": "object"
   },
+  "RevokeDeviceRequestV1": {
+    "$defs": {
+      "AccountWireVersion1": {
+        "const": 1,
+        "type": "integer"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Remove the device in the path from the account.",
+    "properties": {
+      "version": {
+        "$ref": "#/$defs/AccountWireVersion1"
+      }
+    },
+    "required": [
+      "version"
+    ],
+    "title": "RevokeDeviceRequestV1",
+    "type": "object"
+  },
+  "RevokeDeviceResponseV1": {
+    "$defs": {
+      "AccountWireVersion1": {
+        "const": 1,
+        "type": "integer"
+      },
+      "SignedDeviceVouchWithdrawalV1": {
+        "description": "The 265 signed bytes of one DeviceVouchWithdrawalV1, base64url without padding. Verify it against the build's device vouch keys before relying on it.",
+        "maxLength": 354,
+        "minLength": 354,
+        "pattern": "^[A-Za-z0-9_-]{354}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "The device is revoked. `withdrawals` are the signed withdrawals of every\nstatement it held, so the caller can pass them on at once.",
+    "properties": {
+      "revoked_at_millis": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "version": {
+        "$ref": "#/$defs/AccountWireVersion1"
+      },
+      "withdrawals": {
+        "items": {
+          "$ref": "#/$defs/SignedDeviceVouchWithdrawalV1"
+        },
+        "maxItems": 128,
+        "type": "array"
+      }
+    },
+    "required": [
+      "version",
+      "revoked_at_millis",
+      "withdrawals"
+    ],
+    "title": "RevokeDeviceResponseV1",
+    "type": "object"
+  },
   "SessionSummaryV1": {
     "$defs": {
       "AccountSessionId": {
@@ -9279,6 +9491,24 @@
     ],
     "title": "SignedDeviceDescriptorV1",
     "type": "object"
+  },
+  "SignedDeviceVouchV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "The 237 signed bytes of one DeviceVouchV1, base64url without padding. Verify it against the build's device vouch keys before relying on it.",
+    "maxLength": 316,
+    "minLength": 316,
+    "pattern": "^[A-Za-z0-9_-]{316}$",
+    "title": "SignedDeviceVouchV1",
+    "type": "string"
+  },
+  "SignedDeviceVouchWithdrawalV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "The 265 signed bytes of one DeviceVouchWithdrawalV1, base64url without padding. Verify it against the build's device vouch keys before relying on it.",
+    "maxLength": 354,
+    "minLength": 354,
+    "pattern": "^[A-Za-z0-9_-]{354}$",
+    "title": "SignedDeviceVouchWithdrawalV1",
+    "type": "string"
   },
   "SymbolicReturnTarget": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9949,6 +10179,38 @@
     "description": "Opaque website session secret.",
     "title": "WebSessionToken",
     "type": "string"
+  },
+  "WithdrawDeviceVouchRequestV1": {
+    "$defs": {
+      "AccountWireVersion1": {
+        "const": 1,
+        "type": "integer"
+      },
+      "DeviceVouchStatementIdV1": {
+        "description": "A device vouch statement id: 16 bytes as lowercase hex, never all zero.",
+        "maxLength": 32,
+        "minLength": 32,
+        "pattern": "^[0-9a-f]{32}$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Withdraw the live statement of the Profile and device in the path. The id\nmust be that statement's, so a stale screen cannot withdraw a newer one.",
+    "properties": {
+      "statement_id": {
+        "$ref": "#/$defs/DeviceVouchStatementIdV1"
+      },
+      "version": {
+        "$ref": "#/$defs/AccountWireVersion1"
+      }
+    },
+    "required": [
+      "version",
+      "statement_id"
+    ],
+    "title": "WithdrawDeviceVouchRequestV1",
+    "type": "object"
   },
   "WorkspaceCloudActivationChallengeV1": {
     "$defs": {
