@@ -4984,6 +4984,7 @@ dependencies = [
  "koru-account-runtime",
  "koru-account-session",
  "koru-account-wire",
+ "koru-agent",
  "koru-agent-wire",
  "koru-agent-worker",
  "koru-ai-core",

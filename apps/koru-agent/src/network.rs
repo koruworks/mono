@@ -351,6 +351,47 @@ fn channel_kind() -> koru_network_iroh::RelayChannelKind {
     )
 }
 
+/// **The Agent's half of the private bridge, for this package's own process
+/// suites.** Off in every product build.
+///
+/// A suite that spawns `koru-agent --worker gateway` has to stand in for the
+/// Agent that would have launched it, and a supervised gateway asks that Agent
+/// for every workspace's creation seal. These are the two pieces a real Agent
+/// serves that with — the identity journal's issuer and the accept loop that
+/// attaches each registered gateway to it — named here so the stand-in runs
+/// them rather than a second copy of the protocol. Nothing else of the device
+/// network (iroh, relays, the install) comes with them.
+#[cfg(feature = "test-support")]
+pub mod test_support {
+    use std::sync::{Arc, Mutex, RwLock};
+
+    use koru_network_edge::NetworkEgress;
+
+    use crate::Paths;
+
+    /// The creation issuer a real Agent opens at startup, over the identity
+    /// journal under `paths` and the device signing key that journal names.
+    pub fn creation_issuer(
+        paths: &Paths,
+        key: koru_device::DeviceSigningKey,
+    ) -> koru_store_core::Result<Arc<koru_network_bridge::wire::creation::IssuerHandle>> {
+        super::creation::open(paths, key)
+    }
+
+    /// The Agent's bridge accept loop: admit each registration through
+    /// `authority`, attach it to `creation`, and retire the link it replaces.
+    /// It never returns; stop it by dropping the runtime it runs on.
+    pub async fn serve_bridge(
+        listener: koru_ipc::AsyncListener,
+        authority: Arc<Mutex<Option<koru_network_bridge::BridgeAuthority>>>,
+        active: Arc<RwLock<Option<koru_network_bridge::wire::Link>>>,
+        egress: Arc<dyn NetworkEgress>,
+        creation: Option<Arc<koru_network_bridge::wire::creation::IssuerHandle>>,
+    ) {
+        super::serve_bridge(listener, authority, active, egress, creation).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -35,24 +35,38 @@
 //! - [`Drop`] — kills, reaps, and closes the harness bridge, so the next
 //!   gateway on the same root binds a released rendezvous.
 //!
+//! ## The stand-in Agent serves workspace creation
+//!
+//! A supervised gateway runs in required-issuer mode: every workspace it
+//! creates carries a seal the Agent signs, asked for over this bridge, and a
+//! missing answer is never a reason to create one unsealed. So the stand-in
+//! is not a socket that merely stays open — it is the Agent's own bridge
+//! accept loop over the Agent's own identity journal (`koru_agent::network::
+//! test_support`), with the device identity a real Agent would mint for this
+//! root. A gateway killed and replaced on the same root therefore meets the
+//! same device and the same journal, which is what makes a retried creation
+//! replay rather than conflict.
+//!
 //! ## Every child runs on its own root, and nothing machine-wide
 //!
 //! Endpoint names carry a digest of the root, so these children never meet each
-//! other or the gateway a developer has open. Nothing here writes to
-//! `%LOCALAPPDATA%`.
+//! other or the gateway a developer has open. The stand-in's identity journal
+//! and its keys are under `<root>/stand-in-agent/`, thrown away with the root.
+//! Nothing here writes to `%LOCALAPPDATA%`.
 
 #![allow(dead_code)]
 
+use std::future::Future;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use koru_api_discovery::{ClientHello, GatewayHello};
-use koru_network_bridge::wire::{Registration, RegistrationReply, WIRE_VERSION};
-use koru_network_bridge::{BRIDGE_VERSION, BridgeCapability, BridgeIngress, LaunchBootstrap};
+use koru_network_bridge::{BRIDGE_VERSION, BridgeAuthority, BridgeCapability, LaunchBootstrap};
+use koru_network_edge::{EdgeError, NetworkEgress, NetworkTarget, ProtocolToken, TransportSession};
 
 /// How long a real gateway child gets to compose Store, AI and events, bind a
 /// loopback listener and publish itself. Generous: this is a cold process on a
@@ -145,7 +159,7 @@ impl Gateway {
 
         // The bridge is bound *before* the child starts, because the child
         // connects to it before it binds anything of its own.
-        let agent = FakeAgent::listen(&store_root, &bootstrap);
+        let agent = FakeAgent::listen(root, &bootstrap);
 
         let mut command = Command::new(agent_exe());
         command.args(["--worker", "gateway", "--root"]).arg(root);
@@ -243,94 +257,109 @@ impl Gateway {
     }
 }
 
-/// The Agent's half of the private bridge: bind, admit children with the real
-/// `BridgeAuthority`, and hold each link open.
+/// The Agent's half of the private bridge: the Agent's own accept loop, which
+/// admits a child with the real `BridgeAuthority` and attaches it to the
+/// Agent's own creation issuer, so `Context` and `Issue` are answered exactly
+/// as the shipped Agent answers them.
+///
+/// What it leaves out is the device network: there are no peers here, so a
+/// gateway that asks the Agent to open a transport session is refused rather
+/// than dialled anywhere.
 ///
 /// **Stoppable, on purpose.** Several cases kill a gateway and start its
-/// replacement on the *same* root; a detached thread parked in `accept` would
-/// keep the bridge endpoint bound and the replacement could never register. So
-/// the thread is joined: the flag is set, one connection wakes the blocking
-/// accept, and dropping the listener releases the name.
+/// replacement on the *same* root; a loop still parked in `accept` would keep
+/// the bridge endpoint bound and the replacement could never register. So the
+/// loop runs on a runtime this fixture owns, and shutting that runtime down
+/// drops the loop, its listener and every link it attached, releasing the
+/// name before the next fixture binds it.
 struct FakeAgent {
-    endpoint: koru_ipc::Endpoint,
-    stopping: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    runtime: Option<tokio::runtime::Runtime>,
 }
 
+/// The stand-in Agent's own root, inside the gateway's.
+const STAND_IN: &str = "stand-in-agent";
+
+/// How long a stop waits for journal work already running on a blocking
+/// thread. The gateway it served is dead by then, so this is a bound, not a
+/// wait anyone expects to reach.
+const STOP: Duration = Duration::from_secs(10);
+
 impl FakeAgent {
-    fn listen(store_root: &Path, bootstrap: &LaunchBootstrap) -> Self {
+    fn listen(root: &Path, bootstrap: &LaunchBootstrap) -> Self {
+        // **A real device identity, minted the way an Agent mints one:** on the
+        // first start under this root, and reopened by every later one, so a
+        // replacement gateway is served by the same device and the same
+        // journal as the one it replaced.
+        //
+        // It is kept under `<root>/stand-in-agent/`, not `<root>/agent/`,
+        // because the worker suite asserts that a gateway child never creates
+        // `<root>/agent/` — a statement about the child that stays true only
+        // if the stand-in does not create it either.
+        let identity = koru_agent::Paths::for_root(root.join(STAND_IN));
+        let device = koru_agent::identity::IdentityManager::open(&identity, now_millis())
+            .expect("the stand-in Agent's device identity");
+        let creation =
+            koru_agent::network::test_support::creation_issuer(&identity, device.signing_key)
+                .expect("the identity journal's creation issuer");
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("fake agent bridge")
+            .enable_all()
+            .build()
+            .expect("the fake Agent's runtime");
+        // The bridge is the gateway's root's, exactly as the Agent that
+        // launched it with `--root <root>` would bind it.
         let endpoint = koru_ipc::Endpoint::for_service_root(
             koru_ipc::AGENT_GATEWAY_BRIDGE,
             segment(),
-            store_root,
+            &koru_channel::store_root_under(root),
         )
         .expect("a rooted bridge endpoint");
-        let listener = koru_ipc::Listener::bind(endpoint.clone()).expect("bind the Agent bridge");
-        let mut authority = koru_network_bridge::BridgeAuthority::new(bootstrap);
-        let stopping = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stopping);
-        let thread = std::thread::Builder::new()
-            .name("fake agent bridge".into())
-            .spawn(move || {
-                // Held so the gateway's end of each admitted link stays open
-                // for as long as this fixture does.
-                let mut held: Vec<(koru_ipc::Stream, BridgeIngress)> = Vec::new();
-                while let Ok(mut stream) = listener.accept() {
-                    if flag.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    // A registration that never arrives must not park this
-                    // thread forever — that would make the stop below hang.
-                    koru_ipc::set_timeouts(&stream, Some(Duration::from_secs(30)));
-                    let Ok((version, registration)) =
-                        koru_ipc::frame::read_frame::<_, Registration>(&mut stream)
-                    else {
-                        continue;
-                    };
-                    let reply = if version != WIRE_VERSION {
-                        Err(RegistrationReply::Refused("frame version".into()))
-                    } else {
-                        authority
-                            .register(&registration.identity, &registration.capability)
-                            .map_err(|refusal| RegistrationReply::Refused(format!("{refusal:?}")))
-                    };
-                    match reply {
-                        Ok(ingress) => {
-                            if koru_ipc::frame::write_frame(
-                                &mut stream,
-                                WIRE_VERSION,
-                                &RegistrationReply::Accepted,
-                            )
-                            .is_ok()
-                            {
-                                koru_ipc::set_timeouts(&stream, None);
-                                held.push((stream, ingress));
-                            }
-                        }
-                        Err(refused) => {
-                            let _ =
-                                koru_ipc::frame::write_frame(&mut stream, WIRE_VERSION, &refused);
-                        }
-                    }
-                }
-            })
-            .expect("the fake Agent bridge thread");
+        // Bound here, not inside the loop, so the endpoint exists before this
+        // returns and the child is spawned.
+        let listener = {
+            let _entered = runtime.enter();
+            koru_ipc::AsyncListener::bind(endpoint).expect("bind the Agent bridge")
+        };
+        runtime.spawn(koru_agent::network::test_support::serve_bridge(
+            listener,
+            Arc::new(Mutex::new(Some(BridgeAuthority::new(bootstrap)))),
+            Arc::new(RwLock::new(None)),
+            Arc::new(NoDeviceNetwork),
+            Some(creation),
+        ));
         Self {
-            endpoint,
-            stopping,
-            thread: Some(thread),
+            runtime: Some(runtime),
         }
     }
 }
 
 impl Drop for FakeAgent {
     fn drop(&mut self) {
-        self.stopping.store(true, Ordering::SeqCst);
-        // One connection that says nothing: enough to return from the blocking
-        // accept, after which the flag is read and the thread ends.
-        let _ = koru_ipc::connect(&self.endpoint);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(STOP);
         }
     }
+}
+
+/// A device network with no peers: every session the gateway asks the Agent
+/// to open is refused.
+struct NoDeviceNetwork;
+
+impl NetworkEgress for NoDeviceNetwork {
+    fn open(
+        &self,
+        _target: NetworkTarget,
+        _protocol: ProtocolToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TransportSession, EdgeError>> + Send + '_>> {
+        Box::pin(async { Err(EdgeError::Closed) })
+    }
+}
+
+fn now_millis() -> i64 {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock after 1970");
+    i64::try_from(since.as_millis()).expect("milliseconds fit an i64")
 }

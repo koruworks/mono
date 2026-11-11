@@ -26,11 +26,12 @@
 //!
 //! A supervised gateway registers over the private, root-qualified bridge
 //! before it becomes discoverable, and refuses to start without one. So the
-//! harness binds `koru_ipc::AGENT_GATEWAY_BRIDGE` under the test root, answers
-//! one `Registration` with the real `BridgeAuthority`, and holds the connection
-//! open — which is also what makes the bootstrap's capability, its channel, its
-//! root fingerprint and **the fingerprint of this exact image** meaningful
-//! rather than decorative.
+//! harness binds `koru_ipc::AGENT_GATEWAY_BRIDGE` under the test root and runs
+//! the Agent's own bridge loop behind it: the real `BridgeAuthority` answers
+//! the `Registration`, and the Agent's creation issuer answers the creation
+//! requests a supervised gateway sends — which is also what makes the
+//! bootstrap's capability, its channel, its root fingerprint and **the
+//! fingerprint of this exact image** meaningful rather than decorative.
 //!
 //! That harness started here and is now [`gateway_process`], shared with the
 //! five gateway integration suites that came into this package when the
