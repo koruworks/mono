@@ -977,6 +977,104 @@ impl AccountClient {
         )
     }
 
+    /// This native device's statement that it speaks for `profile_id`; asking
+    /// again answers the same statement until it is withdrawn. The answer is
+    /// checked to be a statement about that Profile. Its signature is not:
+    /// the caller verifies it against its build's keys
+    /// (`koru_device::vouch::verify_vouch`) before relying on it.
+    pub fn issue_device_vouch(
+        &self,
+        profile_id: koru_account_core::ProfileId,
+        request: &IssueDeviceVouchRequestV1,
+        authorization: &AccountAuthorization<'_>,
+    ) -> Result<DeviceVouchResponseV1, ClientError> {
+        let response: DeviceVouchResponseV1 = self.send_json_at(
+            RouteId::IssueDeviceVouch,
+            render_route_path(RouteId::IssueDeviceVouch, profile_id, None)?,
+            request,
+            authorization,
+        )?;
+        if response.statement.record().profile != profile_id {
+            return Err(ClientError::InvalidResponse);
+        }
+        Ok(response)
+    }
+
+    /// One Profile's live statements and its withdrawals. Every record is
+    /// checked to name that Profile; signatures are the caller's to verify.
+    pub fn device_vouches(
+        &self,
+        profile_id: koru_account_core::ProfileId,
+        authorization: &AccountAuthorization<'_>,
+    ) -> Result<DeviceVouchListResponseV1, ClientError> {
+        let response: DeviceVouchListResponseV1 = self.send_empty_at(
+            RouteId::ListDeviceVouches,
+            render_route_path(RouteId::ListDeviceVouches, profile_id, None)?,
+            authorization,
+        )?;
+        if response
+            .statements
+            .iter()
+            .any(|statement| statement.record().profile != profile_id)
+            || response
+                .withdrawals
+                .iter()
+                .any(|withdrawal| withdrawal.record().profile != profile_id)
+        {
+            return Err(ClientError::InvalidResponse);
+        }
+        Ok(response)
+    }
+
+    /// Withdraws the named statement of one Profile and device. The answer is
+    /// checked to withdraw exactly that statement, Profile and device.
+    pub fn withdraw_device_vouch(
+        &self,
+        profile_id: koru_account_core::ProfileId,
+        device_id: koru_account_core::DeviceId,
+        request: &WithdrawDeviceVouchRequestV1,
+        authorization: &AccountAuthorization<'_>,
+    ) -> Result<DeviceVouchWithdrawalResponseV1, ClientError> {
+        let response: DeviceVouchWithdrawalResponseV1 = self.send_json_at(
+            RouteId::WithdrawDeviceVouch,
+            render_route_path(RouteId::WithdrawDeviceVouch, profile_id, Some(device_id))?,
+            request,
+            authorization,
+        )?;
+        let withdrawal = response.withdrawal.record();
+        if withdrawal.statement_id != request.statement_id.get()
+            || withdrawal.profile != profile_id
+            || withdrawal.device.device != device_id.as_uuid().into_bytes()
+        {
+            return Err(ClientError::InvalidResponse);
+        }
+        Ok(response)
+    }
+
+    /// Removes a device from the account. The withdrawals answered are
+    /// checked to be about that device.
+    pub fn revoke_device(
+        &self,
+        device_id: koru_account_core::DeviceId,
+        request: &RevokeDeviceRequestV1,
+        authorization: &AccountAuthorization<'_>,
+    ) -> Result<RevokeDeviceResponseV1, ClientError> {
+        let response: RevokeDeviceResponseV1 = self.send_json_at(
+            RouteId::RevokeDevice,
+            render_device_route_path(RouteId::RevokeDevice, device_id)?,
+            request,
+            authorization,
+        )?;
+        if response
+            .withdrawals
+            .iter()
+            .any(|withdrawal| withdrawal.record().device.device != device_id.as_uuid().into_bytes())
+        {
+            return Err(ClientError::InvalidResponse);
+        }
+        Ok(response)
+    }
+
     fn send_empty<Response: DeserializeOwned>(
         &self,
         route_id: RouteId,
@@ -1228,6 +1326,26 @@ fn render_workspace_route_path(
     let path = route
         .path
         .replace("{workspace_id}", &workspace_id.to_storage());
+    if path.len() > 256
+        || path.contains(['{', '}'])
+        || route_for(route.method, &path).map(|value| value.id) != Some(route_id)
+    {
+        return Err(ClientError::ContractMismatch);
+    }
+    Ok(path)
+}
+
+/// The device-scoped sibling of [`render_route_path`]: exactly one
+/// `{device_id}` and no Profile, read back through the route table.
+fn render_device_route_path(
+    route_id: RouteId,
+    device_id: koru_account_core::DeviceId,
+) -> Result<String, ClientError> {
+    let route = route_by_id(route_id);
+    if route.path.matches("{device_id}").count() != 1 {
+        return Err(ClientError::ContractMismatch);
+    }
+    let path = route.path.replace("{device_id}", &device_id.to_storage());
     if path.len() > 256
         || path.contains(['{', '}'])
         || route_for(route.method, &path).map(|value| value.id) != Some(route_id)
