@@ -28,6 +28,7 @@ mod identity;
 mod personal;
 pub mod personal_migration;
 mod private;
+mod public;
 mod validation;
 pub use identity::IdentityManifest;
 pub use personal::PersonalManifest;
@@ -36,6 +37,7 @@ pub use personal_migration::{
     admit_legacy_source, migrate_personal_sources,
 };
 pub use private::PrivateManifest;
+pub use public::{PublicIdentity, PublicIdentityState};
 
 /// Required wire address. Unknown tags/fields never select another unit.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
