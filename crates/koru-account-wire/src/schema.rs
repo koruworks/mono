@@ -186,7 +186,7 @@ define_catalogue!(
     SignedDeviceVouchWithdrawalV1,
     DeviceVouchStatementIdV1,
     DeviceVouchWithdrawalIdV1,
-    DeviceVouchWithdrawalCursorV1,
+    DeviceVouchListCursorV1,
     IssueDeviceVouchRequestV1,
     DeviceVouchResponseV1,
     DeviceVouchListResponseV1,

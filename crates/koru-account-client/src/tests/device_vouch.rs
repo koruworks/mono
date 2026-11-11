@@ -173,21 +173,29 @@ fn issue_refuses_a_statement_about_another_profile_or_device() {
 #[test]
 fn listing_walks_every_page_to_the_end() {
     let statement = statement_for(profile(), device_id());
+    let mut second_statement = statement_for(profile(), device_id());
+    second_statement.statement_id = DeviceVouchId([0x05; 16]);
     let first = withdrawal_at(&statement, 0x02, AT + 1);
     let second = withdrawal_at(&statement, 0x03, AT + 2);
     let third = withdrawal_at(&statement, 0x04, AT + 2);
+    // Page one: one statement. Page two: the other statement, then the first
+    // withdrawals. Page three: the last withdrawal.
     let pages = [
         DeviceVouchListResponseV1 {
             version: Version1,
             statements: vec![signed(statement)],
-            statements_truncated: false,
-            withdrawals: vec![first, second],
-            next: DeviceVouchWithdrawalCursorV1::after(second.record()),
+            withdrawals: Vec::new(),
+            next: DeviceVouchListCursorV1::after_statement(&statement),
         },
         DeviceVouchListResponseV1 {
             version: Version1,
-            statements: vec![signed(statement)],
-            statements_truncated: false,
+            statements: vec![signed(second_statement)],
+            withdrawals: vec![first, second],
+            next: DeviceVouchListCursorV1::after_withdrawal(second.record()),
+        },
+        DeviceVouchListResponseV1 {
+            version: Version1,
+            statements: Vec::new(),
             withdrawals: vec![third],
             next: None,
         },
@@ -195,9 +203,11 @@ fn listing_walks_every_page_to_the_end() {
     let transport = answering(&pages);
     let client = AccountClient::with_transport(transport.clone());
     let token = AccessToken("account-session".into());
-    let mut all = Vec::new();
+    let mut statements = Vec::new();
+    let mut withdrawals = Vec::new();
     let mut after = None;
-    loop {
+    // Bounded, so a regression fails rather than hangs.
+    for _ in 0..10 {
         let page = client
             .device_vouches(
                 profile(),
@@ -205,29 +215,34 @@ fn listing_walks_every_page_to_the_end() {
                 &AccountAuthorization::Bearer(&token),
             )
             .unwrap();
-        all.extend(page.withdrawals);
-        match page.next {
-            Some(next) => after = Some(next),
-            None => break,
+        statements.extend(page.statements);
+        withdrawals.extend(page.withdrawals);
+        after = page.next;
+        if after.is_none() {
+            break;
         }
     }
-    assert_eq!(all, vec![first, second, third]);
-    for withdrawal in &all {
+    assert!(after.is_none(), "the walk ended");
+    assert_eq!(
+        statements,
+        vec![signed(statement), signed(second_statement)]
+    );
+    assert_eq!(withdrawals, vec![first, second, third]);
+    for withdrawal in &withdrawals {
         assert!(verify_withdrawal(&trust_root(), &withdrawal.to_bytes()).is_ok());
     }
     let requests = transport.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert_eq!(requests[0].method, HttpMethod::Get);
-    assert_eq!(
-        requests[0].path_and_query,
-        "/v1/account/profiles/30000000-0000-4000-8000-000000000003/device-vouches"
-    );
+    let base = "/v1/account/profiles/30000000-0000-4000-8000-000000000003/device-vouches";
+    assert_eq!(requests[0].path_and_query, base);
     assert_eq!(
         requests[1].path_and_query,
-        format!(
-            "/v1/account/profiles/30000000-0000-4000-8000-000000000003/device-vouches?after_withdrawn_at={}&after_withdrawal_id=03030303030303030303030303030303",
-            AT + 2
-        )
+        format!("{base}?after_kind=statement&after_id=01010101010101010101010101010101")
+    );
+    assert_eq!(
+        requests[2].path_and_query,
+        format!("{base}?after_kind=withdrawal&after_id=03030303030303030303030303030303")
     );
     assert!(requests[0].body.is_empty());
     assert_eq!(header(&requests[0], "content-type"), None);
@@ -241,7 +256,6 @@ fn listing_refuses_a_foreign_record_or_a_page_that_does_not_move_forward() {
     let page = DeviceVouchListResponseV1 {
         version: Version1,
         statements: vec![signed(statement)],
-        statements_truncated: false,
         withdrawals: vec![first, second],
         next: None,
     };
@@ -262,19 +276,19 @@ fn listing_refuses_a_foreign_record_or_a_page_that_does_not_move_forward() {
                 ..page.clone()
             },
         ),
-        // Out of order.
+        // The same record twice.
         (
             None,
             DeviceVouchListResponseV1 {
-                withdrawals: vec![second, first],
+                withdrawals: vec![first, first],
                 ..page.clone()
             },
         ),
-        // A next cursor that is not the last withdrawal carried.
+        // A next cursor that is not the last record carried.
         (
             None,
             DeviceVouchListResponseV1 {
-                next: DeviceVouchWithdrawalCursorV1::after(first.record()),
+                next: DeviceVouchListCursorV1::after_withdrawal(first.record()),
                 ..page.clone()
             },
         ),
@@ -282,15 +296,41 @@ fn listing_refuses_a_foreign_record_or_a_page_that_does_not_move_forward() {
         (
             None,
             DeviceVouchListResponseV1 {
+                statements: Vec::new(),
                 withdrawals: Vec::new(),
-                next: DeviceVouchWithdrawalCursorV1::after(first.record()),
+                next: DeviceVouchListCursorV1::after_withdrawal(first.record()),
                 ..page.clone()
             },
         ),
-        // A page that does not start after the cursor asked for.
+        // A page that starts with the record it continues after.
         (
-            DeviceVouchWithdrawalCursorV1::after(first.record()),
+            DeviceVouchListCursorV1::after_statement(&statement),
             page.clone(),
+        ),
+        // Statements after the walk has reached the withdrawals.
+        (
+            DeviceVouchListCursorV1::after_withdrawal(first.record()),
+            DeviceVouchListResponseV1 {
+                withdrawals: vec![second],
+                ..page.clone()
+            },
+        ),
+        // More records than one page may carry.
+        (
+            None,
+            DeviceVouchListResponseV1 {
+                statements: (0..100u8)
+                    .map(|index| {
+                        let mut each = statement;
+                        each.statement_id = DeviceVouchId([index + 1; 16]);
+                        signed(each)
+                    })
+                    .collect(),
+                withdrawals: (0..29u8)
+                    .map(|index| withdrawal_at(&statement, index + 1, AT + 1))
+                    .collect(),
+                ..page.clone()
+            },
         ),
     ];
     for (index, (after, response)) in cases.into_iter().enumerate() {
@@ -451,6 +491,7 @@ fn revoke_posts_to_the_device_path_and_refuses_another_devices_withdrawal() {
         revoked_at_millis: AT + 1,
         withdrawals: vec![withdrawal_of(&statement)],
         truncated: true,
+        pending_signature: false,
     };
     let transport = FakeTransport::responding(&response);
     let token = AccessToken("recent".into());
@@ -463,6 +504,23 @@ fn revoke_posts_to_the_device_path_and_refuses_another_devices_withdrawal() {
         .unwrap();
     assert_eq!(answer, response);
     assert!(answer.truncated);
+    assert!(!answer.pending_signature);
+    // The other flag on its own.
+    let pending = RevokeDeviceResponseV1 {
+        withdrawals: Vec::new(),
+        truncated: false,
+        pending_signature: true,
+        ..response.clone()
+    };
+    let answer = AccountClient::with_transport(FakeTransport::responding(&pending))
+        .revoke_device(
+            device_id(),
+            &RevokeDeviceRequestV1 { version: Version1 },
+            &AccountAuthorization::Bearer(&token),
+        )
+        .unwrap();
+    assert!(answer.pending_signature);
+    assert!(!answer.truncated);
     let requests = transport.requests.lock().unwrap();
     assert_eq!(requests[0].method, HttpMethod::Post);
     assert_eq!(

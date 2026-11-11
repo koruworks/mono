@@ -15,9 +15,10 @@
 //! account that asks, so a statement may be accepted only for a ProfileId
 //! whose membership already pins the account-anchored kind.
 //!
-//! A statement's issue time is rounded down by the issuer to the start of its
-//! UTC day, so it does not tell coworkers the moment of a sign-in; do not
-//! assume more precision. Withdrawal times are exact.
+//! Both signed times, a statement's issue time and a withdrawal's withdrawal
+//! time, are rounded down by the issuer to the start of their UTC day, so a
+//! record does not tell coworkers when its owner signed in; do not assume
+//! more precision.
 
 use std::fmt;
 
@@ -261,28 +262,47 @@ hex_id!(
     "device vouch withdrawal id"
 );
 
-/// Where a walk through a Profile's withdrawals stopped: the last withdrawal
-/// a page carried. It is echoed back as the `after_withdrawn_at` and
-/// `after_withdrawal_id` query values, both or neither. It is a position for
-/// one walk, not a sync token: a withdrawal recorded during a walk may sort
-/// before it, so a device that needs every withdrawal walks again from the
-/// start rather than resuming an old cursor.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct DeviceVouchWithdrawalCursorV1 {
-    pub withdrawn_at_millis: i64,
-    pub withdrawal_id: DeviceVouchWithdrawalIdV1,
+/// Where a walk through a Profile's list stopped: the last record a page
+/// carried, named by its id. It is echoed back as the `after_kind`
+/// (`statement` or `withdrawal`) and `after_id` query values, both or
+/// neither. The service resolves the id to the record's position, so the
+/// cursor reveals no time.
+///
+/// It is a position for one walk, not a sync token: a record added during a
+/// walk may sort before it, so a device that needs everything walks again
+/// from the start rather than resuming an old cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeviceVouchListCursorV1 {
+    Statement {
+        statement_id: DeviceVouchStatementIdV1,
+    },
+    Withdrawal {
+        withdrawal_id: DeviceVouchWithdrawalIdV1,
+    },
 }
 
-impl DeviceVouchWithdrawalCursorV1 {
+impl DeviceVouchListCursorV1 {
+    /// The cursor that continues after `statement`.
+    pub fn after_statement(statement: &DeviceVouchV1) -> Option<Self> {
+        Some(Self::Statement {
+            statement_id: DeviceVouchStatementIdV1::new(statement.statement_id)?,
+        })
+    }
+
     /// The cursor that continues after `withdrawal`.
-    pub fn after(withdrawal: &DeviceVouchWithdrawalV1) -> Option<Self> {
-        Some(Self {
-            withdrawn_at_millis: withdrawal.withdrawn_at_millis,
+    pub fn after_withdrawal(withdrawal: &DeviceVouchWithdrawalV1) -> Option<Self> {
+        Some(Self::Withdrawal {
             withdrawal_id: DeviceVouchWithdrawalIdV1::new(withdrawal.withdrawal_id)?,
         })
+    }
+
+    /// The `after_kind` and `after_id` query values.
+    pub fn query_values(&self) -> (&'static str, String) {
+        match self {
+            Self::Statement { statement_id } => ("statement", statement_id.to_text()),
+            Self::Withdrawal { withdrawal_id } => ("withdrawal", withdrawal_id.to_text()),
+        }
     }
 }
 
@@ -316,16 +336,23 @@ pub struct DeviceVouchResponseV1 {
     pub statement: SignedDeviceVouchV1,
 }
 
-/// One page of a Profile's withdrawals, with its live statements.
+/// One page of a walk through a Profile's live statements, then its
+/// withdrawals.
 ///
-/// `withdrawals` are ordered oldest first by withdrawal time, then withdrawal
-/// id, starting after the request's `after_*` cursor; `next` continues the
-/// walk and is explicitly null on the last page. A device records each
-/// withdrawal into the governance of every shared Workspace the Profile is
-/// in, so one that needs them all walks to the end.
+/// The walk is one sequence: every live statement (by issue time, then
+/// statement id), then every withdrawal (by the service's internal decision
+/// time, then withdrawal id). A page carries at most
+/// [`MAX_DEVICE_VOUCH_LIST_ENTRIES`] records in all, continuing after the
+/// request's cursor; when the statements run out mid-page the same page goes
+/// on with the withdrawals. `next` names the last record carried and is
+/// explicitly null on the last page. A device records each withdrawal into
+/// the governance of every shared Workspace the Profile is in, so one that
+/// needs them all walks to the end.
 ///
-/// `statements` are the Profile's live statements, the same on every page,
-/// newest first; `statements_truncated` says more are live than it carries.
+/// **Nothing is omitted.** Every withdrawal on a page is signed: the service
+/// signs any it has only decided before answering, and if it cannot, the
+/// whole request fails with `server_unavailable` (HTTP 503, retry later), or
+/// `capability_unavailable` when it has no signing key at all.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceVouchListResponseV1 {
@@ -333,11 +360,10 @@ pub struct DeviceVouchListResponseV1 {
     #[serde(deserialize_with = "bounded")]
     #[schemars(length(max = 128))]
     pub statements: Vec<SignedDeviceVouchV1>,
-    pub statements_truncated: bool,
     #[serde(deserialize_with = "bounded")]
     #[schemars(length(max = 128))]
     pub withdrawals: Vec<SignedDeviceVouchWithdrawalV1>,
-    pub next: Option<DeviceVouchWithdrawalCursorV1>,
+    pub next: Option<DeviceVouchListCursorV1>,
 }
 
 /// Withdraw the live statement of the Profile and device in the path. The id
@@ -349,14 +375,17 @@ pub struct WithdrawDeviceVouchRequestV1 {
     pub statement_id: DeviceVouchStatementIdV1,
 }
 
-/// The signed withdrawal. Withdrawing an already withdrawn statement answers
-/// the withdrawal it already has, so a retry is safe.
+/// The signed withdrawal. Withdrawing the live statement also revokes the
+/// device for this Profile: it cannot obtain another statement until the
+/// owner deliberately authorizes it again. Withdrawing an already withdrawn
+/// statement answers the withdrawal it already has and changes nothing, so a
+/// retry is safe.
 ///
 /// `live_statement_id` is the Profile-and-device pair's live statement after
-/// this call, or null when the device no longer speaks for the Profile. A
-/// stale request naming an older statement succeeds while a newer one stays
-/// live; this field is how a client avoids telling a person "withdrawn"
-/// while the device still speaks.
+/// this call, or null when the device no longer speaks for the Profile. It is
+/// set only when a stale request named an older statement while a newer one
+/// (issued after a re-authorization) is live; it is how a client avoids
+/// telling a person "withdrawn" while the device still speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceVouchWithdrawalResponseV1 {
@@ -372,14 +401,21 @@ pub struct RevokeDeviceRequestV1 {
     pub version: Version1,
 }
 
-/// The device is revoked. `withdrawals` are signed withdrawals of statements
-/// it held, so the caller can pass them on at once.
+/// The device is revoked, permanently. `withdrawals` are signed withdrawals
+/// of the statements it held, for the Profiles this sign-in can see, so the
+/// caller can pass them on at once. (Statements for the account's other
+/// Profiles were withdrawn too; they reach members through a device signed
+/// in with a sign-in that sees those Profiles.)
 ///
-/// `truncated` is true when this answer does not carry every withdrawal of
-/// the device: more exist than fit, or some are recorded but not yet signed
-/// (a service with no signing key still revokes). The caller then fetches
-/// them with the list route of each Profile. An empty, untruncated list
-/// means the device held no statements.
+/// - `truncated`: more withdrawals exist than fit here. Fetch the rest with
+///   the list route of each Profile.
+/// - `pending_signature`: some withdrawals are recorded but not yet signed
+///   (the service could not sign now, or has no signing key). They are not
+///   in `withdrawals`; fetch them later with the list route, which signs
+///   before answering.
+///
+/// An empty list with both flags false means the device held no visible
+/// statement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RevokeDeviceResponseV1 {
@@ -389,6 +425,7 @@ pub struct RevokeDeviceResponseV1 {
     #[schemars(length(max = 128))]
     pub withdrawals: Vec<SignedDeviceVouchWithdrawalV1>,
     pub truncated: bool,
+    pub pending_signature: bool,
 }
 
 #[cfg(test)]
