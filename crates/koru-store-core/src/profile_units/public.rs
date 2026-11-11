@@ -24,11 +24,28 @@ const COLOR_TOKEN_MAX_BYTES: usize = 4096;
 /// A Profile as a coworker would see it. Only the Store builds one; there is
 /// deliberately no `From<Profile>` and no public constructor, so nothing can
 /// be widened into this type by accident.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PublicIdentity {
     profile: ProfileId,
     display_name: String,
     color: Option<String>,
+}
+
+// A person's name is not diagnostic output: `?identity` in a log must not print it.
+impl std::fmt::Debug for PublicIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive, so a new field is a decision about what logs show.
+        let Self {
+            profile,
+            display_name: _,
+            color,
+        } = self;
+        f.debug_struct("PublicIdentity")
+            .field("profile", profile)
+            .field("display_name", &format_args!("<redacted>"))
+            .field("color", color)
+            .finish()
+    }
 }
 
 impl PublicIdentity {

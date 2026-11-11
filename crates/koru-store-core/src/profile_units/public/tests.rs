@@ -115,9 +115,13 @@ fn no_private_field_reaches_the_complete_value() {
         welcome(&bare, "Ana").public_identity().unwrap()
     );
     let shown = format!("{:?}", with_everything.public_identity().unwrap());
-    for private in [PICTURE, "🦊", "Work", "day job", "de-CH", "koru:"] {
+    // The person name is public to coworkers but still not diagnostic output.
+    for private in [PICTURE, "🦊", "Work", "day job", "de-CH", "koru:", "Ana"] {
         assert!(!shown.contains(private), "{private} leaked into {shown}");
     }
+    assert!(shown.contains("<redacted>"), "{shown}");
+    assert!(shown.contains("color:teal"), "{shown}");
+    assert!(shown.contains(&format!("{:?}", full.id)), "{shown}");
 }
 
 #[test]
