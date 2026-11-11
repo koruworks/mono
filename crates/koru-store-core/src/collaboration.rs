@@ -210,8 +210,8 @@ pub enum Action {
         target: ProfileId,
         generation: Generation,
     },
-    /// Format 3 only. The offer's recipient, the signer, accepts: it becomes
-    /// the Owner and the offerer takes the former-Owner role.
+    /// Format 3 only. The offer's recipient, the signer, accepts. Inert until
+    /// the Owner confirms it.
     AcceptOwnership {
         offer: FactId,
     },
@@ -221,6 +221,12 @@ pub enum Action {
     },
     /// Format 3 only. A claimant in an ownership dispute withdraws its claims.
     YieldOwnership,
+    /// Format 3 only. The Owner confirms `acceptance`, which must be in this
+    /// fact's causal closure; ownership moves when this applies, and only
+    /// then. Appended, so no earlier variant's encoding moves.
+    ConfirmOwnership {
+        acceptance: FactId,
+    },
 }
 
 impl Action {
@@ -236,6 +242,7 @@ impl Action {
             Self::Issue(policy) => matches!(policy.role, Role::Admin),
             Self::OfferOwnership { .. }
             | Self::AcceptOwnership { .. }
+            | Self::ConfirmOwnership { .. }
             | Self::WithdrawOwnership { .. }
             | Self::YieldOwnership => true,
             Self::Remove { .. }

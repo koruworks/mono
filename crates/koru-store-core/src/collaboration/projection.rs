@@ -11,8 +11,9 @@ pub struct GovernanceProjection {
     /// Instances with at least one applied Issue or Cancel. Format 1/2
     /// governance can carry none, so this is always empty there.
     pub invitations: BTreeMap<AdmissionInvitationId, InvitationState>,
-    /// The claimants while ownership is disputed. No management applies
-    /// until one of them yields; the Owner keeps its role meanwhile.
+    /// The claimants while ownership is disputed: two Confirms of one tenure,
+    /// neither in the other's closure. Nobody holds the Owner role meanwhile
+    /// and Owner-level authority is suspended; Admin-level work continues.
     pub dispute: Option<BTreeSet<ProfileId>>,
 }
 
@@ -57,7 +58,8 @@ impl GovernanceProjection {
     pub fn active_role(&self, profile: ProfileId) -> Option<Role> {
         self.members.get(&profile).and_then(|member| member.2)
     }
-    /// The member holding the Owner role; there is always exactly one.
+    /// The member holding the Owner role: exactly one, or None while
+    /// [`GovernanceProjection::dispute`] names the claimants.
     pub fn owner(&self) -> Option<ProfileId> {
         self.members
             .iter()
@@ -106,6 +108,9 @@ impl Governance {
                 }
                 Action::AcceptOwnership { offer } | Action::WithdrawOwnership { offer } => {
                     ids.insert(offer);
+                }
+                Action::ConfirmOwnership { acceptance } => {
+                    ids.insert(acceptance);
                 }
             }
         }
@@ -196,6 +201,11 @@ impl Governance {
                     Action::YieldOwnership => {
                         (fact.body.actor.profile, None, model::Action::YieldOwnership)
                     }
+                    Action::ConfirmOwnership { acceptance } => (
+                        fact.body.actor.profile,
+                        None,
+                        model::Action::ConfirmOwnership(fid(*acceptance)),
+                    ),
                 };
                 model::Fact {
                     id: fid(*id),

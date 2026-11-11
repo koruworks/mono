@@ -936,6 +936,9 @@ fn format_three_actions() -> Vec<Action> {
             offer: FactId([7; 32]),
         },
         Action::YieldOwnership,
+        Action::ConfirmOwnership {
+            acceptance: FactId([7; 32]),
+        },
     ]
 }
 
@@ -952,6 +955,7 @@ fn admin_and_transfer_actions_have_fixed_tagged_encodings() {
         format!(r#"{{"AcceptOwnership":{{"offer":{sevens}}}}}"#),
         format!(r#"{{"WithdrawOwnership":{{"offer":{sevens}}}}}"#),
         r#""YieldOwnership""#.to_string(),
+        format!(r#"{{"ConfirmOwnership":{{"acceptance":{sevens}}}}}"#),
     ];
     for (action, literal) in format_three_actions().iter().zip(&expected) {
         assert_eq!(&serde_json::to_string(action).unwrap(), literal);
@@ -988,6 +992,34 @@ fn admin_and_transfer_actions_have_fixed_tagged_encodings() {
         accept.id().unwrap().key(),
         blake3::hash(literal.as_bytes()).to_hex().to_string()
     );
+    let confirm = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[FactId([7; 32])],
+        Action::ConfirmOwnership {
+            acceptance: FactId([7; 32]),
+        },
+    );
+    let literal = format!(
+        "koru:workspace-governance:fact:v1\0{}",
+        concat!(
+            r#"{"workspace":"00000000-0000-0000-0000-00000000000a","governance":"00000000-0000-0000-0000-00000000000c","genesis":GENESIS,"actor":{"profile":"00000000-0000-0000-0000-000000000001","device":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"binding":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]},"issuer_generation":"Initial","dependencies":[SEVENS],"action":{"ConfirmOwnership":{"acceptance":SEVENS}}}"#
+        )
+        .replace(
+            "GENESIS",
+            &serde_json::to_string(&g.id().unwrap()).unwrap()
+        )
+        .replace("SEVENS", &sevens)
+    );
+    assert_eq!(
+        SignedFact::signing_bytes(&confirm.body).unwrap(),
+        literal.as_bytes()
+    );
+    assert_eq!(
+        confirm.id().unwrap().key(),
+        blake3::hash(literal.as_bytes()).to_hex().to_string()
+    );
     // Existing roles keep their names; Admin is a new name, not a renumbering.
     for (role, name) in [
         (Role::Viewer, "\"Viewer\""),
@@ -1013,34 +1045,60 @@ fn grant(g: &SignedGenesis, target: Actor) -> SignedFact {
     )
 }
 
-#[test]
-fn format_three_transfers_ownership_by_offer_and_accept_through_the_store_domain() {
-    let g = sealed(genesis(), true);
-    let grant = grant(&g, actor(2));
+/// Grant, Offer and Accept for `n`; the Owner's Confirm is left to the test.
+fn offered_and_accepted(g: &SignedGenesis, n: u128) -> (Vec<SignedFact>, FactId, FactId) {
+    let grant = grant(g, actor(n));
     let gid = grant.id().unwrap();
     let offer = fact(
-        &g,
+        g,
         actor(1),
         Generation::Initial,
         &[gid],
         Action::OfferOwnership {
-            target: actor(2).profile,
+            target: actor(n).profile,
             generation: Generation::Granted(gid),
         },
     );
     let accept = fact(
-        &g,
-        actor(2),
+        g,
+        actor(n),
         Generation::Granted(gid),
         &[offer.id().unwrap()],
         Action::AcceptOwnership {
             offer: offer.id().unwrap(),
         },
     );
+    let accepted = accept.id().unwrap();
+    (vec![grant, offer, accept], gid, accepted)
+}
+
+fn confirmation(g: &SignedGenesis, acceptance: FactId) -> SignedFact {
+    fact(
+        g,
+        actor(1),
+        Generation::Initial,
+        &[acceptance],
+        Action::ConfirmOwnership { acceptance },
+    )
+}
+
+#[test]
+fn format_three_transfers_ownership_by_offer_accept_and_confirm_through_the_store_domain() {
+    let g = sealed(genesis(), true);
+    let (steps, gid, accepted) = offered_and_accepted(&g, 2);
     let mut unit = Governance::create(&g, 7, &Evidence).unwrap();
-    for f in [&grant, &offer, &accept] {
+    for f in &steps {
         unit = unit.with_fact(f, &Evidence).unwrap();
     }
+    let projection = unit.project(&Evidence).unwrap();
+    assert_eq!(
+        projection.owner(),
+        Some(actor(1).profile),
+        "an acceptance alone moves nothing"
+    );
+    unit = unit
+        .with_fact(&confirmation(&g, accepted), &Evidence)
+        .unwrap();
     let reopened =
         Governance::from_snapshot(&unit.snapshot().unwrap(), &receipt(&g), &Evidence).unwrap();
     let projection = reopened.project(&Evidence).unwrap();
@@ -1068,49 +1126,67 @@ fn format_three_transfers_ownership_by_offer_and_accept_through_the_store_domain
 }
 
 #[test]
-fn a_double_transfer_is_a_dispute_in_the_store_projection_until_a_yield() {
+fn two_concurrent_confirms_are_a_dispute_in_the_store_projection_until_a_yield() {
     let g = sealed(genesis(), true);
     let mut unit = Governance::create(&g, 7, &Evidence).unwrap();
-    let mut accepts = Vec::new();
+    // An Admin both rival Confirms saw being granted.
+    let admin = fact(
+        &g,
+        actor(1),
+        Generation::Initial,
+        &[],
+        Action::Grant {
+            target: actor(4).profile,
+            expected: None,
+            role: Role::Admin,
+        },
+    );
+    unit = unit.with_fact(&admin, &Evidence).unwrap();
+    let mut confirms = Vec::new();
+    let mut generations = Vec::new();
     for n in [2, 3] {
-        let grant = grant(&g, actor(n));
-        let gid = grant.id().unwrap();
-        let offer = fact(
+        let (steps, gid, accepted) = offered_and_accepted(&g, n);
+        for f in &steps {
+            unit = unit.with_fact(f, &Evidence).unwrap();
+        }
+        let confirm = fact(
             &g,
             actor(1),
             Generation::Initial,
-            &[gid],
-            Action::OfferOwnership {
-                target: actor(n).profile,
-                generation: Generation::Granted(gid),
+            &[accepted, admin.id().unwrap()],
+            Action::ConfirmOwnership {
+                acceptance: accepted,
             },
         );
-        let accept = fact(
-            &g,
-            actor(n),
-            Generation::Granted(gid),
-            &[offer.id().unwrap()],
-            Action::AcceptOwnership {
-                offer: offer.id().unwrap(),
-            },
-        );
-        for f in [&grant, &offer, &accept] {
-            unit = unit.with_fact(f, &Evidence).unwrap();
-        }
-        accepts.push((accept, gid));
+        unit = unit.with_fact(&confirm, &Evidence).unwrap();
+        confirms.push(confirm.id().unwrap());
+        generations.push(gid);
     }
+    // That Admin's Editor invitation keeps working during the dispute;
+    // nothing Owner-level does.
+    let mut editor_invitation = policy(60);
+    editor_invitation.role = Role::Editor;
+    let issue = fact(
+        &g,
+        actor(4),
+        Generation::Granted(admin.id().unwrap()),
+        &[admin.id().unwrap()],
+        Action::Issue(editor_invitation.clone()),
+    );
+    unit = unit.with_fact(&issue, &Evidence).unwrap();
     let projection = unit.project(&Evidence).unwrap();
     assert_eq!(
         projection.dispute,
         Some([actor(2).profile, actor(3).profile].into())
     );
-    assert_eq!(projection.owner(), Some(actor(1).profile));
-    let heads: Vec<_> = accepts.iter().map(|(f, _)| f.id().unwrap()).collect();
+    assert_eq!(projection.owner(), None, "no acting Owner");
+    assert_eq!(projection.active_role(actor(1).profile), Some(Role::Admin));
+    assert!(projection.redeemable(editor_invitation.instance).is_ok());
     let yielded = fact(
         &g,
         actor(2),
-        Generation::Granted(accepts[0].1),
-        &heads,
+        Generation::Granted(generations[0]),
+        &confirms,
         Action::YieldOwnership,
     );
     let projection = unit
@@ -1120,7 +1196,11 @@ fn a_double_transfer_is_a_dispute_in_the_store_projection_until_a_yield() {
         .unwrap();
     assert_eq!(projection.dispute, None);
     assert_eq!(projection.owner(), Some(actor(3).profile));
-    assert_eq!(projection.active_role(actor(2).profile), Some(Role::Admin));
+    assert_eq!(
+        projection.active_role(actor(2).profile),
+        Some(Role::Editor),
+        "yielding never raises a role"
+    );
     assert_eq!(projection.active_role(actor(1).profile), Some(Role::Admin));
 }
 
