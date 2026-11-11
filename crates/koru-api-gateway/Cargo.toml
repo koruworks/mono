@@ -55,6 +55,12 @@ koru-device = { path = "../koru-device" }
 koru-store-sqlite = { path = "../koru-store-sqlite" }
 koru-sqlite = { path = "../koru-sqlite" }
 koru-store-wire = { path = "../koru-store-wire" }
+# The Store's local collaboration fence and the control snapshot it is
+# revoked by, for the joint bridge test in
+# `composition/creation/tests/joint.rs`. `test-support` exports the fence;
+# it is never enabled outside a dev-dependency.
+koru-store-server = { path = "../../apps/koru-store-server", features = ["test-support"] }
+koru-sync-control = { path = "../koru-sync-control" }
 koru-mcp-server = { path = "../koru-mcp-server" }
 koru-events = { path = "../koru-events" }
 axum.workspace = true

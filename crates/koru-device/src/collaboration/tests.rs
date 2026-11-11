@@ -182,6 +182,124 @@ fn invitation_genesis_v3_has_independent_ed25519_known_answer() {
     assert!(Governance::create(&downgraded, 7, &verifier).is_err());
 }
 
+/// `Send + Sync` bindings, so they can sit behind the owning adapter.
+struct SharedBindings {
+    workspace: WorkspaceId,
+    actor: Actor,
+    key: DevicePublicKey,
+    active: std::sync::atomic::AtomicBool,
+}
+impl TrustedBindings for SharedBindings {
+    fn historical_key(&self, workspace: WorkspaceId, actor: &Actor) -> Result<DevicePublicKey> {
+        if workspace == self.workspace && actor == &self.actor {
+            Ok(self.key)
+        } else {
+            Err(Error::bare(Code::Forbidden))
+        }
+    }
+    fn check_current(&self, workspace: WorkspaceId, actor: &Actor) -> Result<()> {
+        self.historical_key(workspace, actor)?;
+        if self.active.load(std::sync::atomic::Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(Error::bare(Code::Forbidden))
+        }
+    }
+    fn check_activation(&self, basis: &ActivationBasis) -> Result<()> {
+        self.check_current(basis.workspace, &basis.actor)
+    }
+    fn with_current(
+        &self,
+        workspace: WorkspaceId,
+        actor: &Actor,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.check_current(workspace, actor)?;
+        effect()
+    }
+}
+
+/// The owning adapter is the borrowing one's logic, not a copy of it: the
+/// same independent known-answer signature verifies through both, the same
+/// tampered byte refuses through both, and an owned value is storable as the
+/// `Arc<dyn Authority + Send + Sync>` a host installs.
+#[test]
+fn owned_adapter_verifies_exactly_as_the_borrowing_one() {
+    let key = DeviceSigningKey::from_secret_bytes([7; 32]);
+    let workspace = WorkspaceId::parse("00000000-0000-0000-0000-00000000000a").unwrap();
+    let actor = Actor {
+        profile: ProfileId::parse("00000000-0000-0000-0000-000000000001").unwrap(),
+        device: [1; 16],
+        binding: BindingEvidenceId([1; 32]),
+    };
+    let bindings = std::sync::Arc::new(SharedBindings {
+        workspace,
+        actor: actor.clone(),
+        key: key.public_key(),
+        active: std::sync::atomic::AtomicBool::new(true),
+    });
+    let owned: std::sync::Arc<dyn Authority + Send + Sync> =
+        std::sync::Arc::new(Verified(bindings.clone()));
+    let borrowed = Verifier {
+        bindings: bindings.as_ref(),
+    };
+    let body = GenesisBody {
+        initial_attachments: None,
+        invitations: None,
+        basis: ActivationBasis {
+            workspace,
+            authority_id: [9; 32],
+            actor: actor.clone(),
+        },
+        request_id: [8; 16],
+        manifest: DocumentId::parse("00000000-0000-0000-0000-00000000000b").unwrap(),
+        governance: DocumentId::parse("00000000-0000-0000-0000-00000000000c").unwrap(),
+        manifest_version: vec![],
+        appearance: Appearance {
+            name: "Original".into(),
+            icon: None,
+            color: None,
+        },
+    };
+    let signed = sign_genesis(body, &key, owned.as_ref()).unwrap();
+    // The fixed-genesis known answer above, reached through the owned path.
+    assert_eq!(
+        signed.id().unwrap().key(),
+        "fcf8f2d7a2a1cda29220fa4255549585b3cfbadf26692ff89765cedb29955867"
+    );
+    let message = SignedGenesis::signing_bytes(&signed.body).unwrap();
+    for authority in [owned.as_ref(), &borrowed as &dyn Authority] {
+        authority
+            .verify_history(workspace, &actor, &message, &signed.signature)
+            .unwrap();
+        let mut tampered = signed.signature.clone();
+        tampered[0] ^= 1;
+        assert!(
+            authority
+                .verify_history(workspace, &actor, &message, &tampered)
+                .is_err()
+        );
+        assert!(
+            authority
+                .verify_history(workspace, &actor, &message, &signed.signature[..63])
+                .is_err()
+        );
+    }
+    bindings
+        .active
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(owned.check_current(workspace, &actor).is_err());
+    assert!(
+        owned
+            .with_current(workspace, &actor, &mut || Ok(()))
+            .is_err()
+    );
+    // History is separate from current authority.
+    owned
+        .verify_history(workspace, &actor, &message, &signed.signature)
+        .unwrap();
+}
+
 #[test]
 fn historical_evidence_survives_revocation_but_current_signing_does_not() {
     let key = DeviceSigningKey::from_secret_bytes([7; 32]);

@@ -34,6 +34,11 @@ pub use daemon::cloud_sync;
 /// crates. Off in every product build.
 #[cfg(feature = "test-support")]
 pub use daemon::fake_cloud;
+/// The local collaboration fence the worker installs on itself, for the
+/// supervised host's joint bridge test only. Off in every product build: a
+/// caller that could name `LocalBindings` could install a permissive policy.
+#[cfg(feature = "test-support")]
+pub use daemon::local_authority;
 pub use daemon::memory;
 pub use daemon::shared_blobs;
 // The workspace ResourceOwner, exported as `admission` is: it awaits the

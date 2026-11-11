@@ -5398,6 +5398,7 @@ dependencies = [
  "koru-store-server",
  "koru-store-sqlite",
  "koru-store-wire",
+ "koru-sync-control",
  "serde_json",
  "tempfile",
  "tokio",
