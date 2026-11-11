@@ -16,6 +16,7 @@ mod policy;
 mod regional;
 mod runtime;
 mod service;
+mod vouch_keys;
 
 pub use capability_keys::TokenCapabilityKeyRing;
 pub use capability_verification::{
@@ -36,6 +37,7 @@ pub use policy::*;
 pub use regional::{CredentialIssuance, REGIONAL_CREDENTIAL_VERSION, RegionalCredentialPolicy};
 pub use runtime::*;
 pub use service::*;
+pub use vouch_keys::DeviceVouchKeyRing;
 
 // This crate's own suite. **Not** `mod tests`: `pub use account::*` already
 // re-exports `account::tests` — the cross-crate test-support API — and a

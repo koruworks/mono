@@ -187,6 +187,17 @@ pub const ENROLLMENT_RATE: RatePolicy = RatePolicy {
     window_millis: 60_000,
 };
 
+/// Asking for a device vouch, per account and device. Issuance is idempotent
+/// per Profile and device, so an honest device asks once per Profile after
+/// signing in; this leaves room for many Profiles and restarts and bounds a
+/// runaway client. Its own purpose string keeps it out of every other
+/// device budget, and it is not a new persisted rate scope.
+pub const DEVICE_VOUCH_RATE: RatePolicy = RatePolicy {
+    scope: RateLimitScope::DeviceOperation,
+    limit: 60,
+    window_millis: 600_000,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnrollmentRateOperation {
     Discovery,
@@ -233,6 +244,11 @@ pub enum RateLimitSubject<'a> {
         session: koru_account_core::AccountSessionId,
     },
     DeviceOperation {
+        identity: koru_account_core::KoruIdentityId,
+        device: koru_account_core::DeviceId,
+    },
+    /// Device vouch issuance, under [`DEVICE_VOUCH_RATE`].
+    DeviceVouch {
         identity: koru_account_core::KoruIdentityId,
         device: koru_account_core::DeviceId,
     },
