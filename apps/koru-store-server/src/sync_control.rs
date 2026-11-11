@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::daemon::local_authority::LocalAuthority;
 use koru_sync_control::{
     CONTROL_FRAME_VERSION, CONTROL_PROTOCOL_VERSION, CONTROL_SERVICE, ControlGreeting,
     ControlHello, ControlHost, RequestFrame, ResponseFrame,
@@ -119,6 +120,7 @@ pub fn start(
     replication: impl Into<ReplicationRuntime>,
     grace: std::time::Duration,
     store: crate::StoreWorkerClient,
+    local: Arc<LocalAuthority>,
 ) -> Result<(), String> {
     let replication = replication.into();
     let endpoint = koru_ipc::Endpoint::for_service_root(CONTROL_SERVICE, channel, root)
@@ -126,9 +128,93 @@ pub fn start(
     let listener = koru_ipc::Listener::bind(endpoint).map_err(|error| error.to_string())?;
     std::thread::Builder::new()
         .name("koru-store-server sync control".into())
-        .spawn(move || serve(listener, host, replication, grace, store))
+        .spawn(move || serve(listener, host, replication, grace, store, local))
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// Begin a control session in the host, then in the local collaboration
+/// fence. The host mutex is released before the fence drains.
+pub(crate) fn open_session(
+    host: &Mutex<ControlHost>,
+    local: &LocalAuthority,
+    hello: &ControlHello,
+) -> bool {
+    let opened = match host.lock() {
+        Ok(mut state) => state.begin_session(hello).is_ok(),
+        Err(_) => false,
+    };
+    if opened {
+        local.begin(hello.session_id);
+    }
+    opened
+}
+
+/// End a control session in the host, then in the local collaboration fence,
+/// which drains and refuses. The fence ends even when the host lock is
+/// poisoned: a session that is gone must never keep authorizing.
+pub(crate) fn close_session(
+    host: &Mutex<ControlHost>,
+    local: &LocalAuthority,
+    session: koru_sync_control::ControlSessionId,
+) {
+    if let Ok(mut state) = host.lock() {
+        state.end_session(session);
+    }
+    local.end(session);
+}
+
+/// One request of an open session, answered exactly as the socket loop
+/// answers it, without the socket: the host validates and answers under its
+/// mutex, the mutex is released, then the runtime action — including the
+/// local fence's revocation for an authorization — runs before the caller
+/// writes the response. `None` is a poisoned host: the session ends.
+pub(crate) fn answer(
+    host: &Mutex<ControlHost>,
+    session: koru_sync_control::ControlSessionId,
+    replication: &ReplicationRuntime,
+    store: &crate::StoreWorkerClient,
+    local: &LocalAuthority,
+    request: koru_sync_control::ControlRequest,
+    frame_bytes: usize,
+) -> Option<koru_sync_control::ControlResponse> {
+    let runtime_action = RuntimeAction::from_request(&request);
+    // **The seven Cloud variants carry a second, tighter cap.** The existing
+    // frame cap bounds the socket; this one bounds a Cloud body, so an
+    // over-large permit page is refused as a message rather than answered.
+    // The already-decoded body is measured, not a re-encoding of it.
+    let mut response = if koru_sync_control::is_cloud_request(&request)
+        && frame_bytes > koru_sync_control::cloud::MAX_CLOUD_CONTROL_FRAME_BYTES
+    {
+        tracing::warn!(
+            request = %request_kind_name(&request),
+            bytes = frame_bytes,
+            "sync control: a Cloud frame is over its 64 KiB cap"
+        );
+        koru_sync_control::ControlResponse::Rejected {
+            code: "cloud_frame_too_large".into(),
+        }
+    } else {
+        // Its own scope: the host mutex (shared with the Cloud driver) is
+        // released before any runtime action, and so before any drain.
+        let mut state = host.lock().ok()?;
+        state.handle(session, request)
+    };
+    if !matches!(
+        response,
+        koru_sync_control::ControlResponse::Rejected { .. }
+    ) {
+        response = runtime_action.apply(replication, store, local, response);
+        // **Nothing is promoted here any more** (D258). B8 raised this
+        // device's seeded `local_only` rows from the account, pairing and
+        // selection evidence these very requests carry; on 2026-09-20 the
+        // maintainers withdrew that and made a person's explicit choice the
+        // only promotion path, so migration 12's rows stay exactly as they are
+        // until somebody answers the Profile prompt. The group commit B8 built
+        // survives — its trigger is now `Store::choose_transport_mode`,
+        // reached from the Manage tab through the local Store route.
+    }
+    Some(response)
 }
 
 fn serve(
@@ -137,6 +223,7 @@ fn serve(
     replication: ReplicationRuntime,
     grace: std::time::Duration,
     store: crate::StoreWorkerClient,
+    local: Arc<LocalAuthority>,
 ) {
     loop {
         let Ok(mut stream) = listener.accept() else {
@@ -172,12 +259,7 @@ fn serve(
         if !matches!(greeting, ControlGreeting::Welcome { .. }) {
             continue;
         }
-        if host
-            .lock()
-            .map_err(|_| ())
-            .and_then(|mut state| state.begin_session(&hello).map_err(|_| ()))
-            .is_err()
-        {
+        if !open_session(&host, &local, &hello) {
             continue;
         }
         // **Reclaim, do not rebuild.** This used to clear — closing every peer
@@ -198,45 +280,18 @@ fn serve(
             let Ok(request) = koru_ipc::frame::decode::<RequestFrame>(&body) else {
                 break;
             };
-            let runtime_action = RuntimeAction::from_request(&request.request);
             let request_kind = request_kind_name(&request.request);
-            // **The seven Cloud variants carry a second, tighter cap.** The
-            // existing frame cap bounds the socket; this one bounds a Cloud
-            // body, so an over-large permit page is refused as a message
-            // rather than answered. The already-decoded body is measured, not
-            // a re-encoding of it.
-            let mut response = if koru_sync_control::is_cloud_request(&request.request)
-                && body.len() > koru_sync_control::cloud::MAX_CLOUD_CONTROL_FRAME_BYTES
-            {
-                tracing::warn!(
-                    request = %request_kind,
-                    bytes = body.len(),
-                    "sync control: a Cloud frame is over its 64 KiB cap"
-                );
-                koru_sync_control::ControlResponse::Rejected {
-                    code: "cloud_frame_too_large".into(),
-                }
-            } else {
-                match host.lock() {
-                    Ok(mut state) => state.handle(hello.session_id, request.request),
-                    Err(_) => break,
-                }
+            let Some(response) = answer(
+                &host,
+                hello.session_id,
+                &replication,
+                &store,
+                &local,
+                request.request,
+                body.len(),
+            ) else {
+                break;
             };
-            if !matches!(
-                response,
-                koru_sync_control::ControlResponse::Rejected { .. }
-            ) {
-                response = runtime_action.apply(&replication, &store, response);
-                // **Nothing is promoted here any more** (D258). B8 raised this
-                // device's seeded `local_only` rows from the account, pairing
-                // and selection evidence these very requests carry; on
-                // 2026-09-20 the maintainers withdrew that and made a person's
-                // explicit choice the only promotion path, so migration 12's
-                // rows stay exactly as they are until somebody answers the
-                // Profile prompt. The group commit B8 built survives — its
-                // trigger is now `Store::choose_transport_mode`, reached from
-                // the Manage tab through the local Store route.
-            }
             let response = ResponseFrame {
                 id: request.id,
                 response,
@@ -272,9 +327,10 @@ fn serve(
                 break;
             }
         }
-        if let Ok(mut state) = host.lock() {
-            state.end_session(hello.session_id);
-        }
+        // The local collaboration fence ends with the session (Q37): its
+        // identity is cleared too, so nothing verifies or authorizes until
+        // the next session's snapshot and identity arrive.
+        close_session(&host, &local, hello.session_id);
         // **The host clears; the data plane is only released.** Host
         // bookkeeping is what a status surface reads, and with no session
         // there is honestly none — but the endpoint, the connections and the
@@ -522,6 +578,7 @@ impl RuntimeAction {
         self,
         runtime: &ReplicationRuntime,
         store: &crate::StoreWorkerClient,
+        local: &LocalAuthority,
         response: koru_sync_control::ControlResponse,
     ) -> koru_sync_control::ControlResponse {
         match self {
@@ -559,7 +616,14 @@ impl RuntimeAction {
                     runtime.provision_endpoint(secret);
                 }
             }
-            Self::Authorize(snapshot) => runtime.replace_authorization(snapshot),
+            Self::Authorize(snapshot) => {
+                // Peers first, then the local collaboration fence. Both
+                // drain what they admitted before `AuthorizationApplied` is
+                // written, so the Agent's acknowledgement means "nothing
+                // admitted under the previous evidence is still running".
+                runtime.replace_authorization(snapshot.clone());
+                local.authorized(&snapshot);
+            }
             Self::Connect(peer) => {
                 if let ReplicationRuntime::Iroh(runtime) = runtime {
                     runtime.connect_peer(peer);
@@ -1086,6 +1150,14 @@ mod tests {
         crate::daemon::test_store_client()
     }
 
+    /// The production fence: these socket tests never reach a
+    /// collaboration effect, and it refuses everything anyway.
+    fn unanchored() -> Arc<LocalAuthority> {
+        Arc::new(LocalAuthority::new(Arc::new(
+            crate::daemon::local_authority::Unanchored,
+        )))
+    }
+
     use super::*;
     use koru_sync_control::{
         ControlRequest, ControlResponse, ControlSessionId, EndpointSecretBytes, RequestFrame,
@@ -1140,6 +1212,7 @@ mod tests {
             replication.clone(),
             std::time::Duration::from_millis(200),
             test_store_client(),
+            unanchored(),
         )
         .unwrap();
         let endpoint =
@@ -1262,6 +1335,7 @@ mod tests {
             replication.clone(),
             grace,
             test_store_client(),
+            unanchored(),
         )
         .unwrap();
         let endpoint =
@@ -1303,6 +1377,7 @@ mod tests {
             replication.clone(),
             std::time::Duration::from_millis(300),
             test_store_client(),
+            unanchored(),
         )
         .unwrap();
         let endpoint =

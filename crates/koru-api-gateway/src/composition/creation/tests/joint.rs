@@ -52,6 +52,7 @@ impl Drop for Release {
 struct Journal {
     repository: Mutex<SqliteTrustRepository>,
     key: DeviceSigningKey,
+    device: DeviceId,
     pause: Mutex<Option<Pause>>,
     last: Mutex<Option<Seal>>,
 }
@@ -59,10 +60,11 @@ impl Journal {
     fn new() -> Arc<Self> {
         let key = DeviceSigningKey::from_secret_bytes([61; 32]);
         let endpoint = ReplicationEndpointSecret::from_secret_bytes([62; 32]);
+        let device = DeviceId::new();
         let mut repository = SqliteTrustRepository::in_memory().unwrap();
         repository
             .initialize(&DeviceDescriptorV1::new(
-                DeviceId::new(),
+                device,
                 "Joint fixture".into(),
                 &key,
                 endpoint.endpoint_id(),
@@ -72,6 +74,7 @@ impl Journal {
         Arc::new(Self {
             repository: Mutex::new(repository),
             key,
+            device,
             pause: Mutex::new(None),
             last: Mutex::new(None),
         })
@@ -393,4 +396,71 @@ async fn actual_link_retirement_after_preparation_refuses_then_fresh_link_finish
     );
     assert_eq!(seal(&catalog, created.id), original);
     assert_eq!(events.0.load(Ordering::SeqCst), 1);
+}
+
+/// The Store's local collaboration fence over the real bridge and the real
+/// trust journal (collaboration local-authority brief, Slice A test 5): the
+/// identity it installs for a session naming this device is exactly the
+/// journal's `creation_issuer()`, signatures by the journal's own key verify,
+/// the production verdict still refuses current authority, and once the
+/// `Link` is closed the next session gets no identity at all.
+#[tokio::test]
+async fn local_fence_installs_the_bridge_issuer_and_none_after_the_link_closes() {
+    use koru_device::collaboration::{TrustedBindings, Verified};
+    use koru_store_core::collaboration::{Actor, Authority, BindingEvidenceId};
+    use koru_store_server::local_authority::{LocalAuthority, Unanchored};
+    use koru_sync_control::{AuthorizationSnapshot, ControlSessionId};
+    let journal = Journal::new();
+    let issuer = Arc::new(IssuerHandle::new(journal.clone()));
+    let (_agent, gateway) = links(&issuer);
+    let creation = composition(true, Some(gateway.clone()));
+    let local = Arc::new(LocalAuthority::new(Arc::new(Unanchored)));
+    let snapshot = |session| AuthorizationSnapshot {
+        evidence_fingerprint: [1; 32],
+        session_id: session,
+        sequence: 1,
+        local_device: journal.device,
+        peers: vec![],
+        local_build: None,
+    };
+    let first = ControlSessionId::new();
+    local.begin(first);
+    local.authorized(&snapshot(first));
+    within(local.refresh_identity(&creation)).await;
+    let expected = journal
+        .repository
+        .lock()
+        .unwrap()
+        .creation_issuer()
+        .unwrap();
+    assert_eq!(local.identity(), Some(expected));
+
+    let actor = Actor {
+        profile: ProfileId::new(),
+        device: *journal.device.as_uuid().as_bytes(),
+        binding: BindingEvidenceId([3; 32]),
+    };
+    let workspace = WorkspaceId::new();
+    let message = b"signed by this device's own key".to_vec();
+    let signature = journal.key.sign_message(&message).as_bytes().to_vec();
+    let authority = Verified(local.clone());
+    authority
+        .verify_history(workspace, &actor, &message, &signature)
+        .unwrap();
+    // Unanchored: an installed identity is not a bound actor.
+    assert!(local.check_current(workspace, &actor).is_err());
+
+    gateway.close();
+    local.end(first);
+    assert!(local.identity().is_none());
+    let second = ControlSessionId::new();
+    local.begin(second);
+    local.authorized(&snapshot(second));
+    within(local.refresh_identity(&creation)).await;
+    assert!(local.identity().is_none());
+    assert!(
+        authority
+            .verify_history(workspace, &actor, &message, &signature)
+            .is_err()
+    );
 }

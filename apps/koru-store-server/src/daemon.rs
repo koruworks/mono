@@ -46,6 +46,7 @@ pub mod blob_sync;
 pub mod cloud_driver;
 pub mod cloud_sync;
 mod dispatch;
+pub mod local_authority;
 pub mod workspace_admission;
 
 #[cfg(test)]
@@ -1124,6 +1125,10 @@ async fn run(
             state.set_catalog_event_sink(Arc::new(crate::events_feed::CatalogEvents::new(events)));
     }
     tracing::info!("store startup: backup service ready");
+    // The local collaboration fence, before any control session can begin.
+    // It authorizes no actor (Q37); every collaboration command runs under it
+    // and is revoked by the Agent's control publications below.
+    let local_authority = local_authority::install(&state);
     let mut peer_hydration: Option<Arc<dyn koru_store_api::state::BlobHydrationService>> = None;
     // Filled once the read model opens, below. The Cloud acceptor has to exist
     // before the first bridged session can arrive and the engine cannot exist
@@ -1162,6 +1167,7 @@ async fn run(
             replication.clone(),
             SYNC_SESSION_GRACE,
             store_client.clone(),
+            Arc::clone(&local_authority),
         )
         .map_err(|error| Error::new(Code::StorageFailed, format!("sync control: {error}")))?;
         Some(crate::sync_control::ReplicationRuntime::Iroh(replication))
@@ -1190,6 +1196,7 @@ async fn run(
             crate::sync_control::ReplicationRuntime::Session(replication.clone()),
             SYNC_SESSION_GRACE,
             store_client.clone(),
+            Arc::clone(&local_authority),
         )
         .map_err(|error| Error::new(Code::StorageFailed, format!("sync control: {error}")))?;
         // The Cloud owner is installed before the first bridged session can

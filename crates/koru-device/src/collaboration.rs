@@ -28,6 +28,7 @@ pub trait TrustedBindings {
     ) -> Result<()>;
 }
 
+/// Borrowing adapter, for callers that hold the bindings themselves.
 pub struct Verifier<'a> {
     pub bindings: &'a dyn TrustedBindings,
 }
@@ -40,17 +41,7 @@ impl Authority for Verifier<'_> {
         message: &[u8],
         signature: &[u8],
     ) -> Result<()> {
-        let bytes: [u8; 64] = signature
-            .try_into()
-            .map_err(|_| Error::bare(Code::Forbidden))?;
-        if !self
-            .bindings
-            .historical_key(workspace, actor)?
-            .verify_message(message, SignatureBytes::from_bytes(bytes))
-        {
-            return Err(Error::bare(Code::Forbidden));
-        }
-        Ok(())
+        verify_history(self.bindings, workspace, actor, message, signature)
     }
     fn check_current(&self, workspace: WorkspaceId, actor: &Actor) -> Result<()> {
         self.bindings.check_current(workspace, actor)
@@ -66,6 +57,59 @@ impl Authority for Verifier<'_> {
     ) -> Result<()> {
         self.bindings.with_current(workspace, actor, effect)
     }
+}
+
+/// Owning adapter, for a host that installs the authority once and shares it
+/// (`Arc<dyn Authority + Send + Sync>`): [`Verifier`] borrows, so it cannot be
+/// stored. Same logic, through the same private function.
+pub struct Verified<B: TrustedBindings + Send + Sync>(pub std::sync::Arc<B>);
+
+impl<B: TrustedBindings + Send + Sync> Authority for Verified<B> {
+    fn verify_history(
+        &self,
+        workspace: WorkspaceId,
+        actor: &Actor,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<()> {
+        verify_history(self.0.as_ref(), workspace, actor, message, signature)
+    }
+    fn check_current(&self, workspace: WorkspaceId, actor: &Actor) -> Result<()> {
+        self.0.check_current(workspace, actor)
+    }
+    fn check_activation(&self, basis: &ActivationBasis) -> Result<()> {
+        self.0.check_activation(basis)
+    }
+    fn with_current(
+        &self,
+        workspace: WorkspaceId,
+        actor: &Actor,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.0.with_current(workspace, actor, effect)
+    }
+}
+
+/// The one Ed25519 check both adapters run: the retained historical key for
+/// this exact actor must verify these exact bytes. A malformed signature, an
+/// unknown actor and a wrong key all refuse alike.
+fn verify_history(
+    bindings: &dyn TrustedBindings,
+    workspace: WorkspaceId,
+    actor: &Actor,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<()> {
+    let bytes: [u8; 64] = signature
+        .try_into()
+        .map_err(|_| Error::bare(Code::Forbidden))?;
+    if !bindings
+        .historical_key(workspace, actor)?
+        .verify_message(message, SignatureBytes::from_bytes(bytes))
+    {
+        return Err(Error::bare(Code::Forbidden));
+    }
+    Ok(())
 }
 
 pub fn sign_genesis(
