@@ -2,8 +2,14 @@
 
 //! Checks the Koru account's statement that a device speaks for a Profile,
 //! and the service's withdrawal of one, against a trust root the host hands
-//! in. The bytes are [`koru_store_core::profile_units::vouch`]'s; the design is
-//! `docs/features/collaboration/notes/device-vouch.execution.md`.
+//! in. The bytes are [`koru_store_core::profile_units::vouch`]'s.
+//!
+//! **A verified statement authorizes nothing by itself.** The hosted service
+//! attaches any ProfileId nobody has attached yet to whichever account asks
+//! first, and ProfileIds are visible to coworkers, so an account can obtain a
+//! perfectly valid statement for a Profile it never held. Accept one only for
+//! a ProfileId whose membership already pins the account-anchored kind; a
+//! Profile known as device-anchored must refuse it.
 //!
 //! - **No account and no network.** The keys come from the build, the way the
 //!   update-signing key does. The copy a service may publish is never trusted
@@ -34,19 +40,21 @@ pub const MAX_VOUCH_KEYS: usize = 16;
 /// Longest configuration text [`VouchKeys::parse`] reads.
 pub const MAX_VOUCH_KEYS_TEXT_BYTES: usize = 4096;
 
-/// The service keys this build checks statements against.
+/// The service keys this build checks statements against: none, or a set of
+/// trusted keys (current and retired — a retired key stays, because
+/// statements do not expire) and distrusted keys (compromised: statements
+/// refused, withdrawals accepted).
 ///
-/// Build it with [`VouchKeys::parse`]. `Set` is public so a host or a test can
-/// name keys directly; a key in both sets is treated as distrusted.
+/// Its contents are private: [`VouchKeys::parse`] is the only way to obtain a
+/// value that trusts anything, so every key in one has passed its checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum VouchKeys {
-    /// No key was configured: every check answers [`VouchError::NoServiceKey`].
+pub struct VouchKeys(Keys);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Keys {
     Unconfigured,
     Set {
-        /// Current and retired keys. A retired key stays here, because
-        /// statements do not expire.
         trusted: BTreeSet<[u8; 32]>,
-        /// Compromised keys: statements refused, withdrawals accepted.
         distrusted: BTreeSet<[u8; 32]>,
     },
 }
@@ -91,12 +99,23 @@ struct KeysText {
 }
 
 impl VouchKeys {
+    /// No key configured: every check answers [`VouchError::NoServiceKey`].
+    pub const fn unconfigured() -> Self {
+        Self(Keys::Unconfigured)
+    }
+
+    pub fn is_configured(&self) -> bool {
+        self.0 != Keys::Unconfigured
+    }
+
     /// Reads `{"trusted": ["<hex>", …], "distrusted": ["<hex>", …]}`, each key
     /// 64 lowercase hex characters. `distrusted` may be omitted. The empty
     /// string means no key is configured; anything else must be valid.
+    /// Every key must be a canonically encoded Ed25519 point of the prime-order
+    /// subgroup: small-order, torsioned and non-canonical encodings are refused.
     pub fn parse(text: &str) -> Result<Self, VouchKeysError> {
         if text.is_empty() {
-            return Ok(Self::Unconfigured);
+            return Ok(Self::unconfigured());
         }
         if text.len() > MAX_VOUCH_KEYS_TEXT_BYTES {
             return Err(VouchKeysError::Malformed);
@@ -113,20 +132,30 @@ impl VouchKeys {
         if !trusted.is_disjoint(&distrusted) {
             return Err(VouchKeysError::TrustedAndDistrusted);
         }
-        Ok(Self::Set {
+        Ok(Self(Keys::Set {
             trusted,
             distrusted,
-        })
+        }))
     }
 
-    /// `Ok(true)` for a distrusted key, `Ok(false)` for a trusted one.
+    /// `Ok(true)` for a distrusted key, `Ok(false)` for a trusted one. A key
+    /// in both sets (which `parse` refuses) counts as distrusted.
     fn standing(&self, key: &[u8; 32]) -> Result<bool, VouchError> {
-        match self {
-            Self::Unconfigured => Err(VouchError::NoServiceKey),
-            Self::Set { distrusted, .. } if distrusted.contains(key) => Ok(true),
-            Self::Set { trusted, .. } if trusted.contains(key) => Ok(false),
-            Self::Set { .. } => Err(VouchError::UnknownKey),
+        match &self.0 {
+            Keys::Unconfigured => Err(VouchError::NoServiceKey),
+            Keys::Set { distrusted, .. } if distrusted.contains(key) => Ok(true),
+            Keys::Set { trusted, .. } if trusted.contains(key) => Ok(false),
+            Keys::Set { .. } => Err(VouchError::UnknownKey),
         }
+    }
+
+    /// For this crate's tests only: a set with keys `parse` would refuse.
+    #[cfg(test)]
+    fn unchecked(trusted: &[[u8; 32]], distrusted: &[[u8; 32]]) -> Self {
+        Self(Keys::Set {
+            trusted: trusted.iter().copied().collect(),
+            distrusted: distrusted.iter().copied().collect(),
+        })
     }
 }
 
@@ -150,7 +179,10 @@ fn parse_key(text: &str) -> Result<[u8; 32], VouchKeysError> {
         key[index] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
     }
     let verifying = VerifyingKey::from_bytes(&key).map_err(|_| VouchKeysError::InvalidKey)?;
-    if verifying.is_weak() {
+    let point = verifying.to_edwards();
+    // Small order (weak), a torsion component, or an encoding that is not the
+    // point's one canonical form: none of these is a key a service generated.
+    if verifying.is_weak() || !point.is_torsion_free() || point.compress().to_bytes() != key {
         return Err(VouchKeysError::InvalidKey);
     }
     Ok(key)
@@ -198,6 +230,13 @@ impl std::error::Error for VouchError {}
 
 /// A statement whose signature verified under a trusted key. Only
 /// [`verify_vouch`] makes one.
+///
+/// It proves the Koru account service said "this device speaks for this
+/// ProfileId" — **not** that the account ever held that Profile. The service
+/// attaches an unattached ProfileId first come, first served, so someone who
+/// has seen a peer-to-peer person's ProfileId can attach it and be vouched for
+/// it. Accept a statement only for a ProfileId whose membership already pins
+/// the account-anchored kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerifiedVouch {
     record: DeviceVouchV1,
@@ -276,8 +315,11 @@ impl VerifiedWithdrawal {
 /// Accepts a statement only when keys are configured, the bytes decode as
 /// exactly one `DeviceVouchV1`, the signer is a trusted key that is not
 /// distrusted, and the signature verifies strictly over bytes `0..173`.
+///
+/// Verification alone authorizes nothing: see [`VerifiedVouch`] for why the
+/// caller must also hold a membership that pins the account-anchored kind.
 pub fn verify_vouch(keys: &VouchKeys, bytes: &[u8]) -> Result<VerifiedVouch, VouchError> {
-    if *keys == VouchKeys::Unconfigured {
+    if !keys.is_configured() {
         return Err(VouchError::NoServiceKey);
     }
     let record = DeviceVouchV1::decode(bytes).map_err(|_| VouchError::Malformed)?;
@@ -299,7 +341,7 @@ pub fn verify_vouch(keys: &VouchKeys, bytes: &[u8]) -> Result<VerifiedVouch, Vou
 /// one `DeviceVouchWithdrawalV1`, the signer is trusted **or distrusted**, and
 /// the signature verifies strictly over bytes `0..201`.
 pub fn verify_withdrawal(keys: &VouchKeys, bytes: &[u8]) -> Result<VerifiedWithdrawal, VouchError> {
-    if *keys == VouchKeys::Unconfigured {
+    if !keys.is_configured() {
         return Err(VouchError::NoServiceKey);
     }
     let record = DeviceVouchWithdrawalV1::decode(bytes).map_err(|_| VouchError::Malformed)?;

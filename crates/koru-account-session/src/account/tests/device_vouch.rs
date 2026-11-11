@@ -7,7 +7,7 @@
 use super::*;
 use crate::DeviceVouchKeyRing;
 use ed25519_dalek::SigningKey;
-use koru_device::vouch::{VouchError, verify_vouch, verify_withdrawal};
+use koru_device::vouch::{VouchError, VouchKeys, verify_vouch, verify_withdrawal};
 
 const NOW: i64 = 1_700_000_000_000;
 
@@ -120,6 +120,11 @@ impl Fixture {
         fixture
     }
 
+    /// What the builds carry: the service verifies against this.
+    fn trust_root(&self) -> VouchKeys {
+        VouchKeys::parse(&self.ring.trust_root_json()).unwrap()
+    }
+
     fn caller(&self) -> DeviceVouchCaller {
         DeviceVouchCaller {
             koru_identity_id: self.identity,
@@ -206,7 +211,7 @@ fn issue_is_idempotent_per_profile_and_device_and_answers_identical_bytes() {
         DeviceVouchIssue::Issued(statement) => statement,
         other => panic!("unexpected {other:?}"),
     };
-    let verified = verify_vouch(&fixture.ring.vouch_keys(), &first.encode().unwrap()).unwrap();
+    let verified = verify_vouch(&fixture.trust_root(), &first.encode().unwrap()).unwrap();
     assert_eq!(verified.profile(), fixture.profile);
     assert_eq!(
         verified.device().device,
@@ -271,7 +276,7 @@ fn issue_after_withdrawal_gets_a_new_id_and_the_old_stays_withdrawn() {
     // Sealing: the service signs the decision and the first seal is kept.
     let sealed = fixture.seal_all();
     assert_eq!(sealed.len(), 1);
-    let keys = fixture.ring.vouch_keys();
+    let keys = fixture.trust_root();
     let withdrawal = verify_withdrawal(&keys, &sealed[0].encode().unwrap()).unwrap();
     let old_verified = verify_vouch(&keys, &old.encode().unwrap()).unwrap();
     let new_verified = verify_vouch(&keys, &new.encode().unwrap()).unwrap();
@@ -403,7 +408,7 @@ fn revoking_the_device_withdraws_its_statements_and_stops_issue() {
         Err(DeviceVouchRepositoryError::PermissionDenied)
     );
     let sealed = fixture.seal_all();
-    let keys = fixture.ring.vouch_keys();
+    let keys = fixture.trust_root();
     let verified = verify_vouch(&keys, &statement.encode().unwrap()).unwrap();
     assert_eq!(
         verified.verify_withdrawal(&keys, &sealed[0].encode().unwrap()),
@@ -467,7 +472,7 @@ fn account_erasure_withdraws_and_the_withdrawals_outlive_the_account() {
         assert!(state.used_vouch_ids.contains(&statement.statement_id));
     }
     let sealed = fixture.seal_all();
-    let keys = fixture.ring.vouch_keys();
+    let keys = fixture.trust_root();
     let withdrawal = verify_withdrawal(&keys, &sealed[0].encode().unwrap()).unwrap();
     assert_eq!(withdrawal.reason(), WithdrawalReason::AccountErased);
 }
@@ -586,7 +591,7 @@ fn a_commit_must_name_the_registered_device_exactly() {
         .sign_vouch(DeviceVouchId([1; 16]), profile_id, device, NOW)
         .unwrap();
     assert_eq!(
-        verify_vouch(&fixture.ring.vouch_keys(), &statement.encode().unwrap()),
+        verify_vouch(&fixture.trust_root(), &statement.encode().unwrap()),
         Err(VouchError::UnknownKey)
     );
 }

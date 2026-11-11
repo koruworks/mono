@@ -17,11 +17,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use koru_account_core::{CryptoError, ProfileId};
 use koru_device::vouch::{
-    DeviceVouchId, DeviceVouchV1, DeviceVouchWithdrawalId, DeviceVouchWithdrawalV1, VouchKeys,
-    VouchedDevice, WithdrawalReason,
+    DeviceVouchId, DeviceVouchV1, DeviceVouchWithdrawalId, DeviceVouchWithdrawalV1, VouchedDevice,
+    WithdrawalReason,
 };
 
 use crate::Ed25519KeyRing;
@@ -72,13 +72,18 @@ impl DeviceVouchKeyRing {
             .collect()
     }
 
-    /// The trust root that accepts exactly this ring's keys, for tests and for
-    /// a service checking its own output.
-    pub fn vouch_keys(&self) -> VouchKeys {
-        VouchKeys::Set {
-            trusted: self.public_keys(),
-            distrusted: BTreeSet::new(),
-        }
+    /// This ring's keys as the text [`koru_device::vouch::VouchKeys::parse`]
+    /// reads, for packaging a build's trust root and for tests. The service
+    /// must check what it stores against the trust root the builds actually
+    /// carry, not against this: a ring holding a key the builds do not trust
+    /// would otherwise store statements every client refuses.
+    pub fn trust_root_json(&self) -> String {
+        let keys: Vec<String> = self
+            .public_keys()
+            .iter()
+            .map(|key| key.iter().map(|byte| format!("{byte:02x}")).collect())
+            .collect();
+        serde_json::json!({ "trusted": keys }).to_string()
     }
 
     /// Signs "this device speaks for this Profile" with the active key. The
@@ -103,6 +108,7 @@ impl DeviceVouchKeyRing {
             .signing_bytes()
             .map_err(|_| CryptoError::InvalidInput)?;
         record.signature = self.0.sign_raw(&signed)?;
+        check_own_signature(&record.signer, &signed, &record.signature)?;
         Ok(record)
     }
 
@@ -130,8 +136,22 @@ impl DeviceVouchKeyRing {
             .signing_bytes()
             .map_err(|_| CryptoError::InvalidInput)?;
         record.signature = self.0.sign_raw(&signed)?;
+        check_own_signature(&record.signer, &signed, &record.signature)?;
         Ok(record)
     }
+}
+
+/// Nothing leaves the ring that a verifier would refuse for its signature:
+/// the record is checked with `verify_strict` exactly as a client checks it.
+/// Whether the builds trust the key is the service's separate check.
+fn check_own_signature(
+    signer: &[u8; 32],
+    signed: &[u8],
+    signature: &[u8; 64],
+) -> Result<(), CryptoError> {
+    VerifyingKey::from_bytes(signer)
+        .and_then(|key| key.verify_strict(signed, &Signature::from_bytes(signature)))
+        .map_err(|_| CryptoError::VerificationFailed)
 }
 
 fn distinct_public_keys(ring: &Ed25519KeyRing) -> Result<(), CryptoError> {

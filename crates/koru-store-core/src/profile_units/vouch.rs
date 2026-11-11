@@ -6,9 +6,13 @@
 //!
 //! **This is a frozen format.** Once a record has been issued its bytes cannot
 //! change, because statements do not expire and a binding proof embeds them.
-//! The layouts are in `docs/features/collaboration/notes/device-vouch.execution.md`
-//! ("The statement"); the expected bytes of a known input are frozen in
-//! `koru-device`'s vouch tests.
+//! The two layouts are the tables on [`DeviceVouchV1`] and
+//! [`DeviceVouchWithdrawalV1`]; the expected bytes of a known input are frozen
+//! in `koru-device`'s vouch tests.
+//!
+//! The issuer rounds a statement's issue time down to the start of its UTC
+//! day, so the record does not tell coworkers the moment of a sign-in; a
+//! reader must not assume more precision. Withdrawal times are exact.
 //!
 //! This module is only the codec. It holds no cryptography: `koru-device`'s
 //! `vouch` module checks the signature with `verify_strict` against keys the
@@ -91,6 +95,8 @@ pub enum WithdrawalReason {
     OwnerWithdrew = 1,
     DeviceRevoked = 2,
     ProfileDeleted = 3,
+    /// Reserved: no write records it yet. The byte stays assigned so a later
+    /// write can use it without a format change, and it decodes today.
     ProfileLeftCloud = 4,
     AccountErased = 5,
     /// Informational: the signing key was distrusted and the service withdrew

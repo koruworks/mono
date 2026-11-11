@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use std::collections::BTreeSet;
-
 use ed25519_dalek::{Signer as _, SigningKey, Verifier as _};
 use koru_store_core::ProfileId;
 
@@ -105,10 +103,7 @@ fn resign(mut bytes: Vec<u8>, key: &SigningKey) -> Vec<u8> {
 }
 
 fn trusting(keys: &[[u8; 32]]) -> VouchKeys {
-    VouchKeys::Set {
-        trusted: keys.iter().copied().collect(),
-        distrusted: BTreeSet::new(),
-    }
+    VouchKeys::unchecked(keys, &[])
 }
 
 fn keys() -> VouchKeys {
@@ -374,10 +369,10 @@ fn a_signer_outside_the_trusted_set_is_an_unknown_key() {
 
 #[test]
 fn a_distrusted_key_loses_its_statements_but_keeps_its_withdrawals() {
-    let distrusted = VouchKeys::Set {
-        trusted: BTreeSet::new(),
-        distrusted: [public(&service())].into(),
-    };
+    let distrusted = VouchKeys::parse(&format!(
+        r#"{{"trusted":[],"distrusted":["{SERVICE_PUBLIC_HEX}"]}}"#
+    ))
+    .unwrap();
     assert_eq!(
         verify_vouch(&distrusted, &hex(VOUCH_HEX)),
         Err(VouchError::DistrustedKey)
@@ -385,10 +380,8 @@ fn a_distrusted_key_loses_its_statements_but_keeps_its_withdrawals() {
     let withdrawal = verify_withdrawal(&distrusted, &hex(WITHDRAWAL_HEX)).unwrap();
     assert_eq!(withdrawal.statement_id(), DeviceVouchId([0x01; 16]));
     // Listed in both is distrusted.
-    let both = VouchKeys::Set {
-        trusted: [public(&service())].into(),
-        distrusted: [public(&service())].into(),
-    };
+    // Only reachable without `parse`, which refuses it.
+    let both = VouchKeys::unchecked(&[public(&service())], &[public(&service())]);
     assert_eq!(
         verify_vouch(&both, &hex(VOUCH_HEX)),
         Err(VouchError::DistrustedKey)
@@ -420,15 +413,17 @@ fn with_no_key_configured_nothing_is_accepted() {
         vec![0; DEVICE_VOUCH_WITHDRAWAL_BYTES],
     ] {
         assert_eq!(
-            verify_vouch(&VouchKeys::Unconfigured, &bytes),
+            verify_vouch(&VouchKeys::unconfigured(), &bytes),
             Err(VouchError::NoServiceKey)
         );
         assert_eq!(
-            verify_withdrawal(&VouchKeys::Unconfigured, &bytes),
+            verify_withdrawal(&VouchKeys::unconfigured(), &bytes),
             Err(VouchError::NoServiceKey)
         );
     }
-    assert_eq!(VouchKeys::parse(""), Ok(VouchKeys::Unconfigured));
+    assert_eq!(VouchKeys::parse(""), Ok(VouchKeys::unconfigured()));
+    assert!(!VouchKeys::unconfigured().is_configured());
+    assert!(keys().is_configured());
 }
 
 #[test]
@@ -524,20 +519,11 @@ fn parse_reads_trusted_and_distrusted_keys() {
     );
     let parsed = VouchKeys::parse(&text).unwrap();
     let key = |seed: u8| public(&SigningKey::from_bytes(&[seed; 32]));
-    assert_eq!(
-        parsed,
-        VouchKeys::Set {
-            trusted: [key(1), key(2)].into(),
-            distrusted: [key(3)].into(),
-        }
-    );
+    assert_eq!(parsed, VouchKeys::unchecked(&[key(1), key(2)], &[key(3)]));
     let text = format!(r#"{{"trusted":["{}"]}}"#, key_hex(1));
     assert_eq!(
         VouchKeys::parse(&text).unwrap(),
-        VouchKeys::Set {
-            trusted: [key(1)].into(),
-            distrusted: BTreeSet::new(),
-        }
+        VouchKeys::unchecked(&[key(1)], &[])
     );
     let text = format!(r#"{{"trusted":[],"distrusted":["{}"]}}"#, key_hex(1));
     assert!(VouchKeys::parse(&text).is_ok());
@@ -641,4 +627,60 @@ fn parse_refuses_malformed_ambiguous_and_oversized_configuration() {
         " ".repeat(MAX_VOUCH_KEYS_TEXT_BYTES)
     );
     assert_eq!(VouchKeys::parse(&long), Err(VouchKeysError::Malformed));
+}
+
+fn trusted_text(key: &[u8; 32]) -> String {
+    format!(r#"{{"trusted":["{}"]}}"#, to_hex(key))
+}
+
+#[test]
+fn parse_refuses_torsioned_and_non_canonical_keys() {
+    // A real key plus the point of order two, (0, -1): not small order, so
+    // `is_weak` passes it, but it has a torsion component.
+    let real = SigningKey::from_bytes(&[0x11; 32]).verifying_key();
+    let mut order_two = [0xffu8; 32];
+    order_two[0] = 0xec;
+    order_two[31] = 0x7f;
+    let order_two = VerifyingKey::from_bytes(&order_two).unwrap();
+    assert!(order_two.is_weak());
+    let torsioned = (real.to_edwards() + order_two.to_edwards())
+        .compress()
+        .to_bytes();
+    let torsioned_key = VerifyingKey::from_bytes(&torsioned).unwrap();
+    assert!(
+        !torsioned_key.is_weak(),
+        "only the torsion check refuses it"
+    );
+    assert!(!torsioned_key.to_edwards().is_torsion_free());
+    assert_eq!(
+        VouchKeys::parse(&trusted_text(&torsioned)),
+        Err(VouchKeysError::InvalidKey)
+    );
+    assert!(VouchKeys::parse(&trusted_text(&real.to_bytes())).is_ok());
+
+    // Non-canonical encodings: y + p for a small y still fits in 255 bits and
+    // decompresses to the same point as y. Computed independently (Python
+    // field arithmetic): every such point with y < 19 is either small order
+    // or torsioned, so the canonical check cannot be isolated from the other
+    // two by a test; it is checked here as part of the refusal and kept as
+    // defence in depth.
+    let mut found = 0;
+    for y in 0u8..19 {
+        for sign in [0u8, 0x80] {
+            let mut encoding = [0xffu8; 32];
+            encoding[0] = 0xed + y;
+            encoding[31] = 0x7f | sign;
+            let Ok(key) = VerifyingKey::from_bytes(&encoding) else {
+                continue;
+            };
+            found += 1;
+            assert_ne!(key.to_edwards().compress().to_bytes(), encoding);
+            assert_eq!(
+                VouchKeys::parse(&trusted_text(&encoding)),
+                Err(VouchKeysError::InvalidKey),
+                "y = p + {y}, sign {sign}"
+            );
+        }
+    }
+    assert!(found > 0, "dalek decompresses some non-canonical encodings");
 }

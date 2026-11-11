@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
-use koru_device::vouch::{VouchError, verify_vouch, verify_withdrawal};
+use koru_device::vouch::{VouchError, VouchKeys, verify_vouch, verify_withdrawal};
 
 /// The frozen vectors of `koru-device`'s vouch tests, for the brief's inputs
 /// (service seed `[0x11; 32]`). Copied rather than shared, so the ring is
@@ -17,6 +17,10 @@ fn to_hex(bytes: &[u8]) -> String {
 
 fn key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
+}
+
+fn trust_root(ring: &DeviceVouchKeyRing) -> VouchKeys {
+    VouchKeys::parse(&ring.trust_root_json()).unwrap()
 }
 
 fn ring() -> DeviceVouchKeyRing {
@@ -65,7 +69,11 @@ fn ring_output_is_the_frozen_vector_and_verifies() {
 
     // The trust root a build would compile in, written as its text.
     let keys = VouchKeys::parse(&format!(r#"{{"trusted":["{SERVICE_PUBLIC_HEX}"]}}"#)).unwrap();
-    assert_eq!(keys, ring.vouch_keys());
+    assert_eq!(keys, trust_root(&ring));
+    assert_eq!(
+        ring.trust_root_json(),
+        format!(r#"{{"trusted":["{SERVICE_PUBLIC_HEX}"]}}"#)
+    );
     let verified = verify_vouch(&keys, &vouch_bytes).unwrap();
     assert_eq!(*verified.record(), vouch);
     let withdrawn = verify_withdrawal(&keys, &withdrawal_bytes).unwrap();
@@ -103,7 +111,7 @@ fn a_rotated_ring_signs_with_the_active_key_and_lists_every_key() {
         rotated.verification_keys().keys().collect::<Vec<_>>(),
         ["vouch-0", "vouch-1", "vouch-2"]
     );
-    let keys = rotated.vouch_keys();
+    let keys = trust_root(&rotated);
     // A statement from before the rotation still verifies; new ones name the
     // new key; the new key may withdraw what the old one signed.
     let old_verified = verify_vouch(&keys, &old_statement.encode().unwrap()).unwrap();
@@ -122,7 +130,7 @@ fn a_rotated_ring_signs_with_the_active_key_and_lists_every_key() {
     assert!(old_verified.is_withdrawn_by(&withdrawn));
     // The old ring alone does not know the new key.
     assert_eq!(
-        verify_vouch(&old.vouch_keys(), &fresh.encode().unwrap()),
+        verify_vouch(&trust_root(&old), &fresh.encode().unwrap()),
         Err(VouchError::UnknownKey)
     );
 }

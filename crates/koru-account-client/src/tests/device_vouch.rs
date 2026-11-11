@@ -3,8 +3,8 @@
 use super::*;
 use koru_account_session::DeviceVouchKeyRing;
 use koru_device::vouch::{
-    DeviceVouchId, DeviceVouchV1, DeviceVouchWithdrawalId, VouchedDevice, WithdrawalReason,
-    verify_vouch, verify_withdrawal,
+    DeviceVouchId, DeviceVouchV1, DeviceVouchWithdrawalId, VouchKeys, VouchedDevice,
+    WithdrawalReason, verify_vouch, verify_withdrawal,
 };
 
 const AT: i64 = 1_700_000_000_000;
@@ -15,6 +15,10 @@ fn ring() -> DeviceVouchKeyRing {
         [("vouch".into(), SigningKey::from_bytes(&[0x11; 32]))],
     )
     .unwrap()
+}
+
+fn trust_root() -> VouchKeys {
+    VouchKeys::parse(&ring().trust_root_json()).unwrap()
 }
 
 fn profile() -> ProfileId {
@@ -84,7 +88,7 @@ fn issue_posts_an_empty_versioned_body_for_the_profile_and_decodes_the_statement
         )
         .unwrap();
     assert_eq!(answer, response);
-    let verified = verify_vouch(&ring().vouch_keys(), &answer.statement.to_bytes()).unwrap();
+    let verified = verify_vouch(&trust_root(), &answer.statement.to_bytes()).unwrap();
     assert_eq!(*verified.record(), statement);
     let requests = transport.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
@@ -140,8 +144,7 @@ fn listing_gets_the_profile_path_and_refuses_a_foreign_record() {
         .device_vouches(profile(), &AccountAuthorization::Bearer(&token))
         .unwrap();
     assert_eq!(answer, response);
-    let withdrawal =
-        verify_withdrawal(&ring().vouch_keys(), &answer.withdrawals[0].to_bytes()).unwrap();
+    let withdrawal = verify_withdrawal(&trust_root(), &answer.withdrawals[0].to_bytes()).unwrap();
     assert_eq!(withdrawal.statement_id(), statement.statement_id);
     let requests = transport.requests.lock().unwrap();
     assert_eq!(requests[0].method, HttpMethod::Get);
