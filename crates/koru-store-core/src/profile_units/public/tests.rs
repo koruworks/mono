@@ -73,8 +73,7 @@ fn poke(identity: &IdentityManifest, key: &str, value: impl Into<loro::LoroValue
 fn welcome_identity_projects_exactly_the_person_name_and_color() {
     let profile = full_profile();
     let identity = welcome(&profile, " Ana ");
-    let mut reference = binding::tests::reference();
-    reference.profile = profile.id;
+    let reference = binding::tests::reference_for(profile.id);
     identity.retain_binding_reference(&reference).unwrap();
 
     // Exhaustive on purpose: a new field fails to compile here, so widening
@@ -104,8 +103,7 @@ fn no_private_field_reaches_the_complete_value() {
     .with_appearance(None, Some("color:teal"));
     bare.id = full.id;
     let with_everything = welcome(&full, "Ana");
-    let mut reference = binding::tests::reference();
-    reference.profile = full.id;
+    let reference = binding::tests::reference_for(full.id);
     with_everything
         .retain_binding_reference(&reference)
         .unwrap();
@@ -215,8 +213,7 @@ fn a_shallow_name_only_legacy_unit_is_ready() {
     shallow.set_collaboration_display_name("Ana").unwrap();
     let reopened = IdentityManifest::from_snapshot(&shallow.export_snapshot().unwrap()).unwrap();
     // Binding history is unreadable in this unit; the projection never asks.
-    let mut reference = binding::tests::reference();
-    reference.profile = reopened.unit().profile();
+    let reference = binding::tests::reference_for(reopened.unit().profile());
     assert_eq!(
         reopened
             .binding_reference(reference.id().unwrap())

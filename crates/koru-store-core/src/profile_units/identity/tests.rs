@@ -85,8 +85,7 @@ fn concurrent_own_device_names_converge_without_changing_participant_id() {
 #[test]
 fn binding_claims_are_append_only_even_when_bad_history_loses_or_is_restored() {
     let identity = identity();
-    let mut reference = binding::tests::reference();
-    reference.profile = identity.profile().unwrap().id;
+    let reference = binding::tests::reference_for(identity.profile().unwrap().id);
     let evidence = identity.retain_binding_reference(&reference).unwrap();
     let version = identity.version();
     assert_eq!(
@@ -125,12 +124,10 @@ fn binding_claims_are_append_only_even_when_bad_history_loses_or_is_restored() {
 fn separate_own_device_references_merge_without_retargeting_old_evidence() {
     let first = identity();
     first.set_peer_id(1).unwrap();
-    let mut a = binding::tests::reference();
-    a.profile = first.profile().unwrap().id;
+    let a = binding::tests::reference_for(first.profile().unwrap().id);
     let mut second = IdentityManifest::from_snapshot(&first.export_snapshot().unwrap()).unwrap();
     second.set_peer_id(2).unwrap();
-    let mut b = a.clone();
-    b.path[0].relationship[0] ^= 1;
+    let b = binding::tests::other_actor(&a);
     let a_id = first.retain_binding_reference(&a).unwrap();
     let b_id = second.retain_binding_reference(&b).unwrap();
     assert_ne!(a_id, b_id);
@@ -143,9 +140,27 @@ fn separate_own_device_references_merge_without_retargeting_old_evidence() {
         assert_eq!(merged.binding_reference(a_id).unwrap(), a);
         assert_eq!(merged.binding_reference(b_id).unwrap(), b);
     }
-    let mut other = a.clone();
-    other.profile = ProfileId::new();
+    let other = binding::tests::reference_for(ProfileId::new());
     assert!(first.retain_binding_reference(&other).is_err());
+}
+
+#[test]
+fn origin_device_and_account_vouched_claims_are_retained_and_reopened() {
+    let identity = identity();
+    let profile = identity.profile().unwrap().id;
+    let mut held = Vec::new();
+    for reference in [
+        binding::tests::origin_for(profile),
+        binding::tests::vouched_for(profile),
+    ] {
+        let id = identity.retain_binding_reference(&reference).unwrap();
+        assert_eq!(id, reference.id().unwrap());
+        held.push((id, reference));
+    }
+    let reopened = IdentityManifest::from_snapshot(&identity.export_snapshot().unwrap()).unwrap();
+    for (id, reference) in held {
+        assert_eq!(reopened.binding_reference(id).unwrap(), reference);
+    }
 }
 
 #[test]
@@ -169,8 +184,7 @@ fn shallow_legacy_name_remains_usable_but_binding_reads_and_promotion_are_refuse
     assert!(shallow.inner.doc.is_shallow());
     assert_eq!(shallow.collaboration_display_name(), None);
     shallow.set_collaboration_display_name("Ana").unwrap();
-    let mut reference = binding::tests::reference();
-    reference.profile = shallow.profile().unwrap().id;
+    let reference = binding::tests::reference_for(shallow.profile().unwrap().id);
     let version = shallow.version();
     assert!(shallow.retain_binding_reference(&reference).is_err());
     assert!(shallow.binding_reference(reference.id().unwrap()).is_err());
@@ -196,12 +210,11 @@ fn shallow_legacy_name_remains_usable_but_binding_reads_and_promotion_are_refuse
 fn binding_pending_ancestors_and_nested_container_substitutions_are_not_admitted() {
     let source = identity();
     let mut target = IdentityManifest::from_snapshot(&source.export_snapshot().unwrap()).unwrap();
-    let mut reference = binding::tests::reference();
-    reference.profile = source.profile().unwrap().id;
+    let mut reference = binding::tests::reference_for(source.profile().unwrap().id);
     source.retain_binding_reference(&reference).unwrap();
     let middle = source.version();
     let ancestor = source.export_snapshot().unwrap();
-    reference.path[0].relationship[0] ^= 1;
+    reference = binding::tests::other_actor(&reference);
     source.retain_binding_reference(&reference).unwrap();
     let delta = source.export_updates_since(&middle).unwrap();
     let before = target.version();

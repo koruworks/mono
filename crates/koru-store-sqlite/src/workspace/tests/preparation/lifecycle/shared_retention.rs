@@ -86,26 +86,27 @@ fn second_store(f: &Root) -> Store<SqliteCatalog, FaultBackend> {
 }
 
 fn reference(profile: ProfileId) -> BindingReference {
-    BindingReference {
+    BindingReference::device_chain(
         profile,
-        anchor: DeviceIdentity {
-            device: [0; 16],
-            public_key: [3; 32],
-            endpoint: [4; 32],
-        },
-        actor: DeviceIdentity {
+        DeviceIdentity {
             device: [1; 16],
             public_key: [5; 32],
             endpoint: [6; 32],
         },
-        path: vec![EdgeReference {
+        DeviceIdentity {
+            device: [0; 16],
+            public_key: [3; 32],
+            endpoint: [4; 32],
+        },
+        vec![EdgeReference {
             forward_kind: GrantKind::Profile,
             reverse_kind: GrantKind::Profile,
             relationship: [7; 16],
             forward_grant: [8; 16],
             reverse_grant: [9; 16],
         }],
-    }
+    )
+    .unwrap()
 }
 
 #[test]

@@ -84,7 +84,7 @@ impl IdentityManifest {
                 "complete binding history is unavailable",
             ));
         }
-        if reference.profile != self.unit().profile() {
+        if reference.profile() != self.unit().profile() {
             return Err(scope_mismatch());
         }
         let id = reference.id()?;
@@ -128,7 +128,7 @@ impl IdentityManifest {
             &binding::evidence_key(id),
         )
         .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
-        binding::BindingReference::from_storage(&text)
+        Ok(binding::BindingReference::from_storage(&text)?)
     }
 
     pub fn set_collaboration_display_name(&self, name: &str) -> Result<()> {
