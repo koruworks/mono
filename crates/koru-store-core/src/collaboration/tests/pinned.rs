@@ -1168,41 +1168,6 @@ fn the_stores_write_paths_stop_at_half_the_bound_with_history_full() {
     held.project(&Evidence).unwrap();
 }
 
-// --------------------------------------------- member-profile allowance (D)
-
-#[test]
-fn each_signing_pin_has_its_own_member_profile_allowance() {
-    let x = Fx::pinned();
-    let (unit, _, e) = team(&x);
-    let mut held = unit;
-    let mut last = e;
-    let mut stated = Vec::new();
-    for i in 0..=MEMBER_PROFILE_ALLOWANCE {
-        let f = x.fact(
-            3,
-            Generation::Granted(e),
-            &[last],
-            named(&format!("Name {i}")),
-        );
-        last = f.id().unwrap();
-        held = x.add(&held, &f).unwrap();
-        stated.push(f);
-    }
-    let projection = held.project(&Evidence).unwrap();
-    assert_eq!(
-        projection.outcomes[&stated[MEMBER_PROFILE_ALLOWANCE].id().unwrap()],
-        Outcome::BeyondProfileAllowance
-    );
-    assert_eq!(
-        projection.profiles[&actor(3).profile].name,
-        format!("Name {}", MEMBER_PROFILE_ALLOWANCE - 1)
-    );
-    // The Owner's allowance is untouched by member 3's.
-    let owner = x.fact(1, Generation::Initial, &[last], named("Owner"));
-    let projection = x.add(&held, &owner).unwrap().project(&Evidence).unwrap();
-    assert_eq!(projection.profiles[&actor(1).profile].name, "Owner");
-}
-
 // ------------------------------------------------------- measurements
 
 /// One Admin, acting alone, at growing sizes, in the shapes that cost the

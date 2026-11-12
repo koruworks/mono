@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::history::{self, MEMBER_PROFILE_ALLOWANCE, Past};
+use super::history::{self, Past};
 use super::pins::{self, PinKind};
 use super::*;
 use koru_collab_governance as model;
@@ -393,15 +393,13 @@ impl Governance {
 /// generation they hold now: the causally latest, and among concurrent ones
 /// the greatest fact id.
 ///
-/// Each signing pin's first [`MEMBER_PROFILE_ALLOWANCE`] member-profile facts
-/// in the canonical order count; later ones are
-/// [`Outcome::BeyondProfileAllowance`]. The allowance is the pin's, never the
-/// ProfileId's, so another device holding a reference for the same Profile
-/// spends only its own. A fact that counts is applied when its signer holds
-/// the generation it names now, otherwise refused at this projection
-/// (revisable, like every projection). Generation and pin go together (the
-/// pin is the generation's), so a reference squatted for a member's
-/// ProfileId never states that member's name.
+/// A fact is applied when its signer holds the generation it names now,
+/// otherwise refused at this projection (revisable, like every projection).
+/// Generation and pin go together (the pin is the generation's), so a
+/// reference squatted for a member's ProfileId never states that member's
+/// name, however many facts it signs. There is no per-member allowance: the
+/// unit's bound on member-profile facts caps the count, and the latest valid
+/// statement wins however many came before.
 fn member_profiles(
     facts: &BTreeMap<FactId, SignedFact>,
     order: &[FactId],
@@ -409,19 +407,12 @@ fn member_profiles(
     members: &BTreeMap<ProfileId, (Generation, Option<FactId>, Option<Role>)>,
     outcomes: &mut BTreeMap<FactId, Outcome>,
 ) -> BTreeMap<ProfileId, MemberProfile> {
-    let mut spent: BTreeMap<BindingEvidenceId, usize> = BTreeMap::new();
     let mut candidates: BTreeMap<ProfileId, Vec<FactId>> = BTreeMap::new();
     for id in order {
         let fact = &facts[id];
         if !fact.body.action.is_member_profile() {
             continue;
         }
-        let used = spent.entry(fact.body.actor.binding).or_default();
-        if *used >= MEMBER_PROFILE_ALLOWANCE {
-            outcomes.insert(*id, Outcome::BeyondProfileAllowance);
-            continue;
-        }
-        *used += 1;
         let profile = fact.body.actor.profile;
         let outcome = match members.get(&profile) {
             Some((generation, _, Some(_))) if *generation == fact.body.issuer_generation => {

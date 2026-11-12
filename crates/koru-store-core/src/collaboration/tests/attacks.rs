@@ -355,9 +355,9 @@ fn sockpuppets_minted_by_refused_grants_never_evict_an_applied_grant() {
 }
 
 /// F4. A Viewer pins its own key for Editor 3's ProfileId and signs 16
-/// member-profile facts "as Editor 3". They count against the squatter's pin,
-/// never Editor 3's, and name a generation Editor 3 does not hold: Editor 3's
-/// name stays, and Editor 3 can still state another.
+/// member-profile facts "as Editor 3". They name a generation Editor 3 does
+/// not hold, so they never count as Editor 3's: Editor 3's name stays, and
+/// Editor 3 can still state another.
 #[test]
 fn a_squatter_cannot_spend_or_replace_a_members_name() {
     let x = Fx::pinned();
@@ -395,7 +395,7 @@ fn a_squatter_cannot_spend_or_replace_a_members_name() {
     put_ref(&doc, &squat);
     let below = stated.id().unwrap();
     let mut squatted = Vec::new();
-    for i in 0..MEMBER_PROFILE_ALLOWANCE {
+    for i in 0..16 {
         // Ground member-profile facts as Editor 3 under the squatted pin.
         let mut j = 0u64;
         let f = loop {
@@ -446,8 +446,7 @@ fn a_squatter_cannot_spend_or_replace_a_members_name() {
     let projection = x.add(&held, &restated).unwrap().project(&Evidence).unwrap();
     assert_eq!(projection.profiles[&actor(3).profile].name, "Ada Lovelace");
     // Even having seen all sixteen first (so they come first in the
-    // canonical order), Editor 3's own statement counts: the allowance is
-    // the squatter pin's, not the ProfileId's.
+    // canonical order), Editor 3's own statement counts.
     let mut seen = squatted.clone();
     seen.push(stated.id().unwrap());
     let after_seeing = x.fact(

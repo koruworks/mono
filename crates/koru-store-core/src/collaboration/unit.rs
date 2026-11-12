@@ -662,7 +662,11 @@ impl Governance {
     /// of them), not just a version vector, and must treat two values under
     /// one op id as a refusal of that peer.
     ///
-    /// Format 3's byte bound is checked on the candidate.
+    /// Format 3's byte bound is checked on the candidate, **only after the
+    /// frames are imported**: a frame larger than the bound is decoded before
+    /// it is refused. And identical re-insertions of one fact under its key
+    /// from distinct Loro peers are each parsed by validation, bounded only by
+    /// the 4 MiB limit. Ingress must bound frame sizes before calling this.
     pub fn staged_import(
         &self,
         frames: &[Vec<u8>],

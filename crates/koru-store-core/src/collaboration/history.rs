@@ -10,12 +10,29 @@
 //! bound below is invalid on every device, and refused before any signature
 //! is checked or any projection runs. The Store's own write paths stop adding
 //! facts at half the bound ([`FACT_WATERMARK`], [`MEMBER_PROFILE_WATERMARK`])
-//! with [`HistoryFull`], so two devices that each add the last fact a unit
-//! may hold never refuse each other's history: a merge of two halves still
-//! fits. **A member who fills a unit to its watermark stalls membership
-//! changes for everyone** (the unit stays readable and content keeps working)
-//! until the workspace is copied into a new one. These bounds are to be
-//! replaced by an incremental projection, which bounds the cost itself.
+//! with [`HistoryFull`]. That keeps exactly two writers, each adding up to its
+//! watermark from a common history and never receiving relayed history, able
+//! to merge. Nothing more is guaranteed, and these are the known limits:
+//!
+//! - **Any member alone fills the unit.** A Viewer, or a member already
+//!   removed (its signatures under its closed generation still verify), can
+//!   sign junk the model refuses up to the watermark in well under a second.
+//!   Every membership change is then refused, the Owner's removal of that
+//!   member included. Content keeps working and the unit stays readable; the
+//!   only way out is to copy the workspace into a new one.
+//! - **A member splits two devices for good.** Sent different junk, each
+//!   device stays within the bounds, but their union exceeds them: each then
+//!   refuses the other's history forever, while the side below its watermark
+//!   keeps admitting and removing people the other never sees.
+//! - **Honest writers racing.** n writers starting from H facts and each
+//!   adding up to the watermark offline cannot merge once
+//!   H + n·(192 − H) > 384.
+//! - **Names.** One member signing 512 member-profile facts stops everyone
+//!   from stating a name.
+//!
+//! These are why governance from another person's device is accepted only in
+//! internal builds until an incremental projection, or a per-signer bound
+//! enforced at ingress, replaces these bounds.
 
 use super::*;
 
@@ -28,8 +45,8 @@ use super::*;
 /// roughly with the cube of the count, so a bound of a few thousand would let
 /// one member hold the Store's worker for minutes.
 pub const MAX_FACTS: usize = 384;
-/// Dependencies one fact may name. A signer whose causal heads are more than
-/// this names the most relevant of them (see the admission path).
+/// Dependencies one fact may name. Every Store path that builds a fact's
+/// dependencies goes through [`bounded_dependencies`].
 pub const MAX_DEPENDENCIES: usize = 64;
 /// Member-profile facts a unit may hold, besides [`MAX_FACTS`]. The model
 /// never sees them; each costs one signature check.
@@ -40,9 +57,6 @@ pub const MAX_UNIT_BYTES: usize = 4 * 1024 * 1024;
 pub const FACT_WATERMARK: usize = MAX_FACTS / 2;
 /// Where they stop adding member-profile facts.
 pub const MEMBER_PROFILE_WATERMARK: usize = MAX_MEMBER_PROFILES / 2;
-/// The member-profile facts of one signing pin that count, in the canonical
-/// order; later ones are ignored ([`Outcome::BeyondProfileAllowance`]).
-pub const MEMBER_PROFILE_ALLOWANCE: usize = 16;
 
 /// The Store's write paths refuse a fact beyond the watermark. The unit is
 /// full; the workspace's membership can change again only in a copy.
@@ -61,6 +75,31 @@ impl From<HistoryFull> for Error {
     fn from(error: HistoryFull) -> Self {
         Error::new(Code::PayloadTooLarge, error.to_string())
     }
+}
+
+/// A fact's dependencies, at most [`MAX_DEPENDENCIES`]: every one of
+/// `required` (what the fact's own basis check reads, such as its signer's
+/// generation Grant and the target's expected generation and predecessor),
+/// then `heads` in the order given until the bound. A required fact that is
+/// not a head is still named: naming an ancestor of another dependency is
+/// harmless, and leaving it out could leave it outside the fact's basis.
+///
+/// The Store builds dependencies in one place today, the admission Grant
+/// (`Store::workspace_admission_prepare`); every other fact reaches the
+/// Store already signed, and validation refuses one that names more than the
+/// bound.
+pub fn bounded_dependencies(
+    required: impl IntoIterator<Item = FactId>,
+    heads: impl IntoIterator<Item = FactId>,
+) -> BTreeSet<FactId> {
+    let mut chosen: BTreeSet<FactId> = required.into_iter().collect();
+    for head in heads {
+        if chosen.len() >= MAX_DEPENDENCIES {
+            break;
+        }
+        chosen.insert(head);
+    }
+    chosen
 }
 
 pub(super) fn too_large() -> Error {

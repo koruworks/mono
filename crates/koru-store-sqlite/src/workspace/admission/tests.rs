@@ -2150,3 +2150,74 @@ fn the_redeeming_grant_pins_the_claimants_reference_and_refuses_any_other() {
     assert!(koru_store_core::service::check_claimant_endpoint(&mine, &[11; 32]).is_ok());
     assert!(koru_store_core::service::check_claimant_endpoint(&mine, &[12; 32]).is_err());
 }
+
+/// A regrant by invitation names what its own basis check reads — the closed
+/// generation and the removal that closed it — even when more than
+/// `MAX_DEPENDENCIES` applied heads with smaller ids sort before them. An
+/// Admin's sixty-five applied concurrent Grants, each ground to an id below
+/// the removal's, must not make the claimant's readmission refuse at its basis.
+#[test]
+fn a_regrant_by_invitation_names_its_expected_facts_past_the_dependency_bound() {
+    let mut f = fixture();
+    let owner = f.owner.clone();
+    let admin = actor(ProfileId::new(), 33);
+    let claimant = actor(ProfileId::new(), 11);
+    let grant = |target: &Actor, role: Role, expected: Option<Expected>| Action::Grant {
+        target: target.profile,
+        expected,
+        role,
+        pin: Some(target.binding),
+    };
+    let order = f.store_projection().order;
+    let promote = sign_fact(&f, &owner, &order, grant(&admin, Role::Admin, None));
+    f.apply(&promote);
+    let a = promote.id().unwrap();
+    let order = f.store_projection().order;
+    let first = sign_fact(&f, &owner, &order, grant(&claimant, Role::Viewer, None));
+    f.apply(&first);
+    let g1 = first.id().unwrap();
+    let (policy, fact) = f.issue(Mode::OneOff, &owner);
+    // The removal, with the greatest id among the dependency sets it could
+    // name, so the Admin's Grants below can be ground beneath it.
+    let removal = |deps: &[FactId]| {
+        sign_fact(
+            &f,
+            &owner,
+            deps,
+            Action::Remove {
+                target: claimant.profile,
+                expected: Expected {
+                    generation: Generation::Granted(g1),
+                    predecessor: Some(g1),
+                },
+            },
+        )
+    };
+    let remove = [vec![g1], vec![g1, a], vec![g1, fact], vec![g1, a, fact]]
+        .iter()
+        .map(|deps| removal(deps))
+        .max_by_key(|candidate| candidate.id().unwrap())
+        .unwrap();
+    let r = remove.id().unwrap();
+    f.apply(&remove);
+    // Sixty-five applied, concurrent Admin Grants, each with an id below r.
+    let mut admitted = 0;
+    while admitted <= MAX_DEPENDENCIES {
+        let viewer = actor(ProfileId::new(), 3);
+        let candidate = sign_fact(&f, &admin, &[a], grant(&viewer, Role::Viewer, None));
+        if candidate.id().unwrap() < r {
+            f.apply(&candidate);
+            admitted += 1;
+        }
+    }
+    let request = f.request(&policy, fact, claimant.profile);
+    let AdmissionPreparation::Sign(body) = f.prepare(&request, &claimant).unwrap() else {
+        panic!("a removed member is not AlreadyMember")
+    };
+    assert!(body.dependencies.len() <= MAX_DEPENDENCIES);
+    assert!(body.dependencies.contains(&r) && body.dependencies.contains(&g1));
+    let outcome = f.admit(&request, &claimant).unwrap();
+    assert_eq!(outcome.terminal, journal::Terminal::Completed);
+    let projection = f.store_projection();
+    assert_eq!(projection.active_role(claimant.profile), Some(Role::Editor));
+}

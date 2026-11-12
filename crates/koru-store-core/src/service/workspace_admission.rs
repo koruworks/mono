@@ -256,11 +256,25 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     {
                         return Err(admission::refused());
                     }
-                    // Causal heads: the Grant observes the whole held cut. A
-                    // fact names at most `MAX_DEPENDENCIES`; beyond that the
-                    // applied heads go first (then by id), so junk that many
-                    // concurrent refused facts make cannot crowd out what
-                    // the Grant must observe.
+                    // Causal heads: the Grant observes the whole held cut,
+                    // within `MAX_DEPENDENCIES`. What the Grant's own basis
+                    // check reads is always named: the signer's generation
+                    // Grant and, for a regrant, the closed generation and the
+                    // fact that closed it. The rest are heads, applied ones
+                    // first (then by id), so junk that many concurrent refused
+                    // facts make cannot crowd out what the Grant observes.
+                    let expected = member.map(|(generation, predecessor, _)| Expected {
+                        generation,
+                        predecessor,
+                    });
+                    let granted = |generation: Generation| match generation {
+                        Generation::Granted(id) => Some(id),
+                        Generation::Initial => None,
+                    };
+                    let required = granted(signer_generation)
+                        .into_iter()
+                        .chain(expected.and_then(|expected| granted(expected.generation)))
+                        .chain(expected.and_then(|expected| expected.predecessor));
                     let facts = held.facts()?;
                     let mut heads: BTreeSet<_> = facts.keys().copied().collect();
                     for fact in facts.values() {
@@ -276,16 +290,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                             *id,
                         )
                     });
-                    heads.truncate(MAX_DEPENDENCIES);
-                    let dependencies: BTreeSet<_> = heads.into_iter().collect();
+                    let dependencies = bounded_dependencies(required, heads);
                     Kind::Admit {
                         signer_generation,
                         // A removed member's regrant names its exact closed
                         // generation and predecessor from this same cut.
-                        expected: member.map(|(generation, predecessor, _)| Expected {
-                            generation,
-                            predecessor,
-                        }),
+                        expected,
                         dependencies,
                     }
                 }
