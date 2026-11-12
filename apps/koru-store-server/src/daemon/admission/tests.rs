@@ -179,6 +179,19 @@ async fn activate(f: &Fixture) -> Coordinator {
     };
     active
 }
+/// The journal carries the claimant's reference to the resource owner and
+/// never reads it; these owners are fakes, so any reference for the actor
+/// will do.
+fn any_reference(actor: &Actor) -> BindingReference {
+    use koru_store_core::profile_units::binding::DeviceIdentity;
+    let identity = DeviceIdentity {
+        device: actor.device,
+        public_key: [7; 32],
+        endpoint: [7; 32],
+    };
+    BindingReference::device_chain(actor.profile, identity, identity, vec![]).unwrap()
+}
+
 fn accepted(request: &Request) -> Outcome {
     Outcome {
         request: request.clone(),
@@ -198,6 +211,7 @@ impl ResourceOwner for Owner {
         &'a self,
         _: &'a Request,
         _: &'a Actor,
+        _: &'a BindingReference,
         _: &'a Coordinator,
     ) -> Pin<Box<dyn Future<Output = Result<ResourceReply>> + Send + 'a>> {
         Box::pin(async move {
@@ -223,6 +237,7 @@ impl ResourceOwner for Paused {
         &'a self,
         _: &'a Request,
         actor: &'a Actor,
+        _: &'a BindingReference,
         _: &'a Coordinator,
     ) -> Pin<Box<dyn Future<Output = Result<ResourceReply>> + Send + 'a>> {
         Box::pin(async move {
@@ -375,6 +390,7 @@ async fn unknown_stays_pending_and_second_verified_device_recovers_exact_expired
             .resolve_admission(
                 f.request.clone(),
                 f.actor.clone(),
+                any_reference(&f.actor),
                 expected.clone(),
                 &unknown
             )
@@ -389,7 +405,13 @@ async fn unknown_stays_pending_and_second_verified_device_recovers_exact_expired
     };
     let Resolution::Recorded(recorded) = f
         .client
-        .resolve_admission(f.request.clone(), f.retry.clone(), expected.clone(), &owner)
+        .resolve_admission(
+            f.request.clone(),
+            f.retry.clone(),
+            any_reference(&f.retry),
+            expected.clone(),
+            &owner,
+        )
         .await
         .unwrap()
         .unwrap()
@@ -400,7 +422,13 @@ async fn unknown_stays_pending_and_second_verified_device_recovers_exact_expired
     assert_eq!(recorded.outcome, owner.outcome);
     assert!(matches!(
         f.client
-            .resolve_admission(f.request.clone(), f.actor.clone(), expected, &owner)
+            .resolve_admission(
+                f.request.clone(),
+                f.actor.clone(),
+                any_reference(&f.actor),
+                expected,
+                &owner
+            )
             .await
             .unwrap()
             .unwrap(),
@@ -435,7 +463,13 @@ async fn revocation_before_final_resource_decision_creates_no_new_effect() {
         let owner = owner.clone();
         tokio::spawn(async move {
             client
-                .resolve_admission(request, actor, expected, owner.as_ref())
+                .resolve_admission(
+                    request,
+                    actor.clone(),
+                    any_reference(&actor),
+                    expected,
+                    owner.as_ref(),
+                )
                 .await
         })
     };
@@ -489,7 +523,13 @@ async fn already_durable_result_wait_releases_worker_and_revocation_requires_adm
         let owner = owner.clone();
         tokio::spawn(async move {
             client
-                .resolve_admission(request, actor, expected, owner.as_ref())
+                .resolve_admission(
+                    request,
+                    actor.clone(),
+                    any_reference(&actor),
+                    expected,
+                    owner.as_ref(),
+                )
                 .await
         })
     };
@@ -571,7 +611,13 @@ async fn coordinator_change_during_resource_wait_refuses_stale_finish_but_preser
         let owner = owner.clone();
         tokio::spawn(async move {
             client
-                .resolve_admission(request, actor, expected, owner.as_ref())
+                .resolve_admission(
+                    request,
+                    actor.clone(),
+                    any_reference(&actor),
+                    expected,
+                    owner.as_ref(),
+                )
                 .await
         })
     };

@@ -1220,3 +1220,63 @@ async fn a_withdrawal_during_the_decision_stops_the_signature() {
     );
     assert_eq!(fixture.uses(), 0, "a withdrawn binding was signed for");
 }
+
+/// Governance format 3's new fact shapes cross the Agent's decode and
+/// re-encode byte for byte: a Grant with its pin (serialized last, only when
+/// present) and a member-profile fact are signed as given; a Grant whose pin
+/// field is spelled out as null, which the encoder never writes, is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn format_three_facts_survive_the_agents_re_encoding() {
+    let fixture = Fixture::new();
+    let profile = ProfileId::new();
+    fixture.facts.publish(profile, origin(profile));
+    let actor = actor(profile);
+    let (_agent, gateway) = fixture.pair();
+    let body = |action| FactBody {
+        workspace: WorkspaceId::new(),
+        governance: DocumentId::new(),
+        genesis: FactId([1; 32]),
+        actor: actor.clone(),
+        issuer_generation: Generation::Initial,
+        dependencies: BTreeSet::new(),
+        action,
+    };
+    let member = ProfileId::new();
+    let pinned = SignedFact::signing_bytes(&body(Action::Grant {
+        target: member,
+        expected: None,
+        role: koru_store_core::collaboration::Role::Viewer,
+        pin: Some(origin(member)),
+    }))
+    .unwrap();
+    let named = SignedFact::signing_bytes(&body(Action::SetMemberProfile(
+        koru_store_core::collaboration::MemberProfile {
+            name: "Member".into(),
+            color: None,
+        },
+    )))
+    .unwrap();
+    for input in [&pinned, &named] {
+        assert_eq!(&signed(Purpose::Fact, &actor, input), input);
+        let signature = within(gateway.sign_record(Purpose::Fact, &actor, input))
+            .await
+            .unwrap();
+        assert!(verifies(input, &signature));
+    }
+    let unpinned = SignedFact::signing_bytes(&body(Action::Grant {
+        target: member,
+        expected: None,
+        role: koru_store_core::collaboration::Role::Viewer,
+        pin: None,
+    }))
+    .unwrap();
+    let text = String::from_utf8(unpinned).unwrap();
+    assert!(!text.contains("\"pin\""), "an absent pin was written");
+    let spelled = text.replacen("\"role\":\"Viewer\"", "\"role\":\"Viewer\",\"pin\":null", 1);
+    assert_ne!(spelled, text);
+    assert_eq!(
+        within(gateway.sign_record(Purpose::Fact, &actor, spelled.as_bytes())).await,
+        Err(SignError::Refused(Refusal::Malformed))
+    );
+    assert_eq!(fixture.uses(), 2);
+}

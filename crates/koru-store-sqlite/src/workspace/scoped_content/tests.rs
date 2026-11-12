@@ -37,8 +37,41 @@ struct Evidence {
     current: Cell<bool>,
     actors: RefCell<Vec<Actor>>,
 }
+/// One test key signs for every device here. Ed25519 is deterministic, so a
+/// host check that compares `signature(message)` still works for formats 1
+/// and 2; governance format 3 checks each signature against the pinned
+/// reference's key, which names this key.
+fn test_key() -> koru_device::DeviceSigningKey {
+    koru_device::DeviceSigningKey::from_secret_bytes([5; 32])
+}
 fn signature(message: &[u8]) -> Vec<u8> {
-    blake3::hash(message).as_bytes().repeat(2)
+    test_key().sign_message(message).as_bytes().to_vec()
+}
+/// `profile`'s zero-edge origin reference on `device`, under the test key.
+fn reference(
+    profile: koru_store_core::ProfileId,
+    device: [u8; 16],
+) -> koru_store_core::profile_units::binding::BindingReference {
+    let identity = koru_store_core::profile_units::binding::DeviceIdentity {
+        device,
+        public_key: *test_key().public_key().as_bytes(),
+        endpoint: [device[0]; 32],
+    };
+    koru_store_core::profile_units::binding::BindingReference::device_chain(
+        profile,
+        identity,
+        identity,
+        vec![],
+    )
+    .unwrap()
+}
+/// The Actor of `profile` on `device`, bound by its origin reference.
+fn bound(profile: koru_store_core::ProfileId, device: [u8; 16]) -> Actor {
+    Actor {
+        profile,
+        device,
+        binding: reference(profile, device).id().unwrap(),
+    }
 }
 impl Authority for Evidence {
     fn verify_history(&self, _: WorkspaceId, _: &Actor, message: &[u8], sig: &[u8]) -> Result<()> {
@@ -165,11 +198,7 @@ impl Fixture {
             )
             .unwrap();
         store.flush(workspace, document, at()).unwrap();
-        let actor = Actor {
-            profile: profile.id,
-            device: [2; 16],
-            binding: BindingEvidenceId([3; 32]),
-        };
+        let actor = bound(profile.id, [2; 16]);
         let authority = Evidence {
             current: Cell::new(true),
             actors: RefCell::new(vec![actor.clone()]),
@@ -197,7 +226,8 @@ impl Fixture {
                     .unwrap();
                 prep.extract(source, &NoReferences).unwrap();
             }
-            prep.enable_invitations();
+            prep.enable_invitations(reference(profile.id, [2; 16]))
+                .unwrap();
             let body = prep.signing_body().unwrap();
             let genesis = SignedGenesis {
                 signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
@@ -261,12 +291,10 @@ impl Fixture {
             .unwrap()
     }
     fn member(&mut self, role: Role) -> (Context, FactId) {
-        let actor = Actor {
-            profile: ProfileId::new(),
-            device: [8; 16],
-            binding: BindingEvidenceId([9; 32]),
-        };
+        let actor = bound(ProfileId::new(), [8; 16]);
         self.authority.actors.borrow_mut().push(actor.clone());
+        // Governance format 3 pins the member's device in the Grant.
+        let pinned = self.genesis.body.issues_invitations();
         let fact = signed_fact(
             &self.genesis,
             &[],
@@ -274,11 +302,23 @@ impl Fixture {
                 target: actor.profile,
                 expected: None,
                 role,
+                pin: pinned.then_some(actor.binding),
             },
         );
-        self.store
-            .apply_governance_fact(&fact, &self.authority, at())
-            .unwrap();
+        if pinned {
+            self.store
+                .apply_governance_grant(
+                    &fact,
+                    &reference(actor.profile, actor.device),
+                    &self.authority,
+                    at(),
+                )
+                .unwrap();
+        } else {
+            self.store
+                .apply_governance_fact(&fact, &self.authority, at())
+                .unwrap();
+        }
         let id = fact.id().unwrap();
         (
             Context {
@@ -345,6 +385,7 @@ fn an_admin_writes_like_an_editor_and_a_viewer_still_cannot() {
             target: ProfileId::new(),
             expected: None,
             role: Role::Admin,
+            pin: None,
         },
     );
     assert!(
@@ -520,6 +561,7 @@ fn role_change_and_regrant_do_not_reuse_old_generation() {
                 predecessor: Some(remove.id().unwrap()),
             }),
             role: Role::Editor,
+            pin: None,
         },
     );
     f.store

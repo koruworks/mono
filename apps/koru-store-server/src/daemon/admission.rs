@@ -6,6 +6,7 @@
 use super::{StoreWorkerClient, WorkerCommand, WorkerError, map_admission_error};
 use koru_store_core::admission::*;
 use koru_store_core::collaboration::Actor;
+use koru_store_core::profile_units::binding::BindingReference;
 use koru_store_core::{Code, Error, Result};
 use std::{future::Future, pin::Pin};
 
@@ -120,10 +121,18 @@ impl StoreWorkerClient {
     /// checks and atomic result/outbox. Unknown never terminalizes the claim.
     /// No Store mutex, worker turn, SQL transaction or authority permit spans
     /// this await. A changed coordinator or revoked caller refuses finalization.
+    ///
+    /// `claimant_reference` is the claimant's binding reference, carried
+    /// beside the request (which names no device): `actor` is the claim it
+    /// makes, and the resource pins it in the membership it creates. A
+    /// transport that delivered the claim checks first that the endpoint it
+    /// authenticated is the reference's
+    /// (`koru_store_core::service::check_claimant_endpoint`).
     pub async fn resolve_admission(
         &self,
         request: Request,
         actor: Actor,
+        claimant_reference: BindingReference,
         expected: Coordinator,
         owner: &dyn ResourceOwner,
     ) -> std::result::Result<Result<Resolution>, WorkerError> {
@@ -148,7 +157,10 @@ impl StoreWorkerClient {
         if reserved.outcome.is_some() {
             return Ok(Ok(Resolution::Recorded(reserved)));
         }
-        let outcome = match owner.admit_or_replay(&request, &actor, &expected).await {
+        let outcome = match owner
+            .admit_or_replay(&request, &actor, &claimant_reference, &expected)
+            .await
+        {
             Ok(ResourceReply::Unknown) => {
                 // Recheck the caller after the await; another reconciliation
                 // may also have recorded the terminal outcome in the meantime.
@@ -234,10 +246,13 @@ pub enum ResourceReply {
 /// logical key and semantic digest. Historical exact-result lookup can survive
 /// the original binding's revocation, but creates no new membership or access.
 pub trait ResourceOwner: Send + Sync {
+    /// `claimant_reference` is the binding reference behind `actor`, the
+    /// claimant: a resource that pins memberships pins it.
     fn admit_or_replay<'a>(
         &'a self,
         request: &'a Request,
         actor: &'a Actor,
+        claimant_reference: &'a BindingReference,
         coordinator: &'a Coordinator,
     ) -> Pin<Box<dyn Future<Output = Result<ResourceReply>> + Send + 'a>>;
     /// Refuse before any reservation when no commit could ever close the slot.

@@ -180,6 +180,50 @@ fn typing_on_a_large_page_shared_against_private() {
         samples: vec![started.elapsed()],
     };
 
+    // The same on governance format 3, whose history verifies from the unit
+    // under its pins: still once per governance position, never per
+    // keystroke, so typing costs what it does on the formats before it.
+    let mut p = Fixture::format_three();
+    p.store
+        .local_client()
+        .apply_update(p.workspace, p.page, all.clone(), at(), UpdateOrigin::Store)
+        .unwrap();
+    p.store
+        .local_client()
+        .flush(p.workspace, p.page, at())
+        .unwrap();
+    let pinned_client = big.fork();
+    pinned_client.set_peer_id(604).unwrap();
+    let (pinned_workspace, pinned_page) = (p.workspace, p.page);
+    let pinned_stats = type_through_store(
+        &mut p,
+        pinned_workspace,
+        pinned_page,
+        &pinned_client,
+        "format 3 shared page, local member apply+flush",
+    );
+    let (_, _) = p.member(koru_store_core::collaboration::Role::Viewer);
+    let frame = keystroke(&pinned_client, 1);
+    let started = Instant::now();
+    p.store
+        .local_client()
+        .apply_update(
+            pinned_workspace,
+            pinned_page,
+            frame,
+            at(),
+            UpdateOrigin::Store,
+        )
+        .unwrap();
+    p.store
+        .local_client()
+        .flush(pinned_workspace, pinned_page, at())
+        .unwrap();
+    let pinned_miss = Stats {
+        label: "format 3, first keystroke after a fact",
+        samples: vec![started.elapsed()],
+    };
+
     // The scoped path's fork-per-batch, for comparison: not on the keystroke
     // path any more, and measured on its own Store so its stale live cache
     // does not matter.
@@ -234,5 +278,7 @@ fn typing_on_a_large_page_shared_against_private() {
     private_stats.print();
     shared_stats.print();
     miss.print();
+    pinned_stats.print();
+    pinned_miss.print();
     scoped.print();
 }

@@ -416,7 +416,10 @@ impl Joint {
                 .extract(source, &koru_store_server::shared_blobs::KoruReferences)
                 .unwrap();
         }
-        preparation.enable_invitations();
+        // Format 3 pins the activating actor's own origin reference.
+        preparation
+            .enable_invitations(self.reference(actor.profile))
+            .unwrap();
         let body = preparation.signing_body().unwrap();
         (preparation, body)
     }
@@ -906,12 +909,16 @@ async fn a_claim_proof_is_signed_and_verifies_only_as_a_claim_proof() {
     );
 }
 
-/// Review round F3: a fact the Store's own projection would not apply is
-/// never signed. A Viewer's Grant of Owner, a fact naming a genesis the
-/// workspace does not have, one waiting on a dependency that does not
-/// exist, and a fact for a workspace that is not shared all refuse in the
-/// Store, before the Agent; nothing is written; and a fact the projection
-/// does apply is signed and commits.
+/// Review round F3, on governance format 3: a fact the Store's own rules
+/// would not apply is never signed. Refused in the Store, before the Agent:
+/// a Viewer's Grant of Editor or Owner, where the Owner's same Grant of
+/// Editor would apply (the membership model), a Grant naming the
+/// Owner (a structural rule), a Grant whose pin is not its reference's, a
+/// fact naming a genesis the workspace does not have, one naming a
+/// dependency the unit lacks, and a fact for a workspace that is not shared.
+/// Nothing is written. A pinned Grant the model allows is signed by the
+/// Agent (its decode and re-encode hold with the pin) and commits through
+/// `apply_governance_grant`; so does an ordinary fact.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fact_the_store_would_not_apply_is_never_signed() {
     let joint = Joint::new().await;
@@ -939,25 +946,31 @@ async fn a_fact_the_store_would_not_apply_is_never_signed() {
             dependencies,
             action,
         };
-    // The Owner grants the second Profile Viewer: applied.
-    let grant = fact(
+    let grant = |target: ProfileId, role, pin: BindingEvidenceId| Action::Grant {
+        target,
+        expected: None,
+        role,
+        pin: Some(pin),
+    };
+    // The Owner grants the second Profile Viewer, pinned to its origin
+    // reference: signed through the Agent and applied with the reference.
+    let viewer_reference = joint.reference(viewer);
+    let admit = fact(
         &owner_actor,
         Generation::Initial,
         Default::default(),
-        Action::Grant {
-            target: viewer,
-            expected: None,
-            role: Role::Viewer,
-        },
+        grant(viewer, Role::Viewer, viewer_reference.id().unwrap()),
     );
-    let signed = within(joint.state.sign_fact(grant)).await.unwrap();
+    let signed = within(joint.state.sign_grant(admit, &viewer_reference))
+        .await
+        .unwrap();
     let grant_id = signed.id().unwrap();
     joint
         .state
         .store
         .lock()
         .unwrap()
-        .apply_governance_fact(&signed, authority.as_ref(), at())
+        .apply_governance_grant(&signed, &viewer_reference, authority.as_ref(), at())
         .unwrap();
     let uses = joint.uses();
     let members = |joint: &Joint| {
@@ -971,58 +984,101 @@ async fn a_fact_the_store_would_not_apply_is_never_signed() {
             .members
     };
     let before = members(&joint);
+    assert_eq!(
+        before.get(&viewer).and_then(|member| member.2),
+        Some(Role::Viewer)
+    );
 
+    let third_reference = joint.reference(third);
+    let owner_reference = joint.reference(owner);
     let unshared = joint.sealed_workspace(owner).await;
-    let mut wrong_genesis = fact(
+    let rename = |dependencies| {
+        fact(
+            &owner_actor,
+            Generation::Initial,
+            dependencies,
+            Action::SetAppearance(Appearance {
+                name: "Renamed".into(),
+                icon: None,
+                color: None,
+            }),
+        )
+    };
+    let mut wrong_genesis = rename(Default::default());
+    wrong_genesis.genesis = koru_store_core::collaboration::FactId([7; 32]);
+    let mut not_shared = rename(Default::default());
+    not_shared.workspace = unshared;
+    // The control: the Owner may grant the third Profile Editor; the
+    // Viewer may not, the same Grant under its own generation.
+    let by_owner = fact(
         &owner_actor,
         Generation::Initial,
-        Default::default(),
-        Action::SetAppearance(Appearance {
-            name: "Renamed".into(),
-            icon: None,
-            color: None,
-        }),
+        [grant_id].into(),
+        grant(third, Role::Editor, third_reference.id().unwrap()),
     );
-    wrong_genesis.genesis = koru_store_core::collaboration::FactId([7; 32]);
-    let mut not_shared = wrong_genesis.clone();
-    not_shared.workspace = unshared;
-    not_shared.genesis = receipt.genesis_id;
-    for (what, body) in [
+    joint
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .check_governance_candidate(&by_owner, Some(&third_reference), authority.as_ref())
+        .expect("the control: the Owner's Grant would apply");
+    for (what, body, reference) in [
+        (
+            "a Viewer granting Editor",
+            fact(
+                &viewer_actor,
+                Generation::Granted(grant_id),
+                [grant_id].into(),
+                grant(third, Role::Editor, third_reference.id().unwrap()),
+            ),
+            Some(&third_reference),
+        ),
         (
             "a Viewer granting Owner",
             fact(
                 &viewer_actor,
                 Generation::Granted(grant_id),
                 [grant_id].into(),
-                Action::Grant {
-                    target: third,
-                    expected: None,
-                    role: Role::Owner,
-                },
+                grant(third, Role::Owner, third_reference.id().unwrap()),
             ),
+            Some(&third_reference),
         ),
-        ("another genesis", wrong_genesis),
         (
-            "a missing dependency",
+            "a Grant naming the Owner",
             fact(
                 &owner_actor,
                 Generation::Initial,
-                [koru_store_core::collaboration::FactId([9; 32])].into(),
-                Action::SetAppearance(Appearance {
-                    name: "Renamed".into(),
-                    icon: None,
-                    color: None,
-                }),
+                [grant_id].into(),
+                grant(owner, Role::Owner, owner_reference.id().unwrap()),
             ),
+            Some(&owner_reference),
         ),
-        ("a workspace that is not shared", not_shared),
-    ] {
-        assert!(
-            matches!(
-                within(joint.state.sign_fact(body)).await,
-                Err(SigningError::Store(_))
+        (
+            "a Grant whose pin is not its reference's",
+            fact(
+                &owner_actor,
+                Generation::Initial,
+                [grant_id].into(),
+                grant(third, Role::Editor, viewer_reference.id().unwrap()),
             ),
-            "{what} was signed"
+            Some(&third_reference),
+        ),
+        ("another genesis", wrong_genesis, None),
+        (
+            "a missing dependency",
+            rename([koru_store_core::collaboration::FactId([9; 32])].into()),
+            None,
+        ),
+        ("a workspace that is not shared", not_shared, None),
+    ] {
+        let result = match reference {
+            Some(reference) => within(joint.state.sign_grant(body, reference)).await,
+            None => within(joint.state.sign_fact(body)).await,
+        };
+        assert!(
+            matches!(result, Err(SigningError::Store(_))),
+            "{what} was signed: {result:?}"
         );
     }
     assert_eq!(
@@ -1030,20 +1086,16 @@ async fn a_fact_the_store_would_not_apply_is_never_signed() {
         uses,
         "a fact the Store would refuse reached the key"
     );
-    assert_eq!(members(&joint), before, "the probe wrote something");
+    assert_eq!(
+        members(&joint),
+        before,
+        "the candidate check wrote something"
+    );
 
     // The Owner's own rename applies, so it is signed and commits.
-    let rename = fact(
-        &owner_actor,
-        Generation::Initial,
-        [grant_id].into(),
-        Action::SetAppearance(Appearance {
-            name: "Renamed".into(),
-            icon: None,
-            color: None,
-        }),
-    );
-    let signed = within(joint.state.sign_fact(rename)).await.unwrap();
+    let signed = within(joint.state.sign_fact(rename([grant_id].into())))
+        .await
+        .unwrap();
     joint
         .state
         .store

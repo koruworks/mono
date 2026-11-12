@@ -6,15 +6,17 @@
 //! [`RecordSigner`] is the port: the host installs it once
 //! ([`AppState::set_record_signer`]), and on a supervised desktop it reaches
 //! the Agent over the private bridge, whose signer decides what it signs.
-//! Later slices do not call it directly; they call the three operations on
+//! Later slices do not call it directly; they call the operations on
 //! [`AppState`], each of which
 //!
 //! 1. checks, without waiting on anything, that the Store would let this
 //!    actor do it now: for a genesis, the **sealed** activation question with
 //!    the evidence the Store reads from its own catalog (the creation seal
-//!    and current placement); for a fact, that the Store's own projection of
-//!    the workspace would apply it (the test `apply_governance_fact` makes);
-//!    for a claim proof, that the actor is current here;
+//!    and current placement); for a fact or a Grant, that the Store's own
+//!    apply checks pass on the unsigned candidate
+//!    (`Store::check_governance_candidate`: everything
+//!    `apply_governance_fact` checks except the signature); for a claim
+//!    proof, that the actor is current here;
 //! 2. waits for the device, bounded by the port, on the caller's task, holding
 //!    no lock: never on a Store worker turn, never inside the authority fence;
 //! 3. verifies the signature with the installed authority before handing it
@@ -23,14 +25,14 @@
 //! **A signature must not leave this Store before the commit that uses it
 //! has succeeded.** Nothing here commits. The commit re-checks authority
 //! inside the fence with evidence read again (the activation path reads the
-//! seal and placement again; `apply_governance_fact` replays the projection),
+//! seal and placement again; `apply_governance_fact` and
+//! `apply_governance_grant` verify the unit and replay the projection),
 //! so a move, a revocation, a withdrawn binding or a governance change during
 //! the wait refuses there — and a signature whose commit refused is valid
 //! bytes that no other replica should ever see. A claim proof has no local
 //! commit: it leaves the Store by design, which is why its actor is checked
 //! again after the wait, and why it is bound to one inviter and one session.
 
-use std::cell::Cell;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -38,10 +40,10 @@ use std::sync::Arc;
 use koru_device::collaboration::claim_proof;
 use koru_store_core::admission::{Request as AdmissionRequest, Target};
 use koru_store_core::collaboration::{
-    ActivationBasis, ActivationEvidence, Actor, Authority, FactBody, GenesisBody, SignedFact,
-    SignedGenesis,
+    Actor, Authority, FactBody, GenesisBody, SignedFact, SignedGenesis,
 };
-use koru_store_core::{Code, Error, Timestamp, WorkspaceId};
+use koru_store_core::profile_units::binding::BindingReference;
+use koru_store_core::{Code, Error, WorkspaceId};
 
 use crate::state::AppState;
 
@@ -121,70 +123,6 @@ struct Prepared {
     authority: Arc<dyn Authority + Send + Sync>,
 }
 
-/// The signature a probe fact carries: never a valid Ed25519 signature of
-/// anything, accepted only by [`Probe`] and only for its own candidate.
-const PROBE_SIGNATURE: [u8; 64] = [0; 64];
-
-/// The installed authority, unchanged, except in two places, so that
-/// `Store::apply_governance_fact` can be asked whether it would apply a fact
-/// before the fact is signed: it accepts [`PROBE_SIGNATURE`] as the history
-/// check of exactly the candidate (its workspace, actor and signing bytes),
-/// and it refuses to enter the fence, recording that the Store got that far.
-/// `apply_governance_fact` enters the fence only after the candidate passed
-/// the projection (`Outcome::Applied`), and the effect it would run there is
-/// the commit, so nothing is written.
-struct Probe<'a> {
-    inner: &'a (dyn Authority + Send + Sync),
-    workspace: WorkspaceId,
-    actor: &'a Actor,
-    message: &'a [u8],
-    candidate_verified: Cell<bool>,
-    reached_commit: Cell<bool>,
-}
-
-impl Authority for Probe<'_> {
-    fn verify_history(
-        &self,
-        workspace: WorkspaceId,
-        actor: &Actor,
-        message: &[u8],
-        signature: &[u8],
-    ) -> koru_store_core::Result<()> {
-        if workspace == self.workspace
-            && actor == self.actor
-            && message == self.message
-            && signature == PROBE_SIGNATURE
-        {
-            self.candidate_verified.set(true);
-            return Ok(());
-        }
-        self.inner
-            .verify_history(workspace, actor, message, signature)
-    }
-    fn check_current(&self, workspace: WorkspaceId, actor: &Actor) -> koru_store_core::Result<()> {
-        self.inner.check_current(workspace, actor)
-    }
-    fn check_activation(&self, basis: &ActivationBasis) -> koru_store_core::Result<()> {
-        self.inner.check_activation(basis)
-    }
-    fn check_sealed_activation(
-        &self,
-        basis: &ActivationBasis,
-        evidence: &ActivationEvidence,
-    ) -> koru_store_core::Result<()> {
-        self.inner.check_sealed_activation(basis, evidence)
-    }
-    fn with_current(
-        &self,
-        _: WorkspaceId,
-        _: &Actor,
-        _: &mut dyn FnMut() -> koru_store_core::Result<()>,
-    ) -> koru_store_core::Result<()> {
-        self.reached_commit.set(true);
-        Err(Error::bare(Code::IdempotencyConflict))
-    }
-}
-
 impl AppState {
     /// Install the device's signer, once, before anything is served. Returns
     /// whether it was taken.
@@ -244,22 +182,48 @@ impl AppState {
     }
 
     /// This device's signature over `body`'s fact signing input, only for a
-    /// fact the Store would apply now: before asking the device, it runs
-    /// `Store::apply_governance_fact` on the candidate under a [`Probe`] of
-    /// the installed authority, which stops at the fence, so the Store's own
-    /// projection of that workspace decides — the workspace exists and is
-    /// shared, the fact's genesis, dependencies and issuer generation fit,
-    /// and the actor's membership and role allow the action. Nothing is
-    /// written. The commit (`apply_governance_fact` with the signed fact)
-    /// decides again inside the fence; the signature must not leave the
-    /// Store before it succeeds.
+    /// fact the Store would apply now. Before the device is asked, the Store
+    /// runs its own apply checks on the unsigned candidate
+    /// (`Store::check_governance_candidate`): the workspace is shared, the
+    /// fact fits its governance unit and format, the actor is current, the
+    /// structural rules hold (every dependency present, the generation's Grant
+    /// in its causal past, the actor's binding its generation's pin), the
+    /// write watermark is not reached, and the membership model applies it —
+    /// everything `apply_governance_fact` checks except the signature only the
+    /// device can make. Nothing is written. Commit the result with
+    /// `apply_governance_fact`, which checks it all again, signature included,
+    /// and re-checks authority inside the fence; the signature must not leave
+    /// the Store before that commit succeeds. A governance format 3 Grant
+    /// goes through [`Self::sign_grant`] instead.
     pub async fn sign_fact(&self, body: FactBody) -> Result<SignedFact, SigningError> {
+        self.sign_checked_fact(body, None).await
+    }
+
+    /// [`Self::sign_fact`] for a governance format 3 Grant: `reference` is
+    /// the admitted member's binding reference, the one the Grant's `pin`
+    /// names, which the Store checks with the candidate (a zero-edge origin
+    /// for the Profile the Grant admits). Commit the result with
+    /// `apply_governance_grant` and the same reference.
+    pub async fn sign_grant(
+        &self,
+        body: FactBody,
+        reference: &BindingReference,
+    ) -> Result<SignedFact, SigningError> {
+        self.sign_checked_fact(body, Some(reference)).await
+    }
+
+    async fn sign_checked_fact(
+        &self,
+        body: FactBody,
+        reference: Option<&BindingReference>,
+    ) -> Result<SignedFact, SigningError> {
         let prepared = self.signing_inputs()?;
         let message = SignedFact::signing_bytes(&body)?;
-        prepared
-            .authority
-            .check_current(body.workspace, &body.actor)?;
-        self.would_apply(prepared.authority.as_ref(), &body, &message)?;
+        self.locked_store()?.check_governance_candidate(
+            &body,
+            reference,
+            prepared.authority.as_ref(),
+        )?;
         let signature = Self::obtain(
             &prepared,
             SigningPurpose::Fact,
@@ -270,37 +234,6 @@ impl AppState {
         )
         .await?;
         Ok(SignedFact { body, signature })
-    }
-
-    /// Whether `apply_governance_fact` would apply `body` now. Refuses with
-    /// the Store's own error, or `Forbidden` when the probe never reached
-    /// the commit with the candidate verified.
-    fn would_apply(
-        &self,
-        authority: &(dyn Authority + Send + Sync),
-        body: &FactBody,
-        message: &[u8],
-    ) -> Result<(), SigningError> {
-        let probe = Probe {
-            inner: authority,
-            workspace: body.workspace,
-            actor: &body.actor,
-            message,
-            candidate_verified: Cell::new(false),
-            reached_commit: Cell::new(false),
-        };
-        let candidate = SignedFact {
-            body: body.clone(),
-            signature: PROBE_SIGNATURE.to_vec(),
-        };
-        let applied =
-            self.locked_store()?
-                .apply_governance_fact(&candidate, &probe, Timestamp::now());
-        match applied {
-            Err(_) if probe.reached_commit.get() && probe.candidate_verified.get() => Ok(()),
-            Err(error) if !probe.reached_commit.get() => Err(SigningError::Store(error)),
-            _ => Err(SigningError::Store(Error::bare(Code::Forbidden))),
-        }
     }
 
     /// This device's claim proof: its signature that `actor` claims

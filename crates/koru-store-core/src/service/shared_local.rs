@@ -25,7 +25,8 @@
 
 use super::*;
 use crate::collaboration::{
-    Actor, Authority, Generation, ResourceDescriptor, ResourceKind, Role, can_write_content,
+    Actor, Authority, BindingEvidenceId, Generation, ResourceDescriptor, ResourceKind, Role,
+    can_write_content,
 };
 use crate::ports::UpdateOrigin;
 use crate::scoped_content::{Carrier, ContentOrigin, Delivery};
@@ -55,7 +56,11 @@ struct GovernanceCut {
     row_version: Vec<u8>,
     /// The same position decoded: what the commit compares under its writer.
     version: loro::VersionVector,
-    members: BTreeMap<ProfileId, (Generation, Option<Role>)>,
+    /// Generation, role and, in governance format 3, the binding the
+    /// membership is pinned to. Pins and the reference map are part of the
+    /// governance document, so any change to them moves its stored position
+    /// and replaces this cut; verification depends on the unit's bytes alone.
+    members: BTreeMap<ProfileId, (Generation, Option<Role>, Option<BindingEvidenceId>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -284,10 +289,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 loro::VersionVector::decode(&row_version)
                     .map_err(|_| Error::bare(Code::CorruptState))?
             };
+            let pins = &projection.pins;
             let members = projection
                 .members
-                .into_iter()
-                .map(|(profile, (generation, _, role))| (profile, (generation, role)))
+                .iter()
+                .map(|(profile, (generation, _, role))| {
+                    (
+                        *profile,
+                        (*generation, *role, pins.get(profile).map(|(pin, _)| *pin)),
+                    )
+                })
                 .collect();
             self.open.get_mut(&workspace).expect("opened").local.cut = Some(GovernanceCut {
                 epoch,
@@ -301,12 +312,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .cut
             .as_ref()
             .expect("projected above");
-        let (generation, role) = cut
+        let (generation, role, pin) = cut
             .members
             .get(&actor.profile)
             .copied()
             .ok_or_else(|| Error::new(Code::Forbidden, "not a member of this workspace"))?;
         let role = role.ok_or_else(|| Error::new(Code::Forbidden, "no longer a member"))?;
+        // Format 3: only the device the membership is pinned to acts as that
+        // member. Another device of the same Profile, or this device after an
+        // identity reset, is current for the Profile yet is not the pin.
+        if pin.is_some_and(|pin| pin != actor.binding) {
+            return Err(Error::new(
+                Code::Forbidden,
+                "this device is not the one the membership is pinned to",
+            ));
+        }
         if access == Access::Write && !can_write_content(role) {
             return Err(not_a_writer());
         }

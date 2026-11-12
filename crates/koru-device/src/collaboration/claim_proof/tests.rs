@@ -254,3 +254,37 @@ fn a_claim_proof_is_no_other_record() {
     assert!(serde_json::from_slice::<FactBody>(json).is_err());
     assert!(decode(&claim).is_err());
 }
+
+/// The claim proof's device and binding are exactly what the admission path
+/// requires of the claimant beside its reference (`check_actor_reference`):
+/// the actor built from the claimant's zero-edge reference passes that check,
+/// its proof verifies under the key the reference names, and the endpoint the
+/// network must authenticate (`check_claimant_endpoint`) is the reference's
+/// own, which the binding id already commits to.
+#[test]
+fn a_proof_matches_the_claimants_reference() {
+    use koru_store_core::collaboration::check_actor_reference;
+    use koru_store_core::profile_units::binding::{BindingReference, DeviceIdentity};
+    let key = DeviceSigningKey::from_secret_bytes([9; 32]);
+    let profile = ProfileId::new();
+    let identity = DeviceIdentity {
+        device: [9; 16],
+        public_key: *key.public_key().as_bytes(),
+        endpoint: [10; 32],
+    };
+    let reference = BindingReference::device_chain(profile, identity, identity, vec![]).unwrap();
+    let actor = Actor {
+        profile,
+        device: reference.actor().device,
+        binding: reference.id().unwrap(),
+    };
+    check_actor_reference(&reference, &actor).unwrap();
+    koru_store_core::service::check_claimant_endpoint(&reference, &[10; 32]).unwrap();
+    let request = request(profile);
+    let proof = key
+        .sign_message(&message(&request, &actor, &INVITER, &SESSION).unwrap())
+        .as_bytes()
+        .to_vec();
+    let named = DevicePublicKey::from_bytes(reference.actor().public_key);
+    verify(&named, &request, &actor, &INVITER, &SESSION, &proof).unwrap();
+}

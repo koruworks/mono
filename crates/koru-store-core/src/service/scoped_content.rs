@@ -36,10 +36,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .members
             .get(&context.actor.profile)
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
-        // Any active member reads; writers are Editor, Admin and Owner.
+        // Any active member reads; writers are Editor, Admin and Owner. In
+        // governance format 3 only the device the membership is pinned to
+        // acts as that member.
         if *generation != context.generation
             || role.is_none()
             || (write && !role.is_some_and(can_write_content))
+            || projection
+                .pin(context.actor.profile)
+                .is_some_and(|pin| pin != context.actor.binding)
         {
             return Err(Error::bare(Code::Forbidden));
         }
