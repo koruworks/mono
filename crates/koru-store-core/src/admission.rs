@@ -2,7 +2,8 @@
 
 //! Internal resource-neutral admission journal contract. A Pending claim is
 //! not membership. A terminal reference is not current content authority.
-//! No public token codec, resource adapter or production authority is installed.
+//! No resource adapter or production authority is installed. The pasted
+//! invitation code's text format is [`code`]; nothing issues or redeems one yet.
 
 use crate::ids::{AdmissionInvitationId, AdmissionTransferId, ConversationId};
 use crate::{Code, Error, ProfileId, Result, WorkspaceId, collaboration::Actor};
@@ -384,6 +385,7 @@ pub(crate) fn refused() -> Error {
     Error::bare(Code::Forbidden)
 }
 
+pub mod code;
 pub mod workspace;
 
 #[cfg(test)]

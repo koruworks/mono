@@ -46,3 +46,10 @@ ed25519-dalek = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 unicode-normalization = { workspace = true }
+# The invitation code (`admission::code`). `url` parses and canonicalizes the
+# relay URL with the same parser the account and network crates use, rather
+# than a hand-written one that could accept what they refuse. `zeroize` was
+# already in this crate's tree through `ed25519-dalek`; the code's secret uses
+# it directly, as `koru-pairing`'s does.
+url = { workspace = true }
+zeroize = { workspace = true }

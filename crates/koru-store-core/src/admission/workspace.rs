@@ -3,8 +3,9 @@
 //! Workspace-owned half of the shared admission contract. One workspace
 //! transaction commits the signed membership fact, the exact retained result
 //! and its coordinator outbox together. Governance stays membership truth: no
-//! membership table exists here. No public route, token codec or production
-//! authority is installed; an absent authority refuses.
+//! membership table exists here. No public route or production authority is
+//! installed, and nothing calls the invitation code codec (`super::code`) yet;
+//! an absent authority refuses.
 
 use super::*;
 use crate::collaboration::{
