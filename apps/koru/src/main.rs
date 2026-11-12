@@ -877,8 +877,14 @@ fn main() {
     // Here rather than in `search.rs` because a location is a decision a
     // binary takes: this crate's own tests build search surfaces by the dozen
     // and must write nothing at all.
+    //
+    // **Under `--root`, the root's file.** The Agent redirects its copy under
+    // an explicit root; a window that did not would write a rooted stack's
+    // choice into the person's real `%LOCALAPPDATA%\koru\search.conf`.
     if run {
-        koru_search_ui::persist_choices_in(koru_window::search_state_path());
+        koru_search_ui::persist_choices_in(koru_window::search_state_path(
+            koru_workspace_host::cli::root_from_args().as_deref(),
+        ));
     }
     // **Nothing here discovers an update.** The controller that used to be
     // built at this point — the feed URL, the state file, the background

@@ -91,7 +91,13 @@ fn an_explicit_root_redirects_the_remembered_search_profile_too() {
     // of remembering it at all.
     assert_eq!(
         channel().search_state_file(),
-        koru_window::search_state_path()
+        koru_window::search_state_path(None)
+    );
+    // Koru's window resolves the same function with its own `--root`, so a
+    // rooted Agent and its window keep one file between them.
+    assert_eq!(
+        paths.search_state_file(),
+        koru_window::search_state_path(Some(paths.root()))
     );
 }
 
