@@ -62,11 +62,20 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         // document; the span puts both ids on them.
         let _span =
             tracing::info_span!("doc", workspace = %workspace, document = %document).entered();
+        // Only a local adapter's origin can carry a member's write. A Cloud,
+        // peer or pre-attributed frame into a shared workspace answers
+        // `read_only` before any admission, whatever the local member's role.
+        let local_origin = matches!(
+            origin,
+            UpdateOrigin::Store | UpdateOrigin::LocalClient { .. }
+        );
         if retention.is_some() {
             // A retained resource is a blob reference: closed for shared
             // workspaces, which have no attachment path yet.
             self.ensure_document(workspace, document)
                 .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
+        } else if !local_origin {
+            self.ensure_document(workspace, document)?;
         } else if let Some(admitted) =
             self.ensure_document_with(workspace, document, Some(Access::Write))?
         {

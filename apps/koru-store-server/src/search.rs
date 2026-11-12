@@ -115,6 +115,19 @@ impl Port {
             .map(|limit| self.search.recent_queries(limit))
             .transpose()
             .map_err(failed)?;
+        // A workspace the caller's grant covers and its query names, which is
+        // shared, answers the typed refusal: the index never holds shared
+        // content, and "nothing found" would be a quiet lie. Checked only
+        // inside the grant, so a caller cannot learn whether a workspace it
+        // may not see is shared; a global query still just omits them.
+        let named: Vec<koru_store_core::WorkspaceId> = request
+            .query
+            .workspaces
+            .iter()
+            .copied()
+            .filter(|workspace| ceiling.allows(*workspace))
+            .collect();
+        state.refuse_shared_scope(&named, koru_store_core::shared_local::Refused::Search)?;
         let scope = private_scope(&state, ceiling)?;
         let Some(query) = scoped_query(&scope, &request.query) else {
             let mut answer = empty_response(request);

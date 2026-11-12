@@ -30,12 +30,34 @@ pub(crate) fn requested(
     state: &AppState,
     workspaces: &[WorkspaceId],
 ) -> Result<BTreeSet<WorkspaceId>> {
-    let ids = workspaces.iter().copied().collect();
+    let ids: BTreeSet<WorkspaceId> = workspaces.iter().copied().collect();
     let allowed = resolve(state, (!workspaces.is_empty()).then_some(&ids))?;
     // An explicit query promises an answer about its entire requested scope.
     // Silently dropping an unavailable member would turn "cannot answer" into
     // a complete-looking empty result. Global queries may still omit it.
     if !workspaces.is_empty() && ids != allowed {
+        // After the authorization above: only when every member left out is
+        // a live workspace of this store that is shared does the answer name
+        // the closed feature; anything unknown stays a plain refusal, so a
+        // caller learns nothing about what it may not see.
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| Error::bare(Code::Internal))?;
+        let live: BTreeSet<WorkspaceId> = store
+            .workspaces()?
+            .into_iter()
+            .map(|workspace| workspace.id)
+            .collect();
+        let only_shared = ids.difference(&allowed).all(|workspace| {
+            live.contains(workspace) && matches!(store.has_shared_authority(*workspace), Ok(true))
+        });
+        if only_shared {
+            return Err(Error::new(
+                Code::SharedWorkspaceUnsupported,
+                "a requested workspace is shared",
+            ));
+        }
         return Err(Error::bare(Code::Forbidden));
     }
     Ok(allowed)

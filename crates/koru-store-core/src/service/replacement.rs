@@ -128,6 +128,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.refuse_profile_removal(to)?;
         self.profile(to)?;
         self.refuse_holder(to, "a move destination")?;
+        self.refuse_shared_move(workspace, to)?;
         self.flush_workspace_manifest(workspace, at)?;
         let row = self.workspace_including_deleted(workspace)?;
         let authority = self.verified_removal_authority(workspace)?;

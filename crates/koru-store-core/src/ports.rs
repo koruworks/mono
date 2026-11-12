@@ -1225,9 +1225,27 @@ pub trait WorkspaceRepo {
     /// governance position; then plant the new document row, append the new
     /// descriptors and the journal batch together, or nothing. Trusted port:
     /// the Store admitted the actor under the host's current-authority fence.
+    /// A derived starting point for a shared document's open, **without
+    /// pruning anything**: the journal keeps every row and its delivery
+    /// provenance. One transaction: the checkpoint must be exactly the
+    /// document's durable position and journal head, older derived
+    /// checkpoints beyond the previous one are dropped, and the document's
+    /// recorded checkpoint moves. Throwing every one away and clearing the
+    /// recorded sequence leaves an ordinary full replay.
+    fn commit_shared_checkpoint(
+        &mut self,
+        _id: DocumentId,
+        _checkpoint: &Checkpoint,
+    ) -> Result<()> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    /// `recheck_owners` runs after the write reservation is held and before
+    /// any row changes: the Store rereads, from its catalog, that no resource
+    /// this commit describes now belongs to another workspace.
     fn commit_shared_local(
         &mut self,
         _commit: &crate::shared_local::LocalCommit<'_>,
+        _recheck_owners: &mut dyn FnMut() -> Result<()>,
     ) -> Result<crate::shared_local::LocalCommitted> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
     }

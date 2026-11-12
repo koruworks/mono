@@ -342,3 +342,47 @@ fn cold_missing_storage_never_becomes_private_or_exposes_stale_index() {
     );
     drop(keeper);
 }
+
+#[test]
+fn a_query_naming_a_shared_workspace_in_its_grant_answers_the_typed_refusal() {
+    use koru_store_core::shared_local::Refused;
+    let f = fixture();
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .activate_shared_workspace(&f.genesis, &f.authority, at())
+        .unwrap();
+    let mut named = request("plan");
+    named.query.workspaces = vec![f.shared];
+    for grant in [
+        WorkspaceSearchScope::AllLocal,
+        WorkspaceSearchScope::Allowed([f.shared].into_iter().collect()),
+    ] {
+        let refused = f.port.search(&grant, &named).unwrap_err();
+        assert_eq!(Refused::of(&refused), Some(Refused::Search));
+    }
+    // Outside the caller's grant nothing is said about it: no refusal, no hit.
+    let answer = f
+        .port
+        .search(
+            &WorkspaceSearchScope::Allowed([f.private].into_iter().collect()),
+            &named,
+        )
+        .unwrap();
+    assert!(answer.page.hits.is_empty());
+    // The worker's search, whose grant is the named set, answers alike.
+    f.state.set_search_service(Arc::new(f.port.clone()));
+    let refused = crate::daemon::search_for_test(&f.state, &named).unwrap_err();
+    assert_eq!(Refused::of(&refused), Some(Refused::Search));
+    let mut private = request("plan");
+    private.query.workspaces = vec![f.private];
+    assert_eq!(
+        crate::daemon::search_for_test(&f.state, &private)
+            .unwrap()
+            .page
+            .hits
+            .len(),
+        1
+    );
+}

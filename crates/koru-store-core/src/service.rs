@@ -86,6 +86,7 @@ mod root_repair;
 mod scoped_content;
 mod shared_blobs;
 mod shared_local;
+pub use shared_local::LocalClient;
 mod workspace_admission;
 pub use pins::PinnedWorkspace;
 pub use replacement::{ListingState, MovedWorkspace, RemovedWorkspace, Replacement};
@@ -584,6 +585,11 @@ pub struct Store<C: Catalog, B: Backend> {
     /// Bumped whenever `local_access` is replaced, so a governance projection
     /// cached under one authority is never reused under another.
     local_epoch: u64,
+    /// Set only while a [`LocalClient`] borrow is alive: the caller has stated
+    /// it serves a local client of this device (the app's rooms and routes).
+    /// Every other caller — replication, Cloud, projections, backups — sees a
+    /// shared workspace refused exactly as before, without having to check.
+    local_caller: bool,
 }
 
 /// A document whose bytes have reached the disk.
@@ -965,6 +971,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             transport: crate::transport::Fence::new(),
             local_access: None,
             local_epoch: 0,
+            local_caller: false,
         })
     }
 
@@ -2274,6 +2281,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if self.already_placed_under(id, workspace.owner, to)? {
             return Ok(workspace);
         }
+        self.refuse_shared_move(id, to)?;
         workspace.owner = to;
         workspace.position = self.next_workspace_position(to)?;
         self.commit_root_move(&workspace)?;
@@ -5331,7 +5339,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             ));
         }
         let live = opened.into_value();
-        let manifest = Manifest::from_snapshot(&live.export_snapshot()?)?;
+        let mut manifest = Manifest::from_snapshot(&live.export_snapshot()?)?;
         let shared = repo.shared_activation()?;
         match &shared {
             Some(receipt) => {
@@ -5354,6 +5362,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 {
                     return Err(Error::bare(Code::CorruptState));
                 }
+                // The receipt is the trusted source of the sharing identity:
+                // only it makes this shared-format manifest writable here.
+                manifest.accept_sharing(receipt.genesis.body.governance, receipt.genesis_id)?;
             }
             None if repo
                 .documents()?
@@ -5382,6 +5393,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             },
         );
         if self.open[&workspace].shared.is_some() {
+            // Governance owns the switcher row once shared, so no manifest
+            // projection; the location index is still derived from the
+            // manifest, and repairing it here means a crash between a
+            // creation's commit and its `record_location` cannot leave that
+            // document's room unreachable.
+            self.reconcile_document_locations(workspace)?;
             return Ok(());
         }
         self.reconcile_workspace_projection(workspace, manifest_workspace)?;

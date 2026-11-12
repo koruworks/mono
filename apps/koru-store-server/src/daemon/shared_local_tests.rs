@@ -7,7 +7,7 @@
 use super::*;
 use koru_store_api::AppState;
 use koru_store_core::collaboration::*;
-use koru_store_core::shared_local::{LocalMember, Refused};
+use koru_store_core::shared_local::LocalMember;
 use koru_store_core::{Code, DocumentId, Error, Locale, ProfileId, WorkspaceId};
 use koru_store_sqlite::{SqliteBackend, SqliteCatalog};
 use std::collections::HashMap;
@@ -54,14 +54,15 @@ impl Authority for Keys {
 }
 
 #[derive(Default)]
-struct Members(Mutex<HashMap<ProfileId, Actor>>);
+struct Members(Mutex<HashMap<ProfileId, Actor>>, Mutex<Option<ProfileId>>);
 
 impl LocalMember for Members {
     fn acting(&self, _: WorkspaceId, placement: ProfileId) -> Result<Actor> {
+        let acting = self.1.lock().unwrap().unwrap_or(placement);
         self.0
             .lock()
             .unwrap()
-            .get(&placement)
+            .get(&acting)
             .cloned()
             .ok_or_else(|| Error::bare(Code::Forbidden))
     }
@@ -197,15 +198,6 @@ impl Fixture {
         (profile, fact.id().unwrap())
     }
 
-    fn act_as(&self, profile: ProfileId) {
-        self.state
-            .store
-            .lock()
-            .unwrap()
-            .move_workspace(self.workspace, profile)
-            .unwrap();
-    }
-
     async fn edit(&self, workspace: WorkspaceId, document: DocumentId, text: &str) -> Result<()> {
         let source = loro::LoroDoc::new();
         source.get_text("text").insert(0, text).unwrap();
@@ -233,61 +225,28 @@ impl Fixture {
     }
 }
 
+/// The worker's typed commands are what Koru AI's embedded tools use. They
+/// are not local-client entry points: a shared workspace refuses them with the
+/// old `read_only`, whatever the acting member's role, until AI grant ceilings
+/// exist. A private workspace beside it is untouched.
 #[tokio::test]
-async fn the_embedded_edit_path_admits_by_role() {
+async fn the_embedded_worker_path_keeps_refusing_a_shared_workspace() {
     let f = Fixture::new();
-    f.edit(f.workspace, f.page, "owner").await.unwrap();
-    let created = f.create(f.workspace).await.unwrap();
-    f.edit(f.workspace, created, "into the new page")
-        .await
-        .unwrap();
-
     let (editor, _) = f.member(Role::Editor);
-    let (viewer, _) = f.member(Role::Viewer);
-    f.act_as(editor);
-    f.edit(f.workspace, f.page, "editor").await.unwrap();
-    f.create(f.workspace).await.unwrap();
-    f.act_as(viewer);
-    assert_eq!(
-        f.edit(f.workspace, f.page, "viewer")
-            .await
-            .unwrap_err()
-            .code(),
-        Code::Forbidden
-    );
-    assert_eq!(
-        f.create(f.workspace).await.unwrap_err().code(),
-        Code::Forbidden
-    );
-    // The viewer still reads what the writers wrote.
-    let snapshot = f
-        .state
-        .store
-        .lock()
-        .unwrap()
-        .snapshot(f.workspace, f.page)
-        .unwrap();
-    let loaded = loro::LoroDoc::new();
-    loaded.import(&snapshot).unwrap();
-    assert!(loaded.get_text("text").to_string().contains("editor"));
-    // A private workspace beside it is untouched by any of this.
+    for acting in [None, Some(editor)] {
+        *f.members.1.lock().unwrap() = acting;
+        assert_eq!(
+            f.edit(f.workspace, f.page, "embedded")
+                .await
+                .unwrap_err()
+                .code(),
+            Code::ReadOnly
+        );
+        assert_eq!(
+            f.create(f.workspace).await.unwrap_err().code(),
+            Code::ReadOnly
+        );
+    }
     let private_page = f.create(f.private).await.unwrap();
     f.edit(f.private, private_page, "private").await.unwrap();
-}
-
-#[tokio::test]
-async fn the_worker_search_names_its_refusal_for_a_shared_workspace() {
-    let f = Fixture::new();
-    let request = |workspace: WorkspaceId| -> koru_store_wire::search::SearchRequest {
-        serde_json::from_value(serde_json::json!({
-            "text": "anything",
-            "workspaces": [workspace.to_storage()],
-        }))
-        .unwrap()
-    };
-    let refused = crate::daemon::search_for_test(&f.state, &request(f.workspace)).unwrap_err();
-    assert_eq!(Refused::of(&refused), Some(Refused::Search));
-    // A private scope reaches the (absent) index exactly as before.
-    let private = crate::daemon::search_for_test(&f.state, &request(f.private)).unwrap_err();
-    assert_eq!(private.code(), Code::SearchUnavailable);
 }

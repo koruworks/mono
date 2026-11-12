@@ -104,16 +104,18 @@ impl Authority for Keys {
     }
 }
 
-/// The local-actor seam under test: this device's Actor per local Profile.
+/// The local-actor seam under test: this device's Actor per local Profile,
+/// and which of them acts (by default, the placement Profile's).
 #[derive(Default)]
-struct Members(Mutex<HashMap<ProfileId, Actor>>);
+struct Members(Mutex<HashMap<ProfileId, Actor>>, Mutex<Option<ProfileId>>);
 
 impl LocalMember for Members {
     fn acting(&self, _: WorkspaceId, placement: ProfileId) -> Result<Actor> {
+        let acting = self.1.lock().unwrap().unwrap_or(placement);
         self.0
             .lock()
             .unwrap()
-            .get(&placement)
+            .get(&acting)
             .cloned()
             .ok_or_else(|| Error::bare(Code::Forbidden))
     }
@@ -174,6 +176,7 @@ impl Fixture {
             .unwrap()
             .id;
         let page = store
+            .local_client()
             .create_document(workspace, "Page", "page", None, None, at())
             .unwrap()
             .0;
@@ -182,6 +185,7 @@ impl Fixture {
         source.get_text("text").insert(0, "seed").unwrap();
         source.commit();
         store
+            .local_client()
             .apply_update(
                 workspace,
                 page,
@@ -320,15 +324,28 @@ impl Fixture {
     }
 
     fn manifest_id(&mut self) -> DocumentId {
-        self.store.manifest_id(self.workspace).unwrap()
+        self.store
+            .local_client()
+            .manifest_id(self.workspace)
+            .unwrap()
     }
 
-    /// A client replica of the manifest, as a room join would give one.
+    /// A client replica of the manifest, as a room join would give one, told
+    /// the sharing identity by its trusted source (here, the test).
     fn manifest_client(&mut self, peer: u64) -> Manifest {
         let id = self.manifest_id();
-        let manifest =
-            Manifest::from_snapshot(&self.store.snapshot(self.workspace, id).unwrap()).unwrap();
+        let mut manifest = Manifest::from_snapshot(
+            &self
+                .store
+                .local_client()
+                .snapshot(self.workspace, id)
+                .unwrap(),
+        )
+        .unwrap();
         manifest.set_peer_id(peer).unwrap();
+        manifest
+            .accept_sharing(self.genesis.body.governance, self.genesis.id().unwrap())
+            .unwrap();
         manifest
     }
 
@@ -336,15 +353,29 @@ impl Fixture {
     fn send_manifest(&mut self, client: &Manifest, before: &loro::VersionVector) -> Result<()> {
         let id = self.manifest_id();
         let delta = client.export_updates_since(before).unwrap();
+        self.store.local_client().apply_update(
+            self.workspace,
+            id,
+            delta,
+            at(),
+            UpdateOrigin::Store,
+        )?;
         self.store
-            .apply_update(self.workspace, id, delta, at(), UpdateOrigin::Store)?;
-        self.store.flush(self.workspace, id, at()).map(|_| ())
+            .local_client()
+            .flush(self.workspace, id, at())
+            .map(|_| ())
     }
 
     fn send_page(&mut self, bytes: Vec<u8>) -> Result<()> {
+        self.store.local_client().apply_update(
+            self.workspace,
+            self.page,
+            bytes,
+            at(),
+            UpdateOrigin::Store,
+        )?;
         self.store
-            .apply_update(self.workspace, self.page, bytes, at(), UpdateOrigin::Store)?;
-        self.store
+            .local_client()
             .flush(self.workspace, self.page, at())
             .map(|_| ())
     }
@@ -393,9 +424,10 @@ impl Fixture {
         }
     }
 
-    /// Place the workspace under `profile`, which makes it the acting member.
+    /// Choose the acting member through the local-actor seam. A shared
+    /// workspace cannot be moved to another Profile.
     fn act_as(&mut self, profile: ProfileId) {
-        self.store.move_workspace(self.workspace, profile).unwrap();
+        *self.members.1.lock().unwrap() = Some(profile);
     }
 
     fn descriptor(&self, id: DocumentId) -> Option<ResourceDescriptor> {
@@ -424,6 +456,7 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
     // Create one document over the HTTP shape and one seeded, as the app does.
     let (created, delta) = f
         .store
+        .local_client()
         .create_document(f.workspace, "Created", "page", None, None, at())
         .unwrap();
     assert!(!delta.is_empty());
@@ -435,6 +468,7 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
     };
     let seeded = f
         .store
+        .local_client()
         .create_seeded_document(
             f.workspace,
             "Seeded",
@@ -453,6 +487,7 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
     assert_eq!(seeded.initial_update, initial);
     let replay = f
         .store
+        .local_client()
         .create_seeded_document(
             f.workspace,
             "Seeded",
@@ -479,9 +514,11 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
     f.send_manifest(&client, &before).unwrap();
     // Rename through the Store too, and trash the seeded one.
     f.store
+        .local_client()
         .rename_document_entry(f.workspace, f.page, "Page renamed", at())
         .unwrap();
     f.store
+        .local_client()
         .trash_document_entry(f.workspace, seeded.document, at(), None)
         .unwrap();
     // Delete for good (empty trash) from the client.
@@ -490,7 +527,7 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
     client.remove_document(seeded.document).unwrap();
     f.send_manifest(&client, &before).unwrap();
 
-    let entries = f.store.documents(f.workspace).unwrap();
+    let entries = f.store.local_client().documents(f.workspace).unwrap();
     let renamed = entries.iter().find(|entry| entry.id == created).unwrap();
     assert_eq!(renamed.title, "Renamed");
     assert_eq!(renamed.parent, Some(f.page));
@@ -498,9 +535,12 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
 
     // Restart: the workspace opens, lists and reads, with no CorruptState.
     let mut reopened = f.reopen();
-    let listed = reopened.documents(f.workspace).unwrap();
+    let listed = reopened.local_client().documents(f.workspace).unwrap();
     assert_eq!(listed.len(), entries.len());
-    let page = reopened.snapshot(f.workspace, f.page).unwrap();
+    let page = reopened
+        .local_client()
+        .snapshot(f.workspace, f.page)
+        .unwrap();
     let loaded = loro::LoroDoc::new();
     loaded.import(&page).unwrap();
     assert_eq!(loaded.get_text("text").to_string(), "Hello seed");
@@ -520,9 +560,13 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
     // And the reopened Store keeps editing.
     let frame = f.type_into_page("again ");
     reopened
+        .local_client()
         .apply_update(f.workspace, f.page, frame, at(), UpdateOrigin::Store)
         .unwrap();
-    reopened.flush(f.workspace, f.page, at()).unwrap();
+    reopened
+        .local_client()
+        .flush(f.workspace, f.page, at())
+        .unwrap();
 }
 
 #[test]
@@ -530,15 +574,16 @@ fn a_crash_inside_the_commit_leaves_neither_the_entry_nor_its_descriptor() {
     for point in [FailPoint::AfterDescriptors, FailPoint::AfterJournal] {
         // Store-side creation: entry, descriptor and row in one transaction.
         let mut f = Fixture::new();
-        let entries_before = f.store.documents(f.workspace).unwrap().len();
+        let entries_before = f.store.local_client().documents(f.workspace).unwrap().len();
         FAIL_LOCAL_COMMIT.with(|slot| slot.set(Some(point)));
-        let failed = f
-            .store
-            .create_document(f.workspace, "Lost", "page", None, None, at());
+        let failed =
+            f.store
+                .local_client()
+                .create_document(f.workspace, "Lost", "page", None, None, at());
         FAIL_LOCAL_COMMIT.with(|slot| slot.set(None));
         assert_eq!(code(failed), Code::StorageFailed, "{point:?}");
         let mut reopened = f.reopen();
-        let listed = reopened.documents(f.workspace).unwrap();
+        let listed = reopened.local_client().documents(f.workspace).unwrap();
         assert_eq!(listed.len(), entries_before, "{point:?}");
         assert_eq!(
             f.repo().resource_descriptors().unwrap().len(),
@@ -555,6 +600,7 @@ fn a_crash_inside_the_commit_leaves_neither_the_entry_nor_its_descriptor() {
         client.add_document(new, "Client", "page", None).unwrap();
         let id = f.manifest_id();
         f.store
+            .local_client()
             .apply_update(
                 f.workspace,
                 id,
@@ -564,12 +610,13 @@ fn a_crash_inside_the_commit_leaves_neither_the_entry_nor_its_descriptor() {
             )
             .unwrap();
         FAIL_LOCAL_COMMIT.with(|slot| slot.set(Some(point)));
-        let failed = f.store.flush(f.workspace, id, at());
+        let failed = f.store.local_client().flush(f.workspace, id, at());
         FAIL_LOCAL_COMMIT.with(|slot| slot.set(None));
         assert_eq!(code(failed), Code::StorageFailed, "{point:?}");
         let mut reopened = f.reopen();
         assert!(
             reopened
+                .local_client()
                 .documents(f.workspace)
                 .unwrap()
                 .iter()
@@ -578,10 +625,11 @@ fn a_crash_inside_the_commit_leaves_neither_the_entry_nor_its_descriptor() {
         );
         assert!(f.descriptor(new).is_none(), "{point:?}");
         // The retained window commits both once storage recovers.
-        f.store.flush(f.workspace, id, at()).unwrap();
+        f.store.local_client().flush(f.workspace, id, at()).unwrap();
         let mut reopened = f.reopen();
         assert!(
             reopened
+                .local_client()
                 .documents(f.workspace)
                 .unwrap()
                 .iter()
@@ -604,10 +652,12 @@ fn writers_write_and_a_viewer_a_removed_member_or_a_stranger_cannot() {
         let result = f.send_page(frame);
         let manifest = f
             .store
+            .local_client()
             .create_document(f.workspace, "By member", "page", None, None, at())
             .map(|_| ());
         let rename = f
             .store
+            .local_client()
             .rename_document_entry(f.workspace, f.page, "Retitled", at())
             .map(|_| ());
         if writes {
@@ -620,8 +670,11 @@ fn writers_write_and_a_viewer_a_removed_member_or_a_stranger_cannot() {
             assert_eq!(code(rename), Code::Forbidden);
             assert_eq!(f.rows(), rows, "a refused write adds no journal row");
             // The viewer's replica still matches durable state: it reads.
-            f.store.snapshot(f.workspace, f.page).unwrap();
-            assert!(!f.store.local_member_may_write(f.workspace));
+            f.store
+                .local_client()
+                .snapshot(f.workspace, f.page)
+                .unwrap();
+            assert!(!f.store.local_client().local_member_may_write(f.workspace));
             let mut client = f.manifest_client(780);
             let before = client.version();
             client.trash_document(f.page, at(), None).unwrap();
@@ -649,7 +702,10 @@ fn writers_write_and_a_viewer_a_removed_member_or_a_stranger_cannot() {
         .unwrap();
     let frame = f.type_into_page("after removal ");
     assert_eq!(code(f.send_page(frame)), Code::Forbidden);
-    assert_eq!(code(f.store.snapshot(f.workspace, f.page)), Code::Forbidden);
+    assert_eq!(
+        code(f.store.local_client().snapshot(f.workspace, f.page)),
+        Code::Forbidden
+    );
 
     // A local Profile that is not a member at all.
     let stranger = f
@@ -667,14 +723,23 @@ fn writers_write_and_a_viewer_a_removed_member_or_a_stranger_cannot() {
     f.act_as(stranger);
     let frame = f.type_into_page("stranger ");
     assert_eq!(code(f.send_page(frame)), Code::Forbidden);
-    assert_eq!(code(f.store.manifest_id(f.workspace)), Code::Forbidden);
+    assert_eq!(
+        code(f.store.local_client().manifest_id(f.workspace)),
+        Code::Forbidden
+    );
 
     // An actor the authority no longer vouches for refuses, reads included.
     f.act_as(f.owner.profile);
     f.keys.current.store(false, Ordering::SeqCst);
-    assert_eq!(code(f.store.snapshot(f.workspace, f.page)), Code::Forbidden);
+    assert_eq!(
+        code(f.store.local_client().snapshot(f.workspace, f.page)),
+        Code::Forbidden
+    );
     f.keys.current.store(true, Ordering::SeqCst);
-    f.store.snapshot(f.workspace, f.page).unwrap();
+    f.store
+        .local_client()
+        .snapshot(f.workspace, f.page)
+        .unwrap();
 }
 
 #[test]
@@ -684,6 +749,7 @@ fn a_flush_after_losing_write_access_drops_the_refused_window() {
     f.act_as(editor);
     let frame = f.type_into_page("queued ");
     f.store
+        .local_client()
         .apply_update(f.workspace, f.page, frame, at(), UpdateOrigin::Store)
         .unwrap();
     let remove = f.sign(
@@ -701,7 +767,7 @@ fn a_flush_after_losing_write_access_drops_the_refused_window() {
         .unwrap();
     let rows = f.rows();
     assert_eq!(
-        code(f.store.flush(f.workspace, f.page, at())),
+        code(f.store.local_client().flush(f.workspace, f.page, at())),
         Code::Forbidden
     );
     assert_eq!(f.rows(), rows);
@@ -710,10 +776,21 @@ fn a_flush_after_losing_write_access_drops_the_refused_window() {
     f.act_as(f.owner.profile);
     let loaded = loro::LoroDoc::new();
     loaded
-        .import(&f.store.snapshot(f.workspace, f.page).unwrap())
+        .import(
+            &f.store
+                .local_client()
+                .snapshot(f.workspace, f.page)
+                .unwrap(),
+        )
         .unwrap();
     assert_eq!(loaded.get_text("text").to_string(), "seed");
-    assert_eq!(f.store.flush(f.workspace, f.page, at()).unwrap(), None);
+    assert_eq!(
+        f.store
+            .local_client()
+            .flush(f.workspace, f.page, at())
+            .unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -727,6 +804,7 @@ fn a_manifest_change_cannot_name_another_workspace_or_reuse_a_deleted_id() {
         .id;
     let foreign = f
         .store
+        .local_client()
         .create_document(other, "Elsewhere", "page", None, None, at())
         .unwrap()
         .0;
@@ -739,6 +817,7 @@ fn a_manifest_change_cannot_name_another_workspace_or_reuse_a_deleted_id() {
     // Nothing of it reached the live manifest or the descriptors.
     assert!(
         f.store
+            .local_client()
             .documents(f.workspace)
             .unwrap()
             .iter()
@@ -749,6 +828,7 @@ fn a_manifest_change_cannot_name_another_workspace_or_reuse_a_deleted_id() {
     // Delete a document for good, then try to bring its id back.
     let (gone, _) = f
         .store
+        .local_client()
         .create_document(f.workspace, "Gone", "page", None, None, at())
         .unwrap();
     let mut client = f.manifest_client(782);
@@ -763,6 +843,7 @@ fn a_manifest_change_cannot_name_another_workspace_or_reuse_a_deleted_id() {
     assert_eq!(code(f.send_manifest(&client, &before)), Code::Forbidden);
     assert!(
         f.store
+            .local_client()
             .documents(f.workspace)
             .unwrap()
             .iter()
@@ -794,7 +875,7 @@ fn a_manifest_change_cannot_name_another_workspace_or_reuse_a_deleted_id() {
     client.rename_document(f.page, "Two").unwrap();
     let id = f.manifest_id();
     assert_eq!(
-        code(f.store.apply_update(
+        code(f.store.local_client().apply_update(
             f.workspace,
             id,
             client.export_updates_since(&middle).unwrap(),
@@ -823,7 +904,7 @@ fn a_manifest_change_cannot_name_another_workspace_or_reuse_a_deleted_id() {
     // Peer and Cloud delivery stay closed, with the old refusal.
     let frame = f.type_into_page("cloud");
     assert_eq!(
-        code(f.store.apply_update(
+        code(f.store.local_client().apply_update(
             f.workspace,
             f.page,
             frame,
@@ -835,7 +916,7 @@ fn a_manifest_change_cannot_name_another_workspace_or_reuse_a_deleted_id() {
         Code::ReadOnly
     );
     // The workspace still opens cleanly after all of it.
-    f.reopen().documents(f.workspace).unwrap();
+    f.reopen().local_client().documents(f.workspace).unwrap();
 }
 
 #[test]
@@ -847,15 +928,28 @@ fn reads_by_a_member_write_nothing_and_publish_nothing() {
     let watcher = connect(&f.backend.uri(f.workspace));
     let data_version = f.data_version(&watcher);
     let rows = f.rows();
-    let manifest = f.store.manifest_id(f.workspace).unwrap();
-    f.store.snapshot(f.workspace, manifest).unwrap();
-    f.store.snapshot(f.workspace, f.page).unwrap();
-    f.store.version(f.workspace, f.page).unwrap();
+    let manifest = f.store.local_client().manifest_id(f.workspace).unwrap();
     f.store
+        .local_client()
+        .snapshot(f.workspace, manifest)
+        .unwrap();
+    f.store
+        .local_client()
+        .snapshot(f.workspace, f.page)
+        .unwrap();
+    f.store.local_client().version(f.workspace, f.page).unwrap();
+    f.store
+        .local_client()
         .updates_since(f.workspace, f.page, &loro::VersionVector::default())
         .unwrap();
-    f.store.documents(f.workspace).unwrap();
-    assert_eq!(f.store.flush(f.workspace, f.page, at()).unwrap(), None);
+    f.store.local_client().documents(f.workspace).unwrap();
+    assert_eq!(
+        f.store
+            .local_client()
+            .flush(f.workspace, f.page, at())
+            .unwrap(),
+        None
+    );
     assert_eq!(f.data_version(&watcher), data_version);
     assert_eq!(f.rows(), rows);
     assert!(f.store.take_committed().is_empty());
@@ -873,7 +967,7 @@ fn reads_by_a_member_write_nothing_and_publish_nothing() {
             .unwrap();
     }
     assert_eq!(
-        code(f.store.snapshot(f.workspace, retained)),
+        code(f.store.local_client().snapshot(f.workspace, retained)),
         Code::Forbidden
     );
 }
@@ -898,7 +992,10 @@ fn without_a_local_member_a_shared_workspace_refuses_as_before() {
         Code::ReadOnly
     );
     // The fixture's own Store, which has one, still works.
-    f.store.snapshot(f.workspace, f.page).unwrap();
+    f.store
+        .local_client()
+        .snapshot(f.workspace, f.page)
+        .unwrap();
 }
 
 #[test]
@@ -971,6 +1068,7 @@ fn closed_features_answer_their_typed_refusal() {
     // The same calls on a private workspace keep their private behavior.
     let page = f
         .store
+        .local_client()
         .create_document(other, "Private page", "page", None, None, at())
         .unwrap()
         .0;
@@ -982,4 +1080,6 @@ fn closed_features_answer_their_typed_refusal() {
     );
 }
 
+mod adversarial;
 mod measure;
+mod refusals;

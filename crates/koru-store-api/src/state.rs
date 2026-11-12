@@ -249,8 +249,10 @@ pub struct AppState {
     collaboration_authority:
         std::sync::OnceLock<Arc<dyn koru_store_core::collaboration::Authority + Send + Sync>>,
     /// The local-actor seam (`koru_store_core::shared_local::LocalMember`).
-    /// Trusted host composition only; production installs none yet, so every
-    /// shared workspace keeps refusing as it did.
+    /// Trusted host composition only; production installs none yet, so the
+    /// reads and writes a local client may make in a shared workspace keep
+    /// answering `read_only`. Closed features answer their typed refusal
+    /// either way.
     local_member: std::sync::OnceLock<Arc<dyn koru_store_core::shared_local::LocalMember>>,
     /// Credentials minted over the rendezvous. In memory, so none of them
     /// outlives this process — which is the whole reason `store.secret` is
@@ -456,8 +458,10 @@ impl AppState {
     /// **The local-actor seam, as a host installs it.** Once both this and
     /// [`Self::set_collaboration_authority`] are set (in either order), local
     /// clients — the app's rooms and routes, an MCP client on this device —
-    /// can use shared workspaces as their placement Profile's membership
-    /// allows. Until then every shared workspace refuses as before.
+    /// can use shared workspaces, through `Store::local_client`, as the
+    /// member the seam names is allowed. Until then those reads and writes
+    /// answer `read_only` as before; closed features answer their typed
+    /// refusal either way.
     pub fn set_local_member(
         &self,
         member: Arc<dyn koru_store_core::shared_local::LocalMember>,

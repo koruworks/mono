@@ -196,7 +196,15 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
                 tracing::error!(connection = who.0, "Store lock was poisoned during sync");
                 break;
             };
-            protocol::handle(&mut store, &caller, decoded, Timestamp::now())
+            // Every room client is a local client of this device: the one
+            // adapter (with the document routes) that may read and write a
+            // shared workspace as its local member.
+            protocol::handle(
+                &mut store.local_client(),
+                &caller,
+                decoded,
+                Timestamp::now(),
+            )
         };
 
         // The Store commit is the wake boundary, not successful WebSocket

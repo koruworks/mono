@@ -115,14 +115,6 @@ pub fn answer(
     mut query: TaskQuery,
 ) -> Result<TaskQueryResponse, TaskServiceError> {
     query.limit = query.limit.clamp(1, MAX_LIMIT);
-    // The read model never holds a shared workspace's tasks: naming one
-    // answers its typed refusal rather than an empty or "updating" page.
-    state
-        .refuse_shared_scope(
-            &query.workspaces,
-            koru_store_core::shared_local::Refused::Tasks,
-        )
-        .map_err(|error| TaskServiceError::Refused(error.code()))?;
     let Some(service) = state.task_service() else {
         return Ok(TaskQueryResponse {
             rows: Vec::new(),

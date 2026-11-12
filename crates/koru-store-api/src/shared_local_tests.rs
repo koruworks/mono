@@ -77,14 +77,15 @@ impl Authority for Keys {
 }
 
 #[derive(Default)]
-struct Members(Mutex<HashMap<ProfileId, Actor>>);
+struct Members(Mutex<HashMap<ProfileId, Actor>>, Mutex<Option<ProfileId>>);
 
 impl LocalMember for Members {
     fn acting(&self, _: WorkspaceId, placement: ProfileId) -> koru_store_core::Result<Actor> {
+        let acting = self.1.lock().unwrap().unwrap_or(placement);
         self.0
             .lock()
             .unwrap()
-            .get(&placement)
+            .get(&acting)
             .cloned()
             .ok_or_else(|| koru_store_core::Error::bare(Code::Forbidden))
     }
@@ -234,7 +235,8 @@ impl Fixture {
     }
 
     fn send(&self, message: ProtocolMessage) -> protocol::Outcome {
-        protocol::handle(&mut self.store(), &caller(), message, at())
+        // As the sync route does: every room client is a local client.
+        protocol::handle(&mut self.store().local_client(), &caller(), message, at())
     }
 
     fn page_room(&self) -> String {
@@ -317,10 +319,10 @@ impl Fixture {
         (profile, fact.id().unwrap())
     }
 
+    /// Choose the acting member through the seam; a shared workspace cannot
+    /// be moved to another Profile.
     fn act_as(&self, profile: ProfileId) {
-        self.store()
-            .move_workspace(self.workspace, profile)
-            .unwrap();
+        *self.members.1.lock().unwrap() = Some(profile);
     }
 }
 
@@ -349,8 +351,9 @@ fn members_write_through_the_rooms_by_role_and_a_viewer_cannot() {
     assert_eq!(acked(&outcome), UpdateStatusCode::Ok);
     assert!(outcome.broadcast.is_some() && outcome.durable_change);
     // A manifest change through its room: a new entry, described on commit.
-    let manifest = {
-        let mut store = f.store();
+    let mut manifest = {
+        let mut guard = f.store();
+        let mut store = guard.local_client();
         let id = store.manifest_id(f.workspace).unwrap();
         koru_store_core::manifest::Manifest::from_snapshot(
             &store.snapshot(f.workspace, id).unwrap(),
@@ -358,7 +361,11 @@ fn members_write_through_the_rooms_by_role_and_a_viewer_cannot() {
         .unwrap()
     };
     manifest.set_peer_id(900).unwrap();
-    let mut manifest = manifest;
+    // The client is told the sharing identity by a trusted source (here the
+    // test); the manifest's own stamp never makes it writable.
+    manifest
+        .accept_sharing(f.genesis.body.governance, f.genesis.id().unwrap())
+        .unwrap();
     let before = manifest.version();
     manifest
         .rename_document(f.page, "Renamed in the room")
@@ -439,7 +446,11 @@ fn a_members_reads_publish_no_write_and_no_revision() {
     let (viewer, _) = f.member(Role::Viewer);
     f.act_as(viewer);
     let _ = f.store().take_committed();
-    let before = f.store().version(f.workspace, f.page).unwrap();
+    let before = f
+        .store()
+        .local_client()
+        .version(f.workspace, f.page)
+        .unwrap();
     let outcome = f.join(&f.page_room());
     assert_eq!(permission(&outcome), Permission::Read);
     assert!(!outcome.durable_change);
@@ -451,9 +462,19 @@ fn a_members_reads_publish_no_write_and_no_revision() {
     assert_eq!(loaded.get_text("text").to_string(), "seed");
     let outcome = f.join(&Room::Manifest(f.workspace).to_id());
     assert!(!outcome.durable_change);
-    let snapshot = f.store().snapshot(f.workspace, f.page).unwrap();
+    let snapshot = f
+        .store()
+        .local_client()
+        .snapshot(f.workspace, f.page)
+        .unwrap();
     assert!(!snapshot.is_empty());
-    assert_eq!(f.store().version(f.workspace, f.page).unwrap(), before);
+    assert_eq!(
+        f.store()
+            .local_client()
+            .version(f.workspace, f.page)
+            .unwrap(),
+        before
+    );
     assert!(f.store().take_committed().is_empty());
 }
 
@@ -498,64 +519,15 @@ fn assert_refused(status: axum::http::StatusCode, body: &serde_json::Value, refu
     );
 }
 
-/// A search port that records which calls reached it.
-#[derive(Default)]
-struct Searches(Mutex<u32>);
-impl crate::routes::search::SearchService for Searches {
-    fn search(
-        &self,
-        _: &crate::routes::search::WorkspaceSearchScope,
-        _: &koru_store_wire::search::SearchRequest,
-    ) -> Result<koru_store_wire::search::SearchResponse, koru_store_core::Error> {
-        *self.0.lock().unwrap() += 1;
-        Err(koru_store_core::Error::new(
-            Code::StorageFailed,
-            "reached the index",
-        ))
-    }
-    fn record_navigation(
-        &self,
-        _: &crate::routes::search::WorkspaceSearchScope,
-        _: &koru_store_wire::search::Navigation,
-    ) -> Result<(), koru_store_core::Error> {
-        Ok(())
-    }
-}
-
 #[tokio::test]
 async fn closed_routes_answer_their_typed_refusal_and_private_ones_work() {
     let f = Fixture::new();
-    let searches = Arc::new(Searches::default());
-    assert!(f.state.set_search_service(searches.clone()));
+    // Search, task and attribute queries refuse in the server's ports, after
+    // their own scope checks; see `legacy_private` and `search` there.
     for (workspace, document) in [(f.workspace, f.page), (f.private, f.private_page)] {
         let shared = workspace == f.workspace;
         let id = workspace.to_storage();
         let doc = document.to_storage();
-        // Search over a named workspace.
-        let (status, body) = status_and_body(
-            &f.state,
-            "POST",
-            "/v1/search".into(),
-            Some(serde_json::json!({"text": "seed", "workspaces": [id]})),
-        )
-        .await;
-        if shared {
-            assert_refused(status, &body, Refused::Search);
-        } else {
-            assert_eq!(body["code"], Code::StorageFailed.as_str(), "{body}");
-        }
-        // Task queries.
-        let tasks = koru_store_wire::tasks::TaskQuery {
-            workspaces: vec![workspace],
-            ..serde_json::from_value(serde_json::json!({})).unwrap()
-        };
-        let answer = crate::routes::tasks::answer(&f.state, tasks);
-        if shared {
-            let error = answer.err().unwrap().into_error();
-            assert_eq!(Refused::of(&error), Some(Refused::Tasks));
-        } else {
-            answer.unwrap();
-        }
         // History, blobs, export, file notes, appearance.
         for (method, uri, body, refused) in [
             (
@@ -607,10 +579,44 @@ async fn closed_routes_answer_their_typed_refusal_and_private_ones_work() {
         )
         .await;
         assert!(status.is_success(), "snapshot {id}: {status}");
+        // An internal reader of the same Store, which never states a local
+        // client, keeps the old refusal even with the seam installed.
+        if shared {
+            assert_eq!(
+                f.store().snapshot(workspace, document).unwrap_err().code(),
+                Code::ReadOnly
+            );
+        }
     }
-    assert_eq!(
-        *searches.0.lock().unwrap(),
-        1,
-        "only the private search reached the index"
+}
+
+/// A room keeps relaying updates to a connection that joined while its member
+/// could read and was later removed. Every local client acts as the one
+/// member the seam names today, so no other person is behind that socket;
+/// the next slice that admits more than one acting member per device must
+/// re-check membership at relay time (`routes::sync`, where a broadcast is
+/// fanned out) and close the room for a member who lost read access.
+#[test]
+#[ignore = "pending: relay-time membership re-check belongs to the slice that adds per-client members"]
+fn a_member_removed_after_joining_stops_receiving_room_updates() {
+    let f = Fixture::new();
+    let (viewer, grant) = f.member(Role::Viewer);
+    f.act_as(viewer);
+    assert_eq!(permission(&f.join(&f.page_room())), Permission::Read);
+    let remove = f.sign(
+        &[grant],
+        Action::Remove {
+            target: viewer,
+            expected: Expected {
+                generation: Generation::Granted(grant),
+                predecessor: Some(grant),
+            },
+        },
     );
+    f.store()
+        .apply_governance_fact(&remove, f.keys.as_ref(), at())
+        .unwrap();
+    // Expected: the room no longer relays to the removed viewer's socket.
+    // `protocol::handle` has no per-connection membership to consult yet.
+    panic!("no relay-time membership check exists yet");
 }

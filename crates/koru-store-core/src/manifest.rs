@@ -108,6 +108,18 @@ const K_DELETED_BY: &str = "by";
 pub struct Manifest {
     doc: LoroDoc,
     index: HashMap<DocumentId, TreeID>,
+    /// The sharing identity a trusted source said this manifest belongs to
+    /// (`accept_sharing`). Never read from the manifest itself; `None` keeps
+    /// a shared-format manifest too new to write, as an older build sees it.
+    sharing: Option<Sharing>,
+}
+
+/// The governance unit and genesis a shared manifest is stamped with, as a
+/// trusted source states them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Sharing {
+    governance: String,
+    genesis: String,
 }
 
 impl Manifest {
@@ -185,6 +197,7 @@ impl Manifest {
         let mut manifest = Self {
             doc,
             index: HashMap::new(),
+            sharing: None,
         };
         manifest.reindex();
         if !manifest.compatibility().writable()
@@ -215,6 +228,7 @@ impl Manifest {
         Ok(Self {
             doc,
             index: HashMap::new(),
+            sharing: None,
         })
     }
 
@@ -225,6 +239,7 @@ impl Manifest {
         let mut manifest = Self {
             doc,
             index: HashMap::new(),
+            sharing: None,
         };
         manifest.reindex();
         Ok(manifest)
@@ -318,6 +333,7 @@ impl Manifest {
         let mut fork = Self {
             doc,
             index: HashMap::new(),
+            sharing: self.sharing.clone(),
         };
         fork.reindex();
         Ok(fork)
@@ -341,6 +357,7 @@ impl Manifest {
         let mut staged = Self {
             doc,
             index: HashMap::new(),
+            sharing: self.sharing.clone(),
         };
         staged.reindex();
         Ok(staged)
@@ -576,25 +593,53 @@ impl Manifest {
     /// A document reaches an older build through *sync*, not through a file, so
     /// this is checked on open and again before any mutation — a replica can
     /// become too new while it is already open.
-    ///
-    /// **A shared manifest is writable here.** Activation stamps it with
-    /// [`SHARED_MANIFEST_FORMAT`](crate::collaboration::SHARED_MANIFEST_FORMAT)
-    /// precisely so a build that predates sharing reads it as too new and
-    /// never writes it; this build understands that format, and the Store
-    /// admits each write to it against the workspace's membership.
     pub fn compatibility(&self) -> Compatibility {
-        if self.schema_version() == Some(crate::collaboration::SHARED_MANIFEST_FORMAT)
-            && self.meta_string("shared_governance").is_some()
-            && self.meta_string("shared_genesis").is_some()
-        {
-            return Compatibility::Writable;
-        }
         Compatibility::of_crdt(self.schema_version())
+    }
+
+    /// **Accept this manifest as the shared manifest of a known workspace.**
+    /// Activation stamps a shared manifest with a schema an older build reads
+    /// as too new, so nobody writes it by accident; this build writes it only
+    /// after a trusted source — the Store's own activation receipt, or what
+    /// the Store states to a local client — names the sharing identity to
+    /// expect. The manifest's own content never vouches for itself: a forged
+    /// stamp on a private manifest stays too new. Refused unless the manifest
+    /// carries exactly that stamp now; writes recheck it.
+    pub fn accept_sharing(
+        &mut self,
+        governance: DocumentId,
+        genesis: crate::collaboration::FactId,
+    ) -> Result<()> {
+        let sharing = Sharing {
+            governance: governance.to_storage(),
+            genesis: genesis.key(),
+        };
+        if !self.carries(&sharing) {
+            return Err(Error::new(
+                Code::SchemaTooNew,
+                "the manifest does not carry the expected sharing stamp",
+            ));
+        }
+        self.sharing = Some(sharing);
+        Ok(())
+    }
+
+    fn carries(&self, sharing: &Sharing) -> bool {
+        self.schema_version() == Some(crate::collaboration::SHARED_MANIFEST_FORMAT)
+            && self.meta_string("shared_governance").as_ref() == Some(&sharing.governance)
+            && self.meta_string("shared_genesis").as_ref() == Some(&sharing.genesis)
     }
 
     fn writable(&self) -> Result<()> {
         match self.compatibility() {
             Compatibility::Writable => Ok(()),
+            _ if self
+                .sharing
+                .as_ref()
+                .is_some_and(|sharing| self.carries(sharing)) =>
+            {
+                Ok(())
+            }
             c => Err(Error::new(Code::SchemaTooNew, c.to_string())),
         }
     }

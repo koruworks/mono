@@ -31,7 +31,11 @@ fn fail_at(point: FailPoint) -> Result<()> {
 }
 
 impl SqliteWorkspace {
-    pub(super) fn commit_local(&mut self, commit: &LocalCommit<'_>) -> Result<LocalCommitted> {
+    pub(super) fn commit_local(
+        &mut self,
+        commit: &LocalCommit<'_>,
+        recheck_owners: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<LocalCommitted> {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -45,6 +49,12 @@ impl SqliteWorkspace {
             .map_err(sql_failed)?;
         if !active {
             return Err(Error::bare(Code::Forbidden));
+        }
+        // This writer is reserved; another workspace's claim on a resource
+        // this commit describes is read now, as close to the commit as two
+        // databases allow (workspace then catalog, never the reverse).
+        if !commit.descriptors.is_empty() {
+            recheck_owners()?;
         }
         let receipt = commit.receipt;
         let body = &receipt.genesis.body;
@@ -248,6 +258,85 @@ impl SqliteWorkspace {
         fail_at(FailPoint::AfterJournal)?;
         tx.commit().map_err(sql_failed)?;
         Ok(LocalCommitted::Committed(head))
+    }
+}
+
+impl SqliteWorkspace {
+    /// A shared document's derived starting point. Nothing is pruned.
+    pub(super) fn checkpoint_local(
+        &mut self,
+        id: DocumentId,
+        checkpoint: &Checkpoint,
+    ) -> Result<()> {
+        if checksum(&checkpoint.snapshot) != checkpoint.checksum {
+            return Err(Error::new(
+                Code::CorruptState,
+                "the checkpoint's checksum does not match its bytes",
+            ));
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_failed)?;
+        if collaboration::activation(&tx)?.is_none() {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        let described = collaboration::descriptor(&tx, id)?
+            .is_some_and(|d| matches!(d.kind, ResourceKind::Content | ResourceKind::Manifest));
+        if !described {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        // Checked against the journal at the moment it is written: exactly
+        // the durable position, at exactly the journal head.
+        let stored: Vec<u8> = tx
+            .query_row(
+                "SELECT version_vector FROM loro_documents WHERE id = ?1",
+                [id.to_storage()],
+                |row| row.get(0),
+            )
+            .map_err(sql_failed)?;
+        let decode = |bytes: &[u8]| {
+            if bytes.is_empty() {
+                Ok(loro::VersionVector::default())
+            } else {
+                loro::VersionVector::decode(bytes).map_err(|_| Error::bare(Code::CorruptState))
+            }
+        };
+        if decode(&stored)? != decode(&checkpoint.version_vector)?
+            || SqliteWorkspace::head(&tx, id)? != checkpoint.seq
+        {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        let key = id.to_storage();
+        tx.execute(
+            "INSERT OR REPLACE INTO loro_checkpoints
+               (document_id, seq, snapshot, version_vector, frontiers, checksum, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                key,
+                checkpoint.seq as i64,
+                checkpoint.snapshot.as_slice(),
+                checkpoint.version_vector.as_slice(),
+                checkpoint.frontiers.as_slice(),
+                checkpoint.checksum,
+                checkpoint.created_at.millis()
+            ],
+        )
+        .map_err(sql_failed)?;
+        // Derived data only: keep this one and the one before it (the fall
+        // back if this one fails its checksum), never a journal row.
+        tx.execute(
+            "DELETE FROM loro_checkpoints WHERE document_id = ?1 AND seq < (
+                 SELECT max(seq) FROM loro_checkpoints WHERE document_id = ?1 AND seq < ?2)",
+            params![key, checkpoint.seq as i64],
+        )
+        .map_err(sql_failed)?;
+        tx.execute(
+            "UPDATE loro_documents SET latest_checkpoint_seq = ?2 WHERE id = ?1",
+            params![key, checkpoint.seq as i64],
+        )
+        .map_err(sql_failed)?;
+        tx.commit().map_err(sql_failed)
     }
 }
 

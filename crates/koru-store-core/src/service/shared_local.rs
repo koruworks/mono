@@ -2,19 +2,26 @@
 
 //! A shared workspace's ordinary operations on its own device.
 //!
-//! Every call admits the workspace's placement Profile, as the Actor the
-//! host's [`LocalMember`](crate::shared_local::LocalMember) supplies, against
-//! the signed membership: any active member reads, and writers are whoever
+//! **Only a caller that states it serves a local client reaches any of this.**
+//! The ordinary Store methods refuse a shared workspace (`read_only`) unless
+//! they run through [`Store::local_client`], which the app-facing adapters —
+//! the sync rooms and the document routes — call and nothing else does. A
+//! replication, Cloud, projection or backup reader therefore keeps the old
+//! refusal by construction, not by remembering to check.
+//!
+//! Inside a local-client call, every operation admits the Actor the host's
+//! [`LocalMember`](crate::shared_local::LocalMember) supplies against the
+//! signed membership: any active member reads, and writers are whoever
 //! [`can_write_content`] allows. The write then goes through one repository
 //! transaction that rechecks the governance position it was admitted at.
 //!
-//! **Cost on a keystroke.** Admission reads the workspace's catalog row and
-//! the governance document's stored position (two indexed rows) and answers
-//! from a projection cached against that position; the governance unit is
-//! replayed and projected again only when its position moves. A content
-//! update is checked for missing causal ancestors from its own header — the
-//! update's size, not the document's — and imported into the live replica
-//! like any private update; nothing forks the document.
+//! **Cost on a keystroke.** Admission reads the workspace's catalog row, its
+//! placement Profile row and the governance document's stored position and
+//! answers from a projection cached against that position; the governance
+//! unit is replayed and projected again only when its position moves. A
+//! content update is imported into the live replica like any private update,
+//! and refused (with the replica reloaded) if Loro reports anything pending;
+//! nothing forks the document.
 
 use super::*;
 use crate::collaboration::{
@@ -67,9 +74,38 @@ pub(super) struct Admitted {
     authority: Arc<dyn Authority + Send + Sync>,
 }
 
-/// Refused without a member able to act: the code every shared workspace
-/// answered before this path existed, so a host that installs nothing sees
-/// exactly the old behavior.
+/// A borrow of the Store for a caller that serves a local client of this
+/// device. While it lives, shared workspaces admit the local member; when it
+/// drops, they refuse again. Only the app-facing adapters take one.
+pub struct LocalClient<'a, C: Catalog, B: Backend> {
+    store: &'a mut Store<C, B>,
+    previous: bool,
+}
+
+impl<C: Catalog, B: Backend> std::ops::Deref for LocalClient<'_, C, B> {
+    type Target = Store<C, B>;
+    fn deref(&self) -> &Store<C, B> {
+        self.store
+    }
+}
+
+impl<C: Catalog, B: Backend> std::ops::DerefMut for LocalClient<'_, C, B> {
+    fn deref_mut(&mut self) -> &mut Store<C, B> {
+        self.store
+    }
+}
+
+impl<C: Catalog, B: Backend> Drop for LocalClient<'_, C, B> {
+    fn drop(&mut self) {
+        self.store.local_caller = self.previous;
+    }
+}
+
+/// The reads and writes a local client may make in a shared workspace answer
+/// this when no member can act: no `LocalMember` installed, or the call did
+/// not come through [`Store::local_client`]. The same code every shared
+/// workspace answered before this path existed. Closed features answer their
+/// typed [`Refused`] instead, with or without a member.
 fn no_local_member() -> Error {
     Error::new(
         Code::ReadOnly,
@@ -82,6 +118,18 @@ fn not_a_writer() -> Error {
 }
 
 impl<C: Catalog, B: Backend> Store<C, B> {
+    /// **State that this call serves a local client** — the app's sync rooms,
+    /// its document routes. Shared workspaces admit the local member only
+    /// through the returned borrow. Never call this from replication, Cloud,
+    /// projection, export or any other internal reader.
+    pub fn local_client(&mut self) -> LocalClient<'_, C, B> {
+        let previous = std::mem::replace(&mut self.local_caller, true);
+        LocalClient {
+            store: self,
+            previous,
+        }
+    }
+
     /// Install who acts for local clients in shared workspaces. Replacing it
     /// drops every cached governance projection.
     pub fn set_local_access(&mut self, access: LocalAccess) {
@@ -126,29 +174,63 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
     }
 
+    /// A shared workspace keeps its placement Profile: who acts for local
+    /// clients is the seam's answer for that placement, and the acting
+    /// membership is not yet recorded apart from it (TECHNICAL §4.1: moving
+    /// placement must not switch acting identity). A move to the Profile it is
+    /// already placed under is not a move and is left to the caller.
+    pub(super) fn refuse_shared_move(&self, workspace: WorkspaceId, to: ProfileId) -> Result<()> {
+        let shared = self
+            .open
+            .get(&workspace)
+            .is_some_and(|open| open.shared.is_some())
+            || matches!(
+                self.backend.inspect_workspace_authority(workspace),
+                Ok(true)
+            );
+        if shared
+            && !self.already_placed_under(
+                workspace,
+                self.workspace_including_deleted(workspace)?.owner,
+                to,
+            )?
+        {
+            return Err(Refused::Move.error());
+        }
+        Ok(())
+    }
+
     /// Admit the local member for one call on an open shared workspace.
     pub(super) fn admit_local(
         &mut self,
         workspace: WorkspaceId,
         access: Access,
     ) -> Result<Admitted> {
+        if !self.local_caller {
+            return Err(no_local_member());
+        }
         let local = self.local_access.clone().ok_or_else(no_local_member)?;
-        // The placement projection: written in the same catalog transaction as
-        // the root unit on a move, re-projected when a remote unit lands, and
-        // one indexed row. Moving the workspace to another Profile changes the
-        // acting member, which then has to be a member itself.
+        // The placement Profile must be a live persona of this device: a
+        // removed Profile or the legacy holder has no membership to act with.
+        // Who acts is the seam's answer for that placement; a shared
+        // workspace cannot be moved to another Profile (`move_workspace`), so
+        // a local caller cannot choose a different membership by moving it.
         let placement = self
             .catalog
             .workspace(workspace)?
             .ok_or_else(|| Error::bare(Code::WorkspaceNotFound))?
             .owner;
-        let actor = local.member.acting(workspace, placement)?;
-        if actor.profile != placement {
+        if !self
+            .catalog
+            .profile(placement)?
+            .is_some_and(|profile| !profile.is_holder())
+        {
             return Err(Error::new(
                 Code::Forbidden,
-                "the local member is not the workspace's placement Profile",
+                "the workspace is not placed under a live Profile of this device",
             ));
         }
+        let actor = local.member.acting(workspace, placement)?;
         local.authority.check_current(workspace, &actor)?;
         let (genesis, governance) = {
             let receipt = self.open[&workspace]
@@ -264,7 +346,22 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             if complete_update(live.doc(), &bytes)? {
                 return Ok(());
             }
-            live.import(&bytes)?;
+            // The header check above is a cheap pre-filter; Loro's own answer
+            // decides. Anything parked as pending, or a failed import, means
+            // the replica may now hold operations no journal row will carry:
+            // refuse, and drop the replica and whatever was queued for it so
+            // the next use reloads durable state (the refused-flush path).
+            let parked = live.import_reporting_pending(&bytes);
+            if !matches!(parked, Ok(false)) {
+                open.windows.remove(&document);
+                open.documents.remove(&document);
+                open.local.queued = None;
+                parked?;
+                return Err(Error::new(
+                    Code::CrdtRejected,
+                    "update has missing causal ancestors",
+                ));
+            }
         }
         let epoch = self.local_epoch;
         let open = self.open.get_mut(&workspace).expect("opened");
@@ -339,7 +436,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         document: DocumentId,
         at: Timestamp,
     ) -> Result<Option<u64>> {
-        if self.local_access.is_none() {
+        if self.local_access.is_none() || !self.local_caller {
             // Exactly the old answer while no member can act here.
             return Err(no_local_member());
         }
@@ -393,6 +490,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             let _ = open.repo.reindex(&entries);
             let _ = self.reconcile_document_locations(workspace);
         }
+        self.checkpoint_shared(workspace, document, committed.head, at);
         // Deliberately no `committed`/`sync_dirty` record: projection workers,
         // events and own-device sync stay closed for shared workspaces, and
         // the room that carried the update relays it to its members itself.
@@ -417,6 +515,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         at: Timestamp,
         admitted: &Admitted,
     ) -> Result<Option<crate::lifecycle::CommittedWindow>> {
+        let catalog = &self.catalog;
         let open = self.open.get_mut(&workspace).expect("opened");
         let is_manifest = open.is_manifest(document);
         let (version_vector, frontiers) = open.position(document).expect("checked above");
@@ -452,11 +551,74 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 descriptors: descriptors.clone(),
                 create: None,
             };
-            commit_admitted(admitted, workspace, repo, &commit).and_then(|done| match done {
+            let added: Vec<DocumentId> = descriptors.iter().map(|d| d.resource).collect();
+            let mut recheck = || owned_elsewhere(catalog, workspace, &added);
+            commit_admitted(admitted, workspace, repo, &commit, &mut recheck).and_then(|done| match done {
                 LocalCommitted::Committed(head) => Ok(head),
                 LocalCommitted::Replayed(_) => Err(Error::bare(Code::Internal)),
             })
         })
+    }
+
+    /// Take a shared document's derived starting point when the ordinary
+    /// checkpoint policy says one is due, so reopening replays only what came
+    /// after it. Never on a read (reads write nothing) and never pruning: the
+    /// journal and its provenance stay whole. Best effort, like a private
+    /// checkpoint: a failure leaves the full replay, never a failed commit.
+    fn checkpoint_shared(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        head: u64,
+        at: Timestamp,
+    ) {
+        let policy = self.checkpoints;
+        let Some(open) = self.open.get_mut(&workspace) else {
+            return;
+        };
+        let since = open
+            .repo
+            .document(document)
+            .ok()
+            .flatten()
+            .and_then(|state| state.latest_checkpoint_seq);
+        let Ok(journal) = open.repo.journal_since(document, since) else {
+            return;
+        };
+        if !policy.due(head.saturating_sub(since.unwrap_or(0)), journal.bytes) {
+            return;
+        }
+        let Some((version_vector, frontiers)) = open.position(document) else {
+            return;
+        };
+        let snapshot = if open.is_manifest(document) {
+            open.manifest.export_snapshot()
+        } else {
+            match open.documents.get(&document) {
+                Some(live) => live.export_snapshot(),
+                None => return,
+            }
+        };
+        let Ok(snapshot) = snapshot else {
+            return;
+        };
+        let checkpoint = crate::ports::Checkpoint {
+            seq: head,
+            checksum: crate::lifecycle::checksum(&snapshot),
+            snapshot,
+            version_vector,
+            frontiers,
+            created_at: at,
+        };
+        if let Err(error) = open.repo.commit_shared_checkpoint(document, &checkpoint) {
+            tracing::warn!(
+                workspace = %workspace,
+                document = %document,
+                seq = head,
+                error = %error,
+                "shared checkpoint failed; the journal remains complete"
+            );
+        }
     }
 
     /// Refused work stays with the client that sent it: a window the member
@@ -475,7 +637,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         };
         if open.is_manifest(document) {
             // The manifest cannot be evicted on its own; the workspace reopens
-            // from disk. Any other queued window here is this same member's.
+            // from disk, dropping every queued window here. The sender is told
+            // through this call's error (a room acknowledges it as permission
+            // denied, the routes answer it). No other client's admitted work
+            // can be lost today: every local client acts as the one member the
+            // seam names, and every local adapter flushes in the same Store
+            // turn as its apply, so no other window is ever queued here when
+            // this runs. Per-client acting members, or deferred group commit
+            // for shared workspaces, would change that and need a per-window
+            // discard instead.
             self.open.remove(&workspace);
         } else {
             open.windows.remove(&document);
@@ -522,6 +692,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             received_at: at,
             origins: vec![origin],
         };
+        let catalog = &self.catalog;
         let open = self.open.get_mut(&workspace).expect("opened");
         let commit = LocalCommit {
             kind: ResourceKind::Manifest,
@@ -534,12 +705,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 .collect(),
             create,
         };
-        let done = commit_admitted(&admitted, workspace, &mut open.repo, &commit)?;
-        if matches!(done, LocalCommitted::Committed(_)) {
+        let added: Vec<DocumentId> = added.into_iter().collect();
+        let mut recheck = || owned_elsewhere(catalog, workspace, &added);
+        let done = commit_admitted(&admitted, workspace, &mut open.repo, &commit, &mut recheck)?;
+        if let LocalCommitted::Committed(head) = done {
             open.manifest.import(&delta)?;
             let entries = open.manifest.entries();
             open.repo.reindex(&entries)?;
             let _ = self.reconcile_document_locations(workspace);
+            self.checkpoint_shared(workspace, manifest_id, head, at);
         }
         Ok((delta, done))
     }
@@ -564,6 +738,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         attribution: Option<&str>,
         at: Timestamp,
     ) -> Result<SeededCreation> {
+        if LiveDocument::empty(document).import_reporting_pending(&initial_update)? {
+            return Err(Error::new(
+                Code::CrdtRejected,
+                "the initial content has missing causal ancestors",
+            ));
+        }
         if recover_candidate && self.open[&workspace].repo.document(document)?.is_some() {
             // A retry of a creation that already landed: content and entry
             // were committed together, so the entry is there too.
@@ -651,6 +831,7 @@ fn commit_admitted<W: WorkspaceRepo>(
     workspace: WorkspaceId,
     repo: &mut W,
     commit: &LocalCommit<'_>,
+    recheck_owners: &mut dyn FnMut() -> Result<()>,
 ) -> Result<LocalCommitted> {
     let mut done = None;
     admitted
@@ -659,10 +840,34 @@ fn commit_admitted<W: WorkspaceRepo>(
             admitted
                 .authority
                 .check_current(workspace, &admitted.actor)?;
-            done = Some(repo.commit_shared_local(commit)?);
+            done = Some(repo.commit_shared_local(commit, recheck_owners)?);
             Ok(())
         })?;
     done.ok_or_else(|| Error::bare(Code::Internal))
+}
+
+/// Ownership by another workspace, read again under this workspace's writer
+/// (the repository calls it after taking its write reservation; lock order
+/// workspace then catalog, as activation's lifecycle recheck). The location
+/// index only knows ids with a physical row somewhere: another workspace's
+/// manifest-only entry is not seen as owned.
+fn owned_elsewhere<C: Catalog>(
+    catalog: &C,
+    workspace: WorkspaceId,
+    resources: &[DocumentId],
+) -> Result<()> {
+    for resource in resources {
+        if catalog
+            .locate(*resource)?
+            .is_some_and(|owner| owner != workspace)
+        {
+            return Err(Error::new(
+                Code::Forbidden,
+                "that resource belongs to another workspace",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The origin every queued update of `admitted` carries: who delivered it and
@@ -728,9 +933,11 @@ fn first_update<W: WorkspaceRepo>(repo: &W, document: DocumentId) -> Result<Vec<
 }
 
 /// Whether this replica already holds every operation of an update, after
-/// refusing one whose causal ancestors it lacks — from the update's own
-/// header: Loro would park such an update, apply nothing, and could later
-/// apply it with no journal row behind it. Proportional to the update.
+/// refusing one whose causal ancestors it visibly lacks — from the update's
+/// own header, proportional to the update. **A pre-filter, not the decision:**
+/// a blob can name a dependency its header does not list (one peer's range
+/// covering another's), so the caller still refuses when the import itself
+/// reports anything pending.
 pub(super) fn complete_update(doc: &loro::LoroDoc, bytes: &[u8]) -> Result<bool> {
     let rejected = |detail: &str| Error::new(Code::CrdtRejected, detail.to_owned());
     let meta = loro::LoroDoc::decode_import_blob_meta(bytes, true)

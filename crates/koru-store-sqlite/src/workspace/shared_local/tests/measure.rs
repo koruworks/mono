@@ -81,9 +81,10 @@ fn type_through_store(
         let frame = keystroke(client, n);
         let started = Instant::now();
         f.store
+            .local_client()
             .apply_update(workspace, page, frame, at(), UpdateOrigin::Store)
             .unwrap();
-        f.store.flush(workspace, page, at()).unwrap();
+        f.store.local_client().flush(workspace, page, at()).unwrap();
         // The first keystroke loads the page; the rest are typing.
         if n > 0 {
             samples.push(started.elapsed());
@@ -107,11 +108,13 @@ fn typing_on_a_large_page_shared_against_private() {
         .id;
     let private_page = f
         .store
+        .local_client()
         .create_document(private, "Big", "page", None, None, at())
         .unwrap()
         .0;
     // The same history as the shared page: its seed text, then the rows.
     f.store
+        .local_client()
         .apply_update(
             private,
             private_page,
@@ -121,6 +124,7 @@ fn typing_on_a_large_page_shared_against_private() {
         )
         .unwrap();
     f.store
+        .local_client()
         .apply_update(
             private,
             private_page,
@@ -129,14 +133,18 @@ fn typing_on_a_large_page_shared_against_private() {
             UpdateOrigin::Store,
         )
         .unwrap();
-    f.store.flush(private, private_page, at()).unwrap();
+    f.store
+        .local_client()
+        .flush(private, private_page, at())
+        .unwrap();
 
     // Shared: the same rows written into the shared page by its Owner.
     let (workspace, page) = (f.workspace, f.page);
     f.store
+        .local_client()
         .apply_update(workspace, page, all.clone(), at(), UpdateOrigin::Store)
         .unwrap();
-    f.store.flush(workspace, page, at()).unwrap();
+    f.store.local_client().flush(workspace, page, at()).unwrap();
 
     let private_client = big.fork();
     private_client.set_peer_id(601).unwrap();
@@ -163,9 +171,10 @@ fn typing_on_a_large_page_shared_against_private() {
     let frame = keystroke(&shared_client, 1);
     let started = Instant::now();
     f.store
+        .local_client()
         .apply_update(workspace, page, frame, at(), UpdateOrigin::Store)
         .unwrap();
-    f.store.flush(workspace, page, at()).unwrap();
+    f.store.local_client().flush(workspace, page, at()).unwrap();
     let miss = Stats {
         label: "shared, first keystroke after a fact",
         samples: vec![started.elapsed()],
@@ -176,9 +185,13 @@ fn typing_on_a_large_page_shared_against_private() {
     // does not matter.
     let mut g = Fixture::new();
     g.store
+        .local_client()
         .apply_update(g.workspace, g.page, all, at(), UpdateOrigin::Store)
         .unwrap();
-    g.store.flush(g.workspace, g.page, at()).unwrap();
+    g.store
+        .local_client()
+        .flush(g.workspace, g.page, at())
+        .unwrap();
     let scoped_client = big.fork();
     scoped_client.set_peer_id(603).unwrap();
     let target = Target {

@@ -3,22 +3,25 @@
 //! A shared workspace on its own device: who acts for the local app, and what
 //! stays closed.
 //!
-//! Once a workspace has an activation receipt it is *shared*, and the ordinary
+//! Once a workspace has an activation receipt it is *shared*. The ordinary
 //! Store operations the app already uses — the manifest and document rooms,
 //! the snapshot route, document creation, rename, trash — admit each call
-//! against the workspace's signed membership instead of refusing it. The
-//! member acting is the workspace's placement Profile on this device
-//! (TECHNICAL §4.1), as an [`Actor`] the host's [`Authority`] vouches for.
+//! against the workspace's signed membership instead of refusing it, **but
+//! only when the caller states it serves a local client**
+//! ([`Store::local_client`](crate::service::Store::local_client)). The member
+//! acting is the one the host's [`LocalMember`] names for the workspace's
+//! placement Profile, as an [`Actor`] the host's [`Authority`] vouches for.
 //!
 //! **Nothing here creates a shared workspace, and nothing here is reached
-//! from another person's device.** Until a host installs [`LocalAccess`]
-//! through [`Store::set_local_access`](crate::service::Store::set_local_access),
-//! every operation on a shared workspace refuses exactly as it did before
-//! this module existed (`read_only`).
+//! from another person's device.** Two rules hold with or without a host:
 //!
-//! The features that are not yet scoped for shared workspaces answer one
-//! typed refusal, [`Code::SharedWorkspaceUnsupported`], whose detail is a
-//! [`Refused`] token.
+//! - The reads and writes listed above answer `read_only`, exactly as before
+//!   this module existed, when no [`LocalAccess`] is installed (production
+//!   today) or the caller did not go through `local_client` (replication,
+//!   Cloud, projections, backups, export).
+//! - The features not yet scoped for shared workspaces answer one typed
+//!   refusal, [`Code::SharedWorkspaceUnsupported`] with a [`Refused`] token as
+//!   the detail, whether or not a host installed anything.
 
 use crate::collaboration::{Actor, Authority};
 use crate::{Code, Error, ProfileId, Result, WorkspaceId};
@@ -28,11 +31,15 @@ use std::sync::Arc;
 /// workspace is supplied for calls made by local clients (the app's rooms and
 /// routes, an MCP client on this device).
 ///
-/// The Store asks it for the Actor of the workspace's placement Profile.
+/// The Store asks it which Actor acts for the workspace's placement Profile.
 /// The answer must be an Actor whose binding the installed [`Authority`]
 /// vouches for in `check_current` — the Store checks that on every call, and
-/// it refuses an Actor naming any Profile other than `placement`. Returning an
+/// admits it only as far as that Actor's own membership allows. Returning an
 /// error refuses the call; it never falls back to another Profile or device.
+///
+/// The Store passes the workspace's placement Profile, which a shared
+/// workspace cannot leave (`Refused::Move`), and checks that it is a live,
+/// non-holder Profile of this device before asking.
 ///
 /// Production supplies nothing yet: the parallel identity slice (W1) makes the
 /// local authority vouch for this device's published binding, and the host
@@ -75,6 +82,11 @@ pub enum Refused {
     Transfer,
     /// The workspace's name, icon and color, which governance owns once shared.
     Appearance,
+    /// Attribute queries over the derived read model.
+    Attributes,
+    /// Moving the workspace to another Profile: the acting membership is not
+    /// yet recorded apart from placement.
+    Move,
 }
 
 impl Refused {
@@ -89,6 +101,8 @@ impl Refused {
             Self::Events => "events",
             Self::Transfer => "transfer",
             Self::Appearance => "appearance",
+            Self::Attributes => "attributes",
+            Self::Move => "move",
         }
     }
 
@@ -102,6 +116,8 @@ impl Refused {
         Self::Events,
         Self::Transfer,
         Self::Appearance,
+        Self::Attributes,
+        Self::Move,
     ];
 
     pub fn error(self) -> Error {
