@@ -12,12 +12,16 @@
 //! What it does fix is the shape every later protocol on the channel rides on:
 //!
 //! - one session is one bounded, ordered, framed byte stream;
-//! - a frame is a 4-byte big-endian length and at most [`MAX_FRAME_BYTES`] of
-//!   body, checked on both sides of the transport owner, so an oversized frame
-//!   from a remote never reaches the Store;
+//! - a frame is a 4-byte big-endian length and 1 to [`MAX_FRAME_BYTES`] bytes
+//!   of body, checked on both sides of the transport owner, so an oversized or
+//!   empty frame from a remote never reaches the Store;
 //! - the Store only receives sessions while it has asked to (a
 //!   [`CollaboratorListener`] is alive); with none, the transport owner
-//!   refuses the protocol before a single byte is read.
+//!   refuses the protocol before a single byte is read;
+//! - an incoming session the Store has not **admitted**
+//!   ([`CollaboratorSession::admit`]) within the transport owner's deadline is
+//!   reset. Admitting is the Store's decision, taken once it has authenticated
+//!   the other side by governance; the transport owner only keeps the clock.
 //!
 //! The port, [`CollaboratorPort`], is what a Store-side caller uses. Its
 //! implementation, [`EdgeCollaboratorPort`], works over any [`NetworkEgress`]:
@@ -25,7 +29,7 @@
 
 use std::fmt;
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -52,6 +56,12 @@ pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 /// The length prefix of every frame.
 pub const FRAME_HEADER_BYTES: usize = 4;
 
+/// The header value that, from the Store towards its transport owner only,
+/// means "admitted" instead of a frame length. It never reaches the network:
+/// the owner takes it out of the outgoing stream, and the same value arriving
+/// from a remote is an oversized frame like any other.
+pub const ADMIT_MARKER: u32 = u32::MAX;
+
 /// An address names at most this many direct socket addresses.
 pub const MAX_DIRECT_ADDRESSES: usize = 16;
 
@@ -62,12 +72,18 @@ pub const MAX_RELAY_URL_BYTES: usize = 512;
 /// them. A session that finds the queue full is reset, never buffered.
 pub const INCOMING_QUEUE: usize = 8;
 
+/// The transport owner's whole budget for one open: every dial attempt and
+/// the stream handshake together. An open still running at this deadline is
+/// abandoned by the owner itself.
+pub const OPEN_DEADLINE: Duration = Duration::from_secs(25);
+
 /// How long [`EdgeCollaboratorPort::open`] waits for the transport owner to
-/// answer. Longer than the owner's own dial deadline, so the owner normally
-/// answers first; a lost answer still ends the wait.
+/// answer: a little longer than [`OPEN_DEADLINE`], so the owner always answers
+/// first; a lost answer still ends the wait, and the abandoned open is
+/// cancelled at the owner.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long registering or withdrawing waits for the owner's confirmation.
+/// How long registering waits for the owner's confirmation.
 pub const LISTEN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn collaborator_protocol() -> ProtocolToken {
@@ -115,19 +131,58 @@ impl CollaboratorAddress {
         self.relay_url.is_some() || !self.direct_addresses.is_empty()
     }
 
-    /// Shape bounds only. Whether the relay URL parses is the transport
-    /// owner's question.
+    /// The rules an address must meet before anything is dialed, applied by
+    /// the Store and again by the transport owner:
+    ///
+    /// - at most [`MAX_DIRECT_ADDRESSES`] direct addresses, none unspecified,
+    ///   multicast, the IPv4 broadcast address, or port 0. Loopback is
+    ///   allowed: two roots on one machine need it;
+    /// - a relay URL of at most [`MAX_RELAY_URL_BYTES`] printable ASCII, with
+    ///   a scheme and **no user information** (`user:secret@`).
+    ///
+    /// Whether the relay is one this device uses is the transport owner's
+    /// rule: it drops any relay outside its own configured relay map.
     pub fn validate(&self) -> Result<(), CollaboratorError> {
         if self.direct_addresses.len() > MAX_DIRECT_ADDRESSES {
             return Err(CollaboratorError::InvalidAddress);
         }
+        if !self.direct_addresses.iter().all(direct_address_allowed) {
+            return Err(CollaboratorError::InvalidAddress);
+        }
         if let Some(url) = &self.relay_url {
-            if url.is_empty() || url.len() > MAX_RELAY_URL_BYTES || !url.is_ascii() {
+            if !relay_url_allowed(url) {
                 return Err(CollaboratorError::InvalidAddress);
             }
         }
         Ok(())
     }
+}
+
+fn direct_address_allowed(address: &SocketAddr) -> bool {
+    if address.port() == 0 {
+        return false;
+    }
+    match address.ip() {
+        IpAddr::V4(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast()),
+        IpAddr::V6(ip) => !(ip.is_unspecified() || ip.is_multicast()),
+    }
+}
+
+fn relay_url_allowed(url: &str) -> bool {
+    if url.is_empty()
+        || url.len() > MAX_RELAY_URL_BYTES
+        || !url.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if scheme.is_empty() || !scheme.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty() && !authority.contains('@')
 }
 
 impl fmt::Debug for CollaboratorAddress {
@@ -150,13 +205,17 @@ pub enum CollaboratorError {
     Unavailable,
     /// One listener is already registered through this port.
     AlreadyListening,
+    /// The registration this listener stood for is gone: the transport owner
+    /// was cleared, or the bridge link was lost or replaced. Drop the
+    /// listener and register again.
+    RegistrationLost,
     InvalidAddress,
     /// The session's authenticated remote is not the endpoint that was asked for.
     EndpointMismatch,
     /// The dial or the transport owner's answer did not arrive in time.
     TimedOut,
     FrameTooLarge,
-    /// The stream ended inside a frame.
+    /// An empty frame, or a stream that ended inside a frame.
     MalformedFrame,
     Closed,
     Cancelled,
@@ -168,6 +227,7 @@ impl fmt::Display for CollaboratorError {
         match self {
             Self::Unavailable => formatter.write_str("collaborator channel unavailable"),
             Self::AlreadyListening => formatter.write_str("collaborator listener already open"),
+            Self::RegistrationLost => formatter.write_str("collaborator registration lost"),
             Self::InvalidAddress => formatter.write_str("invalid collaborator address"),
             Self::EndpointMismatch => formatter.write_str("collaborator endpoint mismatch"),
             Self::TimedOut => formatter.write_str("collaborator channel timed out"),
@@ -193,8 +253,13 @@ impl From<EdgeError> for CollaboratorError {
     }
 }
 
-/// One frame on the wire: the 4-byte big-endian length, then the body.
+/// One frame on the wire: the 4-byte big-endian length, then the body. The
+/// body is 1 to [`MAX_FRAME_BYTES`] bytes: an empty frame carries nothing a
+/// protocol needs and would let a remote keep a session alive for free.
 pub fn encode_frame(body: &[u8]) -> Result<Vec<u8>, CollaboratorError> {
+    if body.is_empty() {
+        return Err(CollaboratorError::MalformedFrame);
+    }
     if body.len() > MAX_FRAME_BYTES {
         return Err(CollaboratorError::FrameTooLarge);
     }
@@ -204,14 +269,24 @@ pub fn encode_frame(body: &[u8]) -> Result<Vec<u8>, CollaboratorError> {
     Ok(framed)
 }
 
+/// What a decoder found at the front of the stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    Frame(Vec<u8>),
+    /// The Store admitted the session ([`ADMIT_MARKER`]); only a decoder made
+    /// with [`FrameDecoder::with_admit_marker`] reports it.
+    Admit,
+}
+
 /// Reassembles frames from chunks that may split or join them. It refuses a
-/// declared length over [`MAX_FRAME_BYTES`] as soon as the header is
+/// declared length of 0 or over [`MAX_FRAME_BYTES`] as soon as the header is
 /// complete, so it never holds more than one partial frame plus the chunk it
 /// was just given.
 #[derive(Debug, Default)]
 pub struct FrameDecoder {
     buffer: Vec<u8>,
     offset: usize,
+    markers: bool,
 }
 
 impl FrameDecoder {
@@ -219,8 +294,17 @@ impl FrameDecoder {
         Self::default()
     }
 
+    /// The transport owner's decoder for what the Store sends: it also
+    /// recognises [`ADMIT_MARKER`].
+    pub fn with_admit_marker() -> Self {
+        Self {
+            markers: true,
+            ..Self::default()
+        }
+    }
+
     /// Append one chunk. Fails if the frame now at the front declares an
-    /// oversized body; the decoder is then unusable.
+    /// invalid length; the decoder is then unusable.
     pub fn push(&mut self, chunk: &[u8]) -> Result<(), CollaboratorError> {
         if self.offset > 0 && self.offset == self.buffer.len() {
             self.buffer.clear();
@@ -235,26 +319,34 @@ impl FrameDecoder {
 
     fn check_front(&self) -> Result<(), CollaboratorError> {
         match self.declared_len() {
-            Some(len) if len > MAX_FRAME_BYTES => Err(CollaboratorError::FrameTooLarge),
+            Some(header) if self.markers && header == ADMIT_MARKER => Ok(()),
+            Some(0) => Err(CollaboratorError::MalformedFrame),
+            Some(len) if len as usize > MAX_FRAME_BYTES => Err(CollaboratorError::FrameTooLarge),
             _ => Ok(()),
         }
     }
 
-    fn declared_len(&self) -> Option<usize> {
+    fn declared_len(&self) -> Option<u32> {
         let header = self
             .buffer
             .get(self.offset..self.offset + FRAME_HEADER_BYTES)?;
-        Some(u32::from_be_bytes(header.try_into().expect("four header bytes")) as usize)
+        Some(u32::from_be_bytes(
+            header.try_into().expect("four header bytes"),
+        ))
     }
 
-    /// The next complete frame body, if one is buffered.
-    pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, CollaboratorError> {
-        let Some(len) = self.declared_len() else {
+    /// The next complete item, if one is buffered.
+    pub fn next_item(&mut self) -> Result<Option<Item>, CollaboratorError> {
+        let Some(header) = self.declared_len() else {
             return Ok(None);
         };
-        if len > MAX_FRAME_BYTES {
-            return Err(CollaboratorError::FrameTooLarge);
+        if self.markers && header == ADMIT_MARKER {
+            self.offset += FRAME_HEADER_BYTES;
+            self.check_front()?;
+            return Ok(Some(Item::Admit));
         }
+        self.check_front()?;
+        let len = header as usize;
         let start = self.offset + FRAME_HEADER_BYTES;
         let Some(body) = self.buffer.get(start..start + len) else {
             return Ok(None);
@@ -262,7 +354,19 @@ impl FrameDecoder {
         let body = body.to_vec();
         self.offset = start + len;
         self.check_front()?;
-        Ok(Some(body))
+        Ok(Some(Item::Frame(body)))
+    }
+
+    /// The next complete frame body, if one is buffered. A decoder that
+    /// recognises markers skips them here.
+    pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, CollaboratorError> {
+        loop {
+            match self.next_item()? {
+                Some(Item::Frame(body)) => return Ok(Some(body)),
+                Some(Item::Admit) => continue,
+                None => return Ok(None),
+            }
+        }
     }
 
     /// True when no partial frame is held.
@@ -280,7 +384,7 @@ pub struct CollaboratorSession {
     remote: ReplicationEndpointId,
     outbound: bool,
     connection_id: u64,
-    send: Option<ByteSender>,
+    send: Mutex<Option<ByteSender>>,
     receive: ByteReceiver,
     control: SessionControl,
     decoder: FrameDecoder,
@@ -321,7 +425,7 @@ impl CollaboratorSession {
             remote,
             outbound,
             connection_id,
-            send: Some(send),
+            send: Mutex::new(Some(send)),
             receive,
             control,
             decoder: FrameDecoder::new(),
@@ -344,14 +448,31 @@ impl CollaboratorSession {
         self.connection_id
     }
 
-    /// Send one frame. Waits while the transport is full, which is how a slow
-    /// remote slows the sender down; nothing is buffered beyond the bound.
+    fn sender(&self) -> Result<ByteSender, CollaboratorError> {
+        self.send
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+            .ok_or(CollaboratorError::Closed)
+    }
+
+    /// Send one frame of 1 to [`MAX_FRAME_BYTES`] bytes. Waits while the
+    /// transport is full, which is how a slow remote slows the sender down;
+    /// nothing is buffered beyond the bound.
     pub async fn send_frame(&self, body: &[u8]) -> Result<(), CollaboratorError> {
         let framed = encode_frame(body)?;
-        let Some(send) = &self.send else {
-            return Err(CollaboratorError::Closed);
-        };
-        send.send(framed).await.map_err(Into::into)
+        self.sender()?.send(framed).await.map_err(Into::into)
+    }
+
+    /// Tell the transport owner the Store has authenticated the other side
+    /// (by governance) and keeps this session. An incoming session that is
+    /// not admitted within the owner's deadline is reset; an admitted one is
+    /// held to the idle rule only. Nothing of this reaches the remote.
+    pub async fn admit(&self) -> Result<(), CollaboratorError> {
+        self.sender()?
+            .send(ADMIT_MARKER.to_be_bytes().to_vec())
+            .await
+            .map_err(Into::into)
     }
 
     /// The next frame from the remote; `Ok(None)` once it finished sending.
@@ -376,19 +497,29 @@ impl CollaboratorSession {
 
     /// Finish this side's stream: the remote reads `Ok(None)` after the last
     /// frame already sent.
-    pub fn finish(&mut self) {
-        self.send = None;
+    pub fn finish(&self) {
+        *self.send.lock().unwrap_or_else(|error| error.into_inner()) = None;
     }
 
-    /// End the session at once; the remote sees it reset.
+    /// End the session now: the transport owner resets both directions and
+    /// the remote reads an error. Further sends fail.
     pub fn cancel(&self) {
         self.control.cancel();
+        // Our sender is the transport's last one (unless a send is in flight
+        // on another task); dropping it is what wakes the pump to see the
+        // cancellation rather than wait for a frame that never comes.
+        *self.send.lock().unwrap_or_else(|error| error.into_inner()) = None;
     }
 }
 
 impl Drop for CollaboratorSession {
     fn drop(&mut self) {
-        if self.send.is_some() || !self.received_end {
+        let sending = self
+            .send
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some();
+        if sending || !self.received_end {
             self.control.cancel();
         }
     }
@@ -401,7 +532,8 @@ pub trait CollaboratorPort: Send + Sync + 'static {
     /// Ask the transport owner to accept collaborator sessions and deliver
     /// them here. Sessions arrive only while the returned listener is alive;
     /// dropping it withdraws the registration and the owner ends every
-    /// collaborator session it carries for this Store.
+    /// collaborator session it carries for this Store. If the registration is
+    /// lost on the owner's side, [`CollaboratorListener::accept`] says so.
     fn listen(&self) -> BoxFuture<'_, Result<CollaboratorListener, CollaboratorError>>;
 
     /// Open a session to another person's device. Requires a live listener:
@@ -415,19 +547,36 @@ pub trait CollaboratorPort: Send + Sync + 'static {
 /// Incoming sessions while registered. Drop it to withdraw.
 pub struct CollaboratorListener {
     incoming: mpsc::Receiver<CollaboratorSession>,
+    ended: BoxFuture<'static, ()>,
+    lost: bool,
     _registration: Registration,
 }
 
 impl fmt::Debug for CollaboratorListener {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("CollaboratorListener").finish()
+        formatter
+            .debug_struct("CollaboratorListener")
+            .field("lost", &self.lost)
+            .finish()
     }
 }
 
 impl CollaboratorListener {
-    /// The next incoming session; `None` once the transport is gone.
-    pub async fn accept(&mut self) -> Option<CollaboratorSession> {
-        self.incoming.recv().await
+    /// The next incoming session, or [`CollaboratorError::RegistrationLost`]
+    /// once the registration is gone for any reason other than this listener
+    /// being dropped. After that, drop the listener and call `listen` again.
+    pub async fn accept(&mut self) -> Result<CollaboratorSession, CollaboratorError> {
+        if self.lost {
+            return Err(CollaboratorError::RegistrationLost);
+        }
+        tokio::select! {
+            biased;
+            session = self.incoming.recv() => session.ok_or(CollaboratorError::RegistrationLost),
+            () = &mut self.ended => {
+                self.lost = true;
+                Err(CollaboratorError::RegistrationLost)
+            }
+        }
     }
 }
 
@@ -553,8 +702,13 @@ impl CollaboratorPort for EdgeCollaboratorPort {
             )
             .await
             {
-                Ok(Ok(())) => Ok(CollaboratorListener {
+                Ok(Ok(token)) => Ok(CollaboratorListener {
                     incoming,
+                    ended: self
+                        .shared
+                        .egress
+                        .collaborator_registration_ended(self.shared.owner, token),
+                    lost: false,
                     _registration: registration,
                 }),
                 // The registration's drop clears the slot and withdraws.

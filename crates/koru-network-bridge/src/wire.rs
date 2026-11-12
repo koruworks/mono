@@ -102,6 +102,8 @@ enum Kind {
     CreationReply = 10,
     CollaboratorListen = 11,
     CollaboratorListenReply = 12,
+    CollaboratorCredit = 13,
+    CollaboratorEnded = 14,
 }
 
 impl Kind {
@@ -119,6 +121,8 @@ impl Kind {
             10 => Ok(Self::CreationReply),
             11 => Ok(Self::CollaboratorListen),
             12 => Ok(Self::CollaboratorListenReply),
+            13 => Ok(Self::CollaboratorCredit),
+            14 => Ok(Self::CollaboratorEnded),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "unknown bridge frame kind",
@@ -135,8 +139,59 @@ struct WireFrame {
 
 struct Route {
     inbound: Option<koru_network_edge::ByteSender>,
+    /// A credited (collaborator) route's receiving queue, which the reader
+    /// fills without ever waiting ([`collaborator::deliver_credited`]).
+    credited: Option<mpsc::Sender<Vec<u8>>>,
     outbound_open: bool,
     control: SessionControl,
+    /// A credited route's permission to send: one permit per chunk the other
+    /// side can still take.
+    credit: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+impl Route {
+    /// The receiving half for `delivery`: credited for a collaborator
+    /// session, the ordinary awaited send for every other.
+    fn new(
+        core: &Arc<Core>,
+        session_id: u64,
+        delivery: koru_network_edge::ByteSender,
+        control: SessionControl,
+        credited: bool,
+    ) -> Self {
+        if credited {
+            Self {
+                inbound: None,
+                credited: Some(collaborator::credited_inbound(core, session_id, delivery)),
+                outbound_open: true,
+                control,
+                credit: Some(Arc::new(tokio::sync::Semaphore::new(
+                    collaborator::CREDIT_WINDOW,
+                ))),
+            }
+        } else {
+            Self {
+                inbound: Some(delivery),
+                credited: None,
+                outbound_open: true,
+                control,
+                credit: None,
+            }
+        }
+    }
+
+    fn receiving(&self) -> bool {
+        self.inbound.is_some() || self.credited.is_some()
+    }
+}
+
+impl Drop for Route {
+    /// However a route goes, a pump still waiting for credit is released.
+    fn drop(&mut self) {
+        if let Some(credit) = &self.credit {
+            credit.close();
+        }
+    }
 }
 
 struct Core {
@@ -150,6 +205,9 @@ struct Core {
     /// The Agent's transport owner, kept so a close can withdraw this Link's
     /// collaborator registration. `None` on the gateway side.
     egress: Option<Arc<dyn NetworkEgress>>,
+    /// Agent side: open requests still being dialed, so a gateway that gave
+    /// up can cancel the dial.
+    opening: Mutex<HashMap<u64, tokio::task::AbortHandle>>,
     writer: mpsc::Sender<WireFrame>,
     control: mpsc::Sender<WireFrame>,
     routes: Arc<Mutex<HashMap<u64, Route>>>,
@@ -308,12 +366,26 @@ struct PendingOpen<'a> {
 }
 
 impl Drop for PendingOpen<'_> {
+    /// A caller that stopped waiting before its answer came cancels the open
+    /// at the other side too, so a dial nobody waits for does not run on.
     fn drop(&mut self) {
-        self.core
+        let unanswered = self
+            .core
             .pending
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .remove(&self.session_id);
+            .remove(&self.session_id)
+            .is_some();
+        if unanswered && !self.core.closed.load(Ordering::Acquire) {
+            collaborator::send_reliably(
+                self.core,
+                WireFrame {
+                    kind: Kind::Cancel,
+                    session_id: self.session_id,
+                    body: Vec::new(),
+                },
+            );
+        }
     }
 }
 
@@ -335,9 +407,19 @@ impl NetworkEgress for Link {
         &self,
         _owner: u64,
         listening: bool,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), EdgeError>> + Send + 'static>>
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u64, EdgeError>> + Send + 'static>>
     {
         collaborator::request(&self.core, listening)
+    }
+
+    /// Resolves when the Agent reports the registration made by request
+    /// `token` ended, or this Link closes.
+    fn collaborator_registration_ended(
+        &self,
+        _owner: u64,
+        token: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+        collaborator::ended(&self.core, token)
     }
 }
 
@@ -390,17 +472,13 @@ fn admit_with_id(
     };
     let body = serde_json::to_vec(&metadata).map_err(|_| EdgeError::Closed)?;
     let control = session.control();
+    let credited = collaborator::credited(&session.protocol);
+    let route = Route::new(core, session_id, session.send.clone(), control, credited);
+    let credit = route.credit.clone();
     core.routes
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .insert(
-            session_id,
-            Route {
-                inbound: Some(session.send.clone()),
-                outbound_open: true,
-                control,
-            },
-        );
+        .insert(session_id, route);
     core.control
         .try_send(WireFrame {
             kind: Kind::Open,
@@ -415,14 +493,19 @@ fn admit_with_id(
             EdgeError::Closed
         })?;
     session.session_id = session_id;
-    spawn_outbound_pump(Arc::clone(core), session_id, session.receive);
+    spawn_outbound_pump(Arc::clone(core), session_id, session.receive, credit);
     Ok(())
 }
 
+/// Carries one session's outgoing bytes to the shared writer. A credited
+/// pump waits for the other side's credit before each chunk, so it can never
+/// put more of one session in flight than the other side can take without
+/// waiting; while it waits it reads nothing more from its session.
 fn spawn_outbound_pump(
     core: Arc<Core>,
     session_id: u64,
     mut receive: koru_network_edge::ByteReceiver,
+    credit: Option<Arc<tokio::sync::Semaphore>>,
 ) {
     let owner = core.clone();
     let task = core.runtime.clone().spawn(async move {
@@ -430,6 +513,13 @@ fn spawn_outbound_pump(
             match receive.recv().await {
                 Ok(Some(bytes)) => {
                     for chunk in bytes.chunks(DATA_CHUNK) {
+                        if let Some(credit) = &credit {
+                            match credit.acquire().await {
+                                Ok(permit) => permit.forget(),
+                                // The route is gone; its end was already sent.
+                                Err(_) => return,
+                            }
+                        }
                         if core
                             .writer
                             .send(WireFrame {
@@ -502,7 +592,10 @@ async fn dispatch(
         Kind::CreationRequest | Kind::CreationReply => {
             creation::dispatch(core, frame)?;
         }
-        Kind::CollaboratorListen | Kind::CollaboratorListenReply => {
+        Kind::CollaboratorListen
+        | Kind::CollaboratorListenReply
+        | Kind::CollaboratorCredit
+        | Kind::CollaboratorEnded => {
             collaborator::dispatch(core, egress, frame)?;
         }
         Kind::Open => {
@@ -519,28 +612,34 @@ async fn dispatch(
                 send_reset(core, frame.session_id, 0x4c41_5445);
                 return Ok(());
             }
+            let credited = collaborator::credited(&metadata.protocol);
             let (mut local, bridge) = TransportSession::pair(
                 metadata.principal.clone(),
                 metadata.principal,
                 metadata.protocol,
-                DATA_FRAME_CAPACITY,
+                if credited {
+                    collaborator::LOCAL_QUEUE
+                } else {
+                    DATA_FRAME_CAPACITY
+                },
             );
             local.session_id = frame.session_id;
             local.connection_id = metadata.connection_id;
             local.path = metadata.path;
             let control = bridge.control();
+            let route = Route::new(
+                core,
+                frame.session_id,
+                bridge.send.clone(),
+                control,
+                credited,
+            );
+            let credit = route.credit.clone();
             core.routes
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .insert(
-                    frame.session_id,
-                    Route {
-                        inbound: Some(bridge.send.clone()),
-                        outbound_open: true,
-                        control,
-                    },
-                );
-            spawn_outbound_pump(Arc::clone(core), frame.session_id, bridge.receive);
+                .insert(frame.session_id, route);
+            spawn_outbound_pump(Arc::clone(core), frame.session_id, bridge.receive, credit);
             if let Some(waiting) = waiting {
                 // The caller stopped waiting between our lookup and now: the
                 // same late answer, reset rather than half-left open.
@@ -563,25 +662,46 @@ async fn dispatch(
             };
             let owner = core.clone();
             let core = Arc::clone(core);
+            let session_id = frame.session_id;
+            // Held until the dial answers, so a Cancel from a gateway that
+            // gave up can abort it (dropping the dial with it).
+            let mut opening = owner
+                .opening
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             let task = core.runtime.clone().spawn(async move {
-                match egress.open(request.target, request.protocol).await {
+                let opened = egress.open(request.target, request.protocol).await;
+                core.opening
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(&session_id);
+                match opened {
                     Ok(session) => {
-                        if admit_with_id(&core, frame.session_id, session).is_err() {
-                            send_reset(&core, frame.session_id, 0x4252_4944);
+                        if admit_with_id(&core, session_id, session).is_err() {
+                            send_reset(&core, session_id, 0x4252_4944);
                         }
                     }
-                    Err(_) => send_reset(&core, frame.session_id, 0x4f50_454e),
+                    Err(_) => send_reset(&core, session_id, 0x4f50_454e),
                 }
             });
+            if !task.is_finished() {
+                opening.insert(session_id, task.abort_handle());
+            }
+            drop(opening);
             register_task(&owner, task.abort_handle());
         }
         Kind::Data => {
-            let sender = core
+            let (sender, credited) = core
                 .routes
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .get(&frame.session_id)
-                .and_then(|route| route.inbound.clone());
+                .map(|route| (route.inbound.clone(), route.credited.clone()))
+                .unwrap_or_default();
+            if let Some(queue) = credited {
+                collaborator::deliver_credited(core, frame.session_id, queue, frame.body);
+                return Ok(());
+            }
             let Some(sender) = sender else {
                 // A reset, cancellation, or local receiver drop may overtake a
                 // payload already in the OS pipe. That closes this logical
@@ -601,6 +721,7 @@ async fn dispatch(
                 .unwrap_or_else(|error| error.into_inner());
             let remove = if let Some(route) = routes.get_mut(&frame.session_id) {
                 route.inbound = None;
+                route.credited = None;
                 !route.outbound_open
             } else {
                 false
@@ -627,6 +748,14 @@ async fn dispatch(
             }
         }
         Kind::Cancel => {
+            if let Some(dial) = core
+                .opening
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&frame.session_id)
+            {
+                dial.abort();
+            }
             if let Some(route) = core
                 .routes
                 .lock()
@@ -656,12 +785,17 @@ async fn dispatch(
     Ok(())
 }
 
+/// A reset is never dropped for a full lane: the session it ends would
+/// otherwise hold its slots on the other side until some deadline.
 fn send_reset(core: &Arc<Core>, session_id: u64, code: u64) {
-    let _ = core.control.try_send(WireFrame {
-        kind: Kind::Reset,
-        session_id,
-        body: code.to_le_bytes().to_vec(),
-    });
+    collaborator::send_reliably(
+        core,
+        WireFrame {
+            kind: Kind::Reset,
+            session_id,
+            body: code.to_le_bytes().to_vec(),
+        },
+    );
 }
 
 fn reset_route(core: &Arc<Core>, session_id: u64, code: u64) {
@@ -689,7 +823,7 @@ fn finish_outbound(core: &Arc<Core>, session_id: u64) {
         .unwrap_or_else(|error| error.into_inner());
     let remove = if let Some(route) = routes.get_mut(&session_id) {
         route.outbound_open = false;
-        route.inbound.is_none()
+        !route.receiving()
     } else {
         false
     };
@@ -749,6 +883,10 @@ fn close(core: &Arc<Core>) {
     for task in tasks {
         task.abort();
     }
+    core.opening
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     core.creation.close();
     collaborator::close(core);
     fail_all(core, 0x4252_4944);
@@ -945,6 +1083,7 @@ mod tests {
             collaborator: collaborator::State::new(),
             link_id: collaborator::next_owner(),
             egress: None,
+            opening: Mutex::new(HashMap::new()),
             writer,
             control,
             routes: Arc::new(Mutex::new(HashMap::new())),

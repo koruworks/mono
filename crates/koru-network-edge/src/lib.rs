@@ -257,9 +257,11 @@ pub trait NetworkEgress: Send + Sync + 'static {
     /// **The request is taken when this is called**; the returned future only
     /// confirms it, so dropping the future does not undo it, and it borrows
     /// nothing, so a caller can await it elsewhere without reordering
-    /// requests. Across the
-    /// desktop bridge the Agent substitutes the bridge link for `owner`, so a
-    /// closed link withdraws on its own.
+    /// requests. Across the desktop bridge the Agent substitutes the bridge
+    /// link for `owner`, so a closed link withdraws on its own.
+    ///
+    /// A confirmed registration answers with a token naming it, for
+    /// [`Self::collaborator_registration_ended`].
     ///
     /// The default refuses: a transport owner that does not implement the
     /// collaborator channel never accepts it.
@@ -267,8 +269,19 @@ pub trait NetworkEgress: Send + Sync + 'static {
         &self,
         _owner: u64,
         _listening: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<(), EdgeError>> + Send + 'static>> {
+    ) -> Pin<Box<dyn Future<Output = Result<u64, EdgeError>> + Send + 'static>> {
         Box::pin(std::future::ready(Err(EdgeError::Closed)))
+    }
+
+    /// Resolves once the registration `token` of `owner` is no longer held —
+    /// withdrawn, replaced, the transport owner cleared, or the bridge link
+    /// gone — and at once if it already is not. The default never resolves.
+    fn collaborator_registration_ended(
+        &self,
+        _owner: u64,
+        _token: u64,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        Box::pin(std::future::pending())
     }
 }
 

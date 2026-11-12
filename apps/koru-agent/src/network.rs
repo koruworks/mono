@@ -89,6 +89,12 @@ impl AgentNetwork {
                     network_config(relay_enabled),
                     ingress,
                 );
+                // A collaborator address naming this machine is for two
+                // roots on one machine, a development setup: internal builds
+                // allow it, published ones refuse it.
+                edge.set_collaborator_loopback(
+                    koru_channel::ReleaseChannel::this_build_is_internal(),
+                );
                 edge.provision_endpoint(endpoint_secret);
                 let _ = ready.send(Ok((edge.clone(), runtime.handle().clone())));
                 let egress: Arc<dyn NetworkEgress> = Arc::new(IrohEgress(edge));
@@ -264,9 +270,19 @@ impl NetworkEgress for IrohEgress {
         &self,
         owner: u64,
         listening: bool,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), EdgeError>> + Send + 'static>>
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u64, EdgeError>> + Send + 'static>>
     {
         Box::pin(self.0.listen_collaborators(owner, listening))
+    }
+
+    /// So the Link can tell the Store when the runtime let a registration go
+    /// on its own (cleared, a released grace expiring).
+    fn collaborator_registration_ended(
+        &self,
+        owner: u64,
+        token: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+        Box::pin(self.0.collaborator_registration_ended(owner, token))
     }
 }
 

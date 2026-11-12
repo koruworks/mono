@@ -28,6 +28,7 @@ pub(super) fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         collaborator: collaborator::State::new(),
         link_id: collaborator::next_owner(),
         egress: egress.clone(),
+        opening: Mutex::new(HashMap::new()),
         writer,
         control,
         routes: Arc::new(Mutex::new(HashMap::new())),

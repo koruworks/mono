@@ -16,7 +16,7 @@ fn principal(endpoint_id: ReplicationEndpointId) -> NetworkPrincipal {
 
 #[test]
 fn frames_round_trip_across_any_chunking() {
-    let bodies: Vec<Vec<u8>> = vec![Vec::new(), vec![1], vec![7; 300], vec![9; MAX_FRAME_BYTES]];
+    let bodies: Vec<Vec<u8>> = vec![vec![1], vec![7; 300], vec![9; MAX_FRAME_BYTES]];
     let mut stream = Vec::new();
     for body in &bodies {
         stream.extend(encode_frame(body).unwrap());
@@ -52,6 +52,53 @@ fn an_oversized_frame_is_refused_at_its_header() {
     stream.extend_from_slice(&u32::MAX.to_be_bytes());
     decoder.push(&stream).unwrap_or(());
     assert_eq!(decoder.next_frame(), Err(CollaboratorError::FrameTooLarge));
+}
+
+/// F10: an empty frame carries nothing and would keep a session alive for
+/// free; neither side sends or accepts one.
+#[test]
+fn an_empty_frame_is_refused_both_ways() {
+    assert_eq!(encode_frame(&[]), Err(CollaboratorError::MalformedFrame));
+    let mut decoder = FrameDecoder::new();
+    assert_eq!(
+        decoder.push(&0u32.to_be_bytes()),
+        Err(CollaboratorError::MalformedFrame)
+    );
+}
+
+/// The admit marker is recognised only by the transport owner's decoder, at a
+/// frame boundary, and never inside a body — even a body whose last four
+/// bytes look like it and that arrives split at that point.
+#[test]
+fn the_admit_marker_is_only_a_marker_at_a_frame_boundary() {
+    let mut body = vec![0x11; 100];
+    body.extend_from_slice(&ADMIT_MARKER.to_be_bytes());
+    let mut stream = encode_frame(&body).unwrap();
+    stream.extend_from_slice(&ADMIT_MARKER.to_be_bytes());
+    stream.extend(encode_frame(b"after").unwrap());
+    let split = FRAME_HEADER_BYTES + 100;
+    let mut owner = FrameDecoder::with_admit_marker();
+    let mut items = Vec::new();
+    for chunk in [&stream[..split], &stream[split..]] {
+        owner.push(chunk).unwrap();
+        while let Some(item) = owner.next_item().unwrap() {
+            items.push(item);
+        }
+    }
+    assert_eq!(
+        items,
+        vec![
+            Item::Frame(body),
+            Item::Admit,
+            Item::Frame(b"after".to_vec())
+        ]
+    );
+    // The Store's own decoder (what a remote's bytes meet) refuses it.
+    let mut store = FrameDecoder::new();
+    assert_eq!(
+        store.push(&ADMIT_MARKER.to_be_bytes()),
+        Err(CollaboratorError::FrameTooLarge)
+    );
 }
 
 #[test]
@@ -110,14 +157,59 @@ fn an_address_is_bounded_and_its_routes_never_print() {
     assert_eq!(address.validate(), Err(CollaboratorError::InvalidAddress));
 }
 
+/// F5: what an invitation code may name. Credentials in a relay URL and
+/// addresses nothing should be dialed at are refused; loopback is allowed so
+/// two roots on one machine can meet.
+#[test]
+fn an_address_refuses_credentials_and_undialable_addresses() {
+    let check = |relay: Option<&str>, direct: &[&str]| {
+        CollaboratorAddress {
+            endpoint_id: endpoint(),
+            relay_url: relay.map(str::to_owned),
+            direct_addresses: direct.iter().map(|a| a.parse().unwrap()).collect(),
+        }
+        .validate()
+    };
+    let refused = Err(CollaboratorError::InvalidAddress);
+    assert_eq!(check(Some("https://relay.example.invalid/"), &[]), Ok(()));
+    assert_eq!(check(Some("http://user:secret@127.0.0.1:9/"), &[]), refused);
+    assert_eq!(
+        check(Some("https://user@relay.example.invalid"), &[]),
+        refused
+    );
+    assert_eq!(check(Some("relay.example.invalid"), &[]), refused);
+    assert_eq!(check(Some("https://"), &[]), refused);
+    assert_eq!(check(Some("https://relay example/"), &[]), refused);
+    assert_eq!(check(None, &["127.0.0.1:4433", "[::1]:4433"]), Ok(()));
+    assert_eq!(check(None, &["192.0.2.1:0"]), refused);
+    assert_eq!(check(None, &["0.0.0.0:4433"]), refused);
+    assert_eq!(check(None, &["[::]:4433"]), refused);
+    assert_eq!(check(None, &["224.0.0.1:4433"]), refused);
+    assert_eq!(check(None, &["[ff02::1]:4433"]), refused);
+    assert_eq!(check(None, &["255.255.255.255:4433"]), refused);
+}
+
 /// Records every registration and answers opens with whatever principal the
 /// test chose, keeping the far halves alive.
-#[derive(Default)]
 struct FakeEgress {
     listens: Mutex<Vec<(u64, bool)>>,
     refuse_listen: bool,
     answer_with: Mutex<Option<NetworkPrincipal>>,
     held: Mutex<Vec<TransportSession>>,
+    /// Flipping this ends every registration the fake confirmed.
+    lost: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for FakeEgress {
+    fn default() -> Self {
+        Self {
+            listens: Mutex::default(),
+            refuse_listen: false,
+            answer_with: Mutex::default(),
+            held: Mutex::default(),
+            lost: tokio::sync::watch::channel(false).0,
+        }
+    }
 }
 
 impl NetworkEgress for FakeEgress {
@@ -141,15 +233,30 @@ impl NetworkEgress for FakeEgress {
         &self,
         owner: u64,
         listening: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<(), EdgeError>> + Send + 'static>> {
-        self.listens.lock().unwrap().push((owner, listening));
+    ) -> Pin<Box<dyn Future<Output = Result<u64, EdgeError>> + Send + 'static>> {
+        let token = {
+            let mut listens = self.listens.lock().unwrap();
+            listens.push((owner, listening));
+            listens.len() as u64
+        };
         let refuse = self.refuse_listen && listening;
         Box::pin(async move {
             if refuse {
                 Err(EdgeError::Closed)
             } else {
-                Ok(())
+                Ok(token)
             }
+        })
+    }
+
+    fn collaborator_registration_ended(
+        &self,
+        _owner: u64,
+        _token: u64,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        let mut lost = self.lost.subscribe();
+        Box::pin(async move {
+            let _ = lost.wait_for(|lost| *lost).await;
         })
     }
 }
@@ -359,4 +466,71 @@ async fn an_oversized_incoming_frame_fails_the_read() {
         Err(CollaboratorError::FrameTooLarge)
     );
     drop(remote);
+}
+
+/// F6: cancelling a held session ends it at once; the far side reads an error
+/// without the handle being dropped.
+#[tokio::test]
+async fn cancel_ends_a_held_session_at_once() {
+    let (mut remote, store) = incoming(endpoint());
+    let session = CollaboratorSession::from_transport(store).unwrap();
+    session.cancel();
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(1), remote.receive.recv())
+        .await
+        .expect("the far side learned nothing");
+    assert_eq!(seen, Err(EdgeError::Cancelled));
+    assert_eq!(
+        session.send_frame(b"late").await,
+        Err(CollaboratorError::Closed)
+    );
+    drop(session);
+}
+
+/// F3: admitting sends the marker towards the transport owner and nothing
+/// else; the owner's decoder sees it, a remote never would.
+#[tokio::test]
+async fn admit_sends_the_marker_to_the_transport_owner() {
+    let (mut owner, store) = incoming(endpoint());
+    let session = CollaboratorSession::from_transport(store).unwrap();
+    session.send_frame(b"before").await.unwrap();
+    session.admit().await.unwrap();
+    let mut decoder = FrameDecoder::with_admit_marker();
+    let mut items = Vec::new();
+    while items.len() < 2 {
+        decoder
+            .push(&owner.receive.recv().await.unwrap().unwrap())
+            .unwrap();
+        while let Some(item) = decoder.next_item().unwrap() {
+            items.push(item);
+        }
+    }
+    assert_eq!(items, vec![Item::Frame(b"before".to_vec()), Item::Admit]);
+    drop(session);
+}
+
+/// F8: when the owner loses the registration, `accept` says so, and a fresh
+/// registration works once the old listener is dropped.
+#[tokio::test]
+async fn a_lost_registration_ends_accept_with_an_error() {
+    let egress = Arc::new(FakeEgress::default());
+    let port = EdgeCollaboratorPort::new(egress.clone());
+    let mut listener = port.listen().await.unwrap();
+    egress.lost.send_replace(true);
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), listener.accept())
+            .await
+            .unwrap()
+            .err(),
+        Some(CollaboratorError::RegistrationLost)
+    );
+    assert_eq!(
+        listener.accept().await.err(),
+        Some(CollaboratorError::RegistrationLost)
+    );
+    drop(listener);
+    egress.lost.send_replace(false);
+    let mut again = port.listen().await.unwrap();
+    let (_remote, session) = incoming(endpoint());
+    port.deliver(session);
+    assert!(again.accept().await.is_ok());
 }

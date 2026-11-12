@@ -8,26 +8,38 @@
 //! incoming handshake for it fails exactly as any unknown protocol does today,
 //! and a dial on it is refused before the network is touched. A registration
 //! is withdrawn by its owner or when the bridge link that made it closes, and
-//! withdrawal ends every collaborator session at once.
+//! withdrawal ends every collaborator session at once. Each registration has a
+//! token, and whoever holds one can wait for it to end
+//! ([`CollaboratorHub::registration_ended`]).
 //!
 //! **Nothing about the remote is trusted but its endpoint.** QUIC proves the
 //! remote holds the key of `connection.remote_id()`; that id is the session's
 //! whole principal. What the remote says about itself travels inside the
 //! session, and this layer never reads it.
 //!
-//! **Everything is bounded on behalf of someone who has proved nothing**:
-//! a hard cap on incoming sessions and, inside it, on those still in their
-//! handshake; a per-endpoint cap; a handshake deadline; an idle deadline;
-//! a deadline on every frame once it has started; a write deadline; a frame
-//! size cap; and at most one frame held per direction on the remote's
-//! behalf. One session is one QUIC connection with exactly one bidirectional
-//! stream; any other stream the remote opens closes the connection.
+//! **Everything is bounded on behalf of someone who has proved nothing.** A
+//! hard cap on incoming sessions and, inside it, on those still in their
+//! handshake; a per-endpoint cap; a handshake deadline; an admission deadline
+//! (the Store must admit an incoming session — after authenticating it by
+//! governance — or it is reset), and when the pool is full a newcomer evicts
+//! the oldest session that is not admitted; an idle deadline; a deadline on
+//! every frame once it has started; a write deadline; frame sizes of 1 to
+//! 64 KiB. One session is one QUIC connection with exactly one bidirectional
+//! stream; any other stream the remote opens, uni or bidi, during the
+//! handshake or after, closes the connection. What QUIC itself may buffer for
+//! a stranger before that is bounded by the endpoint's transport limits
+//! ([`endpoint_transport`]).
+//!
+//! **No session can hold anything shared.** Each direction is carried under
+//! credit across the bridge (see the bridge's `wire/collaborator.rs`): when the
+//! Store stops reading, this side stops reading the QUIC stream, and QUIC's
+//! flow control holds the remote back.
 
 use super::*;
 
 use koru_network_edge::collaborator::{
-    CollaboratorAddress, CollaboratorPrincipal, FRAME_HEADER_BYTES, FrameDecoder, MAX_FRAME_BYTES,
-    collaborator_protocol,
+    CollaboratorAddress, CollaboratorPrincipal, FRAME_HEADER_BYTES, FrameDecoder, Item,
+    MAX_FRAME_BYTES, OPEN_DEADLINE, collaborator_protocol, encode_frame,
 };
 use koru_network_edge::{EdgeError, PathMetadata};
 
@@ -38,10 +50,56 @@ pub const COLLABORATOR_ALPN_V1: &[u8] = b"koru/collab/1";
 /// invisible to the other side until something is written on it, so the
 /// dialer announces it; the acceptor reads exactly this before the session
 /// exists. It is never forwarded.
-const HELLO: [u8; 4] = *b"KCO1";
+pub(crate) const HELLO: [u8; 4] = *b"KCO1";
 
-/// Chunks held between the QUIC pumps and the session's other half.
-const SESSION_QUEUE: usize = 8;
+/// Frames held between the QUIC pumps and the session's other half.
+const SESSION_QUEUE: usize = 2;
+
+/// How long a newcomer waits for the slot an eviction frees.
+const EVICTION_WAIT: Duration = Duration::from_secs(2);
+
+/// Endpoint-wide QUIC limits: incoming bidirectional streams per connection.
+/// Replication opens one stream per request, and a peer has at most one sync
+/// pass, four blob hydrations and the odd announcement, trust delivery or
+/// range read in flight; pairing, enrollment and the collaborator channel use
+/// one. A peer over the limit waits for a stream to finish; nothing fails.
+pub(crate) const MAX_REMOTE_BIDI_STREAMS: u32 = 16;
+/// Per-stream receive window. Holds a whole 1 MiB blob chunk; a 16 MiB
+/// replication frame streams through it under flow control.
+pub(crate) const STREAM_RECEIVE_WINDOW: u32 = 1024 * 1024;
+/// Per-connection receive window: what any one remote can make this endpoint
+/// buffer, a stranger included, across all its streams. About 20 MB/s on a
+/// 100 ms relay path, which own-device sync was measured to need far less of.
+pub(crate) const CONNECTION_RECEIVE_WINDOW: u32 = 2 * 1024 * 1024;
+/// A collaborator connection's own window once it is in the pool: QUIC cannot
+/// take back what the handshake granted, so this bounds what it is given
+/// after that.
+const COLLABORATOR_RECEIVE_WINDOW: u32 = 256 * 1024;
+
+/// The endpoint's transport limits, for every protocol on it. No Koru
+/// protocol uses unidirectional streams or QUIC datagrams, so a remote gets
+/// neither; the rest is above.
+pub(crate) fn endpoint_transport() -> iroh::endpoint::QuicTransportConfig {
+    iroh::endpoint::QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(MAX_REMOTE_BIDI_STREAMS.into())
+        .max_concurrent_uni_streams(0u32.into())
+        .stream_receive_window(STREAM_RECEIVE_WINDOW.into())
+        .receive_window(CONNECTION_RECEIVE_WINDOW.into())
+        .datagram_receive_buffer_size(None)
+        .build()
+}
+
+/// A collaborator dial's limits: the remote may open no stream at all on it,
+/// and its window is the collaborator one from the start.
+fn dial_transport() -> iroh::endpoint::QuicTransportConfig {
+    iroh::endpoint::QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(0u32.into())
+        .max_concurrent_uni_streams(0u32.into())
+        .stream_receive_window(COLLABORATOR_RECEIVE_WINDOW.into())
+        .receive_window(COLLABORATOR_RECEIVE_WINDOW.into())
+        .datagram_receive_buffer_size(None)
+        .build()
+}
 
 /// The limits of the channel. The defaults are the product's; tests shorten
 /// the deadlines.
@@ -57,6 +115,8 @@ pub(crate) struct Limits {
     pub(crate) outgoing: usize,
     /// From an incoming connection to its stream and hello.
     pub(crate) handshake: Duration,
+    /// From an incoming session's delivery to the Store's admission.
+    pub(crate) admission: Duration,
     /// From a frame's first byte to its last.
     pub(crate) frame: Duration,
     /// The longest the remote may stay silent.
@@ -65,6 +125,8 @@ pub(crate) struct Limits {
     pub(crate) write: Duration,
     /// One dial attempt.
     pub(crate) dial: Duration,
+    /// One whole open: every attempt and the stream handshake.
+    pub(crate) open: Duration,
 }
 
 impl Default for Limits {
@@ -75,10 +137,12 @@ impl Default for Limits {
             per_endpoint: 2,
             outgoing: 16,
             handshake: Duration::from_secs(10),
+            admission: Duration::from_secs(30),
             frame: Duration::from_secs(10),
             idle: Duration::from_secs(120),
             write: Duration::from_secs(30),
-            dial: Duration::from_secs(20),
+            dial: Duration::from_secs(10),
+            open: OPEN_DEADLINE,
         }
     }
 }
@@ -104,14 +168,31 @@ pub(crate) struct CollaboratorHub {
     incoming: Arc<Semaphore>,
     pending: Arc<Semaphore>,
     outgoing: Arc<Semaphore>,
+    /// Bumped whenever a registration ends or a new owner takes over; a
+    /// registration's token is the value while it is held.
+    epoch: watch::Sender<u64>,
+    /// Whether the runtime's relays are switched off, which refuses
+    /// relay-only collaborator connections in both directions.
+    relays_off: std::sync::atomic::AtomicBool,
+    /// Whether a Store-supplied direct address may be loopback. Two roots on
+    /// one machine need it; the Agent turns it off in published builds.
+    allow_loopback: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
-struct HubState {
+pub(crate) struct HubState {
     owner: Option<u64>,
     per_endpoint: HashMap<EndpointId, usize>,
-    live: HashMap<u64, iroh::endpoint::Connection>,
+    pub(crate) live: HashMap<u64, LiveEntry>,
     next_key: u64,
+}
+
+pub(crate) struct LiveEntry {
+    pub(crate) connection: iroh::endpoint::Connection,
+    /// Dialed by someone else; only these are evicted or need admission.
+    incoming: bool,
+    handshaking: bool,
+    admitted: bool,
 }
 
 impl CollaboratorHub {
@@ -122,10 +203,13 @@ impl CollaboratorHub {
             incoming: Arc::new(Semaphore::new(limits.incoming)),
             pending: Arc::new(Semaphore::new(limits.pending)),
             outgoing: Arc::new(Semaphore::new(limits.outgoing)),
+            epoch: watch::channel(0).0,
+            relays_off: std::sync::atomic::AtomicBool::new(false),
+            allow_loopback: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, HubState> {
+    pub(crate) fn state(&self) -> std::sync::MutexGuard<'_, HubState> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
@@ -133,20 +217,34 @@ impl CollaboratorHub {
         self.state().owner.is_some()
     }
 
-    /// Start or stop accepting for `owner`. A withdrawal by anyone but the
-    /// current owner changes nothing — an old bridge link closing after its
-    /// replacement registered must not withdraw the replacement. A new owner
-    /// replaces the previous one and ends the previous one's sessions.
-    pub(crate) fn listen(&self, owner: u64, listening: bool) {
+    fn end_registration(&self) {
+        self.epoch
+            .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+    }
+
+    /// Start or stop accepting for `owner`; answers the registration's token.
+    /// A withdrawal by anyone but the current owner changes nothing — an old
+    /// bridge link closing after its replacement registered must not withdraw
+    /// the replacement. A new owner replaces the previous one and ends the
+    /// previous one's sessions.
+    pub(crate) fn listen(&self, owner: u64, listening: bool) -> u64 {
         let closing = {
             let mut state = self.state();
             if listening {
                 match state.owner.replace(owner) {
-                    Some(previous) if previous != owner => drain(&mut state),
-                    _ => Vec::new(),
+                    Some(previous) if previous == owner => Vec::new(),
+                    Some(_) => {
+                        self.end_registration();
+                        drain(&mut state)
+                    }
+                    None => {
+                        self.end_registration();
+                        Vec::new()
+                    }
                 }
             } else if state.owner == Some(owner) {
                 state.owner = None;
+                self.end_registration();
                 drain(&mut state)
             } else {
                 Vec::new()
@@ -155,17 +253,65 @@ impl CollaboratorHub {
         for connection in closing {
             connection.close(0u32.into(), b"collaborator registration withdrawn");
         }
+        *self.epoch.borrow()
+    }
+
+    /// Resolves once `owner`'s registration `token` is no longer held.
+    pub(crate) fn registration_ended(
+        &self,
+        owner: u64,
+        token: u64,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let held = {
+            let state = self.state();
+            state.owner == Some(owner) && *self.epoch.borrow() == token
+        };
+        let mut epoch = self.epoch.subscribe();
+        async move {
+            if held {
+                let _ = epoch.wait_for(|epoch| *epoch != token).await;
+            }
+        }
     }
 
     /// The runtime is going away: no registration survives it.
     pub(crate) fn shut(&self) {
         let closing = {
             let mut state = self.state();
-            state.owner = None;
+            if state.owner.take().is_some() {
+                self.end_registration();
+            }
             drain(&mut state)
         };
         for connection in closing {
             connection.close(0u32.into(), b"network runtime stopped");
+        }
+    }
+
+    pub(crate) fn set_allow_loopback(&self, allowed: bool) {
+        self.allow_loopback.store(allowed, Ordering::Release);
+    }
+
+    pub(crate) fn set_relays_off(&self, off: bool) {
+        self.relays_off.store(off, Ordering::Release);
+    }
+
+    fn relays_off(&self) -> bool {
+        self.relays_off.load(Ordering::Acquire)
+    }
+
+    /// Relays were switched off: a collaborator connection that only a relay
+    /// carries ends, as an own-device one does.
+    pub(crate) fn close_relay_only(&self) {
+        let relay_only: Vec<_> = self
+            .state()
+            .live
+            .values()
+            .filter(|entry| path_kind(&entry.connection) == PathKind::Relay)
+            .map(|entry| entry.connection.clone())
+            .collect();
+        for connection in relay_only {
+            connection.close(0u32.into(), b"relays disabled");
         }
     }
 
@@ -185,35 +331,81 @@ impl CollaboratorHub {
         )
     }
 
-    /// Admit one incoming connection into the pool, or say why not.
-    fn admit_incoming(
+    /// Close the oldest incoming session that is not admitted (only those
+    /// still in their handshake, when `handshaking`). Its task gives its
+    /// slots back as it ends. False when there is none: every slot is held by
+    /// a session the Store admitted, and those are never evicted.
+    fn evict_oldest(&self, handshaking: bool) -> bool {
+        let victim = self
+            .state()
+            .live
+            .iter()
+            .filter(|(_, entry)| {
+                entry.incoming && !entry.admitted && (!handshaking || entry.handshaking)
+            })
+            .min_by_key(|(key, _)| **key)
+            .map(|(_, entry)| entry.connection.clone());
+        match victim {
+            Some(connection) => {
+                connection.close(1u32.into(), b"collaborator session evicted");
+                true
+            }
+            None => false,
+        }
+    }
+
+    async fn slot(
+        &self,
+        semaphore: &Arc<Semaphore>,
+        handshaking: bool,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, &'static [u8]> {
+        if let Ok(permit) = Arc::clone(semaphore).try_acquire_owned() {
+            return Ok(permit);
+        }
+        if !self.evict_oldest(handshaking) {
+            return Err(b"collaborator capacity");
+        }
+        tokio::time::timeout(EVICTION_WAIT, Arc::clone(semaphore).acquire_owned())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or(b"collaborator capacity".as_slice())
+    }
+
+    /// Admit one incoming connection into the pool, or say why not. A full
+    /// pool makes room by evicting the oldest session that is not admitted.
+    async fn admit_incoming(
         self: &Arc<Self>,
         connection: &iroh::endpoint::Connection,
     ) -> Result<Live, &'static [u8]> {
         let remote = connection.remote_id();
+        let mut live = {
+            let mut state = self.state();
+            if state.owner.is_none() {
+                return Err(b"collaborators not accepted");
+            }
+            let count = state.per_endpoint.get(&remote).copied().unwrap_or(0);
+            if count >= self.limits.per_endpoint {
+                return Err(b"collaborator endpoint limit");
+            }
+            state.per_endpoint.insert(remote, count + 1);
+            // From here the guard gives the endpoint's share back on any exit.
+            Live {
+                hub: Arc::clone(self),
+                key: None,
+                remote: Some(remote),
+                permit: None,
+                pending: None,
+            }
+        };
+        live.permit = Some(self.slot(&self.incoming, false).await?);
+        live.pending = Some(self.slot(&self.pending, true).await?);
         let mut state = self.state();
         if state.owner.is_none() {
             return Err(b"collaborators not accepted");
         }
-        let count = state.per_endpoint.get(&remote).copied().unwrap_or(0);
-        if count >= self.limits.per_endpoint {
-            return Err(b"collaborator endpoint limit");
-        }
-        let incoming = Arc::clone(&self.incoming)
-            .try_acquire_owned()
-            .map_err(|_| b"collaborator capacity".as_slice())?;
-        let pending = Arc::clone(&self.pending)
-            .try_acquire_owned()
-            .map_err(|_| b"collaborator handshake capacity".as_slice())?;
-        state.per_endpoint.insert(remote, count + 1);
-        let key = insert(&mut state, connection);
-        Ok(Live {
-            hub: Arc::clone(self),
-            key,
-            remote: Some(remote),
-            _permit: incoming,
-            pending: Some(pending),
-        })
+        live.key = Some(insert(&mut state, connection, true));
+        Ok(live)
     }
 
     /// Take an outgoing slot before dialing, so a burst of opens is bounded
@@ -232,21 +424,29 @@ impl CollaboratorHub {
     ) -> Option<Live> {
         let mut state = self.state();
         state.owner?;
-        let key = insert(&mut state, connection);
+        let key = insert(&mut state, connection, false);
         Some(Live {
             hub: Arc::clone(self),
-            key,
+            key: Some(key),
             remote: None,
-            _permit: permit,
+            permit: Some(permit),
             pending: None,
         })
     }
 }
 
-fn insert(state: &mut HubState, connection: &iroh::endpoint::Connection) -> u64 {
+fn insert(state: &mut HubState, connection: &iroh::endpoint::Connection, incoming: bool) -> u64 {
     state.next_key = state.next_key.wrapping_add(1);
     let key = state.next_key;
-    state.live.insert(key, connection.clone());
+    state.live.insert(
+        key,
+        LiveEntry {
+            connection: connection.clone(),
+            incoming,
+            handshaking: incoming,
+            admitted: !incoming,
+        },
+    );
     key
 }
 
@@ -254,7 +454,7 @@ fn drain(state: &mut HubState) -> Vec<iroh::endpoint::Connection> {
     state
         .live
         .drain()
-        .map(|(_, connection)| connection)
+        .map(|(_, entry)| entry.connection)
         .collect()
 }
 
@@ -262,22 +462,37 @@ fn drain(state: &mut HubState) -> Vec<iroh::endpoint::Connection> {
 /// ending, however it ends — gives every slot back.
 struct Live {
     hub: Arc<CollaboratorHub>,
-    key: u64,
+    key: Option<u64>,
     remote: Option<EndpointId>,
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
     pending: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl Live {
     fn handshaken(&mut self) {
         self.pending = None;
+        if let Some(key) = self.key
+            && let Some(entry) = self.hub.state().live.get_mut(&key)
+        {
+            entry.handshaking = false;
+        }
+    }
+
+    fn admitted(&self) {
+        if let Some(key) = self.key
+            && let Some(entry) = self.hub.state().live.get_mut(&key)
+        {
+            entry.admitted = true;
+        }
     }
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
         let mut state = self.hub.state();
-        state.live.remove(&self.key);
+        if let Some(key) = self.key {
+            state.live.remove(&key);
+        }
         if let Some(remote) = self.remote {
             match state.per_endpoint.get_mut(&remote) {
                 Some(count) if *count > 1 => *count -= 1,
@@ -289,6 +504,15 @@ impl Drop for Live {
     }
 }
 
+/// Whether the remote opened any stream beyond the one expected. Resolves
+/// `true` on a new stream and `false` once the connection is gone.
+async fn extra_stream(connection: &iroh::endpoint::Connection) -> bool {
+    tokio::select! {
+        opened = connection.accept_bi() => opened.is_ok(),
+        opened = connection.accept_uni() => opened.is_ok(),
+    }
+}
+
 /// An incoming connection on the collaborator ALPN, already through QUIC's
 /// handshake. Runs for the life of the session.
 pub(crate) async fn serve_incoming(
@@ -296,7 +520,16 @@ pub(crate) async fn serve_incoming(
     hub: Arc<CollaboratorHub>,
     ingress: Option<Arc<dyn NetworkIngress>>,
 ) {
-    let mut live = match hub.admit_incoming(&connection) {
+    // Whatever the handshake granted, nothing more: no further stream credit
+    // and a small window from here on.
+    connection.set_max_concurrent_bi_streams(0u32.into());
+    connection.set_max_concurrent_uni_streams(0u32.into());
+    connection.set_receive_window(COLLABORATOR_RECEIVE_WINDOW.into());
+    if hub.relays_off() && path_kind(&connection) == PathKind::Relay {
+        connection.close(0u32.into(), b"relays disabled");
+        return;
+    }
+    let mut live = match hub.admit_incoming(&connection).await {
         Ok(live) => live,
         Err(reason) => {
             tracing::debug!(
@@ -309,9 +542,16 @@ pub(crate) async fn serve_incoming(
     };
     let limits = hub.limits;
     let handshake = tokio::time::timeout(limits.handshake, async {
-        let (send, mut recv) = connection.accept_bi().await.ok()?;
+        let (send, mut recv) = tokio::select! {
+            opened = connection.accept_bi() => opened.ok()?,
+            // A unidirectional stream is never expected.
+            _ = connection.accept_uni() => return None,
+        };
         let mut hello = [0u8; HELLO.len()];
-        recv.read_exact(&mut hello).await.ok()?;
+        tokio::select! {
+            read = recv.read_exact(&mut hello) => read.ok()?,
+            _ = extra_stream(&connection) => return None,
+        }
         (hello == HELLO).then_some((send, recv))
     })
     .await;
@@ -330,21 +570,42 @@ pub(crate) async fn serve_incoming(
         connection.close(2u32.into(), b"gateway bridge saturated");
         return;
     }
-    run_session(&connection, send, recv, pump, limits).await;
+    let admission = tokio::time::Instant::now() + limits.admission;
+    run_session(
+        &connection,
+        send,
+        recv,
+        pump,
+        limits,
+        Some((admission, &live)),
+    )
+    .await;
     drop(live);
 }
 
 /// Dial another person's device for the Store. Answers once the session
-/// exists, then carries it until it ends.
+/// exists, then carries it until it ends. The whole open runs inside the
+/// open deadline, and stops as soon as nobody waits for its answer.
 pub(crate) async fn open(
     endpoint: Endpoint,
     hub: Arc<CollaboratorHub>,
     address: CollaboratorAddress,
-    relays_configured: bool,
+    relays: Option<Vec<iroh::RelayUrl>>,
     lookup_enabled: bool,
-    answer: oneshot::Sender<Result<TransportSession, EdgeError>>,
+    mut answer: oneshot::Sender<Result<TransportSession, EdgeError>>,
 ) {
-    let opened = dial(&endpoint, &hub, &address, relays_configured, lookup_enabled).await;
+    let limits = hub.limits;
+    let opened = tokio::select! {
+        biased;
+        () = answer.closed() => {
+            tracing::debug!("collaborator open abandoned");
+            return;
+        }
+        opened = tokio::time::timeout(
+            limits.open,
+            dial(&endpoint, &hub, &address, relays.as_deref(), lookup_enabled),
+        ) => opened.unwrap_or(Err("open_deadline")),
+    };
     let (connection, send, recv, live) = match opened {
         Ok(opened) => opened,
         Err(code) => {
@@ -358,7 +619,7 @@ pub(crate) async fn open(
         connection.close(0u32.into(), b"collaborator open abandoned");
         return;
     }
-    run_session(&connection, send, recv, pump, hub.limits).await;
+    run_session(&connection, send, recv, pump, limits, None).await;
     drop(live);
 }
 
@@ -369,30 +630,56 @@ type Opened = (
     Live,
 );
 
-async fn dial(
-    endpoint: &Endpoint,
-    hub: &Arc<CollaboratorHub>,
+/// The dialable form of a Store-supplied address, by the transport owner's
+/// own rules: the address's shape rules again ([`CollaboratorAddress::validate`]),
+/// and a relay only if it is one of this runtime's configured relays — any
+/// other is dropped, and the dial goes on with the direct addresses and,
+/// where configured, lookup. `relays` is `None` when relays are off. A
+/// loopback direct address is refused unless `allow_loopback`.
+pub(crate) fn dial_target(
     address: &CollaboratorAddress,
-    relays_configured: bool,
-    lookup_enabled: bool,
-) -> Result<Opened, &'static str> {
+    relays: Option<&[iroh::RelayUrl]>,
+    allow_loopback: bool,
+) -> Result<(EndpointId, EndpointAddr), &'static str> {
     address.validate().map_err(|_| "invalid_address")?;
+    if !allow_loopback
+        && address
+            .direct_addresses
+            .iter()
+            .any(|direct| direct.ip().is_loopback())
+    {
+        return Err("loopback_refused");
+    }
     let expected =
         EndpointId::from_bytes(address.endpoint_id.as_bytes()).map_err(|_| "endpoint_id")?;
-    let permit = hub.reserve_outgoing().ok_or("unavailable")?;
-    let limits = hub.limits;
-
-    // The address as given: every direct address, and the relay unless relays
-    // are off (the peer dial's rule: with relays off no dial names one).
     let mut exact = EndpointAddr::new(expected);
     for direct in &address.direct_addresses {
         exact = exact.with_ip_addr(*direct);
     }
-    if relays_configured && let Some(url) = address.relay_url.as_deref() {
-        let url = url.parse::<iroh::RelayUrl>().map_err(|_| "relay_url")?;
-        exact = exact.with_relay_url(url);
+    if let (Some(url), Some(relays)) = (address.relay_url.as_deref(), relays) {
+        match url.parse::<iroh::RelayUrl>() {
+            Ok(url) if relays.contains(&url) => exact = exact.with_relay_url(url),
+            _ => tracing::debug!("collaborator relay outside the configured relays dropped"),
+        }
     }
+    Ok((expected, exact))
+}
+
+async fn dial(
+    endpoint: &Endpoint,
+    hub: &Arc<CollaboratorHub>,
+    address: &CollaboratorAddress,
+    relays: Option<&[iroh::RelayUrl]>,
+    lookup_enabled: bool,
+) -> Result<Opened, &'static str> {
+    let (expected, exact) =
+        dial_target(address, relays, hub.allow_loopback.load(Ordering::Acquire))?;
+    let permit = hub.reserve_outgoing().ok_or("unavailable")?;
+    let limits = hub.limits;
     let routed = !exact.addrs.is_empty();
+    if !routed && !lookup_enabled {
+        return Err("no_route");
+    }
     let mut connection = attempt(endpoint, exact, expected, limits).await;
     // The id-only route through address lookup is the fallback: it is what a
     // reconnect after the other side moved needs, and it exists only where
@@ -401,7 +688,7 @@ async fn dial(
         connection = attempt(endpoint, EndpointAddr::new(expected), expected, limits).await;
     }
     let connection = connection?;
-    if !relays_configured && path_kind(&connection) == PathKind::Relay {
+    if relays.is_none() && path_kind(&connection) == PathKind::Relay {
         connection.close(0u32.into(), b"relays disabled");
         return Err("relays_disabled");
     }
@@ -428,7 +715,16 @@ async fn attempt(
     expected: EndpointId,
     limits: Limits,
 ) -> Result<iroh::endpoint::Connection, &'static str> {
-    match tokio::time::timeout(limits.dial, endpoint.connect(target, COLLABORATOR_ALPN_V1)).await {
+    let connecting = async {
+        let options = iroh::endpoint::ConnectOptions::new().with_transport_config(dial_transport());
+        endpoint
+            .connect_with_opts(target, COLLABORATOR_ALPN_V1, options)
+            .await
+            .map_err(|_| "connect_failed")?
+            .await
+            .map_err(|_| "connect_failed")
+    };
+    match tokio::time::timeout(limits.dial, connecting).await {
         // QUIC authenticated the remote; it must be the endpoint the Store
         // named, whatever the routes led to.
         Ok(Ok(connection)) if connection.remote_id() == expected => Ok(connection),
@@ -436,7 +732,7 @@ async fn attempt(
             connection.close(1u32.into(), b"endpoint identity mismatch");
             Err("endpoint_mismatch")
         }
-        Ok(Err(_)) => Err("connect_failed"),
+        Ok(Err(code)) => Err(code),
         Err(_) => Err("dial_timeout"),
     }
 }
@@ -475,14 +771,15 @@ enum Ended {
 }
 
 /// Carry one session until it ends, then close its connection. Every
-/// direction, the stream watch and the connection's own end are raced in this
-/// one task, so nothing it started outlives it.
+/// direction, the stream watch, the admission clock and the connection's own
+/// end are raced in this one task, so nothing it started outlives it.
 async fn run_session(
     connection: &iroh::endpoint::Connection,
     mut send: iroh::endpoint::SendStream,
     mut recv: iroh::endpoint::RecvStream,
     pump: TransportSession,
     limits: Limits,
+    admission: Option<(tokio::time::Instant, &Live)>,
 ) {
     let control = pump.control();
     let TransportSession {
@@ -490,54 +787,57 @@ async fn run_session(
         receive: from_local,
         ..
     } = pump;
+    let (admit, mut admitted_rx) = watch::channel(admission.is_none());
+    let deadline = tokio::time::sleep_until(
+        admission
+            .map(|(deadline, _)| deadline)
+            .unwrap_or_else(tokio::time::Instant::now),
+    );
     let receive = receive_loop(&mut recv, to_local, limits);
-    let transmit = send_loop(&mut send, from_local, limits);
-    tokio::pin!(receive, transmit);
+    let transmit = send_loop(&mut send, from_local, limits, admit);
+    tokio::pin!(receive, transmit, deadline);
+    let mut admitted = admission.is_none();
     let mut received = false;
     let mut transmitted = false;
     let reason: &'static [u8] = loop {
         tokio::select! {
             ended = &mut receive, if !received => match ended {
                 Ended::Clean => received = true,
-                Ended::Cut(reason) => {
-                    control.reset(1);
-                    break reason;
-                }
+                Ended::Cut(reason) => break reason,
             },
             ended = &mut transmit, if !transmitted => match ended {
                 Ended::Clean => transmitted = true,
-                Ended::Cut(reason) => {
-                    control.reset(1);
-                    break reason;
-                }
+                Ended::Cut(reason) => break reason,
             },
-            opened = connection.accept_bi() => {
-                if opened.is_ok() {
-                    control.reset(1);
-                    break b"unexpected collaborator stream";
+            changed = admitted_rx.changed(), if !admitted => {
+                if changed.is_ok() && *admitted_rx.borrow() {
+                    admitted = true;
+                    if let Some((_, live)) = admission {
+                        live.admitted();
+                    }
                 }
-                control.reset(1);
-                break b"collaborator connection lost";
             }
-            opened = connection.accept_uni() => {
-                if opened.is_ok() {
-                    control.reset(1);
-                    break b"unexpected collaborator stream";
-                }
-                control.reset(1);
-                break b"collaborator connection lost";
+            () = &mut deadline, if !admitted => break b"collaborator session not admitted",
+            extra = extra_stream(connection) => {
+                break if extra {
+                    b"unexpected collaborator stream"
+                } else {
+                    b"collaborator connection lost"
+                };
             }
         }
         if received && transmitted {
-            break b"collaborator session ended";
+            connection.close(0u32.into(), b"collaborator session ended");
+            return;
         }
     };
+    control.reset(1);
     connection.close(0u32.into(), reason);
 }
 
-/// Remote to local. Holds at most one frame; a frame that is too large, too
-/// slow once started, or cut short ends the session, and the local side reads
-/// an error rather than a clean end.
+/// Remote to local. Holds at most one frame; a frame that is empty, too
+/// large, too slow once started, or cut short ends the session, and the local
+/// side reads an error rather than a clean end.
 async fn receive_loop(
     recv: &mut iroh::endpoint::RecvStream,
     to_local: koru_network_edge::ByteSender,
@@ -564,6 +864,9 @@ async fn receive_loop(
                 .await
                 .map_err(|_| b"collaborator stream failed".as_slice())?;
             let len = u32::from_be_bytes(header) as usize;
+            if len == 0 {
+                return Err(b"collaborator empty frame".as_slice());
+            }
             if len > MAX_FRAME_BYTES {
                 return Err(b"collaborator frame too large".as_slice());
             }
@@ -580,10 +883,10 @@ async fn receive_loop(
             Ok(Err(reason)) => return Ended::Cut(reason),
             Ok(Ok(frame)) => frame,
         };
-        // Waiting here is the local side being slow: QUIC's flow control
-        // then holds the remote back, and nothing more is read. A refusal
-        // means the local side left; whether it left cleanly is the other
-        // direction's to say.
+        // Waiting here is the local side being slow: nothing more is read,
+        // and QUIC's flow control holds the remote back. An incoming session
+        // the Store has not admitted cannot wait here past its admission
+        // deadline; an admitted one is the Store's to read at its pace.
         if to_local.send(frame).await.is_err() {
             let _ = recv.stop(0u32.into());
             return Ended::Clean;
@@ -591,29 +894,45 @@ async fn receive_loop(
     }
 }
 
-/// Local to remote. The local side frames; this checks the framing again so
-/// nothing malformed reaches the remote, and bounds every write.
+/// Local to remote. The local side frames; this decodes the frames again so
+/// nothing malformed reaches the remote, takes out the Store's admission
+/// marker, and bounds every write.
 async fn send_loop(
     send: &mut iroh::endpoint::SendStream,
     mut from_local: koru_network_edge::ByteReceiver,
     limits: Limits,
+    admit: watch::Sender<bool>,
 ) -> Ended {
-    let mut decoder = FrameDecoder::new();
+    let mut decoder = FrameDecoder::with_admit_marker();
     loop {
         match from_local.recv().await {
             Ok(Some(bytes)) => {
-                let valid = decoder.push(&bytes).and_then(|()| {
-                    while decoder.next_frame()?.is_some() {}
-                    Ok(())
-                });
-                if valid.is_err() {
+                if decoder.push(&bytes).is_err() {
                     let _ = send.reset(1u32.into());
-                    return Ended::Cut(b"collaborator frame too large");
+                    return Ended::Cut(b"collaborator frame invalid");
                 }
-                match tokio::time::timeout(limits.write, send.write_all(&bytes)).await {
-                    Err(_) => return Ended::Cut(b"collaborator write stalled"),
-                    Ok(Err(_)) => return Ended::Cut(b"collaborator stream failed"),
-                    Ok(Ok(())) => {}
+                loop {
+                    let body = match decoder.next_item() {
+                        Ok(Some(Item::Frame(body))) => body,
+                        Ok(Some(Item::Admit)) => {
+                            admit.send_replace(true);
+                            continue;
+                        }
+                        Ok(None) => break,
+                        Err(_) => {
+                            let _ = send.reset(1u32.into());
+                            return Ended::Cut(b"collaborator frame invalid");
+                        }
+                    };
+                    let Ok(framed) = encode_frame(&body) else {
+                        let _ = send.reset(1u32.into());
+                        return Ended::Cut(b"collaborator frame invalid");
+                    };
+                    match tokio::time::timeout(limits.write, send.write_all(&framed)).await {
+                        Err(_) => return Ended::Cut(b"collaborator write stalled"),
+                        Ok(Err(_)) => return Ended::Cut(b"collaborator stream failed"),
+                        Ok(Ok(())) => {}
+                    }
                 }
             }
             Ok(None) => {

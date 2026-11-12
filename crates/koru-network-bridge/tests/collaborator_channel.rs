@@ -12,11 +12,11 @@ use std::time::Duration;
 
 use koru_network_bridge::wire::{Link, Side};
 use koru_network_edge::collaborator::{
-    CollaboratorAddress, CollaboratorError, CollaboratorPort, EdgeCollaboratorPort,
+    CollaboratorAddress, CollaboratorError, CollaboratorPort, EdgeCollaboratorPort, MAX_FRAME_BYTES,
 };
 use koru_network_edge::{
-    ConnectionMetadata, EdgeError, NetworkEgress, NetworkIngress, NetworkTarget, ProtocolToken,
-    TransportSession,
+    ConnectionMetadata, DevicePrincipal, EdgeError, NetworkEgress, NetworkIngress, NetworkTarget,
+    PathKind, PathMetadata, ProtocolToken, TransportSession,
 };
 use koru_network_iroh::{IrohNetworkConfig, RuntimeHandle};
 
@@ -120,12 +120,41 @@ impl NetworkEgress for LateEgress {
         &self,
         owner: u64,
         listening: bool,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), EdgeError>> + Send + 'static>>
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u64, EdgeError>> + Send + 'static>>
     {
         match self.0.get() {
             Some(runtime) => Box::pin(runtime.listen_collaborators(owner, listening)),
             None => Box::pin(std::future::ready(Err(EdgeError::Closed))),
         }
+    }
+
+    fn collaborator_registration_ended(
+        &self,
+        owner: u64,
+        token: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+        match self.0.get() {
+            Some(runtime) => Box::pin(runtime.collaborator_registration_ended(owner, token)),
+            None => Box::pin(std::future::ready(())),
+        }
+    }
+}
+
+fn device_connection(connection_id: u64) -> ConnectionMetadata {
+    ConnectionMetadata {
+        connection_id,
+        principal: DevicePrincipal {
+            device_id: koru_device::DeviceId::new(),
+            relationship_id: koru_device::RelationshipId::new(),
+            endpoint_id: koru_device::ReplicationEndpointSecret::generate().endpoint_id(),
+            authorization_revision: 1,
+        }
+        .into(),
+        path: PathMetadata {
+            kind: PathKind::Direct,
+            outbound: false,
+            selected_is_ip: true,
+        },
     }
 }
 
@@ -232,6 +261,151 @@ async fn dropping_the_listener_withdraws_through_the_bridge() {
     // Listening again works on the same Link.
     let _again = b.port.listen().await.unwrap();
     assert!(a.port.open(b.address()).await.is_ok());
+    a.runtime.clear();
+    b.runtime.clear();
+    a.forwarder.abort();
+    b.forwarder.abort();
+}
+
+/// F8: when the registration goes away underneath the Store — the Agent's
+/// runtime cleared, or the bridge Link lost — the listener's `accept` ends
+/// with `RegistrationLost`, so the Store can register again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_registration_ends_accept_whatever_took_it() {
+    let a = Person::start().await;
+    let mut listener = a.port.listen().await.unwrap();
+    a.runtime.clear();
+    assert_eq!(
+        tokio::time::timeout(WAIT, listener.accept())
+            .await
+            .expect("the Store was not told its registration ended")
+            .err(),
+        Some(CollaboratorError::RegistrationLost)
+    );
+    drop(listener);
+
+    let b = Person::start().await;
+    let mut listener = b.port.listen().await.unwrap();
+    b.gateway.close();
+    assert_eq!(
+        tokio::time::timeout(WAIT, listener.accept())
+            .await
+            .expect("a lost Link did not end the listener")
+            .err(),
+        Some(CollaboratorError::RegistrationLost)
+    );
+    b.runtime.clear();
+    a.forwarder.abort();
+    b.forwarder.abort();
+}
+
+/// F1 (review attack, renamed): the gateway's single bridge reader used to
+/// await each Data frame into its session's channel, so a collaborator session
+/// the Store had not taken from its listener queue yet stalled every other
+/// family on the Link. Under credit it holds nothing shared: own-device
+/// connection events still arrive.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unread_collaborator_session_does_not_stall_the_link() {
+    let a = Person::start().await;
+    let b = Person::start().await;
+    let _a_listener = a.port.listen().await.unwrap();
+    let b_listener = b.port.listen().await.unwrap();
+
+    // Baseline: the event lane works.
+    NetworkIngress::connected(&b.agent, device_connection(1)).unwrap();
+    tokio::time::timeout(WAIT, b.gateway.connection_event())
+        .await
+        .expect("baseline connection event")
+        .unwrap();
+
+    let a_side = a.port.open(b.address()).await.unwrap();
+    // "Stranger" A floods maximum frames; B's Store has not accepted yet.
+    let flood = tokio::spawn(async move {
+        let frame = vec![0x41; MAX_FRAME_BYTES];
+        let mut sent = 0usize;
+        while let Ok(Ok(())) =
+            tokio::time::timeout(Duration::from_secs(3), a_side.send_frame(&frame)).await
+        {
+            sent += 1;
+        }
+        (sent, a_side)
+    });
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    // An own-device connection event on B's Link.
+    let queued = NetworkIngress::connected(&b.agent, device_connection(2)).is_ok();
+    let event = tokio::time::timeout(Duration::from_secs(5), b.gateway.connection_event()).await;
+    let stalled = event.is_err();
+    let (sent, _a_side) = flood.await.unwrap();
+    eprintln!("link stall: frames_sent={sent} event_queued={queued} stalled={stalled}");
+    assert!(
+        !stalled,
+        "one unread collaborator session stalled every other family on B's bridge Link"
+    );
+    assert!(
+        sent < 64,
+        "the flood met no backpressure: {sent} frames of 64 KiB taken for an unread session"
+    );
+    drop(b_listener);
+    a.runtime.clear();
+    b.runtime.clear();
+    a.forwarder.abort();
+    b.forwarder.abort();
+}
+
+/// F1, the other direction: a Store writing to a remote that does not read
+/// holds neither its own Agent's bridge reader nor the remote's. A second
+/// session opens and works while the first is stalled, and the slow reader,
+/// once it reads, gets everything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_writing_to_a_remote_that_does_not_read_does_not_stall_either_link() {
+    let a = Person::start().await;
+    let b = Person::start().await;
+    let _a_listener = a.port.listen().await.unwrap();
+    let mut b_listener = b.port.listen().await.unwrap();
+
+    let writer = a.port.open(b.address()).await.unwrap();
+    let mut slow = tokio::time::timeout(WAIT, b_listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    slow.admit().await.unwrap();
+    let frame = vec![0x42; MAX_FRAME_BYTES];
+    let mut sent = 0usize;
+    while let Ok(Ok(())) =
+        tokio::time::timeout(Duration::from_secs(2), writer.send_frame(&frame)).await
+    {
+        sent += 1;
+        assert!(sent < 128, "the writer met no backpressure");
+    }
+
+    // A's Agent reader serves another open; B's gateway reader delivers it.
+    let mut second = tokio::time::timeout(WAIT, a.port.open(b.address()))
+        .await
+        .expect("a stalled session held A's Agent reader")
+        .unwrap();
+    let mut second_at_b = tokio::time::timeout(WAIT, b_listener.accept())
+        .await
+        .expect("a stalled session held B's gateway reader")
+        .unwrap();
+    second.send_frame(b"through").await.unwrap();
+    assert_eq!(
+        second_at_b.recv_frame().await.unwrap(),
+        Some(b"through".to_vec())
+    );
+    second_at_b.send_frame(b"back").await.unwrap();
+    assert_eq!(second.recv_frame().await.unwrap(), Some(b"back".to_vec()));
+
+    // The slow reader loses nothing.
+    for _ in 0..sent {
+        assert_eq!(
+            tokio::time::timeout(WAIT, slow.recv_frame())
+                .await
+                .unwrap()
+                .unwrap(),
+            Some(frame.clone())
+        );
+    }
     a.runtime.clear();
     b.runtime.clear();
     a.forwarder.abort();

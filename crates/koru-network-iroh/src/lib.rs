@@ -896,6 +896,10 @@ impl RuntimeHandle {
         let blob_directory: SharedBlobDirectory =
             Arc::new(Mutex::new(hydration::BlobDirectory::new()));
         let collaborators = Arc::new(collaborator::CollaboratorHub::new(collaborator_limits));
+        collaborators.set_relays_off(matches!(
+            config.relay_provider,
+            RelayProviderConfig::Disabled
+        ));
         tokio::spawn(run(
             config,
             receiver,
@@ -929,12 +933,14 @@ impl RuntimeHandle {
     /// opaque ingress has nowhere to deliver one and refuses to listen.
     ///
     /// Only the current owner can withdraw, and a new owner replaces the
-    /// previous one; either withdrawal ends every collaborator session.
+    /// previous one; either withdrawal ends every collaborator session. A
+    /// confirmed registration answers its token, for
+    /// [`Self::collaborator_registration_ended`].
     pub fn listen_collaborators(
         &self,
         owner: u64,
         listening: bool,
-    ) -> impl Future<Output = Result<(), koru_network_edge::EdgeError>> + Send + 'static {
+    ) -> impl Future<Output = Result<u64, koru_network_edge::EdgeError>> + Send + 'static {
         let (answer, waiting) = oneshot::channel();
         let sent = self
             .commands
@@ -954,9 +960,27 @@ impl RuntimeHandle {
         }
     }
 
+    /// Whether a Store-supplied collaborator address may name a loopback
+    /// direct address. On by default (tests, and two roots on one machine);
+    /// the Agent turns it off in published builds.
+    pub fn set_collaborator_loopback(&self, allowed: bool) {
+        self.collaborators.set_allow_loopback(allowed);
+    }
+
     /// Whether a collaborator registration is held right now.
     pub fn collaborators_listening(&self) -> bool {
         self.collaborators.is_listening()
+    }
+
+    /// Resolves once `owner`'s registration `token` is no longer held:
+    /// withdrawn, replaced by another owner, or ended with this runtime
+    /// ([`Self::clear`], a released grace expiring).
+    pub fn collaborator_registration_ended(
+        &self,
+        owner: u64,
+        token: u64,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        self.collaborators.registration_ended(owner, token)
     }
 
     pub fn provision_endpoint(&self, secret: [u8; 32]) {
@@ -2400,7 +2424,7 @@ enum Command {
     ListenCollaborators {
         owner: u64,
         listening: bool,
-        answer: oneshot::Sender<Result<(), koru_network_edge::EdgeError>>,
+        answer: oneshot::Sender<Result<u64, koru_network_edge::EdgeError>>,
     },
     Release(Duration),
     Retain,
@@ -3108,6 +3132,10 @@ impl RuntimeState {
             return;
         }
         let previous = std::mem::replace(&mut self.config.relay_provider, provider);
+        self.collaborators.set_relays_off(matches!(
+            self.config.relay_provider,
+            RelayProviderConfig::Disabled
+        ));
         let Some(secret) = self.secret else {
             // Not provisioned yet: the stored configuration simply applies
             // when the endpoint is first provisioned. The status still
@@ -3188,6 +3216,7 @@ impl RuntimeState {
             task.abort();
         }
         set_relay_status(&self.status, RelayConnectionStatus::Off);
+        self.collaborators.close_relay_only();
         let relay_only: Vec<_> = self
             .connections
             .read()
@@ -3296,9 +3325,12 @@ impl RuntimeState {
                 builder = builder.relay_mode(iroh::RelayMode::Custom(relays));
             }
         }
-        builder = builder.secret_key(key).alpns(collaborator::endpoint_alpns(
-            self.collaborators.is_listening(),
-        ));
+        builder = builder
+            .secret_key(key)
+            .transport_config(collaborator::endpoint_transport())
+            .alpns(collaborator::endpoint_alpns(
+                self.collaborators.is_listening(),
+            ));
         match builder.bind().await {
             Ok(endpoint) => {
                 // Recorded from the provider actually bound with, at the one
@@ -3979,8 +4011,17 @@ impl RuntimeState {
             let _ = answer.send(Err(koru_network_edge::EdgeError::Closed));
             return;
         }
-        let relays_configured =
-            !matches!(self.config.relay_provider, RelayProviderConfig::Disabled);
+        // The relays a code may name are this runtime's own: any other relay
+        // in an address is dropped. `None` when relays are off.
+        let relays = match &self.config.relay_provider {
+            RelayProviderConfig::Disabled => None,
+            RelayProviderConfig::DefaultNetwork => Some(Vec::new()),
+            RelayProviderConfig::CustomUrls(urls) => Some(
+                urls.iter()
+                    .filter_map(|url| url.parse::<iroh::RelayUrl>().ok())
+                    .collect(),
+            ),
+        };
         let lookup_enabled = matches!(
             self.config.address_lookup,
             AddressLookupConfig::DefaultNetwork
@@ -3989,7 +4030,7 @@ impl RuntimeState {
             endpoint,
             Arc::clone(&self.collaborators),
             address,
-            relays_configured,
+            relays,
             lookup_enabled,
             answer,
         ));
@@ -4001,12 +4042,12 @@ impl RuntimeState {
         &mut self,
         owner: u64,
         listening: bool,
-    ) -> Result<(), koru_network_edge::EdgeError> {
+    ) -> Result<u64, koru_network_edge::EdgeError> {
         if listening && self.opaque_ingress.is_none() {
             return Err(koru_network_edge::EdgeError::Closed);
         }
         let before = self.collaborators.is_listening();
-        self.collaborators.listen(owner, listening);
+        let token = self.collaborators.listen(owner, listening);
         let after = self.collaborators.is_listening();
         if before != after
             && let Some(endpoint) = self.endpoint.as_ref()
@@ -4016,7 +4057,7 @@ impl RuntimeState {
         if listening && !after {
             return Err(koru_network_edge::EdgeError::Closed);
         }
-        Ok(())
+        Ok(token)
     }
 
     fn connection_attempt_finished(
