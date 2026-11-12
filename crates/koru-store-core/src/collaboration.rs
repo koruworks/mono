@@ -30,11 +30,15 @@ impl FactId {
     }
 }
 
+/// Serialized by name. Declaration order is not authority order (that lives
+/// in `koru_collab_governance::Role`); Admin is appended so no existing
+/// encoding moves. Admin exists only in governance format 3.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Role {
     Viewer,
     Editor,
     Owner,
+    Admin,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -133,20 +137,27 @@ impl InvitationPolicy {
 }
 
 /// Store-role view of the governance model's invitation capability rule:
-/// who may issue or cancel, and which role the Store accepts as the signer of
-/// a redeeming Grant. It does not decide whether that Grant applies; the
-/// reducer's own membership rule does. Never compare a role inline for these.
+/// who may issue or cancel (Owner and Admin). The signer of a redeeming Grant
+/// is bounded by [`can_offer_role`] for the role the invitation offers.
+/// Never compare a role inline for these.
 pub fn can_manage_invitations(role: Role) -> bool {
     koru_collab_governance::can_manage_invitations(projection::to_role(role))
 }
 
-/// Store-role view of the model's rule for which role an invitation may
-/// offer; the reducer applies it at the Issue's basis and at redemption.
+/// Store-role view of the model's rule for which role a member may give:
+/// what an invitation may offer and what a Grant may grant. The reducer
+/// applies it at the Issue's basis, at redemption and to the Grant itself.
 pub fn can_offer_role(issuer: Role, offered: Role) -> bool {
     koru_collab_governance::can_offer_role(
         projection::to_role(issuer),
         projection::to_role(offered),
     )
+}
+
+/// Who may write shared content: Editor, Admin and Owner. Every content
+/// write permission decision goes through this.
+pub fn can_write_content(role: Role) -> bool {
+    koru_collab_governance::can_write_content(projection::to_role(role))
 }
 
 /// `Request.effect` for a Workspace target: requested role plus explicit
@@ -186,10 +197,10 @@ pub enum Action {
         expected: Expected,
     },
     SetAppearance(Appearance),
-    /// Owner-only invitation policy; invitation-capable governance only.
-    /// Never a membership change, never a predecessor or generation step.
+    /// Invitation policy by an Owner or Admin; invitation-capable governance
+    /// only. Never a membership change, never a predecessor or generation step.
     Issue(InvitationPolicy),
-    /// Owner-only and terminal for the instance; invitation-capable only.
+    /// Owner or Admin; terminal for the instance; invitation-capable only.
     Cancel {
         invitation: AdmissionInvitationId,
     },
@@ -198,6 +209,19 @@ pub enum Action {
 impl Action {
     pub fn is_invitation_policy(&self) -> bool {
         matches!(self, Self::Issue(_) | Self::Cancel { .. })
+    }
+    /// The Admin role exists only in governance format 3, which is
+    /// unreleased and extended in place; formats 1 and 2 refuse it. A format
+    /// gate on the encoded role, not an authorization rule.
+    pub fn needs_format_three(&self) -> bool {
+        match self {
+            Self::Grant { role, .. } | Self::SetRole { role, .. } => matches!(role, Role::Admin),
+            Self::Issue(policy) => matches!(policy.role, Role::Admin),
+            Self::Remove { .. }
+            | Self::Leave { .. }
+            | Self::SetAppearance(_)
+            | Self::Cancel { .. } => false,
+        }
     }
 }
 

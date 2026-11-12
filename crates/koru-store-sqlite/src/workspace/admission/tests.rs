@@ -431,10 +431,18 @@ impl Fixture {
     }
     fn prepare(&mut self, request: &Request, claimant: &Actor) -> Result<AdmissionPreparation> {
         let owner = self.owner.clone();
+        self.prepare_as(request, claimant, &owner)
+    }
+    fn prepare_as(
+        &mut self,
+        request: &Request,
+        claimant: &Actor,
+        signer: &Actor,
+    ) -> Result<AdmissionPreparation> {
         self.store.workspace_admission_prepare(
             request,
             claimant,
-            &owner,
+            signer,
             &Signatures,
             &self.journal,
             &*self.evidence,
@@ -826,10 +834,82 @@ fn cancel_first_closes_and_admission_first_is_retained_after_cancel() {
 }
 
 #[test]
+fn an_admin_may_sign_an_editor_admission_but_never_an_admin_one() {
+    let mut f = fixture();
+    let owner = f.owner.clone();
+    let admin_profile = ProfileId::new();
+    let admin = actor(admin_profile, 33);
+    let grant = sign_fact(
+        &f,
+        &owner,
+        &f.store_projection().order,
+        Action::Grant {
+            target: admin_profile,
+            expected: None,
+            role: Role::Admin,
+        },
+    );
+    f.apply(&grant);
+    // The Admin issues an Editor invitation and signs the redeeming Grant.
+    let (policy, fact) = f.issue(Mode::OneOff, &admin);
+    let claimant = actor(ProfileId::new(), 12);
+    let request = f.request(&policy, fact, claimant.profile);
+    let AdmissionPreparation::Sign(body) = f.prepare_as(&request, &claimant, &admin).unwrap()
+    else {
+        panic!("sign")
+    };
+    assert_eq!(body.actor, admin);
+    let signed = SignedFact {
+        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        body,
+    };
+    assert!(matches!(
+        f.commit(&request, &claimant, Some(&signed)).unwrap(),
+        CommitReply::Outcome(_)
+    ));
+    assert_eq!(
+        f.store_projection().active_role(claimant.profile),
+        Some(Role::Editor)
+    );
+    // An Admin invitation from the Owner: the Admin may not sign its Grant,
+    // the Owner may; and the Admin may not issue one at all.
+    let mut admin_policy = policy.clone();
+    admin_policy.instance = AdmissionInvitationId::new();
+    admin_policy.role = Role::Admin;
+    let issue = sign_fact(
+        &f,
+        &owner,
+        &f.store_projection().order,
+        Action::Issue(admin_policy.clone()),
+    );
+    f.apply(&issue);
+    let other = actor(ProfileId::new(), 13);
+    let request = f.request(&admin_policy, issue.id().unwrap(), other.profile);
+    assert!(f.prepare_as(&request, &other, &admin).is_err());
+    assert!(matches!(
+        f.prepare_as(&request, &other, &owner).unwrap(),
+        AdmissionPreparation::Sign(_)
+    ));
+    let mut by_admin = admin_policy.clone();
+    by_admin.instance = AdmissionInvitationId::new();
+    let by_admin = sign_fact(
+        &f,
+        &admin,
+        &f.store_projection().order,
+        Action::Issue(by_admin),
+    );
+    assert!(
+        f.store
+            .apply_governance_fact(&by_admin, &Signatures, at())
+            .is_err()
+    );
+}
+
+#[test]
 fn issuer_standing_and_device_revocation_refuse_without_any_closure() {
     let mut f = fixture();
     let owner = f.owner.clone();
-    // A second Owner issues; the first demotes and later re-promotes it.
+    // An Admin issues; the Owner demotes and later re-promotes it.
     let issuer_profile = ProfileId::new();
     let issuer = actor(issuer_profile, 31);
     let grant = sign_fact(
@@ -839,7 +919,7 @@ fn issuer_standing_and_device_revocation_refuse_without_any_closure() {
         Action::Grant {
             target: issuer_profile,
             expected: None,
-            role: Role::Owner,
+            role: Role::Admin,
         },
     );
     f.apply(&grant);
@@ -876,7 +956,7 @@ fn issuer_standing_and_device_revocation_refuse_without_any_closure() {
                 generation: Generation::Granted(gid),
                 predecessor: Some(demote.id().unwrap()),
             },
-            role: Role::Owner,
+            role: Role::Admin,
         },
     );
     f.apply(&promote);

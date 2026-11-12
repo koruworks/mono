@@ -32,8 +32,9 @@ pub struct InvitationState {
 }
 
 impl GovernanceProjection {
-    /// The single eligible definition with its issuer still an Owner of the
-    /// exact generation at this cut. Exact replay never asks this question.
+    /// The single eligible definition whose issuer's exact generation may
+    /// still offer its role at this cut. Exact replay never asks this
+    /// question.
     pub fn redeemable(
         &self,
         instance: AdmissionInvitationId,
@@ -52,6 +53,14 @@ impl GovernanceProjection {
     /// Current active role, if any. A tombstone keeps its generation.
     pub fn active_role(&self, profile: ProfileId) -> Option<Role> {
         self.members.get(&profile).and_then(|member| member.2)
+    }
+    /// The Owner: the Profile named at genesis, for the life of the workspace.
+    pub fn owner(&self) -> ProfileId {
+        self.members
+            .iter()
+            .find(|(_, member)| member.2 == Some(Role::Owner))
+            .map(|(profile, _)| *profile)
+            .expect("a governance projection always has its Owner")
     }
 }
 
@@ -283,6 +292,7 @@ fn include_expected(ids: &mut BTreeSet<FactId>, expected: Option<Expected>) {
 pub(super) fn to_role(role: Role) -> model::Role {
     match role {
         Role::Owner => model::Role::Owner,
+        Role::Admin => model::Role::Admin,
         Role::Editor => model::Role::Editor,
         Role::Viewer => model::Role::Viewer,
     }
@@ -290,6 +300,7 @@ pub(super) fn to_role(role: Role) -> model::Role {
 fn from_role(role: model::Role) -> Role {
     match role {
         model::Role::Owner => Role::Owner,
+        model::Role::Admin => Role::Admin,
         model::Role::Editor => Role::Editor,
         model::Role::Viewer => Role::Viewer,
     }
