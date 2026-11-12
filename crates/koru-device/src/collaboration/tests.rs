@@ -2,6 +2,7 @@
 
 use super::*;
 use koru_store_core::collaboration::*;
+use koru_store_core::profile_units::binding::{BindingReference, DeviceIdentity};
 use koru_store_core::{DocumentId, ProfileId};
 use std::cell::Cell;
 
@@ -174,12 +175,124 @@ fn invitation_genesis_v3_has_independent_ed25519_known_answer() {
         encoded,
         "41a6945df1a6e44f27dca684e1d6496377431e2647961df581616fb16d58b76016c66115a391527fa11f1cb9ad6981db58b287a6768f368f759868e2b3698606"
     );
-    let unit = Governance::create(&signed, 7, &verifier).unwrap();
-    unit.verify(&verifier).unwrap();
+    // The bytes and their signature are unchanged, but since governance
+    // format 3 pins the Owner's binding and carries its reference, a v3
+    // genesis whose binding is not a reference's id never forms a unit; the
+    // pinned known answer below is the one a unit is made from.
+    assert!(Governance::create(&signed, 7, &verifier).is_err());
     // The v3 signature cannot stand in for the same body without its marker.
     let mut downgraded = signed.clone();
     downgraded.body.invitations = None;
     assert!(Governance::create(&downgraded, 7, &verifier).is_err());
+}
+
+/// The origin reference of the device with key seed [7; 32], device [1; 16]
+/// and endpoint [2; 32], for Profile 00…01.
+fn origin_seven() -> BindingReference {
+    let key = DeviceSigningKey::from_secret_bytes([7; 32]);
+    let identity = DeviceIdentity {
+        device: [1; 16],
+        public_key: *key.public_key().as_bytes(),
+        endpoint: [2; 32],
+    };
+    BindingReference::device_chain(
+        ProfileId::parse("00000000-0000-0000-0000-000000000001").unwrap(),
+        identity,
+        identity,
+        vec![],
+    )
+    .unwrap()
+}
+
+#[test]
+fn pinned_genesis_v3_has_independent_ed25519_known_answer() {
+    // The v3 literal with the actor's binding the evidence id of
+    // `origin_seven`; signature independently produced with Python
+    // cryptography Ed25519, seed [7;32], over the v3 domain and this literal.
+    let reference = origin_seven();
+    assert_eq!(reference.storage().unwrap(), PINNED_REFERENCE);
+    let id = reference.id().unwrap();
+    assert_eq!(
+        koru_store_core::profile_units::binding::evidence_key(id),
+        PINNED_ID
+    );
+    let literal = PINNED_LITERAL.replace("BINDING", &serde_json::to_string(&id).unwrap());
+    let body: GenesisBody = serde_json::from_str(&literal).unwrap();
+    let expected = [
+        b"koru:workspace-governance:genesis:v3\0".as_slice(),
+        literal.as_bytes(),
+    ]
+    .concat();
+    assert_eq!(SignedGenesis::signing_bytes(&body).unwrap(), expected);
+    let key = DeviceSigningKey::from_secret_bytes([7; 32]);
+    let signed = SignedGenesis {
+        signature: key
+            .sign_message(&SignedGenesis::signing_bytes(&body).unwrap())
+            .as_bytes()
+            .to_vec(),
+        body,
+    };
+    let encoded: String = signed
+        .signature
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(encoded, PINNED_SIGNATURE);
+    // A unit forms from the genesis and its reference alone: no host.
+    let unit = Governance::create_pinned(&signed, &reference, 7).unwrap();
+    unit.verify_pins().unwrap();
+    let mut tampered = signed.clone();
+    tampered.signature[0] ^= 1;
+    assert!(Governance::create_pinned(&tampered, &reference, 7).is_err());
+}
+
+/// `origin_seven`'s canonical bytes, independently assembled in Python from
+/// the codec's layout and the public key of seed [7;32].
+const PINNED_REFERENCE: &str = "6b6f72753a6f776e2d70726f66696c652d62696e64696e673a763200010000000000000000000000000000000101010101010101010101010101010101ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c020202020202020202020202020202020202020202020202020202020202020201010101010101010101010101010101ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c020202020202020202020202020202020202020202020202020202020202020200";
+const PINNED_ID: &str = "fb1ac01a1946a83615c62d87f45bd25dec5ae0634e82fc4ab3e2ec54e4f23c63";
+const PINNED_SIGNATURE: &str = "edd47e0af556e25a773b7a5fa7d4142580c557e188e156e4a94637d9403d83a5c7170e11415435a13c57bfddd37dcd1aa690b986b5cb13e5f2777fafe696870a";
+const PINNED_LITERAL: &str = r#"{"basis":{"workspace":"00000000-0000-0000-0000-00000000000a","authority_id":[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9],"actor":{"profile":"00000000-0000-0000-0000-000000000001","device":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"binding":BINDING}},"request_id":[8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8],"manifest":"00000000-0000-0000-0000-00000000000b","governance":"00000000-0000-0000-0000-00000000000c","manifest_version":[91,91,50,44,49,93,44,91,49,49,44,51,93,93],"appearance":{"name":"Original","icon":null,"color":null},"initial_attachments":{"mode":"current_state_with_trash_v1","digest":[17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17],"resources":2,"hashes":1},"invitations":{"version":1}}"#;
+
+/// The Store accepts as a pin exactly what `verify_origin` accepts under a
+/// root built from the reference itself: a zero-edge origin. The Store's
+/// check lives in koru-store-core (this crate depends on it, not the other
+/// way), so this keeps the two from drifting.
+#[test]
+fn the_stores_pin_check_agrees_with_verify_origin() {
+    use crate::collaboration::own_profile::{BindingRoot, OwnProfileAnchor, verify_origin};
+    use koru_store_core::profile_units::binding::{EdgeReference, GrantKind};
+    let origin = origin_seven();
+    let profile = origin.profile();
+    let linked = BindingReference::device_chain(
+        profile,
+        DeviceIdentity {
+            device: [3; 16],
+            public_key: *DeviceSigningKey::from_secret_bytes([8; 32])
+                .public_key()
+                .as_bytes(),
+            endpoint: [4; 32],
+        },
+        origin.actor(),
+        vec![EdgeReference {
+            forward_kind: GrantKind::Profile,
+            reverse_kind: GrantKind::Profile,
+            relationship: [1; 16],
+            forward_grant: [2; 16],
+            reverse_grant: [3; 16],
+        }],
+    )
+    .unwrap();
+    for reference in [origin.clone(), linked] {
+        let root = BindingRoot::Device(OwnProfileAnchor {
+            profile,
+            identity: reference.actor(),
+        });
+        assert_eq!(
+            check_pin_reference(&reference).is_ok(),
+            verify_origin(&root, &reference).is_ok()
+        );
+    }
+    assert!(check_pin_reference(&origin).is_ok());
 }
 
 /// `Send + Sync` bindings, so they can sit behind the owning adapter.

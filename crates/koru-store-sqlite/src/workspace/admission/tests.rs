@@ -10,6 +10,7 @@ use koru_store_core::admission::{
 };
 use koru_store_core::collaboration::*;
 use koru_store_core::ids::{AdmissionInvitationId, AdmissionTransferId};
+use koru_store_core::profile_units::binding::{BindingReference, DeviceIdentity};
 use koru_store_core::service::{AdmissionPreparation, Backend, Store};
 use koru_store_core::{Locale, ProfileId, WorkspaceId};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -78,13 +79,33 @@ impl Backend for Memory {
     }
 }
 
-fn signature(bytes: &[u8]) -> Vec<u8> {
-    blake3::hash(bytes).as_bytes().repeat(2)
+/// Device n's key: seed [n; 32]. Governance format 3 verifies these
+/// signatures from the unit itself, under each membership's pin.
+fn key(device: u8) -> koru_device::DeviceSigningKey {
+    koru_device::DeviceSigningKey::from_secret_bytes([device; 32])
 }
+/// The body's actor signs it with its device's key.
+fn sign(body: &FactBody) -> Vec<u8> {
+    key(body.actor.device[0])
+        .sign_message(&SignedFact::signing_bytes(body).unwrap())
+        .as_bytes()
+        .to_vec()
+}
+/// Formats 1 and 2 only: the host's retained key, the actor's device key.
 struct Signatures;
 impl Authority for Signatures {
-    fn verify_history(&self, _: WorkspaceId, _: &Actor, bytes: &[u8], sig: &[u8]) -> Result<()> {
-        if signature(bytes) == sig {
+    fn verify_history(
+        &self,
+        _: WorkspaceId,
+        actor: &Actor,
+        bytes: &[u8],
+        sig: &[u8],
+    ) -> Result<()> {
+        let sig: [u8; 64] = sig.try_into().map_err(|_| Error::bare(Code::Forbidden))?;
+        if key(actor.device[0])
+            .public_key()
+            .verify_message(bytes, koru_device::SignatureBytes::from_bytes(sig))
+        {
             Ok(())
         } else {
             Err(Error::bare(Code::Forbidden))
@@ -193,12 +214,34 @@ impl CurrentEvidence for Evidence {
 fn at() -> Timestamp {
     Timestamp::from_millis(1000)
 }
+/// The zero-edge origin reference of `profile` on device n.
+fn reference(profile: ProfileId, device: u8) -> BindingReference {
+    let identity = DeviceIdentity {
+        device: [device; 16],
+        public_key: *key(device).public_key().as_bytes(),
+        endpoint: [device; 32],
+    };
+    BindingReference::device_chain(profile, identity, identity, vec![]).unwrap()
+}
+thread_local! {
+    /// Every reference an `actor` was made for, so a Grant that pins one can
+    /// carry its bytes.
+    static REFERENCES: std::cell::RefCell<std::collections::BTreeMap<BindingEvidenceId, BindingReference>> =
+        Default::default();
+}
 fn actor(profile: ProfileId, device: u8) -> Actor {
+    let reference = reference(profile, device);
+    let binding = reference.id().unwrap();
+    REFERENCES.with(|known| known.borrow_mut().insert(binding, reference));
     Actor {
         profile,
         device: [device; 16],
-        binding: BindingEvidenceId([device; 32]),
+        binding,
     }
+}
+/// The reference behind an actor this test made.
+fn reference_of(actor: &Actor) -> BindingReference {
+    REFERENCES.with(|known| known.borrow()[&actor.binding].clone())
 }
 const EXPIRES: i64 = 10_000;
 
@@ -254,11 +297,14 @@ fn fixture_on(invitations: bool, memdb: bool) -> Fixture {
         .unwrap();
     assert!(prep.next_resource().is_none());
     if invitations {
-        prep.enable_invitations();
+        prep.enable_invitations(reference(profile.id, 2)).unwrap();
     }
     let body = prep.signing_body().unwrap();
     let genesis = SignedGenesis {
-        signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
+        signature: key(2)
+            .sign_message(&SignedGenesis::signing_bytes(&body).unwrap())
+            .as_bytes()
+            .to_vec(),
         body,
     };
     let sealed = prep.stage(genesis.clone(), &Signatures, at()).unwrap();
@@ -356,7 +402,7 @@ fn sign_fact(f: &Fixture, actor: &Actor, deps: &[FactId], action: Action) -> Sig
         action,
     };
     SignedFact {
-        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        signature: sign(&body),
         body,
     }
 }
@@ -379,9 +425,18 @@ impl Fixture {
             .unwrap()
     }
     fn apply(&mut self, fact: &SignedFact) {
-        self.store
-            .apply_governance_fact(fact, &Signatures, at())
-            .unwrap();
+        match &fact.body.action {
+            Action::Grant { pin: Some(pin), .. } => {
+                let reference = REFERENCES.with(|known| known.borrow()[pin].clone());
+                self.store
+                    .apply_governance_grant(fact, &reference, &Signatures, at())
+                    .unwrap()
+            }
+            _ => self
+                .store
+                .apply_governance_fact(fact, &Signatures, at())
+                .unwrap(),
+        };
     }
     fn issue(&mut self, mode: Mode, issuer: &Actor) -> (InvitationPolicy, FactId) {
         let designation = Designation {
@@ -442,6 +497,7 @@ impl Fixture {
         self.store.workspace_admission_prepare(
             request,
             claimant,
+            &reference_of(claimant),
             signer,
             &Signatures,
             &self.journal,
@@ -458,6 +514,7 @@ impl Fixture {
         self.store.workspace_admission_commit(
             request,
             claimant,
+            &reference_of(claimant),
             &coordinator,
             signed,
             at(),
@@ -477,7 +534,7 @@ impl Fixture {
                 }
                 AdmissionPreparation::Close => None,
                 AdmissionPreparation::Sign(body) => Some(SignedFact {
-                    signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+                    signature: sign(&body),
                     body,
                 }),
             };
@@ -591,7 +648,7 @@ fn deadline_equality_closes_and_a_pre_deadline_decision_survives_a_late_commit()
         panic!("sign")
     };
     let signed = SignedFact {
-        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        signature: sign(&body),
         body,
     };
     // Signing delay crosses the deadline: the signed candidate cannot commit.
@@ -679,11 +736,12 @@ fn membership_active_after_reserve_closes_oneoff_and_only_that_open_profile() {
                 target: claimant.profile,
                 expected: None,
                 role: Role::Viewer,
+                pin: Some(claimant.binding),
             },
         );
         f.apply(&direct);
         let signed = SignedFact {
-            signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+            signature: sign(&body),
             body,
         };
         assert!(
@@ -741,6 +799,7 @@ fn membership_active_after_reserve_closes_oneoff_and_only_that_open_profile() {
                     predecessor: Some(remove.id().unwrap()),
                 }),
                 role: Role::Editor,
+                pin: Some(claimant.binding),
             },
         );
         f.apply(&regrant);
@@ -847,6 +906,7 @@ fn an_admin_may_sign_an_editor_admission_but_never_an_admin_one() {
             target: admin_profile,
             expected: None,
             role: Role::Admin,
+            pin: Some(admin.binding),
         },
     );
     f.apply(&grant);
@@ -860,7 +920,7 @@ fn an_admin_may_sign_an_editor_admission_but_never_an_admin_one() {
     };
     assert_eq!(body.actor, admin);
     let signed = SignedFact {
-        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        signature: sign(&body),
         body,
     };
     assert!(matches!(
@@ -920,6 +980,7 @@ fn issuer_standing_and_device_revocation_refuse_without_any_closure() {
             target: issuer_profile,
             expected: None,
             role: Role::Admin,
+            pin: Some(issuer.binding),
         },
     );
     f.apply(&grant);
@@ -1001,6 +1062,7 @@ fn wrong_signer_claimant_effect_digest_and_target_create_nothing() {
                 .workspace_admission_prepare(
                     &request,
                     &claimant,
+                    &reference_of(&claimant),
                     &signer,
                     &Signatures,
                     &f.journal,
@@ -1033,7 +1095,7 @@ fn wrong_signer_claimant_effect_digest_and_target_create_nothing() {
         *role = Role::Owner;
     }
     let forged = SignedFact {
-        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        signature: sign(&body),
         body,
     };
     // Same cut, different body: refused outright, never retried as stale.
@@ -1367,6 +1429,7 @@ fn removed_claimant_is_regranted_against_its_exact_closed_generation() {
             target: claimant.profile,
             expected: None,
             role: Role::Viewer,
+            pin: Some(claimant.binding),
         },
     );
     f.apply(&first);
@@ -1695,7 +1758,7 @@ fn authority_time_is_sampled_after_the_writer_lock_including_a_waited_one() {
         panic!("sign")
     };
     let signed = SignedFact {
-        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        signature: sign(&body),
         body,
     };
     let clock = f.evidence.clone();
@@ -1725,7 +1788,7 @@ fn authority_time_is_sampled_after_the_writer_lock_including_a_waited_one() {
         panic!("sign")
     };
     let signed = SignedFact {
-        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        signature: sign(&body),
         body,
     };
     // Another connection takes the writer right before this commit's BEGIN
@@ -1787,7 +1850,7 @@ fn workspace_trashed_inside_the_writer_discards_the_signed_grant_and_writes_noth
         panic!("sign")
     };
     let signed = SignedFact {
-        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        signature: sign(&body),
         body,
     };
     // Lands after every pre-transaction check, just before the writer.
@@ -1996,4 +2059,94 @@ fn a_workspace_outcome_without_an_observation_refuses_even_for_a_permissive_host
             .outcome
             .is_none()
     );
+}
+
+/// W3: the redeeming Grant pins the claimant's own binding and carries its
+/// reference into governance; any other reference refuses before anything is
+/// signed or written, and the place the network slice's endpoint check goes
+/// answers for the reference's own endpoint only.
+#[test]
+fn the_redeeming_grant_pins_the_claimants_reference_and_refuses_any_other() {
+    use koru_store_core::profile_units::binding::{EdgeReference, GrantKind};
+    let mut f = fixture();
+    let owner = f.owner.clone();
+    let (policy, fact) = f.issue(Mode::OneOff, &owner);
+    let claimant = actor(ProfileId::new(), 11);
+    let request = f.request(&policy, fact, claimant.profile);
+    let prepare = |f: &mut Fixture, claimant: &Actor, reference: &BindingReference| {
+        f.store.workspace_admission_prepare(
+            &request,
+            claimant,
+            reference,
+            &owner,
+            &Signatures,
+            &f.journal,
+            &*f.evidence,
+        )
+    };
+    // The claimant's other device's reference is not this claim's.
+    assert!(prepare(&mut f, &claimant, &reference(claimant.profile, 12)).is_err());
+    // A linked device's chain cannot be pinned.
+    let linked = BindingReference::device_chain(
+        claimant.profile,
+        reference(claimant.profile, 13).actor(),
+        reference(claimant.profile, 11).actor(),
+        vec![EdgeReference {
+            forward_kind: GrantKind::Profile,
+            reverse_kind: GrantKind::Profile,
+            relationship: [1; 16],
+            forward_grant: [2; 16],
+            reverse_grant: [3; 16],
+        }],
+    )
+    .unwrap();
+    let chained = Actor {
+        binding: linked.id().unwrap(),
+        device: [13; 16],
+        ..claimant.clone()
+    };
+    let refusal = prepare(&mut f, &chained, &linked).unwrap_err();
+    assert!(
+        refusal
+            .to_string()
+            .contains(&PinError::LinkedDevice.to_string())
+    );
+    // A commit with a mismatched reference refuses too, writing nothing.
+    let AdmissionPreparation::Sign(body) = f.prepare(&request, &claimant).unwrap() else {
+        panic!("sign")
+    };
+    let signed = SignedFact {
+        signature: sign(&body),
+        body,
+    };
+    let coordinator = f.coordinator.clone();
+    let governance = f.governance_rows();
+    assert!(
+        f.store
+            .workspace_admission_commit(
+                &request,
+                &claimant,
+                &reference(claimant.profile, 12),
+                &coordinator,
+                Some(&signed),
+                at(),
+                &Signatures,
+                &f.journal,
+                &f.host,
+            )
+            .is_err()
+    );
+    assert_eq!(f.governance_rows(), governance);
+    assert_eq!(f.count("admission_results"), 0);
+    // The real claim: pinned, and the unit carries the reference.
+    f.admit(&request, &claimant).unwrap();
+    let projection = f.store_projection();
+    assert_eq!(projection.pin(claimant.profile), Some(claimant.binding));
+    let Decision::Admitted { fact, .. } = f.result(&request).unwrap().decision else {
+        panic!("admitted")
+    };
+    assert_eq!(fact.body.action.pin(), Some(claimant.binding));
+    let mine = reference_of(&claimant);
+    assert!(koru_store_core::service::check_claimant_endpoint(&mine, &[11; 32]).is_ok());
+    assert!(koru_store_core::service::check_claimant_endpoint(&mine, &[12; 32]).is_err());
 }

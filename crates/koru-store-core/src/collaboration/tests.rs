@@ -100,6 +100,158 @@ fn raw(unit: &Governance) -> LoroDoc {
     doc
 }
 
+// ---------------------------------------------------------------------------
+// Governance format 3 verifies real Ed25519 from the unit, so its fixtures
+// sign with real keys: member n's origin device has key seed n and device id
+// [n; 16], and its zero-edge origin reference is what its memberships pin.
+// ---------------------------------------------------------------------------
+
+use crate::profile_units::binding::{BindingReference, DeviceIdentity};
+use ed25519_dalek::Signer as _;
+
+fn identity_with(n: u128, seed: u8) -> DeviceIdentity {
+    DeviceIdentity {
+        device: [n as u8; 16],
+        public_key: ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+            .verifying_key()
+            .to_bytes(),
+        endpoint: [seed ^ 0x5a; 32],
+    }
+}
+/// Member n's origin reference on the device with key seed `seed`.
+fn reference_with(n: u128, seed: u8) -> BindingReference {
+    BindingReference::device_chain(
+        actor(n).profile,
+        identity_with(n, seed),
+        identity_with(n, seed),
+        vec![],
+    )
+    .unwrap()
+}
+fn reference(n: u128) -> BindingReference {
+    reference_with(n, n as u8)
+}
+/// Member n acting from the device `reference_with(n, seed)` names.
+fn pinned_with(n: u128, seed: u8) -> Actor {
+    Actor {
+        profile: actor(n).profile,
+        device: [n as u8; 16],
+        binding: reference_with(n, seed).id().unwrap(),
+    }
+}
+fn pinned(n: u128) -> Actor {
+    pinned_with(n, n as u8)
+}
+fn ed_sign(seed: u8, message: &[u8]) -> Vec<u8> {
+    ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+        .sign(message)
+        .to_bytes()
+        .to_vec()
+}
+fn n_of(profile: ProfileId) -> u128 {
+    profile.as_uuid().as_u128()
+}
+/// The sealed invitation-capable genesis, activated by member 1's origin.
+fn pinned_genesis() -> SignedGenesis {
+    let mut g = sealed(genesis(), true);
+    g.body.basis.actor = pinned(1);
+    g.signature = ed_sign(1, &SignedGenesis::signing_bytes(&g.body).unwrap());
+    g
+}
+/// A format 3 fact by member n from the device with key seed `seed`. A Grant
+/// without a pin is given its target's origin pin.
+fn signed_with(
+    g: &SignedGenesis,
+    n: u128,
+    seed: u8,
+    generation: Generation,
+    dependencies: &[FactId],
+    action: Action,
+) -> SignedFact {
+    let action = match action {
+        Action::Grant {
+            target,
+            expected,
+            role,
+            pin: None,
+        } => Action::Grant {
+            target,
+            expected,
+            role,
+            pin: Some(pinned(n_of(target)).binding),
+        },
+        other => other,
+    };
+    let body = FactBody {
+        workspace: g.body.basis.workspace,
+        governance: g.body.governance,
+        genesis: g.id().unwrap(),
+        actor: pinned_with(n, seed),
+        issuer_generation: generation,
+        dependencies: dependencies.iter().copied().collect(),
+        action,
+    };
+    SignedFact {
+        signature: ed_sign(seed, &SignedFact::signing_bytes(&body).unwrap()),
+        body,
+    }
+}
+
+/// One fixture over every format: legacy formats sign with the MAC above
+/// and verify through the host; format 3 signs with real keys and pins.
+struct Fx {
+    g: SignedGenesis,
+}
+
+impl Fx {
+    fn legacy() -> Self {
+        Self { g: genesis() }
+    }
+    fn sealed_legacy() -> Self {
+        Self {
+            g: sealed(genesis(), false),
+        }
+    }
+    fn pinned() -> Self {
+        Self {
+            g: pinned_genesis(),
+        }
+    }
+    fn every() -> [Self; 3] {
+        [Self::legacy(), Self::sealed_legacy(), Self::pinned()]
+    }
+    fn three(&self) -> bool {
+        self.g.body.issues_invitations()
+    }
+    fn actor(&self, n: u128) -> Actor {
+        if self.three() { pinned(n) } else { actor(n) }
+    }
+    fn fact(&self, n: u128, generation: Generation, deps: &[FactId], action: Action) -> SignedFact {
+        if self.three() {
+            signed_with(&self.g, n, n as u8, generation, deps, action)
+        } else {
+            fact(&self.g, actor(n), generation, deps, action)
+        }
+    }
+    fn create(&self, peer: u64) -> Governance {
+        if self.three() {
+            Governance::create_pinned(&self.g, &reference(1), peer).unwrap()
+        } else {
+            Governance::create(&self.g, peer, &Evidence).unwrap()
+        }
+    }
+    fn add(&self, unit: &Governance, f: &SignedFact) -> Result<Governance> {
+        match &f.body.action {
+            Action::Grant {
+                target,
+                pin: Some(_),
+                ..
+            } => unit.with_grant(f, &reference(n_of(*target)), &Evidence),
+            _ => unit.with_fact(f, &Evidence),
+        }
+    }
+}
+
 #[test]
 fn sealed_governance_format_must_match_the_authenticated_body() {
     let mut g = genesis();
@@ -143,6 +295,7 @@ fn appearance_requires_owner_and_does_not_change_membership_predecessor() {
             target: actor(2).profile,
             expected: None,
             role: Role::Editor,
+            pin: None,
         },
     );
     let gid = grant.id().unwrap();
@@ -184,34 +337,33 @@ fn appearance_requires_owner_and_does_not_change_membership_predecessor() {
 
 #[test]
 fn late_removal_draws_the_line_and_regrant_keeps_generation() {
-    let g = sealed(genesis(), true);
-    let grant = fact(
-        &g,
-        actor(1),
+    let x = Fx::pinned();
+    let grant = x.fact(
+        1,
         Generation::Initial,
         &[],
         Action::Grant {
             target: actor(2).profile,
             expected: None,
             role: Role::Admin,
+            pin: None,
         },
     );
     let gid = grant.id().unwrap();
     // The Admin's grant the Owner's removing device had not seen.
-    let concurrent = fact(
-        &g,
-        actor(2),
+    let concurrent = x.fact(
+        2,
         Generation::Granted(gid),
         &[gid],
         Action::Grant {
             target: actor(3).profile,
             expected: None,
             role: Role::Editor,
+            pin: None,
         },
     );
-    let remove = fact(
-        &g,
-        actor(1),
+    let remove = x.fact(
+        1,
         Generation::Initial,
         &[gid],
         Action::Remove {
@@ -223,9 +375,8 @@ fn late_removal_draws_the_line_and_regrant_keeps_generation() {
         },
     );
     let rid = remove.id().unwrap();
-    let regrant = fact(
-        &g,
-        actor(1),
+    let regrant = x.fact(
+        1,
         Generation::Initial,
         &[rid],
         Action::Grant {
@@ -235,11 +386,12 @@ fn late_removal_draws_the_line_and_regrant_keeps_generation() {
                 predecessor: Some(rid),
             }),
             role: Role::Admin,
+            pin: None,
         },
     );
-    let mut unit = Governance::create(&g, 7, &Evidence).unwrap();
+    let mut unit = x.create(7);
     for f in [&grant, &concurrent] {
-        unit = unit.with_fact(f, &Evidence).unwrap();
+        unit = x.add(&unit, f).unwrap();
     }
     assert_eq!(
         unit.project(&Evidence)
@@ -248,7 +400,7 @@ fn late_removal_draws_the_line_and_regrant_keeps_generation() {
         Some(Role::Editor)
     );
     for f in [&remove, &regrant] {
-        unit = unit.with_fact(f, &Evidence).unwrap();
+        unit = x.add(&unit, f).unwrap();
     }
     let result = unit.project(&Evidence).unwrap();
     assert_eq!(result.active_role(actor(3).profile), None);
@@ -260,9 +412,12 @@ fn late_removal_draws_the_line_and_regrant_keeps_generation() {
         result.members[&actor(2).profile].0,
         Generation::Granted(regrant.id().unwrap())
     );
-    let mut reverse = Governance::create(&g, 8, &Evidence).unwrap();
-    for f in [&regrant, &remove, &concurrent, &grant] {
-        reverse = reverse.with_fact(f, &Evidence).unwrap();
+    // Another arrival order. A fact arrives after its dependencies and the
+    // Grant of the generation it names, as Loro delivers it: its signer held
+    // them.
+    let mut reverse = x.create(8);
+    for f in [&grant, &remove, &regrant, &concurrent] {
+        reverse = x.add(&reverse, f).unwrap();
     }
     let other = reverse.project(&Evidence).unwrap();
     assert_eq!(other.members, result.members);
@@ -282,6 +437,7 @@ fn concurrent_appearance_order_and_causal_removal_are_deterministic() {
             target: actor(2).profile,
             expected: None,
             role: Role::Editor,
+            pin: None,
         },
     );
     let gid = grant.id().unwrap();
@@ -502,6 +658,7 @@ fn every_authority_field_is_bound_and_shared_appearance_is_bounded() {
                     target: actor(2).profile,
                     expected: None,
                     role: Role::Viewer,
+                    pin: None,
                 }
             }
         }
@@ -671,31 +828,25 @@ fn invitation_genesis_v3_and_policy_fact_bytes_are_fixed_vectors() {
 
 #[test]
 fn fresh_format_three_round_trips_issue_and_cancel_without_membership_steps() {
-    let g = sealed(genesis(), true);
-    let unit = Governance::create(&g, 7, &Evidence).unwrap();
-    let issue = fact(
-        &g,
-        actor(1),
-        Generation::Initial,
-        &[],
-        Action::Issue(policy(30)),
-    );
-    let unit = unit.with_fact(&issue, &Evidence).unwrap();
+    let x = Fx::pinned();
+    let g = &x.g;
+    let unit = x.create(7);
+    let issue = x.fact(1, Generation::Initial, &[], Action::Issue(policy(30)));
+    let unit = x.add(&unit, &issue).unwrap();
     let reopened =
         Governance::from_snapshot(&unit.snapshot().unwrap(), &receipt(&g), &Evidence).unwrap();
     let projection = reopened.project(&Evidence).unwrap();
     let issued = projection.redeemable(policy(30).instance).unwrap();
     assert_eq!(issued.fact, issue.id().unwrap());
-    assert_eq!(issued.issuer, actor(1));
+    assert_eq!(issued.issuer, x.actor(1));
     assert_eq!(issued.policy, policy(30));
     assert_eq!(
         projection.members[&actor(1).profile],
         (Generation::Initial, None, Some(Role::Owner)),
         "policy facts do not advance predecessor or generation"
     );
-    let cancel = fact(
-        &g,
-        actor(1),
+    let cancel = x.fact(
+        1,
         Generation::Initial,
         &[issue.id().unwrap()],
         Action::Cancel {
@@ -729,31 +880,29 @@ fn fresh_format_three_round_trips_issue_and_cancel_without_membership_steps() {
 
 #[test]
 fn issuer_eligibility_and_conflicts_project_through_the_store_domain() {
-    let g = sealed(genesis(), true);
-    let mut unit = Governance::create(&g, 7, &Evidence).unwrap();
-    let grant = fact(
-        &g,
-        actor(1),
+    let x = Fx::pinned();
+    let mut unit = x.create(7);
+    let grant = x.fact(
+        1,
         Generation::Initial,
         &[],
         Action::Grant {
             target: actor(2).profile,
             expected: None,
             role: Role::Admin,
+            pin: None,
         },
     );
     let gid = grant.id().unwrap();
     // An Admin issues an Editor invitation.
-    let issue = fact(
-        &g,
-        actor(2),
+    let issue = x.fact(
+        2,
         Generation::Granted(gid),
         &[gid],
         Action::Issue(policy(40)),
     );
-    let demote = fact(
-        &g,
-        actor(1),
+    let demote = x.fact(
+        1,
         Generation::Initial,
         &[issue.id().unwrap()],
         Action::SetRole {
@@ -766,7 +915,7 @@ fn issuer_eligibility_and_conflicts_project_through_the_store_domain() {
         },
     );
     for f in [&grant, &issue, &demote] {
-        unit = unit.with_fact(f, &Evidence).unwrap();
+        unit = x.add(&unit, f).unwrap();
     }
     assert_eq!(
         unit.project(&Evidence)
@@ -775,9 +924,8 @@ fn issuer_eligibility_and_conflicts_project_through_the_store_domain() {
             .unwrap_err(),
         koru_collab_governance::Refusal::NotPermitted
     );
-    let promote = fact(
-        &g,
-        actor(1),
+    let promote = x.fact(
+        1,
         Generation::Initial,
         &[demote.id().unwrap()],
         Action::SetRole {
@@ -789,7 +937,7 @@ fn issuer_eligibility_and_conflicts_project_through_the_store_domain() {
             role: Role::Admin,
         },
     );
-    unit = unit.with_fact(&promote, &Evidence).unwrap();
+    unit = x.add(&unit, &promote).unwrap();
     assert!(
         unit.project(&Evidence)
             .unwrap()
@@ -799,16 +947,10 @@ fn issuer_eligibility_and_conflicts_project_through_the_store_domain() {
     );
     let mut changed = policy(40);
     changed.mode = crate::admission::Mode::Open;
-    let conflict = fact(
-        &g,
-        actor(1),
-        Generation::Initial,
-        &[],
-        Action::Issue(changed),
-    );
+    let conflict = x.fact(1, Generation::Initial, &[], Action::Issue(changed));
     // The Owner's concurrent definition of the same instance takes
     // precedence over the Admin's.
-    unit = unit.with_fact(&conflict, &Evidence).unwrap();
+    unit = x.add(&unit, &conflict).unwrap();
     let projection = unit.project(&Evidence).unwrap();
     assert_eq!(
         projection.redeemable(policy(40).instance).unwrap().fact,
@@ -818,7 +960,7 @@ fn issuer_eligibility_and_conflicts_project_through_the_store_domain() {
     // Two concurrent definitions by the Owner's own devices conflict.
     let mut other = policy(40);
     other.expires_at_ms += 1;
-    let second = fact(&g, actor(1), Generation::Initial, &[], Action::Issue(other));
+    let second = x.fact(1, Generation::Initial, &[], Action::Issue(other));
     let projection = unit
         .with_fact(&second, &Evidence)
         .unwrap()
@@ -900,10 +1042,11 @@ fn formats_one_and_two_stay_readable_but_cannot_carry_invitation_policy() {
 
 #[test]
 fn header_rewrite_or_replacement_genesis_cannot_upgrade_or_downgrade_a_unit() {
-    let v2 = sealed(genesis(), false);
-    let v3 = sealed(genesis(), true);
-    for (held, other) in [(&v2, &v3), (&v3, &v2)] {
-        let unit = Governance::create(held, 7, &Evidence).unwrap();
+    let v2 = Fx::sealed_legacy();
+    let v3 = Fx::pinned();
+    for (fixture, other) in [(&v2, &v3.g), (&v3, &v2.g)] {
+        let held = &fixture.g;
+        let unit = fixture.create(7);
         for attack in 0..2 {
             let doc = raw(&unit);
             let meta = doc.get_map("meta");
@@ -929,6 +1072,7 @@ fn format_three_actions() -> Vec<Action> {
             target: actor(2).profile,
             expected: None,
             role: Role::Admin,
+            pin: None,
         },
         Action::SetRole {
             target: actor(2).profile,
@@ -938,6 +1082,17 @@ fn format_three_actions() -> Vec<Action> {
             },
             role: Role::Admin,
         },
+        // A Grant's pin and the member-profile fact are format 3 only too.
+        Action::Grant {
+            target: actor(2).profile,
+            expected: None,
+            role: Role::Editor,
+            pin: Some(BindingEvidenceId([4; 32])),
+        },
+        Action::SetMemberProfile(MemberProfile {
+            name: "Ada".into(),
+            color: None,
+        }),
     ]
 }
 
@@ -999,21 +1154,21 @@ fn admin_role_actions_have_fixed_tagged_encodings() {
 fn owner_precedence_projects_through_the_store_domain() {
     // The Owner promotes Editor 3 to Admin; Admin 2, concurrently and naming
     // 3 as an Editor, removes it. The Owner's decision wins.
-    let g = sealed(genesis(), true);
-    let mut unit = Governance::create(&g, 7, &Evidence).unwrap();
+    let x = Fx::pinned();
+    let mut unit = x.create(7);
     let mut grant = |n: u128, role| {
-        let f = fact(
-            &g,
-            actor(1),
+        let f = x.fact(
+            1,
             Generation::Initial,
             &[],
             Action::Grant {
                 target: actor(n).profile,
                 expected: None,
                 role,
+                pin: None,
             },
         );
-        unit = unit.with_fact(&f, &Evidence).unwrap();
+        unit = x.add(&unit, &f).unwrap();
         f.id().unwrap()
     };
     let admin = grant(2, Role::Admin);
@@ -1022,9 +1177,8 @@ fn owner_precedence_projects_through_the_store_domain() {
         generation: Generation::Granted(editor),
         predecessor: Some(editor),
     };
-    let promote = fact(
-        &g,
-        actor(1),
+    let promote = x.fact(
+        1,
         Generation::Initial,
         &[admin, editor],
         Action::SetRole {
@@ -1033,9 +1187,8 @@ fn owner_precedence_projects_through_the_store_domain() {
             role: Role::Admin,
         },
     );
-    let remove = fact(
-        &g,
-        actor(2),
+    let remove = x.fact(
+        2,
         Generation::Granted(admin),
         &[admin, editor],
         Action::Remove {
@@ -1044,7 +1197,7 @@ fn owner_precedence_projects_through_the_store_domain() {
         },
     );
     for f in [&promote, &remove] {
-        unit = unit.with_fact(f, &Evidence).unwrap();
+        unit = x.add(&unit, f).unwrap();
     }
     let projection = unit.project(&Evidence).unwrap();
     assert_eq!(projection.active_role(actor(3).profile), Some(Role::Admin));
@@ -1054,21 +1207,20 @@ fn owner_precedence_projects_through_the_store_domain() {
 
 #[test]
 fn one_reducer_for_every_format_refuses_a_second_owner() {
-    for g in [genesis(), sealed(genesis(), false), sealed(genesis(), true)] {
-        let second = fact(
-            &g,
-            actor(1),
+    for x in Fx::every() {
+        let second = x.fact(
+            1,
             Generation::Initial,
             &[],
             Action::Grant {
                 target: actor(2).profile,
                 expected: None,
                 role: Role::Owner,
+                pin: None,
             },
         );
-        let projection = Governance::create(&g, 7, &Evidence)
-            .unwrap()
-            .with_fact(&second, &Evidence)
+        let projection = x
+            .add(&x.create(7), &second)
             .unwrap()
             .project(&Evidence)
             .unwrap();
@@ -1080,3 +1232,5 @@ fn one_reducer_for_every_format_refuses_a_second_owner() {
         assert_eq!(projection.active_role(actor(2).profile), None);
     }
 }
+
+mod pinned;

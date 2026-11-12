@@ -186,6 +186,7 @@ impl Fixture {
                 target: profile,
                 expected: None,
                 role,
+                pin: None,
             },
         };
         let fact = SignedFact {

@@ -1290,6 +1290,7 @@ async fn role_change_and_leave_after_preparation_stop_publication() {
             target: member.profile,
             expected: None,
             role: Role::Editor,
+            pin: None,
         },
     );
     let generation = Generation::Granted(grant);

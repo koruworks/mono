@@ -75,6 +75,7 @@ pub use availability::{
 mod admission;
 pub(crate) mod collaboration;
 mod creation;
+mod members;
 mod pins;
 mod preparation;
 mod removal;
@@ -102,7 +103,7 @@ pub use root_lifecycle::{
 pub use root_repair::{
     BootstrapRepair, K_BOOTSTRAP_REPAIR_PREFIX, RepairedWorkspace, bootstrap_repair_key,
 };
-pub use workspace_admission::{AdmissionPreparation, Preflight};
+pub use workspace_admission::{AdmissionPreparation, Preflight, check_claimant_endpoint};
 mod profile_projection;
 pub use preparation::{CreateProfileWithWorkspace, CreatedProfile, FirstWorkspace};
 mod profile_identity;

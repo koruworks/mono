@@ -326,6 +326,30 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         authority: &dyn Authority,
         at: Timestamp,
     ) -> Result<GovernanceProjection> {
+        self.apply_governance(fact, None, authority, at)
+    }
+
+    /// [`Self::apply_governance_fact`] for a governance format 3 Grant, with
+    /// the admitted member's binding reference, which the Grant pins and the
+    /// unit then carries. Committed only if the Grant applies: a reference
+    /// enters the map only with a Grant the membership model allows.
+    pub fn apply_governance_grant(
+        &mut self,
+        fact: &SignedFact,
+        reference: &crate::profile_units::binding::BindingReference,
+        authority: &dyn Authority,
+        at: Timestamp,
+    ) -> Result<GovernanceProjection> {
+        self.apply_governance(fact, Some(reference), authority, at)
+    }
+
+    fn apply_governance(
+        &mut self,
+        fact: &SignedFact,
+        reference: Option<&crate::profile_units::binding::BindingReference>,
+        authority: &dyn Authority,
+        at: Timestamp,
+    ) -> Result<GovernanceProjection> {
         let workspace = fact.body.workspace;
         self.workspace(workspace)?;
         let held = self.load_governance(workspace, authority)?;
@@ -336,7 +360,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let batch = if held.facts()?.get(&fact.id()?) == Some(fact) {
             None
         } else {
-            let candidate = held.with_fact(fact, authority)?;
+            let candidate = match reference {
+                Some(reference) => held.with_grant(fact, reference, authority)?,
+                None => held.with_fact(fact, authority)?,
+            };
             if candidate.project(authority)?.outcomes.get(&fact.id()?) != Some(&Outcome::Applied) {
                 return Err(Error::bare(Code::Forbidden));
             }

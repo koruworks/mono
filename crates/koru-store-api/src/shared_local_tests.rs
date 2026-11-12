@@ -30,10 +30,41 @@ fn at() -> Timestamp {
     Timestamp::from_millis(1_770_000_000_000)
 }
 
-/// Not a signature scheme: verifiable, which is all the governance replay
-/// needs from a test authority.
+/// One test key signs for every device here. Ed25519 is deterministic, so a
+/// host check that compares `signature(message)` still works for formats 1
+/// and 2; governance format 3 checks each signature against the pinned
+/// reference's key, which names this key.
+fn test_key() -> koru_device::DeviceSigningKey {
+    koru_device::DeviceSigningKey::from_secret_bytes([5; 32])
+}
 fn signature(message: &[u8]) -> Vec<u8> {
-    message.iter().rev().take(64).copied().collect()
+    test_key().sign_message(message).as_bytes().to_vec()
+}
+/// `profile`'s zero-edge origin reference on `device`, under the test key.
+fn reference(
+    profile: koru_store_core::ProfileId,
+    device: [u8; 16],
+) -> koru_store_core::profile_units::binding::BindingReference {
+    let identity = koru_store_core::profile_units::binding::DeviceIdentity {
+        device,
+        public_key: *test_key().public_key().as_bytes(),
+        endpoint: [device[0]; 32],
+    };
+    koru_store_core::profile_units::binding::BindingReference::device_chain(
+        profile,
+        identity,
+        identity,
+        vec![],
+    )
+    .unwrap()
+}
+/// The Actor of `profile` on `device`, bound by its origin reference.
+fn bound(profile: koru_store_core::ProfileId, device: [u8; 16]) -> Actor {
+    Actor {
+        profile,
+        device,
+        binding: reference(profile, device).id().unwrap(),
+    }
 }
 
 struct Keys {
@@ -159,11 +190,7 @@ impl Fixture {
                 .unwrap();
             store.flush(workspace, document, at()).unwrap();
         }
-        let owner = Actor {
-            profile: profile.id,
-            device: [2; 16],
-            binding: BindingEvidenceId([3; 32]),
-        };
+        let owner = bound(profile.id, [2; 16]);
         let keys = Arc::new(Keys {
             current: AtomicBool::new(true),
             actors: Mutex::new(vec![owner.clone()]),
@@ -190,7 +217,8 @@ impl Fixture {
                 .unwrap();
             prep.extract(captured, &NoReferences).unwrap();
         }
-        prep.enable_invitations();
+        prep.enable_invitations(reference(profile.id, [2; 16]))
+            .unwrap();
         let body = prep.signing_body().unwrap();
         let genesis = SignedGenesis {
             signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
@@ -298,11 +326,8 @@ impl Fixture {
             )
             .unwrap()
             .id;
-        let actor = Actor {
-            profile,
-            device: [2; 16],
-            binding: BindingEvidenceId([9; 32]),
-        };
+        let actor = bound(profile, [2; 16]);
+        let pin = actor.binding;
         self.keys.actors.lock().unwrap().push(actor.clone());
         self.members.0.lock().unwrap().insert(profile, actor);
         let fact = self.sign(
@@ -311,10 +336,16 @@ impl Fixture {
                 target: profile,
                 expected: None,
                 role,
+                pin: Some(pin),
             },
         );
         self.store()
-            .apply_governance_fact(&fact, self.keys.as_ref(), at())
+            .apply_governance_grant(
+                &fact,
+                &reference(profile, [2; 16]),
+                self.keys.as_ref(),
+                at(),
+            )
             .unwrap();
         (profile, fact.id().unwrap())
     }
@@ -421,11 +452,7 @@ fn members_write_through_the_rooms_by_role_and_a_viewer_cannot() {
         .create_profile("Stranger", None, None, Locale::parse("en").unwrap(), at())
         .unwrap()
         .id;
-    let actor = Actor {
-        profile: stranger,
-        device: [2; 16],
-        binding: BindingEvidenceId([10; 32]),
-    };
+    let actor = bound(stranger, [2; 16]);
     f.keys.actors.lock().unwrap().push(actor.clone());
     f.members.0.lock().unwrap().insert(stranger, actor);
     f.act_as(stranger);
