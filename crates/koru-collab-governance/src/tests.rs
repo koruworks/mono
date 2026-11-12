@@ -192,7 +192,17 @@ fn lawful(cut: &Cut, fact: &Fact, as_role: Option<Role>, earlier: &[Fact]) -> bo
             predecessor: m.predecessor,
         });
     match fact.action {
-        Action::SetAppearance | Action::Issue(..) => table,
+        Action::SetAppearance => table,
+        // "An instance id is never redefined": at its basis an Issue needs
+        // the instance undefined; concurrent definitions meet in replay.
+        Action::Issue(invitation, _) => {
+            table
+                && (as_role.is_some()
+                    || cut
+                        .invitations
+                        .get(&invitation)
+                        .is_none_or(|(issues, _)| issues.is_empty()))
+        }
         Action::Cancel(invitation) => {
             table
                 && cut.invitations.get(&invitation).is_some_and(|(issues, _)| {
@@ -1840,6 +1850,98 @@ fn an_owner_regrant_stands_whichever_fact_closed_the_generation() {
     let result = verify(&office(), &facts);
     assert_eq!(outcome(&result, 70), Outcome::Applied);
     assert_eq!(role(&result, C), Some(Role::Viewer));
+}
+
+// ---------------------------------------------------------------------------
+// The reviewer's fourth-round histories (W1, W2).
+// ---------------------------------------------------------------------------
+
+const DEFINED: Outcome = Outcome::RejectedAtBasis(Refusal::InvitationConflict);
+
+/// W1: Admin F sees the Owner's Admin invitation, which it may not cancel,
+/// and issues a second definition of the same instance to kill it by
+/// conflict. An instance is defined once: F's Issue is refused at its basis,
+/// F's Cancel is not permitted, and the invitation stays redeemable.
+#[test]
+fn w1_an_admin_cannot_kill_an_invitation_by_redefining_it() {
+    let facts = [
+        fact(1, A, A, Action::Issue(I, Role::Admin)),
+        on(fact(2, F, F, Action::Issue(I, Role::Editor)), &[1]),
+        on(fact(3, F, F, Action::Cancel(I)), &[1]),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(outcome(&result, 2), DEFINED);
+    assert_eq!(
+        outcome(&result, 3),
+        Outcome::RejectedAtBasis(Refusal::NotPermitted)
+    );
+    assert_eq!(result.redeemable(I), Ok(FactId(1)));
+    // A removed Admin's backdated redefinition is refused the same way.
+    let facts = [
+        fact(1, A, A, Action::Issue(I, Role::Admin)),
+        fact(4, A, B, Action::Remove),
+        on(fact(2, B, B, Action::Issue(I, Role::Editor)), &[1]),
+    ];
+    let result = verify(&office(), &facts);
+    assert_ne!(outcome(&result, 2), Outcome::Applied);
+    assert_eq!(result.redeemable(I), Ok(FactId(1)));
+    // A byte-identical duplicate of the Issue is the same fact.
+    let issue = fact(1, A, A, Action::Issue(I, Role::Admin));
+    let result = verify(&office(), &[issue.clone(), issue]);
+    assert_eq!(result.redeemable(I), Ok(FactId(1)));
+}
+
+/// An Editor invitation one Admin issued cannot be redefined by another
+/// Admin after seeing it, and a cancelled instance is never redefined.
+/// Concurrent definitions still conflict.
+#[test]
+fn an_invitation_instance_is_defined_once() {
+    let facts = [
+        fact(1, B, B, Action::Issue(I, Role::Editor)),
+        on(fact(2, F, F, Action::Issue(I, Role::Viewer)), &[1]),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(outcome(&result, 2), DEFINED);
+    assert_eq!(result.redeemable(I), Ok(FactId(1)));
+    let facts = [
+        fact(1, A, A, Action::Issue(I, Role::Editor)),
+        on(fact(2, A, A, Action::Cancel(I)), &[1]),
+        on(fact(3, A, A, Action::Issue(I, Role::Editor)), &[2]),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(outcome(&result, 3), DEFINED);
+    assert_eq!(result.redeemable(I), Err(Refusal::InvitationCancelled));
+    let facts = [
+        fact(1, B, B, Action::Issue(I, Role::Editor)),
+        fact(2, F, F, Action::Issue(I, Role::Viewer)),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(result.redeemable(I), Err(Refusal::InvitationConflict));
+}
+
+/// W2, a known limitation: the Owner's devices disagree about B (one demotes
+/// B, after which Admin F removes B; the other removes B and regrants B).
+/// The fixpoint cycles; the outcome taken applies the most Owner facts (30
+/// and 20) and is not a fixpoint: F's removal applies too, concurrently
+/// with the Owner's applied regrant of the same member. Nobody gains
+/// authority. This asserts today's outcome.
+#[test]
+fn w2_known_limitation_a_cycle_may_apply_a_member_change_beside_the_owners() {
+    let facts = [
+        fact(30, A, B, Action::SetRole(Role::Editor)),
+        after(fact(10, F, B, Action::Remove), &[30], Some(30)),
+        fact(40, A, B, Action::Remove),
+        after(fact(20, A, B, Action::Grant(Role::Editor)), &[40], Some(40)),
+    ];
+    take_cycles();
+    let result = office().project(&facts).unwrap();
+    assert!(take_cycles().met > 0);
+    verify(&office(), &facts);
+    for id in [30, 20, 10] {
+        assert_eq!(outcome(&result, id), Outcome::Applied, "{id}");
+    }
+    assert_ne!(outcome(&result, 40), Outcome::Applied);
+    assert_eq!(role(&result, B), Some(Role::Editor));
 }
 
 // ---------------------------------------------------------------------------

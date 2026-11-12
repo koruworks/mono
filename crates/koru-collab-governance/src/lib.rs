@@ -98,7 +98,8 @@ pub enum Refusal {
     /// The Owner cannot Leave.
     OwnerCannotLeave,
     InvitationUnknown,
-    /// More than one distinct applied definition of one instance.
+    /// More than one distinct applied definition of one instance; or, at a
+    /// fact's basis, an Issue of an instance already defined there.
     InvitationConflict,
     InvitationCancelled,
     /// Issued under authority that an applied removal or demotion by the
@@ -749,7 +750,22 @@ fn check(
         }
     };
     match fact.action {
-        Action::SetAppearance | Action::Issue(..) => return allowed(Refusal::NotPermitted),
+        Action::SetAppearance => return allowed(Refusal::NotPermitted),
+        Action::Issue(invitation, _) => {
+            allowed(Refusal::NotPermitted)?;
+            // An instance is defined once: an Issue is refused at its basis
+            // when the instance already has an applied definition there,
+            // cancelled or not. Only concurrent definitions conflict.
+            let defined = view
+                .invitations
+                .get(&invitation)
+                .is_some_and(|state| !state.issued.is_empty());
+            return if judged_as.is_none() && defined {
+                Err(Refusal::InvitationConflict)
+            } else {
+                Ok(())
+            };
+        }
         Action::Cancel(invitation) => {
             allowed(Refusal::NotPermitted)?;
             // R6: judged against the Issues it has seen.

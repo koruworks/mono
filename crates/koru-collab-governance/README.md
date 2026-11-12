@@ -72,6 +72,13 @@ removal or the member's concurrent Leave closed it does not matter. A removal
 or role change that meets a member who has already left that generation by
 its own Leave stands as a no-op.
 
+**Invitation instances.** An instance is defined once: an Issue is refused at
+its basis when the instance already has an applied definition there — by
+anyone, the issuer's own earlier Issue included, cancelled or not. Two
+concurrent definitions conflict and neither is redeemable, unless one is the
+Owner's (Owner precedence, below). So nobody kills an invitation they may not
+cancel by redefining it after seeing it.
+
 **Where authority is judged.** A fact's issuer must hold, at the fact's causal
 basis, its exact membership generation and a role permitting the action.
 During replay the issuer is judged with that same role; what can take
@@ -255,8 +262,9 @@ effect would be an override.
 Named vectors cover every rule above, the crossing with no consistent
 answer, the reviewers' attack histories that do not involve transfer
 (`attack_t5`, `attack_t6`, `attack_t9`, `attack_t15`, `d1_…` for N6,
-`d2_…` for N7, `attack_n9` … `attack_n12`) and the third round's
-(`q1_…` … `q8_…`).
+`d2_…` for N7, `attack_n9` … `attack_n12`), the third round's
+(`q1_…` … `q8_…`) and the fourth round's (`w1_…`, and `w2_…` asserting a
+known limitation).
 
 No counterexample to these rules was found within these bounds. This is finite
 evidence, **not a universal proof** or a claim of production security.
@@ -270,6 +278,32 @@ evidence, **not a universal proof** or a claim of production security.
 - Content written under a role that is later voided is not undone by the
   model. The Store re-checks at every cut and treats no earlier projection as
   final.
+
+## Known limitations
+
+- A cycle outcome may not be a fixpoint, and may apply a member's change
+  concurrently with an applied Owner change of the same member, when the
+  Owner's own devices disagree. In `w2_…`: 30 the Owner sets B to Editor;
+  10 Admin F removes B after 30; 40 the Owner removes B on another device;
+  20 the Owner regrants B as Editor naming 40's tombstone. 30, 20 and 10
+  apply; 40 fails. Nobody gains authority. Ties between cycle states with
+  the same Owner facts, if any exist, are broken by iteration order. The
+  stricter rule "no non-Owner fact that takes part in a cycle applies" is
+  owed or to be explicitly accepted.
+- One late Owner fact on a member refuses every concurrent change to that
+  member by anyone else, across re-admissions (generations are deliberately
+  not compared, because comparing them reopens the regrant lever). Months of
+  Admin management of that member can be voided when an Owner device that
+  was offline delivers its fact.
+- A regrant needs only its generation still closed, so an Admin's regrant
+  can re-admit a member who left on their own at the same time.
+- An Owner fact whose dependency has not arrived blocks nothing until it
+  does; a projection of a prefix is revisable.
+- The oracle shares the static rules with the reducer by construction (the
+  lines, sparing, precedence, the fixpoint and its cycle choice), so
+  agreement proves the replay order only. P7 keeps the non-Owner facts an
+  Owner fact builds on and is therefore weaker than its claim, which rests
+  on argument. The P5 adversary is a single attacker with no accomplice.
 
 ## Owed
 
