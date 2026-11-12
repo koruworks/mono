@@ -1,44 +1,104 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The admission claim proof: the claimant device's signature over an
-//! admission request (road-to-M3 §4, "B's device signature over
-//! `Request::digest`").
+//! The workspace claim proof: the claimant device's signature that it, with
+//! this binding, claims this admission request, in this exchange with this
+//! inviting device (road-to-M3 §4). Decided by the integrator for W2:
 //!
-//! **What is signed.** Exactly `Request::canonical()`: the fixed v1 bytes the
-//! request's digest is the BLAKE3 hash of, which begin with the request's own
-//! domain, `koru:admission-request:v1\0`, and have a fixed length. Not the
-//! 32-byte digest itself: a bare digest carries no domain, and a key that
-//! signed one could be asked to sign any other 32 bytes as a "digest". Signing
-//! the canonical bytes binds the same request (the digest is a function of
-//! them) and keeps the proof inside the request's domain, which no other
-//! signing input this key produces shares (the list is in the signer
-//! package's report).
+//! ```text
+//! b"koru:workspace-claim-proof:v1\0"   30 bytes
+//! request.digest()                     32   BLAKE3 of Request::canonical()
+//! actor.device                         16
+//! actor.binding                        32   binding evidence id
+//! inviter endpoint id                  32
+//! session binding                      32   fresh, from the inviting side
+//! ```
 //!
-//! The canonical bytes deliberately name no device and no binding: another
-//! current device of the same Profile may recover the claim. Which device
-//! made the proof is the key it verifies under; which binding is the
-//! verifier's to resolve.
+//! 174 bytes, fixed. The digest binds the whole request (target, invitation,
+//! claimant, policy, effect); the device and binding say who claims; the
+//! inviter endpoint and the session binding tie the proof to one exchange, so
+//! a proof seen once cannot be replayed to another inviter or session. The
+//! session binding is opaque here; a later slice defines how the inviting
+//! side makes it. It must not be all zeros.
 //!
-//! Nothing here encodes: [`message`] is the admission code's own encoder, and
-//! [`decode`] accepts only bytes that encoder reproduces exactly.
+//! **A digest is never signed as handed over.** [`message`] takes the full
+//! request and computes the digest itself; the Agent receives the request's
+//! canonical bytes and decodes them with [`decode`], which accepts only bytes
+//! the admission code's own encoder reproduces exactly. Nothing signs
+//! `Request::canonical()` itself.
 
 use crate::{DevicePublicKey, SignatureBytes};
 use koru_store_core::admission::{Digest, Invitation, Mode, Request, Target};
+use koru_store_core::collaboration::Actor;
 use koru_store_core::ids::{AdmissionInvitationId, ConversationId};
 use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
 
-/// The bytes a claim proof signs: the request's canonical encoding.
-pub fn message(request: &Request) -> Vec<u8> {
-    request.canonical()
+/// The claim proof's domain. Ends at its only NUL, like every other domain
+/// this key signs under, so no message of another domain can equal one.
+pub const DOMAIN: &[u8] = b"koru:workspace-claim-proof:v1\0";
+
+/// The length of every claim-proof message.
+pub const MESSAGE_LEN: usize = DOMAIN.len() + 32 + 16 + 32 + 32 + 32;
+
+/// The bytes a claim proof signs, for `actor` claiming `request` from the
+/// inviting device `inviter` (its endpoint id) in the exchange `session`.
+/// Refuses a request that is not for a Workspace, whose claimant is not the
+/// actor's Profile, or an all-zero session binding.
+pub fn message(
+    request: &Request,
+    actor: &Actor,
+    inviter: &[u8; 32],
+    session: &[u8; 32],
+) -> Result<Vec<u8>> {
+    if !matches!(request.invitation.target, Target::Workspace(_))
+        || request.claimant != actor.profile
+        || *session == [0; 32]
+    {
+        return Err(Error::bare(Code::InvalidRequest));
+    }
+    let mut bytes = Vec::with_capacity(MESSAGE_LEN);
+    bytes.extend_from_slice(DOMAIN);
+    bytes.extend_from_slice(&request.digest().0);
+    bytes.extend_from_slice(&actor.device);
+    bytes.extend_from_slice(&actor.binding.0);
+    bytes.extend_from_slice(inviter);
+    bytes.extend_from_slice(session);
+    Ok(bytes)
 }
 
-/// The fixed part after the domain: target kind and id, invitation instance,
-/// mode, claimant, policy digest, invitation digest, expiry, effect.
+/// Whether `signature` is `key`'s claim proof for exactly this request,
+/// actor, inviting device and session. A malformed signature, a wrong key and
+/// an input [`message`] refuses all refuse, as `Forbidden`.
+pub fn verify(
+    key: &DevicePublicKey,
+    request: &Request,
+    actor: &Actor,
+    inviter: &[u8; 32],
+    session: &[u8; 32],
+    signature: &[u8],
+) -> Result<()> {
+    let forbidden = || Error::bare(Code::Forbidden);
+    let bytes: [u8; 64] = signature.try_into().map_err(|_| forbidden())?;
+    let message = message(request, actor, inviter, session).map_err(|_| forbidden())?;
+    if key.verify_message(&message, SignatureBytes::from_bytes(bytes)) {
+        Ok(())
+    } else {
+        Err(forbidden())
+    }
+}
+
+/// The fixed part of a canonical request after its domain: target kind and
+/// id, invitation instance, mode, claimant, policy digest, invitation digest,
+/// expiry, effect.
 const BODY: usize = 1 + 16 + 16 + 1 + 16 + 32 + 32 + 8 + 32;
+
+/// The length of every canonical admission request.
+pub fn request_len() -> usize {
+    request_domain().len() + BODY
+}
 
 /// The request's domain, taken from its own encoder rather than repeated
 /// here: every canonical request is that domain followed by [`BODY`] bytes.
-fn domain() -> Vec<u8> {
+fn request_domain() -> Vec<u8> {
     let probe = Request {
         invitation: Invitation {
             target: Target::Workspace(WorkspaceId::from_uuid(uuid::Uuid::nil())),
@@ -56,7 +116,7 @@ fn domain() -> Vec<u8> {
     bytes
 }
 
-/// The request whose canonical encoding is exactly `bytes`, or
+/// The admission request whose canonical encoding is exactly `bytes`, or
 /// `InvalidRequest`. Fields are read at their fixed places and the result is
 /// encoded again by the admission code; anything that does not come back
 /// byte for byte (another domain, another length, an unknown target kind or
@@ -64,7 +124,7 @@ fn domain() -> Vec<u8> {
 pub fn decode(bytes: &[u8]) -> Result<Request> {
     let invalid = || Error::bare(Code::InvalidRequest);
     let rest = bytes
-        .strip_prefix(domain().as_slice())
+        .strip_prefix(request_domain().as_slice())
         .ok_or_else(invalid)?;
     if rest.len() != BODY {
         return Err(invalid());
@@ -111,19 +171,6 @@ pub fn decode(bytes: &[u8]) -> Result<Request> {
         return Err(invalid());
     }
     Ok(request)
-}
-
-/// Whether `signature` is `key`'s claim proof for exactly `request`.
-/// A malformed signature and a wrong key refuse alike, as `Forbidden`.
-pub fn verify(key: &DevicePublicKey, request: &Request, signature: &[u8]) -> Result<()> {
-    let bytes: [u8; 64] = signature
-        .try_into()
-        .map_err(|_| Error::bare(Code::Forbidden))?;
-    if key.verify_message(&message(request), SignatureBytes::from_bytes(bytes)) {
-        Ok(())
-    } else {
-        Err(Error::bare(Code::Forbidden))
-    }
 }
 
 #[cfg(test)]

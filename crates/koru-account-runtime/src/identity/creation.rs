@@ -144,6 +144,42 @@ impl SqliteTrustRepository {
     }
 }
 
+impl SqliteTrustRepository {
+    /// The creation seal this device's **current** identity issued for
+    /// `workspace`, if there is one: the retained row for that workspace, its
+    /// seal verifying, covering exactly the retained request bytes and that
+    /// row's ids. `None` for a workspace this identity never sealed: created
+    /// before creation custody, in an unsealed mode, by another device, or
+    /// sealed by an identity since reset. Read only; no schema change.
+    pub fn issued_workspace_seal(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Option<Seal>, DeviceError> {
+        let current = issuer(&self.connection)?;
+        let row: Option<(Vec<u8>, Vec<u8>, String, String)> = self
+            .connection
+            .query_row(
+                "SELECT request_bytes, seal_json, workspace_id, manifest_id
+                 FROM workspace_creation_issuance WHERE workspace_id = ?1",
+                [workspace.to_storage()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(db_error)?;
+        Ok(row.and_then(|(request, seal, workspace_id, manifest)| {
+            let seal: Seal = serde_json::from_slice(&seal).ok()?;
+            seal.verify().ok()?;
+            let allocation = &seal.allocation;
+            (allocation.issuer == current
+                && allocation.workspace == workspace
+                && allocation.request_digest == *blake3::hash(&request).as_bytes()
+                && allocation.workspace.to_storage() == workspace_id
+                && allocation.manifest.to_storage() == manifest)
+                .then_some(seal)
+        }))
+    }
+}
+
 fn welcome_creation(
     current: &DeviceIdentity,
     request: &[u8],

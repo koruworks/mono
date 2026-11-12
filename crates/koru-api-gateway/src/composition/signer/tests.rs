@@ -23,7 +23,7 @@ use koru_store_api::signer::{SigningError, SigningRefusal};
 use koru_store_core::admission::{Digest, Invitation, Mode, Request as AdmissionRequest, Target};
 use koru_store_core::collaboration::{
     Action, ActivationBasis, ActivationEvidence, Appearance, BindingEvidenceId, FactBody,
-    Generation, GenesisBody, SignedFact, SignedGenesis,
+    Generation, GenesisBody, Role, SignedFact, SignedGenesis,
 };
 use koru_store_core::creation::{
     Allocation, Intent, PublicationAuthority, Request, Retry, Seal, WorkspaceFields,
@@ -143,6 +143,33 @@ impl Anchors for Facts {
             .wait_timeout_while(held, BOUND, |held| *held)
             .unwrap();
         Ok(self.published.lock().unwrap().get(&profile).copied())
+    }
+    /// The journal's own answer: the seal it issued for this workspace.
+    fn sealed(
+        &self,
+        workspace: WorkspaceId,
+    ) -> std::result::Result<bool, koru_network_bridge::wire::signer::Refusal> {
+        Ok(self
+            .journal
+            .repository
+            .lock()
+            .unwrap()
+            .issued_workspace_seal(workspace)
+            .unwrap()
+            .is_some())
+    }
+    fn while_published(
+        &self,
+        profile: ProfileId,
+        evidence: BindingEvidenceId,
+        sign: &mut dyn FnMut() -> [u8; 64],
+    ) -> std::result::Result<[u8; 64], koru_network_bridge::wire::signer::Refusal> {
+        let published = self.published.lock().unwrap();
+        if published.get(&profile) == Some(&evidence) {
+            Ok(sign())
+        } else {
+            Err(koru_network_bridge::wire::signer::Refusal::NotAnchored)
+        }
     }
 }
 
@@ -674,26 +701,31 @@ async fn the_wait_holds_neither_the_store_nor_the_fence() {
     joint.bind(&[owner]);
     let actor = joint.actor(owner);
     let workspace = joint.sealed_workspace(owner).await;
-    let fact = FactBody {
-        workspace,
+    let body = GenesisBody {
+        basis: ActivationBasis {
+            workspace,
+            authority_id: [4; 32],
+            actor: actor.clone(),
+        },
+        request_id: [5; 16],
+        manifest: DocumentId::new(),
         governance: DocumentId::new(),
-        genesis: koru_store_core::collaboration::FactId([1; 32]),
-        actor: actor.clone(),
-        issuer_generation: Generation::Initial,
-        dependencies: Default::default(),
-        action: Action::SetAppearance(Appearance {
-            name: "Renamed".into(),
+        manifest_version: vec![],
+        appearance: Appearance {
+            name: "Shared".into(),
             icon: None,
             color: None,
-        }),
+        },
+        initial_attachments: None,
+        invitations: None,
     };
     let state = Arc::clone(&joint.state);
     for revoke in [true, false] {
         let held = joint.hold();
         let pending = {
             let state = Arc::clone(&state);
-            let fact = fact.clone();
-            tokio::spawn(async move { state.sign_fact(fact).await })
+            let body = body.clone();
+            tokio::spawn(async move { state.sign_genesis(body).await })
         };
         within(joint.entered.recv()).await.unwrap();
         assert!(
@@ -739,18 +771,22 @@ async fn the_wait_holds_neither_the_store_nor_the_fence() {
 }
 
 /// Decisive tests 1 and 5 for the claim proof: signed for a current actor
-/// whose Profile is the claimant, over the request's canonical bytes; it
-/// verifies with the claim-proof check and the installed authority, and as
-/// neither a genesis nor a fact. A claimant that is not the actor, an actor
-/// this device does not speak for and a Conversation target refuse in the
-/// Store, before the Agent.
+/// whose Profile is the claimant, over the claim-proof message the Agent
+/// builds (the request's digest, the device, the binding, the inviter and
+/// the session); it verifies with the claim-proof check and the installed
+/// authority, for that inviter and session only, and as neither a genesis
+/// nor a fact. A claimant that is not the actor, an actor this device does
+/// not speak for, a Conversation target and an all-zero session refuse in
+/// the Store, before the Agent. A binding withdrawn while the Agent works
+/// refuses the proof after the wait.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claim_proof_is_signed_and_verifies_only_as_a_claim_proof() {
-    let joint = Joint::new().await;
+    let mut joint = Joint::new().await;
     let owner = joint.profile("Owner");
     joint.bind(&[owner]);
     let actor = joint.actor(owner);
     let workspace = WorkspaceId::new();
+    let (inviter, session) = ([81; 32], [82; 32]);
     let request = |claimant, target| AdmissionRequest {
         invitation: Invitation {
             target,
@@ -764,36 +800,47 @@ async fn a_claim_proof_is_signed_and_verifies_only_as_a_claim_proof() {
         effect: Digest([3; 32]),
     };
     let claim = request(owner, Target::Workspace(workspace));
-    let proof = within(joint.state.sign_claim_proof(&claim, &actor))
-        .await
-        .unwrap();
-    assert_eq!(joint.uses(), 1);
-    claim_proof::verify(
-        &DevicePublicKey::from_bytes(joint.journal.identity().public_key),
-        &claim,
-        &proof,
+    let proof = within(
+        joint
+            .state
+            .sign_claim_proof(&claim, &actor, inviter, session),
     )
+    .await
     .unwrap();
+    assert_eq!(joint.uses(), 1);
+    let public = DevicePublicKey::from_bytes(joint.journal.identity().public_key);
+    claim_proof::verify(&public, &claim, &actor, &inviter, &session, &proof).unwrap();
+    assert!(claim_proof::verify(&public, &claim, &actor, &[83; 32], &session, &proof).is_err());
+    assert!(claim_proof::verify(&public, &claim, &actor, &inviter, &[83; 32], &proof).is_err());
     joint
         .authority()
-        .verify_history(workspace, &actor, &claim.canonical(), &proof)
+        .verify_history(
+            workspace,
+            &actor,
+            &claim_proof::message(&claim, &actor, &inviter, &session).unwrap(),
+            &proof,
+        )
         .unwrap();
-    assert!(
-        !verifies(&claim.digest().0, &proof),
-        "a proof over the bare digest"
-    );
+    for other in [claim.canonical(), claim.digest().0.to_vec()] {
+        assert!(
+            !verifies(&other, &proof),
+            "the proof verified as an older form"
+        );
+    }
 
     let unbound = joint.actor(ProfileId::new());
-    for (what, claim, acting) in [
+    for (what, claim, acting, session) in [
         (
             "another claimant",
             request(ProfileId::new(), Target::Workspace(workspace)),
             &actor,
+            session,
         ),
         (
             "an actor not spoken for",
             request(unbound.profile, Target::Workspace(workspace)),
             &unbound,
+            session,
         ),
         (
             "a Conversation target",
@@ -802,17 +849,208 @@ async fn a_claim_proof_is_signed_and_verifies_only_as_a_claim_proof() {
                 Target::Conversation(koru_store_core::ids::ConversationId::new()),
             ),
             &actor,
+            session,
+        ),
+        (
+            "an all-zero session binding",
+            request(owner, Target::Workspace(workspace)),
+            &actor,
+            [0; 32],
         ),
     ] {
         assert!(
             matches!(
-                within(joint.state.sign_claim_proof(&claim, acting)).await,
+                within(
+                    joint
+                        .state
+                        .sign_claim_proof(&claim, acting, inviter, session)
+                )
+                .await,
                 Err(SigningError::Store(_))
             ),
             "{what}"
         );
     }
     assert_eq!(joint.uses(), 1);
+
+    // Withdrawn here while the Agent works: the proof does not leave.
+    let held = joint.hold();
+    let pending = {
+        let state = Arc::clone(&joint.state);
+        let claim = claim.clone();
+        let actor = actor.clone();
+        tokio::spawn(async move {
+            state
+                .sign_claim_proof(&claim, &actor, inviter, session)
+                .await
+        })
+    };
+    within(joint.entered.recv()).await.unwrap();
+    let local = joint.local.clone();
+    let (session_id, device, sequence) = (joint.session, joint.journal.device, joint.next());
+    within(tokio::task::spawn_blocking(move || {
+        local.bindings_replaced(&LocalBindingsSnapshot {
+            session_id,
+            sequence,
+            local_device: device,
+            bindings: vec![],
+        });
+    }))
+    .await
+    .unwrap();
+    drop(held);
+    assert_eq!(
+        refused(within(pending).await.unwrap()),
+        Code::Forbidden,
+        "a claim proof left after its binding was withdrawn"
+    );
+}
+
+/// Review round F3: a fact the Store's own projection would not apply is
+/// never signed. A Viewer's Grant of Owner, a fact naming a genesis the
+/// workspace does not have, one waiting on a dependency that does not
+/// exist, and a fact for a workspace that is not shared all refuse in the
+/// Store, before the Agent; nothing is written; and a fact the projection
+/// does apply is signed and commits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fact_the_store_would_not_apply_is_never_signed() {
+    let joint = Joint::new().await;
+    let owner = joint.profile("Owner");
+    let viewer = joint.profile("Viewer");
+    let third = ProfileId::new();
+    joint.bind(&[owner, viewer]);
+    let owner_actor = joint.actor(owner);
+    let viewer_actor = joint.actor(viewer);
+    let workspace = joint.sealed_workspace(owner).await;
+    let (preparation, body) = joint.prepare(workspace, &owner_actor);
+    let genesis = within(joint.state.sign_genesis(body)).await.unwrap();
+    let receipt = joint.commit(preparation, genesis).unwrap();
+    let authority = joint.authority();
+    let fact =
+        |actor: &koru_store_core::collaboration::Actor,
+         issuer_generation,
+         dependencies: std::collections::BTreeSet<koru_store_core::collaboration::FactId>,
+         action| FactBody {
+            workspace,
+            governance: receipt.genesis.body.governance,
+            genesis: receipt.genesis_id,
+            actor: actor.clone(),
+            issuer_generation,
+            dependencies,
+            action,
+        };
+    // The Owner grants the second Profile Viewer: applied.
+    let grant = fact(
+        &owner_actor,
+        Generation::Initial,
+        Default::default(),
+        Action::Grant {
+            target: viewer,
+            expected: None,
+            role: Role::Viewer,
+        },
+    );
+    let signed = within(joint.state.sign_fact(grant)).await.unwrap();
+    let grant_id = signed.id().unwrap();
+    joint
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .apply_governance_fact(&signed, authority.as_ref(), at())
+        .unwrap();
+    let uses = joint.uses();
+    let members = |joint: &Joint| {
+        joint
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .shared_governance_projection(workspace, authority.as_ref())
+            .unwrap()
+            .members
+    };
+    let before = members(&joint);
+
+    let unshared = joint.sealed_workspace(owner).await;
+    let mut wrong_genesis = fact(
+        &owner_actor,
+        Generation::Initial,
+        Default::default(),
+        Action::SetAppearance(Appearance {
+            name: "Renamed".into(),
+            icon: None,
+            color: None,
+        }),
+    );
+    wrong_genesis.genesis = koru_store_core::collaboration::FactId([7; 32]);
+    let mut not_shared = wrong_genesis.clone();
+    not_shared.workspace = unshared;
+    not_shared.genesis = receipt.genesis_id;
+    for (what, body) in [
+        (
+            "a Viewer granting Owner",
+            fact(
+                &viewer_actor,
+                Generation::Granted(grant_id),
+                [grant_id].into(),
+                Action::Grant {
+                    target: third,
+                    expected: None,
+                    role: Role::Owner,
+                },
+            ),
+        ),
+        ("another genesis", wrong_genesis),
+        (
+            "a missing dependency",
+            fact(
+                &owner_actor,
+                Generation::Initial,
+                [koru_store_core::collaboration::FactId([9; 32])].into(),
+                Action::SetAppearance(Appearance {
+                    name: "Renamed".into(),
+                    icon: None,
+                    color: None,
+                }),
+            ),
+        ),
+        ("a workspace that is not shared", not_shared),
+    ] {
+        assert!(
+            matches!(
+                within(joint.state.sign_fact(body)).await,
+                Err(SigningError::Store(_))
+            ),
+            "{what} was signed"
+        );
+    }
+    assert_eq!(
+        joint.uses(),
+        uses,
+        "a fact the Store would refuse reached the key"
+    );
+    assert_eq!(members(&joint), before, "the probe wrote something");
+
+    // The Owner's own rename applies, so it is signed and commits.
+    let rename = fact(
+        &owner_actor,
+        Generation::Initial,
+        [grant_id].into(),
+        Action::SetAppearance(Appearance {
+            name: "Renamed".into(),
+            icon: None,
+            color: None,
+        }),
+    );
+    let signed = within(joint.state.sign_fact(rename)).await.unwrap();
+    joint
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .apply_governance_fact(&signed, authority.as_ref(), at())
+        .unwrap();
 }
 
 /// What reaches the Store when the Agent itself refuses: the typed refusal,
@@ -825,21 +1063,26 @@ async fn the_agents_refusal_reaches_the_store_typed() {
     joint.bind(&[owner]);
     let actor = joint.actor(owner);
     joint.facts.published.lock().unwrap().clear();
-    let fact = FactBody {
-        workspace: WorkspaceId::new(),
-        governance: DocumentId::new(),
-        genesis: koru_store_core::collaboration::FactId([1; 32]),
-        actor,
-        issuer_generation: Generation::Initial,
-        dependencies: Default::default(),
-        action: Action::SetAppearance(Appearance {
-            name: "Renamed".into(),
-            icon: None,
-            color: None,
-        }),
+    let claim = AdmissionRequest {
+        invitation: Invitation {
+            target: Target::Workspace(WorkspaceId::new()),
+            instance: AdmissionInvitationId::new(),
+            mode: Mode::Open,
+            policy: Digest([1; 32]),
+            digest: Digest([2; 32]),
+            expires_at_ms: 1_800_000_000_000,
+        },
+        claimant: owner,
+        effect: Digest([3; 32]),
     };
     assert_eq!(
-        within(joint.state.sign_fact(fact)).await.unwrap_err(),
+        within(
+            joint
+                .state
+                .sign_claim_proof(&claim, &actor, [1; 32], [2; 32])
+        )
+        .await
+        .unwrap_err(),
         SigningError::Refused(SigningRefusal::NotAnchored)
     );
     assert_eq!(joint.uses(), 0);

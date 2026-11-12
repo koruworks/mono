@@ -14,7 +14,7 @@ use koru_store_core::collaboration::Actor;
 pub(super) struct BridgeSigner(pub(super) Link);
 
 impl RecordSigner for BridgeSigner {
-    fn sign(&self, purpose: SigningPurpose, actor: Actor, message: Vec<u8>) -> SignerFuture<'_> {
+    fn sign(&self, purpose: SigningPurpose, actor: Actor, input: Vec<u8>) -> SignerFuture<'_> {
         Box::pin(async move {
             let purpose = match purpose {
                 SigningPurpose::Genesis => Purpose::Genesis,
@@ -22,7 +22,7 @@ impl RecordSigner for BridgeSigner {
                 SigningPurpose::ClaimProof => Purpose::ClaimProof,
             };
             self.0
-                .sign_record(purpose, &actor, &message)
+                .sign_record(purpose, &actor, &input)
                 .await
                 .map_err(error)
         })
@@ -42,6 +42,7 @@ fn error(error: SignError) -> SigningError {
             Refusal::NotThisDevice => SigningRefusal::NotThisDevice,
             Refusal::NotAnchored => SigningRefusal::NotAnchored,
             Refusal::BindingMismatch => SigningRefusal::BindingMismatch,
+            Refusal::NotSealedHere => SigningRefusal::NotSealedHere,
         }),
         SignError::Busy => SigningError::Busy,
         SignError::TimedOut => SigningError::TimedOut,

@@ -114,11 +114,26 @@ fn request(claimant: ProfileId, target: Target) -> AdmissionRequest {
     }
 }
 
+const INVITER: [u8; 32] = [41; 32];
+const SESSION: [u8; 32] = [42; 32];
+
+/// A claim's input: the request's canonical bytes, the inviter's endpoint
+/// id and the session binding.
+fn claim_input(request: &AdmissionRequest, inviter: [u8; 32], session: [u8; 32]) -> Vec<u8> {
+    [request.canonical().as_slice(), &inviter, &session].concat()
+}
+
 fn claim(actor: &Actor) -> Vec<u8> {
-    claim_proof::message(&request(
-        actor.profile,
-        Target::Workspace(WorkspaceId::new()),
-    ))
+    claim_input(
+        &request(actor.profile, Target::Workspace(WorkspaceId::new())),
+        INVITER,
+        SESSION,
+    )
+}
+
+/// The bytes the Agent signs for `input`.
+fn signed(purpose: Purpose, actor: &Actor, input: &[u8]) -> Vec<u8> {
+    check_input(purpose, actor, input).unwrap().message
 }
 
 fn verifies(message: &[u8], signature: &[u8; 64]) -> bool {
@@ -144,11 +159,16 @@ impl RecordKey for CountingKey {
     }
 }
 
-/// Scripted Agent facts. `gate` holds every decision inside `published`
-/// until released; `entered` reports each decision that reached it.
+/// Scripted Agent facts. `held` keeps every decision inside `published`,
+/// after it read the set and before it answers, until released; `entered`
+/// reports each decision that reached it. A workspace in `unsealed` has no
+/// creation seal from this device.
 struct Facts {
     identity: Mutex<std::result::Result<DeviceIdentity, Refusal>>,
     published: Mutex<BTreeMap<ProfileId, BindingEvidenceId>>,
+    unsealed: Mutex<BTreeSet<WorkspaceId>>,
+    /// Decisions for these Profiles are held too, whatever `held` says.
+    held_profiles: Mutex<BTreeSet<ProfileId>>,
     asked: AtomicUsize,
     held: Mutex<bool>,
     changed: Condvar,
@@ -162,6 +182,18 @@ impl Facts {
     }
     fn release(&self) {
         *self.held.lock().unwrap() = false;
+        self.held_profiles.lock().unwrap().clear();
+        self.changed.notify_all();
+    }
+    /// Hold only `profile`'s decisions, until the guard drops.
+    fn hold_profile(self: &Arc<Self>, profile: ProfileId) -> Held {
+        self.held_profiles.lock().unwrap().insert(profile);
+        Held(Arc::clone(self))
+    }
+    /// Let `profile`'s decisions go, keeping every other hold.
+    fn release_profile(&self, profile: ProfileId) {
+        let _held = self.held.lock().unwrap();
+        self.held_profiles.lock().unwrap().remove(&profile);
         self.changed.notify_all();
     }
     fn publish(&self, profile: ProfileId, evidence: BindingEvidenceId) {
@@ -189,15 +221,36 @@ impl Anchors for Facts {
         profile: ProfileId,
     ) -> std::result::Result<Option<BindingEvidenceId>, Refusal> {
         self.asked.fetch_add(1, Ordering::SeqCst);
+        // Read first, as the Agent does before its slow trust-view read; a
+        // withdrawal while held is then seen only by `while_published`.
+        let answer = self.published.lock().unwrap().get(&profile).copied();
         if let Some(entered) = self.entered.lock().unwrap().as_ref() {
             let _ = entered.send(());
         }
         let held = self.held.lock().unwrap();
         let _released = self
             .changed
-            .wait_timeout_while(held, BOUND, |held| *held)
+            .wait_timeout_while(held, BOUND, |held| {
+                *held || self.held_profiles.lock().unwrap().contains(&profile)
+            })
             .unwrap();
-        Ok(self.published.lock().unwrap().get(&profile).copied())
+        Ok(answer)
+    }
+    fn sealed(&self, workspace: WorkspaceId) -> std::result::Result<bool, Refusal> {
+        Ok(!self.unsealed.lock().unwrap().contains(&workspace))
+    }
+    fn while_published(
+        &self,
+        profile: ProfileId,
+        evidence: BindingEvidenceId,
+        sign: &mut dyn FnMut() -> [u8; 64],
+    ) -> std::result::Result<[u8; 64], Refusal> {
+        let published = self.published.lock().unwrap();
+        if published.get(&profile) == Some(&evidence) {
+            Ok(sign())
+        } else {
+            Err(Refusal::NotAnchored)
+        }
     }
 }
 
@@ -214,6 +267,8 @@ impl Fixture {
         let facts = Arc::new(Facts {
             identity: Mutex::new(Ok(identity())),
             published: Mutex::new(BTreeMap::new()),
+            unsealed: Mutex::new(BTreeSet::new()),
+            held_profiles: Mutex::new(BTreeSet::new()),
             asked: AtomicUsize::new(0),
             held: Mutex::new(false),
             changed: Condvar::new(),
@@ -304,49 +359,63 @@ async fn each_purpose_signs_its_own_input_and_nothing_crosses() {
             (Purpose::Fact, fact(&actor)),
             (Purpose::ClaimProof, claim(&actor)),
         ];
+        let messages: Vec<Vec<u8>> = inputs
+            .iter()
+            .map(|(purpose, input)| signed(*purpose, &actor, input))
+            .collect();
+        // A genesis and a fact are signed as given; a claim's signed bytes
+        // are built by the Agent.
+        assert_eq!(messages[0], inputs[0].1);
+        assert_eq!(messages[1], inputs[1].1);
+        assert!(messages[2].starts_with(claim_proof::DOMAIN));
         let mut signatures = Vec::new();
-        for (purpose, message) in &inputs {
+        for ((purpose, input), message) in inputs.iter().zip(&messages) {
             let before = fixture.uses();
-            let signature = gateway
-                .sign_record(*purpose, &actor, message)
-                .await
-                .unwrap();
+            let signature = gateway.sign_record(*purpose, &actor, input).await.unwrap();
             assert_eq!(fixture.uses(), before + 1);
             assert!(verifies(message, &signature), "{purpose:?} did not verify");
             for other in Purpose::ALL.into_iter().filter(|other| other != purpose) {
                 assert_eq!(
-                    gateway.sign_record(other, &actor, message).await,
+                    gateway.sign_record(other, &actor, input).await,
                     Err(SignError::Refused(Refusal::WrongPurpose)),
-                    "{purpose:?} bytes requested as {other:?}"
+                    "{purpose:?} input requested as {other:?}"
                 );
             }
             assert_eq!(fixture.uses(), before + 1, "a refusal used the key");
             signatures.push(signature);
         }
         for (index, signature) in signatures.iter().enumerate() {
-            for (other, (purpose, message)) in inputs.iter().enumerate() {
+            for (other, message) in messages.iter().enumerate() {
                 if other != index {
                     assert!(
                         !verifies(message, signature),
-                        "the {:?} signature verified as {purpose:?}",
-                        inputs[index].0
+                        "the {:?} signature verified as {:?}",
+                        inputs[index].0,
+                        inputs[other].0
                     );
                 }
             }
         }
-        // The claim proof is the admission request's own encoding, and the
-        // claim-proof verifier accepts exactly it.
-        let request = claim_proof::decode(&inputs[2].1).unwrap();
+        // The claim-proof verifier accepts exactly the claim's signature,
+        // for its request, actor, inviter and session.
+        let request = claim_proof::decode(&inputs[2].1[..claim_proof::request_len()]).unwrap();
+        let public = DevicePublicKey::from_bytes(identity().public_key);
         claim_proof::verify(
-            &DevicePublicKey::from_bytes(identity().public_key),
+            &public,
             &request,
+            &actor,
+            &INVITER,
+            &SESSION,
             &signatures[2],
         )
         .unwrap();
         assert!(
             claim_proof::verify(
-                &DevicePublicKey::from_bytes(identity().public_key),
+                &public,
                 &request,
+                &actor,
+                &INVITER,
+                &SESSION,
                 &signatures[0]
             )
             .is_err()
@@ -374,11 +443,36 @@ async fn structural_refusals_never_reach_the_key() {
 
         let mut retagged = b"koru:workspace-governance:genesis:v3\0".to_vec();
         retagged.extend_from_slice(&genesis[genesis.iter().position(|b| *b == 0).unwrap() + 1..]);
-        let conversation = claim_proof::message(&request(
-            profile,
-            Target::Conversation(ConversationId::new()),
-        ));
+        let conversation = claim_input(
+            &request(profile, Target::Conversation(ConversationId::new())),
+            INVITER,
+            SESSION,
+        );
+        let workspace_claim = request(profile, Target::Workspace(WorkspaceId::new()));
+        let no_session = claim_input(&workspace_claim, INVITER, [0; 32]);
+        let built = signed(Purpose::ClaimProof, &actor, &claim);
         let mut cases: Vec<(&str, Purpose, &Actor, Vec<u8>, Refusal)> = vec![
+            (
+                "an all-zero session binding",
+                Purpose::ClaimProof,
+                &actor,
+                no_session,
+                Refusal::Malformed,
+            ),
+            (
+                "the request alone (the earlier form)",
+                Purpose::ClaimProof,
+                &actor,
+                workspace_claim.canonical(),
+                Refusal::Malformed,
+            ),
+            (
+                "a bare request digest",
+                Purpose::ClaimProof,
+                &actor,
+                workspace_claim.digest().0.to_vec(),
+                Refusal::Malformed,
+            ),
             (
                 "empty",
                 Purpose::Genesis,
@@ -490,7 +584,8 @@ async fn structural_refusals_never_reach_the_key() {
             .unwrap()
             .encode()
             .unwrap();
-        for other in [seal, endpoint, name, reference] {
+        // A claim-proof message is never itself an input.
+        for other in [seal, endpoint, name, reference, built] {
             for purpose in Purpose::ALL {
                 cases.push((
                     "another domain",
@@ -729,21 +824,31 @@ async fn the_agent_bound_is_shared_across_links() {
 }
 
 /// Decisive test 4: a reply that never comes ends the caller's wait at its
-/// deadline and frees its slot; when it does come, late, it is dropped — the
-/// Link stays open and the next request gets its own answer, not the late
-/// one. A reply naming a request nobody ever made is dropped the same way.
+/// deadline and frees its slot. When it does come, late, another request is
+/// still waiting — the late reply arrives first on the ordered Link — and it
+/// is dropped: the waiting request gets its own signature, not the late one,
+/// and the Link stays open. A reply naming a request nobody ever made is
+/// dropped the same way.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_reply_times_out_and_a_late_one_closes_nothing() {
     let mut fixture = Fixture::new();
-    let profile = ProfileId::new();
-    fixture.facts.publish(profile, origin(profile));
-    let actor = actor(profile);
+    let (late_profile, waiting_profile) = (ProfileId::new(), ProfileId::new());
+    fixture.facts.publish(late_profile, origin(late_profile));
+    fixture
+        .facts
+        .publish(waiting_profile, origin(waiting_profile));
+    let late_actor = actor(late_profile);
+    let waiting_actor = actor(waiting_profile);
     let (agent, gateway) = fixture.pair();
-    let held = fixture.facts.hold();
-    let late = genesis(&actor);
-    let waited =
-        within(gateway.sign_within(Purpose::Genesis, &actor, &late, Duration::from_millis(200)))
-            .await;
+    let held = fixture.facts.hold_profile(late_profile);
+    let late = genesis(&late_actor);
+    let waited = within(gateway.sign_within(
+        Purpose::Genesis,
+        &late_actor,
+        &late,
+        Duration::from_millis(200),
+    ))
+    .await;
     assert_eq!(waited, Err(SignError::TimedOut));
     assert_eq!(
         gateway.core.signer.in_flight(),
@@ -751,22 +856,37 @@ async fn a_lost_reply_times_out_and_a_late_one_closes_nothing() {
         "the timed-out slot leaked"
     );
     fixture.entered().await;
-    drop(held);
+
+    // A second request waits, held, while the late reply is answered.
+    let _waiting_held = fixture.facts.hold_profile(waiting_profile);
+    let message = fact(&waiting_actor);
+    let waiting = {
+        let gateway = gateway.clone();
+        let actor = waiting_actor.clone();
+        let message = message.clone();
+        tokio::spawn(async move { gateway.sign_record(Purpose::Fact, &actor, &message).await })
+    };
+    fixture.entered().await;
+    assert_eq!(gateway.core.signer.in_flight(), 1);
+    fixture.facts.release_profile(late_profile);
+    // The late reply arrives and is dropped while the other request waits.
     within(async {
-        while fixture.uses() < 1 {
+        while gateway.core.signer.dropped.load(Ordering::SeqCst) < 1 {
             tokio::task::yield_now().await;
         }
     })
     .await;
-    let message = fact(&actor);
-    let signature = within(gateway.sign_record(Purpose::Fact, &actor, &message))
-        .await
-        .unwrap();
+    assert_eq!(fixture.uses(), 1);
+    assert_eq!(gateway.core.signer.in_flight(), 1);
+    fixture.facts.release_profile(waiting_profile);
+    let signature = within(waiting).await.unwrap().unwrap();
     assert!(
         verifies(&message, &signature),
-        "a later request got the late reply"
+        "the waiting request was handed the late reply"
     );
     assert!(!verifies(&late, &signature));
+    drop(held);
+    let actor = waiting_actor;
     dispatch(
         &gateway.core,
         WireFrame {
@@ -976,4 +1096,127 @@ async fn signing_and_creation_never_wait_on_each_other() {
     for context in contexts {
         within(context).await.unwrap().unwrap();
     }
+}
+
+// ----------------------------------------------------------------------------
+// Review round: the Agent's own bounds and guards.
+
+/// The reviewer's attack, as fixed: a peer that floods the Agent with signer
+/// requests and never reads its replies (here, 20,000 refused at once for an
+/// unknown purpose) does not grow the Agent's tasks without bound: each
+/// request holds one of `REPLY_PLACES` until its reply is in the control
+/// lane, and a request finding none closes the Link, which aborts the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unread_flood_of_signer_requests_closes_the_link_with_bounded_tasks() {
+    use tokio::io::AsyncWriteExt as _;
+    let fixture = Fixture::new();
+    let (mut raw, agent_end) = tokio::io::duplex(4096);
+    let agent = Link::attach_with_services(
+        agent_end,
+        Side::Agent,
+        None,
+        None,
+        Some(fixture.handle.clone()),
+    )
+    .unwrap();
+    let actor = actor(ProfileId::new());
+    // Purpose 9: answered at once with UnknownPurpose, no decision, no permit.
+    let body = frame_body(9, &actor, b"x");
+    const FLOOD: u64 = 20_000;
+    let mut most_waiting = 0;
+    for id in 1..=FLOOD {
+        let mut header = [0u8; HEADER_LEN];
+        header[..4].copy_from_slice(&MAGIC);
+        header[4] = WIRE_VERSION;
+        header[5] = Kind::SignerRequest as u8;
+        header[6..14].copy_from_slice(&id.to_le_bytes());
+        header[14..].copy_from_slice(&(body.len() as u32).to_le_bytes());
+        let written = within(async {
+            raw.write_all(&header).await?;
+            raw.write_all(&body).await
+        })
+        .await;
+        most_waiting = most_waiting.max(agent.core.signer.places.taken());
+        if written.is_err() || agent.is_closed() {
+            break;
+        }
+    }
+    within(async {
+        while !agent.is_closed() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(
+        most_waiting <= REPLY_PLACES,
+        "{most_waiting} replies waited for room"
+    );
+    let tasks = agent.core.tasks.lock().unwrap().len();
+    assert!(
+        tasks < 1_000,
+        "the Agent holds {tasks} tasks for {FLOOD} unread signer refusals"
+    );
+}
+
+/// The Agent signs a genesis only for a workspace its creation journal
+/// sealed: another workspace refuses as `NotSealedHere`, before the key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_genesis_for_a_workspace_this_device_never_sealed_refuses() {
+    let fixture = Fixture::new();
+    let profile = ProfileId::new();
+    fixture.facts.publish(profile, origin(profile));
+    let actor = actor(profile);
+    let (_agent, gateway) = fixture.pair();
+    let input = genesis(&actor);
+    let workspace = check_input(Purpose::Genesis, &actor, &input)
+        .unwrap()
+        .genesis_workspace
+        .unwrap();
+    fixture.facts.unsealed.lock().unwrap().insert(workspace);
+    assert_eq!(
+        within(gateway.sign_record(Purpose::Genesis, &actor, &input)).await,
+        Err(SignError::Refused(Refusal::NotSealedHere))
+    );
+    assert_eq!(fixture.uses(), 0, "an unsealed genesis reached the key");
+    // A fact or a claim for that workspace is not a genesis, and is not
+    // asked about seals.
+    within(gateway.sign_record(Purpose::Fact, &actor, &fact(&actor)))
+        .await
+        .unwrap();
+    fixture.facts.unsealed.lock().unwrap().clear();
+    within(gateway.sign_record(Purpose::Genesis, &actor, &input))
+        .await
+        .unwrap();
+    assert_eq!(fixture.uses(), 2);
+}
+
+/// A binding withdrawn after the decision read it and before the signature
+/// stops the signature: the key is used only under the Agent's guard, after
+/// checking the published set again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawal_during_the_decision_stops_the_signature() {
+    let mut fixture = Fixture::new();
+    let profile = ProfileId::new();
+    fixture.facts.publish(profile, origin(profile));
+    let actor = actor(profile);
+    let (_agent, gateway) = fixture.pair();
+    let held = fixture.facts.hold();
+    let pending = {
+        let gateway = gateway.clone();
+        let actor = actor.clone();
+        tokio::spawn(async move {
+            gateway
+                .sign_record(Purpose::Fact, &actor, &fact(&actor))
+                .await
+        })
+    };
+    // The decision has read "published" and waits; now withdraw.
+    fixture.entered().await;
+    fixture.facts.withdraw(profile);
+    drop(held);
+    assert_eq!(
+        within(pending).await.unwrap(),
+        Err(SignError::Refused(Refusal::NotAnchored))
+    );
+    assert_eq!(fixture.uses(), 0, "a withdrawn binding was signed for");
 }

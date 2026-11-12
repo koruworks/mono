@@ -39,6 +39,7 @@
 //! control holds the remote back. A sender that exceeds its credit is a
 //! broken peer and loses that session only.
 use super::*;
+use std::sync::atomic::AtomicUsize;
 
 /// Chunks of at most [`DATA_CHUNK`] one collaborator session may have in
 /// flight across the bridge in each direction.
@@ -115,6 +116,13 @@ pub(super) struct State {
     /// applied.
     registered: AtomicBool,
     applied: Mutex<u64>,
+    /// Agent side: the task watching for the end of the registration this
+    /// Link holds, and the registration token it watches. A later listen
+    /// request for the same registration replaces it, so repeated requests
+    /// cannot pile up watchers.
+    watch: Mutex<Option<(u64, u64, tokio::task::AbortHandle)>>,
+    /// Agent side: listen requests being answered ([`LISTEN_PLACES`]).
+    pub(super) listening_places: Places,
 }
 
 impl State {
@@ -125,6 +133,8 @@ impl State {
             ended: tokio::sync::watch::channel(0).0,
             registered: AtomicBool::new(false),
             applied: Mutex::new(0),
+            watch: Mutex::new(None),
+            listening_places: Places::new(LISTEN_PLACES),
         }
     }
 }
@@ -143,6 +153,10 @@ pub(super) fn credited(protocol: &ProtocolToken) -> bool {
 /// Enqueue a control frame that must not be lost: at once if the lane has
 /// room, otherwise from a task of this Link that waits for room. The Link's
 /// close aborts such a task with everything else.
+///
+/// Unbounded by itself: a family whose frames a peer can provoke at will
+/// bounds them with [`Places`] and [`send_holding`] instead (the signer's
+/// replies, listen answers).
 pub(super) fn send_reliably(core: &Arc<Core>, frame: WireFrame) {
     match core.control.try_send(frame) {
         Ok(()) => {}
@@ -156,6 +170,75 @@ pub(super) fn send_reliably(core: &Arc<Core>, frame: WireFrame) {
         Err(mpsc::error::TrySendError::Closed(_)) => {}
     }
 }
+
+/// A fixed number of places for one family's requests that are being
+/// answered: taken when a request arrives, given back when its answer is in
+/// the control lane. An honest peer never holds more than its own bound;
+/// a peer that sends requests and never reads the answers runs out, and its
+/// Link closes, rather than the Agent growing one task per request.
+#[derive(Clone)]
+pub(super) struct Places {
+    taken: Arc<AtomicUsize>,
+    limit: usize,
+}
+
+impl Places {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            taken: Arc::new(AtomicUsize::new(0)),
+            limit,
+        }
+    }
+
+    /// A place, or `None` when all are taken.
+    pub(super) fn take(&self) -> Option<Place> {
+        if self.taken.fetch_add(1, Ordering::AcqRel) >= self.limit {
+            self.taken.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(Place(Arc::clone(&self.taken)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn taken(&self) -> usize {
+        self.taken.load(Ordering::SeqCst)
+    }
+}
+
+/// One taken place, given back when dropped.
+pub(super) struct Place(Arc<AtomicUsize>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// [`send_reliably`] for an answer that holds a [`Place`]: the place is
+/// given back once the frame is in the lane, so a frame waiting for room
+/// still counts.
+pub(super) fn send_holding(core: &Arc<Core>, frame: WireFrame, place: Place) {
+    match core.control.try_send(frame) {
+        Ok(()) => drop(place),
+        Err(mpsc::error::TrySendError::Full(frame)) => {
+            let sender = core.control.clone();
+            let task = core.runtime.spawn(async move {
+                let _place = place;
+                let _ = sender.send(frame).await;
+            });
+            register_task(core, task.abort_handle());
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {}
+    }
+}
+
+/// Requests one Link may have being answered for its collaborator
+/// registration. The Store sends one when a listener is made or dropped, but
+/// a caller that stops waiting leaves its request to be answered later, so
+/// abandoned requests can pile up while the owner is slow (the channel's own
+/// test leaves 64 of them); 128 bounds a peer that never reads at a fixed
+/// cost without refusing that.
+pub(super) const LISTEN_PLACES: usize = 128;
 
 /// Gateway side: send the request now, return the wait for its answer.
 pub(super) fn request(
@@ -279,7 +362,16 @@ pub(super) fn dispatch(
 /// taking of it happen under the guard `close` takes for writing, so a close
 /// either sees this registration (and withdraws it) or this request sees the
 /// close (and does nothing).
+///
+/// Each request holds one of [`LISTEN_PLACES`] until its answer is in the
+/// control lane; a peer with all of them taken is sending requests faster
+/// than it reads the answers, and loses the Link.
 fn listen(core: &Arc<Core>, egress: Option<&Arc<dyn NetworkEgress>>, body: ListenBody) {
+    let Some(place) = core.collaborator.listening_places.take() else {
+        tracing::warn!("bridge: collaborator listen requests are not being read; closing");
+        super::close(core);
+        return;
+    };
     let confirmation = {
         let _current = core
             .current
@@ -320,13 +412,14 @@ fn listen(core: &Arc<Core>, egress: Option<&Arc<dyn NetworkEgress>>, body: Liste
             sequence: body.sequence,
             listening: applied,
         }) {
-            send_reliably(
+            send_holding(
                 &reply_core,
                 WireFrame {
                     kind: Kind::CollaboratorListenReply,
                     session_id: body.sequence,
                     body: reply,
                 },
+                place,
             );
         }
         // Watch the registration this request made, and tell the gateway
@@ -334,21 +427,55 @@ fn listen(core: &Arc<Core>, egress: Option<&Arc<dyn NetworkEgress>>, body: Liste
         let (Some(egress), Some(token), true) = (watch_end, token, applied) else {
             return;
         };
+        watch_registration(&reply_core, egress, link_id, token, body.sequence);
+    });
+    register_task(core, task.abort_handle());
+}
+
+/// One watcher per registration: a listen request repeated for the same
+/// registration (the same token) replaces the watcher of a lower sequence
+/// and is ignored beside one of a higher sequence, so the end is reported
+/// once, under the highest sequence, which answers every earlier wait too.
+/// Without this every repeated request left a task waiting for the same end.
+fn watch_registration(
+    core: &Arc<Core>,
+    egress: Arc<dyn NetworkEgress>,
+    link_id: u64,
+    token: u64,
+    sequence: u64,
+) {
+    let mut slot = core
+        .collaborator
+        .watch
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some((watched, watched_sequence, _)) = slot.as_ref()
+        && *watched == token
+        && *watched_sequence > sequence
+    {
+        return;
+    }
+    let ended_core = Arc::clone(core);
+    let watcher = core.runtime.spawn(async move {
         egress.collaborator_registration_ended(link_id, token).await;
-        if let Ok(ended) = serde_json::to_vec(&EndedBody {
-            sequence: body.sequence,
-        }) {
+        if let Ok(ended) = serde_json::to_vec(&EndedBody { sequence }) {
             send_reliably(
-                &reply_core,
+                &ended_core,
                 WireFrame {
                     kind: Kind::CollaboratorEnded,
-                    session_id: body.sequence,
+                    session_id: sequence,
                     body: ended,
                 },
             );
         }
     });
-    register_task(core, task.abort_handle());
+    if let Some((watched, _, previous)) = slot.replace((token, sequence, watcher.abort_handle()))
+        && watched == token
+    {
+        previous.abort();
+    }
+    drop(slot);
+    register_task(core, watcher.abort_handle());
 }
 
 /// Credit for one route's pump, returned by the other side's consumer.

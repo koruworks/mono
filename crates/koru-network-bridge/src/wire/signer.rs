@@ -2,29 +2,33 @@
 
 //! The signer family (kinds 16 and 17): the Store obtains a signature made
 //! with this device's identity key, which only the Agent holds, over a
-//! membership record — a governance genesis, a governance fact, or an
-//! admission claim proof. Collaboration W2.
+//! membership record — a governance genesis, a governance fact, or a
+//! workspace claim proof. Collaboration W2.
 //!
 //! **The Agent decides what it signs; it is not a signing oracle.** For each
-//! purpose it accepts only bytes that are, structurally, that purpose's
-//! canonical signing input, as the record's own encoder writes it: the bytes
-//! are decoded and encoded again by `koru-store-core` (genesis, fact) or the
-//! admission code (claim proof), and anything that does not come back byte
-//! for byte refuses ([`check_input`]). The acting identity must be this
+//! purpose it accepts only input that is, structurally, that purpose's
+//! canonical form, as the record's own encoder writes it: the bytes are
+//! decoded and encoded again by `koru-store-core` (genesis, fact) or the
+//! admission code (the claim's request), and anything that does not come back
+//! byte for byte refuses ([`check_input`]). The acting identity must be this
 //! device, speaking for a Profile it anchors now, with exactly the binding
-//! evidence id it publishes for that Profile ([`Anchors`]). Every refusal is
-//! typed ([`Refusal`]) and is decided before the key is touched.
+//! evidence id it publishes for that Profile; a genesis must be for a
+//! workspace this device's creation journal sealed ([`Anchors`]). Every
+//! refusal is typed ([`Refusal`]) and is decided before the key is touched,
+//! and the signature is made under the Agent's own guard on what it publishes
+//! ([`Anchors::while_published`]), so a withdrawal that returned cannot be
+//! followed by a signature.
 //!
-//! | Purpose | Signed bytes (domain) |
-//! | --- | --- |
-//! | [`Purpose::Genesis`] | `SignedGenesis::signing_bytes` (`koru:workspace-governance:genesis:v1\0`, `v2`, `v3`) |
-//! | [`Purpose::Fact`] | `SignedFact::signing_bytes` (`koru:workspace-governance:fact:v1\0`) |
-//! | [`Purpose::ClaimProof`] | `admission::Request::canonical` (`koru:admission-request:v1\0`), Workspace targets only |
+//! | Purpose | Input in the request | Signed bytes (domain) |
+//! | --- | --- | --- |
+//! | [`Purpose::Genesis`] | the signed bytes | `SignedGenesis::signing_bytes` (`koru:workspace-governance:genesis:v1\0`, `v2`, `v3`) |
+//! | [`Purpose::Fact`] | the signed bytes | `SignedFact::signing_bytes` (`koru:workspace-governance:fact:v1\0`) |
+//! | [`Purpose::ClaimProof`] | `Request::canonical` ‖ inviter endpoint id (32) ‖ session binding (32) | `claim_proof::message`, built by the Agent (`koru:workspace-claim-proof:v1\0`) |
 //!
 //! **Frames.** Request (16, gateway to Agent), the frame id being the request
 //! id: one purpose byte (1 genesis, 2 fact, 3 claim proof), the acting
 //! identity (Profile 16 bytes, device 16, binding evidence id 32), then the
-//! message, 1 to [`MAX_MESSAGE`] bytes. Reply (17, Agent to gateway), same id:
+//! input, 1 to [`MAX_MESSAGE`] bytes. Reply (17, Agent to gateway), same id:
 //! `0` and the 64-byte signature, or `1` and one [`Refusal`] code byte.
 //!
 //! **Bounded and independent of creation.** The gateway keeps at most
@@ -37,20 +41,23 @@
 //! never being reused, never reaches a later request. A closed Link ends every
 //! wait with [`SignError::Closed`]. On the Agent, at most [`CAPACITY`]
 //! decisions run at a time across every Link of the process, each on a
-//! blocking task; a request beyond that is refused ([`Refusal::Busy`]), and
-//! replies are sent reliably (never dropped for a full lane).
+//! blocking task; a request beyond that is refused ([`Refusal::Busy`]).
+//! Replies are never dropped for a full lane, and each request holds one of
+//! [`REPLY_PLACES`] per Link until its reply is in the lane: a peer that
+//! sends requests and never reads its replies runs out and loses the Link,
+//! instead of growing the Agent's tasks without bound.
 //!
 //! A cancelled request's slot is freed before the Agent answers, unlike
 //! creation's: there is nothing durable to replay, the Agent's own bound
 //! keeps its work finite, and a signature nobody waits for is discarded.
 use super::*;
 use koru_device::collaboration::claim_proof;
-use koru_store_core::ProfileId;
 use koru_store_core::admission::Target;
 use koru_store_core::collaboration::{
     Actor, BindingEvidenceId, FactBody, GenesisBody, SignedFact, SignedGenesis,
 };
 use koru_store_core::profile_units::binding::DeviceIdentity;
+use koru_store_core::{ProfileId, WorkspaceId};
 
 /// Requests one Link may have in flight from the gateway, and decisions the
 /// Agent runs at once. Signing is rare — one genesis per first share, one
@@ -59,20 +66,24 @@ use koru_store_core::profile_units::binding::DeviceIdentity;
 /// caller, and the answer to either is a refusal, not a queue.
 pub const CAPACITY: usize = 4;
 
-/// How long the gateway waits for one answer. The work is a trust-view read
-/// and one Ed25519 signature. Ten seconds keeps a signing step well inside the
-/// 30-second deadline the desktop client puts on a Store request, with room
-/// for the preparation and commit around it (Q39's reasoning for creation).
+/// How long the gateway waits for one answer. The work is a trust-view read,
+/// a journal lookup and one Ed25519 signature. Ten seconds keeps a signing
+/// step well inside the 30-second deadline the desktop client puts on a Store
+/// request, with room for the preparation and commit around it (Q39's
+/// reasoning for creation).
 pub const DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The largest message accepted for signing. Below the control frame's 64 KiB
-/// so the request header fits and the Agent's own bound is real; a genesis or
-/// fact with two 4 KiB appearance tokens in their worst JSON escaping fits.
+/// The largest input accepted. Below the control frame's 64 KiB so the
+/// request header fits and the Agent's own bound is real; a genesis or fact
+/// with two 4 KiB appearance tokens in their worst JSON escaping fits.
 pub const MAX_MESSAGE: usize = 60 * 1024;
 
 const HEADER: usize = 1 + 16 + 16 + 32;
 const SIGNED: u8 = 0;
 const REFUSED: u8 = 1;
+/// A claim's input after the canonical request: inviter endpoint id, session
+/// binding.
+const EXCHANGE: usize = 32 + 32;
 
 /// What a signature is for. Each has exactly one canonical signing input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,13 +123,13 @@ pub enum Refusal {
     Unavailable,
     /// The Agent is already deciding [`CAPACITY`] requests.
     Busy,
-    /// The message is longer than [`MAX_MESSAGE`].
+    /// The input is longer than [`MAX_MESSAGE`].
     TooLarge,
     /// A purpose code this build does not know.
     UnknownPurpose,
-    /// Not the purpose's canonical signing input, nor any other purpose's.
+    /// Not the purpose's canonical input, nor any other purpose's.
     Malformed,
-    /// The canonical signing input of another purpose.
+    /// The canonical input of another purpose.
     WrongPurpose,
     /// The acting identity in the request is not the one the bytes name (for
     /// a claim proof: its Profile is not the claimant).
@@ -130,10 +141,13 @@ pub enum Refusal {
     NotAnchored,
     /// The Profile is anchored, with another binding evidence id.
     BindingMismatch,
+    /// A genesis for a workspace this device's creation journal never sealed
+    /// under its current identity.
+    NotSealedHere,
 }
 
 impl Refusal {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Unavailable,
         Self::Busy,
         Self::TooLarge,
@@ -144,6 +158,7 @@ impl Refusal {
         Self::NotThisDevice,
         Self::NotAnchored,
         Self::BindingMismatch,
+        Self::NotSealedHere,
     ];
 
     fn code(self) -> u8 {
@@ -158,6 +173,7 @@ impl Refusal {
             Self::NotThisDevice => 8,
             Self::NotAnchored => 9,
             Self::BindingMismatch => 10,
+            Self::NotSealedHere => 11,
         }
     }
 
@@ -188,11 +204,24 @@ pub trait Anchors: Send + Sync {
     /// This device's current identity: device id, signing key, endpoint.
     fn identity(&self) -> std::result::Result<DeviceIdentity, Refusal>;
     /// The binding evidence id this device publishes now for `profile`, if
-    /// it anchors that Profile now; `None` otherwise.
+    /// it anchors that Profile now; `None` otherwise. May read slowly.
     fn published(
         &self,
         profile: ProfileId,
     ) -> std::result::Result<Option<BindingEvidenceId>, Refusal>;
+    /// Whether this device's creation journal holds a creation seal its
+    /// current identity issued for `workspace`.
+    fn sealed(&self, workspace: WorkspaceId) -> std::result::Result<bool, Refusal>;
+    /// Run `sign` only if `profile` is still published with exactly
+    /// `evidence`, holding the guard every withdrawal takes exclusively, so
+    /// a withdrawal that has returned is never followed by a signature. Fast:
+    /// no read that can be slow happens under the guard.
+    fn while_published(
+        &self,
+        profile: ProfileId,
+        evidence: BindingEvidenceId,
+        sign: &mut dyn FnMut() -> [u8; 64],
+    ) -> std::result::Result<[u8; 64], Refusal>;
 }
 
 /// The identity key. A trait so a test can see whether it was used.
@@ -229,15 +258,15 @@ impl SignerHandle {
     }
 
     /// The whole decision, then the signature. Synchronous; the bridge runs
-    /// it only on a blocking task. The key is used last, and only when every
-    /// check passed.
+    /// it only on a blocking task. The key is used last, only when every
+    /// check passed, and under the Agent's publication guard.
     pub fn decide(
         &self,
         purpose: Purpose,
         actor: &Actor,
-        message: &[u8],
+        input: &[u8],
     ) -> std::result::Result<[u8; 64], Refusal> {
-        check_input(purpose, actor, message)?;
+        let checked = check_input(purpose, actor, input)?;
         let identity = self.anchors.identity()?;
         if identity.public_key != self.key.public_key() {
             return Err(Refusal::Unavailable);
@@ -245,79 +274,121 @@ impl SignerHandle {
         if actor.device != identity.device {
             return Err(Refusal::NotThisDevice);
         }
-        match self.anchors.published(actor.profile)? {
+        let evidence = match self.anchors.published(actor.profile)? {
             None => return Err(Refusal::NotAnchored),
             Some(evidence) if evidence != actor.binding => return Err(Refusal::BindingMismatch),
-            Some(_) => {}
+            Some(evidence) => evidence,
+        };
+        if let Some(workspace) = checked.genesis_workspace
+            && !self.anchors.sealed(workspace)?
+        {
+            return Err(Refusal::NotSealedHere);
         }
-        Ok(self.key.sign(message))
+        let key = &self.key;
+        let message = checked.message;
+        self.anchors
+            .while_published(actor.profile, evidence, &mut || key.sign(&message))
     }
 }
 
-/// The structural half of the decision, pure: `message` is exactly
-/// `purpose`'s canonical signing input, within [`MAX_MESSAGE`], and names
-/// `actor` as the acting identity. Bytes that are another purpose's input
-/// refuse as [`Refusal::WrongPurpose`]; no byte string is accepted under two
-/// purposes, because each parse is checked by encoding again, and the
-/// encoders' domains differ.
+/// What [`check_input`] found: the exact bytes to sign and, for a genesis,
+/// the workspace it activates.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub message: Vec<u8>,
+    pub genesis_workspace: Option<WorkspaceId>,
+}
+
+/// The structural half of the decision, pure: `input` is exactly `purpose`'s
+/// canonical input, within [`MAX_MESSAGE`], and names `actor` as the acting
+/// identity. Returns the bytes to sign: the input itself for a genesis or a
+/// fact, the claim-proof message the Agent builds for a claim. Input that is
+/// another purpose's refuses as [`Refusal::WrongPurpose`]; no input is
+/// accepted under two purposes, because each parse is checked by encoding
+/// again and the encoders' domains differ.
 pub fn check_input(
     purpose: Purpose,
     actor: &Actor,
-    message: &[u8],
-) -> std::result::Result<(), Refusal> {
-    if message.len() > MAX_MESSAGE {
+    input: &[u8],
+) -> std::result::Result<Checked, Refusal> {
+    if input.len() > MAX_MESSAGE {
         return Err(Refusal::TooLarge);
     }
-    let Some(parsed) = parse(purpose, message) else {
+    let Some(parsed) = parse(purpose, input) else {
         let other = Purpose::ALL
             .into_iter()
-            .any(|other| other != purpose && parse(other, message).is_some());
+            .any(|other| other != purpose && parse(other, input).is_some());
         return Err(if other {
             Refusal::WrongPurpose
         } else {
             Refusal::Malformed
         });
     };
-    let named = match parsed {
-        Parsed::Genesis(body) => body.basis.actor == *actor,
-        Parsed::Fact(body) => body.actor == *actor,
-        Parsed::Claim(request) => {
+    match parsed {
+        Parsed::Genesis(body) if body.basis.actor == *actor => Ok(Checked {
+            message: input.to_vec(),
+            genesis_workspace: Some(body.basis.workspace),
+        }),
+        Parsed::Fact(body) if body.actor == *actor => Ok(Checked {
+            message: input.to_vec(),
+            genesis_workspace: None,
+        }),
+        Parsed::Claim {
+            request,
+            inviter,
+            session,
+        } => {
             // Workspace admission is the only claim this device proves; a
             // Conversation claim has no adapter (workspace-admission brief).
-            if !matches!(request.invitation.target, Target::Workspace(_)) {
+            // An all-zero session binding is not a session.
+            if !matches!(request.invitation.target, Target::Workspace(_)) || session == [0; 32] {
                 return Err(Refusal::Malformed);
             }
-            request.claimant == actor.profile
+            if request.claimant != actor.profile {
+                return Err(Refusal::ActorMismatch);
+            }
+            let message = claim_proof::message(&request, actor, &inviter, &session)
+                .map_err(|_| Refusal::Malformed)?;
+            Ok(Checked {
+                message,
+                genesis_workspace: None,
+            })
         }
-    };
-    if named {
-        Ok(())
-    } else {
-        Err(Refusal::ActorMismatch)
+        Parsed::Genesis(_) | Parsed::Fact(_) => Err(Refusal::ActorMismatch),
     }
 }
 
 enum Parsed {
     Genesis(Box<GenesisBody>),
     Fact(Box<FactBody>),
-    Claim(Box<koru_store_core::admission::Request>),
+    Claim {
+        request: Box<koru_store_core::admission::Request>,
+        inviter: [u8; 32],
+        session: [u8; 32],
+    },
 }
 
-fn parse(purpose: Purpose, message: &[u8]) -> Option<Parsed> {
+fn parse(purpose: Purpose, input: &[u8]) -> Option<Parsed> {
     match purpose {
         Purpose::Genesis => {
-            let body: GenesisBody = serde_json::from_slice(json_after_domain(message)?).ok()?;
-            (SignedGenesis::signing_bytes(&body).ok()? == message)
+            let body: GenesisBody = serde_json::from_slice(json_after_domain(input)?).ok()?;
+            (SignedGenesis::signing_bytes(&body).ok()? == input)
                 .then(|| Parsed::Genesis(Box::new(body)))
         }
         Purpose::Fact => {
-            let body: FactBody = serde_json::from_slice(json_after_domain(message)?).ok()?;
-            (SignedFact::signing_bytes(&body).ok()? == message)
-                .then(|| Parsed::Fact(Box::new(body)))
+            let body: FactBody = serde_json::from_slice(json_after_domain(input)?).ok()?;
+            (SignedFact::signing_bytes(&body).ok()? == input).then(|| Parsed::Fact(Box::new(body)))
         }
-        Purpose::ClaimProof => claim_proof::decode(message)
-            .ok()
-            .map(|request| Parsed::Claim(Box::new(request))),
+        Purpose::ClaimProof => {
+            let split = input.len().checked_sub(EXCHANGE)?;
+            let (request, exchange) = input.split_at(split);
+            let request = claim_proof::decode(request).ok()?;
+            Some(Parsed::Claim {
+                request: Box::new(request),
+                inviter: exchange[..32].try_into().ok()?,
+                session: exchange[32..].try_into().ok()?,
+            })
+        }
     }
 }
 
@@ -341,6 +412,11 @@ pub(super) struct State {
     waiting: Mutex<Waiting>,
     /// Agent side: the signer this Link answers with, if any.
     handle: Option<Arc<SignerHandle>>,
+    /// Agent side: requests being answered ([`REPLY_PLACES`]).
+    pub(super) places: collaborator::Places,
+    /// Gateway side: replies that found nobody waiting, for the tests.
+    #[cfg(test)]
+    pub(super) dropped: std::sync::atomic::AtomicUsize,
 }
 
 impl State {
@@ -351,6 +427,9 @@ impl State {
                 calls: HashMap::new(),
             }),
             handle,
+            places: collaborator::Places::new(REPLY_PLACES),
+            #[cfg(test)]
+            dropped: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -397,9 +476,13 @@ impl Drop for PendingSign<'_> {
 }
 
 impl Link {
-    /// Ask the Agent to sign `message` for `purpose`, acting as `actor`.
-    /// Gateway side only. The answer is the Agent's: a signature, or why not.
-    /// The caller verifies the signature; the Link does not know the key.
+    /// Ask the Agent to sign for `purpose`, acting as `actor`. `message` is
+    /// the purpose's input (the module's table): the signed bytes for a
+    /// genesis or a fact; for a claim proof the request's canonical bytes,
+    /// the inviter's endpoint id and the session binding, from which the
+    /// Agent builds what it signs. Gateway side only. The answer is the
+    /// Agent's: a signature, or why not. The caller verifies the signature;
+    /// the Link does not know the key.
     pub async fn sign_record(&self, purpose: Purpose, actor: &Actor, message: &[u8]) -> Answer {
         self.sign_within(purpose, actor, message, DEADLINE).await
     }
@@ -487,20 +570,34 @@ pub(super) fn dispatch(
     }
 }
 
+/// Requests one Link may have being answered by the Agent, from arrival
+/// until the reply is in the control lane. The gateway keeps at most
+/// [`CAPACITY`] in flight, so an honest gateway never needs more than that;
+/// twice it leaves room for a caller that gave up and asked again.
+pub const REPLY_PLACES: usize = 2 * CAPACITY;
+
 /// Agent side. Never waits: a refusal that needs no decision is answered at
 /// once; a decision runs on a blocking task under the process-wide bound.
+/// Every request holds one of [`REPLY_PLACES`] until its reply is in the
+/// lane; a peer that has taken them all is not reading its replies, and the
+/// Link closes rather than the Agent growing a task per request.
 fn request(core: &Arc<Core>, frame: WireFrame) {
     let id = frame.session_id;
+    let Some(place) = core.signer.places.take() else {
+        tracing::warn!("bridge signer: replies are not being read; closing the Link");
+        close(core);
+        return;
+    };
     let Some(handle) = core.signer.handle.clone() else {
-        send_reply(core, id, Err(Refusal::Unavailable));
+        send_reply(core, id, Err(Refusal::Unavailable), place);
         return;
     };
     if frame.body.len() <= HEADER {
-        send_reply(core, id, Err(Refusal::Malformed));
+        send_reply(core, id, Err(Refusal::Malformed), place);
         return;
     }
     let Some(purpose) = Purpose::parse(frame.body[0]) else {
-        send_reply(core, id, Err(Refusal::UnknownPurpose));
+        send_reply(core, id, Err(Refusal::UnknownPurpose), place);
         return;
     };
     let field = |range: std::ops::Range<usize>| &frame.body[range];
@@ -509,13 +606,13 @@ fn request(core: &Arc<Core>, frame: WireFrame) {
         device: field(17..33).try_into().expect("sixteen bytes"),
         binding: BindingEvidenceId(field(33..65).try_into().expect("thirty-two bytes")),
     };
-    let message = frame.body[HEADER..].to_vec();
-    if message.len() > MAX_MESSAGE {
-        send_reply(core, id, Err(Refusal::TooLarge));
+    let input = frame.body[HEADER..].to_vec();
+    if input.len() > MAX_MESSAGE {
+        send_reply(core, id, Err(Refusal::TooLarge), place);
         return;
     }
     let Ok(permit) = handle.available.clone().try_acquire_owned() else {
-        send_reply(core, id, Err(Refusal::Busy));
+        send_reply(core, id, Err(Refusal::Busy), place);
         return;
     };
     let reply_core = Arc::clone(core);
@@ -524,29 +621,35 @@ fn request(core: &Arc<Core>, frame: WireFrame) {
         // task still holds the bound until the decision returns.
         let answer = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            handle.decide(purpose, &actor, &message)
+            handle.decide(purpose, &actor, &input)
         })
         .await
         .unwrap_or(Err(Refusal::Unavailable));
         if !reply_core.closed.load(Ordering::Acquire) {
-            send_reply(&reply_core, id, answer);
+            send_reply(&reply_core, id, answer, place);
         }
     });
     register_task(core, task.abort_handle());
 }
 
-fn send_reply(core: &Arc<Core>, id: u64, answer: std::result::Result<[u8; 64], Refusal>) {
+fn send_reply(
+    core: &Arc<Core>,
+    id: u64,
+    answer: std::result::Result<[u8; 64], Refusal>,
+    place: collaborator::Place,
+) {
     let body = match answer {
         Ok(signature) => [&[SIGNED][..], &signature].concat(),
         Err(refusal) => vec![REFUSED, refusal.code()],
     };
-    collaborator::send_reliably(
+    collaborator::send_holding(
         core,
         WireFrame {
             kind: Kind::SignerReply,
             session_id: id,
             body,
         },
+        place,
     );
 }
 
@@ -565,6 +668,8 @@ fn reply(core: &Arc<Core>, frame: WireFrame) {
             id = frame.session_id,
             "bridge signer: a reply arrived for a request nobody waits for"
         );
+        #[cfg(test)]
+        core.signer.dropped.fetch_add(1, Ordering::SeqCst);
         return;
     };
     let answer = match frame.body.as_slice() {

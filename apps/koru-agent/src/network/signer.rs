@@ -6,22 +6,38 @@
 //!
 //! The bridge decides the shape of what may be signed
 //! (`koru_network_bridge::wire::signer::check_input`); this module supplies
-//! the two facts it asks of the Agent ([`Anchors`]):
+//! the facts it asks of the Agent ([`Anchors`]):
 //!
 //! - **This device's identity**: the creation issuer the identity journal
 //!   names, the same one creation seals are issued as.
 //! - **What it publishes for a Profile, now**: the binding list the control
-//!   loop last had the Store acknowledge ([`Published`]), and, at the moment
-//!   of signing, that the binding still verifies against a freshly read trust
-//!   view — so a Profile deleted through its hosted lifecycle stops being
-//!   signed for before the next two-second pass republishes.
+//!   loop last had the Store acknowledge ([`Published`]), and that the binding
+//!   still verifies against a freshly read trust view — so a Profile deleted
+//!   through its hosted lifecycle stops being signed for before the next
+//!   two-second pass republishes.
+//! - **Which workspaces this device sealed**: a genesis is signed only for a
+//!   workspace whose creation seal this identity issued and the journal
+//!   retains (`SqliteTrustRepository::issued_workspace_seal`). A workspace
+//!   created before creation custody existed, in an unsealed mode, on another
+//!   device, or under an identity since reset has none, and is refused — the
+//!   same workspaces the Store's own activation check refuses.
 //!
-//! [`Published`] follows the control loop: emptied when a control session
-//! ends and before every snapshot the loop sends (the Store drops its list on
-//! those too), narrowed to the next list **before** that list is sent, and
-//! widened to it only once the Store acknowledged it. A Profile withdrawn
-//! from the list is therefore refused from the moment the Agent decides to
-//! withdraw it.
+//! **Withdrawal is immediate.** [`Published`] follows the control loop:
+//! emptied when a control session begins and ends and before every snapshot
+//! the loop sends (the Store drops its list on those too), narrowed to the
+//! next list **before** that list is sent, and widened to it only once the
+//! Store acknowledged it. The signature itself is made under the set's read
+//! guard after checking the entry again ([`Anchors::while_published`]), and
+//! every change takes the write side, so once `clear` or `narrow_to` has
+//! returned, no signature for what it removed can follow. The slow trust-view
+//! read happens before the guard, never under it.
+//!
+//! **A list belongs to the Link it was applied for.** A gateway registering a
+//! new bridge Link is a new Store: [`Published::link_registered`] empties the
+//! set and starts a new generation, and a control session can install a list
+//! only in the generation it began in, so a list the previous session had
+//! acknowledged is never served to the new Link, and a late acknowledgement
+//! from the old session installs nothing.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -32,15 +48,22 @@ use koru_device::collaboration::own_profile::{
 };
 use koru_device::{DeviceSigningKey, TrustRepository as _};
 use koru_network_bridge::wire::signer::{Anchors, Refusal, SignerHandle};
-use koru_store_core::ProfileId;
 use koru_store_core::collaboration::{Actor, BindingEvidenceId};
 use koru_store_core::profile_units::binding::{BindingReference, DeviceIdentity};
+use koru_store_core::{ProfileId, WorkspaceId};
 use koru_sync_control::LocalBinding;
 
 /// The binding this device publishes for each Profile it anchors, as the
 /// Store last acknowledged it (see the module header for when it changes).
 #[derive(Clone, Default)]
-pub struct Published(Arc<RwLock<BTreeMap<ProfileId, PublishedBinding>>>);
+pub struct Published(Arc<RwLock<State>>);
+
+#[derive(Default)]
+struct State {
+    /// Bumped by every new bridge Link; a session installs only in its own.
+    generation: u64,
+    bindings: BTreeMap<ProfileId, PublishedBinding>,
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct PublishedBinding {
@@ -48,26 +71,48 @@ struct PublishedBinding {
     evidence: BindingEvidenceId,
 }
 
+/// The generation a control session began in: its acknowledged lists install
+/// only while no new Link has registered since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Session(u64);
+
 impl Published {
+    /// A control session begins: nothing is signed for until its first list
+    /// is acknowledged.
+    pub(crate) fn begin_session(&self) -> Session {
+        let mut state = self.write();
+        state.bindings.clear();
+        Session(state.generation)
+    }
+
+    /// A gateway registered a new bridge Link: a new Store, which has
+    /// acknowledged nothing yet.
+    pub(crate) fn link_registered(&self) {
+        let mut state = self.write();
+        state.generation = state.generation.wrapping_add(1);
+        state.bindings.clear();
+    }
+
     /// Nothing is signed for: the session ended, or a snapshot is about to
     /// replace the evidence the list was judged under.
     pub(crate) fn clear(&self) {
-        self.write().clear();
+        self.write().bindings.clear();
     }
 
     /// Before `next` is sent: keep only what `next` keeps unchanged, so a
     /// withdrawal takes effect before the Store hears of it.
     pub(crate) fn narrow_to(&self, next: &[LocalBinding]) {
-        self.write().retain(|profile, published| {
+        self.write().bindings.retain(|profile, published| {
             next.iter().any(|binding| {
                 binding.profile == *profile && binding.reference == published.reference
             })
         });
     }
 
-    /// After the Store acknowledged `next`. An entry whose reference does not
-    /// decode, or names another Profile, is left out: fail closed.
-    pub(crate) fn install(&self, next: &[LocalBinding]) {
+    /// After the Store acknowledged `next` in `session`. Nothing changes if a
+    /// new Link registered since the session began. An entry whose reference
+    /// does not decode, or names another Profile, is left out: fail closed.
+    pub(crate) fn install(&self, session: Session, next: &[LocalBinding]) {
         let installed = next
             .iter()
             .filter_map(|binding| {
@@ -82,18 +127,21 @@ impl Published {
                 ))
             })
             .collect();
-        *self.write() = installed;
+        let mut state = self.write();
+        if state.generation == session.0 {
+            state.bindings = installed;
+        }
     }
 
     fn get(&self, profile: ProfileId) -> Option<PublishedBinding> {
-        self.0
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&profile)
-            .cloned()
+        self.read().bindings.get(&profile).cloned()
     }
 
-    fn write(&self) -> std::sync::RwLockWriteGuard<'_, BTreeMap<ProfileId, PublishedBinding>> {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, State> {
+        self.0.read().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, State> {
         self.0.write().unwrap_or_else(|error| error.into_inner())
     }
 }
@@ -108,8 +156,8 @@ impl Drop for ClearOnExit {
     }
 }
 
-/// The Agent's answers to the bridge's two questions, over its own
-/// connection to the identity journal.
+/// The Agent's answers to the bridge's questions, over its own connection to
+/// the identity journal.
 pub(crate) struct AgentAnchors {
     repository: Mutex<SqliteTrustRepository>,
     published: Published,
@@ -156,6 +204,29 @@ impl Anchors for AgentAnchors {
         Ok(check_actor_current(&root, &actor, &reference, &view)
             .is_ok()
             .then_some(published.evidence))
+    }
+
+    fn sealed(&self, workspace: WorkspaceId) -> Result<bool, Refusal> {
+        Ok(self
+            .repository
+            .lock()
+            .map_err(|_| Refusal::Unavailable)?
+            .issued_workspace_seal(workspace)
+            .map_err(|_| Refusal::Unavailable)?
+            .is_some())
+    }
+
+    fn while_published(
+        &self,
+        profile: ProfileId,
+        evidence: BindingEvidenceId,
+        sign: &mut dyn FnMut() -> [u8; 64],
+    ) -> Result<[u8; 64], Refusal> {
+        let state = self.published.read();
+        match state.bindings.get(&profile) {
+            Some(published) if published.evidence == evidence => Ok(sign()),
+            _ => Err(Refusal::NotAnchored),
+        }
     }
 }
 

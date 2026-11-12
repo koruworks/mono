@@ -315,6 +315,7 @@ pub fn run(
             endpoint_secret,
             creation,
             signer,
+            Some(published.clone()),
         )
         .and_then(|network| network.install().cloned())
         .map_err(|error| StartError::Failed(format!("device network: {error}")))?;

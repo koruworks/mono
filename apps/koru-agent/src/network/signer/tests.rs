@@ -12,10 +12,11 @@ use koru_device::{
 };
 use koru_network_bridge::wire::signer::{Purpose, RecordKey, SignError};
 use koru_network_bridge::wire::{Link, Side};
+use koru_store_core::DocumentId;
 use koru_store_core::collaboration::{
-    Action, Appearance, FactBody, FactId, Generation, SignedFact,
+    Action, ActivationBasis, Appearance, FactBody, FactId, Generation, GenesisBody, SignedFact,
+    SignedGenesis,
 };
-use koru_store_core::{DocumentId, WorkspaceId};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 async fn within<T>(work: impl std::future::Future<Output = T>) -> T {
@@ -42,6 +43,7 @@ impl RecordKey for CountingKey {
 struct Fixture {
     anchors: Arc<AgentAnchors>,
     published: Published,
+    session: Session,
     key: Arc<CountingKey>,
     identity: DeviceIdentity,
     device: DeviceId,
@@ -72,6 +74,7 @@ fn fixture_with_key(signing: [u8; 32]) -> Fixture {
         .unwrap();
     let identity = repository.creation_issuer().unwrap();
     let published = Published::default();
+    let session = published.begin_session();
     let anchors = Arc::new(AgentAnchors::new(repository, published.clone()));
     let key = Arc::new(CountingKey {
         key: DeviceSigningKey::from_secret_bytes(signing),
@@ -82,6 +85,7 @@ fn fixture_with_key(signing: [u8; 32]) -> Fixture {
     Fixture {
         anchors,
         published,
+        session,
         key,
         identity,
         device,
@@ -148,7 +152,9 @@ async fn the_agent_signs_only_for_what_it_publishes_now() {
     let actor = fixture.actor(mine);
     assert_eq!(fixture.sign(&actor).await, refused(Refusal::NotAnchored));
 
-    fixture.published.install(&[fixture.binding(mine)]);
+    fixture
+        .published
+        .install(fixture.session, &[fixture.binding(mine)]);
     let message = fact(&actor);
     let signature = within(fixture.gateway.sign_record(Purpose::Fact, &actor, &message))
         .await
@@ -183,7 +189,9 @@ async fn the_agent_signs_only_for_what_it_publishes_now() {
     // Withdrawn: the control loop narrows before it sends the next list.
     fixture.published.narrow_to(&[]);
     assert_eq!(fixture.sign(&actor).await, refused(Refusal::NotAnchored));
-    fixture.published.install(&[fixture.binding(mine)]);
+    fixture
+        .published
+        .install(fixture.session, &[fixture.binding(mine)]);
     fixture.sign(&actor).await.unwrap();
     // The control session ends.
     drop(ClearOnExit(fixture.published.clone()));
@@ -199,7 +207,9 @@ async fn a_profile_deleted_in_the_trust_view_is_refused_before_the_next_pass() {
     let fixture = fixture();
     let mine = ProfileId::new();
     let actor = fixture.actor(mine);
-    fixture.published.install(&[fixture.binding(mine)]);
+    fixture
+        .published
+        .install(fixture.session, &[fixture.binding(mine)]);
     fixture.sign(&actor).await.unwrap();
     let key = DeviceSigningKey::from_secret_bytes(SECRET);
     let deleted = ProfileLifecycleV1::sign(
@@ -233,7 +243,9 @@ async fn the_signer_signs_only_with_the_identity_key() {
     assert_eq!(fixture.anchors.identity().unwrap(), fixture.identity);
     let stranger = fixture_with_key([43; 32]);
     let mine = ProfileId::new();
-    stranger.published.install(&[stranger.binding(mine)]);
+    stranger
+        .published
+        .install(stranger.session, &[stranger.binding(mine)]);
     assert_eq!(
         stranger.sign(&stranger.actor(mine)).await,
         refused(Refusal::Unavailable)
@@ -262,7 +274,8 @@ fn the_published_set_narrows_before_and_widens_after() {
             .unwrap(),
     };
     let published = Published::default();
-    published.install(&[binding(first), binding(second)]);
+    let session = published.begin_session();
+    published.install(session, &[binding(first), binding(second)]);
     assert!(published.get(first).is_some() && published.get(second).is_some());
 
     // The next list keeps `first`, drops `second`, adds `third`.
@@ -276,7 +289,7 @@ fn the_published_set_narrows_before_and_widens_after() {
         published.get(third).is_none(),
         "an addition preceded the Store"
     );
-    published.install(&[binding(first), binding(third)]);
+    published.install(session, &[binding(first), binding(third)]);
     assert!(published.get(third).is_some());
 
     // A changed reference for a kept Profile is a withdrawal too.
@@ -300,15 +313,192 @@ fn the_published_set_narrows_before_and_widens_after() {
     assert!(published.get(first).is_none());
 
     // Undecodable, and naming another Profile: left out.
-    published.install(&[
-        LocalBinding {
-            profile: first,
-            reference: vec![1, 2, 3],
-        },
-        LocalBinding {
-            profile: second,
-            reference: binding(third).reference,
-        },
-    ]);
+    published.install(
+        session,
+        &[
+            LocalBinding {
+                profile: first,
+                reference: vec![1, 2, 3],
+            },
+            LocalBinding {
+                profile: second,
+                reference: binding(third).reference,
+            },
+        ],
+    );
     assert!(published.get(first).is_none() && published.get(second).is_none());
+}
+
+fn genesis(actor: &Actor, workspace: WorkspaceId) -> Vec<u8> {
+    SignedGenesis::signing_bytes(&GenesisBody {
+        basis: ActivationBasis {
+            workspace,
+            authority_id: [9; 32],
+            actor: actor.clone(),
+        },
+        request_id: [8; 16],
+        manifest: DocumentId::new(),
+        governance: DocumentId::new(),
+        manifest_version: vec![],
+        appearance: Appearance {
+            name: "Shared".into(),
+            icon: None,
+            color: None,
+        },
+        initial_attachments: None,
+        invitations: None,
+    })
+    .unwrap()
+}
+
+/// Review round F4, against the real journal: a genesis is signed for a
+/// workspace this identity sealed through the real issuance path, and
+/// refused as `NotSealedHere` for one it never sealed (created before
+/// custody, unsealed, or elsewhere), before the key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_genesis_needs_a_seal_this_identity_issued() {
+    let fixture = fixture();
+    let mine = ProfileId::new();
+    let actor = fixture.actor(mine);
+    fixture
+        .published
+        .install(fixture.session, &[fixture.binding(mine)]);
+    let request = koru_store_core::creation::Request {
+        retry: koru_store_core::creation::Retry {
+            operation: uuid::Uuid::new_v4(),
+            issuer: fixture.identity,
+        },
+        intent: koru_store_core::creation::Intent {
+            profile: mine,
+            welcome: None,
+            workspace: koru_store_core::creation::WorkspaceFields {
+                name: "Shared".into(),
+                icon: None,
+                color: None,
+            },
+        },
+    };
+    let sealed = fixture
+        .anchors
+        .repository
+        .lock()
+        .unwrap()
+        .issue_workspace_creation(
+            &request,
+            &DeviceSigningKey::from_secret_bytes(SECRET),
+            1_000,
+        )
+        .unwrap()
+        .allocation
+        .workspace;
+    assert_eq!(
+        within(fixture.gateway.sign_record(
+            Purpose::Genesis,
+            &actor,
+            &genesis(&actor, WorkspaceId::new())
+        ))
+        .await,
+        refused(Refusal::NotSealedHere)
+    );
+    assert_eq!(fixture.uses(), 0);
+    within(
+        fixture
+            .gateway
+            .sign_record(Purpose::Genesis, &actor, &genesis(&actor, sealed)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.uses(), 1);
+}
+
+/// Review round F6: a withdrawal between the decision's read of the set and
+/// the signature stops the signature; and while a signature is being made,
+/// the set's write side, which `clear` and `narrow_to` take, is held, so a
+/// withdrawal that has returned cannot be followed by one.
+#[test]
+fn a_withdrawal_that_returned_is_never_followed_by_a_signature() {
+    let fixture = fixture_without_runtime();
+    let mine = ProfileId::new();
+    fixture
+        .published
+        .install(fixture.session, &[fixture.binding(mine)]);
+    let evidence = fixture.anchors.published(mine).unwrap().unwrap();
+    // Withdrawn after the read, before the signature.
+    fixture.published.narrow_to(&[]);
+    let mut signed = false;
+    assert_eq!(
+        fixture.anchors.while_published(mine, evidence, &mut || {
+            signed = true;
+            [0; 64]
+        }),
+        Err(Refusal::NotAnchored)
+    );
+    assert!(!signed);
+
+    // While a signature is made, no withdrawal can run.
+    fixture
+        .published
+        .install(fixture.session, &[fixture.binding(mine)]);
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release_tx, release) = std::sync::mpsc::channel::<()>();
+    let anchors = Arc::clone(&fixture.anchors);
+    let signing = std::thread::spawn(move || {
+        anchors.while_published(mine, evidence, &mut || {
+            entered_tx.send(()).unwrap();
+            let _ = release.recv_timeout(std::time::Duration::from_secs(10));
+            [1; 64]
+        })
+    });
+    entered
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert!(
+        matches!(
+            fixture.published.0.try_write(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ),
+        "a withdrawal could run while a signature was being made"
+    );
+    release_tx.send(()).unwrap();
+    assert_eq!(signing.join().unwrap(), Ok([1; 64]));
+    fixture.published.clear();
+    assert_eq!(
+        fixture
+            .anchors
+            .while_published(mine, evidence, &mut || [2; 64]),
+        Err(Refusal::NotAnchored)
+    );
+}
+
+/// Review round F6: a new bridge Link empties the set, and a list a control
+/// session acknowledged installs only in the Link generation it began in,
+/// so a list from the previous session is never served to the new Link.
+#[test]
+fn a_new_link_is_served_nothing_from_the_previous_session() {
+    let fixture = fixture_without_runtime();
+    let mine = ProfileId::new();
+    let old = fixture.session;
+    fixture.published.install(old, &[fixture.binding(mine)]);
+    assert!(fixture.published.get(mine).is_some());
+    fixture.published.link_registered();
+    assert!(
+        fixture.published.get(mine).is_none(),
+        "the new Link inherited a list"
+    );
+    // A late acknowledgement from the old session installs nothing.
+    fixture.published.install(old, &[fixture.binding(mine)]);
+    assert!(fixture.published.get(mine).is_none());
+    // The new Link's own session installs.
+    let new = fixture.published.begin_session();
+    fixture.published.install(new, &[fixture.binding(mine)]);
+    assert!(fixture.published.get(mine).is_some());
+}
+
+/// The fixture's anchors and set, built outside a runtime (no Link).
+fn fixture_without_runtime() -> Fixture {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async { fixture() })
 }

@@ -355,8 +355,8 @@ fn run_sync_control(
 
     // The membership-record signer signs for nothing this session has not
     // had the Store acknowledge, and for nothing once it ends, however it ends.
-    published.clear();
-    let _signer_session = crate::network::signer::ClearOnExit(published.clone());
+    let signer_session = published.begin_session();
+    let _signer_session_end = crate::network::signer::ClearOnExit(published.clone());
     // Supervision already owns when a gateway child exists. This coordinator
     // only waits for one and joins it; it never launches, adopts or stops one.
     crate::gateway_host::ensure(paths).map_err(|error| error.to_string())?;
@@ -635,7 +635,7 @@ fn run_sync_control(
                         {
                             return Err(format!("local binding replacement failed: {response:?}"));
                         }
-                        published.install(&bindings);
+                        published.install(signer_session, &bindings);
                         previous_bindings = Some(bindings);
                     }
                 }
