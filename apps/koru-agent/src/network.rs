@@ -254,6 +254,20 @@ impl NetworkEgress for IrohEgress {
     > {
         Box::pin(self.0.open_product_session(target, protocol))
     }
+
+    /// The Store's collaborator registration, as the bridge Link forwards it
+    /// with its own identity as `owner`: the runtime puts the collaborator
+    /// ALPN on the endpoint while it holds one and ends every collaborator
+    /// session when the Link withdraws or closes. Nothing in the Agent asks on
+    /// its own.
+    fn listen_collaborators(
+        &self,
+        owner: u64,
+        listening: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), EdgeError>> + Send + 'static>>
+    {
+        Box::pin(self.0.listen_collaborators(owner, listening))
+    }
 }
 
 async fn serve_bridge(

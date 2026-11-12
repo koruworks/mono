@@ -41,6 +41,8 @@ pub use koru_replication::{
 pub const REPLICATION_ALPN_V1: &[u8] = b"koru/replication/1";
 pub(crate) mod blob_path;
 pub mod cloud;
+mod collaborator;
+pub use collaborator::COLLABORATOR_ALPN_V1;
 pub const PAIRING_ALPN_V1: &[u8] = b"koru/pairing/1";
 pub const ENROLLMENT_ALPN_V1: &[u8] = b"koru/enrollment/1";
 pub const MAX_ENROLLMENT_FRAME_BYTES: usize = 128 * 1024;
@@ -822,11 +824,12 @@ pub struct RuntimeHandle {
     blob_hydrations: BlobHydrationCoordinator,
     blob_directory: SharedBlobDirectory,
     store: Option<Arc<dyn protocol::ReplicationStore>>,
+    collaborators: Arc<collaborator::CollaboratorHub>,
 }
 
 impl RuntimeHandle {
     pub fn spawn(config: IrohNetworkConfig) -> Self {
-        Self::spawn_inner(config, None, None)
+        Self::spawn_inner(config, None, None, collaborator::Limits::default())
     }
 
     /// Start the data plane around a Store adapter. Keeping the adapter behind
@@ -836,7 +839,7 @@ impl RuntimeHandle {
         config: IrohNetworkConfig,
         store: Arc<dyn protocol::ReplicationStore>,
     ) -> Self {
-        Self::spawn_inner(config, Some(store), None)
+        Self::spawn_inner(config, Some(store), None, collaborator::Limits::default())
     }
 
     /// Start only the authenticated Iroh edge. Replication stream bytes are
@@ -845,13 +848,25 @@ impl RuntimeHandle {
         config: IrohNetworkConfig,
         ingress: Arc<dyn NetworkIngress>,
     ) -> Self {
-        Self::spawn_inner(config, None, Some(ingress))
+        Self::spawn_inner(config, None, Some(ingress), collaborator::Limits::default())
+    }
+
+    /// The opaque edge with shortened collaborator limits, for tests of the
+    /// caps and deadlines.
+    #[cfg(test)]
+    pub(crate) fn spawn_with_opaque_ingress_and_limits(
+        config: IrohNetworkConfig,
+        ingress: Arc<dyn NetworkIngress>,
+        limits: collaborator::Limits,
+    ) -> Self {
+        Self::spawn_inner(config, None, Some(ingress), limits)
     }
 
     fn spawn_inner(
         config: IrohNetworkConfig,
         store: Option<Arc<dyn protocol::ReplicationStore>>,
         opaque_ingress: Option<Arc<dyn NetworkIngress>>,
+        collaborator_limits: collaborator::Limits,
     ) -> Self {
         let (commands, receiver) = mpsc::unbounded_channel();
         let mut initial_status = NetworkStatus {
@@ -880,6 +895,7 @@ impl RuntimeHandle {
         let blob_hydrations = Arc::new(Mutex::new(HashMap::new()));
         let blob_directory: SharedBlobDirectory =
             Arc::new(Mutex::new(hydration::BlobDirectory::new()));
+        let collaborators = Arc::new(collaborator::CollaboratorHub::new(collaborator_limits));
         tokio::spawn(run(
             config,
             receiver,
@@ -892,6 +908,7 @@ impl RuntimeHandle {
             Arc::clone(&blob_directory),
             store.clone(),
             opaque_ingress.clone(),
+            Arc::clone(&collaborators),
         ));
         Self {
             commands,
@@ -902,7 +919,44 @@ impl RuntimeHandle {
             blob_hydrations,
             blob_directory,
             store,
+            collaborators,
         }
+    }
+
+    /// Start (`true`) or stop accepting collaborator sessions for `owner`,
+    /// delivered through the opaque ingress. The request is taken when this
+    /// is called; the returned future confirms it. A runtime without an
+    /// opaque ingress has nowhere to deliver one and refuses to listen.
+    ///
+    /// Only the current owner can withdraw, and a new owner replaces the
+    /// previous one; either withdrawal ends every collaborator session.
+    pub fn listen_collaborators(
+        &self,
+        owner: u64,
+        listening: bool,
+    ) -> impl Future<Output = Result<(), koru_network_edge::EdgeError>> + Send + 'static {
+        let (answer, waiting) = oneshot::channel();
+        let sent = self
+            .commands
+            .send(Command::ListenCollaborators {
+                owner,
+                listening,
+                answer,
+            })
+            .is_ok();
+        async move {
+            if !sent {
+                return Err(koru_network_edge::EdgeError::Closed);
+            }
+            waiting
+                .await
+                .unwrap_or(Err(koru_network_edge::EdgeError::Closed))
+        }
+    }
+
+    /// Whether a collaborator registration is held right now.
+    pub fn collaborators_listening(&self) -> bool {
+        self.collaborators.is_listening()
     }
 
     pub fn provision_endpoint(&self, secret: [u8; 32]) {
@@ -1437,6 +1491,9 @@ pub struct SessionRuntimeHandle {
     /// once its Cloud coordinator exists; until then a Cloud session is reset
     /// rather than dropped silently or pushed down the peer path.
     cloud_acceptor: Arc<RwLock<Option<Arc<dyn Fn(TransportSession) + Send + Sync>>>>,
+    /// Where a collaborator session goes: the Store's collaborator port.
+    /// Until one is installed a collaborator session is reset.
+    collaborator_acceptor: Arc<RwLock<Option<Arc<dyn Fn(TransportSession) + Send + Sync>>>>,
 }
 
 impl SessionRuntimeHandle {
@@ -1466,7 +1523,18 @@ impl SessionRuntimeHandle {
             blob_directory: Arc::new(Mutex::new(hydration::BlobDirectory::new())),
             announcement: Arc::new(Mutex::new(SessionAnnouncement::default())),
             cloud_acceptor: Arc::new(RwLock::new(None)),
+            collaborator_acceptor: Arc::new(RwLock::new(None)),
         }
+    }
+
+    /// Install the owner of collaborator sessions (the Store's
+    /// `EdgeCollaboratorPort::acceptor`). A collaborator session never enters
+    /// the device path whether or not one is installed.
+    pub fn set_collaborator_acceptor(&self, acceptor: Arc<dyn Fn(TransportSession) + Send + Sync>) {
+        *self
+            .collaborator_acceptor
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = Some(acceptor);
     }
 
     /// Install the owner of Cloud content sessions. Until one is installed a
@@ -1602,6 +1670,24 @@ impl SessionRuntimeHandle {
     /// acceptor, a Cloud principal on anything else is reset, and the device
     /// path below only ever sees a device principal.
     pub fn accept(&self, session: TransportSession) {
+        // Another person's device: only on the collaborator protocol, only to
+        // the installed acceptor, never down the device path.
+        if session.principal.collaborator().is_some() {
+            if session.protocol != koru_network_edge::collaborator::collaborator_protocol() {
+                session.reset(1);
+                return;
+            }
+            let acceptor = self
+                .collaborator_acceptor
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone();
+            match acceptor {
+                Some(acceptor) => acceptor(session),
+                None => session.reset(1),
+            }
+            return;
+        }
         if session.principal.is_cloud() {
             if session.protocol != cloud_content_protocol() {
                 // A permit cannot authorize a peer protocol token.
@@ -2116,6 +2202,8 @@ impl SessionRuntimeHandle {
     /// projection from a Cloud authority context to a bilateral device trust
     /// principal, and inventing one here is exactly the mistake the union at
     /// the edge exists to make impossible.
+    /// Only ever the device arm: a Cloud or collaborator principal is never a
+    /// paired peer, whatever its fields say.
     fn authenticated_principal(
         &self,
         principal: &koru_network_edge::NetworkPrincipal,
@@ -2308,6 +2396,11 @@ enum Command {
         target: koru_network_edge::NetworkTarget,
         protocol: koru_network_edge::ProtocolToken,
         answer: oneshot::Sender<Result<TransportSession, koru_network_edge::EdgeError>>,
+    },
+    ListenCollaborators {
+        owner: u64,
+        listening: bool,
+        answer: oneshot::Sender<Result<(), koru_network_edge::EdgeError>>,
     },
     Release(Duration),
     Retain,
@@ -2606,6 +2699,7 @@ struct RuntimeState {
     blob_hydration_slots: Arc<Semaphore>,
     blob_directory: SharedBlobDirectory,
     opaque_ingress: Option<Arc<dyn NetworkIngress>>,
+    collaborators: Arc<collaborator::CollaboratorHub>,
 }
 
 #[derive(Default)]
@@ -2684,6 +2778,7 @@ async fn run(
     blob_directory: SharedBlobDirectory,
     store: Option<Arc<dyn protocol::ReplicationStore>>,
     opaque_ingress: Option<Arc<dyn NetworkIngress>>,
+    collaborators: Arc<collaborator::CollaboratorHub>,
 ) {
     let mut state = RuntimeState {
         config,
@@ -2713,6 +2808,7 @@ async fn run(
         blob_hydration_slots: Arc::new(Semaphore::new(hydration::MAX_CONCURRENT_BLOB_HYDRATIONS)),
         blob_directory,
         opaque_ingress,
+        collaborators,
     };
     while let Some(command) = commands.recv().await {
         match command {
@@ -2726,6 +2822,13 @@ async fn run(
                 protocol,
                 answer,
             } => state.open_product_session(target, protocol, answer),
+            Command::ListenCollaborators {
+                owner,
+                listening,
+                answer,
+            } => {
+                let _ = answer.send(state.listen_collaborators(owner, listening));
+            }
             Command::ConnectPeer {
                 device_id,
                 exact_addr,
@@ -3193,11 +3296,9 @@ impl RuntimeState {
                 builder = builder.relay_mode(iroh::RelayMode::Custom(relays));
             }
         }
-        builder = builder.secret_key(key).alpns(vec![
-            REPLICATION_ALPN_V1.to_vec(),
-            PAIRING_ALPN_V1.to_vec(),
-            ENROLLMENT_ALPN_V1.to_vec(),
-        ]);
+        builder = builder.secret_key(key).alpns(collaborator::endpoint_alpns(
+            self.collaborators.is_listening(),
+        ));
         match builder.bind().await {
             Ok(endpoint) => {
                 // Recorded from the provider actually bound with, at the one
@@ -3219,6 +3320,8 @@ impl RuntimeState {
                     Arc::clone(&self.authorization),
                     Arc::clone(&self.pairing),
                     Arc::clone(&self.enrollment),
+                    Arc::clone(&self.collaborators),
+                    self.opaque_ingress.clone(),
                     self.commands.clone(),
                 );
                 // With relays disabled the baseline `Off` already written is
@@ -3778,6 +3881,10 @@ impl RuntimeState {
     ) {
         let device_id = match target {
             koru_network_edge::NetworkTarget::Device { device_id } => device_id,
+            koru_network_edge::NetworkTarget::Collaborator { address } => {
+                self.open_collaborator_session(address, requested_protocol, answer);
+                return;
+            }
             // The Agent's Cloud coordinator supplies this dial in a later
             // increment: it resolves the exact live permit, rechecks
             // generations and current authority, obtains a credential and an
@@ -3849,6 +3956,67 @@ impl RuntimeState {
             };
             let _ = answer.send(result);
         });
+    }
+
+    /// Another person's device, dialed at the address the Store gave. Only
+    /// the collaborator protocol, only while a registration is held; the dial
+    /// is a network wait and runs outside the actor like every other.
+    fn open_collaborator_session(
+        &self,
+        address: koru_network_edge::CollaboratorAddress,
+        requested_protocol: koru_network_edge::ProtocolToken,
+        answer: oneshot::Sender<Result<TransportSession, koru_network_edge::EdgeError>>,
+    ) {
+        if requested_protocol != koru_network_edge::collaborator::collaborator_protocol() {
+            let _ = answer.send(Err(koru_network_edge::EdgeError::InvalidProtocol));
+            return;
+        }
+        let Some(endpoint) = self.endpoint.clone() else {
+            let _ = answer.send(Err(koru_network_edge::EdgeError::Closed));
+            return;
+        };
+        if !self.collaborators.is_listening() {
+            let _ = answer.send(Err(koru_network_edge::EdgeError::Closed));
+            return;
+        }
+        let relays_configured =
+            !matches!(self.config.relay_provider, RelayProviderConfig::Disabled);
+        let lookup_enabled = matches!(
+            self.config.address_lookup,
+            AddressLookupConfig::DefaultNetwork
+        );
+        tokio::spawn(collaborator::open(
+            endpoint,
+            Arc::clone(&self.collaborators),
+            address,
+            relays_configured,
+            lookup_enabled,
+            answer,
+        ));
+    }
+
+    /// Apply a collaborator registration and put the endpoint's ALPN list in
+    /// step with it.
+    fn listen_collaborators(
+        &mut self,
+        owner: u64,
+        listening: bool,
+    ) -> Result<(), koru_network_edge::EdgeError> {
+        if listening && self.opaque_ingress.is_none() {
+            return Err(koru_network_edge::EdgeError::Closed);
+        }
+        let before = self.collaborators.is_listening();
+        self.collaborators.listen(owner, listening);
+        let after = self.collaborators.is_listening();
+        if before != after
+            && let Some(endpoint) = self.endpoint.as_ref()
+        {
+            endpoint.set_alpns(collaborator::endpoint_alpns(after));
+        }
+        if listening && !after {
+            return Err(koru_network_edge::EdgeError::Closed);
+        }
+        Ok(())
     }
 
     fn connection_attempt_finished(
@@ -4672,6 +4840,7 @@ impl RuntimeState {
             .unwrap_or_else(|error| error.into_inner())
             .clear();
         self.pairing.cancel("control_session_ended");
+        self.collaborators.shut();
         self.revoke_authorization_fences();
         self.close_connections(b"control session ended");
         *self
@@ -4808,6 +4977,8 @@ fn spawn_accept_loop(
     authorization: Arc<RwLock<Option<AuthorizationSnapshot>>>,
     pairing: Arc<PairingHub>,
     enrollment: Arc<EnrollmentHub>,
+    collaborators: Arc<collaborator::CollaboratorHub>,
+    opaque_ingress: Option<Arc<dyn NetworkIngress>>,
     commands: mpsc::UnboundedSender<Command>,
 ) {
     tokio::spawn(async move {
@@ -4815,6 +4986,8 @@ fn spawn_accept_loop(
             let authorization = Arc::clone(&authorization);
             let pairing = Arc::clone(&pairing);
             let enrollment = Arc::clone(&enrollment);
+            let collaborators = Arc::clone(&collaborators);
+            let opaque_ingress = opaque_ingress.clone();
             let commands = commands.clone();
             tokio::spawn(async move {
                 let Ok(accepting) = incoming.accept() else {
@@ -4829,6 +5002,13 @@ fn spawn_accept_loop(
                 }
                 if connection.alpn() == ENROLLMENT_ALPN_V1 {
                     serve_enrollment_connection(connection, enrollment).await;
+                    return;
+                }
+                // Only reachable while a registration put the ALPN in the
+                // endpoint's list; the hub refuses it again if that registration
+                // was withdrawn during the handshake.
+                if connection.alpn() == COLLABORATOR_ALPN_V1 {
+                    collaborator::serve_incoming(connection, collaborators, opaque_ingress).await;
                     return;
                 }
                 if connection.alpn() != REPLICATION_ALPN_V1 {

@@ -345,6 +345,11 @@ pub struct AppState {
     /// each blob's origin.
     blob_holder_directory: std::sync::OnceLock<Arc<dyn BlobHolderDirectory>>,
     reminder_projection_service: std::sync::OnceLock<Arc<dyn ReminderProjectionService>>,
+    /// The channel to devices of other people (the collaborator port).
+    /// Empty in embedded API tests and builds without a network edge.
+    /// Nothing registers through it yet.
+    collaborator_port:
+        std::sync::OnceLock<Arc<dyn koru_network_edge::collaborator::CollaboratorPort>>,
     /// A daemon-owned, transport-neutral wakeup invoked only after durable
     /// local mutations. The HTTP layer does not know which peer transport the
     /// daemon hosts.
@@ -423,6 +428,7 @@ impl AppState {
             blob_transfer_status: std::sync::OnceLock::new(),
             blob_holder_directory: std::sync::OnceLock::new(),
             reminder_projection_service: std::sync::OnceLock::new(),
+            collaborator_port: std::sync::OnceLock::new(),
             replication_notifier: std::sync::OnceLock::new(),
             catalog_changes: tokio::sync::watch::channel(0).0,
             catalog_events: std::sync::OnceLock::new(),
@@ -589,6 +595,19 @@ impl AppState {
 
     pub fn reminder_projection_service(&self) -> Option<Arc<dyn ReminderProjectionService>> {
         self.reminder_projection_service.get().cloned()
+    }
+
+    pub fn set_collaborator_port(
+        &self,
+        port: Arc<dyn koru_network_edge::collaborator::CollaboratorPort>,
+    ) -> bool {
+        self.collaborator_port.set(port).is_ok()
+    }
+
+    pub fn collaborator_port(
+        &self,
+    ) -> Option<Arc<dyn koru_network_edge::collaborator::CollaboratorPort>> {
+        self.collaborator_port.get().cloned()
     }
 
     pub fn set_replication_notifier(&self, notifier: Arc<dyn Fn() + Send + Sync>) -> bool {

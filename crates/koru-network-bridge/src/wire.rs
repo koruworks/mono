@@ -28,7 +28,12 @@ use crate::{
 /// and target union. Older registration is refused with
 /// [`RegistrationReply::Refused`] before any frame is read, and a version-1
 /// frame header stops the reader the way a corrupt frame already did.
+///
+/// Still unreleased, 3 also carries the collaborator channel, changed in
+/// place: the collaborator principal and target arms in open frames, and the
+/// listen request/reply kinds 11 and 12 ([`collaborator`]).
 pub const WIRE_VERSION: u8 = 3;
+mod collaborator;
 pub mod creation;
 mod transport;
 pub use transport::{read_registration, write_registration};
@@ -95,6 +100,8 @@ enum Kind {
     Disconnected = 8,
     CreationRequest = 9,
     CreationReply = 10,
+    CollaboratorListen = 11,
+    CollaboratorListenReply = 12,
 }
 
 impl Kind {
@@ -110,6 +117,8 @@ impl Kind {
             8 => Ok(Self::Disconnected),
             9 => Ok(Self::CreationRequest),
             10 => Ok(Self::CreationReply),
+            11 => Ok(Self::CollaboratorListen),
+            12 => Ok(Self::CollaboratorListenReply),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "unknown bridge frame kind",
@@ -135,6 +144,12 @@ struct Core {
     side: Side,
     current: RwLock<()>,
     creation: creation::State,
+    collaborator: collaborator::State,
+    /// This Link's identity as a collaborator-registration owner.
+    link_id: u64,
+    /// The Agent's transport owner, kept so a close can withdraw this Link's
+    /// collaborator registration. `None` on the gateway side.
+    egress: Option<Arc<dyn NetworkEgress>>,
     writer: mpsc::Sender<WireFrame>,
     control: mpsc::Sender<WireFrame>,
     routes: Arc<Mutex<HashMap<u64, Route>>>,
@@ -251,6 +266,15 @@ impl Link {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(session_id, answer);
+        // A caller that stops waiting — its own deadline, a dropped future —
+        // takes its pending entry with it. The answer that may still come is
+        // recognised as a late reply by its id and reset (see `dispatch`), so
+        // an abandoned or lost answer neither leaks an entry nor is mistaken
+        // for a session the other side opened.
+        let _pending = PendingOpen {
+            core: &self.core,
+            session_id,
+        };
         if self
             .core
             .control
@@ -262,18 +286,34 @@ impl Link {
             .await
             .is_err()
         {
-            self.core
-                .pending
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(&session_id);
             return Err(EdgeError::Closed);
         }
         waiting.await.unwrap_or(Err(EdgeError::Closed))
     }
 
+    /// Whether `session_id` was allocated by this side, which is how an open
+    /// answer is told apart from a session the other side opened.
+    fn allocated_here(core: &Core, session_id: u64) -> bool {
+        session_id % 2 == core.side.first_session() % 2
+    }
+
     fn next_id(&self) -> u64 {
         self.core.next_session.fetch_add(2, Ordering::Relaxed)
+    }
+}
+
+struct PendingOpen<'a> {
+    core: &'a Arc<Core>,
+    session_id: u64,
+}
+
+impl Drop for PendingOpen<'_> {
+    fn drop(&mut self) {
+        self.core
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.session_id);
     }
 }
 
@@ -286,6 +326,18 @@ impl NetworkEgress for Link {
         Box<dyn std::future::Future<Output = Result<TransportSession, EdgeError>> + Send + '_>,
     > {
         Box::pin(self.open(target, protocol))
+    }
+
+    /// The gateway's side of the Store's registration: the request is sent
+    /// now and the future waits for the Agent's answer. `owner` is not sent;
+    /// the Agent registers this Link instead, so a closed Link withdraws.
+    fn listen_collaborators(
+        &self,
+        _owner: u64,
+        listening: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), EdgeError>> + Send + 'static>>
+    {
+        collaborator::request(&self.core, listening)
     }
 }
 
@@ -450,9 +502,23 @@ async fn dispatch(
         Kind::CreationRequest | Kind::CreationReply => {
             creation::dispatch(core, frame)?;
         }
+        Kind::CollaboratorListen | Kind::CollaboratorListenReply => {
+            collaborator::dispatch(core, egress, frame)?;
+        }
         Kind::Open => {
             let metadata: OpenMetadata =
                 serde_json::from_slice(&frame.body).map_err(|_| "invalid open metadata")?;
+            let waiting = core
+                .pending
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&frame.session_id);
+            if waiting.is_none() && Link::allocated_here(core, frame.session_id) {
+                // The answer to an open whose caller already stopped waiting.
+                // Reset it on the far side; it is not an incoming session.
+                send_reset(core, frame.session_id, 0x4c41_5445);
+                return Ok(());
+            }
             let (mut local, bridge) = TransportSession::pair(
                 metadata.principal.clone(),
                 metadata.principal,
@@ -475,13 +541,12 @@ async fn dispatch(
                     },
                 );
             spawn_outbound_pump(Arc::clone(core), frame.session_id, bridge.receive);
-            let waiting = core
-                .pending
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(&frame.session_id);
             if let Some(waiting) = waiting {
-                let _ = waiting.send(Ok(local));
+                // The caller stopped waiting between our lookup and now: the
+                // same late answer, reset rather than half-left open.
+                if let Err(Ok(local)) = waiting.send(Ok(local)) {
+                    local.reset(0x4c41_5445);
+                }
             } else {
                 accepted
                     .send(local)
@@ -685,6 +750,7 @@ fn close(core: &Arc<Core>) {
         task.abort();
     }
     core.creation.close();
+    collaborator::close(core);
     fail_all(core, 0x4252_4944);
 }
 
@@ -832,9 +898,14 @@ mod tests {
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<TransportSession, EdgeError>> + Send + '_>,
         > {
-            let principal = match target {
+            let principal = match &target {
                 NetworkTarget::Device { .. } => principal(),
                 NetworkTarget::Cloud { .. } => cloud_principal(),
+                NetworkTarget::Collaborator { address } => NetworkPrincipal::Collaborator {
+                    collaborator: koru_network_edge::CollaboratorPrincipal {
+                        endpoint_id: address.endpoint_id,
+                    },
+                },
             };
             let (held, opened) =
                 TransportSession::pair(principal.clone(), principal, protocol, DATA_FRAME_CAPACITY);
@@ -871,6 +942,9 @@ mod tests {
             side: Side::Gateway,
             current: RwLock::new(()),
             creation: creation::State::new().0,
+            collaborator: collaborator::State::new(),
+            link_id: collaborator::next_owner(),
+            egress: None,
             writer,
             control,
             routes: Arc::new(Mutex::new(HashMap::new())),

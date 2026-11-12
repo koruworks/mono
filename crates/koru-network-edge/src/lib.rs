@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+pub mod collaborator;
+pub use collaborator::{CollaboratorAddress, CollaboratorPrincipal};
+
 /// A product protocol selected at the authenticated transport boundary.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ProtocolToken(String);
@@ -48,12 +51,14 @@ pub struct DevicePrincipal {
 }
 
 /// Who is on the other end of an authenticated edge session: a paired device,
-/// or a Cloud authority context (HOST-CONTROL §2).
+/// a Cloud authority context (HOST-CONTROL §2), or another person's device
+/// known only by its authenticated endpoint ([`CollaboratorPrincipal`]).
 ///
 /// The JSON is the externally specified tagged form, with no untagged
 /// fallback: exactly `{"kind":"device","device":{…}}` or
-/// `{"kind":"cloud","cloud":{…}}`. An unknown tag or an unknown field closes
-/// admission rather than selecting the other arm.
+/// `{"kind":"cloud","cloud":{…}}`, and `{"kind":"collaborator",
+/// "collaborator":{…}}` for the collaborator arm. An unknown tag or an
+/// unknown field closes admission rather than selecting another arm.
 ///
 /// **A device-only handler rejects Cloud; it never downcasts it.** That is why
 /// this is a union at the edge rather than a `DevicePrincipal` with optional
@@ -62,22 +67,38 @@ pub struct DevicePrincipal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NetworkPrincipal {
-    Device { device: DevicePrincipal },
-    Cloud { cloud: CloudPrincipalV1 },
+    Device {
+        device: DevicePrincipal,
+    },
+    Cloud {
+        cloud: CloudPrincipalV1,
+    },
+    /// Another person's device. It carries no relationship and grants
+    /// nothing: only the Store decides, from governance, what it may do.
+    Collaborator {
+        collaborator: CollaboratorPrincipal,
+    },
 }
 
 impl NetworkPrincipal {
     pub fn device(&self) -> Option<&DevicePrincipal> {
         match self {
             Self::Device { device } => Some(device),
-            Self::Cloud { .. } => None,
+            Self::Cloud { .. } | Self::Collaborator { .. } => None,
         }
     }
 
     pub fn cloud(&self) -> Option<&CloudPrincipalV1> {
         match self {
             Self::Cloud { cloud } => Some(cloud),
-            Self::Device { .. } => None,
+            Self::Device { .. } | Self::Collaborator { .. } => None,
+        }
+    }
+
+    pub fn collaborator(&self) -> Option<&CollaboratorPrincipal> {
+        match self {
+            Self::Collaborator { collaborator } => Some(collaborator),
+            Self::Device { .. } | Self::Cloud { .. } => None,
         }
     }
 
@@ -102,7 +123,12 @@ impl From<CloudPrincipalV1> for NetworkPrincipal {
 /// caller-supplied socket, issuer or credential: the Agent resolves its own
 /// in-memory permit, rechecks generations and current authority, and dials its
 /// authenticated route. A permit cannot authorize a peer protocol token.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// A Collaborator target is the one arm that does carry routes: another
+/// person's device is not in this device's trust state, so its address comes
+/// from them (a pasted code) and is dialed as given. The authenticated remote
+/// must still be the address's endpoint id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NetworkTarget {
     Device {
@@ -112,13 +138,16 @@ pub enum NetworkTarget {
         permit_id: Uuid,
         dataset: CloudReplicaPrincipalV1,
     },
+    Collaborator {
+        address: CollaboratorAddress,
+    },
 }
 
 impl NetworkTarget {
     pub fn device_id(&self) -> Option<DeviceId> {
         match self {
             Self::Device { device_id } => Some(*device_id),
-            Self::Cloud { .. } => None,
+            Self::Cloud { .. } | Self::Collaborator { .. } => None,
         }
     }
 }
@@ -219,6 +248,28 @@ pub trait NetworkEgress: Send + Sync + 'static {
         target: NetworkTarget,
         protocol: ProtocolToken,
     ) -> Pin<Box<dyn Future<Output = Result<TransportSession, EdgeError>> + Send + '_>>;
+
+    /// Ask the transport owner to accept (`true`) or stop accepting
+    /// (`false`) collaborator sessions on behalf of `owner`, delivering them
+    /// through its ingress. Stopping ends every collaborator session the
+    /// owner carries for that registration.
+    ///
+    /// **The request is taken when this is called**; the returned future only
+    /// confirms it, so dropping the future does not undo it, and it borrows
+    /// nothing, so a caller can await it elsewhere without reordering
+    /// requests. Across the
+    /// desktop bridge the Agent substitutes the bridge link for `owner`, so a
+    /// closed link withdraws on its own.
+    ///
+    /// The default refuses: a transport owner that does not implement the
+    /// collaborator channel never accepts it.
+    fn listen_collaborators(
+        &self,
+        _owner: u64,
+        _listening: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<(), EdgeError>> + Send + 'static>> {
+        Box::pin(std::future::ready(Err(EdgeError::Closed)))
+    }
 }
 
 /// One bounded, ordered byte direction. Dropping the sender half-closes it;

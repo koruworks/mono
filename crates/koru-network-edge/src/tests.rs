@@ -131,6 +131,8 @@ fn frozen_principal_and_target_arms_round_trip_exactly() {
             match case["kind"].as_str().unwrap() {
                 "device" => assert!(principal.device().is_some(), "{name} is the device arm"),
                 "cloud" => assert!(principal.cloud().is_some(), "{name} is the Cloud arm"),
+                // The frozen host-control vectors predate the collaborator
+                // arm and must keep decoding exactly as they did.
                 other => panic!("{name} names an unknown arm {other}"),
             }
         } else {
@@ -148,7 +150,7 @@ fn frozen_principal_and_target_arms_round_trip_exactly() {
             let target: NetworkTarget = serde_json::from_value(json.clone())
                 .unwrap_or_else(|error| panic!("{name} should decode: {error}"));
             assert_eq!(
-                serde_json::to_value(target).unwrap(),
+                serde_json::to_value(&target).unwrap(),
                 json,
                 "{name} must re-encode byte-for-byte"
             );
