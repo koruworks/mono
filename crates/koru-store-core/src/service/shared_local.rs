@@ -122,6 +122,18 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// its document routes. Shared workspaces admit the local member only
     /// through the returned borrow. Never call this from replication, Cloud,
     /// projection, export or any other internal reader.
+    ///
+    /// Two consequences to know once a host installs the seam:
+    ///
+    /// - The sync rooms and the document routes admit **any local process**
+    ///   that holds a Store session token, or that the gateway forwards, as
+    ///   the one member the seam names. The Store cannot tell the app from
+    ///   an MCP client or any other local caller; per-caller members need
+    ///   the gateway to carry who is calling.
+    /// - Koru AI's embedded tools reach the Store through the worker's typed
+    ///   commands and `with_store` closures, which never take this borrow, so
+    ///   they are refused in a shared workspace for **every** role, reads
+    ///   included, until AI grant ceilings exist.
     pub fn local_client(&mut self) -> LocalClient<'_, C, B> {
         let previous = std::mem::replace(&mut self.local_caller, true);
         LocalClient {
@@ -179,15 +191,27 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// membership is not yet recorded apart from it (TECHNICAL §4.1: moving
     /// placement must not switch acting identity). A move to the Profile it is
     /// already placed under is not a move and is left to the caller.
-    pub(super) fn refuse_shared_move(&self, workspace: WorkspaceId, to: ProfileId) -> Result<()> {
-        let shared = self
-            .open
-            .get(&workspace)
-            .is_some_and(|open| open.shared.is_some())
-            || matches!(
-                self.backend.inspect_workspace_authority(workspace),
-                Ok(true)
-            );
+    pub(super) fn refuse_shared_move(
+        &mut self,
+        workspace: WorkspaceId,
+        to: ProfileId,
+    ) -> Result<()> {
+        // An open repository answers from memory; anything else asks the
+        // storage. "Not shared" needs positive evidence: when the storage
+        // cannot be inspected, the repository is opened and read instead,
+        // and if that fails too the move is refused with its error.
+        let shared = match self.open.get(&workspace) {
+            Some(open) => open.shared.is_some(),
+            None => match self.backend.inspect_workspace_authority(workspace) {
+                Ok(shared) => shared,
+                Err(_) => {
+                    self.open_workspace_state(workspace, true)?;
+                    self.open
+                        .get(&workspace)
+                        .is_none_or(|open| open.shared.is_some())
+                }
+            },
+        };
         if shared
             && !self.already_placed_under(
                 workspace,
@@ -436,17 +460,22 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         document: DocumentId,
         at: Timestamp,
     ) -> Result<Option<u64>> {
-        if self.local_access.is_none() || !self.local_caller {
-            // Exactly the old answer while no member can act here.
-            return Err(no_local_member());
-        }
         {
+            // Nothing queued is nothing to commit, for any caller: Profile
+            // open, listing repair, pinning and replacement flush every
+            // placed workspace's manifest before inspecting it, and an open
+            // shared workspace among them must not fail them.
             let open = &self.open[&workspace];
             if open.position(document).is_none()
                 || open.windows.get(&document).is_none_or(|w| w.is_empty())
             {
                 return Ok(None);
             }
+        }
+        if self.local_access.is_none() || !self.local_caller {
+            // Real queued work, but no member can act for this caller: the
+            // old answer. The window stays for the next local flush.
+            return Err(no_local_member());
         }
         let is_manifest = self.open[&workspace].is_manifest(document);
         let epoch = self.local_epoch;

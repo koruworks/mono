@@ -322,6 +322,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         let mut unresolved = None;
         for old in rows {
+            // A shared sibling is known, not unknown bytes: it stays listed
+            // under the Profile but cannot be verified by the private-manifest
+            // inspector, so it is neither a replacement nor a reason to refuse.
+            if matches!(self.backend.inspect_workspace_authority(old.id), Ok(true)) {
+                continue;
+            }
             let row = self.workspace_including_deleted(old.id)?;
             match self.verified_removal_authority(row.id) {
                 Ok(authority) => {

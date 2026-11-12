@@ -651,13 +651,19 @@ pub async fn workspace_usage(
             .into_iter()
             .filter(|workspace| workspace.owner == owner)
             .collect();
-        workspaces
-            .into_iter()
-            .map(|workspace| {
-                let usage = store.workspace_usage(workspace.id)?;
-                Ok((workspace, usage))
-            })
-            .collect::<koru_store_core::errors::Result<Vec<_>>>()?
+        let mut inventories = Vec::with_capacity(workspaces.len());
+        for workspace in workspaces {
+            match store.workspace_usage(workspace.id) {
+                Ok(usage) => inventories.push((workspace, usage)),
+                // A shared workspace has no usage figures yet; the table
+                // still answers for the Profile's other workspaces.
+                Err(error)
+                    if koru_store_core::shared_local::Refused::of(&error)
+                        == Some(koru_store_core::shared_local::Refused::Usage) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        inventories
     };
     // The projection has its own SQLite connection. Do not hold the Store's
     // one global mutex while querying it: a read-model delay must not hold an

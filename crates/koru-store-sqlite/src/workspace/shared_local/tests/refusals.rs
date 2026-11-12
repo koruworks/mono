@@ -43,10 +43,9 @@ fn an_internal_reader_refuses_a_shared_workspace_even_with_the_seam() {
         ),
         Code::ReadOnly
     );
-    assert_eq!(
-        code(f.store.flush(f.workspace, f.page, at())),
-        Code::ReadOnly
-    );
+    // Nothing was queued, so there is nothing to refuse (the next test shows
+    // a non-local flush with real work refused).
+    assert_eq!(f.store.flush(f.workspace, f.page, at()).unwrap(), None);
     assert_eq!(
         code(
             f.store
@@ -362,4 +361,66 @@ fn a_shared_document_reopens_from_a_derived_checkpoint_and_keeps_its_whole_journ
         )
         .unwrap();
     assert_eq!(read(&mut f.reopen()), expected);
+}
+
+#[test]
+fn a_move_whose_sharing_cannot_be_inspected_is_refused() {
+    let mut f = Fixture::new();
+    // A Store that has not opened the shared workspace must ask the storage;
+    // this memory backend cannot answer `inspect_workspace_authority`. An
+    // answer it cannot give is never read as "not shared": the repository is
+    // opened and read, and the move is refused.
+    let mut fresh = f.reopen();
+    let other = fresh
+        .create_profile("Elsewhere", None, None, Locale::default(), at())
+        .unwrap()
+        .id;
+    let refused = fresh.move_workspace(f.workspace, other).unwrap_err();
+    assert_eq!(Refused::of(&refused), Some(Refused::Move));
+    assert_eq!(fresh.workspace(f.workspace).unwrap().owner, f.owner.profile);
+    // A workspace whose repository cannot be opened either is refused with
+    // that failure, not moved.
+    let ghost = f
+        .store
+        .create_workspace(f.owner.profile, "Ghost", at())
+        .unwrap()
+        .id;
+    {
+        let connection = connect(&f.backend.uri(ghost));
+        connection
+            .execute("DELETE FROM loro_documents", [])
+            .unwrap();
+    }
+    let mut fresh = f.reopen();
+    assert!(fresh.move_workspace(ghost, other).is_err());
+    assert_eq!(fresh.workspace(ghost).unwrap().owner, f.owner.profile);
+}
+
+#[test]
+fn a_non_local_flush_refuses_only_when_work_is_queued() {
+    let mut f = Fixture::new();
+    let manifest = f.manifest_id();
+    // Nothing queued: any caller gets "nothing to commit".
+    assert_eq!(f.store.flush(f.workspace, manifest, at()).unwrap(), None);
+    assert_eq!(f.store.flush(f.workspace, f.page, at()).unwrap(), None);
+    // Real queued work: a non-local caller is refused and the work stays.
+    let frame = f.type_into_page("queued ");
+    f.store
+        .local_client()
+        .apply_update(f.workspace, f.page, frame, at(), UpdateOrigin::Store)
+        .unwrap();
+    let rows = f.rows();
+    assert_eq!(
+        code(f.store.flush(f.workspace, f.page, at())),
+        Code::ReadOnly
+    );
+    assert_eq!(f.rows(), rows);
+    assert!(
+        f.store
+            .local_client()
+            .flush(f.workspace, f.page, at())
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(f.rows(), rows + 1);
 }

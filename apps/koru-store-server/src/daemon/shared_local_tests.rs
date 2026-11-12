@@ -250,3 +250,80 @@ async fn the_embedded_worker_path_keeps_refusing_a_shared_workspace() {
     let private_page = f.create(f.private).await.unwrap();
     f.edit(f.private, private_page, "private").await.unwrap();
 }
+
+/// Every non-local operation that walks a Profile's workspaces, or flushes a
+/// workspace it was not asked about, keeps working for the private ones once
+/// a local client has opened the shared workspace beside them.
+#[tokio::test]
+async fn an_open_shared_workspace_does_not_fail_operations_over_its_profile() {
+    use koru_store_core::shared_local::Refused;
+    let f = Fixture::new();
+    let other = {
+        let mut store = f.state.store.lock().unwrap();
+        // A local client opens the shared workspace (any read does).
+        store.local_client().documents(f.workspace).unwrap();
+        store
+            .create_profile("Other", None, None, Locale::default(), at())
+            .unwrap()
+            .id
+    };
+    let mut store = f.state.store.lock().unwrap();
+    // Profile open: flushes and inspects every placed workspace.
+    store
+        .ensure_live_workspace(f.owner.profile, "", at())
+        .unwrap();
+    // Listing repair and pinning of the private workspace.
+    store.reconcile_workspace_listing(f.private, at()).unwrap();
+    store.set_workspace_pinned(f.private, true, at()).unwrap();
+    // Pinning the shared one itself is a closed feature, by name.
+    assert_eq!(
+        Refused::of(
+            &store
+                .set_workspace_pinned(f.workspace, true, at())
+                .unwrap_err()
+        ),
+        Some(Refused::Appearance)
+    );
+    // Usage: the private one answers, the shared one is refused by name.
+    store.workspace_usage(f.private).unwrap();
+    assert_eq!(
+        Refused::of(&store.workspace_usage(f.workspace).unwrap_err()),
+        Some(Refused::Usage)
+    );
+    // Replacement selection walks the Profile's other workspaces too: moving
+    // the private one away flushes the open shared sibling.
+    store
+        .move_workspace_replacing(f.private, other, "", at())
+        .unwrap();
+    // Moving the shared one is refused by name.
+    assert_eq!(
+        Refused::of(&store.move_workspace(f.workspace, other).unwrap_err()),
+        Some(Refused::Move)
+    );
+    drop(store);
+    // The workspace manager's batch answers for the Profile without the
+    // shared workspace instead of failing whole.
+    let router = koru_store_api::router_for_trusted_requests(f.state.clone());
+    let mut request = axum::http::Request::builder()
+        .method("GET")
+        .uri(format!(
+            "/v1/profiles/{}/workspace-usage",
+            f.owner.profile.to_storage()
+        ))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(koru_store_api::auth::Caller {
+            scopes: koru_store_core::model::Scope::ALL.to_vec(),
+            label: "fixture".into(),
+        });
+    use tower::ServiceExt;
+    let response = router.oneshot(request).await.unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(!body.contains(&f.workspace.to_storage()), "{body}");
+}

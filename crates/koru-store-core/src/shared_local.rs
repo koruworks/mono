@@ -87,6 +87,8 @@ pub enum Refused {
     /// Moving the workspace to another Profile: the acting membership is not
     /// yet recorded apart from placement.
     Move,
+    /// The workspace manager's per-workspace usage figures.
+    Usage,
 }
 
 impl Refused {
@@ -103,6 +105,7 @@ impl Refused {
             Self::Appearance => "appearance",
             Self::Attributes => "attributes",
             Self::Move => "move",
+            Self::Usage => "usage",
         }
     }
 
@@ -118,6 +121,7 @@ impl Refused {
         Self::Appearance,
         Self::Attributes,
         Self::Move,
+        Self::Usage,
     ];
 
     pub fn error(self) -> Error {

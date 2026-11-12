@@ -321,7 +321,13 @@ fn owner_appearance_is_durable_editor_refused_and_legacy_paths_fenced() {
     assert!(store.rename_workspace(workspace, "Unsigned", at()).is_err());
     assert!(store.snapshot(workspace, genesis.body.manifest).is_err());
     assert!(store.snapshot(workspace, genesis.body.governance).is_err());
-    assert!(store.flush(workspace, genesis.body.manifest, at()).is_err());
+    // Nothing is queued, so a flush has nothing to refuse (W4: Profile open,
+    // pinning and listing repair flush every placed manifest). A flush with
+    // queued work from a caller that is not a local client still refuses.
+    assert_eq!(
+        store.flush(workspace, genesis.body.manifest, at()).unwrap(),
+        None
+    );
     assert!(store.workspace_usage(workspace).is_err());
     let delta: Vec<u8> = connection.query_row("SELECT update_bytes FROM loro_updates WHERE document_id = ?1 ORDER BY seq DESC LIMIT 1", [genesis.body.governance.to_storage()], |row| row.get(0)).unwrap();
     let partial = loro::LoroDoc::new();

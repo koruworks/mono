@@ -2476,7 +2476,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.workspace_including_deleted(workspace)?;
         let usage = |repo: &B::Workspace| -> Result<_> {
             if repo.shared_activation()?.is_some() {
-                return Err(Error::bare(Code::ReadOnly));
+                // Typed, so the manager's batch can leave this one out and
+                // still answer for the Profile's private workspaces.
+                return Err(Refused::Usage.error());
             }
             let mut kinds = std::collections::BTreeMap::new();
             for entry in repo

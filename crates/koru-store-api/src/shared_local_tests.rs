@@ -620,3 +620,61 @@ fn a_member_removed_after_joining_stops_receiving_room_updates() {
     // `protocol::handle` has no per-connection membership to consult yet.
     panic!("no relay-time membership check exists yet");
 }
+
+/// A room batch `[good, gapped]`: the gapped update is refused, which drops
+/// the document's queued window with the good update in it, and the whole
+/// batch is answered refused. Deliberate: a batch is acknowledged as one, and
+/// the client resends the good update with its next attempt.
+#[test]
+fn a_room_batch_with_a_gapped_update_is_refused_whole() {
+    let f = Fixture::new();
+    let before = f
+        .store()
+        .local_client()
+        .version(f.workspace, f.page)
+        .unwrap();
+    let good = f.type_into_page("good ");
+    let r = f.source.fork();
+    r.set_peer_id(201).unwrap();
+    r.get_text("text").insert(0, "RRRRRR").unwrap();
+    r.commit();
+    let q = r.fork();
+    q.set_peer_id(301).unwrap();
+    q.get_text("text").insert(0, "Q").unwrap();
+    q.commit();
+    let gapped = q
+        .export(loro::ExportMode::updates_in_range(vec![
+            loro::IdSpan::new(201, 0, 2),
+            loro::IdSpan::new(301, 0, 1),
+        ]))
+        .unwrap();
+    let outcome = f.send(ProtocolMessage::DocUpdate {
+        crdt: CrdtType::Loro,
+        room_id: f.page_room(),
+        updates: vec![good.clone(), gapped],
+        batch_id: BatchId([9; 8]),
+    });
+    assert_eq!(acked(&outcome), UpdateStatusCode::InvalidUpdate);
+    assert!(outcome.broadcast.is_none() && !outcome.durable_change);
+    // Neither update is durable or visible: the good one went with the window.
+    assert_eq!(
+        f.store()
+            .local_client()
+            .version(f.workspace, f.page)
+            .unwrap(),
+        before
+    );
+    let loaded = loro::LoroDoc::new();
+    loaded
+        .import(
+            &f.store()
+                .local_client()
+                .snapshot(f.workspace, f.page)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(loaded.get_text("text").to_string(), "seed");
+    // Resent alone, the good update commits.
+    let outcome = f.update(&f.page_room(), good);
+    assert_eq!(acked(&outcome), UpdateStatusCode::Ok);
+}
