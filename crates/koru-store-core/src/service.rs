@@ -64,6 +64,7 @@ use crate::reminders::{
     OccurrenceAction, ReminderChange, ReminderReductionInput, ReminderRule, ReminderSettings,
     RuleStatus, StoredReminder,
 };
+use crate::shared_local::Refused;
 use crate::text::Locale;
 
 mod availability;
@@ -84,6 +85,7 @@ mod root_move;
 mod root_repair;
 mod scoped_content;
 mod shared_blobs;
+mod shared_local;
 mod workspace_admission;
 pub use pins::PinnedWorkspace;
 pub use replacement::{ListingState, MovedWorkspace, RemovedWorkspace, Replacement};
@@ -360,6 +362,9 @@ struct Open<W> {
     windows: HashMap<DocumentId, CommitWindow>,
     /// The manifest's own document id, so it is addressable like any other.
     manifest_id: DocumentId,
+    /// A shared workspace's admission cache and staged descriptor set. Empty
+    /// and unused for a private workspace.
+    local: shared_local::LocalState,
 }
 
 struct WorkspaceManifestProjection {
@@ -572,6 +577,13 @@ pub struct Store<C: Catalog, B: Backend> {
     /// within one process: a restart must reload the last actually committed
     /// mode rather than a promise nobody kept.
     transport: crate::transport::Fence,
+    /// Who acts for local clients in a shared workspace, when a host has
+    /// supplied it (`shared_local`). `None` keeps every shared workspace
+    /// refused exactly as before.
+    local_access: Option<crate::shared_local::LocalAccess>,
+    /// Bumped whenever `local_access` is replaced, so a governance projection
+    /// cached under one authority is never reused under another.
+    local_epoch: u64,
 }
 
 /// A document whose bytes have reached the disk.
@@ -951,6 +963,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             sync_dirty: HashMap::new(),
             sync_verified: HashMap::new(),
             transport: crate::transport::Fence::new(),
+            local_access: None,
+            local_epoch: 0,
         })
     }
 
@@ -2076,7 +2090,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         archived: bool,
     ) -> Result<Workspace> {
         self.refuse_profile_removal(self.workspace_including_deleted(id)?.owner)?;
-        self.ensure_open(id)?;
+        self.ensure_open(id)
+            .map_err(|error| self.refused_if_shared(id, Refused::Appearance, error))?;
         let mut workspace = self
             .catalog
             .workspace(id)?
@@ -2117,7 +2132,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         // the row were renamed first, that reconciliation would immediately
         // put the old name back and the later manifest commit would leave the
         // two disagreeing until another repair pass.
-        self.ensure_open(id)?;
+        self.ensure_open(id)
+            .map_err(|error| self.refused_if_shared(id, Refused::Appearance, error))?;
         let mut workspace = self
             .catalog
             .workspace(id)?
@@ -2393,7 +2409,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// The workspace's document list, from the derived index rather than by
     /// opening anything.
     pub fn documents(&mut self, workspace: WorkspaceId) -> Result<Vec<DocumentEntry>> {
-        self.ensure_open(workspace)?;
+        if self
+            .ensure_member_open(workspace, shared_local::Access::Read)?
+            .is_some()
+        {
+            // A shared workspace's index is rebuilt only by manifest commits,
+            // not at open; the manifest itself is the listing's authority.
+            return Ok(self.open[&workspace].manifest.entries());
+        }
         self.open[&workspace].repo.entries()
     }
 
@@ -2505,7 +2528,28 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         attribution: Option<&str>,
         at: Timestamp,
     ) -> Result<(DocumentId, Vec<u8>)> {
-        self.ensure_open(workspace)?;
+        if self
+            .ensure_member_open(workspace, shared_local::Access::Write)?
+            .is_some()
+        {
+            let id = DocumentId::new();
+            let (delta, _) = self.edit_local_manifest(
+                workspace,
+                at,
+                |manifest| {
+                    let _attributed =
+                        attribution.map(|message| manifest.attribute_commits(message));
+                    manifest.add_document_at(id, title, kind, parent, index)
+                },
+                Some(crate::shared_local::NewDocument {
+                    id,
+                    initial: None,
+                    creation: None,
+                }),
+            )?;
+            self.catalog.record_location(id, workspace)?;
+            return Ok((id, delta));
+        }
         let id = DocumentId::new();
         let open = self.open.get_mut(&workspace).expect("just opened");
 
@@ -2550,7 +2594,26 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         title: &str,
         at: Timestamp,
     ) -> Result<Vec<u8>> {
-        self.ensure_open(workspace)?;
+        if self
+            .ensure_member_open(workspace, shared_local::Access::Write)?
+            .is_some()
+        {
+            return self
+                .edit_local_manifest(
+                    workspace,
+                    at,
+                    |manifest| {
+                        let note = manifest.note_of(document)?;
+                        manifest.rename_document(document, title)?;
+                        if let Some(note) = note {
+                            manifest.rename_document(note, title)?;
+                        }
+                        Ok(())
+                    },
+                    None,
+                )
+                .map(|(delta, _)| delta);
+        }
         let open = self.open.get_mut(&workspace).expect("just opened");
         // Read before the rename, so both edits share one version window, one
         // commit and one broadcast.
@@ -2601,7 +2664,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         file: DocumentId,
         at: Timestamp,
     ) -> Result<EnsuredFileNote> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         let open = self.open.get_mut(&workspace).expect("just opened");
         let entry = open
             .manifest
@@ -2662,7 +2726,19 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         at: Timestamp,
         by: Option<&str>,
     ) -> Result<Vec<u8>> {
-        self.ensure_open(workspace)?;
+        if self
+            .ensure_member_open(workspace, shared_local::Access::Write)?
+            .is_some()
+        {
+            return self
+                .edit_local_manifest(
+                    workspace,
+                    at,
+                    |manifest| manifest.trash_document(document, at, by),
+                    None,
+                )
+                .map(|(delta, _)| delta);
+        }
         let open = self.open.get_mut(&workspace).expect("just opened");
         let before = open.manifest.version();
         open.manifest.trash_document(document, at, by)?;
@@ -2768,7 +2844,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 "an imported document snapshot is empty",
             ));
         }
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Import, error))?;
         let open = self.open.get_mut(&workspace).expect("just opened");
         let manifest_before = open.manifest.export_snapshot()?;
 
@@ -2844,8 +2921,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 "transfer is for a different workspace; use move within one",
             ));
         }
-        self.ensure_open(source)?;
-        self.ensure_open(target)?;
+        self.ensure_open(source)
+            .map_err(|error| self.refused_if_shared(source, Refused::Transfer, error))?;
+        self.ensure_open(target)
+            .map_err(|error| self.refused_if_shared(target, Refused::Transfer, error))?;
 
         // Expand the explore subtree in source-manifest order (parents first).
         let moving = {
@@ -2885,7 +2964,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let mut blob_hashes: Vec<BlobHash> = Vec::new();
         {
             for id in &ids {
-                self.ensure_document(source, *id)?;
+                self.ensure_document(source, *id)
+                    .map_err(|error| self.refused_if_shared(source, Refused::Transfer, error))?;
             }
             let src = &self.open[&source];
             for id in &ids {
@@ -3184,7 +3264,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 }
             }
         }
-        self.ensure_open(workspace)?;
+        let member = self.ensure_member_open(workspace, shared_local::Access::Write)?;
 
         let recover_candidate = candidate.is_some();
         let candidate = candidate.unwrap_or_default();
@@ -3192,6 +3272,28 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         validation.import(&initial_update)?;
         let expires_before =
             Timestamp::from_millis(at.millis().saturating_sub(7_i64 * 24 * 60 * 60 * 1_000));
+        if let Some(admitted) = member {
+            return self.create_local_seeded(
+                workspace,
+                admitted,
+                title,
+                kind,
+                parent,
+                index,
+                crate::shared_local::CreationRecord {
+                    scope: scope.to_owned(),
+                    key: idempotency_key.to_owned(),
+                    request_hash: request_hash.to_owned(),
+                    expires_before,
+                },
+                candidate,
+                recover_candidate,
+                validation,
+                initial_update,
+                attribution,
+                at,
+            );
+        }
 
         let (document, original_update, replayed, manifest_delta) = {
             let open = self.open.get_mut(&workspace).expect("just opened");
@@ -3300,7 +3402,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// The manifest's document id, which is what a client joins to see the
     /// workspace's contents.
     pub fn manifest_id(&mut self, workspace: WorkspaceId) -> Result<DocumentId> {
-        self.ensure_open(workspace)?;
+        self.ensure_member_open(workspace, shared_local::Access::Read)?;
         Ok(self.open[&workspace].manifest_id)
     }
 
@@ -3310,7 +3412,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// delta from a non-empty version names ancestors it cannot obtain — Loro
     /// would park it as pending and apply nothing, with no error to notice.
     pub fn snapshot(&mut self, workspace: WorkspaceId, document: DocumentId) -> Result<Vec<u8>> {
-        self.ensure_document(workspace, document)?;
+        self.ensure_document_with(workspace, document, Some(shared_local::Access::Read))?;
         let open = &self.open[&workspace];
         let manifest = open.is_manifest(document);
         let bytes = if manifest {
@@ -3347,7 +3449,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         message: Option<&str>,
         boundary: Option<&str>,
     ) -> Result<HistoryEntry> {
-        self.ensure_document(workspace, document)?;
+        self.ensure_document(workspace, document)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::History, error))?;
         let open = self.open.get_mut(&workspace).expect("just opened");
         if open.is_manifest(document) {
             return Err(Error::new(
@@ -3386,7 +3489,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         reason: HistoryReason,
         at: Timestamp,
     ) -> Result<HistoryEntry> {
-        self.ensure_document(workspace, document)?;
+        self.ensure_document(workspace, document)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::History, error))?;
         let checksum = crate::lifecycle::checksum(snapshot);
         self.open
             .get_mut(&workspace)
@@ -3413,7 +3517,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         before: Option<(Timestamp, HistoryEntryId)>,
         limit: usize,
     ) -> Result<Vec<HistoryEntry>> {
-        self.ensure_document(workspace, document)?;
+        self.ensure_document(workspace, document)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::History, error))?;
         self.open
             .get(&workspace)
             .expect("just opened")
@@ -3437,7 +3542,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         entry: HistoryEntryId,
         label: Option<&str>,
     ) -> Result<HistoryEntry> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::History, error))?;
         self.open
             .get_mut(&workspace)
             .expect("just opened")
@@ -3469,7 +3575,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         document: DocumentId,
     ) -> Result<Option<bool>> {
-        self.ensure_document(workspace, document)?;
+        self.ensure_document(workspace, document)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::History, error))?;
         let open = self.open.get(&workspace).expect("just opened");
         if open.is_manifest(document) {
             return Ok(None);
@@ -3491,7 +3598,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         entry: HistoryEntryId,
     ) -> Result<DocumentVersion> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::History, error))?;
         let open = self.open.get(&workspace).expect("just opened");
         let marker = open
             .repo
@@ -3520,7 +3628,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         version: DocumentVersionId,
     ) -> Result<Option<DocumentVersion>> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::History, error))?;
         self.open
             .get(&workspace)
             .expect("just opened")
@@ -3535,7 +3644,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         document: DocumentId,
         from: &loro::VersionVector,
     ) -> Result<Vec<u8>> {
-        self.ensure_document(workspace, document)?;
+        self.ensure_document_with(workspace, document, Some(shared_local::Access::Read))?;
         let open = &self.open[&workspace];
         if open.is_manifest(document) {
             return open.manifest.export_updates_since(from);
@@ -3548,7 +3657,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         document: DocumentId,
     ) -> Result<loro::VersionVector> {
-        self.ensure_document(workspace, document)?;
+        self.ensure_document_with(workspace, document, Some(shared_local::Access::Read))?;
         let open = &self.open[&workspace];
         if open.is_manifest(document) {
             return Ok(open.manifest.version());
@@ -3575,7 +3684,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         &mut self,
         workspace: WorkspaceId,
     ) -> Result<Box<dyn PendingBlobUpload>> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         self.backend.objects()?.begin()
     }
 
@@ -3659,7 +3769,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         at: Timestamp,
         origin_device: Option<&str>,
     ) -> Result<Blob> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         let mut attributes = std::collections::BTreeMap::new();
         if let Some(device) = origin_device {
             attributes.insert(
@@ -3700,7 +3811,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         at: Timestamp,
         origin_device: Option<&str>,
     ) -> Result<Blob> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         let hash = self.backend.objects()?.put(bytes)?;
         self.finish_blob_upload(
             workspace,
@@ -3729,7 +3841,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         blob: &Blob,
         bytes: &[u8],
     ) -> Result<Blob> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         let written = self.backend.objects()?.put(bytes)?;
         if written != blob.hash || bytes.len() as u64 != blob.size {
             return Err(Error::new(
@@ -3774,8 +3887,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 "a blob can only be associated with a workspace in the same profile",
             ));
         }
-        self.ensure_open(source)?;
-        self.ensure_open(target)?;
+        self.ensure_open(source)
+            .map_err(|error| self.refused_if_shared(source, Refused::Blobs, error))?;
+        self.ensure_open(target)
+            .map_err(|error| self.refused_if_shared(target, Refused::Blobs, error))?;
 
         // The source's row is the permission, and it is read before anything
         // looks at the disk: a global object nobody is associated with must
@@ -3844,7 +3959,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// same file serves every Workspace associated with it, and a Workspace
     /// that is not associated is refused even though the bytes are right there.
     pub fn get_blob(&mut self, workspace: WorkspaceId, hash: &BlobHash) -> Result<Vec<u8>> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         self.require_association(workspace, hash)?;
         if !self.ensure_object(workspace, hash)? {
             return Err(Error::bare(Code::BlobNotFound));
@@ -3886,7 +4002,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// is a Workspace that knows about a picture it does not hold, and bytes
     /// without a row are bytes this Workspace may not read.
     pub fn workspace_has_blob(&mut self, workspace: WorkspaceId, hash: &BlobHash) -> Result<bool> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         if self.open[&workspace].repo.blob(hash)?.is_none() {
             return Ok(false);
         }
@@ -3913,7 +4030,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         hash: &BlobHash,
     ) -> Result<Box<dyn std::io::Read + Send>> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         self.require_association(workspace, hash)?;
         if !self.ensure_object(workspace, hash)? {
             return Err(Error::bare(Code::BlobNotFound));
@@ -3937,7 +4055,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// Removing the association instead would unlink the picture from the
     /// document, which is a different and much worse operation.
     pub fn release_blob(&mut self, workspace: WorkspaceId, hash: &BlobHash) -> Result<u64> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         // Association first: releasing bytes this Workspace never referenced
         // would be reaching into another Workspace's storage through a hash
         // somebody happened to know.
@@ -3965,7 +4084,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// chunk would be O(size²) — the caller pays this once, at the start of a
     /// transfer, and reads ranges after it.
     pub fn verify_blob(&mut self, workspace: WorkspaceId, hash: &BlobHash) -> Result<()> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         self.require_association(workspace, hash)?;
         if !self.ensure_object(workspace, hash)? {
             return Err(Error::bare(Code::BlobNotFound));
@@ -3986,7 +4106,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         offset: u64,
         len: usize,
     ) -> Result<Vec<u8>> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         // Per chunk, because the object is shared and the association is the
         // only thing that says this peer's Workspace may have it. Both checks
         // are one indexed row and one `exists`; the alternative is a window in
@@ -3999,7 +4120,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     }
 
     pub fn blob(&mut self, workspace: WorkspaceId, hash: &BlobHash) -> Result<Blob> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         self.open[&workspace]
             .repo
             .blob(hash)?
@@ -4007,7 +4129,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     }
 
     pub fn blobs(&mut self, workspace: WorkspaceId) -> Result<Vec<Blob>> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         self.open[&workspace].repo.blobs()
     }
 
@@ -4020,7 +4143,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         hash: &BlobHash,
     ) -> Result<Option<String>> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         let repo = &self.open[&workspace].repo;
         if let Some(blob) = repo.blob(hash)?
             && let Some(origin) = blob.text_attribute(crate::model::blob_attr::ORIGIN_DEVICE)
@@ -4045,7 +4169,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         blobs: &[Blob],
         at: Timestamp,
     ) -> Result<usize> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         let mut recorded = 0;
         for blob in blobs {
             let Some(origin) = blob.text_attribute(crate::model::blob_attr::ORIGIN_DEVICE) else {
@@ -4072,7 +4197,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// moving a workspace, not auditing it, and a snapshot already carries the
     /// history Loro needs to converge.
     pub fn export_workspace(&mut self, workspace: WorkspaceId, at: Timestamp) -> Result<Bundle> {
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Export, error))?;
         let record = self.workspace(workspace)?;
         let lineage = self.catalog.lineage(workspace)?;
 
@@ -4503,7 +4629,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
 
         // Opened afresh, so the manifest is read back from what was actually
         // written rather than assumed from the bundle.
-        self.ensure_open(workspace)?;
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Import, error))?;
         let entries = self.open[&workspace].manifest.entries();
         self.open
             .get_mut(&workspace)
@@ -4746,7 +4873,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let Some(open) = self.open.get_mut(&workspace) else {
             return Err(Error::bare(Code::WorkspaceNotFound));
         };
-        if open.shared.is_some() || open.repo.shared_activation()?.is_some() {
+        if open.shared.is_some() {
+            return self.flush_local(workspace, document, at);
+        }
+        if open.repo.shared_activation()?.is_some() {
             return Err(Error::bare(Code::ReadOnly));
         }
         let Some((version_vector, frontiers)) = open.position(document) else {
@@ -5216,7 +5346,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 repo.validate_attachment_seal(receipt, staged)?;
                 let expected = crate::collaboration::descriptors_for(&manifest, receipt)?;
                 if manifest_id != receipt.genesis.body.manifest
-                    || repo.resource_descriptors()? != expected
+                    || !shared_local::descriptors_cover(
+                        &repo.resource_descriptors()?,
+                        &expected,
+                        receipt,
+                    )
                 {
                     return Err(Error::bare(Code::CorruptState));
                 }
@@ -5244,6 +5378,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 documents: HashMap::new(),
                 windows: HashMap::new(),
                 manifest_id,
+                local: Default::default(),
             },
         );
         if self.open[&workspace].shared.is_some() {
@@ -5491,6 +5626,19 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     }
 
     fn ensure_document(&mut self, workspace: WorkspaceId, document: DocumentId) -> Result<()> {
+        self.ensure_document_with(workspace, document, None)
+            .map(|_| ())
+    }
+
+    /// [`Self::ensure_document`], admitting a member of a shared workspace
+    /// for `member` access instead of refusing it. `None` is exactly
+    /// `ensure_document`; a private workspace answers `Ok(None)` either way.
+    fn ensure_document_with(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        member: Option<shared_local::Access>,
+    ) -> Result<Option<shared_local::Admitted>> {
         let deleted = self
             .catalog
             .workspace(workspace)?
@@ -5498,18 +5646,30 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if deleted {
             self.ensure_open_including_deleted(workspace)?;
             if self.open[&workspace].is_manifest(document) {
-                return Ok(());
+                return Ok(None);
             }
             return Err(Error::bare(Code::DocumentNotFound));
         }
-        self.ensure_open(workspace)?;
+        let admitted = match member {
+            None => {
+                self.ensure_open(workspace)?;
+                None
+            }
+            Some(access) => self.ensure_member_open(workspace, access)?,
+        };
         let open = &self.open[&workspace];
         if open.is_manifest(document) || open.documents.contains_key(&document) {
-            return Ok(());
+            return Ok(admitted);
         }
+        let shared = open.shared.as_ref().map(|receipt| receipt.genesis_id);
         let open = self.open.get_mut(&workspace).expect("just opened");
         if open.repo.document(document)?.is_none() {
             return Err(Error::bare(Code::DocumentNotFound));
+        }
+        if let Some(genesis) = shared {
+            // Only a described resource is the workspace's: retained bytes of
+            // a document moved away are not readable by naming them.
+            shared_local::content_descriptor(&open.repo, document, genesis)?;
         }
         let span = crate::stats::Span::start(crate::stats::names::DOCUMENT_OPEN);
         let opened = open_document(&open.repo, document)?;
@@ -5522,6 +5682,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         let replay_complete = matches!(&opened, Opened::Normal(_));
         let live = opened.into_value();
+        if shared.is_some() {
+            // A read must write nothing: no position repair (the repository
+            // refuses it for a shared workspace anyway) and no checkpoint,
+            // which a shared journal does not take (its provenance must not
+            // be compacted away).
+            live.set_peer_id(self.peer_id)?;
+            open.documents.insert(document, live);
+            return Ok(admitted);
+        }
         if replay_complete
             && open.repo.repair_missing_position(
                 document,
@@ -5538,7 +5707,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         // taken here rather than waiting for an edit that may never come.
         let policy = self.checkpoints;
         checkpoint_if_overdue(&policy, workspace, open, document);
-        Ok(())
+        Ok(admitted)
     }
 }
 

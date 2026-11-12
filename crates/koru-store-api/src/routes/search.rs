@@ -112,6 +112,16 @@ pub async fn search(
 ) -> ApiResult<Json<SearchResponse>> {
     caller.require(Scope::ReadDocuments)?;
     let service = service(&state)?;
+    // Naming a shared workspace answers its typed refusal rather than an
+    // empty page: the index never holds shared content.
+    if !request.query.workspaces.is_empty() {
+        let state = Arc::clone(&state);
+        let workspaces = request.query.workspaces.clone();
+        let _: Json<()> = blocking(move || {
+            state.refuse_shared_scope(&workspaces, koru_store_core::shared_local::Refused::Search)
+        })
+        .await?;
+    }
 
     // **Clamped, not refused.** A page is built in memory before it is written,
     // so the ceiling is there to protect the store; a caller asking for a

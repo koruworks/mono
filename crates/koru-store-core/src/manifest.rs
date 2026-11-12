@@ -307,6 +307,59 @@ impl Manifest {
         Ok(())
     }
 
+    /// A writable copy of this manifest under the same replica peer, for a
+    /// shared workspace's Store-side edit to be made and checked before the
+    /// live manifest takes it. A whole-document copy: one per edit, never per
+    /// keystroke.
+    pub(crate) fn fork(&self) -> Result<Self> {
+        let doc = self.doc.fork();
+        doc.set_peer_id(self.doc.peer_id())
+            .map_err(|e| Error::new(Code::StorageFailed, format!("set_peer_id: {e}")))?;
+        let mut fork = Self {
+            doc,
+            index: HashMap::new(),
+        };
+        fork.reindex();
+        Ok(fork)
+    }
+
+    /// `bytes` applied to a copy of this manifest, for a shared workspace to
+    /// check what an update would change before the live manifest takes it.
+    /// Refuses an update whose causal ancestors are missing: Loro would park
+    /// it and apply nothing, and a later frame could apply it unjournaled.
+    pub(crate) fn staged(&self, bytes: &[u8]) -> Result<Self> {
+        let doc = self.doc.fork();
+        let status = doc
+            .import(bytes)
+            .map_err(|e| Error::new(Code::CrdtRejected, format!("import: {e}")))?;
+        if status.pending.is_some() {
+            return Err(Error::new(
+                Code::CrdtRejected,
+                "manifest update has missing causal ancestors",
+            ));
+        }
+        let mut staged = Self {
+            doc,
+            index: HashMap::new(),
+        };
+        staged.reindex();
+        Ok(staged)
+    }
+
+    /// The workspace-level `meta` map as a value, for comparing two states.
+    pub(crate) fn meta_value(&self) -> LoroValue {
+        self.doc.get_map(C_META).get_deep_value()
+    }
+
+    /// Every resource this manifest names: each entry and each file's note.
+    /// The set a shared workspace keeps a descriptor for.
+    pub(crate) fn resource_ids(&self) -> std::collections::BTreeSet<DocumentId> {
+        self.entries()
+            .into_iter()
+            .flat_map(|entry| std::iter::once(entry.id).chain(entry.note))
+            .collect()
+    }
+
     /// The Cloud carrier cannot acknowledge Loro's pending-ancestor queue.
     /// Mutate/reindex only after the entire staged update applies.
     pub(crate) fn import_cloud(&mut self, bytes: &[u8]) -> Result<()> {
@@ -523,7 +576,19 @@ impl Manifest {
     /// A document reaches an older build through *sync*, not through a file, so
     /// this is checked on open and again before any mutation — a replica can
     /// become too new while it is already open.
+    ///
+    /// **A shared manifest is writable here.** Activation stamps it with
+    /// [`SHARED_MANIFEST_FORMAT`](crate::collaboration::SHARED_MANIFEST_FORMAT)
+    /// precisely so a build that predates sharing reads it as too new and
+    /// never writes it; this build understands that format, and the Store
+    /// admits each write to it against the workspace's membership.
     pub fn compatibility(&self) -> Compatibility {
+        if self.schema_version() == Some(crate::collaboration::SHARED_MANIFEST_FORMAT)
+            && self.meta_string("shared_governance").is_some()
+            && self.meta_string("shared_genesis").is_some()
+        {
+            return Compatibility::Writable;
+        }
         Compatibility::of_crdt(self.schema_version())
     }
 

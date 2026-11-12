@@ -1220,6 +1220,17 @@ pub trait WorkspaceRepo {
     ) -> Result<u64> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
     }
+    /// **One transaction:** an admitted local member's write to a shared
+    /// workspace. Recheck the activation, the target's descriptor and the
+    /// governance position; then plant the new document row, append the new
+    /// descriptors and the journal batch together, or nothing. Trusted port:
+    /// the Store admitted the actor under the host's current-authority fence.
+    fn commit_shared_local(
+        &mut self,
+        _commit: &crate::shared_local::LocalCommit<'_>,
+    ) -> Result<crate::shared_local::LocalCommitted> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
     /// The workspace's admission authority fence, if initialized.
     fn admission_fence(&self) -> Result<Option<crate::admission::workspace::ResourceFence>> {
         Ok(None)

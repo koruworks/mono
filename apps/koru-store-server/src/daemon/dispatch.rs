@@ -278,6 +278,12 @@ pub(crate) fn search(
     // Empty is deny-all on the worker port. Only the authenticated local HTTP
     // adapter owns AllLocal (including its personal-query-history capability).
     // A trusted global semantic caller must expand its explicit workspace grant.
+    // A shared workspace's content is never indexed; naming one answers its
+    // typed refusal rather than an empty page (as the HTTP route does).
+    state.refuse_shared_scope(
+        &request.query.workspaces,
+        koru_store_core::shared_local::Refused::Search,
+    )?;
     let scope = koru_store_api::routes::search::WorkspaceSearchScope::Allowed(
         request.query.workspaces.iter().copied().collect(),
     );

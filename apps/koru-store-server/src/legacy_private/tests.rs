@@ -295,7 +295,19 @@ async fn http_task_and_attribute_adapters_refuse_shared_and_return_private_rows(
                     label: "fixture".into(),
                 });
             let response = router.clone().oneshot(request).await.unwrap();
-            if refused {
+            if refused && path == "/v1/tasks/query" && workspaces.contains(&f.shared) {
+                // A task query naming a shared workspace answers its typed
+                // refusal (W4) before the port is asked.
+                assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+                let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    body["code"],
+                    koru_store_core::Code::SharedWorkspaceUnsupported.as_str()
+                );
+            } else if refused {
                 assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
             } else {
                 assert!(

@@ -314,6 +314,7 @@ mod collaboration;
 mod creation;
 mod scoped_content;
 mod shared_blobs;
+pub(crate) mod shared_local;
 
 /// The checksum a checkpoint is verified against.
 ///
@@ -506,6 +507,12 @@ impl WorkspaceRepo for SqliteWorkspace {
         expected: &loro::VersionVector,
     ) -> Result<u64> {
         self.commit_governance_atomic(batch, expected)
+    }
+    fn commit_shared_local(
+        &mut self,
+        commit: &koru_store_core::shared_local::LocalCommit<'_>,
+    ) -> Result<koru_store_core::shared_local::LocalCommitted> {
+        self.commit_local(commit)
     }
     fn admission_fence(
         &self,

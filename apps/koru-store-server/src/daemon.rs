@@ -64,6 +64,8 @@ pub mod memory;
 mod scoped_content;
 mod session_io;
 pub mod shared_blobs;
+#[cfg(test)]
+mod shared_local_tests;
 mod store_jobs;
 pub use store_jobs::{StoreJobs, StoreReply};
 

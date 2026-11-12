@@ -101,6 +101,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                                 shared: None,
                                 documents: HashMap::new(),
                                 windows: HashMap::new(),
+                                local: Default::default(),
                             },
                         );
                         self.committed.insert(

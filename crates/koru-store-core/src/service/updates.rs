@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! One validation/import path for ordinary and resource-retained updates.
+use super::shared_local::Access;
 use super::*;
+use crate::shared_local::Refused;
 use crate::{lifecycle::UpdateRetention, ports::UpdateOrigin};
 
 impl<C: Catalog, B: Backend> Store<C, B> {
@@ -60,7 +62,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         // document; the span puts both ids on them.
         let _span =
             tracing::info_span!("doc", workspace = %workspace, document = %document).entered();
-        self.ensure_document(workspace, document)?;
+        if retention.is_some() {
+            // A retained resource is a blob reference: closed for shared
+            // workspaces, which have no attachment path yet.
+            self.ensure_document(workspace, document)
+                .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
+        } else if let Some(admitted) =
+            self.ensure_document_with(workspace, document, Some(Access::Write))?
+        {
+            return self.apply_local_update(workspace, document, bytes, at, origin, admitted);
+        }
         let open = self.open.get_mut(&workspace).expect("just opened");
 
         // Already have it? Then there is nothing to persist and nothing to

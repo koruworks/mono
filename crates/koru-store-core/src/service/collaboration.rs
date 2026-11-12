@@ -66,7 +66,18 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
     ) -> Result<PreparedWorkspaceRead> {
         self.workspace_including_deleted(workspace)?;
-        self.backend.prepare_private_workspace_read(workspace)
+        let prepared = self.backend.prepare_private_workspace_read(workspace)?;
+        // The reservation refuses with `read_only` when it finds the
+        // workspace's authority metadata, which only a shared workspace has.
+        Ok(Box::new(move || {
+            prepared().map_err(|error| {
+                if error.code() == Code::ReadOnly {
+                    crate::shared_local::Refused::Events.error()
+                } else {
+                    error
+                }
+            })
+        }))
     }
 
     /// Flush the existing manifest before asking the Agent to sign. Caller owns
