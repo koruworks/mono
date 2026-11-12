@@ -57,12 +57,20 @@ pub fn window_geometry_path(root: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-/// `<local state>/search.conf` — what the search surface reopens on.
+/// The one search-choice file for this launch — what the search surface
+/// reopens on (which profile, which sort).
 ///
-/// Search state is not geometry, so its existing root policy remains with the
-/// Agent rather than being folded into [`window_geometry_path`].
-pub fn search_state_path() -> Option<PathBuf> {
-    Some(local_state_dir()?.join("search.conf"))
+/// **Root-aware for the same reason the geometry is**, and resolved here so the
+/// Agent's overlay and Koru's own window cannot disagree about it. Under an
+/// explicit channel root it is `<root>/agent/search.conf`; an ordinary launch
+/// keeps the machine-local `<local state>/search.conf`. Before this took a
+/// root, only the Agent redirected it, and a rooted window wrote its choice
+/// into the file the person's real Koru reads.
+pub fn search_state_path(root: Option<&Path>) -> Option<PathBuf> {
+    match root {
+        Some(root) => Some(root.join("agent").join("search.conf")),
+        None => Some(local_state_dir()?.join("search.conf")),
+    }
 }
 
 /// `<local state>/voice-consent.conf` — what somebody agreed to before Koru
@@ -262,6 +270,31 @@ mod tests {
         );
         assert!(!a.exists(), "path resolution performs no I/O");
         assert!(!b.exists(), "path resolution performs no I/O");
+    }
+
+    /// A rooted window must not write its search choice into the file the
+    /// person's own, unrooted Koru reads; an unrooted one keeps that file.
+    #[test]
+    fn the_search_choice_file_follows_an_explicit_root() {
+        let parent = tempfile::tempdir().unwrap();
+        let a = parent.path().join("a");
+        let b = parent.path().join("b");
+        assert_eq!(
+            search_state_path(Some(&a)),
+            Some(a.join("agent").join("search.conf"))
+        );
+        assert_ne!(search_state_path(Some(&a)), search_state_path(Some(&b)));
+        assert_eq!(
+            search_state_path(None),
+            local_state_dir().map(|path| path.join("search.conf"))
+        );
+        if let Some(machine) = search_state_path(None) {
+            assert!(
+                !machine.starts_with(&a),
+                "a rooted path leaked: {machine:?}"
+            );
+        }
+        assert!(!a.exists(), "path resolution performs no I/O");
     }
 
     #[test]

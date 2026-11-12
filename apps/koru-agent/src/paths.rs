@@ -176,13 +176,10 @@ impl Paths {
     ///
     /// Redirected under an explicit root for the same reason the geometry is:
     /// a gate that changed which profile a person's search opens in would be a
-    /// test that edited the machine it ran on.
+    /// test that edited the machine it ran on. The window resolves it through
+    /// the same function, so the two always name one file.
     pub fn search_state_file(&self) -> Option<PathBuf> {
-        if self.explicit {
-            Some(self.agent_dir().join("search.conf"))
-        } else {
-            koru_window::search_state_path()
-        }
+        koru_window::search_state_path(self.explicit_root())
     }
 
     /// **What somebody agreed to before Koru downloads a speech model or opens
