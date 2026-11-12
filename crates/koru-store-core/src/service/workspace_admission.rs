@@ -13,6 +13,28 @@ use crate::admission::workspace::{
 };
 use crate::admission::{self, Change, Coordinator, Digest, Outcome, Request, Status, Target};
 use crate::collaboration::*;
+use crate::profile_units::binding::BindingReference;
+
+/// **The check the network slice owes, and where it goes.** A claim that
+/// arrives over a network names the claimant's binding reference, and the
+/// device that admits the claimant pins it. Before
+/// [`Store::workspace_admission_prepare`] runs for such a claim, the endpoint
+/// the transport authenticated for the claimant must equal the reference's
+/// own endpoint; otherwise anyone who learned a reference could be admitted
+/// under it in its owner's place. Nothing carries a claim over a network yet,
+/// so nothing calls this.
+pub fn check_claimant_endpoint(
+    claimant_reference: &BindingReference,
+    authenticated_endpoint: &[u8; 32],
+) -> Result<()> {
+    if claimant_reference.actor().endpoint != *authenticated_endpoint {
+        return Err(Error::new(
+            Code::Forbidden,
+            "the claim did not come from the claimant's own endpoint",
+        ));
+    }
+    Ok(())
+}
 
 /// What the worker answers before any signature exists.
 #[derive(Debug)]
@@ -234,22 +256,46 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     {
                         return Err(admission::refused());
                     }
-                    // Causal heads: the Grant observes the whole held cut.
+                    // Causal heads: the Grant observes the whole held cut,
+                    // within `MAX_DEPENDENCIES`. What the Grant's own basis
+                    // check reads is always named: the signer's generation
+                    // Grant and, for a regrant, the closed generation and the
+                    // fact that closed it. The rest are heads, applied ones
+                    // first (then by id), so junk that many concurrent refused
+                    // facts make cannot crowd out what the Grant observes.
+                    let expected = member.map(|(generation, predecessor, _)| Expected {
+                        generation,
+                        predecessor,
+                    });
+                    let granted = |generation: Generation| match generation {
+                        Generation::Granted(id) => Some(id),
+                        Generation::Initial => None,
+                    };
+                    let required = granted(signer_generation)
+                        .into_iter()
+                        .chain(expected.and_then(|expected| granted(expected.generation)))
+                        .chain(expected.and_then(|expected| expected.predecessor));
                     let facts = held.facts()?;
-                    let mut dependencies: BTreeSet<_> = facts.keys().copied().collect();
+                    let mut heads: BTreeSet<_> = facts.keys().copied().collect();
                     for fact in facts.values() {
                         for dependency in &fact.body.dependencies {
-                            dependencies.remove(dependency);
+                            heads.remove(dependency);
                         }
                     }
+                    let mut heads: Vec<_> = heads.into_iter().collect();
+                    heads.sort_by_key(|id| {
+                        (
+                            projection.outcomes.get(id)
+                                != Some(&crate::collaboration::Outcome::Applied),
+                            *id,
+                        )
+                    });
+                    let dependencies = bounded_dependencies(required, heads);
                     Kind::Admit {
                         signer_generation,
                         // A removed member's regrant names its exact closed
                         // generation and predecessor from this same cut.
-                        expected: member.map(|(generation, predecessor, _)| Expected {
-                            generation,
-                            predecessor,
-                        }),
+                        expected,
                         dependencies,
                     }
                 }
@@ -273,9 +319,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         })
     }
 
+    /// The redeeming Grant pins the claimant's binding: `claimant.binding`,
+    /// the evidence id of the reference that travels beside the request.
     fn grant_body(
         assessment: &Assessment,
         request: &Request,
+        claimant: &Actor,
         signer: &Actor,
     ) -> Result<Option<FactBody>> {
         let Kind::Admit {
@@ -298,21 +347,40 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 target: request.claimant,
                 expected: *expected,
                 role: assessment.issued.policy.role,
+                pin: Some(claimant.binding),
             },
         }))
     }
 
     /// First the exact retained result; otherwise the body to sign or a
     /// closure to commit. No signature is requested inside this turn.
+    ///
+    /// `claimant_reference` is the claimant's binding reference. It travels
+    /// beside the request, never inside it: the request deliberately names no
+    /// device, so another device of the claimant can recover the same claim.
+    /// It must be exactly `claimant`'s binding and a zero-edge origin; the
+    /// Grant pins it and the governance unit carries it. Whoever carries the
+    /// claim over a network must first have checked the endpoint it
+    /// authenticated against it ([`check_claimant_endpoint`]).
+    ///
+    /// **A reference is a self-claim (recorded, review F7).** A zero-edge
+    /// origin can be made by anyone, for any ProfileId, under their own key.
+    /// So whoever holds an invitation can be admitted under a coworker's
+    /// visible ProfileId, pinned to their own device; the pin then stops only
+    /// a second binding for that membership afterwards. Nothing here can tell
+    /// that the device really originated the Profile.
+    #[allow(clippy::too_many_arguments)]
     pub fn workspace_admission_prepare(
         &mut self,
         request: &Request,
         claimant: &Actor,
+        claimant_reference: &BindingReference,
         signer: &Actor,
         authority: &dyn Authority,
         admission_authority: &dyn admission::Authority,
         evidence: &dyn CurrentEvidence,
     ) -> Result<AdmissionPreparation> {
+        check_actor_reference(claimant_reference, claimant)?;
         if let Some(outcome) =
             self.workspace_admission_read(request, claimant, admission_authority, evidence)?
         {
@@ -320,14 +388,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         let now = evidence.now_ms()?;
         let assessment = self.assess(request, Some(signer), now, authority)?;
-        Ok(match Self::grant_body(&assessment, request, signer)? {
-            // No signature for an admission this resource cannot write now.
-            Some(_) if assessment.standing == DesignationStanding::Superseded => {
-                AdmissionPreparation::Deferred(Deferral::SupersededDesignation)
-            }
-            Some(body) => AdmissionPreparation::Sign(body),
-            None => AdmissionPreparation::Close,
-        })
+        Ok(
+            match Self::grant_body(&assessment, request, claimant, signer)? {
+                // No signature for an admission this resource cannot write now.
+                Some(_) if assessment.standing == DesignationStanding::Superseded => {
+                    AdmissionPreparation::Deferred(Deferral::SupersededDesignation)
+                }
+                Some(body) => AdmissionPreparation::Sign(body),
+                None => AdmissionPreparation::Close,
+            },
+        )
     }
 
     /// The owning transaction. Proof walks, replay and projection happen here,
@@ -339,6 +409,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         &mut self,
         request: &Request,
         claimant: &Actor,
+        claimant_reference: &BindingReference,
         coordinator: &Coordinator,
         signed: Option<&SignedFact>,
         at: Timestamp,
@@ -350,6 +421,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if request.claimant != claimant.profile {
             return Err(admission::refused());
         }
+        check_actor_reference(claimant_reference, claimant)?;
         admission_authority.verify_request(request)?;
         if coordinator.target != request.invitation.target
             || coordinator.status != Status::Active
@@ -367,7 +439,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let now = evidence.now_ms()?;
         let assessment = self.assess(request, signer, now, authority)?;
         let plan = match (
-            Self::grant_body(&assessment, request, signer.unwrap_or(claimant))?,
+            Self::grant_body(&assessment, request, claimant, signer.unwrap_or(claimant))?,
             signed,
         ) {
             (Some(body), Some(fact)) => {
@@ -383,7 +455,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     }
                     return Ok(CommitReply::Deferred(Deferral::StaleCut));
                 }
-                let candidate = assessment.held.with_fact(fact, authority)?;
+                let candidate = assessment
+                    .held
+                    .with_grant(fact, claimant_reference, authority)?;
                 let id = fact.id()?;
                 let projection = candidate.project(authority)?;
                 if projection.outcomes.get(&id) != Some(&crate::collaboration::Outcome::Applied)

@@ -14,14 +14,42 @@ use koru_store_core::admission::workspace::{CurrentEvidence, Host};
 use koru_store_core::admission::{self as journal, Invitation, Mode};
 use koru_store_core::collaboration::*;
 use koru_store_core::ids::{AdmissionInvitationId, AdmissionTransferId};
+use koru_store_core::profile_units::binding::{BindingReference, DeviceIdentity};
 use koru_store_core::service::Store;
 use koru_store_core::{Locale, ProfileId};
 use koru_store_sqlite::{SqliteBackend, SqliteCatalog};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
-fn signature(bytes: &[u8]) -> Vec<u8> {
-    blake3::hash(bytes).as_bytes().repeat(2)
+/// Device n's key: seed [n; 32]. Governance format 3 verifies these
+/// signatures from the unit itself, under each membership's pin.
+fn key(device: u8) -> koru_device::DeviceSigningKey {
+    koru_device::DeviceSigningKey::from_secret_bytes([device; 32])
+}
+/// The body's actor signs it with its device's key.
+fn sign_body(body: &FactBody) -> Result<Vec<u8>> {
+    Ok(key(body.actor.device[0])
+        .sign_message(&SignedFact::signing_bytes(body)?)
+        .as_bytes()
+        .to_vec())
+}
+/// The zero-edge origin reference of `profile` on device n.
+fn reference(profile: ProfileId, device: u8) -> BindingReference {
+    let identity = DeviceIdentity {
+        device: [device; 16],
+        public_key: *key(device).public_key().as_bytes(),
+        endpoint: [device; 32],
+    };
+    BindingReference::device_chain(profile, identity, identity, vec![]).unwrap()
+}
+/// Every reference an `actor` was made for, so a Grant that pins one, or a
+/// claim made by one, can carry its bytes. Shared across the runtime's
+/// threads.
+static REFERENCES: std::sync::Mutex<
+    std::collections::BTreeMap<BindingEvidenceId, BindingReference>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+fn reference_of(actor: &Actor) -> BindingReference {
+    REFERENCES.lock().unwrap()[&actor.binding].clone()
 }
 
 /// Lock-order detector shared by both authorities.
@@ -33,8 +61,18 @@ struct Guards {
 
 struct Signatures;
 impl Authority for Signatures {
-    fn verify_history(&self, _: WorkspaceId, _: &Actor, bytes: &[u8], sig: &[u8]) -> Result<()> {
-        if signature(bytes) == sig {
+    fn verify_history(
+        &self,
+        _: WorkspaceId,
+        actor: &Actor,
+        bytes: &[u8],
+        sig: &[u8],
+    ) -> Result<()> {
+        let sig: [u8; 64] = sig.try_into().map_err(|_| Error::bare(Code::Forbidden))?;
+        if key(actor.device[0])
+            .public_key()
+            .verify_message(bytes, koru_device::SignatureBytes::from_bytes(sig))
+        {
             Ok(())
         } else {
             Err(Error::bare(Code::Forbidden))
@@ -196,7 +234,7 @@ impl AdmissionSigner for Signer {
                 self.release.notified().await;
             }
             Ok(SignedFact {
-                signature: signature(&SignedFact::signing_bytes(&body)?),
+                signature: sign_body(&body)?,
                 body,
             })
         })
@@ -233,10 +271,13 @@ impl Drop for Fixture {
 }
 
 fn actor(profile: ProfileId, device: u8) -> Actor {
+    let reference = reference(profile, device);
+    let binding = reference.id().unwrap();
+    REFERENCES.lock().unwrap().insert(binding, reference);
     Actor {
         profile,
         device: [device; 16],
-        binding: BindingEvidenceId([device; 32]),
+        binding,
     }
 }
 fn at() -> Timestamp {
@@ -294,10 +335,13 @@ async fn fixture() -> Fixture {
         .unwrap()
         .decode()
         .unwrap();
-    prep.enable_invitations();
+    prep.enable_invitations(reference_of(&owner_actor)).unwrap();
     let body = prep.signing_body().unwrap();
     let genesis = SignedGenesis {
-        signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
+        signature: key(2)
+            .sign_message(&SignedGenesis::signing_bytes(&body).unwrap())
+            .as_bytes()
+            .to_vec(),
         body,
     };
     let sealed = prep.stage(genesis.clone(), &Signatures, at()).unwrap();
@@ -397,6 +441,7 @@ async fn fixture() -> Fixture {
             target: f.issuer.profile,
             expected: None,
             role: Role::Admin,
+            pin: Some(f.issuer.binding),
         },
     );
     f.apply(&grant);
@@ -405,12 +450,15 @@ async fn fixture() -> Fixture {
 
 impl Fixture {
     fn apply(&self, fact: &SignedFact) {
-        self.state
-            .store
-            .lock()
-            .unwrap()
-            .apply_governance_fact(fact, &Signatures, at())
-            .unwrap();
+        let mut store = self.state.store.lock().unwrap();
+        match &fact.body.action {
+            Action::Grant { pin: Some(pin), .. } => {
+                let reference = REFERENCES.lock().unwrap()[pin].clone();
+                store.apply_governance_grant(fact, &reference, &Signatures, at())
+            }
+            _ => store.apply_governance_fact(fact, &Signatures, at()),
+        }
+        .unwrap();
     }
     fn projection(&self) -> GovernanceProjection {
         self.state
@@ -437,7 +485,7 @@ impl Fixture {
             action,
         };
         SignedFact {
-            signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+            signature: sign_body(&body).unwrap(),
             body,
         }
     }
@@ -481,6 +529,7 @@ impl Fixture {
             .resolve_admission(
                 request.clone(),
                 actor.clone(),
+                reference_of(&actor),
                 self.coordinator.clone(),
                 self.owner.as_ref(),
             )
@@ -566,7 +615,7 @@ async fn competing_oneoff_claimants_open_devices_and_cross_kind_targets() {
     // Bypassing the coordinator cannot overwrite the OneOff result either.
     assert!(
         f.owner
-            .admit_or_replay(&loser, &second, &f.coordinator)
+            .admit_or_replay(&loser, &second, &reference_of(&second), &f.coordinator)
             .await
             .is_err()
     );
@@ -593,7 +642,7 @@ async fn competing_oneoff_claimants_open_devices_and_cross_kind_targets() {
     coordinator.target = conversation.invitation.target;
     assert!(matches!(
         f.owner
-            .admit_or_replay(&conversation, &laptop, &coordinator)
+            .admit_or_replay(&conversation, &laptop, &reference_of(&laptop), &coordinator)
             .await,
         Err(error) if error.code() == Code::Forbidden
     ));
@@ -611,6 +660,7 @@ async fn preflight_active_member_reserves_nothing() {
             target: claimant.profile,
             expected: None,
             role: Role::Viewer,
+            pin: Some(claimant.binding),
         },
     );
     f.apply(&grant);
@@ -641,7 +691,13 @@ async fn claimant_revocation_during_signing_and_after_commit_in_both_orders() {
         );
         tokio::spawn(async move {
             client
-                .resolve_admission(request, device, coordinator, owner.as_ref())
+                .resolve_admission(
+                    request,
+                    device.clone(),
+                    reference_of(&device),
+                    coordinator,
+                    owner.as_ref(),
+                )
                 .await
         })
     };
@@ -689,7 +745,12 @@ async fn exact_replay_survives_expiry_and_issuer_revocation() {
     f.evidence.revoke(&f.owner_actor);
     let replay = f
         .owner
-        .admit_or_replay(&request, &claimant, &f.coordinator)
+        .admit_or_replay(
+            &request,
+            &claimant,
+            &reference_of(&claimant),
+            &f.coordinator,
+        )
         .await
         .unwrap();
     let ResourceReply::Outcome(outcome) = replay else {
@@ -706,9 +767,11 @@ impl ResourceOwner for LostReply {
         &'a self,
         request: &'a Request,
         actor: &'a Actor,
+        claimant_reference: &'a BindingReference,
         coordinator: &'a Coordinator,
     ) -> Pin<Box<dyn Future<Output = Result<ResourceReply>> + Send + 'a>> {
-        self.0.admit_or_replay(request, actor, coordinator)
+        self.0
+            .admit_or_replay(request, actor, claimant_reference, coordinator)
     }
     fn observe<'a>(
         &'a self,
@@ -730,6 +793,7 @@ async fn resource_first_then_reopen_and_drain_finishes_once() {
             .resolve_admission(
                 request.clone(),
                 claimant.clone(),
+                reference_of(&claimant),
                 f.coordinator.clone(),
                 &lost
             )
@@ -819,7 +883,13 @@ async fn coordinator_handoff_during_signing_writes_nothing_and_the_new_generatio
         );
         tokio::spawn(async move {
             client
-                .resolve_admission(request, claimant, coordinator, owner.as_ref())
+                .resolve_admission(
+                    request,
+                    claimant.clone(),
+                    reference_of(&claimant),
+                    coordinator,
+                    owner.as_ref(),
+                )
                 .await
         })
     };
@@ -868,7 +938,13 @@ async fn coordinator_handoff_during_signing_writes_nothing_and_the_new_generatio
     // The new coordinator generation finishes the same logical slot once.
     let Resolution::Recorded(claim) = f
         .client
-        .resolve_admission(request.clone(), claimant.clone(), next, f.owner.as_ref())
+        .resolve_admission(
+            request.clone(),
+            claimant.clone(),
+            reference_of(&claimant),
+            next,
+            f.owner.as_ref(),
+        )
         .await
         .unwrap()
         .unwrap()
@@ -925,7 +1001,13 @@ async fn cancellation_during_signing_retries_into_a_durable_cancel_closure() {
         );
         tokio::spawn(async move {
             client
-                .resolve_admission(request, claimant, coordinator, owner.as_ref())
+                .resolve_admission(
+                    request,
+                    claimant.clone(),
+                    reference_of(&claimant),
+                    coordinator,
+                    owner.as_ref(),
+                )
                 .await
         })
     };
@@ -1009,7 +1091,13 @@ async fn resource_handoff_during_signing_defers_then_expiry_or_cancel_closes_the
         );
         tokio::spawn(async move {
             client
-                .resolve_admission(request, claimant, coordinator, owner.as_ref())
+                .resolve_admission(
+                    request,
+                    claimant.clone(),
+                    reference_of(&claimant),
+                    coordinator,
+                    owner.as_ref(),
+                )
                 .await
         })
     };

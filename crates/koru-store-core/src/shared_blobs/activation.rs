@@ -24,6 +24,8 @@ pub struct ActivationPreparation {
     remaining: BTreeMap<DocumentId, String>,
     resources: Vec<ResourceCut>,
     lifecycle: crate::service::collaboration::ActivationLifecycleBasis,
+    /// Format 3: the Owner's binding reference, which the genesis pins.
+    owner: Option<crate::profile_units::binding::BindingReference>,
 }
 
 pub struct SealedActivation {
@@ -83,6 +85,7 @@ impl ActivationStart {
             remaining,
             resources: vec![],
             lifecycle: self.lifecycle,
+            owner: None,
         })
     }
 }
@@ -139,8 +142,20 @@ impl ActivationPreparation {
     }
     /// Select the fresh invitation-capable genesis (governance format 3) for
     /// this newly activated resource. An existing unit can never acquire it.
-    pub fn enable_invitations(&mut self) {
+    ///
+    /// `owner` is the activating actor's binding reference: the genesis pins
+    /// its evidence id (the actor's `binding`) and the unit carries its bytes,
+    /// so every member's device can verify the Owner's signatures from the
+    /// unit. It must be exactly that actor's binding and a zero-edge origin
+    /// ([`check_actor_reference`]).
+    pub fn enable_invitations(
+        &mut self,
+        owner: crate::profile_units::binding::BindingReference,
+    ) -> Result<()> {
+        check_actor_reference(&owner, &self.body.basis.actor)?;
         self.body.invitations = Some(InvitationRules::V1);
+        self.owner = Some(owner);
+        Ok(())
     }
     pub fn signing_body(&self) -> Result<GenesisBody> {
         let mut body = self.body.clone();
@@ -161,7 +176,10 @@ impl ActivationPreparation {
         let cut = self.cut()?;
         let canonical = cut.canonical()?;
         let commitment = cut.commitment()?;
-        let governance = Governance::create(&genesis, self.peer, authority)?;
+        let governance = match &self.owner {
+            Some(owner) => Governance::create_pinned(&genesis, owner, self.peer)?,
+            None => Governance::create(&genesis, self.peer, authority)?,
+        };
         let receipt = ActivationReceipt {
             genesis_id: genesis.id()?,
             genesis,

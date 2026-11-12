@@ -9,9 +9,16 @@ use crate::{Code, DocumentId, Error, ProfileId, Result, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod history;
+mod pins;
 mod projection;
 mod unit;
-pub use projection::{GovernanceProjection, InvitationState, IssuedInvitation};
+pub use history::{
+    FACT_WATERMARK, HistoryFull, MAX_DEPENDENCIES, MAX_FACTS, MAX_MEMBER_PROFILES, MAX_UNIT_BYTES,
+    MEMBER_PROFILE_WATERMARK, bounded_dependencies,
+};
+pub use pins::{PinError, PinKind, check_actor_reference, check_pin_reference};
+pub use projection::{GovernanceProjection, InvitationState, IssuedInvitation, MemberView};
 pub use unit::Governance;
 
 pub const GOVERNANCE_FORMAT: i64 = 1;
@@ -177,12 +184,54 @@ pub fn effect_digest(role: Role, disclosure: Disclosure) -> Result<crate::admiss
     ))
 }
 
+/// What a member states about themselves to the other members: the confirmed
+/// person name and the Profile's color token, exactly what
+/// `Store::profile_public_identity` projects, and nothing else of the Profile
+/// (no picture, no organizational label). Governance format 3 only.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberProfile {
+    pub name: String,
+    pub color: Option<String>,
+}
+
+// A person's name is not diagnostic output, and facts are logged with `?`.
+impl std::fmt::Debug for MemberProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { name: _, color } = self;
+        f.debug_struct("MemberProfile")
+            .field("name", &format_args!("<redacted>"))
+            .field("color", color)
+            .finish()
+    }
+}
+
+impl MemberProfile {
+    /// The name exactly as `validate_name` would confirm it (trimmed, at most
+    /// 200 characters, never empty) and the color token within Q9's 4 KiB.
+    pub fn validate(&self) -> Result<()> {
+        if crate::model::validate_name(self.name.clone(), "member name")? != self.name {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
+        if self.color.as_ref().is_some_and(|value| value.len() > 4096) {
+            return Err(Error::bare(Code::PayloadTooLarge));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Action {
+    /// `pin` is the admitted member's binding evidence id, the device whose
+    /// signatures count for this membership generation: required in
+    /// governance format 3, refused in formats 1 and 2, whose Grant bytes are
+    /// unchanged because an absent pin is not encoded.
     Grant {
         target: ProfileId,
         expected: Option<Expected>,
         role: Role,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pin: Option<BindingEvidenceId>,
     },
     SetRole {
         target: ProfileId,
@@ -204,23 +253,42 @@ pub enum Action {
     Cancel {
         invitation: AdmissionInvitationId,
     },
+    /// A member's own public name and color, for the other members. Never a
+    /// membership change: the membership model never sees it. It names no
+    /// target, so it can only ever be about its signer. Format 3 only.
+    SetMemberProfile(MemberProfile),
 }
 
 impl Action {
     pub fn is_invitation_policy(&self) -> bool {
         matches!(self, Self::Issue(_) | Self::Cancel { .. })
     }
-    /// The Admin role exists only in governance format 3, which is
-    /// unreleased and extended in place; formats 1 and 2 refuse it. A format
-    /// gate on the encoded role, not an authorization rule.
+    /// A member-profile fact: projected beside the membership model, never
+    /// into it.
+    pub fn is_member_profile(&self) -> bool {
+        matches!(self, Self::SetMemberProfile(_))
+    }
+    /// The Admin role, a Grant's pin and the member-profile fact exist only in
+    /// governance format 3, which is unreleased and extended in place;
+    /// formats 1 and 2 refuse them. A format gate on the encoding, not an
+    /// authorization rule.
     pub fn needs_format_three(&self) -> bool {
         match self {
-            Self::Grant { role, .. } | Self::SetRole { role, .. } => matches!(role, Role::Admin),
+            Self::Grant { role, pin, .. } => matches!(role, Role::Admin) || pin.is_some(),
+            Self::SetRole { role, .. } => matches!(role, Role::Admin),
             Self::Issue(policy) => matches!(policy.role, Role::Admin),
+            Self::SetMemberProfile(_) => true,
             Self::Remove { .. }
             | Self::Leave { .. }
             | Self::SetAppearance(_)
             | Self::Cancel { .. } => false,
+        }
+    }
+    /// The evidence id this fact pins, if it is a Grant that carries one.
+    pub fn pin(&self) -> Option<BindingEvidenceId> {
+        match self {
+            Self::Grant { pin, .. } => *pin,
+            _ => None,
         }
     }
 }
@@ -233,10 +301,11 @@ pub struct Actor {
     pub binding: BindingEvidenceId,
 }
 
-/// Full immutable locator for retained authenticated binding evidence. Existing
-/// relationship/grant IDs and verified trust paths can underlie this locator;
-/// its production resolver belongs to P03a. Never a local trust revision, new
-/// participant identity, or a claim that workspace custody proves Profile trust.
+/// The blake3 hash of a binding reference's canonical bytes
+/// (`profile_units::binding`). In governance format 3 the reference itself
+/// travels in the unit's reference map under this id, and each membership
+/// pins one. Never a local trust revision, new participant identity, or a
+/// claim that workspace custody proves Profile trust.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct BindingEvidenceId(pub [u8; 32]);
 
@@ -264,6 +333,7 @@ impl SignedFact {
         match &body.action {
             Action::SetAppearance(value) => value.validate()?,
             Action::Issue(policy) => policy.validate()?,
+            Action::SetMemberProfile(profile) => profile.validate()?,
             _ => {}
         }
         // One fact domain: an added enum variant is tagged in the JSON, so
@@ -389,9 +459,21 @@ pub struct ActivationEvidence {
     pub placement: Option<ProfileId>,
 }
 
-/// Host-injected authority. Historical verification must retain authenticated
-/// keys after revocation; current command checks are separate and fail closed.
+/// Host-injected authority: **whether an actor may act on this device now**.
+/// Current command checks fail closed.
+///
+/// **History is not the host's question in governance format 3.** A format 3
+/// unit carries every member's binding reference and pins each membership to
+/// one of them, so it verifies its own history from its own bytes
+/// ([`Governance::verify`]); [`Self::verify_history`] is never asked for it.
+/// That is what lets any device holding the unit verify every fact in it,
+/// this device's own facts included while its binding is not published, after
+/// an identity reset, or for a Profile it no longer anchors.
 pub trait Authority {
+    /// **Formats 1 and 2 only**, which carry no binding references: the host's
+    /// retained key for this actor must verify these bytes. Those formats can
+    /// never issue or redeem an invitation, so no other person's fact can ever
+    /// be in one; they stay readable for what was written in them.
     fn verify_history(
         &self,
         workspace: WorkspaceId,
