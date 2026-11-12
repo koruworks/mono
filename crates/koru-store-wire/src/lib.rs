@@ -911,6 +911,13 @@ pub struct Failure {
     /// Absent on every failure that is not a blob transfer hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<String>,
+    /// **A member's standing, stated**, when that is what refused this:
+    /// `not_a_member` or `no_longer_a_member`, for a shared workspace the
+    /// acting member has no standing in. A client branches on it, never on
+    /// `message`, to tell a stated loss of standing from a refusal that can
+    /// pass. Absent on every other failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<String>,
 }
 
 /// A workspace id, for the one route that answers with nothing else.

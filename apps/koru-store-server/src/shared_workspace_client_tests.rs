@@ -1378,13 +1378,28 @@ fn only_an_admitted_member_is_told_the_sharing_identity() {
 
     let stranger = f.local_profile("Stranger");
     f.act_as(stranger);
-    untold("a non-member", manifest_route(&f.state, f.shared));
+    let refused = manifest_route(&f.state, f.shared);
+    // The refusal states the standing as a token, beside unchanged text.
+    let body: serde_json::Value = serde_json::from_slice(&refused.1).unwrap();
+    assert_eq!(body["standing"], "not_a_member", "{body}");
+    untold("a non-member", refused);
 
     let (removed, grant) = f.member(Role::Editor);
     f.act_as(removed);
     assert!(manifest_route(&f.state, f.shared).0.is_success());
     f.remove(removed, grant);
-    untold("a removed member", manifest_route(&f.state, f.shared));
+    let refused = manifest_route(&f.state, f.shared);
+    let body: serde_json::Value = serde_json::from_slice(&refused.1).unwrap();
+    assert_eq!(body["standing"], "no_longer_a_member", "{body}");
+    assert_eq!(
+        body["message"], "no longer a member",
+        "the text is unchanged"
+    );
+    // And through the client, as a typed field, never parsed from text.
+    let error = f.client().manifest_ref(f.shared).unwrap_err();
+    assert_eq!(error.standing(), Some("no_longer_a_member"));
+    assert!(koru_store_core::shared_local::states_no_standing(&error));
+    untold("a removed member", refused);
 
     // An internal reader of the same Store never states a local client.
     f.act_as(f.profile);
@@ -1627,10 +1642,17 @@ fn a_shared_tab_in_a_private_window_is_held_for_a_viewer() {
     window
         .open_document_in(shared_ws(&f), koru(f.page))
         .unwrap();
-    assert_eq!(
-        window.shared_in(shared_ws(&f)).unwrap().state,
-        SharedState::ReadOnly
-    );
+    // Asked off the event loop; the answer holds the document.
+    wait_for("the shared workspace's standing to be known", || {
+        window.tick();
+        window
+            .shared_in(shared_ws(&f))
+            .is_some_and(|shared| shared.state == SharedState::ReadOnly)
+    });
+    wait_for("the document to be held", || {
+        window.tick();
+        window.ws.is_read_only()
+    });
     assert!(!window.may_edit(koru(f.page)));
     assert!(texts(&window.ws).iter().any(|r| r == "for everyone"));
     let root = koru_workspace::document_root(&window.ws).unwrap();
@@ -2051,5 +2073,359 @@ fn a_transient_refusal_is_left_when_the_store_states_standing_again() {
         f.shared,
         f.page,
         "while unvouched"
+    ));
+}
+
+// ------------------------------------------- re-review: liveness and restores
+
+/// A writer left `Unconfirmed` after its first retries ran out keeps being
+/// asked, so typing — refused at the source — ends writable once the Store
+/// would answer writable, and there is always a next probe due meanwhile.
+#[test]
+fn a_writer_left_unconfirmed_is_asked_again_while_it_types() {
+    let f = Fixture::new();
+    seed_shared_page(&f);
+    let (editor, _) = f.member(Role::Editor);
+    f.act_as(editor);
+    let mut window = f.open(f.shared).unwrap();
+    window.open_document(koru(f.page)).unwrap();
+    settle(&mut window);
+    let vouched = {
+        let mut keys = f.keys.0.lock().unwrap();
+        let at = keys
+            .iter()
+            .position(|actor| actor.profile == editor)
+            .unwrap();
+        keys.remove(at)
+    };
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    window
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("while unvouched").unwrap(),
+        )
+        .unwrap();
+    wait_for("Unconfirmed", || {
+        window.tick();
+        matches!(
+            window.shared().unwrap().state,
+            SharedState::Unconfirmed { .. }
+        )
+    });
+    // Every first retry runs out: 1 + 2 + 4 + 8 + 16 s.
+    let _ = within(&mut window, Duration::from_secs(36), |_| false);
+    let SharedState::Unconfirmed { reason } = window.shared().unwrap().state.clone() else {
+        panic!("left Unconfirmed without an answer");
+    };
+    assert!(!reason.contains("forbidden: forbidden"), "{reason}");
+    assert!(
+        window.next_due().is_some(),
+        "an Unconfirmed workspace has no next probe due"
+    );
+    // A view asking whether it may edit counts as the person trying to.
+    assert!(!window.may_edit(koru(f.page)));
+    // The Store would now answer that this member writes.
+    f.keys.0.lock().unwrap().push(vouched);
+    let mut refused = 0usize;
+    let became = within(&mut window, Duration::from_secs(25), |w| {
+        if let Some(root) = koru_workspace::document_root(&w.ws)
+            && w.ws
+                .insert(Parent::Node(root), Node::paragraph("typing").unwrap())
+                .is_err()
+        {
+            refused += 1;
+        }
+        w.shared().unwrap().state == SharedState::Writable
+    });
+    assert!(
+        became,
+        "25 s of typing after the Store recovered never asked it again: state {:?}, \
+         {refused} keystrokes refused, next_due {:?}",
+        window.shared().unwrap().state,
+        window.next_due()
+    );
+    // Held only while unconfirmed: what waited is sent.
+    assert!(reaches_store(
+        &f,
+        &mut window,
+        f.shared,
+        f.page,
+        "while unvouched"
+    ));
+}
+
+/// A restored copy is complete and keeps following: updates the held
+/// replica took in while the copy was on its way, and everything after,
+/// reach the Viewer.
+#[test]
+fn a_restored_copy_is_complete_and_keeps_following_the_document() {
+    let f = Fixture::new();
+    let mut owner = f.open(f.shared).unwrap();
+    owner.open_document(koru(f.page)).unwrap();
+    let root = koru_workspace::document_root(&owner.ws).unwrap();
+    let line = "The quick brown fox jumps over the lazy dog, again and again. ".repeat(2);
+    let rows: usize = std::env::var("W5A2_ROWS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(15000);
+    for i in 0..rows {
+        owner
+            .ws
+            .insert(
+                Parent::Node(root),
+                Node::paragraph(&format!("{i} {line}")).unwrap(),
+            )
+            .unwrap();
+    }
+    settle(&mut owner);
+
+    let (editor, grant) = f.member(Role::Editor);
+    f.act_as(editor);
+    let mut window = f.open(f.shared).unwrap();
+    window.open_document(koru(f.page)).unwrap();
+    settle(&mut window);
+    let demote = f.sign(
+        &[grant],
+        Action::SetRole {
+            target: editor,
+            expected: Expected {
+                generation: Generation::Granted(grant),
+                predecessor: Some(grant),
+            },
+            role: Role::Viewer,
+        },
+    );
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .apply_governance_fact(&demote, f.keys.as_ref(), at())
+        .unwrap();
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    window
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("after demotion").unwrap(),
+        )
+        .unwrap();
+    wait_for("the window to learn it reads only", || {
+        window.tick();
+        window.shared().unwrap().state == SharedState::ReadOnly
+    });
+    // The restore is fetching; the Owner writes and the Viewer's window
+    // drains each write meanwhile.
+    f.act_as(f.profile);
+    let owner_root = koru_workspace::document_root(&owner.ws).unwrap();
+    let mut restored_at = None;
+    let mut i = 0;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        owner
+            .ws
+            .insert(
+                Parent::Node(owner_root),
+                Node::paragraph(&format!("owner {i}")).unwrap(),
+            )
+            .unwrap();
+        owner.tick();
+        for _ in 0..5 {
+            window.tick();
+            owner.tick();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        i += 1;
+        if restored_at.is_none() && !texts(&window.ws).iter().any(|r| r == "after demotion") {
+            restored_at = Some(i);
+        }
+        if restored_at.is_some_and(|at| i >= at + 20) {
+            break;
+        }
+    }
+    settle(&mut owner);
+    assert!(restored_at.is_some(), "the restore never happened");
+    let complete = within(&mut window, Duration::from_secs(10), |w| {
+        let shown = texts(&w.ws);
+        f.store_texts(f.shared, f.page)
+            .iter()
+            .all(|row| shown.contains(row))
+    });
+    let store = f.store_texts(f.shared, f.page);
+    let shown = texts(&window.ws);
+    let missing: Vec<_> = store
+        .iter()
+        .filter(|r| !shown.contains(r))
+        .cloned()
+        .collect();
+    assert!(
+        complete && missing.is_empty(),
+        "the restored replica stopped following the document: {} rows missing, first {:?}",
+        missing.len(),
+        missing.iter().take(5).collect::<Vec<_>>()
+    );
+    assert!(!shown.iter().any(|r| r == "after demotion"));
+}
+
+/// Work typed after the Store removed this member is discarded, not sent,
+/// when standing returns in the same open: the replica is put back to the
+/// Store's copy before it writes again.
+#[test]
+fn work_typed_after_removal_is_discarded_when_standing_returns() {
+    let f = Fixture::new();
+    seed_shared_page(&f);
+    let (editor, grant) = f.member(Role::Editor);
+    f.act_as(editor);
+    let mut window = f.open(f.shared).unwrap();
+    window.open_document(koru(f.page)).unwrap();
+    settle(&mut window);
+    let remove = f.sign(
+        &[grant],
+        Action::Remove {
+            target: editor,
+            expected: Expected {
+                generation: Generation::Granted(grant),
+                predecessor: Some(grant),
+            },
+        },
+    );
+    let removed = remove.id().unwrap();
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .apply_governance_fact(&remove, f.keys.as_ref(), at())
+        .unwrap();
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    window
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("typed after removal").unwrap(),
+        )
+        .unwrap();
+    wait_for("Refused", || {
+        window.tick();
+        matches!(window.shared().unwrap().state, SharedState::Refused { .. })
+    });
+    // Granted again, after the removal it builds on.
+    let regrant = f.sign(
+        &[removed],
+        Action::Grant {
+            target: editor,
+            expected: Some(Expected {
+                generation: Generation::Granted(grant),
+                predecessor: Some(removed),
+            }),
+            role: Role::Editor,
+        },
+    );
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .apply_governance_fact(&regrant, f.keys.as_ref(), at())
+        .expect("re-granted as a new member grant");
+    let back = within(&mut window, Duration::from_secs(25), |w| {
+        let _ = w.may_edit(koru(f.page));
+        w.shared().unwrap().state == SharedState::Writable
+    });
+    let direct = f.client().manifest_ref(f.shared).map(|r| r.sharing);
+    assert!(
+        back,
+        "the window never left Refused: {:?}; the Store answers {direct:?}",
+        window.shared().unwrap().state
+    );
+    assert!(
+        within(&mut window, Duration::from_secs(10), |w| w
+            .may_edit(koru(f.page))),
+        "the document never became editable again"
+    );
+    assert!(!texts(&window.ws).iter().any(|r| r == "typed after removal"));
+    let sent = within(&mut window, Duration::from_secs(3), |_| {
+        f.store_texts(f.shared, f.page)
+            .iter()
+            .any(|r| r == "typed after removal")
+    });
+    assert!(!sent, "work typed after removal went out on re-admission");
+    // And it writes again.
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    window
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("typed after re-admission").unwrap(),
+        )
+        .unwrap();
+    assert!(reaches_store(
+        &f,
+        &mut window,
+        f.shared,
+        f.page,
+        "typed after re-admission"
+    ));
+}
+
+/// A document of a workspace the window does not know opens at once, its
+/// room deferred while the Store is asked off the event loop. For a Viewer,
+/// what was typed in that moment is never sent and is put back.
+#[test]
+fn a_document_of_an_unknown_workspace_opens_at_once_and_a_viewers_early_edit_is_put_back() {
+    let f = Fixture::new();
+    seed_shared_page(&f);
+    let (viewer, _) = f.member(Role::Viewer);
+    f.act_as(viewer);
+    let mut window = f.open(f.private).unwrap();
+    let page_before = f.store_version(f.shared, f.page);
+    window
+        .open_document_in(shared_ws(&f), koru(f.page))
+        .unwrap();
+    // Not known yet: nothing is assumed, nothing is sent.
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    let early = window
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("typed before the answer").unwrap(),
+        )
+        .is_ok();
+    wait_for("the answer to hold the document", || {
+        window.tick();
+        window
+            .shared_in(shared_ws(&f))
+            .is_some_and(|shared| shared.state == SharedState::ReadOnly)
+    });
+    if early {
+        wait_for("the early edit to be put back", || {
+            window.tick();
+            !texts(&window.ws)
+                .iter()
+                .any(|r| r == "typed before the answer")
+        });
+    }
+    assert!(!window.may_edit(koru(f.page)));
+    assert_eq!(f.store_version(f.shared, f.page), page_before);
+    window.save();
+    assert_no_outbox(&f.root(), f.shared);
+    // A private document of a workspace not known yet opens and writes too.
+    seed_private_page(&f);
+    let mut other = f.open(f.shared).unwrap();
+    other
+        .open_document_in(private_ws(&f), koru(f.private_page))
+        .unwrap();
+    let root = koru_workspace::document_root(&other.ws).unwrap();
+    other
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("private, opened in place").unwrap(),
+        )
+        .unwrap();
+    assert!(reaches_store(
+        &f,
+        &mut other,
+        f.private,
+        f.private_page,
+        "private, opened in place"
     ));
 }

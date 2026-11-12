@@ -5622,6 +5622,11 @@
             "description": "Untranslated developer text; **never shown** to a person. Render your\nown words, in your own language, from the code.",
             "type": "string"
           },
+          "standing": {
+            "description": "**A member's standing, stated**, when that is what refused this:\n`not_a_member` or `no_longer_a_member`, for a shared workspace the\nacting member has no standing in. A client branches on it, never on\n`message`, to tell a stated loss of standing from a refusal that can\npass. Absent on every other failure.",
+            "nullable": true,
+            "type": "string"
+          },
           "waiting_on": {
             "description": "Display names of the devices a parked blob hydration is waiting on.\nDisplay data for the client's own sentence — never part of `code`, and\nabsent on every failure that is not a parked hydration.",
             "items": {

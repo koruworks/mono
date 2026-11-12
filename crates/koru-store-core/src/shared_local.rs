@@ -69,14 +69,33 @@ pub const NOT_A_MEMBER: &str = "not a member of this workspace";
 /// removed from the shared workspace.
 pub const NO_LONGER_A_MEMBER: &str = "no longer a member";
 
+/// The machine-readable standing a refusal states, carried beside the
+/// developer text ([`Error::standing`], `Failure::standing` on the wire).
+pub enum Standing {}
+
+impl Standing {
+    /// The acting member was never a member of the shared workspace.
+    pub const NOT_A_MEMBER: &'static str = "not_a_member";
+    /// The acting member was removed from the shared workspace.
+    pub const NO_LONGER_A_MEMBER: &'static str = "no_longer_a_member";
+}
+
+/// The refusal for an acting member with no standing: `Forbidden`, the
+/// developer text as it always read, and the machine-readable token.
+pub(crate) fn no_standing(detail: &'static str, standing: &'static str) -> Error {
+    Error::new(Code::Forbidden, detail).with_standing(Some(standing.to_owned()))
+}
+
 /// Whether `error` is the Store stating that the acting member has no
 /// standing in a shared workspace — never a member, or removed — as opposed
-/// to a refusal that can be transient. Reads the detail as a local client
-/// receives it too (`forbidden: <detail>`).
+/// to a refusal that can pass. Reads the machine-readable token, never the
+/// text, so the wording can change freely.
 pub fn states_no_standing(error: &Error) -> bool {
     error.code() == Code::Forbidden
-        && (error.message().ends_with(NOT_A_MEMBER)
-            || error.message().ends_with(NO_LONGER_A_MEMBER))
+        && matches!(
+            error.standing(),
+            Some(Standing::NOT_A_MEMBER | Standing::NO_LONGER_A_MEMBER)
+        )
 }
 
 /// What the Store states to a local client about a shared workspace that

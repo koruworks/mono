@@ -331,13 +331,18 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .cut
             .as_ref()
             .expect("projected above");
-        let (generation, role) = cut
-            .members
-            .get(&actor.profile)
-            .copied()
-            .ok_or_else(|| Error::new(Code::Forbidden, crate::shared_local::NOT_A_MEMBER))?;
-        let role = role
-            .ok_or_else(|| Error::new(Code::Forbidden, crate::shared_local::NO_LONGER_A_MEMBER))?;
+        let (generation, role) = cut.members.get(&actor.profile).copied().ok_or_else(|| {
+            crate::shared_local::no_standing(
+                crate::shared_local::NOT_A_MEMBER,
+                crate::shared_local::Standing::NOT_A_MEMBER,
+            )
+        })?;
+        let role = role.ok_or_else(|| {
+            crate::shared_local::no_standing(
+                crate::shared_local::NO_LONGER_A_MEMBER,
+                crate::shared_local::Standing::NO_LONGER_A_MEMBER,
+            )
+        })?;
         if access == Access::Write && !can_write_content(role) {
             return Err(not_a_writer());
         }

@@ -406,6 +406,13 @@ impl Workspace {
         if let Some(waker) = &self.waker {
             session.set_waker(waker.clone());
         }
+        // The page's own workspace decides, asked off this thread if the
+        // window does not know it yet.
+        let Some(home) = self.pages.entries.get(&id).map(|entry| entry.workspace) else {
+            return false;
+        };
+        let client = session.client().clone();
+        let open_as = self.open_as(explore::store_workspace(home), &client);
         let Some(entry) = self.pages.entries.get_mut(&id) else {
             return false;
         };
@@ -439,14 +446,19 @@ impl Workspace {
             match WorkspaceDoc::from_snapshot(&snapshot) {
                 Ok(mut doc) => {
                     // Opened for a member who may not write: held before the
-                    // replay, and refusing edits at the source.
-                    let held = !self
-                        .standings
-                        .get(&explore::store_workspace(workspace))
-                        .is_none_or(|standing| standing.shared.state.is_writable());
-                    if held {
-                        session.set_read_only();
-                    }
+                    // replay, and refusing edits at the source. Not known
+                    // yet: sends nothing until the Store answers.
+                    let held = match open_as {
+                        crate::shared::OpenAs::Writable => false,
+                        crate::shared::OpenAs::Held => {
+                            session.set_read_only();
+                            true
+                        }
+                        crate::shared::OpenAs::Deferred => {
+                            session.set_deferred(true);
+                            false
+                        }
+                    };
                     self.replay_trouble
                         .extend(session.replay_buffered(&mut doc));
                     let _ = doc.stamp_workspace_id(workspace);
@@ -783,6 +795,77 @@ impl Workspace {
             }) {
             Ok(_) => entry.revision_release = Some(receive),
             Err(error) => tracing::warn!(%error, "could not start page revision cleanup"),
+        }
+    }
+
+    // ------------------------------------------- shared standing, per page
+
+    /// The rooms of page documents the registry parks (not shown) for
+    /// `workspace`.
+    pub(crate) fn page_sessions_in(
+        &self,
+        workspace: koru_store_core::ids::WorkspaceId,
+    ) -> Vec<&StoreSession> {
+        self.pages
+            .entries
+            .values()
+            .filter(|entry| explore::store_workspace(entry.workspace) == workspace)
+            .filter_map(|entry| entry.session.as_ref())
+            .collect()
+    }
+
+    /// Hold every parked page document of `workspace`.
+    pub(crate) fn hold_pages_in(&mut self, workspace: koru_store_core::ids::WorkspaceId) {
+        for entry in self.pages.entries.values_mut() {
+            if explore::store_workspace(entry.workspace) != workspace {
+                continue;
+            }
+            if let (Some(session), Some(doc)) = (&mut entry.session, &mut entry.held) {
+                session.hold(doc);
+                doc.set_read_only(true);
+            }
+        }
+    }
+
+    /// Let every parked page document of `workspace` write again. With
+    /// `discard`, one holding work the Store never confirmed is dropped from
+    /// the registry instead — its next showing opens it from the Store —
+    /// because that work was written without the right to write.
+    pub(crate) fn release_pages_in(
+        &mut self,
+        workspace: koru_store_core::ids::WorkspaceId,
+        discard: bool,
+    ) {
+        for entry in self.pages.entries.values_mut() {
+            if explore::store_workspace(entry.workspace) != workspace {
+                continue;
+            }
+            let stranded = entry
+                .session
+                .as_ref()
+                .is_some_and(|session| session.is_stranded());
+            if discard && stranded {
+                entry.session = None;
+                entry.held = None;
+                continue;
+            }
+            if let Some(session) = &mut entry.session {
+                session.release();
+            }
+            if let Some(doc) = &mut entry.held {
+                doc.set_read_only(false);
+            }
+        }
+    }
+
+    /// Let every deferred parked page room of `workspace` send.
+    pub(crate) fn undefer_pages_in(&mut self, workspace: koru_store_core::ids::WorkspaceId) {
+        for entry in self.pages.entries.values_mut() {
+            if explore::store_workspace(entry.workspace) == workspace
+                && let Some(session) = &mut entry.session
+            {
+                session.set_deferred(false);
+            }
         }
     }
 

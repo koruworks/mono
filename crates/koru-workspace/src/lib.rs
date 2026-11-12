@@ -238,14 +238,11 @@ pub struct Workspace {
     /// the writing on disk the store has not confirmed for them. See
     /// [`pages`].
     pages: pages::PageRegistry,
-    /// The standing in every shared workspace this window holds documents
-    /// of — the current one, and any a kept or in-place tab belongs to — as
-    /// the Store stated it (`shared.rs`). A workspace absent here is private
-    /// or has not been asked about, and writes as before.
+    /// What this window knows about every workspace it has held documents
+    /// of — private, shared with this member's standing, or still being
+    /// asked (`shared.rs`). Kept for the window's life, so a switch away and
+    /// back asks nothing again. A workspace absent here writes as before.
     standings: std::collections::HashMap<koru_store_core::ids::WorkspaceId, shared::Standing>,
-    /// Workspaces the Store said are private, so a document opened in place
-    /// from one is not asked about twice.
-    known_private: std::collections::HashSet<koru_store_core::ids::WorkspaceId>,
     /// Documents being put back to the Store's copy off the event loop.
     restores: Vec<shared::Restore>,
     /// The `SystemStore` a test wants the lazy open to use, in place of the
@@ -368,7 +365,6 @@ impl Workspace {
             tags_changed: false,
             lists_changed: false,
             standings: std::collections::HashMap::new(),
-            known_private: std::collections::HashSet::new(),
             restores: Vec::new(),
             #[cfg(test)]
             system_store_for_tests: None,
@@ -416,7 +412,6 @@ impl Workspace {
             tags_changed: false,
             lists_changed: false,
             standings: std::collections::HashMap::new(),
-            known_private: std::collections::HashSet::new(),
             restores: Vec::new(),
             #[cfg(test)]
             system_store_for_tests: None,
@@ -475,11 +470,15 @@ impl Workspace {
         // quite correctly failed with `workspace_in_use`, even though this
         // window had already switched away from it.
         self.close_store_sessions();
-        // Every room went with the old workspace, and so does every standing.
-        self.standings.clear();
-        self.known_private.clear();
+        // Every room went with the old workspace, and so does every restore;
+        // what is known about each workspace is kept for the window's life.
         self.restores.clear();
-        self.record_standing(workspace, shared, session.stated_sharing(), &client);
+        self.record_standing(
+            explore::store_workspace(workspace),
+            shared,
+            session.stated_sharing(),
+            &client,
+        );
         self.manifest = Some(manifest);
         if let Some(waker) = &self.waker {
             session.set_waker(waker.clone());
@@ -538,15 +537,14 @@ impl Workspace {
             self.park_active();
         }
         self.close_store_sessions_except(keep);
-        // A kept tab keeps its own workspace's standing; nothing else does.
-        let kept: std::collections::HashSet<_> = self
-            .doc_sessions
-            .values()
-            .map(store::StoreSession::workspace)
-            .collect();
-        self.standings.retain(|ws, _| kept.contains(ws));
-        self.known_private.retain(|ws| kept.contains(ws));
-        self.record_standing(workspace, shared, session.stated_sharing(), &client);
+        // A kept tab keeps its own workspace's standing, which is kept for
+        // the window's life anyway; the current one is restated.
+        self.record_standing(
+            explore::store_workspace(workspace),
+            shared,
+            session.stated_sharing(),
+            &client,
+        );
         self.manifest = Some(manifest);
         if let Some(waker) = &self.waker {
             session.set_waker(waker.clone());
@@ -1428,13 +1426,20 @@ impl Workspace {
         // The standing of the workspace this document belongs to — which is
         // not always the current one — decides whether its room may send. A
         // room that may not takes nothing buffered back; held before the
-        // replay below.
-        let home = explore::store_workspace(workspace);
-        self.learn_standing(home, session.client())?;
-        let held = !self.writable_in(home);
-        if held {
-            session.set_read_only();
-        }
+        // replay below. A workspace not known yet is asked off this thread,
+        // and its room sends nothing until the answer.
+        let client = session.client().clone();
+        let held = match self.open_as(explore::store_workspace(workspace), &client) {
+            shared::OpenAs::Writable => false,
+            shared::OpenAs::Held => {
+                session.set_read_only();
+                true
+            }
+            shared::OpenAs::Deferred => {
+                session.set_deferred(true);
+                false
+            }
+        };
         // **Before anything is published, and before the tab is swapped in.**
         // The snapshot is what the store has; whatever this machine buffered
         // while the store was away is not in it, and this is the one moment the
@@ -1572,12 +1577,18 @@ impl Workspace {
                         format!("document {id:?}: {e}"),
                     )
                 })?;
-                let home = explore::store_workspace(workspace);
-                self.learn_standing(home, session.client())?;
-                let held = !self.writable_in(home);
-                if held {
-                    session.set_read_only();
-                }
+                let client = session.client().clone();
+                let held = match self.open_as(explore::store_workspace(workspace), &client) {
+                    shared::OpenAs::Writable => false,
+                    shared::OpenAs::Held => {
+                        session.set_read_only();
+                        true
+                    }
+                    shared::OpenAs::Deferred => {
+                        session.set_deferred(true);
+                        false
+                    }
+                };
                 self.replay_trouble
                     .extend(session.replay_buffered(&mut doc));
                 // The parked half of the same guarantee, in the same order and
@@ -2751,30 +2762,6 @@ impl Workspace {
             .as_ref()
             .and_then(Session::read_only)
             .or_else(|| self.shared_reason_in(workspace))
-    }
-
-    /// Record what the Store stated about the workspace just opened.
-    fn record_standing(
-        &mut self,
-        workspace: koru_core::WorkspaceId,
-        shared: Option<shared::Shared>,
-        stated: Option<&koru_api_client::SharedStanding>,
-        client: &koru_api_client::Client,
-    ) {
-        let workspace = explore::store_workspace(workspace);
-        self.known_private.remove(&workspace);
-        match (shared, stated) {
-            (Some(shared), Some(stated)) => {
-                self.standings.insert(
-                    workspace,
-                    shared::Standing::new(shared, stated, client.clone()),
-                );
-            }
-            _ => {
-                self.standings.remove(&workspace);
-                self.known_private.insert(workspace);
-            }
-        }
     }
 
     /// The content-addressed blob store, if this workspace is backed by disk.

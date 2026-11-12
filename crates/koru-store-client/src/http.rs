@@ -2552,7 +2552,11 @@ impl Client {
         // recovered by parsing the developer text above. The missing-image
         // placeholder branches on it to say the true thing rather than rung
         // 1's peer sentence.
-        .with_hold(failure.hold))
+        .with_hold(failure.hold)
+        // And a stated member standing, for the same reason: a client tells
+        // a shared workspace's lost standing from a refusal that can pass by
+        // this token, never by the developer text.
+        .with_standing(failure.standing))
     }
 }
 

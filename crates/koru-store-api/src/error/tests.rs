@@ -68,6 +68,7 @@ fn the_body_carries_a_stable_code_and_developer_text() {
         message: "no row for the given id".into(),
         waiting_on: Vec::new(),
         hold: None,
+        standing: None,
     };
     let json = serde_json::to_string(&failure).unwrap();
     assert!(json.contains("\"code\":\"workspace_not_found\""), "{json}");
@@ -84,6 +85,7 @@ fn every_code_serialises_as_its_stable_token() {
             message: String::new(),
             waiting_on: Vec::new(),
             hold: None,
+            standing: None,
         };
         let json = serde_json::to_string(&failure).unwrap();
         assert!(json.contains(code.as_str()), "{json}");

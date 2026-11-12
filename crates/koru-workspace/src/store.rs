@@ -251,6 +251,12 @@ pub struct StoreSession {
     ///
     /// [`release_stranded`]: Self::release_stranded
     stranded: bool,
+    /// **Send nothing yet**: the workspace this room belongs to has not been
+    /// asked about (a document opened in place from another workspace), so
+    /// whether this member may write there is not known. The replica edits
+    /// and buffers as usual; publishing waits for the answer, which arrives
+    /// off the event loop in about one request's time.
+    deferred: bool,
     /// The Store refused an update for want of permission (`PermissionDenied`:
     /// not a member, no longer a member, not a writer, a document too new).
     /// The session stops at once instead of resending. What follows is the
@@ -381,6 +387,7 @@ impl StoreSession {
             stated: None,
             read_only: false,
             stranded: false,
+            deferred: false,
             refused: None,
         }
     }
@@ -517,6 +524,24 @@ impl StoreSession {
         self.inflight.clear();
     }
 
+    /// Withhold sending until the workspace's standing is known, or allow it
+    /// again. See the field.
+    pub fn set_deferred(&mut self, deferred: bool) {
+        self.deferred = deferred;
+    }
+
+    /// Join the room again naming what `doc` holds, so the Store hands over
+    /// everything the replica is missing. For a replica just replaced by a
+    /// copy fetched a moment ago: whatever the old replica took in while the
+    /// copy was on its way is not in the copy, and later updates from the
+    /// same peer would depend on it.
+    pub fn rejoin_at<T: Synced + ?Sized>(
+        &mut self,
+        doc: &T,
+    ) -> Result<(), koru_store_core::errors::Error> {
+        self.link.join(&self.room, &doc.version())
+    }
+
     /// Whether the workspace holds this session: it sends, buffers and
     /// replays nothing. A refusal alone stops the session but does not hold
     /// it — in a private workspace the refused work stays buffered on this
@@ -588,6 +613,10 @@ impl StoreSession {
                 koru_store_core::errors::Code::StorageFailed,
                 why.clone(),
             ));
+        }
+        // Not refused, not sent: the answer that decides is on its way.
+        if self.deferred {
+            return Ok(None);
         }
         // **A rejoin happens here because this is the only place holding both
         // the flag and the document.** It has to name what this replica

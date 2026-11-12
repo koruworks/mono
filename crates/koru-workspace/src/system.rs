@@ -336,6 +336,9 @@ pub struct SystemSession {
     /// write below refuses before it changes anything, nothing is created,
     /// and every room is held so nothing is published or buffered.
     read_only: bool,
+    /// Rooms already started again by [`release`](Self::release), so a room
+    /// that stops a second time stays stopped.
+    resumed: BTreeSet<String>,
 }
 
 impl SystemSession {
@@ -362,6 +365,7 @@ impl SystemSession {
             open_failure: None,
             retry_after: None,
             read_only: false,
+            resumed: BTreeSet::new(),
         }
     }
 
@@ -380,6 +384,7 @@ impl SystemSession {
             open_failure: None,
             retry_after: None,
             read_only: false,
+            resumed: BTreeSet::new(),
         }
     }
 
@@ -1030,12 +1035,14 @@ impl SystemSession {
     }
 
     /// Lift [`hold`](Self::hold): the Store states this member may write
-    /// again. A room that stopped is started once more.
+    /// again. A room that stopped is started once more, once.
     pub(super) fn release(&mut self) {
         self.read_only = false;
         for live in self.active.iter_mut().chain(self.losers.iter_mut()) {
             live.session.release();
-            if live.session.stopped().is_some() {
+            if live.session.stopped().is_some()
+                && self.resumed.insert(live.session.room().to_owned())
+            {
                 live.session.resume();
             }
         }
