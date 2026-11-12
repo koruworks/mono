@@ -401,20 +401,25 @@ async fn actual_link_retirement_after_preparation_refuses_then_fresh_link_finish
 /// The Store's local collaboration fence over the real bridge and the real
 /// trust journal (collaboration local-authority brief, Slice A test 5): the
 /// identity it installs for a session naming this device is exactly the
-/// journal's `creation_issuer()`, signatures by the journal's own key verify,
-/// the production verdict still refuses current authority, and once the
-/// `Link` is closed the next session gets no identity at all.
+/// journal's `creation_issuer()`; with the production verdict, signatures by
+/// the journal's own key verify, and the actor is current, only once the
+/// journal's identity is published as the Profile's origin (collaboration
+/// W1); and once the `Link` is closed the next session gets no identity at
+/// all.
 #[tokio::test]
 async fn local_fence_installs_the_bridge_issuer_and_none_after_the_link_closes() {
     use koru_device::collaboration::{TrustedBindings, Verified};
     use koru_store_core::collaboration::{Actor, Authority, BindingEvidenceId};
-    use koru_store_server::local_authority::{LocalAuthority, Unanchored};
-    use koru_sync_control::{AuthorizationSnapshot, ControlSessionId};
+    use koru_store_core::profile_units::binding::BindingReference;
+    use koru_store_server::local_authority::{LocalAuthority, Published};
+    use koru_sync_control::{
+        AuthorizationSnapshot, ControlSessionId, LocalBinding, LocalBindingsSnapshot,
+    };
     let journal = Journal::new();
     let issuer = Arc::new(IssuerHandle::new(journal.clone()));
     let (_agent, gateway) = links(&issuer);
     let creation = composition(true, Some(gateway.clone()));
-    let local = Arc::new(LocalAuthority::new(Arc::new(Unanchored)));
+    let local = Arc::new(LocalAuthority::new(Arc::new(Published)));
     let snapshot = |session| AuthorizationSnapshot {
         evidence_fingerprint: [1; 32],
         session_id: session,
@@ -435,20 +440,42 @@ async fn local_fence_installs_the_bridge_issuer_and_none_after_the_link_closes()
         .unwrap();
     assert_eq!(local.identity(), Some(expected));
 
+    let profile = ProfileId::new();
+    let origin = BindingReference::device_chain(profile, expected, expected, vec![]).unwrap();
     let actor = Actor {
-        profile: ProfileId::new(),
+        profile,
         device: *journal.device.as_uuid().as_bytes(),
-        binding: BindingEvidenceId([3; 32]),
+        binding: origin.id().unwrap(),
     };
     let workspace = WorkspaceId::new();
     let message = b"signed by this device's own key".to_vec();
     let signature = journal.key.sign_message(&message).as_bytes().to_vec();
     let authority = Verified(local.clone());
+    // An installed identity is not a bound actor: nothing is published.
+    assert!(
+        authority
+            .verify_history(workspace, &actor, &message, &signature)
+            .is_err()
+    );
+    assert!(local.check_current(workspace, &actor).is_err());
+    local.bindings_replaced(&LocalBindingsSnapshot {
+        session_id: first,
+        sequence: 2,
+        local_device: journal.device,
+        bindings: vec![LocalBinding {
+            profile,
+            reference: origin.encode().unwrap(),
+        }],
+    });
     authority
         .verify_history(workspace, &actor, &message, &signature)
         .unwrap();
-    // Unanchored: an installed identity is not a bound actor.
-    assert!(local.check_current(workspace, &actor).is_err());
+    local.check_current(workspace, &actor).unwrap();
+    let other = Actor {
+        binding: BindingEvidenceId([3; 32]),
+        ..actor.clone()
+    };
+    assert!(local.check_current(workspace, &other).is_err());
 
     gateway.close();
     local.end(first);

@@ -270,6 +270,45 @@ pub fn verify_historical(
     })
 }
 
+/// Verify the one claim that needs no trust view: a zero-edge device chain,
+/// "this device is the Profile's origin", under [`BindingRoot::Device`]. It
+/// crosses no signed record, so it holds exactly when the trusted origin for
+/// this Profile is the reference's anchor, the whole identity (device id,
+/// signing key, endpoint), and the anchor is the actor (the codec already
+/// refuses otherwise; this repeats it). For a holder that has no
+/// [`TrustView`], such as the Store verifying what its Agent published.
+///
+/// A chain with edges refuses with [`BindingError::Path`]: the records it
+/// names are not here. An account-vouched reference, or any root but a device,
+/// refuses with [`BindingError::MissingRoot`]. Whether the origin is still
+/// current is the host's decision (it supplies the root); this checks only
+/// the claim.
+pub fn verify_origin(
+    root: &BindingRoot<'_>,
+    reference: &BindingReference,
+) -> Result<VerifiedBinding, BindingError> {
+    let (BindingBasis::DeviceChain { anchor, path }, BindingRoot::Device(trusted)) =
+        (reference.basis(), root)
+    else {
+        return Err(BindingError::MissingRoot(reference.kind()));
+    };
+    if !path.is_empty() {
+        return Err(BindingError::Path);
+    }
+    if trusted.profile != reference.profile() || trusted.identity != *anchor {
+        return Err(BindingError::Anchor);
+    }
+    if *anchor != reference.actor() {
+        return Err(BindingError::Path);
+    }
+    Ok(VerifiedBinding {
+        profile: reference.profile(),
+        actor: reference.actor(),
+        evidence: reference.id()?,
+        anchor: BindingAnchor::Device { origin: *anchor },
+    })
+}
+
 /// Validate current use against a host-fenced view. Callers MUST hold their
 /// existing current-authorization fence through the bounded effect; a returned
 /// value is not a transferable permit. A new route requires a new evidence ID.

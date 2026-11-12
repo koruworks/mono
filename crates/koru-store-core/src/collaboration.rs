@@ -386,6 +386,20 @@ pub trait Authority {
     ) -> Result<()>;
     fn check_current(&self, workspace: WorkspaceId, actor: &Actor) -> Result<()>;
     fn check_activation(&self, basis: &ActivationBasis) -> Result<()>;
+    /// [`Self::check_activation`] with the workspace's immutable birth
+    /// evidence: the creation seal its root catalog unit carries, as the Store
+    /// read it from its own catalog (`None` for a workspace without one). The
+    /// Store calls this form; an authority that decides on the seal (the
+    /// host's local authority permits only a workspace this device sealed)
+    /// overrides it. The default ignores the seal, which only an authority
+    /// that never needed it can do.
+    fn check_sealed_activation(
+        &self,
+        basis: &ActivationBasis,
+        _seal: Option<&crate::creation::Seal>,
+    ) -> Result<()> {
+        self.check_activation(basis)
+    }
     /// Execute exactly once while holding the local current-authority fence.
     /// No Agent/network/vault wait is allowed here. Revocation cannot interleave
     /// with this bounded local durable commit; historical verification is separate.

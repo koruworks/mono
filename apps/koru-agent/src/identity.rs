@@ -22,6 +22,7 @@ use crate::{Device, Paths};
 // off a Mac (DPAPI stands in for the plaintext); only the system Keychain is macOS-only.
 #[cfg(any(target_os = "macos", all(test, windows)))]
 mod keychain;
+pub(crate) mod profile_anchors;
 pub mod profile_lifecycle;
 
 /// The store this build keeps the device's secrets in. One choice, made once,

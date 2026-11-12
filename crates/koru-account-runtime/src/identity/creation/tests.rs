@@ -325,3 +325,93 @@ fn oversized_request_refuses_before_issuance_with_typed_budget_error() {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+fn welcome(request: &Request, profile: ProfileId) -> Request {
+    let mut request = request.clone();
+    request.retry.operation = uuid::Uuid::new_v4();
+    request.intent.profile = profile;
+    request.intent.welcome = Some(koru_store_core::creation::ProfileFields {
+        name: "Person".into(),
+        collaboration_display_name: Some("Person".into()),
+        locale: "en".into(),
+        purpose: None,
+        avatar: None,
+        icon: None,
+        color: None,
+    });
+    request
+}
+
+/// Only Welcome issuances by the current identity are read back, each with
+/// its own Profile and seal time; a workspace in an existing Profile is not
+/// one; a reset identity sees none of the old journal's; a row that does not
+/// read back costs only itself.
+#[test]
+fn profile_creations_are_the_current_identitys_welcome_issuances_only() {
+    let (mut repo, key, request) = setup();
+    assert!(repo.profile_creations().unwrap().is_empty());
+    let (first, second) = (ProfileId::new(), ProfileId::new());
+    repo.issue_workspace_creation(&request, &key, 100).unwrap();
+    let a = repo
+        .issue_workspace_creation(&welcome(&request, first), &key, 200)
+        .unwrap();
+    let b = repo
+        .issue_workspace_creation(&welcome(&request, second), &key, 300)
+        .unwrap();
+    let creations = repo.profile_creations().unwrap();
+    assert_eq!(
+        creations,
+        vec![
+            ProfileCreation {
+                profile: first,
+                created_at_ms: 200,
+                seal: a,
+            },
+            ProfileCreation {
+                profile: second,
+                created_at_ms: 300,
+                seal: b,
+            },
+        ]
+    );
+
+    // A row whose bytes no longer match its seal is left out alone.
+    repo.connection
+        .execute_batch("DROP TRIGGER workspace_creation_no_update")
+        .unwrap();
+    let mut damaged = welcome(&request, first).intent.canonical().unwrap();
+    damaged.push(0);
+    repo.connection
+        .execute(
+            "UPDATE workspace_creation_issuance SET request_bytes = ?1 WHERE workspace_id = ?2",
+            rusqlite::params![damaged, creations[0].seal.allocation.workspace.to_storage()],
+        )
+        .unwrap();
+    assert_eq!(
+        repo.profile_creations()
+            .unwrap()
+            .into_iter()
+            .map(|creation| creation.profile)
+            .collect::<Vec<_>>(),
+        vec![second]
+    );
+
+    // The same journal under a reset identity (another device incarnation,
+    // even with the same key) anchors nothing.
+    let connection = repo.connection;
+    connection
+        .execute_batch("DELETE FROM local_device")
+        .unwrap();
+    let mut reset = SqliteTrustRepository::from_connection(connection).unwrap();
+    let endpoint = ReplicationEndpointSecret::from_secret_bytes([18; 32]);
+    reset
+        .initialize(&DeviceDescriptorV1::new(
+            DeviceId::new(),
+            "Reset".into(),
+            &key,
+            endpoint.endpoint_id(),
+            400,
+        ))
+        .unwrap();
+    assert!(reset.profile_creations().unwrap().is_empty());
+}

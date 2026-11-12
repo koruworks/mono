@@ -9,10 +9,29 @@
 //! effect was admitted under, which device this Store runs on (from the
 //! supervised bridge's creation context, never from a caller), and whether a
 //! signature was made by that device's own key. Whether a device may act for a
-//! Profile is a [`LocalBindings`] verdict, and the production value
-//! [`Unanchored`] refuses every actor and every activation until the anchor
-//! decision exists (collaboration QUESTIONS Q37). That refusal is the seam,
-//! not a stub: nothing here may grow a fallback that permits.
+//! Profile is a [`LocalBindings`] verdict. The production value [`Published`]
+//! (collaboration W1) binds exactly one thing per Profile: **this device, as
+//! the origin of a Profile it created**, with the zero-edge binding reference
+//! the Agent published for it ([`koru_sync_control::LocalBindingsSnapshot`]),
+//! which this Store verifies against the identity its own bridge reported
+//! rather than trusting the publication. Every other actor, every other
+//! binding, every chain with edges and every account-vouched reference
+//! refuses; with nothing published, everything refuses. Nothing here may grow
+//! a fallback that permits.
+//!
+//! **History is as narrow as current authority.**
+//! [`TrustedBindings::historical_key`] answers with this device's key only for
+//! an actor the published list binds (that Profile, that evidence id, this
+//! device), never for any actor that merely names this device.
+//! **Activation** needs, besides a current actor, the creation seal this
+//! device issued for exactly that workspace.
+//!
+//! **A change of the binding list is a change of authority**: it drains like
+//! a fingerprint change, before the Agent's acknowledgement is written. An
+//! unchanged list advances only the sequence. The authorization snapshot
+//! never carries bindings, so its own drain-skipping equality (fingerprint and
+//! local device) leaves them as they are by construction, and each list is
+//! judged by [`LocalAuthority::bindings_replaced`] alone.
 //!
 //! **The identity is only as fresh as the evidence.** The Agent's fingerprint
 //! covers this device's own public key and endpoint, so any fingerprint
@@ -20,6 +39,15 @@
 //! re-keyed under the same id must not keep verifying old-key signatures.
 //! Only a sequence-only publication (the peers moved, the evidence did not)
 //! keeps it, and one that finds no identity asks again too.
+//!
+//! **An identity present while effects run** (reconsidered for W1, unchanged):
+//! the refresher installs an identity only into inputs that have none, and
+//! without one nothing is admitted, so its drain never waits on an effect. A
+//! present identity is never replaced in place: it leaves only through a
+//! revoking `replace` (a fingerprint or device change, a session's begin or
+//! end), which drains first. The published binding must also name exactly
+//! that identity, so the bridge's answer and the Agent's publication, two
+//! channels, have to agree before anyone is bound.
 //!
 //! **The fence is two things, as the peer fence is** (STORE.md, "The fence is
 //! two things"). `active` is an atomic any check reads at any depth; the
@@ -39,21 +67,63 @@
 //! across an effect or a wait. A poisoned lock refuses, permanently, with one
 //! warning; nothing here ever recovers a poisoned guard.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use koru_device::collaboration::TrustedBindings;
+use koru_device::collaboration::own_profile::{BindingRoot, OwnProfileAnchor, verify_origin};
 use koru_device::{DeviceId, DevicePublicKey};
 use koru_store_api::AppState;
 use koru_store_api::creation::Composition;
 use koru_store_core::admission::Target;
 use koru_store_core::admission::workspace::{CurrentEvidence, Standing};
-use koru_store_core::collaboration::{ActivationBasis, Actor};
-use koru_store_core::creation::{Context, Mode};
+use koru_store_core::collaboration::{ActivationBasis, Actor, BindingEvidenceId};
+use koru_store_core::creation::{Context, Mode, Seal};
 use koru_store_core::model::Timestamp;
-use koru_store_core::profile_units::binding::DeviceIdentity;
-use koru_store_core::{Code, Error, Result, WorkspaceId};
-use koru_sync_control::{AuthorizationSnapshot, ControlSessionId};
+use koru_store_core::profile_units::binding::{BindingReference, DeviceIdentity};
+use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
+use koru_sync_control::{AuthorizationSnapshot, ControlSessionId, LocalBindingsSnapshot};
+
+/// One binding reference the Agent published for a Profile, decoded once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedBinding {
+    pub reference: BindingReference,
+    pub evidence: BindingEvidenceId,
+}
+
+/// The Agent's latest list of the Profiles this device speaks for. A claim
+/// until [`Inputs::bound`] verifies an entry against the installed identity.
+pub type Bindings = BTreeMap<ProfileId, PublishedBinding>;
+
+/// Decode a list the `ControlHost` already shape-checked. Should an entry
+/// still fail, the whole list is treated as empty: fail closed, never a
+/// partial list.
+fn decode_bindings(snapshot: &LocalBindingsSnapshot) -> Bindings {
+    let mut bindings = Bindings::new();
+    for binding in &snapshot.bindings {
+        let Ok(reference) = BindingReference::decode(&binding.reference) else {
+            return Bindings::new();
+        };
+        let Ok(evidence) = reference.id() else {
+            return Bindings::new();
+        };
+        if reference.profile() != binding.profile
+            || bindings
+                .insert(
+                    binding.profile,
+                    PublishedBinding {
+                        reference,
+                        evidence,
+                    },
+                )
+                .is_some()
+        {
+            return Bindings::new();
+        }
+    }
+    bindings
+}
 
 /// What one admitted effect was admitted under: the control session, the
 /// Agent's latest snapshot for it, and the device identity the bridge
@@ -70,6 +140,37 @@ pub struct Inputs {
     pub identity: Option<DeviceIdentity>,
     /// The refresh epoch this value was published under.
     pub epoch: u64,
+    /// The Agent's latest binding list for this session (empty until one).
+    pub bindings: Arc<Bindings>,
+}
+
+impl Inputs {
+    /// The published binding that makes `actor` this device acting for its
+    /// Profile as that Profile's origin, if there is one: an installed
+    /// identity that is this snapshot's device and the actor's device; a
+    /// reference published for `actor.profile` whose evidence id is
+    /// `actor.binding`; and that reference verifying, with nothing but itself,
+    /// as the zero-edge claim of exactly the installed identity under this
+    /// device as the Profile's root. Pure: comparisons and one hash.
+    pub fn bound(&self, actor: &Actor) -> Option<&PublishedBinding> {
+        let identity = self.identity?;
+        if identity.device != actor.device || identity.device != device_bytes(self.local_device) {
+            return None;
+        }
+        let published = self.bindings.get(&actor.profile)?;
+        if published.evidence != actor.binding {
+            return None;
+        }
+        let root = BindingRoot::Device(OwnProfileAnchor {
+            profile: actor.profile,
+            identity,
+        });
+        let verified = verify_origin(&root, &published.reference).ok()?;
+        (verified.profile() == actor.profile
+            && verified.actor() == identity
+            && verified.evidence() == actor.binding)
+            .then_some(published)
+    }
 }
 
 /// Which device may act for which Profile, and which activation is uniquely
@@ -78,20 +179,31 @@ pub struct Inputs {
 /// here either; a role is the governance model's, not this verdict's.
 pub trait LocalBindings: Send + Sync {
     fn current(&self, inputs: &Inputs, actor: &Actor) -> bool;
-    fn activation(&self, inputs: &Inputs, basis: &ActivationBasis) -> bool;
+    /// `seal` is the creation seal the Store read from the workspace's root
+    /// catalog unit, `None` for a workspace without one.
+    fn activation(&self, inputs: &Inputs, basis: &ActivationBasis, seal: Option<&Seal>) -> bool;
 }
 
-/// The production verdict until a Profile's anchor device is decided (Q37):
-/// no actor is bound and no activation is authorized. Deliberately not
-/// configurable.
-pub struct Unanchored;
+/// The production verdict (collaboration W1): an actor is current only when
+/// [`Inputs::bound`] finds the published zero-edge binding of this device for
+/// the actor's Profile, with exactly the actor's evidence id. An activation
+/// needs that actor and a workspace whose creation seal verifies, names this
+/// workspace, and was issued by exactly the installed identity. Nothing else
+/// permits: there is no fallback.
+pub struct Published;
 
-impl LocalBindings for Unanchored {
-    fn current(&self, _: &Inputs, _: &Actor) -> bool {
-        false
+impl LocalBindings for Published {
+    fn current(&self, inputs: &Inputs, actor: &Actor) -> bool {
+        inputs.bound(actor).is_some()
     }
-    fn activation(&self, _: &Inputs, _: &ActivationBasis) -> bool {
-        false
+    fn activation(&self, inputs: &Inputs, basis: &ActivationBasis, seal: Option<&Seal>) -> bool {
+        let Some(seal) = seal else {
+            return false;
+        };
+        seal.verify().is_ok()
+            && seal.allocation.workspace == basis.workspace
+            && inputs.identity == Some(seal.allocation.issuer)
+            && self.current(inputs, &basis.actor)
     }
 }
 
@@ -125,6 +237,9 @@ pub struct LocalAuthority {
     /// identity, so the refresher never wakes to inputs it has already seen.
     refresh: tokio::sync::watch::Sender<u64>,
     bindings: Arc<dyn LocalBindings>,
+    /// Bumped after every swap that may give the retention task something to
+    /// retain: a new binding list, or a newly installed identity.
+    retention: tokio::sync::watch::Sender<u64>,
     /// Set the first time a poisoned lock is observed, so the permanent
     /// refusal is said once rather than on every call.
     poison_reported: AtomicBool,
@@ -156,6 +271,7 @@ impl LocalAuthority {
             inputs: Mutex::new(Leaf::default()),
             refresh: tokio::sync::watch::channel(0).0,
             bindings,
+            retention: tokio::sync::watch::channel(0).0,
             poison_reported: AtomicBool::new(false),
         }
     }
@@ -210,6 +326,8 @@ impl LocalAuthority {
                 if snapshot.sequence <= inputs.sequence {
                     return;
                 }
+                // The binding list is not part of this snapshot, so it is
+                // unchanged here by construction (see the module header).
                 if inputs.fingerprint == snapshot.evidence_fingerprint
                     && inputs.local_device == snapshot.local_device
                 {
@@ -245,6 +363,15 @@ impl LocalAuthority {
             if leaf.session != Some(snapshot.session_id) {
                 return leaf.clone();
             }
+            // The binding list is a separate publication and survives a
+            // fingerprint change; it names an identity, and is checked
+            // against the fresh one. A device change drops it.
+            let bindings = leaf
+                .inputs
+                .as_ref()
+                .filter(|inputs| inputs.local_device == snapshot.local_device)
+                .map(|inputs| Arc::clone(&inputs.bindings))
+                .unwrap_or_default();
             Leaf {
                 session: leaf.session,
                 inputs: Some(Arc::new(Inputs {
@@ -254,6 +381,7 @@ impl LocalAuthority {
                     local_device: snapshot.local_device,
                     identity: None,
                     epoch: next_epoch,
+                    bindings,
                 })),
             }
         });
@@ -325,6 +453,121 @@ impl LocalAuthority {
         if installed.is_err() {
             tracing::warn!("local authority: the identity swap did not complete");
         }
+        self.retention.send_modify(|count| *count += 1);
+    }
+
+    /// The Agent's binding list for the live session, after the
+    /// `ControlHost` validated it and released its mutex, and before the
+    /// response is written. Another session, no authorization yet, or a
+    /// sequence that is not newer is ignored. An unchanged list only advances
+    /// the sequence, with no drain; any other list (a Profile added, removed
+    /// or given another reference) revokes, drains what was admitted, and
+    /// installs it. A list for another device than the snapshot's binds
+    /// nothing.
+    pub fn bindings_replaced(&self, snapshot: &LocalBindingsSnapshot) {
+        let decoded = Arc::new(decode_bindings(snapshot));
+        loop {
+            let Some(current) = self.load() else {
+                return;
+            };
+            let Some(inputs) = current
+                .inputs
+                .as_ref()
+                .filter(|_| current.session == Some(snapshot.session_id))
+            else {
+                return;
+            };
+            if snapshot.sequence <= inputs.sequence {
+                return;
+            }
+            if snapshot.local_device != inputs.local_device || *inputs.bindings != *decoded {
+                break;
+            }
+            let next = Leaf {
+                session: current.session,
+                inputs: Some(Arc::new(Inputs {
+                    sequence: snapshot.sequence,
+                    ..(**inputs).clone()
+                })),
+            };
+            match self.swap_if(&current, next) {
+                Some(true) | None => return,
+                Some(false) => continue,
+            }
+        }
+        self.replace(|leaf| match &leaf.inputs {
+            Some(inputs)
+                if leaf.session == Some(snapshot.session_id)
+                    && snapshot.sequence > inputs.sequence =>
+            {
+                let bindings = if snapshot.local_device == inputs.local_device {
+                    Arc::clone(&decoded)
+                } else {
+                    Arc::default()
+                };
+                Leaf {
+                    session: leaf.session,
+                    inputs: Some(Arc::new(Inputs {
+                        sequence: snapshot.sequence,
+                        bindings,
+                        ..(**inputs).clone()
+                    })),
+                }
+            }
+            _ => leaf.clone(),
+        });
+        self.retention.send_modify(|count| *count += 1);
+    }
+
+    /// A binding list the `ControlHost` refused for `session`: nothing it
+    /// published stays bound while the Agent is told so. Drains when there
+    /// was anything to withdraw; another session is ignored.
+    pub fn withdraw_bindings(&self, session: ControlSessionId) {
+        let holds = |leaf: &Leaf| {
+            leaf.session == Some(session)
+                && leaf
+                    .inputs
+                    .as_ref()
+                    .is_some_and(|inputs| !inputs.bindings.is_empty())
+        };
+        if !self.load().is_some_and(|leaf| holds(&leaf)) {
+            return;
+        }
+        self.replace(|leaf| match &leaf.inputs {
+            Some(inputs) if holds(leaf) => Leaf {
+                session: leaf.session,
+                inputs: Some(Arc::new(Inputs {
+                    bindings: Arc::default(),
+                    ..(**inputs).clone()
+                })),
+            },
+            _ => leaf.clone(),
+        });
+    }
+
+    /// The references the retention task may keep: exactly those that bind
+    /// this device now, in the live session's inputs.
+    fn retainable(&self) -> Vec<BindingReference> {
+        let Some(inputs) = self.load().and_then(|leaf| leaf.inputs) else {
+            return Vec::new();
+        };
+        let Some(identity) = inputs.identity else {
+            return Vec::new();
+        };
+        inputs
+            .bindings
+            .iter()
+            .filter(|(profile, published)| {
+                inputs
+                    .bound(&Actor {
+                        profile: **profile,
+                        device: identity.device,
+                        binding: published.evidence,
+                    })
+                    .is_some()
+            })
+            .map(|(_, published)| published.reference.clone())
+            .collect()
     }
 
     /// The inputs of the live session that still need an identity.
@@ -432,13 +675,20 @@ impl LocalAuthority {
 }
 
 impl TrustedBindings for LocalAuthority {
-    /// This device's own key, for an actor naming this device. The leaf only;
-    /// never the barrier, because the Store asks inside `with_current`.
+    /// This device's own key, only for an actor the published list binds:
+    /// that Profile, that evidence id, this device ([`Inputs::bound`]). Not
+    /// for any other actor that names this device. The leaf only; never the
+    /// barrier, because the Store asks inside `with_current`. Not gated on
+    /// `active`: history is not current authority, and a drain in progress
+    /// must not fail a nested history check of the effect it is waiting for.
     fn historical_key(&self, _: WorkspaceId, actor: &Actor) -> Result<DevicePublicKey> {
-        self.load()
+        let inputs = self
+            .load()
             .and_then(|leaf| leaf.inputs)
-            .and_then(|inputs| inputs.identity)
-            .filter(|identity| identity.device == actor.device)
+            .ok_or_else(refused)?;
+        inputs.bound(actor).ok_or_else(refused)?;
+        inputs
+            .identity
             .map(|identity| DevicePublicKey::from_bytes(identity.public_key))
             .ok_or_else(refused)
     }
@@ -451,9 +701,15 @@ impl TrustedBindings for LocalAuthority {
         }
     }
 
+    /// Without the seal the Store read: what the policy says of a workspace
+    /// without one (production refuses).
     fn check_activation(&self, basis: &ActivationBasis) -> Result<()> {
+        self.check_sealed_activation(basis, None)
+    }
+
+    fn check_sealed_activation(&self, basis: &ActivationBasis, seal: Option<&Seal>) -> Result<()> {
         match self.live() {
-            Some(inputs) if self.bindings.activation(&inputs, basis) => Ok(()),
+            Some(inputs) if self.bindings.activation(&inputs, basis, seal) => Ok(()),
             _ => Err(refused()),
         }
     }
@@ -518,17 +774,69 @@ pub async fn refresh(state: Arc<AppState>, local: Arc<LocalAuthority>) {
     }
 }
 
-/// Production composition (collaboration Slice A): the real fence with the
-/// refusing binding policy, installed as the Store's collaboration authority,
-/// and its refresher. Workspace admission's host and the admission authority
-/// are deliberately not installed: a `Host` custodian needs a bound actor,
-/// and custody has no production meaning yet.
+/// Keeps each binding this device is bound by in its Profile's identity unit
+/// (`Store::retain_profile_binding_reference`), once: after a new list or a
+/// new identity, off the control thread and outside every fence lock, on a
+/// blocking task that takes only the Store mutex. Idempotent in the Store;
+/// remembered here so a republication does not even ask. A failure is logged
+/// and retried on the next change; it never authorizes or deauthorizes
+/// anything, because the fence decides from the published list alone.
+pub async fn retain(state: Arc<AppState>, local: Arc<LocalAuthority>) {
+    let mut changes = local.retention.subscribe();
+    let mut retained: BTreeSet<BindingEvidenceId> = BTreeSet::new();
+    loop {
+        changes.borrow_and_update();
+        let pending: Vec<BindingReference> = local
+            .retainable()
+            .into_iter()
+            .filter(|reference| reference.id().is_ok_and(|id| !retained.contains(&id)))
+            .collect();
+        if !pending.is_empty() {
+            let store = Arc::clone(&state);
+            let kept = tokio::task::spawn_blocking(move || retain_now(&store, &pending))
+                .await
+                .unwrap_or_default();
+            retained.extend(kept);
+        }
+        if changes.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// One retention pass under the Store mutex; the evidence ids it kept.
+fn retain_now(state: &AppState, pending: &[BindingReference]) -> Vec<BindingEvidenceId> {
+    let Ok(mut store) = state.store.lock() else {
+        return Vec::new();
+    };
+    pending
+        .iter()
+        .filter_map(
+            |reference| match store.retain_profile_binding_reference(reference) {
+                Ok(id) => Some(id),
+                Err(error) => {
+                    tracing::info!(
+                        code = error.code().as_str(),
+                        "local authority: a binding was not retained; retried on the next change"
+                    );
+                    None
+                }
+            },
+        )
+        .collect()
+}
+
+/// Production composition: the real fence with the [`Published`] binding
+/// policy, installed as the Store's collaboration authority, its identity
+/// refresher and its retention task. Workspace admission's host and the
+/// admission authority are deliberately not installed: a `Host` custodian
+/// and a signer are later slices.
 ///
 /// `None` when another collaboration authority was already installed: then
 /// that one governs, no refresher runs, and no fence is handed to sync
 /// control to revoke pointlessly.
 pub(crate) fn install(state: &Arc<AppState>) -> Option<Arc<LocalAuthority>> {
-    let local = Arc::new(LocalAuthority::new(Arc::new(Unanchored)));
+    let local = Arc::new(LocalAuthority::new(Arc::new(Published)));
     if !state.set_collaboration_authority(Arc::new(koru_device::collaboration::Verified(
         Arc::clone(&local),
     ))) {
@@ -538,6 +846,7 @@ pub(crate) fn install(state: &Arc<AppState>) -> Option<Arc<LocalAuthority>> {
         return None;
     }
     tokio::spawn(refresh(Arc::clone(state), Arc::clone(&local)));
+    tokio::spawn(retain(Arc::clone(state), Arc::clone(&local)));
     Some(local)
 }
 

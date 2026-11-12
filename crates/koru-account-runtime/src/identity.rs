@@ -17,6 +17,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 mod directory;
 pub use directory::*;
 mod creation;
+pub use creation::ProfileCreation;
 
 const DB_VERSION: i64 = 6;
 

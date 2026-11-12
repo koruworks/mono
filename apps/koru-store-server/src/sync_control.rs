@@ -245,10 +245,18 @@ pub(crate) fn answer(
         let mut state = host.lock().ok()?;
         state.handle(session, request)
     };
-    if !matches!(
+    if matches!(
         response,
         koru_sync_control::ControlResponse::Rejected { .. }
     ) {
+        // A refused binding list (malformed, oversized, out of order) leaves
+        // nothing the Agent published bound while it is told so: the fence
+        // withdraws the session's list, draining, before the refusal is
+        // written, rather than waiting for the Agent to end the session.
+        if let (RuntimeAction::Bind(_), Some(local)) = (&runtime_action, local) {
+            local.withdraw_bindings(session);
+        }
+    } else {
         response = runtime_action.apply(replication, store, local, response);
         // **Nothing is promoted here any more** (D258). B8 raised this
         // device's seeded `local_only` rows from the account, pairing and
@@ -390,6 +398,9 @@ fn serve(
 enum RuntimeAction {
     Provision([u8; 32]),
     Authorize(koru_sync_control::AuthorizationSnapshot),
+    /// The Profiles this device speaks for: the local collaboration fence
+    /// only; peers never see them.
+    Bind(koru_sync_control::LocalBindingsSnapshot),
     Connect(koru_device::DeviceId),
     Disconnect(koru_device::DeviceId),
     BeginPairing(Box<koru_pairing::PairingInvitationV1>),
@@ -483,6 +494,7 @@ fn request_kind_name(request: &koru_sync_control::ControlRequest) -> &'static st
     match request {
         R::ProvisionEndpoint { .. } => "provision_endpoint",
         R::ReplaceAuthorization { .. } => "replace_authorization",
+        R::ReplaceLocalBindings { .. } => "replace_local_bindings",
         R::ConnectPeer { .. } => "connect_peer",
         R::DisconnectPeer { .. } => "disconnect_peer",
         R::BeginPairing { .. } => "begin_pairing",
@@ -519,6 +531,7 @@ impl RuntimeAction {
         match request {
             ControlRequest::ProvisionEndpoint { secret } => Self::Provision(*secret.expose()),
             ControlRequest::ReplaceAuthorization { snapshot } => Self::Authorize(snapshot.clone()),
+            ControlRequest::ReplaceLocalBindings { snapshot } => Self::Bind(snapshot.clone()),
             ControlRequest::ConnectPeer { peer } => Self::Connect(*peer),
             ControlRequest::DisconnectPeer { peer } => Self::Disconnect(*peer),
             ControlRequest::BeginPairing { invitation } => Self::BeginPairing(invitation.clone()),
@@ -669,6 +682,13 @@ impl RuntimeAction {
                 runtime.replace_authorization(snapshot.clone());
                 if let Some(local) = local {
                     local.authorized(&snapshot);
+                }
+            }
+            Self::Bind(snapshot) => {
+                // A changed list drains what was admitted under the old one
+                // before `LocalBindingsApplied` is written.
+                if let Some(local) = local {
+                    local.bindings_replaced(&snapshot);
                 }
             }
             Self::Connect(peer) => {
@@ -1198,10 +1218,11 @@ mod tests {
     }
 
     /// The production fence: these socket tests never reach a
-    /// collaboration effect, and it refuses everything anyway.
-    fn unanchored() -> Option<Arc<LocalAuthority>> {
+    /// collaboration effect, and with no binding published it refuses
+    /// everything anyway.
+    fn production_fence() -> Option<Arc<LocalAuthority>> {
         Some(Arc::new(LocalAuthority::new(Arc::new(
-            crate::daemon::local_authority::Unanchored,
+            crate::daemon::local_authority::Published,
         ))))
     }
 
@@ -1259,7 +1280,7 @@ mod tests {
             replication.clone(),
             std::time::Duration::from_millis(200),
             test_store_client(),
-            unanchored(),
+            production_fence(),
         )
         .unwrap();
         let endpoint =
@@ -1382,7 +1403,7 @@ mod tests {
             replication.clone(),
             grace,
             test_store_client(),
-            unanchored(),
+            production_fence(),
         )
         .unwrap();
         let endpoint =
@@ -1424,7 +1445,7 @@ mod tests {
             replication.clone(),
             std::time::Duration::from_millis(300),
             test_store_client(),
-            unanchored(),
+            production_fence(),
         )
         .unwrap();
         let endpoint =

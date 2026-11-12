@@ -118,8 +118,23 @@ fn actual_welcome_publication_restart_and_renamed_exact_retry_preserve_identity_
     let (request, seal, permit) = issued(ProfileId::new(), true);
     let created = finish(&mut f, &request, &seal, &permit).unwrap();
     assert_eq!(created.disposition, Disposition::Created);
-    assert_eq!(created.profile.unwrap().id, request.intent.profile);
+    assert_eq!(created.profile.as_ref().unwrap().id, request.intent.profile);
     assert_eq!(created.workspace.id, seal.allocation.workspace);
+    // The Agent anchors a Profile it created by this equality (collaboration
+    // W1): a completed Welcome creation's Profile is listed with exactly the
+    // seal's creation time.
+    assert_eq!(
+        created.profile.as_ref().unwrap().created_at.millis(),
+        seal.allocation.created_at_ms
+    );
+    assert!(
+        f.store
+            .profiles()
+            .unwrap()
+            .iter()
+            .any(|profile| profile.id == request.intent.profile
+                && profile.created_at.millis() == seal.allocation.created_at_ms)
+    );
     assert_eq!(f.store.take_committed().len(), 1);
     let (document, _) = f
         .store
@@ -159,6 +174,40 @@ fn actual_welcome_publication_restart_and_renamed_exact_retry_preserve_identity_
         Code::IdempotencyConflict
     );
     assert!(f.backend.0.deleted.borrow().is_empty());
+}
+
+/// A Welcome issuance for a Profile that already exists here (one that
+/// arrived by sync, say) never completes, and the existing Profile keeps its
+/// own creation time, so the Agent cannot mistake it for one it created.
+#[test]
+fn a_welcome_issuance_for_an_existing_profile_never_takes_its_creation_time() {
+    let mut f = Root::new();
+    let earlier = Timestamp::from_millis(at().millis() - 5);
+    let existing = f
+        .store
+        .create_profile(
+            "Synced",
+            None,
+            None,
+            koru_store_core::Locale::default(),
+            earlier,
+        )
+        .unwrap()
+        .id;
+    let (request, seal, permit) = issued(existing, true);
+    assert_eq!(
+        finish(&mut f, &request, &seal, &permit).unwrap_err().code,
+        Code::ProfileExists
+    );
+    let listed = f
+        .store
+        .profiles()
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.id == existing)
+        .unwrap();
+    assert_eq!(listed.created_at, earlier);
+    assert_ne!(listed.created_at.millis(), seal.allocation.created_at_ms);
 }
 
 #[test]

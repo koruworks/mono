@@ -1368,3 +1368,199 @@ fn an_inventory_answer_omits_the_repaired_count_when_nothing_was_repaired() {
         some
     );
 }
+
+fn origin_reference(profile: ProfileId, device: u8) -> Vec<u8> {
+    use koru_store_core::profile_units::binding::{BindingReference, DeviceIdentity};
+    let identity = DeviceIdentity {
+        device: [device; 16],
+        public_key: [device; 32],
+        endpoint: [device; 32],
+    };
+    BindingReference::device_chain(profile, identity, identity, vec![])
+        .unwrap()
+        .encode()
+        .unwrap()
+}
+
+fn bindings(hello: &ControlHello, sequence: u64, bindings: Vec<LocalBinding>) -> ControlRequest {
+    ControlRequest::ReplaceLocalBindings {
+        snapshot: LocalBindingsSnapshot {
+            session_id: hello.session_id,
+            sequence,
+            local_device: hello.local_device,
+            bindings,
+        },
+    }
+}
+
+fn authorized(host: &mut ControlHost, hello: &ControlHello, sequence: u64) {
+    assert!(matches!(
+        host.handle(
+            hello.session_id,
+            ControlRequest::ReplaceAuthorization {
+                snapshot: snapshot(
+                    hello,
+                    sequence,
+                    DeviceId::new(),
+                    ReplicationEndpointId::from_bytes([8; 32]),
+                    WorkspaceId::new(),
+                ),
+            },
+        ),
+        ControlResponse::AuthorizationApplied { .. }
+    ));
+}
+
+/// The local binding list rides control 9 exactly: it round-trips through the
+/// frame codec, an unknown field closes admission, and the largest list the
+/// Store accepts fits in one control frame.
+#[test]
+fn the_local_binding_list_round_trips_and_is_exact() {
+    let hello = hello();
+    let full: Vec<LocalBinding> = (0..MAX_LOCAL_BINDINGS)
+        .map(|_| {
+            let profile = ProfileId::new();
+            LocalBinding {
+                profile,
+                reference: origin_reference(profile, 3),
+            }
+        })
+        .collect();
+    let request = bindings(&hello, 2, full.clone());
+    let rendered = serde_json::to_string(&request).unwrap();
+    match serde_json::from_str::<ControlRequest>(&rendered).unwrap() {
+        ControlRequest::ReplaceLocalBindings { snapshot } => {
+            assert_eq!(snapshot.bindings, full);
+            assert_eq!(snapshot.sequence, 2);
+            snapshot.validate().unwrap();
+        }
+        other => panic!("{other:?}"),
+    }
+    let frame =
+        koru_ipc::frame::encode(CONTROL_FRAME_VERSION, &RequestFrame { id: 1, request }).unwrap();
+    assert!(frame.len() <= koru_ipc::frame::MAX_BODY + koru_ipc::frame::HEADER_LEN);
+    // An unknown field in an entry or in the list is refused at decode.
+    let extra = rendered.replacen(r#""reference""#, r#""extra":1,"reference""#, 1);
+    assert!(serde_json::from_str::<ControlRequest>(&extra).is_err());
+    let extra = rendered.replacen(r#""bindings""#, r#""extra":1,"bindings""#, 1);
+    assert!(serde_json::from_str::<ControlRequest>(&extra).is_err());
+    let applied = ControlResponse::LocalBindingsApplied {
+        session_id: hello.session_id,
+        sequence: 2,
+    };
+    assert_eq!(
+        serde_json::from_str::<ControlResponse>(&serde_json::to_string(&applied).unwrap()).unwrap(),
+        applied
+    );
+}
+
+/// The host refuses the whole list for one bad entry — over the bound, a
+/// Profile named twice, bytes that do not decode, a reference for another
+/// Profile — and installs nothing; a well-formed list, an empty one included,
+/// is applied in the authorization's sequence space.
+#[test]
+fn a_malformed_or_oversized_binding_list_refuses_the_whole_list() {
+    let mut host = ControlHost::default();
+    let hello = hello();
+    host.begin_session(&hello).unwrap();
+    let profile = ProfileId::new();
+    let good = LocalBinding {
+        profile,
+        reference: origin_reference(profile, 3),
+    };
+    // Not before the session's first authorization.
+    assert_eq!(
+        host.handle(hello.session_id, bindings(&hello, 1, vec![good.clone()])),
+        rejected(HostError::OutOfOrder)
+    );
+    authorized(&mut host, &hello, 1);
+    let malformed = rejected(HostError::MalformedLocalBindings);
+    let over: Vec<LocalBinding> = (0..=MAX_LOCAL_BINDINGS)
+        .map(|_| {
+            let profile = ProfileId::new();
+            LocalBinding {
+                profile,
+                reference: origin_reference(profile, 3),
+            }
+        })
+        .collect();
+    let mut truncated = good.clone();
+    truncated.reference.pop();
+    let mut elsewhere = good.clone();
+    elsewhere.profile = ProfileId::new();
+    for list in [
+        over,
+        vec![good.clone(), good.clone()],
+        vec![good.clone(), truncated],
+        vec![elsewhere],
+        vec![LocalBinding {
+            profile,
+            reference: vec![0; 70_000],
+        }],
+    ] {
+        assert_eq!(
+            host.handle(hello.session_id, bindings(&hello, 2, list)),
+            malformed
+        );
+        assert!(host.local_bindings.is_none());
+    }
+    assert_eq!(
+        host.handle(hello.session_id, bindings(&hello, 2, vec![good.clone()])),
+        ControlResponse::LocalBindingsApplied {
+            session_id: hello.session_id,
+            sequence: 2
+        }
+    );
+    // One sequence space: neither kind may reuse or go below the other's.
+    assert_eq!(
+        host.handle(
+            hello.session_id,
+            ControlRequest::ReplaceAuthorization {
+                snapshot: snapshot(
+                    &hello,
+                    2,
+                    DeviceId::new(),
+                    ReplicationEndpointId::from_bytes([8; 32]),
+                    WorkspaceId::new()
+                ),
+            }
+        ),
+        rejected(HostError::OutOfOrder)
+    );
+    authorized(&mut host, &hello, 3);
+    assert_eq!(
+        host.handle(hello.session_id, bindings(&hello, 3, vec![])),
+        rejected(HostError::OutOfOrder)
+    );
+    assert!(matches!(
+        host.handle(hello.session_id, bindings(&hello, 4, vec![])),
+        ControlResponse::LocalBindingsApplied { sequence: 4, .. }
+    ));
+    // Another session's or another device's list is stale.
+    let mut other = LocalBindingsSnapshot {
+        session_id: ControlSessionId::new(),
+        sequence: 9,
+        local_device: hello.local_device,
+        bindings: vec![],
+    };
+    assert_eq!(
+        host.handle(
+            hello.session_id,
+            ControlRequest::ReplaceLocalBindings {
+                snapshot: other.clone()
+            }
+        ),
+        rejected(HostError::StaleSession)
+    );
+    other.session_id = hello.session_id;
+    other.local_device = DeviceId::new();
+    assert_eq!(
+        host.handle(
+            hello.session_id,
+            ControlRequest::ReplaceLocalBindings { snapshot: other }
+        ),
+        rejected(HostError::StaleSession)
+    );
+    host.end_session(hello.session_id);
+    assert!(host.local_bindings.is_none());
+}

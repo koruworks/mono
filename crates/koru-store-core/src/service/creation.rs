@@ -21,6 +21,32 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         })
     }
 
+    /// The creation seal `workspace`'s root catalog unit carries, read from
+    /// this Store's own catalog: immutable birth evidence for an activation
+    /// check, never custody or authority by itself. `None` when the workspace
+    /// has no root unit or an unsealed one. A unit that does not validate
+    /// refuses.
+    pub fn workspace_creation_seal(&self, workspace: WorkspaceId) -> Result<Option<Seal>> {
+        let root = self.creation_root(CatalogUnitRef::Workspace { workspace })?;
+        let Some(unit) = super::root_move::effective_unit::<WorkspaceCatalogUnit>(
+            root.unit,
+            root.durable.as_ref(),
+            root.overlay.as_ref(),
+            self.peer_id,
+        )?
+        else {
+            return Ok(None);
+        };
+        let seal = unit.creation_seal()?;
+        if seal
+            .as_ref()
+            .is_some_and(|seal| seal.allocation.workspace != workspace)
+        {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        Ok(seal)
+    }
+
     /// Capture before awaiting Agent. This is private local management, not a
     /// public Profile binding; unknown/deleted lifecycle never becomes live.
     pub fn begin_workspace_creation(&mut self, intent: &Intent) -> Result<Basis> {

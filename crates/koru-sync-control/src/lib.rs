@@ -51,6 +51,10 @@ use koru_store_core::service::JoinUnit;
 /// where it says what it is.
 /// 9 carries authority-evidence freshness. A stale receiver must not keep an
 /// existing permit alive after proof-path revocation with unchanged peers.
+/// 9 also carries the Profiles this device speaks for
+/// ([`ControlRequest::ReplaceLocalBindings`]), added in place before 9
+/// shipped (collaboration W1): a Store at an earlier 9 refuses the unknown
+/// request, and its Agent's session ends, which fails closed.
 pub const CONTROL_PROTOCOL_VERSION: u32 = 9;
 pub const CONTROL_FRAME_VERSION: u8 = 1;
 pub mod cloud;
@@ -208,6 +212,66 @@ pub struct AuthorizationSnapshot {
     pub local_build: Option<koru_device::BuildPayload>,
 }
 
+/// The most Profiles one device publishes as its own (control 9,
+/// [`ControlRequest::ReplaceLocalBindings`]). A sanity bound like
+/// [`MAX_TRUST_GOSSIP_RECORDS`], not a capacity plan: it is the number of
+/// Profiles a person created on this one device. Over it the Store refuses
+/// the whole list, and the Agent publishes the earliest-created ones only.
+pub const MAX_LOCAL_BINDINGS: usize = 64;
+
+/// One Profile this device speaks for, as its Agent found it: the encoded
+/// own-Profile binding reference (`koru_store_core::profile_units::binding`).
+/// A claim, not a verdict: the Store verifies it against the device identity
+/// its bridge reported before it authorizes anything with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalBinding {
+    pub profile: ProfileId,
+    pub reference: Vec<u8>,
+}
+
+/// Which Profiles this device speaks for, published by the Agent beside its
+/// [`AuthorizationSnapshot`] and in the **same sequence space**: every
+/// authority publication of a session is strictly newer than the last one of
+/// either kind. The whole list replaces the previous one; a change to it is a
+/// change of authority. Control 9, changed in place: it has not shipped.
+///
+/// A separate request rather than a field of the snapshot so that the peer
+/// grant, which several runtimes compare and install, is untouched by it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalBindingsSnapshot {
+    pub session_id: ControlSessionId,
+    pub sequence: u64,
+    pub local_device: DeviceId,
+    pub bindings: Vec<LocalBinding>,
+}
+
+impl LocalBindingsSnapshot {
+    /// The shape the Store accepts: at most [`MAX_LOCAL_BINDINGS`] entries,
+    /// one per Profile, each a reference that decodes canonically and names
+    /// its entry's Profile. Anything else refuses the whole list. Whether a
+    /// reference may authorize (its kind, its devices) is the Store's
+    /// verdict, not this shape check.
+    pub fn validate(&self) -> Result<(), HostError> {
+        use koru_store_core::profile_units::binding::{BindingReference, MAX_ENCODED_BYTES};
+        if self.bindings.len() > MAX_LOCAL_BINDINGS {
+            return Err(HostError::MalformedLocalBindings);
+        }
+        let mut seen = BTreeSet::new();
+        for binding in &self.bindings {
+            if !seen.insert(binding.profile)
+                || binding.reference.len() > MAX_ENCODED_BYTES
+                || BindingReference::decode(&binding.reference)
+                    .map_or(true, |reference| reference.profile() != binding.profile)
+            {
+                return Err(HostError::MalformedLocalBindings);
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorizedPeer {
     pub relationship_id: RelationshipId,
@@ -318,6 +382,12 @@ pub enum ControlRequest {
     },
     ReplaceAuthorization {
         snapshot: AuthorizationSnapshot,
+    },
+    /// The Profiles this device speaks for. Refused before the session's
+    /// first [`Self::ReplaceAuthorization`], and when the list is not
+    /// [`LocalBindingsSnapshot::validate`]'s shape.
+    ReplaceLocalBindings {
+        snapshot: LocalBindingsSnapshot,
     },
     ConnectPeer {
         peer: DeviceId,
@@ -521,6 +591,12 @@ pub enum ControlRequest {
 pub enum ControlResponse {
     Ok,
     AuthorizationApplied {
+        session_id: ControlSessionId,
+        sequence: u64,
+    },
+    /// A [`ControlRequest::ReplaceLocalBindings`] is installed, and nothing
+    /// admitted under the previous list is still running.
+    LocalBindingsApplied {
         session_id: ControlSessionId,
         sequence: u64,
     },
@@ -758,6 +834,7 @@ pub struct ControlHost {
     endpoint_secret: Option<EndpointSecretBytes>,
     endpoint_id: Option<ReplicationEndpointId>,
     authorization: Option<AuthorizationSnapshot>,
+    local_bindings: Option<LocalBindingsSnapshot>,
     desired_connections: BTreeSet<DeviceId>,
     cloud: CloudBookkeeping,
 }
@@ -913,11 +990,7 @@ impl ControlHost {
                 {
                     return rejected(HostError::StaleSession);
                 }
-                let previous = self
-                    .authorization
-                    .as_ref()
-                    .map_or(0, |value| value.sequence);
-                if snapshot.sequence <= previous {
+                if snapshot.sequence <= self.authority_sequence() {
                     return rejected(HostError::OutOfOrder);
                 }
                 normalize_snapshot(&mut snapshot);
@@ -926,6 +999,25 @@ impl ControlHost {
                 let sequence = snapshot.sequence;
                 self.authorization = Some(snapshot);
                 ControlResponse::AuthorizationApplied {
+                    session_id,
+                    sequence,
+                }
+            }
+            ControlRequest::ReplaceLocalBindings { snapshot } => {
+                if snapshot.session_id != session_id
+                    || Some(snapshot.local_device) != self.local_device
+                {
+                    return rejected(HostError::StaleSession);
+                }
+                if self.authorization.is_none() || snapshot.sequence <= self.authority_sequence() {
+                    return rejected(HostError::OutOfOrder);
+                }
+                if let Err(error) = snapshot.validate() {
+                    return rejected(error);
+                }
+                let sequence = snapshot.sequence;
+                self.local_bindings = Some(snapshot);
+                ControlResponse::LocalBindingsApplied {
                     session_id,
                     sequence,
                 }
@@ -1824,12 +1916,27 @@ impl ControlHost {
             .find(|peer| peer.device_id == device)
     }
 
+    /// The newest sequence of the session's authority publications, of
+    /// either kind: they share one sequence space.
+    fn authority_sequence(&self) -> u64 {
+        let authorization = self
+            .authorization
+            .as_ref()
+            .map_or(0, |value| value.sequence);
+        let bindings = self
+            .local_bindings
+            .as_ref()
+            .map_or(0, |value| value.sequence);
+        authorization.max(bindings)
+    }
+
     fn clear(&mut self) {
         self.session = None;
         self.local_device = None;
         self.endpoint_secret = None;
         self.endpoint_id = None;
         self.authorization = None;
+        self.local_bindings = None;
         self.desired_connections.clear();
         // A restart invalidates the Cloud sequence space and every permit.
         self.cloud.clear();
@@ -1926,6 +2033,10 @@ pub enum HostError {
     UnauthorizedPeer,
     WrongPairingDevice,
     MalformedTrustGossip,
+    /// A local binding list over [`MAX_LOCAL_BINDINGS`], naming one Profile
+    /// twice, or holding a reference that does not decode or names another
+    /// Profile than its entry.
+    MalformedLocalBindings,
     /// The same sequence number with a different body.
     CloudSequenceConflict,
     /// A sequence number below the latest one this session acknowledged.
@@ -1966,6 +2077,7 @@ impl HostError {
             Self::UnauthorizedPeer => "unauthorized_peer",
             Self::WrongPairingDevice => "wrong_pairing_device",
             Self::MalformedTrustGossip => "malformed_trust_gossip",
+            Self::MalformedLocalBindings => "malformed_local_bindings",
             Self::CloudSequenceConflict => "cloud_sequence_conflict",
             Self::StaleCloudSequence => "stale_cloud_sequence",
             Self::StaleCloudGeneration => "stale_cloud_generation",

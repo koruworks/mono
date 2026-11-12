@@ -94,7 +94,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         authority: &dyn Authority,
         at: Timestamp,
     ) -> Result<ActivationStart> {
-        authority.check_activation(&basis)?;
+        let seal = self.workspace_creation_seal(basis.workspace)?;
+        authority.check_sealed_activation(&basis, seal.as_ref())?;
         authority.check_current(basis.workspace, &basis.actor)?;
         self.workspace(basis.workspace)?;
         self.ensure_open(basis.workspace)?;
@@ -131,7 +132,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         document: DocumentId,
         authority: &dyn Authority,
     ) -> Result<CapturedDocument> {
-        authority.check_activation(basis)?;
+        let seal = self.workspace_creation_seal(basis.workspace)?;
+        authority.check_sealed_activation(basis, seal.as_ref())?;
         authority.check_current(basis.workspace, &basis.actor)?;
         self.workspace(basis.workspace)?;
         self.ensure_open(basis.workspace)?;
@@ -176,9 +178,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 .repo
                 .validate_attachment_seal(&existing, commit.sealed.as_ref())?;
         }
+        // Immutable birth evidence: read before the fence, checked inside it.
+        let seal = self.workspace_creation_seal(workspace)?;
         let mut result = None;
         authority.with_current(workspace, &basis.actor, &mut || {
-            authority.check_activation(basis)?;
+            authority.check_sealed_activation(basis, seal.as_ref())?;
             authority.check_current(workspace, &basis.actor)?;
             self.workspace(workspace)?;
             if activation_lifecycle(&self.catalog, workspace, self.peer_id)? != prepared.lifecycle
