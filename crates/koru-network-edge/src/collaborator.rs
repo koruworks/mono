@@ -62,6 +62,12 @@ pub const FRAME_HEADER_BYTES: usize = 4;
 /// from a remote is an oversized frame like any other.
 pub const ADMIT_MARKER: u32 = u32::MAX;
 
+/// Like [`ADMIT_MARKER`], towards the transport owner only: the Store has
+/// taken the session from its listener. The owner's admission clock starts
+/// here, so time the session spent waiting for the Store is not counted
+/// against the remote.
+pub const TAKEN_MARKER: u32 = u32::MAX - 1;
+
 /// An address names at most this many direct socket addresses.
 pub const MAX_DIRECT_ADDRESSES: usize = 16;
 
@@ -299,6 +305,9 @@ pub enum Item {
     /// The Store admitted the session ([`ADMIT_MARKER`]); only a decoder made
     /// with [`FrameDecoder::with_admit_marker`] reports it.
     Admit,
+    /// The Store took the session from its listener ([`TAKEN_MARKER`]); only a
+    /// decoder made with [`FrameDecoder::with_admit_marker`] reports it.
+    Taken,
 }
 
 /// Reassembles frames from chunks that may split or join them. It refuses a
@@ -318,7 +327,7 @@ impl FrameDecoder {
     }
 
     /// The transport owner's decoder for what the Store sends: it also
-    /// recognises [`ADMIT_MARKER`].
+    /// recognises [`ADMIT_MARKER`] and [`TAKEN_MARKER`].
     pub fn with_admit_marker() -> Self {
         Self {
             markers: true,
@@ -342,7 +351,9 @@ impl FrameDecoder {
 
     fn check_front(&self) -> Result<(), CollaboratorError> {
         match self.declared_len() {
-            Some(header) if self.markers && header == ADMIT_MARKER => Ok(()),
+            Some(header) if self.markers && (header == ADMIT_MARKER || header == TAKEN_MARKER) => {
+                Ok(())
+            }
             Some(0) => Err(CollaboratorError::MalformedFrame),
             Some(len) if len as usize > MAX_FRAME_BYTES => Err(CollaboratorError::FrameTooLarge),
             _ => Ok(()),
@@ -363,10 +374,14 @@ impl FrameDecoder {
         let Some(header) = self.declared_len() else {
             return Ok(None);
         };
-        if self.markers && header == ADMIT_MARKER {
+        if self.markers && (header == ADMIT_MARKER || header == TAKEN_MARKER) {
             self.offset += FRAME_HEADER_BYTES;
             self.check_front()?;
-            return Ok(Some(Item::Admit));
+            return Ok(Some(if header == ADMIT_MARKER {
+                Item::Admit
+            } else {
+                Item::Taken
+            }));
         }
         self.check_front()?;
         let len = header as usize;
@@ -386,7 +401,7 @@ impl FrameDecoder {
         loop {
             match self.next_item()? {
                 Some(Item::Frame(body)) => return Ok(Some(body)),
-                Some(Item::Admit) => continue,
+                Some(Item::Admit | Item::Taken) => continue,
                 None => return Ok(None),
             }
         }
@@ -514,6 +529,19 @@ impl CollaboratorSession {
             .map_err(Into::into)
     }
 
+    /// Tell the transport owner the Store has taken this session to handle
+    /// it: the admission deadline runs from here, and until then the owner
+    /// only bounds how long it may wait untaken (resetting it without
+    /// holding anything against the remote). [`CollaboratorListener::accept`]
+    /// does this itself; a Store handed sessions some other way calls it when
+    /// it starts on one. Nothing of this reaches the remote.
+    pub async fn mark_taken(&self) -> Result<(), CollaboratorError> {
+        self.sender()?
+            .send(TAKEN_MARKER.to_be_bytes().to_vec())
+            .await
+            .map_err(Into::into)
+    }
+
     /// The next frame from the remote; `Ok(None)` once it finished sending.
     pub async fn recv_frame(&mut self) -> Result<Option<Vec<u8>>, CollaboratorError> {
         loop {
@@ -619,14 +647,19 @@ impl CollaboratorListener {
         if self.lost {
             return Err(CollaboratorError::RegistrationLost);
         }
-        tokio::select! {
+        let session = tokio::select! {
             biased;
-            session = self.incoming.recv() => session.ok_or(CollaboratorError::RegistrationLost),
+            session = self.incoming.recv() => session.ok_or(CollaboratorError::RegistrationLost)?,
             () = &mut self.ended => {
                 self.lost = true;
-                Err(CollaboratorError::RegistrationLost)
+                return Err(CollaboratorError::RegistrationLost);
             }
-        }
+        };
+        // The admission clock starts now, not when the session was queued. A
+        // session that cannot be marked has already ended; its next read says
+        // so.
+        let _ = session.mark_taken().await;
+        Ok(session)
     }
 }
 

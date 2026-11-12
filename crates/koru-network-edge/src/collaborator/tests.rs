@@ -604,6 +604,37 @@ async fn admit_sends_the_marker_to_the_transport_owner() {
     drop(session);
 }
 
+/// H1: the listener marks a session taken as it hands it to the Store, so
+/// the transport owner starts the admission clock then; the remote's own
+/// decoder refuses the marker like any oversized frame.
+#[tokio::test]
+async fn accept_marks_the_session_taken_for_the_transport_owner() {
+    let egress = Arc::new(FakeEgress::default());
+    let port = EdgeCollaboratorPort::new(egress);
+    let mut listener = port.listen().await.unwrap();
+    let (mut owner, store) = incoming(endpoint());
+    port.deliver(store);
+    let session = listener.accept().await.unwrap();
+    session.admit().await.unwrap();
+    let mut decoder = FrameDecoder::with_admit_marker();
+    let mut items = Vec::new();
+    while items.len() < 2 {
+        decoder
+            .push(&owner.receive.recv().await.unwrap().unwrap())
+            .unwrap();
+        while let Some(item) = decoder.next_item().unwrap() {
+            items.push(item);
+        }
+    }
+    assert_eq!(items, vec![Item::Taken, Item::Admit]);
+    let mut remote_view = FrameDecoder::new();
+    assert_eq!(
+        remote_view.push(&TAKEN_MARKER.to_be_bytes()),
+        Err(CollaboratorError::FrameTooLarge)
+    );
+    drop(session);
+}
+
 /// F8: when the owner loses the registration, `accept` says so, and a fresh
 /// registration works once the old listener is dropped.
 #[tokio::test]

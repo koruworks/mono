@@ -123,6 +123,8 @@ pub(super) struct State {
     watch: Mutex<Option<(u64, u64, tokio::task::AbortHandle)>>,
     /// Agent side: listen requests being answered ([`LISTEN_PLACES`]).
     pub(super) listening_places: Places,
+    /// Resets waiting for room in the control lane ([`RESET_PLACES`]).
+    pub(super) reset_places: Places,
 }
 
 impl State {
@@ -135,6 +137,7 @@ impl State {
             applied: Mutex::new(0),
             watch: Mutex::new(None),
             listening_places: Places::new(LISTEN_PLACES),
+            reset_places: Places::new(RESET_PLACES),
         }
     }
 }
@@ -238,7 +241,16 @@ pub(super) fn send_holding(core: &Arc<Core>, frame: WireFrame, place: Place) {
 /// abandoned requests can pile up while the owner is slow (the channel's own
 /// test leaves 64 of them); 128 bounds a peer that never reads at a fixed
 /// cost without refusing that.
+///
+/// The places can also run out with an honest gateway while the Agent is
+/// slow to confirm registrations (each request holds its place until its
+/// answer is in the lane); 128 is far above what a Store sends, which is one
+/// request per listener made or dropped.
 pub(super) const LISTEN_PLACES: usize = 128;
+
+/// Resets one Link may have waiting for room in the control lane. Past it the
+/// peer is provoking resets without reading them, and the Link closes.
+pub(super) const RESET_PLACES: usize = 256;
 
 /// Gateway side: send the request now, return the wait for its answer.
 pub(super) fn request(

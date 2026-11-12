@@ -143,13 +143,23 @@ pub(crate) struct Limits {
     pub(crate) eviction_waiters: usize,
     /// From an incoming connection to its stream and hello.
     pub(crate) handshake: Duration,
-    /// From an incoming session's delivery to the Store's admission.
+    /// From an incoming session's delivery until the Store takes it from its
+    /// listener. Past it the session is reset, without back-off: waiting for
+    /// the Store is not the remote's fault.
+    pub(crate) queue: Duration,
+    /// From the Store taking a session to admitting it. Past it the session
+    /// is reset and its endpoint backs off.
     pub(crate) admission: Duration,
     /// The youngest a stranger's session may be and still be evicted: the
-    /// window a newcomer always has for the Store to admit it.
+    /// window a newcomer always has for the Store to admit it. (Accepted
+    /// limit: fresh strangers that leave and reconnect before this age keep
+    /// the stranger pool full of sessions too young to evict, so they can
+    /// keep out other people joining for the first time; they cannot reach
+    /// the known pool or admitted sessions.)
     pub(crate) eviction_age: Duration,
-    /// How long an endpoint whose session was evicted or reset unadmitted is
-    /// refused.
+    /// How long an endpoint is refused after a session of its was reset at
+    /// the admission deadline or broke the protocol. Being evicted is not
+    /// misbehaviour and never backs an endpoint off.
     pub(crate) backoff: Duration,
     /// From a frame's first byte to its last.
     pub(crate) frame: Duration,
@@ -173,6 +183,7 @@ impl Default for Limits {
             outgoing: 16,
             eviction_waiters: 2,
             handshake: Duration::from_secs(10),
+            queue: Duration::from_secs(10),
             admission: Duration::from_secs(30),
             eviction_age: Duration::from_secs(10),
             backoff: Duration::from_secs(60),
@@ -412,9 +423,10 @@ impl CollaboratorHub {
         self.known.available_permits()
     }
 
-    /// Put a stranger endpoint in back-off: refused for the back-off period,
+    /// Put an endpoint in back-off: refused for the back-off period (a known
+    /// one from the known pool too; it never falls into the stranger pool),
     /// and its sessions the Store has not admitted end now. Admitted sessions
-    /// and the known pool are never touched.
+    /// are never touched.
     fn back_off(
         &self,
         state: &mut HubState,
@@ -435,9 +447,7 @@ impl CollaboratorHub {
         state
             .live
             .values()
-            .filter(|entry| {
-                entry.remote == remote && entry.incoming && !entry.known && !entry.admitted
-            })
+            .filter(|entry| entry.remote == remote && entry.incoming && !entry.admitted)
             .map(|entry| entry.connection.clone())
             .collect()
     }
@@ -449,8 +459,9 @@ impl CollaboratorHub {
             .is_some_and(|until| *until > Instant::now())
     }
 
-    /// A stranger's session was reset at its admission deadline.
-    fn unadmitted(&self, remote: EndpointId) {
+    /// A session of `remote` was reset at its admission deadline, or broke
+    /// the protocol: the endpoint backs off.
+    fn misbehaved(&self, remote: EndpointId) {
         let closing = {
             let mut state = self.state();
             self.back_off(&mut state, remote)
@@ -462,15 +473,16 @@ impl CollaboratorHub {
 
     /// Close the oldest stranger session that is not admitted and at least
     /// the eviction age old (only those still in their handshake, when
-    /// `handshaking`), and put its endpoint in back-off. Its task gives its
-    /// slots back as it ends. False when there is none: admitted sessions,
-    /// known members and sessions younger than the eviction age are never
-    /// evicted.
+    /// `handshaking`). Its task gives its slots back as it ends. Its endpoint
+    /// is not backed off — being evicted is not misbehaviour — and may retry
+    /// at once under the per-endpoint cap. False when there is none: admitted
+    /// sessions, known members and sessions younger than the eviction age are
+    /// never evicted.
     fn evict_oldest(&self, handshaking: bool) -> bool {
-        let closing = {
-            let mut state = self.state();
+        let victim = {
+            let state = self.state();
             let now = Instant::now();
-            let victim = state
+            state
                 .live
                 .values()
                 .filter(|entry| {
@@ -481,16 +493,15 @@ impl CollaboratorHub {
                         && now.duration_since(entry.since) >= self.limits.eviction_age
                 })
                 .min_by_key(|entry| entry.since)
-                .map(|entry| entry.remote);
-            match victim {
-                Some(remote) => self.back_off(&mut state, remote),
-                None => return false,
-            }
+                .map(|entry| entry.connection.clone())
         };
-        for connection in closing {
-            connection.close(1u32.into(), b"collaborator session evicted");
+        match victim {
+            Some(connection) => {
+                connection.close(1u32.into(), b"collaborator session evicted");
+                true
+            }
+            None => false,
         }
-        true
     }
 
     /// A stranger's slot: at once if one is free; otherwise by evicting, and
@@ -531,8 +542,12 @@ impl CollaboratorHub {
                 return Err(b"collaborators not accepted");
             }
             let known = state.known.contains(&remote);
-            if !known && self.backing_off(&state, &remote) {
-                return Err(b"collaborator endpoint backing off");
+            if self.backing_off(&state, &remote) {
+                return Err(if known {
+                    b"collaborator member backing off"
+                } else {
+                    b"collaborator endpoint backing off"
+                });
             }
             let count = state.per_endpoint.get(&remote).copied().unwrap_or(0);
             if count >= self.limits.per_endpoint {
@@ -546,7 +561,6 @@ impl CollaboratorHub {
                     hub: Arc::clone(self),
                     key: None,
                     remote: Some(remote),
-                    known,
                     permit: None,
                     pending: None,
                 },
@@ -566,7 +580,7 @@ impl CollaboratorHub {
         if state.owner.is_none() {
             return Err(b"collaborators not accepted");
         }
-        if !known && self.backing_off(&state, &remote) {
+        if self.backing_off(&state, &remote) {
             return Err(b"collaborator endpoint backing off");
         }
         live.key = Some(insert(&mut state, connection, true, known));
@@ -594,7 +608,6 @@ impl CollaboratorHub {
             hub: Arc::clone(self),
             key: Some(key),
             remote: None,
-            known: false,
             permit: Some(permit),
             pending: None,
         })
@@ -647,7 +660,6 @@ struct Live {
     hub: Arc<CollaboratorHub>,
     key: Option<u64>,
     remote: Option<EndpointId>,
-    known: bool,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     pending: Option<tokio::sync::OwnedSemaphorePermit>,
 }
@@ -670,11 +682,12 @@ impl Live {
         }
     }
 
-    /// Reset at the admission deadline: a stranger's endpoint backs off; a
-    /// known member's does not.
-    fn not_admitted(&self) {
-        if let (Some(remote), false) = (self.remote, self.known) {
-            self.hub.unadmitted(remote);
+    /// Reset at the admission deadline after the Store took it, or broke the
+    /// protocol: the endpoint backs off, a known one included (H5: a wrongly
+    /// named or removed member cannot hold known slots in admission cycles).
+    fn misbehaved(&self) {
+        if let Some(remote) = self.remote {
+            self.hub.misbehaved(remote);
         }
     }
 }
@@ -733,23 +746,45 @@ pub(crate) async fn serve_incoming(
         }
     };
     let limits = hub.limits;
+    /// How a handshake failed: a broken one is a protocol violation, a slow
+    /// or lost one is not.
+    enum Failed {
+        Broken,
+        Lost,
+    }
     let handshake = tokio::time::timeout(limits.handshake, async {
         let (send, mut recv) = tokio::select! {
-            opened = connection.accept_bi() => opened.ok()?,
+            opened = connection.accept_bi() => opened.map_err(|_| Failed::Lost)?,
             // A unidirectional stream is never expected.
-            _ = connection.accept_uni() => return None,
+            opened = connection.accept_uni() => {
+                return Err(if opened.is_ok() { Failed::Broken } else { Failed::Lost });
+            }
         };
         let mut hello = [0u8; HELLO.len()];
         tokio::select! {
-            read = recv.read_exact(&mut hello) => read.ok()?,
-            _ = extra_stream(&connection) => return None,
+            read = recv.read_exact(&mut hello) => read.map_err(|_| Failed::Lost)?,
+            extra = extra_stream(&connection) => {
+                return Err(if extra { Failed::Broken } else { Failed::Lost });
+            }
         }
-        (hello == HELLO).then_some((send, recv))
+        if hello == HELLO {
+            Ok((send, recv))
+        } else {
+            Err(Failed::Broken)
+        }
     })
     .await;
-    let Ok(Some((send, recv))) = handshake else {
-        connection.close(1u32.into(), b"collaborator handshake failed");
-        return;
+    let (send, recv) = match handshake {
+        Ok(Ok(streams)) => streams,
+        Ok(Err(Failed::Broken)) => {
+            connection.close(1u32.into(), b"collaborator handshake broken");
+            live.misbehaved();
+            return;
+        }
+        Ok(Err(Failed::Lost)) | Err(_) => {
+            connection.close(1u32.into(), b"collaborator handshake failed");
+            return;
+        }
     };
     live.handshaken();
     let Some(ingress) = ingress else {
@@ -762,16 +797,7 @@ pub(crate) async fn serve_incoming(
         connection.close(2u32.into(), b"gateway bridge saturated");
         return;
     }
-    let admission = tokio::time::Instant::now() + limits.admission;
-    run_session(
-        &connection,
-        send,
-        recv,
-        pump,
-        limits,
-        Some((admission, &live)),
-    )
-    .await;
+    run_session(&connection, send, recv, pump, limits, Some(&live)).await;
     drop(live);
 }
 
@@ -857,6 +883,40 @@ pub(crate) fn dial_target(
     Ok((expected, exact))
 }
 
+/// The addresses this endpoint knows to be its own: the direct addresses it
+/// publishes (the interfaces it enumerated, and the public address it learned
+/// from its relay) and any socket it bound to a specific address. Canonical.
+///
+/// It is what the endpoint can tell cheaply, not a guarantee: an interface it
+/// has not enumerated yet, or a NAT mapping it never learned, is not in it.
+/// So where loopback is refused (published builds) this refuses literal
+/// loopback and the addresses the endpoint itself knows as its own, nothing
+/// more.
+fn own_addresses(endpoint: &Endpoint) -> Vec<std::net::IpAddr> {
+    let mut own: Vec<std::net::IpAddr> = endpoint
+        .addr()
+        .ip_addrs()
+        .map(|address| address.ip().to_canonical())
+        .collect();
+    own.extend(
+        endpoint
+            .bound_sockets()
+            .into_iter()
+            .map(|socket| socket.ip().to_canonical())
+            .filter(|ip| !ip.is_unspecified()),
+    );
+    own
+}
+
+/// Whether a direct address of `address` is one of `own`, on any port: a
+/// socket bound to every interface answers on each of them.
+pub(crate) fn names_this_machine(address: &CollaboratorAddress, own: &[std::net::IpAddr]) -> bool {
+    address
+        .direct_addresses
+        .iter()
+        .any(|direct| own.contains(&direct.ip().to_canonical()))
+}
+
 async fn dial(
     endpoint: &Endpoint,
     hub: &Arc<CollaboratorHub>,
@@ -864,8 +924,11 @@ async fn dial(
     relays: Option<&[iroh::RelayUrl]>,
     lookup_enabled: bool,
 ) -> Result<Opened, &'static str> {
-    let (expected, exact) =
-        dial_target(address, relays, hub.allow_loopback.load(Ordering::Acquire))?;
+    let allow_loopback = hub.allow_loopback.load(Ordering::Acquire);
+    let (expected, exact) = dial_target(address, relays, allow_loopback)?;
+    if !allow_loopback && names_this_machine(address, &own_addresses(endpoint)) {
+        return Err("own_address_refused");
+    }
     let permit = hub.reserve_outgoing().ok_or("unavailable")?;
     let limits = hub.limits;
     let routed = !exact.addrs.is_empty();
@@ -960,7 +1023,16 @@ enum Ended {
     Clean,
     /// Cut off. The connection is closed with this reason.
     Cut(&'static [u8]),
+    /// Cut off for breaking the protocol (an empty or oversized frame): the
+    /// remote endpoint backs off.
+    Violation(&'static [u8]),
 }
+
+/// Where an incoming session is on its way to admission, as the Store's
+/// markers say. Ordered: a later marker never moves it back.
+const UNTAKEN: u8 = 0;
+const TAKEN: u8 = 1;
+const ADMITTED: u8 = 2;
 
 /// Carry one session until it ends, then close its connection. Every
 /// direction, the stream watch, the admission clock and the connection's own
@@ -971,7 +1043,7 @@ async fn run_session(
     mut recv: iroh::endpoint::RecvStream,
     pump: TransportSession,
     limits: Limits,
-    admission: Option<(tokio::time::Instant, &Live)>,
+    incoming: Option<&Live>,
 ) {
     let control = pump.control();
     let TransportSession {
@@ -979,48 +1051,66 @@ async fn run_session(
         receive: from_local,
         ..
     } = pump;
-    let (admit, mut admitted_rx) = watch::channel(admission.is_none());
-    let deadline = tokio::time::sleep_until(
-        admission
-            .map(|(deadline, _)| deadline)
-            .unwrap_or_else(tokio::time::Instant::now),
-    );
+    // An incoming session must first be taken by the Store (within the queue
+    // bound, no fault of the remote's if not), then admitted (within the
+    // admission deadline, counted from the taking). A session this side
+    // dialed needs neither.
+    let (marks, mut marks_rx) = watch::channel(if incoming.is_some() {
+        UNTAKEN
+    } else {
+        ADMITTED
+    });
+    let mut phase = *marks_rx.borrow();
+    let deadline = tokio::time::sleep(limits.queue);
     let receive = receive_loop(&mut recv, to_local, control.clone(), limits);
-    let transmit = send_loop(&mut send, from_local, limits, admit);
+    let transmit = send_loop(&mut send, from_local, limits, marks);
     tokio::pin!(receive, transmit, deadline);
-    let mut admitted = admission.is_none();
     let mut received = false;
     let mut transmitted = false;
+    let mut violation = false;
     let reason: &'static [u8] = loop {
         tokio::select! {
             ended = &mut receive, if !received => match ended {
                 Ended::Clean => received = true,
                 Ended::Cut(reason) => break reason,
+                Ended::Violation(reason) => {
+                    violation = true;
+                    break reason;
+                }
             },
             ended = &mut transmit, if !transmitted => match ended {
                 Ended::Clean => transmitted = true,
-                Ended::Cut(reason) => break reason,
+                Ended::Cut(reason) | Ended::Violation(reason) => break reason,
             },
-            changed = admitted_rx.changed(), if !admitted => {
-                if changed.is_ok() && *admitted_rx.borrow() {
-                    admitted = true;
-                    if let Some((_, live)) = admission {
+            changed = marks_rx.changed(), if phase != ADMITTED => {
+                let mark = *marks_rx.borrow();
+                if changed.is_ok() && mark > phase {
+                    if mark == TAKEN {
+                        deadline
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + limits.admission);
+                    }
+                    phase = mark;
+                    if mark == ADMITTED
+                        && let Some(live) = incoming
+                    {
                         live.admitted();
                     }
                 }
             }
-            () = &mut deadline, if !admitted => {
-                if let Some((_, live)) = admission {
-                    live.not_admitted();
+            () = &mut deadline, if phase != ADMITTED => {
+                if phase == UNTAKEN {
+                    break b"collaborator session not taken";
                 }
+                violation = true;
                 break b"collaborator session not admitted";
             }
             extra = extra_stream(connection) => {
-                break if extra {
-                    b"unexpected collaborator stream"
-                } else {
-                    b"collaborator connection lost"
-                };
+                if extra {
+                    violation = true;
+                    break b"unexpected collaborator stream";
+                }
+                break b"collaborator connection lost";
             }
         }
         if received && transmitted {
@@ -1029,7 +1119,12 @@ async fn run_session(
         }
     };
     control.reset(1);
+    // Closed with its own reason first; the back-off then ends the endpoint's
+    // other unadmitted sessions.
     connection.close(0u32.into(), reason);
+    if violation && let Some(live) = incoming {
+        live.misbehaved();
+    }
 }
 
 /// Remote to local. Holds at most one frame; a frame that is empty, too
@@ -1046,6 +1141,10 @@ async fn receive_loop(
     let cut = |reason: &'static [u8]| {
         control.reset(1);
         Ended::Cut(reason)
+    };
+    let violated = |reason: &'static [u8]| {
+        control.reset(1);
+        Ended::Violation(reason)
     };
     loop {
         let mut header = [0u8; FRAME_HEADER_BYTES];
@@ -1066,25 +1165,26 @@ async fn receive_loop(
         let frame = tokio::time::timeout(limits.frame, async {
             recv.read_exact(&mut header[1..])
                 .await
-                .map_err(|_| b"collaborator stream failed".as_slice())?;
+                .map_err(|_| (false, b"collaborator stream failed".as_slice()))?;
             let len = u32::from_be_bytes(header) as usize;
             if len == 0 {
-                return Err(b"collaborator empty frame".as_slice());
+                return Err((true, b"collaborator empty frame".as_slice()));
             }
             if len > MAX_FRAME_BYTES {
-                return Err(b"collaborator frame too large".as_slice());
+                return Err((true, b"collaborator frame too large".as_slice()));
             }
             let mut frame = vec![0u8; FRAME_HEADER_BYTES + len];
             frame[..FRAME_HEADER_BYTES].copy_from_slice(&header);
             recv.read_exact(&mut frame[FRAME_HEADER_BYTES..])
                 .await
-                .map_err(|_| b"collaborator stream failed".as_slice())?;
+                .map_err(|_| (false, b"collaborator stream failed".as_slice()))?;
             Ok(frame)
         })
         .await;
         let frame = match frame {
             Err(_) => return cut(b"collaborator frame too slow"),
-            Ok(Err(reason)) => return cut(reason),
+            Ok(Err((true, reason))) => return violated(reason),
+            Ok(Err((false, reason))) => return cut(reason),
             Ok(Ok(frame)) => frame,
         };
         // Waiting here is the local side being slow: nothing more is read,
@@ -1105,7 +1205,7 @@ async fn send_loop(
     send: &mut iroh::endpoint::SendStream,
     mut from_local: koru_network_edge::ByteReceiver,
     limits: Limits,
-    admit: watch::Sender<bool>,
+    marks: watch::Sender<u8>,
 ) -> Ended {
     let mut decoder = FrameDecoder::with_admit_marker();
     loop {
@@ -1119,7 +1219,19 @@ async fn send_loop(
                     let body = match decoder.next_item() {
                         Ok(Some(Item::Frame(body))) => body,
                         Ok(Some(Item::Admit)) => {
-                            admit.send_replace(true);
+                            marks.send_if_modified(|mark| {
+                                let raised = *mark < ADMITTED;
+                                *mark = ADMITTED;
+                                raised
+                            });
+                            continue;
+                        }
+                        Ok(Some(Item::Taken)) => {
+                            marks.send_if_modified(|mark| {
+                                let raised = *mark < TAKEN;
+                                *mark = (*mark).max(TAKEN);
+                                raised
+                            });
                             continue;
                         }
                         Ok(None) => break,
