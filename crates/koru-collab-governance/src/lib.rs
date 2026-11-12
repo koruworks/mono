@@ -102,11 +102,12 @@ pub enum Refusal {
     InvitationConflict,
     InvitationCancelled,
     /// Issued under authority that an applied removal or demotion by the
-    /// Owner, concurrent with it, ended or reduced, and seen by no applied
-    /// Owner fact concurrent with that removal.
+    /// Owner, or the member's own applied Leave, concurrent with it, ended or
+    /// reduced, and seen by no applied Owner fact concurrent with that ending.
     OutsideRemovalLine,
-    /// A removal or role change against the Owner's concurrent, applied
-    /// promotion of the same member to a role its issuer may not manage.
+    /// A grant, role change or removal of a member, or an Issue or Cancel of
+    /// an invitation, by anyone but the Owner, concurrent with the Owner's
+    /// applied fact on the same member or invitation.
     OwnerPrecedence,
 }
 
@@ -235,6 +236,27 @@ pub fn can_write_content(role: Role) -> bool {
 /// fact. Default: yes.
 pub fn owner_sight_spans_devices() -> bool {
     true
+}
+
+/// What a fact acts on, for Owner precedence: a member (Grant, role change,
+/// removal) or an invitation instance (Issue, Cancel). Appearance and a
+/// member's own Leave act on nothing another member could also change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Subject {
+    Member(Profile),
+    Invitation(Invitation),
+}
+
+fn subject(fact: &Fact) -> Option<Subject> {
+    match fact.action {
+        Action::Grant(_) | Action::SetRole(_) | Action::Remove => {
+            Some(Subject::Member(fact.target))
+        }
+        Action::Issue(invitation, _) | Action::Cancel(invitation) => {
+            Some(Subject::Invitation(invitation))
+        }
+        Action::SetAppearance | Action::Leave => None,
+    }
 }
 
 /// The permission matrix alone, from the issuer's role and the target's role
@@ -400,8 +422,9 @@ impl Model {
     /// depends on those rules, so the set is found as a fixpoint: start from
     /// every basis-lawful one, replay, keep the ones that applied, and repeat
     /// until the set is stable. If the sequence cycles instead, the outcome
-    /// among the cycle that applies the fewest facts by members other than
-    /// the Owner is taken.
+    /// in the cycle in which the most Owner facts apply is taken, ties broken
+    /// by the set of applied Owner facts: the choice depends only on facts no
+    /// member can sign.
     fn evaluate(
         &self,
         included: &BTreeSet<FactId>,
@@ -439,22 +462,24 @@ impl Model {
             }
             if let Some(start) = tried.iter().position(|(set, _)| *set == applied) {
                 tried.push((drawing, projection));
-                let others = |projection: &Projection| {
+                let owners = |projection: &Projection| -> BTreeSet<FactId> {
                     projection
                         .outcomes
                         .iter()
                         .filter(|(id, outcome)| {
-                            **outcome == Outcome::Applied && index[id].issuer != self.owner
+                            **outcome == Outcome::Applied && index[id].issuer == self.owner
                         })
-                        .count()
+                        .map(|(id, _)| *id)
+                        .collect()
                 };
-                return tried
+                let cycle: Vec<_> = tried.into_iter().skip(start).collect();
+                #[cfg(test)]
+                record_cycle(&cycle, &owners, &|id| index[id].issuer == self.owner);
+                return cycle
                     .into_iter()
-                    .skip(start)
-                    .min_by(|(a, pa), (b, pb)| {
-                        others(pa)
-                            .cmp(&others(pb))
-                            .then_with(|| a.iter().cmp(b.iter()))
+                    .min_by(|(_, pa), (_, pb)| {
+                        let (a, b) = (owners(pa), owners(pb));
+                        b.len().cmp(&a.len()).then_with(|| a.iter().cmp(b.iter()))
                     })
                     .map(|(_, projection)| projection)
                     .expect("a cycle has members");
@@ -473,10 +498,10 @@ impl Model {
     ///   unless an Owner fact of the set concurrent with that ending fact has
     ///   it in its causal closure (R5). Each ending's line is judged on its
     ///   own; a fact must survive every line that covers it.
-    /// - Owner precedence (R1): a removal or role change by anyone but the
-    ///   Owner is blocked when an Owner fact of the set, concurrent with it,
-    ///   sets the same member at the same generation to a role its issuer
-    ///   may not manage.
+    /// - Owner precedence: a grant, role change or removal of a member, or an
+    ///   Issue or Cancel of an invitation, by anyone but the Owner, is
+    ///   blocked when an Owner fact of the set, concurrent with it, acts on
+    ///   the same member (at any generation) or the same invitation.
     fn rules(
         &self,
         included: &BTreeSet<FactId>,
@@ -535,23 +560,14 @@ impl Model {
         }
         for id in included {
             let fact = index[id];
-            let basis = &bases[id];
-            if fact.issuer == self.owner
-                || !matches!(fact.action, Action::Remove | Action::SetRole(_))
-            {
-                continue;
-            }
-            let Some(issuer) = basis.issuer_role else {
+            let Some(acts_on) = subject(fact).filter(|_| fact.issuer != self.owner) else {
                 continue;
             };
-            let overridden = drawing.iter().any(|promotion| {
-                let raise = index[promotion];
-                matches!(raise.action, Action::SetRole(role) if !can_manage_member(issuer, role))
-                    && raise.target == fact.target
-                    && bases[promotion].target_generation == basis.target_generation
-                    && concurrent(promotion, id)
-            });
-            if overridden {
+            if drawing.iter().any(|other| {
+                index[other].issuer == self.owner
+                    && subject(index[other]) == Some(acts_on)
+                    && concurrent(other, id)
+            }) {
                 blocked.insert(*id);
             }
         }
@@ -559,11 +575,63 @@ impl Model {
     }
 }
 
-/// Dependency-ready replay, one fact at a time: the Owner's facts first
-/// (Owner precedence: reductions-first holds only between equals), then
-/// reductions, then stable fact ID. Issuer authority was judged at each
-/// fact's causal basis; the removal line and Owner precedence were decided
-/// beforehand; here each fact meets the replayed target state.
+/// Test instrumentation for the fixpoint's cycles.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Cycles {
+    /// Cycles met.
+    met: usize,
+    /// Cycles in which two outcomes applied the same Owner facts: a tie the
+    /// Owner-fact rule alone does not break.
+    ties: usize,
+    /// Cycles in which some member's fact (not the Owner's) changes outcome
+    /// between the alternatives, rather than only the Owner's own facts.
+    involving_members: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static CYCLES: std::cell::Cell<Cycles> = const {
+        std::cell::Cell::new(Cycles { met: 0, ties: 0, involving_members: 0 })
+    };
+}
+
+#[cfg(test)]
+fn record_cycle(
+    cycle: &[(BTreeSet<FactId>, Projection)],
+    owners: &dyn Fn(&Projection) -> BTreeSet<FactId>,
+    is_owner: &dyn Fn(&FactId) -> bool,
+) {
+    let mut tie = false;
+    let mut members = false;
+    for (i, (_, a)) in cycle.iter().enumerate() {
+        for (_, b) in &cycle[i + 1..] {
+            tie |= owners(a) == owners(b) && a != b;
+            members |= a
+                .outcomes
+                .iter()
+                .any(|(id, outcome)| !is_owner(id) && b.outcomes.get(id) != Some(outcome));
+        }
+    }
+    CYCLES.with(|cell| {
+        let mut seen = cell.get();
+        seen.met += 1;
+        seen.ties += usize::from(tie);
+        seen.involving_members += usize::from(members);
+        cell.set(seen);
+    });
+}
+
+#[cfg(test)]
+fn take_cycles() -> Cycles {
+    CYCLES.with(|cell| cell.replace(Cycles::default()))
+}
+
+/// Dependency-ready replay, one fact at a time: reductions first, then
+/// stable fact ID. Issuer authority was judged at each fact's causal basis;
+/// the removal line and Owner precedence were decided beforehand, so the
+/// Owner's facts need no place of their own in the order; here each fact
+/// meets the replayed target state.
 fn replay(
     initial: Members,
     included: &BTreeSet<FactId>,
@@ -572,11 +640,6 @@ fn replay(
     outside: &BTreeSet<FactId>,
     blocked: &BTreeSet<FactId>,
 ) -> Projection {
-    let owner = initial
-        .iter()
-        .find(|(_, member)| member.role == Some(Role::Owner))
-        .map(|(profile, _)| *profile)
-        .expect("one Owner");
     let mut result = Projection {
         members: initial,
         outcomes: BTreeMap::new(),
@@ -593,7 +656,7 @@ fn replay(
                     .iter()
                     .all(|ancestor| result.outcomes.contains_key(ancestor))
             })
-            .min_by_key(|id| (index[id].issuer != owner, !bases[id].reducing, **id))
+            .min_by_key(|id| (!bases[id].reducing, **id))
             .expect("complete acyclic closure has a ready fact");
         let fact = index[&id];
         let outcome = if let Err(reason) = bases[&id].outcome {
@@ -727,8 +790,15 @@ fn check(
                 return Ok(());
             }
             // A member's own Leave names only its generation: a concurrent
-            // role change never keeps it in.
-            if member.predecessor != expected.predecessor && fact.action != Action::Leave {
+            // role change never keeps it in. A regrant names the closed
+            // generation and, at its basis, the fact that closed it; in
+            // replay it needs only that generation still closed, so which
+            // of a removal and a concurrent Leave closed it is immaterial.
+            let regrant = judged_as.is_some() && matches!(fact.action, Action::Grant(_));
+            if member.predecessor != expected.predecessor
+                && fact.action != Action::Leave
+                && !regrant
+            {
                 return Err(Refusal::TargetPredecessor);
             }
         }

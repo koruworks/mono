@@ -7,6 +7,9 @@ const B: Profile = Profile(2);
 const C: Profile = Profile(3);
 const D: Profile = Profile(4);
 const E: Profile = Profile(5);
+const F: Profile = Profile(6);
+const G: Profile = Profile(7);
+const P: Profile = Profile(8);
 const I: Invitation = Invitation(7);
 
 /// A is always the Owner; B and C take the given roles.
@@ -117,8 +120,8 @@ fn past(facts: &[Fact], fact: &Fact) -> BTreeSet<FactId> {
 // lib.rs beyond the data types: no capability function, check, rules,
 // replay or traversal helper. Each causal basis is the specification of a
 // strict subset. The replay order is the causal linearization whose
-// sequence of (Owner's, reduction, ID) keys is lexicographically least,
-// found by enumerating every linearization.
+// sequence of (reduction, ID) keys is lexicographically least, found by
+// enumerating every linearization.
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -205,7 +208,15 @@ fn lawful(cut: &Cut, fact: &Fact, as_role: Option<Role>, earlier: &[Fact]) -> bo
                 && fact.expected.map(|e| e.generation) == target.map(|m| m.generation)
                 && table
         }
-        Action::Grant(_) => names && held.is_none() && table,
+        Action::Grant(_) => {
+            // In replay a regrant needs only its generation still closed.
+            let names = if as_role.is_some() {
+                fact.expected.map(|e| e.generation) == target.map(|m| m.generation)
+            } else {
+                names
+            };
+            names && held.is_none() && table
+        }
         Action::SetRole(_) | Action::Remove => {
             // During replay, a member who has already left that generation
             // by its own Leave is removed or changed as a standing no-op.
@@ -264,6 +275,25 @@ fn transition(cut: &mut Cut, fact: &Fact) {
     }
 }
 
+/// Whether two facts act on the same thing another member could also change:
+/// the same member by Grant, role change or removal, or the same invitation
+/// by Issue or Cancel.
+fn same_subject(p: &Fact, q: &Fact) -> bool {
+    let member = |f: &Fact| {
+        matches!(
+            f.action,
+            Action::Grant(_) | Action::SetRole(_) | Action::Remove
+        )
+        .then_some(f.target)
+    };
+    let invitation = |f: &Fact| match f.action {
+        Action::Issue(i, _) | Action::Cancel(i) => Some(i),
+        _ => None,
+    };
+    (member(p).is_some() && member(p) == member(q))
+        || (invitation(p).is_some() && invitation(p) == invitation(q))
+}
+
 fn the_owner(initial: &Members) -> Profile {
     initial
         .iter()
@@ -308,7 +338,7 @@ fn spec(initial: &Members, facts: &[Fact]) -> Cut {
         .min_by_key(|order| {
             order
                 .iter()
-                .map(|f| (f.issuer != owner, !reducing(f), f.id))
+                .map(|f| (!reducing(f), f.id))
                 .collect::<Vec<_>>()
         })
         .unwrap();
@@ -356,19 +386,14 @@ fn spec(initial: &Members, facts: &[Fact]) -> Cut {
                     })
                 })
         };
-        // "No removal or demotion is ever applied whose issuer could not
-        // manage the target's highest role among the applied facts concurrent
-        // with it."
+        // "The Owner's change to a member always beats any non-Owner's
+        // concurrent change to the same member", and likewise for an
+        // invitation instance.
         let overruled = |q: &Fact| {
             q.issuer != owner
-                && matches!(q.action, Action::Remove | Action::SetRole(_))
                 && drawing.iter().any(|p| {
                     let p = by_id[p];
-                    matches!(p.action, Action::SetRole(role)
-                        if !role_at(q).is_some_and(|r| reach(r).contains(&role)))
-                        && p.target == q.target
-                        && generation_at(p) == generation_at(q)
-                        && concurrent(p.id, q.id)
+                    p.issuer == owner && same_subject(p, q) && concurrent(p.id, q.id)
                 })
         };
         let mut cut = Cut {
@@ -399,19 +424,21 @@ fn spec(initial: &Members, facts: &[Fact]) -> Cut {
         }
         if let Some(start) = tried.iter().position(|(set, _)| *set == applied) {
             tried.push((drawing, cut));
-            let others = |c: &Cut| {
+            // "Take the outcome in which the most Owner facts apply, ties
+            // broken by the Owner-fact set alone."
+            let owners = |c: &Cut| -> Vec<FactId> {
                 c.applied
                     .iter()
-                    .filter(|id| by_id[id].issuer != owner)
-                    .count()
+                    .copied()
+                    .filter(|id| by_id[id].issuer == owner)
+                    .collect()
             };
             return tried
                 .into_iter()
                 .skip(start)
-                .min_by(|(a, ca), (b, cb)| {
-                    others(ca)
-                        .cmp(&others(cb))
-                        .then_with(|| a.iter().cmp(b.iter()))
+                .min_by(|(_, ca), (_, cb)| {
+                    let (a, b) = (owners(ca), owners(cb));
+                    b.len().cmp(&a.len()).then_with(|| a.cmp(&b))
                 })
                 .map(|(_, c)| c)
                 .unwrap();
@@ -520,6 +547,34 @@ fn check_properties(model: &Model, facts: &[Fact], projection: &Projection) {
         }
     }
 
+    // P7, Owner precedence: an Owner fact lawful at its basis fails in replay
+    // only because of another Owner fact. Taking away every non-Owner fact
+    // concurrent with it that no Owner fact builds on never makes it apply.
+    // (A member's fact concurrent with it on the same member may still apply
+    // when another Owner fact had already made it fail: the Owner's two
+    // devices removing B, and Admin C regranting B after one of them.)
+    for o in facts.iter().filter(|o| o.issuer == owner) {
+        if !matches!(projection.outcomes[&o.id], Outcome::RejectedAtProjection(_)) {
+            continue;
+        }
+        let owner_ancestors: BTreeSet<FactId> = facts
+            .iter()
+            .filter(|p| p.issuer == owner)
+            .flat_map(|p| past(facts, p))
+            .collect();
+        let kept: Vec<Fact> = facts
+            .iter()
+            .filter(|x| x.issuer == owner || !concurrent(x, o) || owner_ancestors.contains(&x.id))
+            .cloned()
+            .collect();
+        let alone = model.project(&kept).unwrap();
+        assert_ne!(
+            alone.outcomes[&o.id],
+            Outcome::Applied,
+            "a member's concurrent facts made the Owner's {o:?} fail: {facts:?}"
+        );
+    }
+
     // The removal line, stated on applied facts. An applied Owner removal or
     // demotion, or a member's applied Leave, covers every fact the member
     // issued at that generation concurrently with it (other than a Leave).
@@ -529,8 +584,8 @@ fn check_properties(model: &Model, facts: &[Fact], projection: &Projection) {
     // conversely (R5 complete) a fact that passes every line covering it is
     // never refused as outside the line — except where no consistent answer
     // exists: every ratifier acts on the fact's own target, so applying the
-    // fact would make each stale and nothing would ratify it; then fewer of
-    // the member's facts apply.
+    // fact would make each stale and nothing would ratify it; then the Owner
+    // facts stand and the member's fact is outside.
     let endings: Vec<(&Fact, Profile, Generation, Option<Role>)> = applied_set
         .iter()
         .map(find)
@@ -1027,9 +1082,20 @@ fn invitation_issue_cancel_and_redemption_under_admins() {
             Outcome::RejectedAtBasis(Refusal::NotPermitted)
         );
     }
+    // The Owner's concurrent Issue of the same instance takes precedence;
+    // two Admins' concurrent Issues of one instance conflict.
     let result = verify(
         &model,
         &[issue.clone(), fact(2, A, A, Action::Issue(I, Role::Editor))],
+    );
+    assert_eq!(
+        outcome(&result, 1),
+        Outcome::RejectedAtProjection(Refusal::OwnerPrecedence)
+    );
+    assert_eq!(result.redeemable(I), Ok(FactId(2)));
+    let result = verify(
+        &team(Role::Admin, Role::Admin),
+        &[issue.clone(), fact(2, C, C, Action::Issue(I, Role::Editor))],
     );
     assert_eq!(result.redeemable(I), Err(Refusal::InvitationConflict));
     let result = verify(&model, &[issue, on(fact(2, A, A, Action::Cancel(I)), &[1])]);
@@ -1092,11 +1158,11 @@ fn d2_crossing_removals_and_ratifications_both_apply() {
 /// leaves; an Owner fact that saw both promotes E, naming E's state from a
 /// basis in which B's own Leave had voided the demotion. If the demotion
 /// applies, the promotion is stale and ratifies nothing; if it does not, the
-/// promotion applies and has seen it. The model takes the outcome that
-/// applies fewer of the removed member's facts: the demotion is outside the
-/// line and the promotion stands.
+/// promotion applies and has seen it. The model takes the outcome in which
+/// the most Owner facts apply: the promotion stands and the demotion is
+/// outside the line. (`q4_…` shows that member facts cannot steer it.)
 #[test]
-fn d2_a_self_defeating_ratification_applies_fewer_of_the_removed_members_facts() {
+fn d2_a_self_defeating_ratification_keeps_the_owner_fact() {
     let model = crew(&[
         (A, Role::Owner),
         (B, Role::Admin),
@@ -1274,12 +1340,12 @@ fn attack_t15_an_admin_cannot_remove_an_admin_promoted_concurrently() {
     }
 }
 
-/// R1, the lateral case (found by thought): an Admin raises a Viewer to
-/// Editor while the Owner promotes the same member to Admin, the Owner's fact
-/// becoming ready only later in replay; the Admin's change, which would make
-/// the Owner's stale, is blocked instead.
+/// Owner precedence, the lateral case (found by thought): an Admin raises a
+/// Viewer to Editor while the Owner promotes the same member to Admin, the
+/// Owner's fact becoming ready only later in replay; the Admin's change,
+/// which would make the Owner's stale, is not applied.
 #[test]
-fn r1_an_admins_lateral_change_never_overrides_the_owners_promotion() {
+fn an_admins_lateral_change_never_overrides_the_owners_promotion() {
     let model = crew(&[
         (A, Role::Owner),
         (B, Role::Admin),
@@ -1301,9 +1367,9 @@ fn r1_an_admins_lateral_change_never_overrides_the_owners_promotion() {
 
 /// Found by the all-mixes generator: the Owner sets B to Admin on one device
 /// and to Viewer on another while Admin C removes B. The Owner's own facts
-/// resolve between themselves first (the lower ID applies, the other is
-/// stale), and C's removal then meets the Owner's result; the non-applied
-/// Owner fact has no effect on the outcome.
+/// resolve between themselves (the lower ID applies, the other is stale),
+/// C's removal is concurrent with the applied one and is not applied, and
+/// the non-applied Owner fact has no effect on the outcome.
 #[test]
 fn the_owners_conflicting_devices_resolve_before_an_admin_acts() {
     let model = team(Role::Viewer, Role::Admin);
@@ -1315,7 +1381,7 @@ fn the_owners_conflicting_devices_resolve_before_an_admin_acts() {
     let result = verify(&model, &facts);
     assert_eq!(outcome(&result, 20), Outcome::Applied);
     assert_ne!(outcome(&result, 30), Outcome::Applied);
-    assert_ne!(outcome(&result, 10), Outcome::Applied);
+    assert_eq!(outcome(&result, 10), PRECEDENCE);
     assert_eq!(role(&result, B), Some(Role::Viewer));
 }
 
@@ -1391,6 +1457,389 @@ fn attack_n12_a_pending_forgery_changes_nothing() {
     ));
     assert_eq!(result.owner(), A);
     assert_eq!(role(&result, B), Some(Role::Editor));
+}
+
+// ---------------------------------------------------------------------------
+// The reviewer's third-round histories (Q1-Q8).
+// ---------------------------------------------------------------------------
+
+/// A Owner; B and F Admins; C Editor; D Viewer.
+fn office() -> Model {
+    crew(&[
+        (A, Role::Owner),
+        (B, Role::Admin),
+        (C, Role::Editor),
+        (D, Role::Viewer),
+        (F, Role::Admin),
+    ])
+}
+
+const PRECEDENCE: Outcome = Outcome::RejectedAtProjection(Refusal::OwnerPrecedence);
+
+/// Q1: the Owner removes Editor C on a device that also held an unrelated
+/// fact 50, so the removal becomes ready late in replay; Admin B backdates a
+/// demotion of C naming C's state before the removal. The Owner's change to
+/// a member beats any other member's concurrent change to it: B's demotion is
+/// not applied and the removal stands, whatever the order.
+#[test]
+fn q1_an_admins_backdated_demotion_never_defeats_the_owners_removal() {
+    let facts = [
+        grant(50, F, G, Role::Editor, &[]),
+        on(fact(60, A, C, Action::Remove), &[50]),
+        fact(3, B, C, Action::SetRole(Role::Viewer)),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(role(&result, C), None);
+    assert_eq!(outcome(&result, 60), Outcome::Applied);
+    assert_eq!(outcome(&result, 3), PRECEDENCE);
+}
+
+/// Q1b: a lateral no-op change (Editor to Editor) is not applied either.
+#[test]
+fn q1b_an_admins_no_op_change_never_defeats_the_owners_removal() {
+    let facts = [
+        grant(50, F, G, Role::Editor, &[]),
+        on(fact(60, A, C, Action::Remove), &[50]),
+        fact(3, B, C, Action::SetRole(Role::Editor)),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(role(&result, C), None);
+    assert_eq!(outcome(&result, 3), PRECEDENCE);
+}
+
+/// Q1c: the Owner promotes Viewer D to Editor; Admin B backdates a removal
+/// of D. Compatible or not, within the Admin's reach or not, the Owner's
+/// change wins.
+#[test]
+fn q1c_an_admins_backdated_removal_never_defeats_the_owners_promotion() {
+    let facts = [
+        grant(50, F, G, Role::Editor, &[]),
+        on(fact(60, A, D, Action::SetRole(Role::Editor)), &[50]),
+        fact(3, B, D, Action::Remove),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(role(&result, D), Some(Role::Editor));
+    assert_eq!(outcome(&result, 3), PRECEDENCE);
+}
+
+/// Q1d: after the Owner removed C, the Owner and Admin B both regrant C from
+/// the same tombstone; the Owner's regrant wins.
+#[test]
+fn q1d_an_admins_regrant_never_defeats_the_owners_regrant() {
+    let facts = [
+        fact(1, A, C, Action::Remove),
+        grant(50, F, G, Role::Editor, &[]),
+        naming(
+            on(fact(60, A, C, Action::Grant(Role::Admin)), &[1, 50]),
+            Generation::Initial,
+            Some(1),
+        ),
+        naming(
+            on(fact(3, B, C, Action::Grant(Role::Viewer)), &[1]),
+            Generation::Initial,
+            Some(1),
+        ),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(role(&result, C), Some(Role::Admin));
+    assert_eq!(outcome(&result, 3), PRECEDENCE);
+}
+
+/// Q1e: the same demotion by an Admin the Owner removed is outside the
+/// line of its removal before precedence is even asked.
+#[test]
+fn q1e_a_removed_admin_never_defeats_the_owners_removal() {
+    let facts = [
+        fact(70, A, B, Action::Remove),
+        grant(50, F, G, Role::Editor, &[]),
+        on(fact(60, A, C, Action::Remove), &[50]),
+        fact(3, B, C, Action::SetRole(Role::Viewer)),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(role(&result, C), None);
+    assert_eq!(outcome(&result, 3), VOID);
+}
+
+/// Q2: one Owner device removes Admin B; B's concurrent honest grant W is
+/// seen by a second Owner device, which demotes C (and held an unrelated
+/// fact). Admin F backdates a removal of C to make that Owner fact stale and
+/// so un-ratify W. F's removal is not applied; the Owner fact and W stand.
+#[test]
+fn q2_an_admin_cannot_unspare_ratified_work_by_staling_an_owner_fact() {
+    let base = vec![
+        fact(1, A, B, Action::Remove),
+        grant(2, B, G, Role::Editor, &[]),
+        grant(50, F, P, Role::Viewer, &[]),
+        on(fact(60, A, C, Action::SetRole(Role::Viewer)), &[2, 50]),
+    ];
+    let result = verify(&office(), &base);
+    assert_eq!(role(&result, G), Some(Role::Editor), "W spared");
+    let mut facts = base;
+    facts.push(fact(4, F, C, Action::Remove));
+    let result = verify_sampled(&office(), &facts);
+    assert_eq!(role(&result, G), Some(Role::Editor));
+    assert_eq!(role(&result, C), Some(Role::Viewer));
+    assert_eq!(outcome(&result, 60), Outcome::Applied);
+    assert_eq!(outcome(&result, 4), PRECEDENCE);
+}
+
+/// Q3, a product decision: "seen by the Owner" includes whatever reached any
+/// Owner device that had not yet seen the removal, through any member. Here
+/// removed Admin B's backdated grant reached a second Owner device through
+/// Admin F's invitation; that device's rename is concurrent with the removal
+/// and has the grant in its past, so the grant applies.
+#[test]
+fn q3_work_that_reached_an_owner_device_through_another_member_counts_as_seen() {
+    let facts = [
+        fact(1, A, B, Action::Remove),
+        grant(2, B, P, Role::Editor, &[]),
+        on(fact(3, F, F, Action::Issue(I, Role::Editor)), &[2]),
+        on(fact(4, A, A, Action::SetAppearance), &[3]),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(outcome(&result, 2), Outcome::Applied);
+    assert_eq!(role(&result, P), Some(Role::Editor));
+    assert_eq!(role(&result, B), None);
+}
+
+/// Q4 and F2: the crossing with no consistent answer. Removed Admin B's
+/// demotion of E (10) applies only if the Owner fact 20 that saw it applies,
+/// and 20 applies only if 10 does not. The model takes the outcome in which
+/// the most Owner facts apply: 20 stands, 10 is outside the line. No number
+/// of follow-up, unrelated or dependent member facts changes that.
+#[test]
+fn q4_the_crossing_cannot_be_steered_by_member_facts() {
+    let model = crew(&[
+        (A, Role::Owner),
+        (B, Role::Admin),
+        (C, Role::Admin),
+        (E, Role::Editor),
+    ]);
+    let base = vec![
+        fact(30, A, B, Action::Remove),
+        fact(10, B, E, Action::SetRole(Role::Viewer)),
+        fact(40, B, B, Action::Leave),
+        on(fact(20, A, E, Action::SetRole(Role::Viewer)), &[10, 40]),
+    ];
+    // Admin C sets E's role after seeing `seen`, naming it as predecessor.
+    let change = |id: u64, role: Role, seen: u64| {
+        after(fact(id, C, E, Action::SetRole(role)), &[seen], Some(seen))
+    };
+    let paddings: Vec<Vec<Fact>> = vec![
+        vec![],
+        // C builds on the Owner's result, twice (the reviewer's Q4).
+        vec![change(21, Role::Editor, 20), change(22, Role::Viewer, 21)],
+        // Unrelated facts by C, concurrent with everything.
+        vec![
+            grant(5, C, D, Role::Editor, &[]),
+            fact(6, C, C, Action::Issue(I, Role::Editor)),
+        ],
+        // C builds on the removed Admin's fact.
+        vec![
+            change(11, Role::Editor, 10),
+            on(fact(12, C, C, Action::SetAppearance), &[10]),
+        ],
+        // Follow-ups and an unrelated grant together.
+        vec![
+            change(21, Role::Editor, 20),
+            change(22, Role::Viewer, 21),
+            grant(5, C, D, Role::Editor, &[]),
+        ],
+    ];
+    for padding in paddings {
+        let mut facts = base.clone();
+        facts.extend(padding.iter().cloned());
+        take_cycles();
+        let result = model.project(&facts).unwrap();
+        assert!(take_cycles().met > 0, "the crossing is a cycle");
+        verify_sampled(&model, &facts);
+        assert_eq!(outcome(&result, 20), Outcome::Applied, "{padding:?}");
+        assert_eq!(outcome(&result, 10), VOID, "{padding:?}");
+        assert_eq!(outcome(&result, 30), Outcome::Applied);
+    }
+}
+
+/// Q6: the Owner demotes Admin B; B backdates Admin acts and a Leave. The
+/// Leave voids nothing but B's own facts, and B's Admin acts stay void.
+#[test]
+fn q6_a_backdated_leave_after_a_demotion_voids_only_the_leavers_facts() {
+    let facts = [
+        fact(1, A, B, Action::SetRole(Role::Editor)),
+        fact(2, A, D, Action::SetRole(Role::Editor)),
+        fact(3, B, C, Action::Remove),
+        fact(4, B, B, Action::Leave),
+        grant(5, F, G, Role::Editor, &[]),
+    ];
+    let result = verify_sampled(&office(), &facts);
+    assert_eq!(role(&result, B), None);
+    assert_eq!(role(&result, C), Some(Role::Editor));
+    assert_eq!(role(&result, D), Some(Role::Editor));
+    assert_eq!(role(&result, G), Some(Role::Editor));
+    assert_eq!(outcome(&result, 3), VOID);
+}
+
+/// Q6b: the Owner promotes C while C leaves and an Admin removes C, all
+/// concurrently. The Leave stands (the Owner's change meets a member who has
+/// left, a standing no-op), the Admin's removal is not applied, and nothing
+/// brings C back.
+#[test]
+fn q6b_a_promotion_concurrent_with_a_leave_resurrects_nobody() {
+    let facts = [
+        fact(1, A, C, Action::SetRole(Role::Admin)),
+        fact(2, C, C, Action::Leave),
+        fact(3, B, C, Action::Remove),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(role(&result, C), None);
+    assert_eq!(outcome(&result, 1), Outcome::Applied);
+    assert_eq!(outcome(&result, 2), Outcome::Applied);
+    assert_eq!(outcome(&result, 3), PRECEDENCE);
+}
+
+/// Q7: B removed, regranted and removed again, with backdated facts from
+/// each generation and one naming a generation that never existed.
+#[test]
+fn q7_every_generation_of_a_removed_member_is_closed() {
+    let g2 = Generation::Granted(FactId(2));
+    let mut from_second = on(fact(11, B, D, Action::Remove), &[2]);
+    from_second.issuer_generation = g2;
+    let mut never = fact(12, B, D, Action::Remove);
+    never.issuer_generation = Generation::Granted(FactId(999));
+    let facts = [
+        fact(1, A, B, Action::Remove),
+        naming(
+            on(fact(2, A, B, Action::Grant(Role::Admin)), &[1]),
+            Generation::Initial,
+            Some(1),
+        ),
+        naming(on(fact(3, A, B, Action::Remove), &[2]), g2, Some(2)),
+        fact(10, B, C, Action::Remove),
+        from_second,
+        never,
+    ];
+    let result = verify_sampled(&office(), &facts);
+    assert_eq!(role(&result, C), Some(Role::Editor));
+    assert_eq!(role(&result, D), Some(Role::Viewer));
+    assert_eq!(outcome(&result, 10), VOID);
+    assert_eq!(outcome(&result, 11), VOID);
+    assert_eq!(
+        outcome(&result, 12),
+        Outcome::RejectedAtBasis(Refusal::IssuerGeneration)
+    );
+}
+
+/// Q8: a demoted Admin's backdated Cancel of the Owner's Editor invitation,
+/// an Admin cancelling an invitation it has not seen, and an Admin
+/// cancelling the Owner's Admin invitation: none applies.
+#[test]
+fn q8_no_admin_cancels_what_it_may_not() {
+    let other = Invitation(71);
+    let facts = [
+        fact(1, A, A, Action::Issue(I, Role::Editor)),
+        fact(2, A, B, Action::SetRole(Role::Editor)),
+        on(fact(3, B, B, Action::Cancel(I)), &[1]),
+        fact(4, F, F, Action::Cancel(other)),
+        fact(5, A, A, Action::Issue(other, Role::Admin)),
+        on(fact(6, F, F, Action::Cancel(other)), &[5]),
+    ];
+    let result = verify_sampled(&office(), &facts);
+    assert_eq!(result.redeemable(I), Ok(FactId(1)));
+    assert_eq!(result.redeemable(other), Ok(FactId(5)));
+    assert_eq!(outcome(&result, 3), VOID);
+    assert_eq!(
+        outcome(&result, 4),
+        Outcome::RejectedAtBasis(Refusal::InvitationUnknown)
+    );
+    assert_eq!(
+        outcome(&result, 6),
+        Outcome::RejectedAtBasis(Refusal::NotPermitted)
+    );
+}
+
+/// F1 for invitations: an Admin's Issue of the instance the Owner issues
+/// concurrently, and the Admin's Cancel of it, take no effect.
+#[test]
+fn the_owners_invitation_beats_a_concurrent_issue_or_cancel_of_the_same_instance() {
+    let facts = [
+        grant(50, F, G, Role::Editor, &[]),
+        on(fact(60, A, A, Action::Issue(I, Role::Editor)), &[50]),
+        fact(3, B, B, Action::Issue(I, Role::Editor)),
+        on(fact(4, B, B, Action::Cancel(I)), &[3]),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(outcome(&result, 3), PRECEDENCE);
+    assert_eq!(outcome(&result, 4), PRECEDENCE);
+    assert_eq!(result.redeemable(I), Ok(FactId(60)));
+}
+
+/// F1 at another generation: the Owner changed C as regranted by Admin F;
+/// Admin B concurrently regranted C from the same tombstone with an ID that
+/// sorts first. B's regrant would close the door on F's, which the Owner's
+/// fact names, so it is not applied.
+#[test]
+fn an_owner_fact_keeps_the_regrant_it_built_on_against_a_concurrent_regrant() {
+    let regranted = Generation::Granted(FactId(30));
+    let facts = [
+        fact(1, A, C, Action::Remove),
+        naming(
+            on(fact(30, F, C, Action::Grant(Role::Editor)), &[1]),
+            Generation::Initial,
+            Some(1),
+        ),
+        naming(
+            on(fact(40, A, C, Action::SetRole(Role::Viewer)), &[30]),
+            regranted,
+            Some(30),
+        ),
+        naming(
+            on(fact(3, B, C, Action::Grant(Role::Viewer)), &[1]),
+            Generation::Initial,
+            Some(1),
+        ),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(outcome(&result, 40), Outcome::Applied);
+    assert_eq!(outcome(&result, 3), PRECEDENCE);
+    assert_eq!(
+        result.members[&C],
+        Membership {
+            generation: regranted,
+            predecessor: Some(FactId(40)),
+            role: Some(Role::Viewer),
+        }
+    );
+}
+
+/// A member's Leave is its own and is never blocked, but it cannot make an
+/// Owner fact fail either: the Owner's regrant stands whichever of the
+/// Owner's removal and the member's concurrent Leave (or a second device's
+/// Leave) closed the generation.
+#[test]
+fn an_owner_regrant_stands_whichever_fact_closed_the_generation() {
+    let regrant = |deps: &[u64], closed_by: u64| {
+        naming(
+            on(fact(70, A, C, Action::Grant(Role::Viewer)), deps),
+            Generation::Initial,
+            Some(closed_by),
+        )
+    };
+    let facts = [
+        grant(50, F, G, Role::Editor, &[]),
+        on(fact(60, A, C, Action::Remove), &[50]),
+        fact(5, C, C, Action::Leave),
+        regrant(&[60], 60),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(outcome(&result, 70), Outcome::Applied);
+    assert_eq!(role(&result, C), Some(Role::Viewer));
+    let facts = [
+        fact(5, C, C, Action::Leave),
+        fact(4, C, C, Action::Leave),
+        regrant(&[5], 5),
+    ];
+    let result = verify(&office(), &facts);
+    assert_eq!(outcome(&result, 70), Outcome::Applied);
+    assert_eq!(role(&result, C), Some(Role::Viewer));
 }
 
 // ---------------------------------------------------------------------------
@@ -1530,8 +1979,9 @@ fn finite_three_fact_histories_in_every_role_mix() {
 
 /// Around an Owner removal or demotion of Admin B: three more facts by B,
 /// by the Owner (a second device: another removal, a rename that may have
-/// synced B's acts, a promotion) and by Admin C, in every shape — the
-/// shapes of D1, D2, R1 and R5 within four facts.
+/// synced B's acts, a promotion, a regrant of B) and by Admin C (a removal,
+/// a regrant of B), in every shape — the shapes of D1, D2, R5, the crossing
+/// and Owner precedence within four facts.
 fn around_a_removal(slot: usize) -> Vec<(Profile, Profile, Action)> {
     if slot == 0 {
         return vec![
@@ -1546,11 +1996,17 @@ fn around_a_removal(slot: usize) -> Vec<(Profile, Profile, Action)> {
         (A, A, Action::SetAppearance),
         (A, B, Action::Remove),
         (A, E, Action::SetRole(Role::Admin)),
+        (A, B, Action::Grant(Role::Viewer)),
         (C, E, Action::Remove),
         (C, B, Action::Remove),
+        (C, B, Action::Grant(Role::Editor)),
     ]
 }
 
+/// Every four-fact history around a removal, and for each one whose
+/// projection meets a fixpoint cycle, the same history with member facts
+/// added (follow-ups by Admin C after everything, and an unrelated grant by
+/// C concurrent with everything): the four facts' outcomes never move.
 #[test]
 fn finite_four_fact_histories_around_a_removal() {
     let model = crew(&[
@@ -1562,6 +2018,7 @@ fn finite_four_fact_histories_around_a_removal() {
     let ids = [30, 10, 40, 20];
     let alphabets: Vec<_> = (0..4).map(around_a_removal).collect();
     let mut cases = 0;
+    let mut cycles = Cycles::default();
     for a in &alphabets[0] {
         for b in &alphabets[1] {
             for c in &alphabets[2] {
@@ -1569,31 +2026,61 @@ fn finite_four_fact_histories_around_a_removal() {
                     for graph in 0..64 {
                         let mut facts = materialize(&[*a, *b, *c, *d], &ids, graph);
                         author(&model, &mut facts);
+                        take_cycles();
+                        let alone = model.project(&facts).unwrap();
+                        let seen = take_cycles();
                         verify(&model, &facts);
                         cases += 1;
+                        if seen.met == 0 {
+                            continue;
+                        }
+                        println!("cycle {seen:?}: {facts:?}");
+                        cycles.met += 1;
+                        cycles.ties += usize::from(seen.ties > 0);
+                        cycles.involving_members += usize::from(seen.involving_members > 0);
+                        let everything: Vec<u64> = ids.to_vec();
+                        let mut padded = facts.clone();
+                        padded.push(on(
+                            fact(60, C, E, Action::SetRole(Role::Editor)),
+                            &everything,
+                        ));
+                        padded.push(on(fact(61, C, E, Action::SetRole(Role::Viewer)), &[60]));
+                        padded.push(grant(1, C, G, Role::Viewer, &[]));
+                        author(&model, &mut padded);
+                        let steered = model.project(&padded).unwrap();
+                        for id in ids {
+                            assert_eq!(
+                                outcome(&steered, id),
+                                outcome(&alone, id),
+                                "member facts steered the crossing: {padded:?}"
+                            );
+                        }
                     }
                 }
             }
         }
     }
-    assert_eq!(cases, 2 * 8 * 8 * 8 * 64);
+    assert_eq!(cases, 2 * 10 * 10 * 10 * 64);
+    println!("four facts around a removal: {cases} histories; cycles {cycles:?}");
 }
 
 // ---------------------------------------------------------------------------
 // P5: the adversary.
 // ---------------------------------------------------------------------------
 
-/// One adversary: an honest history and a member acting alone against it.
+/// One adversary: an honest history and a member signing against it.
 ///
 /// Lawful authority versus backdating: an attacker whose authority was ended
 /// or reduced holds nothing lawful beyond its own Leave, so every forged fact
-/// is checked. A current Admin keeps lawful authority over Editors and
-/// Viewers no concurrent Owner decision touched; the generator therefore
-/// forges, for it, only acts against the Owner's concurrent decisions —
-/// targets the Owner raised beyond its reach, demoted, or the Owner itself —
+/// is checked. A current Admin keeps lawful authority over Editors, Viewers
+/// and invitations no concurrent Owner decision touched; the generator
+/// therefore forges, for it, only acts on what the Owner decided
+/// concurrently — members the Owner raised, demoted or removed, within the
+/// Admin's reach or beyond it, the Owner itself, and the Owner's invitation —
 /// and only concurrent with those decisions (it may depend on nothing the
 /// Owner decided), so that any effect would be an override, never a lawful
-/// act.
+/// act. A second member supplies the unrelated fact the Owner's decisions
+/// depend on, so that they become ready late in replay.
 struct Scene {
     name: &'static str,
     model: Model,
@@ -1614,6 +2101,16 @@ fn scenes() -> Vec<Scene> {
             (C, Role::Admin),
             (D, Role::Editor),
             (E, Role::Viewer),
+        ])
+    };
+    let six = || {
+        crew(&[
+            (A, Role::Owner),
+            (B, Role::Admin),
+            (C, Role::Admin),
+            (D, Role::Editor),
+            (E, Role::Viewer),
+            (P, Role::Admin),
         ])
     };
     let every = vec![
@@ -1676,16 +2173,49 @@ fn scenes() -> Vec<Scene> {
             forgeries: every,
             holds: true,
         },
+        // The Q1 shape: the Owner's decisions depend on an unrelated fact by
+        // a second member (Admin P), so they become ready only after the
+        // attacker's facts in replay. Decisions beyond the attacker's reach
+        // (D to Admin, Admin B down) and within it (Viewer E removed, an
+        // Editor invitation).
         Scene {
             name: "current Admin against the Owner's concurrent decisions",
-            model: five(),
+            model: six(),
             attacker: C,
             generation: Generation::Initial,
             honest: vec![
-                fact(50, A, D, Action::SetRole(Role::Admin)),
-                fact(51, A, B, Action::SetRole(Role::Editor)),
+                on(fact(50, A, D, Action::SetRole(Role::Admin)), &[40]),
+                grant(40, P, Profile(9), Role::Viewer, &[]),
+                on(fact(51, A, B, Action::SetRole(Role::Editor)), &[40]),
+                on(fact(52, A, E, Action::Remove), &[40]),
+                on(fact(53, A, A, Action::Issue(I, Role::Editor)), &[40]),
             ],
-            targets: vec![A, B, D],
+            targets: vec![A, B, D, E],
+            forgeries: vec![
+                Action::Remove,
+                Action::SetRole(Role::Viewer),
+                Action::SetRole(Role::Editor),
+                Action::Issue(I, Role::Editor),
+                Action::Cancel(I),
+            ],
+            holds: false,
+        },
+        // The Q2 shape: one Owner device removed Admin B; another, which
+        // held an unrelated fact by Admin P, saw B's concurrent grant and
+        // demoted D. The attacker tries to make that Owner fact stale and so
+        // un-ratify B's grant.
+        Scene {
+            name: "current Admin un-sparing ratified work",
+            model: six(),
+            attacker: C,
+            generation: Generation::Initial,
+            honest: vec![
+                fact(10, A, B, Action::Remove),
+                grant(11, B, Profile(6), Role::Editor, &[]),
+                grant(40, P, Profile(9), Role::Viewer, &[]),
+                on(fact(50, A, D, Action::SetRole(Role::Viewer)), &[11, 40]),
+            ],
+            targets: vec![D, Profile(6)],
             forgeries: vec![
                 Action::Remove,
                 Action::SetRole(Role::Viewer),
@@ -1800,6 +2330,12 @@ fn p5_a_member_without_authority_acting_alone_changes_nothing_else() {
                     assert_eq!(result, scene.model.project(&reversed).unwrap());
                     cases += 1;
                     assert_eq!(result.owner(), A, "{}: {facts:?}", scene.name);
+                    assert_eq!(
+                        result.redeemable(I),
+                        reference.redeemable(I),
+                        "{}: {facts:?}",
+                        scene.name
+                    );
                     for (who, member) in &reference.members {
                         if *who != scene.attacker {
                             assert_eq!(

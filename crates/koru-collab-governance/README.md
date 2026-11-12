@@ -61,22 +61,26 @@ cannot Leave. There is exactly one Owner, the genesis Owner, in every prefix of
 every history.
 
 **Membership facts.** Removal closes but retains a generation. Regrant must
-observe and name the closed generation and its removal predecessor; it creates
-a generation named by the granting fact. Role changes preserve generation but
-replace predecessor. Expected predecessor is the most recent applied
-membership fact for that target, checked at the fact's causal basis and when
-replayed. A member's own Leave names only its generation, so a concurrent role
-change never keeps it in.
+observe and name the closed generation and its removal predecessor at its
+basis; it creates a generation named by the granting fact. Role changes
+preserve generation but replace predecessor. Expected predecessor is the most
+recent applied membership fact for that target, checked at the fact's causal
+basis and when replayed, with two exceptions in replay: a member's own Leave
+names only its generation, so a concurrent role change never keeps it in; and
+a regrant needs only its generation still closed, so whether the Owner's
+removal or the member's concurrent Leave closed it does not matter. A removal
+or role change that meets a member who has already left that generation by
+its own Leave stands as a no-op.
 
 **Where authority is judged.** A fact's issuer must hold, at the fact's causal
 basis, its exact membership generation and a role permitting the action.
 During replay the issuer is judged with that same role; what can take
 authority away from a fact issued under it is decided by the two rules below,
 never by replay order. The target is always met as it stands when the fact is
-replayed. Replay order: dependency-ready, the Owner's facts first, then
-reductions, then stable fact ID — so between the Owner and another member the
-Owner's ready fact always goes first, and reductions-first decides only
-between equals.
+replayed. Replay order: dependency-ready, reductions first, then stable fact
+ID. The Owner's facts need no place of their own in the order: Owner
+precedence, below, already settles every case where the order between the
+Owner and another member would matter.
 
 ### The removal line
 
@@ -92,8 +96,10 @@ nothing). Facts in the ending fact's own causal closure apply normally.
 **Seen by the Owner (R5).** A fact otherwise outside the line of an ending
 fact E is spared from that line when it is in the causal closure of an
 **applied** Owner fact that is itself concurrent with E. Owner facts that come
-causally after E spare nothing (a later sync never ratifies a forgery). Each
-ending fact's line is judged on its own: a fact must be spared from every line
+causally after E spare nothing (a later sync never ratifies a forgery). It
+includes whatever reached any Owner device that had not yet seen the removal,
+through any member: until all of the Owner's devices have seen a removal,
+what one of them builds on still counts. Each ending fact's line is judged on its own: a fact must be spared from every line
 that covers it, and an Owner fact spares it only from the lines of the ending
 facts it is concurrent with. So for a member removed, regranted and removed
 again, a fact from the closed generation is judged only by the first removal;
@@ -107,20 +113,41 @@ removed one Admin, each having seen the other Admin's act, spare both acts.
 There is one shape with no consistent answer: an applied Owner fact that saw
 the member's fact also acts on that fact's target, naming its state without
 the fact, so that applying the fact makes the Owner fact stale and nothing
-would spare it. Then the outcome applying fewer of the removed member's facts
-is taken: the fact is outside the line and the Owner fact stands.
+would spare it. Then the Owner fact stands and the member's fact is outside
+the line (the rule for cycles, below).
 
-### Owner precedence (R1)
+### Owner precedence
 
-A removal or role change (a demotion, or a lateral or upward change that
-would make the Owner's fact stale) by anyone but the Owner is never applied
-when an applied Owner fact concurrent with it sets the same member, at the
-same generation, to a role its issuer may not manage. For changes within the
-Admin's own reach, replay order decides: the Owner's ready fact goes first,
-so an Admin's concurrent change meets the Owner's result; only when the
-Owner's fact becomes ready later (it depends on facts not yet replayed) can an
-Admin's change within its reach make it stale. Between issuers of equal
-standing, reductions first.
+**The Owner's change to a member always beats any non-Owner's concurrent
+change to the same member.** A Grant, role change or removal by anyone but
+the Owner is not applied when it is concurrent with an applied Owner fact
+acting on the same member — whatever roles are involved, whatever the
+generation each names, and whether or not the two changes are compatible.
+The same holds for invitations: an Issue or Cancel by anyone but the Owner is
+not applied when it is concurrent with the Owner's applied Issue or Cancel of
+the same invitation instance. The member redoes theirs after seeing the
+Owner's. Consequently an Owner fact lawful at its basis is never made stale by
+another member's concurrent act; it fails in replay only because of another
+Owner fact (the Owner's devices disagreeing, the lower ID first between equals).
+
+What "acting on the same member" covers, by action:
+
+| Owner fact | Blocks a concurrent non-Owner |
+| --- | --- |
+| Grant of P (first grant or regrant) | Grant, role change or removal of P |
+| Role change of P | Grant, role change or removal of P |
+| Removal of P | Grant, role change or removal of P |
+| Issue or Cancel of invitation I | Issue or Cancel of I |
+| Appearance | nothing |
+
+The generation is not compared: an Owner fact that built on one Admin's
+regrant of P is not made stale by another Admin's concurrent regrant of P
+from the same tombstone. A member's own Leave is never blocked — leaving is
+the member's own right — and it cannot make an Owner fact fail either: an
+Owner change meeting a member who left is a standing no-op, and a regrant
+needs only the generation closed. Before this rule, the Owner's concurrent
+change in an Admin's reach could be staled by an Admin whenever the Owner's
+fact became ready late in replay; there is no such case now.
 
 ### How the model decides which facts apply (R2)
 
@@ -128,8 +155,18 @@ A fact that does not apply has no effect: it draws no line, spares nothing and
 takes no precedence. The facts that can draw or spare — the Owner's and
 members' own Leaves — are found as a fixpoint: start from every one lawful at
 its basis, replay, keep those that applied, and repeat until the set is
-stable. If the sequence cycles (the crossing above), the outcome in the cycle
-that applies the fewest facts by members other than the Owner is taken.
+stable. **If the sequence cycles, the outcome in the cycle in which the most
+Owner facts apply is taken, ties broken by the set of applied Owner facts
+alone.** The choice depends only on facts no member can sign, so no member
+can steer it by adding facts. A cycle needs an Owner fact whose success
+depends on a member's fact that the same Owner fact would void or block if it
+counted: the crossing above, or the Owner's two devices disagreeing (one
+demotes B and an Admin then removes B, the other removes B and regrants B).
+The generators met 8 such histories, every one with a member's fact among
+those that alternate, and no tie between equal Owner-fact sets. The taken
+outcome is not a fixpoint: in the second shape the Admin's removal and the
+Owner's regrant that needed it both apply, although the regrant, had it been
+counted, would have blocked the removal.
 
 ### Open product questions, each one function
 
@@ -166,6 +203,9 @@ arrival order and every prefix:
   could not manage the target's highest role among the applied facts
   concurrent with it.
 - **P4:** exactly one Owner, the genesis Owner.
+- **P7 Owner precedence:** an Owner fact lawful at its basis fails in replay
+  only because of another Owner fact — taking away every non-Owner fact
+  concurrent with it that no Owner fact builds on never makes it apply.
 - **The line, on applied facts:** every applied fact passes every line that
   an applied ending fact draws over it (needs no more than the role kept, or
   is in the closure of an applied Owner fact concurrent with that ending
@@ -185,43 +225,65 @@ orders and every prefix of each.
 | Two facts | 9 mixes of B and C's roles; per issuer A, B, C: removal and role change (Viewer, Admin) of each other member, Leave, a grant to a newcomer, Issue, Cancel, appearance (33 steps); both shapes | 19,602 | 39,204 | 78,408 |
 | Three facts | Admin+Admin, Admin+Editor; the same 33 steps; all 8 shapes | 574,992 | 3,449,952 | 10,349,856 |
 | …all mixes (`#[ignore]`) | as above, 9 mixes | 2,587,464 | 15,524,784 | 46,574,352 |
-| Four facts around a removal | A Owner, B and C Admins, E Editor; slot 0 the Owner removes or demotes B; slots 1–3 each one of B's grant, demotion of E or Leave, the Owner's rename (a second device that may have synced B's acts), second removal of B or promotion of E, Admin C's removal of E or of B; all 64 shapes | 65,536 | 1,572,864 | 6,291,456 |
+| Four facts around a removal | A Owner, B and C Admins, E Editor; slot 0 the Owner removes or demotes B; slots 1–3 each one of B's grant, demotion of E or Leave, the Owner's rename (a second device that may have synced B's acts), second removal of B, promotion of E or regrant of B, Admin C's removal of E or of B or regrant of B; all 64 shapes. Every history whose projection meets a fixpoint cycle is projected again with three member facts added (two follow-ups by C after everything, an unrelated grant by C), and its four outcomes must not move | 128,000 | 3,072,000 | 12,288,000 |
 
 **P5, the adversary** (`p5_a_member_without_authority_acting_alone_changes_nothing_else`,
-22,220 histories, each also checked in reversed arrival). Five scenes: an
+23,292 histories, each also checked in reversed arrival). Six scenes: an
 Admin the Owner removed, an Admin the Owner demoted, an Editor an Admin
-removed, a member removed and regranted acting from its closed generation,
-and a current Admin acting against the Owner's concurrent decisions (a
-promotion beyond its reach, a demotion of another Admin, the Owner itself).
-The attacker signs chains of one, two and three of its own facts (every
-pair of the scene's forgeries; three-fact chains over a spread third of
-them), chooses any subset of the honest facts as dependencies, takes IDs
-that sort before and after every honest fact, and is run with and without a
-second Owner device that synced the forged chain and signed a duplicate of an
-honest Owner fact (lawful at its basis, failing in replay). The assertion:
-the Owner, every other member's role and the applied status of every honest
+removed, a member removed and regranted acting from its closed generation;
+a current Admin against the Owner's concurrent decisions (a promotion beyond
+its reach, a demotion of another Admin, a removal of a Viewer within its
+reach, an Editor invitation, the Owner itself), the Owner's decisions
+depending on an unrelated fact by a second member so that they become ready
+only after the attacker's facts in replay (the Q1 shape); and a current
+Admin trying to make stale the Owner fact that ratified a removed Admin's
+work (the Q2 shape). The attacker signs chains of one, two and three of its
+own facts (every pair of the scene's forgeries; three-fact chains over a
+spread third of them), chooses any subset of the honest facts as
+dependencies (scenes 1–4), takes IDs that sort before and after every honest
+fact, and is run with and without a second Owner device that synced the
+forged chain and signed a duplicate of an honest Owner fact (lawful at its
+basis, failing in replay). The assertion: the Owner, every other member's
+role, the invitation's eligibility and the applied status of every honest
 fact are exactly as in the honest history, the synced duplicate never
 applies, and nothing forged applies but the attacker's own Leave. Lawful
 authority is told from backdating by construction: an attacker whose
-authority ended has none to use, and the current Admin is only given acts
-against the Owner's concurrent decisions, concurrent with them, so any
+authority ended has none to use, and the current Admin is only given acts on
+what the Owner decided concurrently, concurrent with those decisions, so any
 effect would be an override.
 
 Named vectors cover every rule above, the crossing with no consistent
-answer, and the reviewers' attack histories that do not involve transfer
+answer, the reviewers' attack histories that do not involve transfer
 (`attack_t5`, `attack_t6`, `attack_t9`, `attack_t15`, `d1_…` for N6,
-`d2_…` for N7, `attack_n9` … `attack_n12`).
+`d2_…` for N7, `attack_n9` … `attack_n12`) and the third round's
+(`q1_…` … `q8_…`).
 
 No counterexample to these rules was found within these bounds. This is finite
 evidence, **not a universal proof** or a claim of production security.
 
-## Limits and downstream obligations
+## What a caller may rely on
 
-The model stores ancestor closures, recomputes each fact's basis and replays
-until the drawing set is stable. Its cost is deliberately unsuitable for an
-unbounded hostile ingress or a UI thread. The tests do not prove arbitrary
-graph sizes, every stable-ID ordering, cryptographic identity, durable
-admission, restart behavior or real replica transport. A redeeming Grant
-cannot be linked to the invitation it redeemed without a marker in the signed
-fact, so voiding an invitation does not void a Grant an honest Admin already
-signed for it; that is owed to the format.
+- The same fact set gives the same projection in any arrival order.
+- A projection of a prefix is revisable in both directions when later facts
+  arrive: a fact applied now may be refused later (a removal arrives), and a
+  fact refused now may apply later (an Owner fact that saw it arrives).
+- Content written under a role that is later voided is not undone by the
+  model. The Store re-checks at every cut and treats no earlier projection as
+  final.
+
+## Owed
+
+- **Cost.** Projection cost grows about with the fourth power of the number
+  of facts (the reviewer measured 2.0 s at 320 facts in a release build).
+  Bases are computed even for facts refused at their basis, so anyone holding
+  a key can slow projection with junk, and the number of fixpoint iterations
+  has no proven bound. An incremental or bounded algorithm and ingress limits
+  are required before governance is accepted from other devices.
+- **Invitation link.** A redeeming Grant cannot be linked to the invitation
+  it redeemed without a marker in the signed fact, so voiding an invitation
+  does not void a Grant an honest Admin already signed for it; that needs a
+  format change.
+- **Ownership transfer** returns only with a referee's countersignature.
+- The tests do not prove arbitrary graph sizes, every stable-ID ordering,
+  cryptographic identity, durable admission, restart behavior or real
+  replica transport.

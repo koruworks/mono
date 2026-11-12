@@ -806,8 +806,21 @@ fn issuer_eligibility_and_conflicts_project_through_the_store_domain() {
         &[],
         Action::Issue(changed),
     );
+    // The Owner's concurrent definition of the same instance takes
+    // precedence over the Admin's.
+    unit = unit.with_fact(&conflict, &Evidence).unwrap();
+    let projection = unit.project(&Evidence).unwrap();
+    assert_eq!(
+        projection.redeemable(policy(40).instance).unwrap().fact,
+        conflict.id().unwrap()
+    );
+    assert_eq!(projection.invitations[&policy(40).instance].issued.len(), 1);
+    // Two concurrent definitions by the Owner's own devices conflict.
+    let mut other = policy(40);
+    other.expires_at_ms += 1;
+    let second = fact(&g, actor(1), Generation::Initial, &[], Action::Issue(other));
     let projection = unit
-        .with_fact(&conflict, &Evidence)
+        .with_fact(&second, &Evidence)
         .unwrap()
         .project(&Evidence)
         .unwrap();
