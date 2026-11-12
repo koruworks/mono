@@ -11,6 +11,7 @@ use koru_store_core::collaboration::{
 };
 use koru_store_core::{Code, Error, Result, WorkspaceId};
 
+pub mod claim_proof;
 pub mod own_profile;
 
 pub trait TrustedBindings {
@@ -137,12 +138,40 @@ fn verify_history(
     Ok(())
 }
 
+/// Sign a genesis in-process, asking the **unsealed** activation question
+/// (`check_activation`). The host's production policy refuses every
+/// activation without the evidence the Store reads, so this refuses under it;
+/// it serves authorities that never needed evidence. A host that has the
+/// evidence uses [`sign_sealed_genesis`]; the Store obtains production
+/// signatures from the Agent, which also asks the sealed question first.
 pub fn sign_genesis(
     body: GenesisBody,
     key: &DeviceSigningKey,
     authority: &dyn Authority,
 ) -> Result<SignedGenesis> {
     authority.check_activation(&body.basis)?;
+    sign_checked_genesis(body, key, authority)
+}
+
+/// Sign a genesis in-process, asking the **sealed** activation question with
+/// what the Store read about the workspace (its creation seal and current
+/// placement): the form the production policy can answer yes to, for a
+/// workspace this device sealed and placed in the acting Profile.
+pub fn sign_sealed_genesis(
+    body: GenesisBody,
+    evidence: &ActivationEvidence,
+    key: &DeviceSigningKey,
+    authority: &dyn Authority,
+) -> Result<SignedGenesis> {
+    authority.check_sealed_activation(&body.basis, evidence)?;
+    sign_checked_genesis(body, key, authority)
+}
+
+fn sign_checked_genesis(
+    body: GenesisBody,
+    key: &DeviceSigningKey,
+    authority: &dyn Authority,
+) -> Result<SignedGenesis> {
     authority.check_current(body.basis.workspace, &body.basis.actor)?;
     let message = SignedGenesis::signing_bytes(&body)?;
     let signature = key.sign_message(&message).as_bytes().to_vec();

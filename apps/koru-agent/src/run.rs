@@ -300,10 +300,24 @@ pub fn run(
         )
         .map_err(|_| tracing::warn!("creation issuer unavailable"))
         .ok();
-        let network =
-            crate::network::AgentNetwork::start(&paths_for_producers, endpoint_secret, creation)
-                .and_then(|network| network.install().cloned())
-                .map_err(|error| StartError::Failed(format!("device network: {error}")))?;
+        // The membership-record signer (collaboration W2) signs only for the
+        // Profiles the sync control loop below has published to the Store.
+        let published = crate::network::signer::Published::default();
+        let signer = crate::network::signer::open(
+            &paths_for_producers,
+            koru_device::DeviceSigningKey::from_secret_bytes(signing_secret),
+            published.clone(),
+        )
+        .map_err(|_| tracing::warn!("membership-record signer unavailable"))
+        .ok();
+        let network = crate::network::AgentNetwork::start(
+            &paths_for_producers,
+            endpoint_secret,
+            creation,
+            signer,
+        )
+        .and_then(|network| network.install().cloned())
+        .map_err(|error| StartError::Failed(format!("device network: {error}")))?;
         // **Startup does not wait for the gateway.** The supervision is
         // created here and returns at once; the first child is spawned on its
         // own control thread and readiness is awaited only by ensure callers,
@@ -332,6 +346,7 @@ pub fn run(
             endpoint_secret,
             network.runtime().clone(),
             waker.clone(),
+            published,
         );
         enrollment_network = Some(network.runtime().clone());
         enrollment_sync = Some(control.clone());

@@ -350,6 +350,10 @@ pub struct AppState {
     /// Nothing registers through it yet.
     collaborator_port:
         std::sync::OnceLock<Arc<dyn koru_network_edge::collaborator::CollaboratorPort>>,
+    /// This device's membership-record signer (`crate::signer`), installed
+    /// beside the collaborator port. Empty in embedded API tests and builds
+    /// without a supervised Agent. Nothing in production calls it yet.
+    pub(crate) record_signer: std::sync::OnceLock<Arc<dyn crate::signer::RecordSigner>>,
     /// A daemon-owned, transport-neutral wakeup invoked only after durable
     /// local mutations. The HTTP layer does not know which peer transport the
     /// daemon hosts.
@@ -429,6 +433,7 @@ impl AppState {
             blob_holder_directory: std::sync::OnceLock::new(),
             reminder_projection_service: std::sync::OnceLock::new(),
             collaborator_port: std::sync::OnceLock::new(),
+            record_signer: std::sync::OnceLock::new(),
             replication_notifier: std::sync::OnceLock::new(),
             catalog_changes: tokio::sync::watch::channel(0).0,
             catalog_events: std::sync::OnceLock::new(),

@@ -177,6 +177,9 @@ struct NetworkEdgeConfig {
     sessions: Arc<Mutex<Option<tokio::sync::mpsc::Receiver<koru_network_edge::TransportSession>>>>,
     connections:
         Arc<Mutex<Option<tokio::sync::mpsc::Receiver<koru_network_edge::ConnectionEvent>>>>,
+    /// The device's membership-record signer over the same Agent bridge,
+    /// installed beside the collaborator port.
+    signer: Option<Arc<dyn koru_store_api::signer::RecordSigner>>,
 }
 
 impl std::fmt::Debug for WorkerConfig {
@@ -281,8 +284,23 @@ impl WorkerConfig {
             egress,
             sessions: Arc::new(Mutex::new(Some(sessions))),
             connections: Arc::new(Mutex::new(Some(connections))),
+            signer: None,
         });
         config
+    }
+
+    /// The device's membership-record signer, reached over the same
+    /// supervised Agent bridge as the network edge (collaboration W2). It is
+    /// installed beside the collaborator port, so a composition without a
+    /// network edge keeps none and every signing request says so.
+    pub fn with_record_signer(
+        mut self,
+        signer: Arc<dyn koru_store_api::signer::RecordSigner>,
+    ) -> Self {
+        if let Some(edge) = self.network_edge.as_mut() {
+            edge.signer = Some(signer);
+        }
+        self
     }
 
     /// Mobile main-process shape. The worker is the sole Store owner but
@@ -1218,6 +1236,12 @@ async fn run(
         ));
         replication.set_collaborator_acceptor(collaborators.acceptor());
         let _ = state.set_collaborator_port(Arc::new(collaborators));
+        // Beside it, this device's membership-record signer over the same
+        // bridge. Installing it signs nothing: no production code asks yet,
+        // and the Agent decides what it signs.
+        if let Some(signer) = network_edge.signer.clone() {
+            let _ = state.set_record_signer(signer);
+        }
         let mut sessions = network_edge
             .sessions
             .lock()

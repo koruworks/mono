@@ -543,6 +543,7 @@ async fn a_reset_is_never_dropped_for_a_full_lane() {
         current: RwLock::new(()),
         creation: creation::State::new().0,
         collaborator: State::new(),
+        signer: super::signer::State::new(None),
         link_id: next_owner(),
         egress: None,
         opening: Mutex::new(HashMap::new()),
@@ -746,14 +747,17 @@ async fn unknown_kinds_and_shapes_are_refused_as_before() {
     assert_eq!(Kind::parse(13).unwrap(), Kind::CollaboratorCredit);
     assert_eq!(Kind::parse(14).unwrap(), Kind::CollaboratorEnded);
     assert_eq!(Kind::parse(15).unwrap(), Kind::CollaboratorKnown);
-    assert!(Kind::parse(16).is_err());
+    // 16 and 17 are the signer family's; 18 is the first kind nobody knows.
+    assert_eq!(Kind::parse(16).unwrap(), Kind::SignerRequest);
+    assert_eq!(Kind::parse(17).unwrap(), Kind::SignerReply);
+    assert!(Kind::parse(18).is_err());
 
     let (mut raw, gateway_stream) = tokio::io::duplex(DATA_CHUNK * 2);
     let gateway = Link::attach(gateway_stream, Side::Gateway, None).unwrap();
     let mut header = [0u8; HEADER_LEN];
     header[..4].copy_from_slice(&MAGIC);
     header[4] = WIRE_VERSION;
-    header[5] = 16;
+    header[5] = 18;
     raw.write_all(&header).await.unwrap();
     eventually(|| gateway.is_closed()).await;
 

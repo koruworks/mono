@@ -104,6 +104,16 @@ impl State {
             receiver,
         )
     }
+    /// Creation calls waiting for a reply, for the signer family's
+    /// independence test.
+    #[cfg(test)]
+    pub(super) fn in_flight(&self) -> usize {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .calls
+            .len()
+    }
     pub(super) fn close(&self) {
         self.waiting
             .lock()

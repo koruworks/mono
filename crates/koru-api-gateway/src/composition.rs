@@ -26,6 +26,7 @@
 
 mod creation;
 mod settings;
+mod signer;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -88,6 +89,7 @@ pub(crate) fn open(
                     }
                 }
             });
+            let record_signer = Arc::new(signer::BridgeSigner(bridge.clone()));
             (
                 koru_store_server::WorkerConfig::embedded_with_network_edge(
                     store_root.to_path_buf(),
@@ -95,7 +97,8 @@ pub(crate) fn open(
                     Arc::new(bridge),
                     sessions_rx,
                     connections_rx,
-                ),
+                )
+                .with_record_signer(record_signer),
                 Some((session_forwarder, connection_forwarder)),
             )
         }

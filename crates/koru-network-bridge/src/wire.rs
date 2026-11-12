@@ -32,9 +32,14 @@ use crate::{
 /// Still unreleased, 3 also carries the collaborator channel, changed in
 /// place: the collaborator principal and target arms in open frames, and the
 /// listen request/reply kinds 11 and 12 ([`collaborator`]).
+///
+/// Also in place: the signer request/reply kinds 16 and 17 ([`signer`]),
+/// through which the Store obtains membership-record signatures from the
+/// Agent's identity key.
 pub const WIRE_VERSION: u8 = 3;
 mod collaborator;
 pub mod creation;
+pub mod signer;
 mod transport;
 pub use transport::{read_registration, write_registration};
 pub const DATA_CHUNK: usize = 64 * 1024;
@@ -105,6 +110,8 @@ enum Kind {
     CollaboratorCredit = 13,
     CollaboratorEnded = 14,
     CollaboratorKnown = 15,
+    SignerRequest = 16,
+    SignerReply = 17,
 }
 
 impl Kind {
@@ -125,6 +132,8 @@ impl Kind {
             13 => Ok(Self::CollaboratorCredit),
             14 => Ok(Self::CollaboratorEnded),
             15 => Ok(Self::CollaboratorKnown),
+            16 => Ok(Self::SignerRequest),
+            17 => Ok(Self::SignerReply),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "unknown bridge frame kind",
@@ -202,6 +211,7 @@ struct Core {
     current: RwLock<()>,
     creation: creation::State,
     collaborator: collaborator::State,
+    signer: signer::State,
     /// This Link's identity as a collaborator-registration owner.
     link_id: u64,
     /// The Agent's transport owner, kept so a close can withdraw this Link's
@@ -270,7 +280,21 @@ impl Link {
         egress: Option<Arc<dyn NetworkEgress>>,
         issuer: Option<Arc<creation::IssuerHandle>>,
     ) -> Result<Self, String> {
-        transport::attach(stream, side, egress, issuer, false)
+        transport::attach(stream, side, egress, issuer, None, false)
+    }
+
+    /// Both Agent services: creation seals and membership-record signatures.
+    /// Supplied only by the authenticated Agent composition.
+    pub fn attach_with_services<
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    >(
+        stream: S,
+        side: Side,
+        egress: Option<Arc<dyn NetworkEgress>>,
+        issuer: Option<Arc<creation::IssuerHandle>>,
+        signer: Option<Arc<signer::SignerHandle>>,
+    ) -> Result<Self, String> {
+        transport::attach(stream, side, egress, issuer, signer, false)
     }
 
     /// Called only after BridgeAuthority registration. The writer sends the
@@ -282,8 +306,9 @@ impl Link {
         stream: S,
         egress: Arc<dyn NetworkEgress>,
         issuer: Option<Arc<creation::IssuerHandle>>,
+        signer: Option<Arc<signer::SignerHandle>>,
     ) -> Result<Self, String> {
-        transport::attach(stream, Side::Agent, Some(egress), issuer, true)
+        transport::attach(stream, Side::Agent, Some(egress), issuer, signer, true)
     }
 
     /// Forward one locally-owned session. Admission is synchronous and bounded;
@@ -609,6 +634,9 @@ async fn dispatch(
         Kind::CreationRequest | Kind::CreationReply => {
             creation::dispatch(core, frame)?;
         }
+        Kind::SignerRequest | Kind::SignerReply => {
+            signer::dispatch(core, frame)?;
+        }
         Kind::CollaboratorListen
         | Kind::CollaboratorListenReply
         | Kind::CollaboratorCredit
@@ -906,6 +934,7 @@ fn close(core: &Arc<Core>) {
         .unwrap_or_else(|e| e.into_inner())
         .clear();
     core.creation.close();
+    core.signer.close();
     collaborator::close(core);
     fail_all(core, 0x4252_4944);
 }
@@ -1099,6 +1128,7 @@ mod tests {
             current: RwLock::new(()),
             creation: creation::State::new().0,
             collaborator: collaborator::State::new(),
+            signer: signer::State::new(None),
             link_id: collaborator::next_owner(),
             egress: None,
             opening: Mutex::new(HashMap::new()),
