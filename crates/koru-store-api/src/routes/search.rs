@@ -112,7 +112,6 @@ pub async fn search(
 ) -> ApiResult<Json<SearchResponse>> {
     caller.require(Scope::ReadDocuments)?;
     let service = service(&state)?;
-
     // **Clamped, not refused.** A page is built in memory before it is written,
     // so the ceiling is there to protect the store; a caller asking for a
     // million rows is being hopeful rather than wrong.

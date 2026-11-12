@@ -180,6 +180,17 @@ impl LiveDocument {
         Ok(())
     }
 
+    /// Import and report whether Loro parked anything as pending (causal
+    /// ancestors missing). A shared workspace refuses such an update and
+    /// reloads this replica, so nothing parked can apply later unjournaled.
+    pub(crate) fn import_reporting_pending(&mut self, bytes: &[u8]) -> Result<bool> {
+        let status = self
+            .doc
+            .import(bytes)
+            .map_err(|e| Error::new(Code::CrdtRejected, format!("import: {e}")))?;
+        Ok(status.pending.is_some())
+    }
+
     /// Cloud admission promises a complete causal update. Stage on Loro's fork
     /// so a partially applied + pending import cannot change or contaminate live
     /// state on refusal. Ordinary editor/device imports keep their existing path.

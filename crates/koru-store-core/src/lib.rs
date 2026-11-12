@@ -69,6 +69,7 @@ pub mod root_catalog;
 pub mod scoped_content;
 pub mod service;
 pub mod shared_blobs;
+pub mod shared_local;
 pub mod stats;
 pub mod temporal;
 pub mod text;

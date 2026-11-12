@@ -108,6 +108,18 @@ const K_DELETED_BY: &str = "by";
 pub struct Manifest {
     doc: LoroDoc,
     index: HashMap<DocumentId, TreeID>,
+    /// The sharing identity a trusted source said this manifest belongs to
+    /// (`accept_sharing`). Never read from the manifest itself; `None` keeps
+    /// a shared-format manifest too new to write, as an older build sees it.
+    sharing: Option<Sharing>,
+}
+
+/// The governance unit and genesis a shared manifest is stamped with, as a
+/// trusted source states them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Sharing {
+    governance: String,
+    genesis: String,
 }
 
 impl Manifest {
@@ -185,6 +197,7 @@ impl Manifest {
         let mut manifest = Self {
             doc,
             index: HashMap::new(),
+            sharing: None,
         };
         manifest.reindex();
         if !manifest.compatibility().writable()
@@ -215,6 +228,7 @@ impl Manifest {
         Ok(Self {
             doc,
             index: HashMap::new(),
+            sharing: None,
         })
     }
 
@@ -225,6 +239,7 @@ impl Manifest {
         let mut manifest = Self {
             doc,
             index: HashMap::new(),
+            sharing: None,
         };
         manifest.reindex();
         Ok(manifest)
@@ -305,6 +320,61 @@ impl Manifest {
             .map_err(|e| Error::new(Code::CrdtRejected, format!("import: {e}")))?;
         self.reindex();
         Ok(())
+    }
+
+    /// A writable copy of this manifest under the same replica peer, for a
+    /// shared workspace's Store-side edit to be made and checked before the
+    /// live manifest takes it. A whole-document copy: one per edit, never per
+    /// keystroke.
+    pub(crate) fn fork(&self) -> Result<Self> {
+        let doc = self.doc.fork();
+        doc.set_peer_id(self.doc.peer_id())
+            .map_err(|e| Error::new(Code::StorageFailed, format!("set_peer_id: {e}")))?;
+        let mut fork = Self {
+            doc,
+            index: HashMap::new(),
+            sharing: self.sharing.clone(),
+        };
+        fork.reindex();
+        Ok(fork)
+    }
+
+    /// `bytes` applied to a copy of this manifest, for a shared workspace to
+    /// check what an update would change before the live manifest takes it.
+    /// Refuses an update whose causal ancestors are missing: Loro would park
+    /// it and apply nothing, and a later frame could apply it unjournaled.
+    pub(crate) fn staged(&self, bytes: &[u8]) -> Result<Self> {
+        let doc = self.doc.fork();
+        let status = doc
+            .import(bytes)
+            .map_err(|e| Error::new(Code::CrdtRejected, format!("import: {e}")))?;
+        if status.pending.is_some() {
+            return Err(Error::new(
+                Code::CrdtRejected,
+                "manifest update has missing causal ancestors",
+            ));
+        }
+        let mut staged = Self {
+            doc,
+            index: HashMap::new(),
+            sharing: self.sharing.clone(),
+        };
+        staged.reindex();
+        Ok(staged)
+    }
+
+    /// The workspace-level `meta` map as a value, for comparing two states.
+    pub(crate) fn meta_value(&self) -> LoroValue {
+        self.doc.get_map(C_META).get_deep_value()
+    }
+
+    /// Every resource this manifest names: each entry and each file's note.
+    /// The set a shared workspace keeps a descriptor for.
+    pub(crate) fn resource_ids(&self) -> std::collections::BTreeSet<DocumentId> {
+        self.entries()
+            .into_iter()
+            .flat_map(|entry| std::iter::once(entry.id).chain(entry.note))
+            .collect()
     }
 
     /// The Cloud carrier cannot acknowledge Loro's pending-ancestor queue.
@@ -527,9 +597,49 @@ impl Manifest {
         Compatibility::of_crdt(self.schema_version())
     }
 
+    /// **Accept this manifest as the shared manifest of a known workspace.**
+    /// Activation stamps a shared manifest with a schema an older build reads
+    /// as too new, so nobody writes it by accident; this build writes it only
+    /// after a trusted source — the Store's own activation receipt, or what
+    /// the Store states to a local client — names the sharing identity to
+    /// expect. The manifest's own content never vouches for itself: a forged
+    /// stamp on a private manifest stays too new. Refused unless the manifest
+    /// carries exactly that stamp now; writes recheck it.
+    pub fn accept_sharing(
+        &mut self,
+        governance: DocumentId,
+        genesis: crate::collaboration::FactId,
+    ) -> Result<()> {
+        let sharing = Sharing {
+            governance: governance.to_storage(),
+            genesis: genesis.key(),
+        };
+        if !self.carries(&sharing) {
+            return Err(Error::new(
+                Code::SchemaTooNew,
+                "the manifest does not carry the expected sharing stamp",
+            ));
+        }
+        self.sharing = Some(sharing);
+        Ok(())
+    }
+
+    fn carries(&self, sharing: &Sharing) -> bool {
+        self.schema_version() == Some(crate::collaboration::SHARED_MANIFEST_FORMAT)
+            && self.meta_string("shared_governance").as_ref() == Some(&sharing.governance)
+            && self.meta_string("shared_genesis").as_ref() == Some(&sharing.genesis)
+    }
+
     fn writable(&self) -> Result<()> {
         match self.compatibility() {
             Compatibility::Writable => Ok(()),
+            _ if self
+                .sharing
+                .as_ref()
+                .is_some_and(|sharing| self.carries(sharing)) =>
+            {
+                Ok(())
+            }
             c => Err(Error::new(Code::SchemaTooNew, c.to_string())),
         }
     }

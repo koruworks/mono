@@ -82,3 +82,5 @@ pub fn router_for_trusted_requests(state: Arc<AppState>) -> Router {
 
 #[cfg(test)]
 mod body_limit_tests;
+#[cfg(test)]
+mod shared_local_tests;

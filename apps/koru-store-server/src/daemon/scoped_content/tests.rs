@@ -405,7 +405,13 @@ async fn legacy_blob_history_and_export_endpoints_refuse_shared_with_private_con
                     .await
                     .unwrap();
                 let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(body["code"], Code::ReadOnly.as_str(), "{uri}: {body}");
+                // Closed features answer their own typed refusal (W4), not
+                // the generic `read_only` they shared before.
+                assert_eq!(
+                    body["code"],
+                    Code::SharedWorkspaceUnsupported.as_str(),
+                    "{uri}: {body}"
+                );
             } else {
                 assert!(
                     response.status().is_success(),

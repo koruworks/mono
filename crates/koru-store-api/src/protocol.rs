@@ -287,11 +287,16 @@ fn join(
         .then(|| store.updates_since(target.workspace, target.document, &theirs))
         .and_then(|r| r.ok());
 
-    let permission = if caller.allows(Scope::EditDocuments) {
-        Permission::Write
-    } else {
-        Permission::Read
-    };
+    // In a shared workspace the credential is not the whole answer: a member
+    // whose role cannot write joins read-only, so its client knows before
+    // sending an update that would be refused. A private workspace answers
+    // from the credential alone, as it always has.
+    let permission =
+        if caller.allows(Scope::EditDocuments) && store.local_member_may_write(target.workspace) {
+            Permission::Write
+        } else {
+            Permission::Read
+        };
 
     Outcome {
         reply: Some(ProtocolMessage::JoinResponseOk {
@@ -456,7 +461,10 @@ fn status_for(error: &Error) -> UpdateStatusCode {
     match error.code() {
         Code::CrdtRejected => UpdateStatusCode::InvalidUpdate,
         Code::PayloadTooLarge => UpdateStatusCode::PayloadTooLarge,
-        Code::Forbidden | Code::ReadOnly | Code::SchemaTooNew => UpdateStatusCode::PermissionDenied,
+        Code::Forbidden
+        | Code::ReadOnly
+        | Code::SharedWorkspaceUnsupported
+        | Code::SchemaTooNew => UpdateStatusCode::PermissionDenied,
         _ => UpdateStatusCode::Unknown,
     }
 }

@@ -50,6 +50,19 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         at: Timestamp,
     ) -> Result<PinnedWorkspace> {
         self.refuse_profile_removal(self.workspace_including_deleted(workspace)?.owner)?;
+        // Pinning writes the manifest's `meta`, which governance owns once the
+        // workspace is shared: refused by name before any other work.
+        if self
+            .open
+            .get(&workspace)
+            .is_some_and(|open| open.shared.is_some())
+            || matches!(
+                self.backend.inspect_workspace_authority(workspace),
+                Ok(true)
+            )
+        {
+            return Err(crate::shared_local::Refused::Appearance.error());
+        }
         // This may evict a remotely retired workspace. Inspect and reacquire
         // only after its accepted manifest frames have reached durability.
         self.flush_workspace_manifest(workspace, at)?;
@@ -68,7 +81,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if projected.deleted_at.is_some() || projected.archived {
             return Err(Error::bare(Code::WorkspaceNotFound));
         }
-        self.ensure_open(workspace)?;
+        // Pinning writes the manifest's `meta`, which governance owns once
+        // the workspace is shared.
+        self.ensure_open(workspace).map_err(|error| {
+            self.refused_if_shared(workspace, crate::shared_local::Refused::Appearance, error)
+        })?;
         let open = self
             .open
             .get_mut(&workspace)

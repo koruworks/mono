@@ -194,6 +194,10 @@ pub(crate) async fn serve(
                 });
                 let _ = reply.send(result);
             }
+            // ApplyDocumentUpdate, CreateDocument and SeedDocument serve Koru
+            // AI's embedded tools. They are deliberately not local-client
+            // entry points (`Store::local_client`): a shared workspace refuses
+            // them with `read_only` until AI grant ceilings exist.
             WorkerCommand::ApplyDocumentUpdate {
                 workspace,
                 document,

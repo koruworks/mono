@@ -651,13 +651,19 @@ pub async fn workspace_usage(
             .into_iter()
             .filter(|workspace| workspace.owner == owner)
             .collect();
-        workspaces
-            .into_iter()
-            .map(|workspace| {
-                let usage = store.workspace_usage(workspace.id)?;
-                Ok((workspace, usage))
-            })
-            .collect::<koru_store_core::errors::Result<Vec<_>>>()?
+        let mut inventories = Vec::with_capacity(workspaces.len());
+        for workspace in workspaces {
+            match store.workspace_usage(workspace.id) {
+                Ok(usage) => inventories.push((workspace, usage)),
+                // A shared workspace has no usage figures yet; the table
+                // still answers for the Profile's other workspaces.
+                Err(error)
+                    if koru_store_core::shared_local::Refused::of(&error)
+                        == Some(koru_store_core::shared_local::Refused::Usage) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        inventories
     };
     // The projection has its own SQLite connection. Do not hold the Store's
     // one global mutex while querying it: a read-model delay must not hold an
@@ -919,7 +925,10 @@ pub async fn create_document(
     caller.require(Scope::EditDocuments)?;
     let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
     let (id, delta, manifest) = {
-        let mut store = lock(&state)?;
+        let mut guard = lock(&state)?;
+        // A local client's request: shared workspaces admit the local member
+        // (and refuse an import with its typed refusal).
+        let mut store = guard.local_client();
         let (id, delta) = match body.snapshot {
             Some(snapshot) => store.import_document_at_with_mime_and_trash(
                 workspace,
@@ -1006,7 +1015,9 @@ pub async fn seed_document(
     caller.require(Scope::EditDocuments)?;
     let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
     let creation = {
-        let mut store = lock(&state)?;
+        let mut guard = lock(&state)?;
+        // A local client's request: shared workspaces admit the local member.
+        let mut store = guard.local_client();
         store.create_seeded_document(
             workspace,
             &body.title,
@@ -1057,7 +1068,9 @@ pub async fn seed_document_with_candidate(
     caller.require(Scope::EditDocuments)?;
     let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
     let creation = {
-        let mut store = lock(&state)?;
+        let mut guard = lock(&state)?;
+        // A local client's request: shared workspaces admit the local member.
+        let mut store = guard.local_client();
         store.create_seeded_document(
             workspace,
             &body.title,
@@ -1101,7 +1114,8 @@ pub async fn list_documents(
 ) -> ApiResult<Json<Vec<DocumentEntry>>> {
     caller.require(Scope::ReadDocuments)?;
     let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
-    Ok(Json(lock(&state)?.documents(workspace)?))
+    // A local client's read: a shared workspace admits the local member.
+    Ok(Json(lock(&state)?.local_client().documents(workspace)?))
 }
 
 pub async fn transfer_documents(
@@ -1130,7 +1144,7 @@ pub async fn get_manifest(
 ) -> ApiResult<Json<ManifestRef>> {
     caller.require(Scope::ReadDocuments)?;
     let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
-    let document = lock(&state)?.manifest_id(workspace)?;
+    let document = lock(&state)?.local_client().manifest_id(workspace)?;
     Ok(Json(ManifestRef { document }))
 }
 
@@ -1152,7 +1166,7 @@ pub async fn snapshot(
     caller.require(Scope::ReadDocuments)?;
     let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
     let document = DocumentId::parse(&document).ok_or_else(invalid_id)?;
-    let bytes = lock(&state)?.snapshot(workspace, document)?;
+    let bytes = lock(&state)?.local_client().snapshot(workspace, document)?;
     Ok((
         [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
         bytes,

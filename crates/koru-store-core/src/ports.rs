@@ -1220,6 +1220,48 @@ pub trait WorkspaceRepo {
     ) -> Result<u64> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
     }
+    /// A derived starting point for a shared document's open, **without
+    /// pruning anything**: the journal keeps every row and its delivery
+    /// provenance. One transaction: the checkpoint must be exactly the
+    /// document's durable position and journal head, older derived
+    /// checkpoints beyond the previous one are dropped, and the document's
+    /// recorded checkpoint moves. Throwing every one away and clearing the
+    /// recorded sequence leaves an ordinary full replay.
+    ///
+    /// **Trust boundary to revisit.** The open starts from the newest
+    /// checkpoint whose checksum matches its own bytes and replays only the
+    /// journal after it; it never compares the checkpoint with the journal it
+    /// stands for. That is safe today because the row and the journal live in
+    /// the same local database and this port refuses any checkpoint that is
+    /// not exactly the durable position at the journal head. Before the
+    /// journal carries other people's content (or a checkpoint can arrive
+    /// from anywhere but this port), the open must check it: replay the
+    /// journal up to the checkpoint's sequence (or verify a stored digest of
+    /// that replay) and require the same version vector and state, falling
+    /// back to the full replay otherwise.
+    fn commit_shared_checkpoint(
+        &mut self,
+        _id: DocumentId,
+        _checkpoint: &Checkpoint,
+    ) -> Result<()> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    /// **One transaction:** an admitted local member's write to a shared
+    /// workspace. Recheck the activation, the target's descriptor and the
+    /// governance position; then plant the new document row, append the new
+    /// descriptors and the journal batch together, or nothing. Trusted port:
+    /// the Store admitted the actor under the host's current-authority fence.
+    ///
+    /// `recheck_owners` runs after the write reservation is held and before
+    /// any row changes: the Store rereads, from its catalog, that no resource
+    /// this commit describes now belongs to another workspace.
+    fn commit_shared_local(
+        &mut self,
+        _commit: &crate::shared_local::LocalCommit<'_>,
+        _recheck_owners: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<crate::shared_local::LocalCommitted> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
     /// The workspace's admission authority fence, if initialized.
     fn admission_fence(&self) -> Result<Option<crate::admission::workspace::ResourceFence>> {
         Ok(None)

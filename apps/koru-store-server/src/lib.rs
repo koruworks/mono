@@ -19,6 +19,8 @@ mod projection;
 mod replication;
 mod root_inspection;
 mod search;
+#[cfg(test)]
+mod shared_workspace_readers_tests;
 mod store_backup;
 mod sync_control;
 mod systemdoc;

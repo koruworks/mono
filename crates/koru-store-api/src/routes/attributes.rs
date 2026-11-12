@@ -76,6 +76,13 @@ pub async fn query(
         Ok(response) => Ok(Json(response)),
         Err(AttributeServiceError::Invalid(why)) => Err(ApiError::new(Code::InvalidRequest, why)),
         Err(AttributeServiceError::Failed(why)) => Err(ApiError::new(Code::StorageFailed, why)),
+        // The port answers a scope naming a shared workspace with this code
+        // (after its own authorization); carry the feature as the detail.
+        Err(AttributeServiceError::Refused(Code::SharedWorkspaceUnsupported)) => {
+            Err(koru_store_core::shared_local::Refused::Attributes
+                .error()
+                .into())
+        }
         Err(AttributeServiceError::Refused(code)) => Err(ApiError::new(
             code,
             "resource unavailable through this interface",

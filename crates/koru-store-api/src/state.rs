@@ -248,6 +248,12 @@ pub struct AppState {
     /// Trusted host composition only. No public route installs a resolver.
     collaboration_authority:
         std::sync::OnceLock<Arc<dyn koru_store_core::collaboration::Authority + Send + Sync>>,
+    /// The local-actor seam (`koru_store_core::shared_local::LocalMember`).
+    /// Trusted host composition only; production installs none yet, so the
+    /// reads and writes a local client may make in a shared workspace keep
+    /// answering `read_only`. Closed features answer their typed refusal
+    /// either way.
+    local_member: std::sync::OnceLock<Arc<dyn koru_store_core::shared_local::LocalMember>>,
     /// Credentials minted over the rendezvous. In memory, so none of them
     /// outlives this process — which is the whole reason `store.secret` is
     /// gone. See `sessions.rs`.
@@ -398,6 +404,7 @@ impl AppState {
             creation: crate::creation::Composition::legacy_unsealed(),
             shared_blob_objects: std::sync::OnceLock::new(),
             collaboration_authority: std::sync::OnceLock::new(),
+            local_member: std::sync::OnceLock::new(),
             admission_authority: std::sync::OnceLock::new(),
             workspace_admission: std::sync::OnceLock::new(),
             sessions: Sessions::with_ttl(session_ttl),
@@ -451,7 +458,64 @@ impl AppState {
         &self,
         authority: Arc<dyn koru_store_core::collaboration::Authority + Send + Sync>,
     ) -> bool {
-        self.collaboration_authority.set(authority).is_ok()
+        self.collaboration_authority.set(authority).is_ok() && self.install_local_access()
+    }
+
+    /// **The local-actor seam, as a host installs it.** Once both this and
+    /// [`Self::set_collaboration_authority`] are set (in either order), local
+    /// clients — the app's rooms and routes, an MCP client on this device —
+    /// can use shared workspaces, through `Store::local_client`, as the
+    /// member the seam names is allowed. Until then those reads and writes
+    /// answer `read_only` as before; closed features answer their typed
+    /// refusal either way.
+    pub fn set_local_member(
+        &self,
+        member: Arc<dyn koru_store_core::shared_local::LocalMember>,
+    ) -> bool {
+        self.local_member.set(member).is_ok() && self.install_local_access()
+    }
+
+    /// Hand the Store its local access once both halves exist. `true` when
+    /// there is nothing to install yet or it was installed.
+    fn install_local_access(&self) -> bool {
+        let (Some(authority), Some(member)) =
+            (self.collaboration_authority.get(), self.local_member.get())
+        else {
+            return true;
+        };
+        let Ok(mut store) = self.store.lock() else {
+            return false;
+        };
+        store.set_local_access(koru_store_core::shared_local::LocalAccess {
+            authority: Arc::clone(authority),
+            member: Arc::clone(member),
+        });
+        true
+    }
+
+    /// The typed refusal for a derived read (search, task queries) that names
+    /// a shared workspace: those read models never hold shared content, so
+    /// answering "nothing found" would be a quiet lie. A workspace that cannot
+    /// be classified is left to the service, exactly as before.
+    pub fn refuse_shared_scope(
+        &self,
+        workspaces: &[koru_store_core::WorkspaceId],
+        refused: koru_store_core::shared_local::Refused,
+    ) -> Result<(), koru_store_core::Error> {
+        if workspaces.is_empty() {
+            return Ok(());
+        }
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| koru_store_core::Error::bare(koru_store_core::Code::Internal))?;
+        if workspaces
+            .iter()
+            .any(|workspace| store.has_shared_authority(*workspace).unwrap_or(false))
+        {
+            return Err(refused.error());
+        }
+        Ok(())
     }
 
     pub fn set_shared_blob_objects(

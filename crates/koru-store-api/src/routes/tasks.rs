@@ -85,6 +85,9 @@ pub async fn query(
         Ok(Ok(response)) => Ok(Json(response)),
         Ok(Err(TaskServiceError::Invalid(why))) => Err(ApiError::new(Code::InvalidRequest, why)),
         Ok(Err(TaskServiceError::Failed(why))) => Err(ApiError::new(Code::StorageFailed, why)),
+        Ok(Err(TaskServiceError::Refused(Code::SharedWorkspaceUnsupported))) => {
+            Err(koru_store_core::shared_local::Refused::Tasks.error().into())
+        }
         Ok(Err(TaskServiceError::Refused(code))) => Err(ApiError::new(
             code,
             "resource unavailable through this interface",
@@ -134,6 +137,9 @@ impl TaskServiceError {
     /// caller's mistake, a broken read model is storage — the route's split.
     pub fn into_error(self) -> koru_store_core::errors::Error {
         match self {
+            Self::Refused(Code::SharedWorkspaceUnsupported) => {
+                koru_store_core::shared_local::Refused::Tasks.error()
+            }
             Self::Refused(code) => koru_store_core::errors::Error::bare(code),
             Self::Invalid(why) => koru_store_core::errors::Error::new(Code::InvalidRequest, why),
             Self::Failed(why) => koru_store_core::errors::Error::new(Code::StorageFailed, why),

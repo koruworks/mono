@@ -183,6 +183,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 documents: HashMap::new(),
                 windows: HashMap::new(),
                 manifest_id,
+                local: Default::default(),
             };
             let mut committed = crate::commit_signal::Commits::default();
             let mut dirty = HashMap::new();

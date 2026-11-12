@@ -199,12 +199,19 @@ fn stale_shared_task_and_attribute_rows_never_enter_rows_groups_or_counts() {
     assert!(!encoded.contains("secret-canary"));
     assert!(!encoded.contains(&f.shared.to_storage()));
     for workspace in [f.shared, WorkspaceId::new()] {
+        // A shared workspace is refused by name (W4); an unknown one stays a
+        // plain refusal, so nothing is learned about what cannot be seen.
+        let expected = if workspace == f.shared {
+            Code::SharedWorkspaceUnsupported
+        } else {
+            Code::Forbidden
+        };
         assert!(matches!(
             f.tasks.query(&koru_store_wire::tasks::TaskQuery {
                 workspaces: vec![workspace],
                 ..Default::default()
             }),
-            Err(TaskServiceError::Refused(Code::Forbidden))
+            Err(TaskServiceError::Refused(code)) if code == expected
         ));
         assert!(matches!(
             f.attributes
@@ -212,7 +219,7 @@ fn stale_shared_task_and_attribute_rows_never_enter_rows_groups_or_counts() {
                     workspaces: vec![workspace],
                     ..Default::default()
                 }),
-            Err(AttributeServiceError::Refused(Code::Forbidden))
+            Err(AttributeServiceError::Refused(code)) if code == expected
         ));
         // A valid private member must not turn a partly unavailable explicit
         // selection into a complete-looking answer about only that member.
@@ -221,7 +228,7 @@ fn stale_shared_task_and_attribute_rows_never_enter_rows_groups_or_counts() {
                 workspaces: vec![f.private, workspace],
                 ..Default::default()
             }),
-            Err(TaskServiceError::Refused(Code::Forbidden))
+            Err(TaskServiceError::Refused(code)) if code == expected
         ));
         assert!(matches!(
             f.attributes
@@ -229,9 +236,17 @@ fn stale_shared_task_and_attribute_rows_never_enter_rows_groups_or_counts() {
                     workspaces: vec![f.private, workspace],
                     ..Default::default()
                 }),
-            Err(AttributeServiceError::Refused(Code::Forbidden))
+            Err(AttributeServiceError::Refused(code)) if code == expected
         ));
     }
+    // A shared and an unknown workspace together: the unknown one decides.
+    assert!(matches!(
+        f.tasks.query(&koru_store_wire::tasks::TaskQuery {
+            workspaces: vec![f.shared, WorkspaceId::new()],
+            ..Default::default()
+        }),
+        Err(TaskServiceError::Refused(Code::Forbidden))
+    ));
 }
 
 #[test]
@@ -295,7 +310,26 @@ async fn http_task_and_attribute_adapters_refuse_shared_and_return_private_rows(
                     label: "fixture".into(),
                 });
             let response = router.clone().oneshot(request).await.unwrap();
-            if refused {
+            if refused && workspaces.iter().all(|w| *w == f.private || *w == f.shared) {
+                // A task or attribute query naming a shared workspace (and
+                // nothing it may not see) answers the typed refusal, after
+                // the port's own scope check; both routes alike.
+                assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+                let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    body["code"],
+                    koru_store_core::Code::SharedWorkspaceUnsupported.as_str()
+                );
+                let feature = if path == "/v1/tasks/query" {
+                    "tasks"
+                } else {
+                    "attributes"
+                };
+                assert!(body.to_string().contains(feature), "{path}: {body}");
+            } else if refused {
                 assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
             } else {
                 assert!(

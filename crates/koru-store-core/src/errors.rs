@@ -102,6 +102,15 @@ pub enum Code {
     /// then commits atomically.
     TransportModeChildren,
     ReadOnly,
+    /// **This operation is not available in a shared workspace yet.** The
+    /// workspace opens and edits for its members; search, task queries,
+    /// history, blobs and attachments, export, events and a few management
+    /// operations stay closed until each has its own scoped path. The detail
+    /// names which one (`shared_local::Refused`). Its own code, not
+    /// [`ReadOnly`](Self::ReadOnly), because the remedy differs: nothing about
+    /// this device or this member would make the request succeed, so a
+    /// surface hides the action rather than offering a retry.
+    SharedWorkspaceUnsupported,
     /// **The bytes exist somewhere, just not here and not on any connected
     /// device.** Answered by a blob read whose hydration parked waiting for a
     /// peer — the holder is offline, or nothing is linked. Its own code
@@ -194,6 +203,7 @@ impl Code {
             Self::TransportModeCeiling => "transport_mode_ceiling",
             Self::TransportModeChildren => "transport_mode_children",
             Self::ReadOnly => "read_only",
+            Self::SharedWorkspaceUnsupported => "shared_workspace_unsupported",
             Self::BlobWaitingForPeer => "blob_waiting_for_peer",
             Self::NoLinkedDevices => "no_linked_devices",
             Self::StorageFailed => "storage_failed",
@@ -253,6 +263,7 @@ impl Code {
         Self::TransportModeCeiling,
         Self::TransportModeChildren,
         Self::ReadOnly,
+        Self::SharedWorkspaceUnsupported,
         Self::BlobWaitingForPeer,
         Self::NoLinkedDevices,
         Self::StorageFailed,
@@ -313,6 +324,7 @@ impl Code {
             | Self::TransportModeCeiling
             | Self::TransportModeChildren
             | Self::ReadOnly
+            | Self::SharedWorkspaceUnsupported
             | Self::SchemaTooNew => Class::Conflict,
 
             Self::StorageFailed
