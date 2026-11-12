@@ -2249,7 +2249,9 @@ impl DeviceVouchRepository for Repository {
     ) -> PortFuture<'a, Result<DeviceVouchIssue, DeviceVouchRepositoryError>> {
         Box::pin(async move {
             // The one mutex is this fake's serialization against the
-            // withdrawing writes; the hosted repository takes row locks.
+            // withdrawing writes; the hosted repository holds the Profile row
+            // shared here and its writers hold it exclusive (see the
+            // serialization protocol on `DeviceVouchRepository`).
             let mut state = self.0.lock().unwrap();
             let statement = *request.statement.record();
             let device_id = request.device_id();

@@ -287,9 +287,11 @@ pub enum DeviceVouchRepositoryError {
 ///
 /// **Which refusals are final.** A revoked device registration is permanent.
 /// A revoked per-Profile row lasts until a deliberate re-authorization of
-/// that device for that Profile, which the service performs only with recent
-/// authentication: attaching the Profile from that device, or restoring the
-/// Profile. Issuing never un-revokes anything.
+/// that device for that Profile, and that happens only through a route that
+/// requires recent authentication on that device: attaching the Profile from
+/// it, or restoring the Profile there. A plain attach without recent
+/// authentication does not re-authorize, and nothing re-authorizes as a side
+/// effect of anything else. Issuing never un-revokes anything.
 ///
 /// # The withdrawing writes
 ///
@@ -309,11 +311,13 @@ pub enum DeviceVouchRepositoryError {
 /// - Account erasure: every statement for one of the account's **Profiles**,
 ///   `AccountErased`. A statement for another account's Profile is not the
 ///   erased account's, even on a device registered to both, and is left
-///   alone. Erasure locks and withdraws before deleting anything; the
-///   statements' rows may then go, the withdrawal records stay. **These
-///   withdrawals have no reader today**: nobody can list an erased account's
-///   Profiles until a rebind, and the accountless lookup of withdrawals by
-///   statement id is undecided.
+///   alone. Erasure locks and withdraws before deleting anything (see the
+///   serialization protocol); the statements' rows may then go, the
+///   withdrawal records stay. **These withdrawals have no reader at all**
+///   until the accountless lookup of withdrawals by statement id is decided:
+///   listing never answers a withdrawal decided before the Profile's
+///   *current* attachment was created, so they stay hidden even after the
+///   ProfileId is attached again.
 /// - `withdraw_device_vouches_signed_by`: statements signed by a compromised
 ///   key, `KeyDistrusted` (the compromise runbook).
 ///
@@ -329,33 +333,61 @@ pub enum DeviceVouchRepositoryError {
 /// inserts a live statement for a revoked device that nothing withdraws; or a
 /// deletion reads an empty live set before a commit lands.
 ///
-/// 1. **Both sides lock before they read.** Commit, and every withdrawing
-///    write above, takes its locks before reading registrations, rows or
-///    live statements.
-/// 2. **One lock point and a fixed order.** Lock the Profile's row first,
-///    then the device registration, then the device's per-Profile row if it
-///    exists. The Profile row is the lock point because a missing per-Profile
-///    row (which counts as not revoked) cannot be locked. A write that ends
-///    statements of several Profiles (device revocation, erasure, a
-///    compromised key) locks each Profile in id order, then the
-///    registration(s).
-/// 3. **Erasure** takes these locks and records its withdrawals before it
-///    deletes any row.
-/// 4. **Withdrawals are insert-if-absent** per statement (above).
-/// 5. **A deadlock or serialization failure** answers `Unavailable`, which
-///    the service retries.
+/// - **The Profile row is the one lock point every implementation must
+///   share.**
+/// - **Commit (issuing)** takes a *shared* lock on the Profile row (and may
+///   take a key-share lock on the account) and **nothing else**. It then
+///   reads the session, the device registration, the sign-in link, the
+///   per-Profile row and the live statement without locking them. It must
+///   not take a device-side lock: existing operations lock a device's rows
+///   before a Profile, and would deadlock with it.
+/// - **Every withdrawing write** — device revocation, per-Profile revocation,
+///   the owner's withdraw, Profile deletion, account erasure and the
+///   compromised-key batch — holds an *exclusive* lock on each affected
+///   Profile row **before** it reads which statements to withdraw, and
+///   performs its denial (marking the registration, the per-Profile row or
+///   the Profile) in the same transaction. It may take device-side rows
+///   before the Profile, as the service's other operations do.
+/// - **Why that suffices.** Commit holds the Profile shared and a writer
+///   holds it exclusive, so each sees the other's committed result: either
+///   the commit sees the denial and refuses, or the writer — reading after it
+///   obtained the Profile — sees the committed statement and withdraws it.
+/// - **Device revocation** locks every Profile of the account. **Erasure**
+///   locks the account exclusively, then its registrations and Profiles,
+///   withdraws, deletes the withdrawn statements, then deletes the account.
+///   **The compromised-key batch** reads its candidates without a lock,
+///   locks their Profiles, and withdraws those still live, repeating until a
+///   read finds no candidates; the key must already have stopped signing.
+/// - **A missing per-Profile row counts as not revoked**; it may be created
+///   revoked only under the Profile lock.
+/// - **One live statement per (Profile, device)** is a storage uniqueness
+///   constraint: two commits for one pair are settled by it, and the loser
+///   answers the winner's statement.
+/// - **A statement need not be tied to its device registration by a storage
+///   constraint.** Commit checks the registration under the Profile lock, and
+///   a registration may be deleted only by a write that has first withdrawn
+///   and removed the device's statements.
+/// - **Withdrawals are insert-if-absent** per statement (see Storage).
+/// - **Deadlocks remain possible** between a writer that takes device-side
+///   rows first and one that takes the Profile first. They answer the
+///   retryable `Unavailable`, and the service retries the withdrawing
+///   operations.
 ///
-/// Serializable isolation over the same reads is an acceptable alternative
-/// to 1–2. The hosted tests must cover, on a real database and in both
+/// Serializable isolation over the same reads remains an acceptable
+/// alternative. The hosted tests must cover, on a real database and in both
 /// interleavings: commit against `revoke_device`, against `set_profile_state`
-/// to `Revoked`, against `delete_profile`, and against erasure; and two
-/// concurrent withdrawals of one statement.
+/// to `Revoked`, against `delete_profile`, and against erasure; two
+/// concurrent withdrawals of one statement; and a commit beside an enrollment
+/// step on the same device, which must not deadlock.
 ///
 /// # Listing
 ///
 /// `list_device_vouches` requires a live session and the Profile visible to
 /// the caller. The walk is every live statement (issue time, then statement
-/// id), then every withdrawal (decision time, then withdrawal id), resumed
+/// id), then every withdrawal of the Profile decided since its **current**
+/// attachment was created (decision time, then withdrawal id) — withdrawals
+/// that predate the current attachment, such as an erased account's, are
+/// never answered — resumed
 /// strictly after the cursor's record; a page carries `limit` records in all
 /// (1 to [`MAX_DEVICE_VOUCH_PAGE`], else `InvalidRequest`) and `next` names
 /// the last when more follow. A cursor naming no record of this Profile is
