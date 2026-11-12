@@ -967,6 +967,23 @@ impl RuntimeHandle {
         self.collaborators.set_allow_loopback(allowed);
     }
 
+    /// Replace the endpoints `owner`'s registration treats as known
+    /// collaborators: their sessions take a pool of their own. Applied in
+    /// order with registrations, only while `owner` holds one and only if
+    /// `sequence` is newer than the set it has; cleared when it ends.
+    pub fn set_known_collaborators(
+        &self,
+        owner: u64,
+        sequence: u64,
+        endpoints: Vec<ReplicationEndpointId>,
+    ) {
+        let _ = self.commands.send(Command::KnownCollaborators {
+            owner,
+            sequence,
+            endpoints,
+        });
+    }
+
     /// Whether a collaborator registration is held right now.
     pub fn collaborators_listening(&self) -> bool {
         self.collaborators.is_listening()
@@ -2421,6 +2438,11 @@ enum Command {
         protocol: koru_network_edge::ProtocolToken,
         answer: oneshot::Sender<Result<TransportSession, koru_network_edge::EdgeError>>,
     },
+    KnownCollaborators {
+        owner: u64,
+        sequence: u64,
+        endpoints: Vec<ReplicationEndpointId>,
+    },
     ListenCollaborators {
         owner: u64,
         listening: bool,
@@ -2846,6 +2868,11 @@ async fn run(
                 protocol,
                 answer,
             } => state.open_product_session(target, protocol, answer),
+            Command::KnownCollaborators {
+                owner,
+                sequence,
+                endpoints,
+            } => state.collaborators.set_known(owner, sequence, &endpoints),
             Command::ListenCollaborators {
                 owner,
                 listening,
@@ -3858,7 +3885,12 @@ impl RuntimeState {
             )
             .await
             {
-                Ok(Ok(connection)) if connection.remote_id() == endpoint_id => Ok(connection),
+                Ok(Ok(connection)) if connection.remote_id() == endpoint_id => {
+                    // The Agent's own Cloud dial reached its route's endpoint:
+                    // the window it had before the stranger bound.
+                    collaborator::trust_connection(&connection);
+                    Ok(connection)
+                }
                 Ok(Ok(connection)) => {
                     connection.close(1u32.into(), b"endpoint mismatch");
                     Err("endpoint_mismatch")
@@ -4011,11 +4043,15 @@ impl RuntimeState {
             let _ = answer.send(Err(koru_network_edge::EdgeError::Closed));
             return;
         }
-        // The relays a code may name are this runtime's own: any other relay
-        // in an address is dropped. `None` when relays are off.
+        // The relays a code may name are the ones this runtime itself uses —
+        // its configured list (the channel's compiled relays or the
+        // `KORU_IROH_RELAYS` override), or iroh's default map under the
+        // default provider — and no other. `None` when relays are off.
         let relays = match &self.config.relay_provider {
             RelayProviderConfig::Disabled => None,
-            RelayProviderConfig::DefaultNetwork => Some(Vec::new()),
+            RelayProviderConfig::DefaultNetwork => {
+                Some(iroh::RelayMode::Default.relay_map().urls::<Vec<_>>())
+            }
             RelayProviderConfig::CustomUrls(urls) => Some(
                 urls.iter()
                     .filter_map(|url| url.parse::<iroh::RelayUrl>().ok())
@@ -4178,7 +4214,12 @@ impl RuntimeState {
             }
         };
         let replaced = match decision {
-            Ok(replaced) => replaced,
+            Ok(replaced) => {
+                // An authorized own device, in either direction: the window
+                // it had before the stranger bound.
+                collaborator::trust_connection(&candidate.connection);
+                replaced
+            }
             Err(current) => {
                 tracing::info!(
                     peer_name = peer.display_name.as_deref().unwrap_or("?"),

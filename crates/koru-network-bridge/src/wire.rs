@@ -104,6 +104,7 @@ enum Kind {
     CollaboratorListenReply = 12,
     CollaboratorCredit = 13,
     CollaboratorEnded = 14,
+    CollaboratorKnown = 15,
 }
 
 impl Kind {
@@ -123,6 +124,7 @@ impl Kind {
             12 => Ok(Self::CollaboratorListenReply),
             13 => Ok(Self::CollaboratorCredit),
             14 => Ok(Self::CollaboratorEnded),
+            15 => Ok(Self::CollaboratorKnown),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "unknown bridge frame kind",
@@ -241,7 +243,11 @@ fn register_task(core: &Arc<Core>, task: tokio::task::AbortHandle) {
         task.abort();
     } else {
         let mut tasks = core.tasks.lock().unwrap_or_else(|e| e.into_inner());
-        tasks.retain(|task| !task.is_finished());
+        // Sweep finished tasks only when the list would grow, so a push is
+        // amortized O(1) however many sessions come and go.
+        if tasks.len() == tasks.capacity() {
+            tasks.retain(|task| !task.is_finished());
+        }
         tasks.push(task);
     }
 }
@@ -421,6 +427,17 @@ impl NetworkEgress for Link {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
         collaborator::ended(&self.core, token)
     }
+
+    /// The Store's known set, sent reliably under the Store's own sequence;
+    /// the Agent applies it to this Link's registration.
+    fn set_known_collaborators(
+        &self,
+        _owner: u64,
+        sequence: u64,
+        endpoints: Vec<koru_device::ReplicationEndpointId>,
+    ) {
+        collaborator::send_known(&self.core, sequence, endpoints);
+    }
 }
 
 impl NetworkIngress for Link {
@@ -595,7 +612,8 @@ async fn dispatch(
         Kind::CollaboratorListen
         | Kind::CollaboratorListenReply
         | Kind::CollaboratorCredit
-        | Kind::CollaboratorEnded => {
+        | Kind::CollaboratorEnded
+        | Kind::CollaboratorKnown => {
             collaborator::dispatch(core, egress, frame)?;
         }
         Kind::Open => {

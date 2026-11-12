@@ -21,6 +21,13 @@
 //! same guard `close` takes, so either it registers before the close (and the
 //! close withdraws it) or it never registers.
 //!
+//! **Known endpoints (kind 15).** The gateway sends the Store's set of
+//! endpoints it already knows (members' devices) as a whole, replacing the
+//! previous one, under the Store's own rising sequence; the Agent applies it
+//! to this Link's registration only if the sequence is newer, and its
+//! transport owner clears it when the registration ends. At most
+//! `MAX_KNOWN_ENDPOINTS` ids, which fit one control frame.
+//!
 //! **Flow control (kind 13).** A collaborator session is carried by a
 //! stranger, so it must never be able to hold the shared reader or writer. The
 //! receiving side of a collaborator route keeps a queue of exactly
@@ -55,6 +62,46 @@ struct ListenBody {
 #[serde(deny_unknown_fields)]
 struct EndedBody {
     sequence: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownBody {
+    sequence: u64,
+    endpoints: Vec<koru_device::ReplicationEndpointId>,
+}
+
+/// Gateway side: send the Store's known set. Too many ids, or a body over
+/// the control bound, sends nothing.
+pub(super) fn send_known(
+    core: &Arc<Core>,
+    sequence: u64,
+    endpoints: Vec<koru_device::ReplicationEndpointId>,
+) {
+    if core.side != Side::Gateway
+        || core.closed.load(Ordering::Acquire)
+        || endpoints.len() > koru_network_edge::collaborator::MAX_KNOWN_ENDPOINTS
+    {
+        return;
+    }
+    let Ok(body) = serde_json::to_vec(&KnownBody {
+        sequence,
+        endpoints,
+    }) else {
+        return;
+    };
+    if body.len() > MAX_CONTROL {
+        tracing::warn!("the collaborator known set does not fit a control frame");
+        return;
+    }
+    send_reliably(
+        core,
+        WireFrame {
+            kind: Kind::CollaboratorKnown,
+            session_id: sequence,
+            body,
+        },
+    );
 }
 
 pub(super) struct State {
@@ -203,6 +250,24 @@ pub(super) fn dispatch(
                     false
                 }
             });
+        }
+        (Side::Agent, Kind::CollaboratorKnown) => {
+            let body: KnownBody = serde_json::from_slice(&frame.body)
+                .map_err(|_| "invalid collaborator known body")?;
+            if body.endpoints.len() > koru_network_edge::collaborator::MAX_KNOWN_ENDPOINTS {
+                return Err("collaborator known set too large");
+            }
+            // Under the guard `close` takes, like a registration: a closed
+            // Link's registration is gone and takes no set.
+            let _current = core
+                .current
+                .read()
+                .unwrap_or_else(|error| error.into_inner());
+            if !core.closed.load(Ordering::Acquire)
+                && let Some(egress) = egress
+            {
+                egress.set_known_collaborators(core.link_id, body.sequence, body.endpoints);
+            }
         }
         (_, Kind::CollaboratorCredit) => credit(core, frame)?,
         _ => return Err("wrong collaborator frame direction"),

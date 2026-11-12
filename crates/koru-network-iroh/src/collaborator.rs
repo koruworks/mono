@@ -58,23 +58,46 @@ const SESSION_QUEUE: usize = 2;
 /// How long a newcomer waits for the slot an eviction frees.
 const EVICTION_WAIT: Duration = Duration::from_secs(2);
 
+/// Remote endpoints remembered in back-off at once; the oldest is forgotten
+/// first when more arrive.
+const MAX_BACKOFF_ENTRIES: usize = 1024;
+
 /// Endpoint-wide QUIC limits: incoming bidirectional streams per connection.
 /// Replication opens one stream per request, and a peer has at most one sync
 /// pass, four blob hydrations and the odd announcement, trust delivery or
 /// range read in flight; pairing, enrollment and the collaborator channel use
 /// one. A peer over the limit waits for a stream to finish; nothing fails.
 pub(crate) const MAX_REMOTE_BIDI_STREAMS: u32 = 16;
-/// Per-stream receive window. Holds a whole 1 MiB blob chunk; a 16 MiB
-/// replication frame streams through it under flow control.
-pub(crate) const STREAM_RECEIVE_WINDOW: u32 = 1024 * 1024;
-/// Per-connection receive window: what any one remote can make this endpoint
-/// buffer, a stranger included, across all its streams. About 20 MB/s on a
-/// 100 ms relay path, which own-device sync was measured to need far less of.
+/// Per-stream receive window: the transport's default (1.25 MB), unchanged
+/// from before the collaborator channel, so a 1 MiB blob chunk fits in one
+/// window and every own-device and Cloud stream behaves exactly as before.
+pub(crate) const STREAM_RECEIVE_WINDOW: u32 = 1_250_000;
+/// Per-connection receive window granted at the handshake: what any one
+/// remote, a stranger included, can make this endpoint buffer across all its
+/// streams before anything is known about it. QUIC cannot take back what the
+/// handshake granted, so this is the stranger bound. A connection
+/// authenticated as an own device or the Agent's own Cloud dial is raised to
+/// [`TRUSTED_RECEIVE_WINDOW`] at once ([`trust_connection`]).
 pub(crate) const CONNECTION_RECEIVE_WINDOW: u32 = 2 * 1024 * 1024;
 /// A collaborator connection's own window once it is in the pool: QUIC cannot
 /// take back what the handshake granted, so this bounds what it is given
 /// after that.
 const COLLABORATOR_RECEIVE_WINDOW: u32 = 256 * 1024;
+
+/// What an authenticated own-device or Cloud connection is raised to: the
+/// transport's default before the collaborator channel existed (unlimited).
+pub(crate) fn trusted_receive_window() -> iroh::endpoint::VarInt {
+    iroh::endpoint::VarInt::MAX
+}
+
+/// Raise an authenticated connection's window to what it was before the
+/// stranger bound existed. Called where the existing code has decided the
+/// remote is a trusted own device ([`RuntimeState::establish_connection`],
+/// both directions) or the Agent's own Cloud dial reached its route's
+/// endpoint ([`RuntimeState::connect_cloud`]).
+pub(crate) fn trust_connection(connection: &iroh::endpoint::Connection) {
+    connection.set_receive_window(trusted_receive_window());
+}
 
 /// The endpoint's transport limits, for every protocol on it. No Koru
 /// protocol uses unidirectional streams or QUIC datagrams, so a remote gets
@@ -105,18 +128,29 @@ fn dial_transport() -> iroh::endpoint::QuicTransportConfig {
 /// the deadlines.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
-    /// Incoming sessions alive at once, handshakes included.
+    /// Incoming sessions from strangers alive at once, handshakes included.
     pub(crate) incoming: usize,
     /// Of those, how many may still be in their handshake.
     pub(crate) pending: usize,
+    /// Incoming sessions from endpoints the Store named as known (members'
+    /// devices): a pool of their own, never evicted by strangers.
+    pub(crate) known: usize,
     /// Incoming sessions from one remote endpoint at once.
     pub(crate) per_endpoint: usize,
     /// Sessions this Store dialed, alive or being dialed.
     pub(crate) outgoing: usize,
+    /// Newcomers that may wait at once for a slot their eviction freed.
+    pub(crate) eviction_waiters: usize,
     /// From an incoming connection to its stream and hello.
     pub(crate) handshake: Duration,
     /// From an incoming session's delivery to the Store's admission.
     pub(crate) admission: Duration,
+    /// The youngest a stranger's session may be and still be evicted: the
+    /// window a newcomer always has for the Store to admit it.
+    pub(crate) eviction_age: Duration,
+    /// How long an endpoint whose session was evicted or reset unadmitted is
+    /// refused.
+    pub(crate) backoff: Duration,
     /// From a frame's first byte to its last.
     pub(crate) frame: Duration,
     /// The longest the remote may stay silent.
@@ -134,10 +168,14 @@ impl Default for Limits {
         Self {
             incoming: 16,
             pending: 8,
+            known: 16,
             per_endpoint: 2,
             outgoing: 16,
+            eviction_waiters: 2,
             handshake: Duration::from_secs(10),
             admission: Duration::from_secs(30),
+            eviction_age: Duration::from_secs(10),
+            backoff: Duration::from_secs(60),
             frame: Duration::from_secs(10),
             idle: Duration::from_secs(120),
             write: Duration::from_secs(30),
@@ -167,7 +205,10 @@ pub(crate) struct CollaboratorHub {
     state: Mutex<HubState>,
     incoming: Arc<Semaphore>,
     pending: Arc<Semaphore>,
+    known: Arc<Semaphore>,
     outgoing: Arc<Semaphore>,
+    /// Newcomers currently waiting for a slot an eviction freed.
+    waiters: std::sync::atomic::AtomicUsize,
     /// Bumped whenever a registration ends or a new owner takes over; a
     /// registration's token is the value while it is held.
     epoch: watch::Sender<u64>,
@@ -185,14 +226,23 @@ pub(crate) struct HubState {
     per_endpoint: HashMap<EndpointId, usize>,
     pub(crate) live: HashMap<u64, LiveEntry>,
     next_key: u64,
+    /// The endpoints the Store named as known, and the sequence of that set.
+    known: BTreeSet<EndpointId>,
+    known_sequence: u64,
+    /// Endpoints refused until the instant given.
+    backoff: HashMap<EndpointId, Instant>,
 }
 
 pub(crate) struct LiveEntry {
     pub(crate) connection: iroh::endpoint::Connection,
-    /// Dialed by someone else; only these are evicted or need admission.
+    remote: EndpointId,
+    /// Dialed by someone else; only these need admission.
     incoming: bool,
+    /// In the known pool: never evicted, never backed off.
+    known: bool,
     handshaking: bool,
-    admitted: bool,
+    pub(crate) admitted: bool,
+    since: Instant,
 }
 
 impl CollaboratorHub {
@@ -202,7 +252,9 @@ impl CollaboratorHub {
             state: Mutex::new(HubState::default()),
             incoming: Arc::new(Semaphore::new(limits.incoming)),
             pending: Arc::new(Semaphore::new(limits.pending)),
+            known: Arc::new(Semaphore::new(limits.known)),
             outgoing: Arc::new(Semaphore::new(limits.outgoing)),
+            waiters: std::sync::atomic::AtomicUsize::new(0),
             epoch: watch::channel(0).0,
             relays_off: std::sync::atomic::AtomicBool::new(false),
             allow_loopback: std::sync::atomic::AtomicBool::new(true),
@@ -217,7 +269,10 @@ impl CollaboratorHub {
         self.state().owner.is_some()
     }
 
-    fn end_registration(&self) {
+    /// A registration ended: its known set goes with it.
+    fn end_registration(&self, state: &mut HubState) {
+        state.known.clear();
+        state.known_sequence = 0;
         self.epoch
             .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
@@ -234,17 +289,17 @@ impl CollaboratorHub {
                 match state.owner.replace(owner) {
                     Some(previous) if previous == owner => Vec::new(),
                     Some(_) => {
-                        self.end_registration();
+                        self.end_registration(&mut state);
                         drain(&mut state)
                     }
                     None => {
-                        self.end_registration();
+                        self.end_registration(&mut state);
                         Vec::new()
                     }
                 }
             } else if state.owner == Some(owner) {
                 state.owner = None;
-                self.end_registration();
+                self.end_registration(&mut state);
                 drain(&mut state)
             } else {
                 Vec::new()
@@ -254,6 +309,24 @@ impl CollaboratorHub {
             connection.close(0u32.into(), b"collaborator registration withdrawn");
         }
         *self.epoch.borrow()
+    }
+
+    /// Replace the known set of `owner`'s registration, if `owner` holds it
+    /// and `sequence` is newer than the set it has. Sessions already in a
+    /// pool stay where they are.
+    pub(crate) fn set_known(&self, owner: u64, sequence: u64, endpoints: &[ReplicationEndpointId]) {
+        if endpoints.len() > koru_network_edge::collaborator::MAX_KNOWN_ENDPOINTS {
+            return;
+        }
+        let mut state = self.state();
+        if state.owner != Some(owner) || sequence <= state.known_sequence {
+            return;
+        }
+        state.known_sequence = sequence;
+        state.known = endpoints
+            .iter()
+            .filter_map(|endpoint| EndpointId::from_bytes(endpoint.as_bytes()).ok())
+            .collect();
     }
 
     /// Resolves once `owner`'s registration `token` is no longer held.
@@ -279,8 +352,9 @@ impl CollaboratorHub {
         let closing = {
             let mut state = self.state();
             if state.owner.take().is_some() {
-                self.end_registration();
+                self.end_registration(&mut state);
             }
+            state.backoff.clear();
             drain(&mut state)
         };
         for connection in closing {
@@ -321,7 +395,8 @@ impl CollaboratorHub {
         self.state().live.len()
     }
 
-    /// Permits currently free, for tests that nothing leaked.
+    /// Permits currently free (strangers, of which in handshake, outgoing),
+    /// for tests that nothing leaked.
     #[cfg(test)]
     pub(crate) fn free_permits(&self) -> (usize, usize, usize) {
         (
@@ -331,29 +406,96 @@ impl CollaboratorHub {
         )
     }
 
-    /// Close the oldest incoming session that is not admitted (only those
-    /// still in their handshake, when `handshaking`). Its task gives its
-    /// slots back as it ends. False when there is none: every slot is held by
-    /// a session the Store admitted, and those are never evicted.
-    fn evict_oldest(&self, handshaking: bool) -> bool {
-        let victim = self
-            .state()
+    /// Free permits in the known pool, for tests.
+    #[cfg(test)]
+    pub(crate) fn free_known(&self) -> usize {
+        self.known.available_permits()
+    }
+
+    /// Put a stranger endpoint in back-off: refused for the back-off period,
+    /// and its sessions the Store has not admitted end now. Admitted sessions
+    /// and the known pool are never touched.
+    fn back_off(
+        &self,
+        state: &mut HubState,
+        remote: EndpointId,
+    ) -> Vec<iroh::endpoint::Connection> {
+        let now = Instant::now();
+        state.backoff.retain(|_, until| *until > now);
+        if state.backoff.len() >= MAX_BACKOFF_ENTRIES
+            && let Some(soonest) = state
+                .backoff
+                .iter()
+                .min_by_key(|(_, until)| **until)
+                .map(|(endpoint, _)| *endpoint)
+        {
+            state.backoff.remove(&soonest);
+        }
+        state.backoff.insert(remote, now + self.limits.backoff);
+        state
             .live
-            .iter()
-            .filter(|(_, entry)| {
-                entry.incoming && !entry.admitted && (!handshaking || entry.handshaking)
+            .values()
+            .filter(|entry| {
+                entry.remote == remote && entry.incoming && !entry.known && !entry.admitted
             })
-            .min_by_key(|(key, _)| **key)
-            .map(|(_, entry)| entry.connection.clone());
-        match victim {
-            Some(connection) => {
-                connection.close(1u32.into(), b"collaborator session evicted");
-                true
-            }
-            None => false,
+            .map(|entry| entry.connection.clone())
+            .collect()
+    }
+
+    fn backing_off(&self, state: &HubState, remote: &EndpointId) -> bool {
+        state
+            .backoff
+            .get(remote)
+            .is_some_and(|until| *until > Instant::now())
+    }
+
+    /// A stranger's session was reset at its admission deadline.
+    fn unadmitted(&self, remote: EndpointId) {
+        let closing = {
+            let mut state = self.state();
+            self.back_off(&mut state, remote)
+        };
+        for connection in closing {
+            connection.close(1u32.into(), b"collaborator endpoint backing off");
         }
     }
 
+    /// Close the oldest stranger session that is not admitted and at least
+    /// the eviction age old (only those still in their handshake, when
+    /// `handshaking`), and put its endpoint in back-off. Its task gives its
+    /// slots back as it ends. False when there is none: admitted sessions,
+    /// known members and sessions younger than the eviction age are never
+    /// evicted.
+    fn evict_oldest(&self, handshaking: bool) -> bool {
+        let closing = {
+            let mut state = self.state();
+            let now = Instant::now();
+            let victim = state
+                .live
+                .values()
+                .filter(|entry| {
+                    entry.incoming
+                        && !entry.known
+                        && !entry.admitted
+                        && (!handshaking || entry.handshaking)
+                        && now.duration_since(entry.since) >= self.limits.eviction_age
+                })
+                .min_by_key(|entry| entry.since)
+                .map(|entry| entry.remote);
+            match victim {
+                Some(remote) => self.back_off(&mut state, remote),
+                None => return false,
+            }
+        };
+        for connection in closing {
+            connection.close(1u32.into(), b"collaborator session evicted");
+        }
+        true
+    }
+
+    /// A stranger's slot: at once if one is free; otherwise by evicting, and
+    /// only while fewer than [`Limits::eviction_waiters`] newcomers already
+    /// wait for theirs, so waiting newcomers are counted too.
     async fn slot(
         &self,
         semaphore: &Arc<Semaphore>,
@@ -362,7 +504,9 @@ impl CollaboratorHub {
         if let Ok(permit) = Arc::clone(semaphore).try_acquire_owned() {
             return Ok(permit);
         }
-        if !self.evict_oldest(handshaking) {
+        let waiting = self.waiters.fetch_add(1, Ordering::AcqRel);
+        let _waiter = Waiter(&self.waiters);
+        if waiting >= self.limits.eviction_waiters || !self.evict_oldest(handshaking) {
             return Err(b"collaborator capacity");
         }
         tokio::time::timeout(EVICTION_WAIT, Arc::clone(semaphore).acquire_owned())
@@ -372,17 +516,23 @@ impl CollaboratorHub {
             .ok_or(b"collaborator capacity".as_slice())
     }
 
-    /// Admit one incoming connection into the pool, or say why not. A full
-    /// pool makes room by evicting the oldest session that is not admitted.
+    /// Admit one incoming connection into a pool, or say why not. A known
+    /// endpoint takes the known pool, which nobody is evicted from; a
+    /// stranger takes the stranger pool, which makes room by evicting its
+    /// oldest unadmitted session past the eviction age.
     async fn admit_incoming(
         self: &Arc<Self>,
         connection: &iroh::endpoint::Connection,
     ) -> Result<Live, &'static [u8]> {
         let remote = connection.remote_id();
-        let mut live = {
+        let (known, mut live) = {
             let mut state = self.state();
             if state.owner.is_none() {
                 return Err(b"collaborators not accepted");
+            }
+            let known = state.known.contains(&remote);
+            if !known && self.backing_off(&state, &remote) {
+                return Err(b"collaborator endpoint backing off");
             }
             let count = state.per_endpoint.get(&remote).copied().unwrap_or(0);
             if count >= self.limits.per_endpoint {
@@ -390,21 +540,36 @@ impl CollaboratorHub {
             }
             state.per_endpoint.insert(remote, count + 1);
             // From here the guard gives the endpoint's share back on any exit.
-            Live {
-                hub: Arc::clone(self),
-                key: None,
-                remote: Some(remote),
-                permit: None,
-                pending: None,
-            }
+            (
+                known,
+                Live {
+                    hub: Arc::clone(self),
+                    key: None,
+                    remote: Some(remote),
+                    known,
+                    permit: None,
+                    pending: None,
+                },
+            )
         };
-        live.permit = Some(self.slot(&self.incoming, false).await?);
-        live.pending = Some(self.slot(&self.pending, true).await?);
+        if known {
+            live.permit = Some(
+                Arc::clone(&self.known)
+                    .try_acquire_owned()
+                    .map_err(|_| b"collaborator member capacity".as_slice())?,
+            );
+        } else {
+            live.permit = Some(self.slot(&self.incoming, false).await?);
+            live.pending = Some(self.slot(&self.pending, true).await?);
+        }
         let mut state = self.state();
         if state.owner.is_none() {
             return Err(b"collaborators not accepted");
         }
-        live.key = Some(insert(&mut state, connection, true));
+        if !known && self.backing_off(&state, &remote) {
+            return Err(b"collaborator endpoint backing off");
+        }
+        live.key = Some(insert(&mut state, connection, true, known));
         Ok(live)
     }
 
@@ -424,27 +589,45 @@ impl CollaboratorHub {
     ) -> Option<Live> {
         let mut state = self.state();
         state.owner?;
-        let key = insert(&mut state, connection, false);
+        let key = insert(&mut state, connection, false, false);
         Some(Live {
             hub: Arc::clone(self),
             key: Some(key),
             remote: None,
+            known: false,
             permit: Some(permit),
             pending: None,
         })
     }
 }
 
-fn insert(state: &mut HubState, connection: &iroh::endpoint::Connection, incoming: bool) -> u64 {
+/// Counts one newcomer waiting for an evicted slot, for as long as it waits.
+struct Waiter<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for Waiter<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn insert(
+    state: &mut HubState,
+    connection: &iroh::endpoint::Connection,
+    incoming: bool,
+    known: bool,
+) -> u64 {
     state.next_key = state.next_key.wrapping_add(1);
     let key = state.next_key;
     state.live.insert(
         key,
         LiveEntry {
             connection: connection.clone(),
+            remote: connection.remote_id(),
             incoming,
+            known,
             handshaking: incoming,
             admitted: !incoming,
+            since: Instant::now(),
         },
     );
     key
@@ -464,6 +647,7 @@ struct Live {
     hub: Arc<CollaboratorHub>,
     key: Option<u64>,
     remote: Option<EndpointId>,
+    known: bool,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     pending: Option<tokio::sync::OwnedSemaphorePermit>,
 }
@@ -483,6 +667,14 @@ impl Live {
             && let Some(entry) = self.hub.state().live.get_mut(&key)
         {
             entry.admitted = true;
+        }
+    }
+
+    /// Reset at the admission deadline: a stranger's endpoint backs off; a
+    /// known member's does not.
+    fn not_admitted(&self) {
+        if let (Some(remote), false) = (self.remote, self.known) {
+            self.hub.unadmitted(remote);
         }
     }
 }
@@ -646,7 +838,7 @@ pub(crate) fn dial_target(
         && address
             .direct_addresses
             .iter()
-            .any(|direct| direct.ip().is_loopback())
+            .any(koru_network_edge::collaborator::is_loopback)
     {
         return Err("loopback_refused");
     }
@@ -793,7 +985,7 @@ async fn run_session(
             .map(|(deadline, _)| deadline)
             .unwrap_or_else(tokio::time::Instant::now),
     );
-    let receive = receive_loop(&mut recv, to_local, limits);
+    let receive = receive_loop(&mut recv, to_local, control.clone(), limits);
     let transmit = send_loop(&mut send, from_local, limits, admit);
     tokio::pin!(receive, transmit, deadline);
     let mut admitted = admission.is_none();
@@ -817,7 +1009,12 @@ async fn run_session(
                     }
                 }
             }
-            () = &mut deadline, if !admitted => break b"collaborator session not admitted",
+            () = &mut deadline, if !admitted => {
+                if let Some((_, live)) = admission {
+                    live.not_admitted();
+                }
+                break b"collaborator session not admitted";
+            }
             extra = extra_stream(connection) => {
                 break if extra {
                     b"unexpected collaborator stream"
@@ -841,8 +1038,15 @@ async fn run_session(
 async fn receive_loop(
     recv: &mut iroh::endpoint::RecvStream,
     to_local: koru_network_edge::ByteSender,
+    control: koru_network_edge::SessionControl,
     limits: Limits,
 ) -> Ended {
+    // The reset goes in before this future ends and drops `to_local`, so the
+    // local side can never see the stream close without the error.
+    let cut = |reason: &'static [u8]| {
+        control.reset(1);
+        Ended::Cut(reason)
+    };
     loop {
         let mut header = [0u8; FRAME_HEADER_BYTES];
         let first = tokio::select! {
@@ -854,9 +1058,9 @@ async fn receive_loop(
             first = tokio::time::timeout(limits.idle, recv.read_exact(&mut header[..1])) => first,
         };
         match first {
-            Err(_) => return Ended::Cut(b"collaborator session idle"),
+            Err(_) => return cut(b"collaborator session idle"),
             Ok(Err(iroh::endpoint::ReadExactError::FinishedEarly(0))) => return Ended::Clean,
-            Ok(Err(_)) => return Ended::Cut(b"collaborator stream failed"),
+            Ok(Err(_)) => return cut(b"collaborator stream failed"),
             Ok(Ok(())) => {}
         }
         let frame = tokio::time::timeout(limits.frame, async {
@@ -879,8 +1083,8 @@ async fn receive_loop(
         })
         .await;
         let frame = match frame {
-            Err(_) => return Ended::Cut(b"collaborator frame too slow"),
-            Ok(Err(reason)) => return Ended::Cut(reason),
+            Err(_) => return cut(b"collaborator frame too slow"),
+            Ok(Err(reason)) => return cut(reason),
             Ok(Ok(frame)) => frame,
         };
         // Waiting here is the local side being slow: nothing more is read,

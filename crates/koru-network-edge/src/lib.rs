@@ -283,6 +283,19 @@ pub trait NetworkEgress: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
         Box::pin(std::future::pending())
     }
+
+    /// Replace the endpoints `owner`'s registration treats as known
+    /// collaborators (members' devices): their sessions take a pool of their
+    /// own. Applied only while `owner` holds the registration and only if
+    /// `sequence` is newer than the last set applied; cleared when the
+    /// registration ends. Taken when called. The default ignores it.
+    fn set_known_collaborators(
+        &self,
+        _owner: u64,
+        _sequence: u64,
+        _endpoints: Vec<ReplicationEndpointId>,
+    ) {
+    }
 }
 
 /// One bounded, ordered byte direction. Dropping the sender half-closes it;

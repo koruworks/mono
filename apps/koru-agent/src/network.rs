@@ -91,7 +91,12 @@ impl AgentNetwork {
                 );
                 // A collaborator address naming this machine is for two
                 // roots on one machine, a development setup: internal builds
-                // allow it, published ones refuse it.
+                // allow it, published ones refuse it. "Internal" is decided
+                // at compile time by `KORU_RELEASE_CHANNEL` (koru-channel's
+                // `build_info`): "internal" or "dev" — or the variable unset,
+                // as in every local cargo build — allow loopback; "nightly",
+                // "beta" and anything else refuse it. A release build that
+                // forgot to set it would therefore allow loopback.
                 edge.set_collaborator_loopback(
                     koru_channel::ReleaseChannel::this_build_is_internal(),
                 );
@@ -283,6 +288,17 @@ impl NetworkEgress for IrohEgress {
         token: u64,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
         Box::pin(self.0.collaborator_registration_ended(owner, token))
+    }
+
+    /// The Store's known collaborators, as the bridge Link forwards them for
+    /// its own registration.
+    fn set_known_collaborators(
+        &self,
+        owner: u64,
+        sequence: u64,
+        endpoints: Vec<koru_device::ReplicationEndpointId>,
+    ) {
+        self.0.set_known_collaborators(owner, sequence, endpoints);
     }
 }
 

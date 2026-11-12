@@ -189,6 +189,59 @@ fn an_address_refuses_credentials_and_undialable_addresses() {
     assert_eq!(check(None, &["255.255.255.255:4433"]), refused);
 }
 
+/// G1: every rule is judged on the canonical address, so the IPv4-mapped
+/// IPv6 spellings and the other equivalent forms cannot slip past one.
+#[test]
+fn equivalent_spellings_of_refused_addresses_are_refused_too() {
+    let check = |direct: &str| {
+        CollaboratorAddress {
+            endpoint_id: endpoint(),
+            relay_url: None,
+            direct_addresses: vec![direct.parse().unwrap()],
+        }
+        .validate()
+    };
+    let refused = Err(CollaboratorError::InvalidAddress);
+    for spelled in [
+        // IPv4-mapped IPv6.
+        "[::ffff:0.0.0.0]:4433",
+        "[::ffff:224.0.0.1]:4433",
+        "[::ffff:255.255.255.255]:4433",
+        "[::ffff:0:0]:4433",
+        "[::ffff:e000:1]:4433",
+        // The deprecated IPv4-compatible form.
+        "[::127.0.0.1]:4433",
+        "[::1.2.3.4]:4433",
+        // This network, beyond 0.0.0.0 itself.
+        "0.1.2.3:4433",
+        "[::ffff:0.1.2.3]:4433",
+        // Port 0 under any spelling.
+        "[::ffff:192.0.2.1]:0",
+    ] {
+        assert_eq!(check(spelled), refused, "{spelled} must be refused");
+    }
+    assert_eq!(check("[::ffff:192.0.2.1]:4433"), Ok(()));
+    assert_eq!(check("[2001:db8::1]:4433"), Ok(()));
+}
+
+/// G1: loopback is recognised in every spelling, for the transport owner's
+/// published-build gate.
+#[test]
+fn loopback_is_recognised_in_every_spelling() {
+    for spelled in [
+        "127.0.0.1:1",
+        "127.255.0.9:1",
+        "[::1]:1",
+        "[::ffff:127.0.0.1]:1",
+        "[::ffff:7f00:1]:1",
+    ] {
+        assert!(is_loopback(&spelled.parse().unwrap()), "{spelled}");
+    }
+    for spelled in ["192.0.2.1:1", "[::ffff:192.0.2.1]:1", "[2001:db8::1]:1"] {
+        assert!(!is_loopback(&spelled.parse().unwrap()), "{spelled}");
+    }
+}
+
 /// Records every registration and answers opens with whatever principal the
 /// test chose, keeping the far halves alive.
 struct FakeEgress {
@@ -198,6 +251,7 @@ struct FakeEgress {
     held: Mutex<Vec<TransportSession>>,
     /// Flipping this ends every registration the fake confirmed.
     lost: tokio::sync::watch::Sender<bool>,
+    known: Mutex<Vec<(u64, Vec<ReplicationEndpointId>)>>,
 }
 
 impl Default for FakeEgress {
@@ -208,6 +262,7 @@ impl Default for FakeEgress {
             answer_with: Mutex::default(),
             held: Mutex::default(),
             lost: tokio::sync::watch::channel(false).0,
+            known: Mutex::default(),
         }
     }
 }
@@ -259,6 +314,47 @@ impl NetworkEgress for FakeEgress {
             let _ = lost.wait_for(|lost| *lost).await;
         })
     }
+
+    fn set_known_collaborators(
+        &self,
+        _owner: u64,
+        sequence: u64,
+        endpoints: Vec<ReplicationEndpointId>,
+    ) {
+        self.known.lock().unwrap().push((sequence, endpoints));
+    }
+}
+
+/// G2: the known set is sent under a rising sequence, again whenever a
+/// listener registers, and is bounded and deduplicated.
+#[tokio::test]
+async fn the_known_set_is_sent_with_rising_sequences_and_again_on_every_registration() {
+    let egress = Arc::new(FakeEgress::default());
+    let port = EdgeCollaboratorPort::new(egress.clone());
+    let a = endpoint();
+    let b = endpoint();
+    // Before any listener the set is only kept.
+    port.set_known_endpoints(vec![a, b, a]).unwrap();
+    assert!(egress.known.lock().unwrap().is_empty());
+
+    let listener = port.listen().await.unwrap();
+    port.set_known_endpoints(vec![b]).unwrap();
+    drop(listener);
+    let _again = port.listen().await.unwrap();
+    let known = egress.known.lock().unwrap().clone();
+    let mut expected_first = vec![a, b];
+    expected_first.sort();
+    assert_eq!(known.len(), 3, "{known:?}");
+    assert_eq!(known[0].1, expected_first);
+    assert_eq!(known[1].1, vec![b]);
+    assert_eq!(known[2].1, vec![b], "a new registration gets the set again");
+    assert!(known.windows(2).all(|pair| pair[0].0 < pair[1].0));
+
+    let too_many: Vec<_> = (0..=MAX_KNOWN_ENDPOINTS).map(|_| endpoint()).collect();
+    assert_eq!(
+        port.set_known_endpoints(too_many),
+        Err(CollaboratorError::InvalidAddress)
+    );
 }
 
 fn incoming(remote: ReplicationEndpointId) -> (TransportSession, TransportSession) {

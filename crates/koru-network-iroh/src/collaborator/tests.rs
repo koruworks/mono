@@ -111,10 +111,14 @@ fn short_limits() -> Limits {
     Limits {
         incoming: 4,
         pending: 2,
+        known: 2,
         per_endpoint: 1,
         outgoing: 4,
+        eviction_waiters: 2,
         handshake: Duration::from_millis(1500),
         admission: Duration::from_secs(30),
+        eviction_age: Duration::from_millis(1500),
+        backoff: Duration::from_secs(30),
         frame: Duration::from_secs(1),
         idle: Duration::from_secs(4),
         write: Duration::from_secs(3),
@@ -852,6 +856,18 @@ async fn a_full_pool_evicts_the_oldest_unadmitted_session_and_never_an_admitted_
     }
     assert_eq!(b.runtime.collaborators.live(), limits.incoming);
 
+    // A pool of sessions younger than the eviction age refuses a newcomer:
+    // each of them still has its window for the Store to admit it.
+    let early = stranger().await;
+    if let Ok(connection) = early.connect(b_addr.clone(), COLLABORATOR_ALPN_V1).await {
+        assert!(
+            closed_within(&connection, WAIT).await,
+            "a newcomer evicted a session younger than the eviction age"
+        );
+    }
+    assert!(first.close_reason().is_none());
+    tokio::time::sleep(limits.eviction_age).await;
+
     // A newcomer evicts the oldest unadmitted one: the first.
     let newcomer = stranger().await;
     let (newcomer_connection, _s, _r) = stranger_session(&newcomer, b_addr.clone()).await;
@@ -1145,12 +1161,15 @@ async fn shutdown_ends_every_collaborator_session() {
     );
 
     a.runtime.clear();
-    for session in outgoing.iter_mut().chain(incoming_at_a.iter_mut()) {
+    for (index, session) in outgoing
+        .iter_mut()
+        .chain(incoming_at_a.iter_mut())
+        .enumerate()
+    {
+        let seen = tokio::time::timeout(WAIT, session.recv_frame()).await;
         assert!(
-            tokio::time::timeout(WAIT, session.recv_frame())
-                .await
-                .unwrap()
-                .is_err()
+            matches!(seen, Ok(Err(_))),
+            "session {index} did not end with an error: {seen:?}"
         );
     }
     slots_back(&a.runtime, Limits::default()).await;
@@ -1585,4 +1604,541 @@ async fn an_abandoned_open_stops_dialing() {
     slots_back(&a.runtime, limits).await;
     assert!(started.elapsed() < Duration::from_secs(5));
     a.runtime.clear();
+}
+
+/// G1 (review attack, renamed): the IPv4-mapped spelling of 127.0.0.1 is
+/// loopback too, so a runtime that refuses loopback refuses it before a
+/// packet is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mapped_loopback_address_is_refused_where_loopback_is_refused() {
+    let a = Node::start(Limits {
+        dial: Duration::from_secs(3),
+        open: Duration::from_secs(5),
+        ..Limits::default()
+    })
+    .await;
+    a.listen().await;
+    a.runtime.set_collaborator_loopback(false);
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = udp.local_addr().unwrap().port();
+    let mapped: std::net::SocketAddr = format!("[::ffff:127.0.0.1]:{port}").parse().unwrap();
+    let mut address = CollaboratorAddress::new(ReplicationEndpointSecret::generate().endpoint_id());
+    address.direct_addresses = vec![mapped];
+    let accepted_by_gate = dial_target(&address, None, false).is_ok();
+    let runtime = a.runtime.clone();
+    let dial = tokio::spawn(async move {
+        runtime
+            .open_product_session(
+                koru_network_edge::NetworkTarget::Collaborator { address },
+                collaborator_protocol(),
+            )
+            .await
+    });
+    let mut datagram = [0u8; 1500];
+    let hit = tokio::time::timeout(Duration::from_secs(3), udp.recv_from(&mut datagram))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|(len, from)| (len, from));
+    let _ = dial.await;
+    assert!(
+        !accepted_by_gate && hit.is_none(),
+        "a published build dialed ::ffff:127.0.0.1 (gate accepted={accepted_by_gate}, \
+         datagram={hit:?})"
+    );
+    a.runtime.clear();
+}
+
+/// G1 (review attack, renamed): the IPv4-mapped spellings of unspecified,
+/// multicast, broadcast and loopback addresses are refused at the Agent.
+#[test]
+fn mapped_special_addresses_are_refused_at_the_agent() {
+    let mut passed = Vec::new();
+    for spelled in [
+        "[::ffff:0.0.0.0]:4433",
+        "[::ffff:224.0.0.1]:4433",
+        "[::ffff:255.255.255.255]:4433",
+        "[::ffff:127.0.0.1]:4433",
+        "[::127.0.0.1]:4433",
+    ] {
+        let mut address =
+            CollaboratorAddress::new(ReplicationEndpointSecret::generate().endpoint_id());
+        address.direct_addresses = vec![spelled.parse().unwrap()];
+        if dial_target(&address, None, false).is_ok() {
+            passed.push(spelled);
+        }
+    }
+    assert!(
+        passed.is_empty(),
+        "published-build rules let these through: {passed:?}"
+    );
+}
+
+/// G1 (review test, renamed): a relay outside the configured relays, without
+/// credentials, is never contacted through the runtime.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unconfigured_relay_is_never_contacted() {
+    let relay = koru_relay_test_support::TestRelayServer::start()
+        .await
+        .expect("in-memory relay starts");
+    let node = Node::start_with(
+        IrohNetworkConfig {
+            relay_provider: RelayProviderConfig::CustomUrls(vec![relay.url().to_string()]),
+            address_lookup: AddressLookupConfig::Disabled,
+            direct_paths: DirectPathPolicy::Prefer,
+        },
+        Limits {
+            dial: Duration::from_secs(3),
+            open: Duration::from_secs(5),
+            ..Limits::default()
+        },
+    )
+    .await;
+    node.listen().await;
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp_port = tcp.local_addr().unwrap().port();
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut address = CollaboratorAddress::new(ReplicationEndpointSecret::generate().endpoint_id());
+    address.relay_url = Some(format!("http://127.0.0.1:{tcp_port}/"));
+    address.direct_addresses = vec![udp.local_addr().unwrap()];
+    assert!(address.validate().is_ok());
+    let runtime = node.runtime.clone();
+    let dial = tokio::spawn(async move {
+        runtime
+            .open_product_session(
+                koru_network_edge::NetworkTarget::Collaborator { address },
+                collaborator_protocol(),
+            )
+            .await
+    });
+    let tcp_hit = tokio::time::timeout(Duration::from_secs(4), tcp.accept())
+        .await
+        .is_ok();
+    let _ = dial.await;
+    assert!(!tcp_hit, "the unconfigured relay was contacted");
+    node.runtime.clear();
+    relay.shutdown().await.expect("relay shuts down");
+}
+
+/// G1: under the default relay provider, the relays that count as configured
+/// are iroh's default map — the ones the runtime itself would use.
+#[test]
+fn the_default_provider_counts_its_own_relays_as_configured() {
+    let defaults: Vec<iroh::RelayUrl> = iroh::RelayMode::Default.relay_map().urls();
+    let first = defaults.first().expect("iroh has default relays").clone();
+    let mut address = CollaboratorAddress::new(ReplicationEndpointSecret::generate().endpoint_id());
+    address.relay_url = Some(first.to_string());
+    let (_, target) = dial_target(&address, Some(&defaults), true).unwrap();
+    assert_eq!(target.relay_urls().collect::<Vec<_>>(), vec![&first]);
+}
+
+/// G2 (review attack, renamed): a few reused endpoint ids reconnecting every
+/// 100 ms cannot keep an honest newcomer out. Sessions younger than the
+/// eviction age are never evicted, so the newcomer has that long for the
+/// Store to admit it, and an endpoint whose session is evicted backs off,
+/// taking its other unadmitted sessions with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn eviction_churn_does_not_deny_an_honest_newcomer() {
+    let limits = Limits {
+        incoming: 4,
+        pending: 2,
+        per_endpoint: 2,
+        handshake: Duration::from_secs(3),
+        admission: Duration::from_secs(30),
+        ..short_limits()
+    };
+    let b = Node::start(limits).await;
+    b.listen().await;
+    let b_addr = node_addr(&b);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut churners = Vec::new();
+    for _ in 0..4 {
+        let endpoint = stranger().await;
+        let to = b_addr.clone();
+        let stop = Arc::clone(&stop);
+        let attempts = Arc::clone(&attempts);
+        churners.push(tokio::spawn(async move {
+            let mut held = Vec::new();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if let Ok(Ok(connection)) = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    endpoint.connect(to.clone(), COLLABORATOR_ALPN_V1),
+                )
+                .await
+                    && let Ok((mut send, recv)) = connection.open_bi().await
+                {
+                    let _ = send.write_all(&HELLO).await;
+                    held.push((connection, send, recv));
+                }
+                held.retain(|(connection, _, _)| connection.close_reason().is_none());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            drop(held);
+            endpoint
+        }));
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let honest = stranger().await;
+    let honest_id = ReplicationEndpointId::from_bytes(*honest.id().as_bytes());
+    let (connection, _send, _recv) = stranger_session(&honest, b_addr.clone()).await;
+    let found = tokio::time::timeout(WAIT, async {
+        loop {
+            {
+                let mut sessions = b.ingress.sessions.lock().unwrap();
+                if let Some(index) = sessions.iter().position(|s| remote_of(s) == honest_id) {
+                    return sessions.remove(index);
+                }
+            }
+            if connection.close_reason().is_some() {
+                return futures_never().await;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let outcome = match found {
+        Ok(session) => {
+            let session = CollaboratorSession::from_transport(session).unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let admit = session.admit().await;
+            let survived = !closed_within(&connection, Duration::from_secs(2)).await;
+            drop(session);
+            format!("delivered; admit={admit:?} survived={survived}")
+        }
+        Err(_) => "never delivered".to_owned(),
+    };
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    eprintln!(
+        "eviction churn: attempts={} honest: {outcome}; close_reason={:?}",
+        attempts.load(std::sync::atomic::Ordering::Relaxed),
+        connection.close_reason()
+    );
+    assert!(
+        outcome.ends_with("survived=true"),
+        "four reused endpoint ids kept the honest newcomer out: {outcome}"
+    );
+    for churner in churners {
+        churner.abort();
+    }
+    b.runtime.clear();
+}
+
+/// Never resolves; the surrounding timeout decides.
+async fn futures_never<T>() -> T {
+    std::future::pending().await
+}
+
+/// G3 (review attack, renamed): newcomers waiting for an evicted slot are
+/// counted. With one evictable session and many newcomers at once, at most
+/// the waiter cap waits; the rest are refused at once, and what the open
+/// connections hold stays within the pool's budget.
+#[tokio::test(flavor = "multi_thread")]
+async fn newcomers_waiting_for_an_evicted_slot_stay_within_the_caps() {
+    let limits = Limits {
+        incoming: 4,
+        pending: 2,
+        per_endpoint: 1,
+        handshake: Duration::from_secs(5),
+        admission: Duration::from_secs(30),
+        ..short_limits()
+    };
+    let b = Node::start(limits).await;
+    b.listen().await;
+    let b_addr = node_addr(&b);
+    // Three admitted members and one unadmitted session past the eviction
+    // age: every newcomer would evict that same one.
+    let mut fillers = Vec::new();
+    let mut members = Vec::new();
+    for index in 0..limits.incoming {
+        let endpoint = stranger().await;
+        let opened = stranger_session(&endpoint, b_addr.clone()).await;
+        let session = CollaboratorSession::from_transport(b.ingress.next().await).unwrap();
+        if index > 0 {
+            session.admit().await.unwrap();
+        }
+        members.push(session);
+        fillers.push((endpoint, opened));
+    }
+    eventually(|| {
+        b.runtime
+            .collaborators
+            .state()
+            .live
+            .values()
+            .filter(|entry| entry.admitted)
+            .count()
+            == limits.incoming - 1
+    })
+    .await;
+    tokio::time::sleep(limits.eviction_age).await;
+    const WAITERS: usize = 40;
+    let mut endpoints = Vec::new();
+    for _ in 0..WAITERS {
+        endpoints.push(stranger().await);
+    }
+    let mut connections = Vec::new();
+    let mut tasks = Vec::new();
+    let connecting: Vec<_> = endpoints
+        .iter()
+        .map(|endpoint| {
+            let endpoint = endpoint.clone();
+            let to = b_addr.clone();
+            async move { endpoint.connect(to, COLLABORATOR_ALPN_V1).await }
+        })
+        .collect();
+    for connected in join_all(connecting).await {
+        let Ok(connection) = connected else { continue };
+        // One stream: a valid hello and 1 MiB of valid frames, so the one
+        // that wins a slot holds it (the Store does not read).
+        let connection_for_task = connection.clone();
+        tasks.push(tokio::spawn(async move {
+            let (mut send, recv) = connection_for_task.open_bi().await.ok()?;
+            send.write_all(&HELLO).await.ok()?;
+            let frame = encode_frame(&vec![7u8; 64 * 1024 - 8]).unwrap();
+            for _ in 0..16 {
+                send.write_all(&frame).await.ok()?;
+            }
+            Some((send, recv))
+        }));
+        connections.push(connection);
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let open: Vec<_> = connections
+        .iter()
+        .filter(|connection| connection.close_reason().is_none())
+        .collect();
+    let in_pool = b.runtime.collaborators.live();
+    let sent: u64 = open
+        .iter()
+        .map(|connection| connection.stats().udp_tx.bytes)
+        .sum();
+    eprintln!(
+        "eviction waiters: connected={} still_open={} in_pool={in_pool} bytes_sent_by_open={sent}",
+        connections.len(),
+        open.len()
+    );
+    assert!(
+        open.len() <= limits.eviction_waiters + 1,
+        "{} newcomers were left open against one evictable slot",
+        open.len()
+    );
+    // The per-stranger worst case is about 2.7 MiB; the pool is 4.
+    let budget = (limits.incoming as u64) * 2_831_155;
+    assert!(
+        sent < budget,
+        "{} connections outside the pool's count held {sent} bytes (> {budget})",
+        open.len().saturating_sub(in_pool)
+    );
+    for task in tasks {
+        task.abort();
+    }
+    b.runtime.clear();
+}
+
+/// Join without an extra dependency.
+async fn join_all<F: Future + Send + 'static>(futures: Vec<F>) -> Vec<F::Output>
+where
+    F::Output: Send + 'static,
+{
+    let handles: Vec<_> = futures.into_iter().map(tokio::spawn).collect();
+    let mut out = Vec::new();
+    for handle in handles {
+        out.push(handle.await.unwrap());
+    }
+    out
+}
+
+/// G2: an endpoint the Store named as known takes the known pool. Strangers
+/// filling the stranger pool cannot keep it out, cannot evict it, and its
+/// slots come back; the set is applied only from the registration's owner,
+/// only when newer, and is cleared with the registration.
+#[tokio::test(flavor = "multi_thread")]
+async fn known_members_have_a_pool_strangers_cannot_fill_or_evict_from() {
+    let limits = Limits {
+        eviction_age: Duration::from_millis(200),
+        ..short_limits()
+    };
+    let b = Node::start(limits).await;
+    b.listen().await;
+    let b_addr = node_addr(&b);
+
+    let member = stranger().await;
+    let member_id = ReplicationEndpointId::from_bytes(*member.id().as_bytes());
+    // A stale set and another owner's set are both ignored.
+    b.runtime.set_known_collaborators(1, 5, vec![member_id]);
+    b.runtime.set_known_collaborators(1, 4, Vec::new());
+    b.runtime.set_known_collaborators(9, 6, Vec::new());
+    eventually(|| b.runtime.collaborators.state().known.len() == 1).await;
+
+    // Strangers fill every stranger slot (the Store holds their sessions).
+    let mut strangers = Vec::new();
+    let mut held = Vec::new();
+    for _ in 0..limits.incoming {
+        let endpoint = stranger().await;
+        let opened = stranger_session(&endpoint, b_addr.clone()).await;
+        held.push(b.ingress.next().await);
+        strangers.push((endpoint, opened));
+    }
+    tokio::time::sleep(limits.eviction_age * 2).await;
+
+    // The member still gets in, without evicting anyone.
+    let (member_connection, _s, _r) = stranger_session(&member, b_addr.clone()).await;
+    let at_b = b.ingress.next().await;
+    assert_eq!(remote_of(&at_b), member_id);
+    assert_eq!(b.runtime.collaborators.free_known(), limits.known - 1);
+    assert!(
+        strangers
+            .iter()
+            .all(|(_, (c, _, _))| c.close_reason().is_none())
+    );
+
+    // Strangers keep arriving and evicting each other; none of them can
+    // touch the member, whose pool they cannot reach.
+    let mut later = Vec::new();
+    for _ in 0..3 {
+        let endpoint = stranger().await;
+        if let Ok(connection) = endpoint.connect(b_addr.clone(), COLLABORATOR_ALPN_V1).await
+            && let Ok((mut send, _recv)) = connection.open_bi().await
+        {
+            let _ = send.write_all(&HELLO).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            later.push((connection, send));
+        }
+    }
+    assert!(
+        member_connection.close_reason().is_none(),
+        "a stranger evicted a member"
+    );
+
+    // The registration ends: the set goes with it.
+    b.runtime.listen_collaborators(1, false).await.unwrap();
+    assert!(b.runtime.collaborators.state().known.is_empty());
+    drop(at_b);
+    eventually(|| b.runtime.collaborators.free_known() == limits.known).await;
+    b.runtime.clear();
+}
+
+/// G2: an endpoint whose session was evicted backs off: its other unadmitted
+/// sessions end and it is refused until the back-off passes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_evicted_endpoint_backs_off() {
+    let limits = Limits {
+        incoming: 2,
+        per_endpoint: 2,
+        eviction_age: Duration::from_millis(200),
+        ..short_limits()
+    };
+    let b = Node::start(limits).await;
+    b.listen().await;
+    let b_addr = node_addr(&b);
+    let churner = stranger().await;
+    let (first, _s1, _r1) = stranger_session(&churner, b_addr.clone()).await;
+    let _ = b.ingress.next().await;
+    let (second, _s2, _r2) = stranger_session(&churner, b_addr.clone()).await;
+    let _ = b.ingress.next().await;
+    tokio::time::sleep(limits.eviction_age * 2).await;
+
+    let newcomer = stranger().await;
+    let (newcomer_connection, _s3, _r3) = stranger_session(&newcomer, b_addr.clone()).await;
+    let _ = b.ingress.next().await;
+    assert!(closed_within(&first, WAIT).await);
+    assert!(
+        closed_within(&second, WAIT).await,
+        "the backed-off endpoint kept a session"
+    );
+    assert!(newcomer_connection.close_reason().is_none());
+    if let Ok(again) = churner.connect(b_addr.clone(), COLLABORATOR_ALPN_V1).await {
+        assert!(
+            closed_within(&again, WAIT).await,
+            "a backed-off endpoint was let back in"
+        );
+    }
+    b.runtime.clear();
+}
+
+/// G4: a connection authenticated as an own device (replication) or reached
+/// by the Agent's own Cloud dial is raised to the window it had before the
+/// stranger bound — the raise reaches the remote as a MAX_DATA frame — and a
+/// stranger's collaborator connection is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn authenticated_connections_get_the_raised_window_and_strangers_do_not() {
+    let b = Node::start(Limits::default()).await;
+    b.listen().await;
+    let b_addr = node_addr(&b);
+
+    // An own device of B's, on replication.
+    let own_secret = iroh::SecretKey::generate();
+    let own_id = ReplicationEndpointId::from_bytes(*own_secret.public().as_bytes());
+    let own = Endpoint::builder(presets::Minimal)
+        .secret_key(own_secret)
+        .relay_mode(iroh::RelayMode::Disabled)
+        .bind()
+        .await
+        .unwrap();
+    b.runtime.replace_authorization(AuthorizationSnapshot {
+        evidence_fingerprint: [0; 32],
+        session_id: ControlSessionId::new(),
+        sequence: 1,
+        local_device: DeviceId::new(),
+        peers: vec![AuthorizedPeer {
+            relationship_id: RelationshipId::new(),
+            device_id: DeviceId::new(),
+            endpoint_id: own_id,
+            all_data: true,
+            authorized_profiles: Vec::new(),
+            workspaces: vec![WorkspaceId::new()],
+            via: None,
+            display_name: None,
+            build: None,
+        }],
+        local_build: None,
+    });
+    let replication = own
+        .connect(b_addr.clone(), REPLICATION_ALPN_V1)
+        .await
+        .unwrap();
+    eventually(|| replication.stats().frame_rx.max_data >= 1).await;
+
+    // The Agent's own Cloud dial.
+    let worker_secret = iroh::SecretKey::generate();
+    let worker_id = ReplicationEndpointId::from_bytes(*worker_secret.public().as_bytes());
+    let worker = Endpoint::builder(presets::Minimal)
+        .secret_key(worker_secret)
+        .relay_mode(iroh::RelayMode::Disabled)
+        .alpns(vec![koru_replication::cloud::CLOUD_ALPN_V1.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let accepting = worker.clone();
+    let accepted = tokio::spawn(async move { accepting.accept().await?.await.ok() });
+    let route = CloudRoute {
+        endpoint_id: worker_id,
+        direct_addresses: worker.addr().ip_addrs().copied().collect(),
+        relay_url: None,
+    };
+    let _cloud = b.runtime.connect_cloud(route).await.unwrap();
+    let at_worker = tokio::time::timeout(WAIT, accepted)
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("the worker accepted the dial");
+    eventually(|| at_worker.stats().frame_rx.max_data >= 1).await;
+
+    // A stranger on the collaborator channel: no raise.
+    let s = stranger().await;
+    let (strange, _send, _recv) = stranger_session(&s, b_addr.clone()).await;
+    let _ = b.ingress.next().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        strange.stats().frame_rx.max_data,
+        0,
+        "a stranger's connection window was raised"
+    );
+    b.runtime.clear();
+    own.close().await;
+    worker.close().await;
+    s.close().await;
 }

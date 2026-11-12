@@ -48,6 +48,7 @@ struct Owner {
     held: Mutex<Vec<TransportSession>>,
     abandoned: Arc<AtomicUsize>,
     lost: tokio::sync::watch::Sender<bool>,
+    known: Mutex<Vec<(u64, u64, Vec<koru_device::ReplicationEndpointId>)>>,
 }
 
 impl Owner {
@@ -60,6 +61,7 @@ impl Owner {
             held: Mutex::new(Vec::new()),
             abandoned: Arc::new(AtomicUsize::new(0)),
             lost: tokio::sync::watch::channel(false).0,
+            known: Mutex::new(Vec::new()),
         })
     }
 
@@ -133,6 +135,77 @@ impl NetworkEgress for Owner {
             let _ = lost.wait_for(|lost| *lost).await;
         })
     }
+
+    fn set_known_collaborators(
+        &self,
+        owner: u64,
+        sequence: u64,
+        endpoints: Vec<koru_device::ReplicationEndpointId>,
+    ) {
+        self.known
+            .lock()
+            .unwrap()
+            .push((owner, sequence, endpoints));
+    }
+}
+
+fn known_frame(sequence: u64, endpoints: Vec<koru_device::ReplicationEndpointId>) -> WireFrame {
+    WireFrame {
+        kind: Kind::CollaboratorKnown,
+        session_id: sequence,
+        body: serde_json::to_vec(&KnownBody {
+            sequence,
+            endpoints,
+        })
+        .unwrap(),
+    }
+}
+
+/// G2: the Store's known set crosses the bridge whole, with the Store's own
+/// sequence, and is applied to the Link's registration (the Agent stamps its
+/// Link, not the Store's owner).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_known_set_crosses_the_bridge_for_the_links_registration() {
+    let owner = Owner::new(0, 0);
+    let (agent, gateway) = links(owner.clone());
+    let members = vec![
+        ReplicationEndpointSecret::generate().endpoint_id(),
+        ReplicationEndpointSecret::generate().endpoint_id(),
+    ];
+    gateway.set_known_collaborators(777, 5, members.clone());
+    eventually(|| !owner.known.lock().unwrap().is_empty()).await;
+    assert_eq!(
+        owner.known.lock().unwrap().clone(),
+        vec![(agent.core.link_id, 5, members)]
+    );
+    // Too many ids are never sent.
+    let too_many: Vec<_> = (0..=koru_network_edge::collaborator::MAX_KNOWN_ENDPOINTS)
+        .map(|_| ReplicationEndpointSecret::generate().endpoint_id())
+        .collect();
+    gateway.set_known_collaborators(777, 6, too_many);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(owner.known.lock().unwrap().len(), 1);
+}
+
+/// G2: a known set arriving after the Link closed is not applied, and one
+/// over the bound is a malformed frame.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_set_is_refused_after_close_and_over_its_bound() {
+    let owner = Owner::new(0, 0);
+    let (agent, _gateway) = links(owner.clone());
+    let egress: Arc<dyn NetworkEgress> = owner.clone();
+    let too_many: Vec<_> = (0..=koru_network_edge::collaborator::MAX_KNOWN_ENDPOINTS)
+        .map(|_| ReplicationEndpointSecret::generate().endpoint_id())
+        .collect();
+    assert!(dispatch(&agent.core, Some(&egress), known_frame(1, too_many)).is_err());
+    agent.close();
+    dispatch(
+        &agent.core,
+        Some(&egress),
+        known_frame(2, vec![ReplicationEndpointSecret::generate().endpoint_id()]),
+    )
+    .unwrap();
+    assert!(owner.known.lock().unwrap().is_empty());
 }
 
 fn links(owner: Arc<Owner>) -> (Link, Link) {
@@ -672,14 +745,15 @@ async fn unknown_kinds_and_shapes_are_refused_as_before() {
     assert_eq!(Kind::parse(12).unwrap(), Kind::CollaboratorListenReply);
     assert_eq!(Kind::parse(13).unwrap(), Kind::CollaboratorCredit);
     assert_eq!(Kind::parse(14).unwrap(), Kind::CollaboratorEnded);
-    assert!(Kind::parse(15).is_err());
+    assert_eq!(Kind::parse(15).unwrap(), Kind::CollaboratorKnown);
+    assert!(Kind::parse(16).is_err());
 
     let (mut raw, gateway_stream) = tokio::io::duplex(DATA_CHUNK * 2);
     let gateway = Link::attach(gateway_stream, Side::Gateway, None).unwrap();
     let mut header = [0u8; HEADER_LEN];
     header[..4].copy_from_slice(&MAGIC);
     header[4] = WIRE_VERSION;
-    header[5] = 15;
+    header[5] = 16;
     raw.write_all(&header).await.unwrap();
     eventually(|| gateway.is_closed()).await;
 

@@ -29,7 +29,7 @@
 
 use std::fmt;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -64,6 +64,10 @@ pub const ADMIT_MARKER: u32 = u32::MAX;
 
 /// An address names at most this many direct socket addresses.
 pub const MAX_DIRECT_ADDRESSES: usize = 16;
+
+/// The most endpoint ids the Store may name as known collaborators
+/// ([`CollaboratorPort::set_known_endpoints`]).
+pub const MAX_KNOWN_ENDPOINTS: usize = 256;
 
 /// A relay URL longer than this is refused before anything is dialed.
 pub const MAX_RELAY_URL_BYTES: usize = 512;
@@ -134,9 +138,14 @@ impl CollaboratorAddress {
     /// The rules an address must meet before anything is dialed, applied by
     /// the Store and again by the transport owner:
     ///
-    /// - at most [`MAX_DIRECT_ADDRESSES`] direct addresses, none unspecified,
-    ///   multicast, the IPv4 broadcast address, or port 0. Loopback is
-    ///   allowed: two roots on one machine need it;
+    /// - at most [`MAX_DIRECT_ADDRESSES`] direct addresses, none unspecified
+    ///   (or in `0.0.0.0/8`), multicast, the IPv4 broadcast address, an
+    ///   IPv4-compatible IPv6 address (`::a.b.c.d`, deprecated), or port 0.
+    ///   Every check is made on the canonical address, so the IPv4-mapped
+    ///   spellings (`::ffff:a.b.c.d`) are judged as the IPv4 address they
+    ///   are. Loopback is allowed here: two roots on one machine need it, and
+    ///   the transport owner decides whether its build allows it
+    ///   ([`is_loopback`]);
     /// - a relay URL of at most [`MAX_RELAY_URL_BYTES`] printable ASCII, with
     ///   a scheme and **no user information** (`user:secret@`).
     ///
@@ -162,10 +171,24 @@ fn direct_address_allowed(address: &SocketAddr) -> bool {
     if address.port() == 0 {
         return false;
     }
-    match address.ip() {
-        IpAddr::V4(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast()),
-        IpAddr::V6(ip) => !(ip.is_unspecified() || ip.is_multicast()),
+    match address.ip().to_canonical() {
+        IpAddr::V4(ip) => {
+            !(ip.is_unspecified() || ip.octets()[0] == 0 || ip.is_multicast() || ip.is_broadcast())
+        }
+        IpAddr::V6(ip) => !(ip.is_unspecified() || ip.is_multicast() || ipv4_compatible(ip)),
     }
+}
+
+/// `::a.b.c.d`, the deprecated IPv4-compatible form (`::` and `::1` are not
+/// in it).
+fn ipv4_compatible(ip: Ipv6Addr) -> bool {
+    ip.segments()[..6] == [0; 6] && !ip.is_unspecified() && !ip.is_loopback()
+}
+
+/// Whether a direct address is this machine, in any spelling: `127.0.0.0/8`,
+/// `::1`, and their IPv4-mapped forms.
+pub fn is_loopback(address: &SocketAddr) -> bool {
+    address.ip().to_canonical().is_loopback()
 }
 
 fn relay_url_allowed(url: &str) -> bool {
@@ -380,6 +403,15 @@ impl FrameDecoder {
 /// Dropping it without having both finished sending and read the end of the
 /// remote's stream **cancels** the session, which resets the remote side; a
 /// graceful end is [`Self::finish`] followed by reading until `Ok(None)`.
+///
+/// **A reader that pauses too long loses the session, end to end.** Every
+/// hop is bounded and none buffers on the remote's behalf, so when this side
+/// stops reading, the remote's transport owner stops being able to write;
+/// after its write deadline (30 s by default) it cuts the session. The same
+/// holds the other way round. A protocol on top must not hold a session
+/// unread for longer than that — process a large frame elsewhere, or finish
+/// and reopen — and must send something at least every idle deadline
+/// (120 s) to keep a quiet session alive.
 pub struct CollaboratorSession {
     remote: ReplicationEndpointId,
     outbound: bool,
@@ -468,6 +500,13 @@ impl CollaboratorSession {
     /// (by governance) and keeps this session. An incoming session that is
     /// not admitted within the owner's deadline is reset; an admitted one is
     /// held to the idle rule only. Nothing of this reaches the remote.
+    ///
+    /// **The marker travels in-band, behind whatever this session already
+    /// sent**, because it rides the same ordered stream to the transport
+    /// owner. Call it before writing anything the remote may read slowly —
+    /// typically right after the claim checks out and before the first
+    /// response — or a remote that reads slowly can hold it back past the
+    /// deadline. It fails once [`Self::finish`] or [`Self::cancel`] was called.
     pub async fn admit(&self) -> Result<(), CollaboratorError> {
         self.sender()?
             .send(ADMIT_MARKER.to_be_bytes().to_vec())
@@ -542,6 +581,17 @@ pub trait CollaboratorPort: Send + Sync + 'static {
         &self,
         address: CollaboratorAddress,
     ) -> BoxFuture<'_, Result<CollaboratorSession, CollaboratorError>>;
+
+    /// Name the endpoints the Store already knows (members' devices, from
+    /// governance), replacing the previous set; at most
+    /// [`MAX_KNOWN_ENDPOINTS`]. Their sessions take a slot from a pool of
+    /// their own, which strangers can neither fill nor evict from. The set is
+    /// kept and sent again whenever a listener registers; it is cleared on
+    /// the transport owner's side whenever the registration ends.
+    fn set_known_endpoints(
+        &self,
+        endpoints: Vec<ReplicationEndpointId>,
+    ) -> Result<(), CollaboratorError>;
 }
 
 /// Incoming sessions while registered. Drop it to withdraw.
@@ -611,6 +661,22 @@ struct Shared {
     owner: u64,
     incoming: Mutex<Option<(u64, mpsc::Sender<CollaboratorSession>)>>,
     next_generation: AtomicU64,
+    /// The known set, and the sequence of its last sending.
+    known: Mutex<(u64, Vec<ReplicationEndpointId>)>,
+}
+
+impl Shared {
+    /// Send the known set under a new sequence, so a stale one never
+    /// overwrites it at the transport owner.
+    fn send_known(&self) {
+        let (sequence, endpoints) = {
+            let mut known = self.known.lock().unwrap_or_else(|error| error.into_inner());
+            known.0 += 1;
+            (known.0, known.1.clone())
+        };
+        self.egress
+            .set_known_collaborators(self.owner, sequence, endpoints);
+    }
 }
 
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
@@ -630,6 +696,7 @@ impl EdgeCollaboratorPort {
                 owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
                 incoming: Mutex::new(None),
                 next_generation: AtomicU64::new(1),
+                known: Mutex::new((0, Vec::new())),
             }),
         }
     }
@@ -702,15 +769,19 @@ impl CollaboratorPort for EdgeCollaboratorPort {
             )
             .await
             {
-                Ok(Ok(token)) => Ok(CollaboratorListener {
-                    incoming,
-                    ended: self
-                        .shared
-                        .egress
-                        .collaborator_registration_ended(self.shared.owner, token),
-                    lost: false,
-                    _registration: registration,
-                }),
+                Ok(Ok(token)) => {
+                    // A registration starts with no known set at the owner.
+                    self.shared.send_known();
+                    Ok(CollaboratorListener {
+                        incoming,
+                        ended: self
+                            .shared
+                            .egress
+                            .collaborator_registration_ended(self.shared.owner, token),
+                        lost: false,
+                        _registration: registration,
+                    })
+                }
                 // The registration's drop clears the slot and withdraws.
                 Ok(Err(_)) => Err(CollaboratorError::Unavailable),
                 Err(_) => Err(CollaboratorError::TimedOut),
@@ -748,6 +819,26 @@ impl CollaboratorPort for EdgeCollaboratorPort {
             }
             Ok(session)
         })
+    }
+
+    fn set_known_endpoints(
+        &self,
+        mut endpoints: Vec<ReplicationEndpointId>,
+    ) -> Result<(), CollaboratorError> {
+        endpoints.sort();
+        endpoints.dedup();
+        if endpoints.len() > MAX_KNOWN_ENDPOINTS {
+            return Err(CollaboratorError::InvalidAddress);
+        }
+        self.shared
+            .known
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .1 = endpoints;
+        if self.listening() {
+            self.shared.send_known();
+        }
+        Ok(())
     }
 }
 
