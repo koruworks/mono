@@ -480,6 +480,58 @@ fn a_zero_edge_chain_verifies_only_for_the_origin_device_itself() {
     }
 }
 
+/// `verify_origin` needs no trust view and accepts exactly the zero-edge
+/// claim of the trusted origin itself: it agrees with `verify_historical` on
+/// that one reference and refuses every other kind, path, Profile, device and
+/// root.
+#[test]
+fn origin_verification_without_a_view_accepts_only_the_trusted_origin() {
+    let fixture = fixture();
+    let root = fixture.root();
+    let a = fixture.anchor.identity;
+    let profile = fixture.reference.profile();
+    let own = origin(profile, a);
+    let verified = verify_origin(&root, &own).unwrap();
+    assert_eq!(
+        verified,
+        verify_historical(&root, &own, &fixture.view).unwrap()
+    );
+    assert_eq!(verified.evidence(), own.id().unwrap());
+    // A chain with edges, though it verifies with the view, does not here.
+    assert!(verify_historical(&root, &fixture.reference, &fixture.view).is_ok());
+    assert_eq!(
+        verify_origin(&root, &fixture.reference),
+        Err(BindingError::Path)
+    );
+    // Another Profile, another device, a reused device id under another key.
+    assert_eq!(
+        verify_origin(&root, &origin(ProfileId::new(), a)),
+        Err(BindingError::Anchor)
+    );
+    for impostor in [
+        fixture.reference.actor(),
+        DeviceIdentity {
+            public_key: [0x77; 32],
+            ..a
+        },
+    ] {
+        assert_eq!(
+            verify_origin(&root, &origin(profile, impostor)),
+            Err(BindingError::Anchor)
+        );
+    }
+    // The account's statement for the origin device, and any account root.
+    let keys = service_keys();
+    assert_eq!(
+        verify_origin(&root, &vouched(profile, a, &service())),
+        Err(BindingError::MissingRoot(BindingKind::AccountVouched))
+    );
+    assert_eq!(
+        verify_origin(&BindingRoot::Account(&keys), &own),
+        Err(BindingError::MissingRoot(BindingKind::DeviceChain))
+    );
+}
+
 #[test]
 fn a_chain_of_sixty_five_edges_cannot_be_written() {
     let fixture = fixture();

@@ -79,7 +79,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         authority: &dyn Authority,
         at: Timestamp,
     ) -> Result<GenesisBody> {
-        authority.check_activation(&basis)?;
+        let evidence = self.workspace_activation_evidence(basis.workspace)?;
+        authority.check_sealed_activation(&basis, &evidence)?;
         authority.check_current(basis.workspace, &basis.actor)?;
         self.workspace(basis.workspace)?;
         activation_lifecycle(&self.catalog, basis.workspace, self.peer_id)?;
@@ -135,7 +136,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let workspace = genesis.body.basis.workspace;
         let mut result = None;
         authority.with_current(workspace, &genesis.body.basis.actor, &mut || {
-            authority.check_activation(&genesis.body.basis)?;
+            // Read again inside the fence: a move since the prepare refuses.
+            let evidence = self.workspace_activation_evidence(workspace)?;
+            authority.check_sealed_activation(&genesis.body.basis, &evidence)?;
             // Recheck lifecycle after the signing wait, before returning a retry.
             self.workspace(workspace)?;
             activation_lifecycle(&self.catalog, workspace, self.peer_id)?;

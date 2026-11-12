@@ -250,7 +250,7 @@ impl Intent {
     /// Stable fixed-order, length-prefixed v1. None and empty are distinct.
     /// HTTP adapters normalize semantic defaults before constructing this value.
     pub fn canonical(&self) -> Result<Vec<u8>> {
-        let mut out = b"koru:workspace-creation-request:v1\0".to_vec();
+        let mut out = REQUEST_DOMAIN.to_vec();
         out.extend_from_slice(self.profile.as_uuid().as_bytes());
         out.push(u8::from(self.welcome.is_some()));
         if let Some(p) = &self.welcome {
@@ -278,6 +278,83 @@ impl Intent {
     pub fn digest(&self) -> Result<[u8; 32]> {
         Ok(*blake3::hash(&self.canonical()?).as_bytes())
     }
+
+    /// The exact inverse of [`Self::canonical`]: the request bytes an issuer
+    /// retained, read back. Only bytes that `canonical` would produce again,
+    /// byte for byte, are accepted, so every name rule and the size budget
+    /// hold for a decoded value exactly as for an encoded one; anything else
+    /// is `InvalidRequest` (or `PayloadTooLarge` over the budget). It reads a
+    /// request, never proves one: the issuer's seal over its digest does.
+    pub fn from_canonical(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_REQUEST_BYTES {
+            return Err(Error::bare(Code::PayloadTooLarge));
+        }
+        let mut cursor = bytes.strip_prefix(REQUEST_DOMAIN).ok_or_else(invalid)?;
+        let profile = ProfileId::from_uuid(Uuid::from_bytes(
+            take(&mut cursor, 16)?.try_into().map_err(|_| invalid())?,
+        ));
+        let welcome = if flag(&mut cursor)? {
+            Some(ProfileFields {
+                name: read_string(&mut cursor)?,
+                collaboration_display_name: read_optional(&mut cursor)?,
+                locale: read_string(&mut cursor)?,
+                purpose: read_optional(&mut cursor)?,
+                avatar: read_optional(&mut cursor)?,
+                icon: read_optional(&mut cursor)?,
+                color: read_optional(&mut cursor)?,
+            })
+        } else {
+            None
+        };
+        let workspace = WorkspaceFields {
+            name: read_string(&mut cursor)?,
+            icon: read_optional(&mut cursor)?,
+            color: read_optional(&mut cursor)?,
+        };
+        if !cursor.is_empty() {
+            return Err(invalid());
+        }
+        let intent = Self {
+            profile,
+            welcome,
+            workspace,
+        };
+        if intent.canonical()? != bytes {
+            return Err(invalid());
+        }
+        Ok(intent)
+    }
+}
+
+const REQUEST_DOMAIN: &[u8] = b"koru:workspace-creation-request:v1\0";
+
+/// Zero-based offset of the Welcome flag in [`Intent::canonical`] bytes: right
+/// after the domain and the Profile id. For a storage prefilter only; a reader
+/// still decodes with [`Intent::from_canonical`].
+pub const WELCOME_FLAG_OFFSET: usize = REQUEST_DOMAIN.len() + 16;
+
+fn take<'a>(cursor: &mut &'a [u8], count: usize) -> Result<&'a [u8]> {
+    let (head, rest) = cursor.split_at_checked(count).ok_or_else(invalid)?;
+    *cursor = rest;
+    Ok(head)
+}
+
+fn flag(cursor: &mut &[u8]) -> Result<bool> {
+    match take(cursor, 1)?[0] {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(invalid()),
+    }
+}
+
+fn read_string(cursor: &mut &[u8]) -> Result<String> {
+    let length = u32::from_be_bytes(take(cursor, 4)?.try_into().map_err(|_| invalid())?);
+    let bytes = take(cursor, usize::try_from(length).map_err(|_| invalid())?)?;
+    String::from_utf8(bytes.to_vec()).map_err(|_| invalid())
+}
+
+fn read_optional(cursor: &mut &[u8]) -> Result<Option<String>> {
+    flag(cursor)?.then(|| read_string(cursor)).transpose()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

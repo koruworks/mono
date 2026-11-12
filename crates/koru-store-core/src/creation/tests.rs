@@ -117,6 +117,73 @@ fn request_pins_variant_every_semantic_field_and_option_presence() {
     assert!(request.canonical().is_err());
 }
 
+/// The retained request bytes read back exactly, and nothing else does: the
+/// Agent reads its own issuances through this to find the Profiles it
+/// created, so a byte it cannot read must refuse rather than guess.
+#[test]
+fn canonical_request_bytes_decode_exactly_and_only_canonical_bytes_decode() {
+    let plain = Intent {
+        profile: ProfileId::from_uuid(id(3)),
+        welcome: None,
+        workspace: WorkspaceFields {
+            name: "A".into(),
+            icon: Some(String::new()),
+            color: None,
+        },
+    };
+    let welcome = Intent {
+        welcome: Some(ProfileFields {
+            name: "P".into(),
+            collaboration_display_name: Some("Person".into()),
+            locale: "en".into(),
+            purpose: Some("work".into()),
+            avatar: None,
+            icon: Some("i".into()),
+            color: Some("color:purple".into()),
+        }),
+        ..plain.clone()
+    };
+    for intent in [&plain, &welcome] {
+        let bytes = intent.canonical().unwrap();
+        assert_eq!(&Intent::from_canonical(&bytes).unwrap(), intent);
+        // Every strict prefix, a trailing byte, and every single-byte flip of
+        // a flag or the domain are refused.
+        for cut in 0..bytes.len() {
+            assert!(
+                Intent::from_canonical(&bytes[..cut]).is_err(),
+                "prefix {cut}"
+            );
+        }
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(Intent::from_canonical(&longer).is_err());
+        let mut domain = bytes.clone();
+        domain[0] ^= 1;
+        assert!(Intent::from_canonical(&domain).is_err());
+        let mut flag = bytes.clone();
+        flag[REQUEST_DOMAIN.len() + 16] = 2;
+        assert!(Intent::from_canonical(&flag).is_err());
+    }
+    // The Welcome flag sits right after the domain and the Profile.
+    assert_eq!(
+        welcome.canonical().unwrap()[REQUEST_DOMAIN.len() + 16],
+        1,
+        "the Welcome flag moved; the Agent's issuance read depends on it"
+    );
+    // A name the encoder would refuse (padding) is not decodable either.
+    let mut padded = welcome.canonical().unwrap();
+    let at = REQUEST_DOMAIN.len() + 16 + 1;
+    padded.splice(at..at + 5, [0, 0, 0, 2, b' ', b'P']);
+    assert!(Intent::from_canonical(&padded).is_err());
+    // Over the budget refuses before reading.
+    assert_eq!(
+        Intent::from_canonical(&vec![0; MAX_REQUEST_BYTES + 1])
+            .unwrap_err()
+            .code,
+        Code::PayloadTooLarge
+    );
+}
+
 #[test]
 fn complete_optional_payload_accepts_exact_budget_and_refuses_one_more_byte() {
     let mut intent = Intent {

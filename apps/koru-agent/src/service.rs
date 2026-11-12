@@ -403,6 +403,10 @@ fn run_sync_control(
     let mut sequence = 0u64;
     let mut previous: Option<Vec<AuthorizedPeer>> = None;
     let mut previous_evidence = None;
+    // The Profiles this device speaks for, as last published (W1), and what
+    // was last said about them.
+    let mut previous_bindings: Option<Vec<koru_sync_control::LocalBinding>> = None;
+    let mut bindings_reported = crate::identity::profile_anchors::Reported::default();
     let mut next_authorization = std::time::Instant::now();
     // Device-list gossip state: which peer was last sent which trust
     // revision, and when the next unconditional re-send is due.
@@ -439,13 +443,12 @@ fn run_sync_control(
                 .iter()
                 .map(|workspace| (workspace.id, workspace.owner))
                 .collect();
-            let local_profiles: BTreeSet<_> = client
+            let profile_rows = client
                 .store()
                 .profiles()
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .map(|profile| profile.id)
-                .collect();
+                .map_err(|error| error.to_string())?;
+            let local_profiles: BTreeSet<_> =
+                profile_rows.iter().map(|profile| profile.id).collect();
             let repository = crate::identity::SqliteTrustRepository::open(&paths.identity_db())
                 .map_err(|error| error.to_string())?;
             let view = repository.trust_view().map_err(|error| error.to_string())?;
@@ -529,8 +532,9 @@ fn run_sync_control(
 
             let evidence_fingerprint =
                 koru_device::collaboration::own_profile::authority_fingerprint(&view);
-            if previous.as_ref() != Some(&peers) || previous_evidence != Some(evidence_fingerprint)
-            {
+            let snapshot_sent = previous.as_ref() != Some(&peers)
+                || previous_evidence != Some(evidence_fingerprint);
+            if snapshot_sent {
                 sequence += 1;
                 let snapshot = AuthorizationSnapshot {
                     evidence_fingerprint,
@@ -572,6 +576,63 @@ fn run_sync_control(
                 }
                 previous = Some(peers);
                 previous_evidence = Some(evidence_fingerprint);
+            }
+
+            // The Profiles this device created, after the snapshot (the Store
+            // refuses a binding list before the session's first one) and in
+            // its sequence space: after every snapshot sent, because the Store
+            // drops the list on a revoking one, and otherwise when it changed.
+            // Any change is a change of authority: the Store drains before it
+            // answers. An unreadable journal skips the pass; it never invents
+            // a list (after a snapshot the Store then binds nothing until the
+            // journal reads again, which fails closed).
+            match repository.profile_creations() {
+                Ok(creations) => {
+                    let live: Vec<_> = profile_rows
+                        .iter()
+                        .map(|profile| (profile.id, profile.created_at.millis()))
+                        .collect();
+                    let anchored =
+                        crate::identity::profile_anchors::local_bindings(&view, &creations, &live);
+                    bindings_reported.read(anchored.withheld);
+                    let bindings = anchored.bindings;
+                    if crate::identity::profile_anchors::must_publish(
+                        snapshot_sent,
+                        previous_bindings.as_deref(),
+                        &bindings,
+                    ) {
+                        sequence += 1;
+                        let response = ask_control(
+                            &mut stream,
+                            &mut request_id,
+                            ControlRequest::ReplaceLocalBindings {
+                                snapshot: koru_sync_control::LocalBindingsSnapshot {
+                                    session_id,
+                                    sequence,
+                                    local_device,
+                                    bindings: bindings.clone(),
+                                },
+                            },
+                        )?;
+                        if response
+                            != (ControlResponse::LocalBindingsApplied {
+                                session_id,
+                                sequence,
+                            })
+                        {
+                            return Err(format!("local binding replacement failed: {response:?}"));
+                        }
+                        previous_bindings = Some(bindings);
+                    }
+                }
+                Err(error) => {
+                    if bindings_reported.unreadable(error.code) {
+                        sync_log(format_args!(
+                            "own-Profile bindings deferred: the creation journal is unreadable ({})",
+                            error.code
+                        ));
+                    }
+                }
             }
 
             // Replicate the device list itself, the same way the data

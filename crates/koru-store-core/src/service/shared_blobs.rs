@@ -94,7 +94,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         authority: &dyn Authority,
         at: Timestamp,
     ) -> Result<ActivationStart> {
-        authority.check_activation(&basis)?;
+        let evidence = self.workspace_activation_evidence(basis.workspace)?;
+        authority.check_sealed_activation(&basis, &evidence)?;
         authority.check_current(basis.workspace, &basis.actor)?;
         self.workspace(basis.workspace)?;
         self.ensure_open(basis.workspace)?;
@@ -131,7 +132,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         document: DocumentId,
         authority: &dyn Authority,
     ) -> Result<CapturedDocument> {
-        authority.check_activation(basis)?;
+        let evidence = self.workspace_activation_evidence(basis.workspace)?;
+        authority.check_sealed_activation(basis, &evidence)?;
         authority.check_current(basis.workspace, &basis.actor)?;
         self.workspace(basis.workspace)?;
         self.ensure_open(basis.workspace)?;
@@ -178,7 +180,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         let mut result = None;
         authority.with_current(workspace, &basis.actor, &mut || {
-            authority.check_activation(basis)?;
+            // Read again inside the fence: a move since the begin refuses.
+            let evidence = self.workspace_activation_evidence(workspace)?;
+            authority.check_sealed_activation(basis, &evidence)?;
             authority.check_current(workspace, &basis.actor)?;
             self.workspace(workspace)?;
             if activation_lifecycle(&self.catalog, workspace, self.peer_id)? != prepared.lifecycle

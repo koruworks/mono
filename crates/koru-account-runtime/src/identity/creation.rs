@@ -86,6 +86,87 @@ impl SqliteTrustRepository {
     }
 }
 
+/// A Welcome creation this device's current identity signed: the request
+/// asked for a new Profile with its first workspace, and the seal over it is
+/// retained here. Evidence that this device was *asked* to originate the
+/// Profile, not that the Store completed it: a caller pairs it with the
+/// Store's own record before treating it as an origin (collaboration W1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProfileCreation {
+    pub profile: koru_store_core::ProfileId,
+    /// The seal's `created_at_ms`, which the Store also writes as the new
+    /// Profile's `created_at` when it completes this exact creation.
+    pub created_at_ms: i64,
+    pub seal: Seal,
+}
+
+impl SqliteTrustRepository {
+    /// Every retained Welcome issuance whose seal verifies, covers exactly the
+    /// retained request bytes and this row's allocation, and was issued by
+    /// the **current** local identity. Rows a reset identity signed, rows for
+    /// an existing Profile's workspace, and rows that do not read back
+    /// canonically are left out, one by one, so a damaged row costs only its
+    /// own Profile. The table is append-only (018), so this only grows.
+    pub fn profile_creations(&self) -> Result<Vec<ProfileCreation>, DeviceError> {
+        let current = issuer(&self.connection)?;
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT request_bytes, seal_json, workspace_id, manifest_id
+                 FROM workspace_creation_issuance
+                 WHERE substr(request_bytes, ?1, 1) = X'01'
+                 ORDER BY rowid",
+            )
+            .map_err(db_error)?;
+        // The prefilter only narrows the scan to Welcome-shaped rows; each row
+        // is still decoded and checked in full below.
+        let offset = koru_store_core::creation::WELCOME_FLAG_OFFSET + 1;
+        let rows = statement
+            .query_map([offset as i64], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(db_error)?;
+        let mut creations = Vec::new();
+        for row in rows {
+            let (request, seal, workspace, manifest) = row.map_err(db_error)?;
+            if let Some(creation) =
+                welcome_creation(&current, &request, &seal, &workspace, &manifest)
+            {
+                creations.push(creation);
+            }
+        }
+        Ok(creations)
+    }
+}
+
+fn welcome_creation(
+    current: &DeviceIdentity,
+    request: &[u8],
+    seal: &[u8],
+    workspace: &str,
+    manifest: &str,
+) -> Option<ProfileCreation> {
+    let intent = koru_store_core::creation::Intent::from_canonical(request).ok()?;
+    intent.welcome.as_ref()?;
+    let seal: Seal = serde_json::from_slice(seal).ok()?;
+    seal.verify().ok()?;
+    let allocation = &seal.allocation;
+    (allocation.issuer == *current
+        && allocation.request_digest == *blake3::hash(request).as_bytes()
+        && allocation.workspace.to_storage() == workspace
+        && allocation.manifest.to_storage() == manifest)
+        .then(|| ProfileCreation {
+            profile: intent.profile,
+            created_at_ms: allocation.created_at_ms,
+            seal: seal.clone(),
+        })
+}
+
 fn issuer(connection: &Connection) -> Result<DeviceIdentity, DeviceError> {
     let descriptor = read_local_device(connection)?.ok_or_else(refused)?;
     descriptor.verify().map_err(|_| refused())?;
