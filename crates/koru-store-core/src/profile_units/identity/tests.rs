@@ -130,7 +130,7 @@ fn separate_own_device_references_merge_without_retargeting_old_evidence() {
     let mut second = IdentityManifest::from_snapshot(&first.export_snapshot().unwrap()).unwrap();
     second.set_peer_id(2).unwrap();
     let mut b = a.clone();
-    b.path[0].relationship[0] ^= 1;
+    b.actor.device[0] ^= 1;
     let a_id = first.retain_binding_reference(&a).unwrap();
     let b_id = second.retain_binding_reference(&b).unwrap();
     assert_ne!(a_id, b_id);
@@ -146,6 +146,29 @@ fn separate_own_device_references_merge_without_retargeting_old_evidence() {
     let mut other = a.clone();
     other.profile = ProfileId::new();
     assert!(first.retain_binding_reference(&other).is_err());
+}
+
+#[test]
+fn origin_device_and_account_vouched_claims_are_retained_and_reopened() {
+    let identity = identity();
+    let profile = identity.profile().unwrap().id;
+    // Retaining checks the binding's own Profile only. The account-vouched
+    // fixture's statement still names its original Profile: matching the two
+    // is the verifier's rule, so this claim would never verify.
+    let mut held = Vec::new();
+    for mut reference in [
+        binding::tests::origin_reference(),
+        binding::tests::vouched_reference(),
+    ] {
+        reference.profile = profile;
+        let id = identity.retain_binding_reference(&reference).unwrap();
+        assert_eq!(id, reference.id().unwrap());
+        held.push((id, reference));
+    }
+    let reopened = IdentityManifest::from_snapshot(&identity.export_snapshot().unwrap()).unwrap();
+    for (id, reference) in held {
+        assert_eq!(reopened.binding_reference(id).unwrap(), reference);
+    }
 }
 
 #[test]
@@ -201,7 +224,7 @@ fn binding_pending_ancestors_and_nested_container_substitutions_are_not_admitted
     source.retain_binding_reference(&reference).unwrap();
     let middle = source.version();
     let ancestor = source.export_snapshot().unwrap();
-    reference.path[0].relationship[0] ^= 1;
+    reference.actor.device[0] ^= 1;
     source.retain_binding_reference(&reference).unwrap();
     let delta = source.export_updates_since(&middle).unwrap();
     let before = target.version();
