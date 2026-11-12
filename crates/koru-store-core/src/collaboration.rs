@@ -374,6 +374,21 @@ impl SignedGenesis {
     }
 }
 
+/// What the Store reads about a workspace for an activation check, from its
+/// own catalog, never from a caller.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActivationEvidence {
+    /// The creation seal the workspace's root catalog unit carries: immutable
+    /// birth evidence. `None` for a workspace without one.
+    pub seal: Option<crate::creation::Seal>,
+    /// The Profile the workspace is placed in now: the root unit's current
+    /// placement, and only when the `workspaces.owner` projection agrees.
+    /// `None` when it is unassigned, pending, under a Holder, or the two
+    /// disagree. The seal names no Profile and outlives a move, so this is
+    /// what ties an activation to the acting Profile.
+    pub placement: Option<ProfileId>,
+}
+
 /// Host-injected authority. Historical verification must retain authenticated
 /// keys after revocation; current command checks are separate and fail closed.
 pub trait Authority {
@@ -386,17 +401,18 @@ pub trait Authority {
     ) -> Result<()>;
     fn check_current(&self, workspace: WorkspaceId, actor: &Actor) -> Result<()>;
     fn check_activation(&self, basis: &ActivationBasis) -> Result<()>;
-    /// [`Self::check_activation`] with the workspace's immutable birth
-    /// evidence: the creation seal its root catalog unit carries, as the Store
-    /// read it from its own catalog (`None` for a workspace without one). The
-    /// Store calls this form; an authority that decides on the seal (the
-    /// host's local authority permits only a workspace this device sealed)
-    /// overrides it. The default ignores the seal, which only an authority
-    /// that never needed it can do.
+    /// [`Self::check_activation`] with what the Store read about the
+    /// workspace from its own catalog ([`ActivationEvidence`]): its creation
+    /// seal and its current placement. The Store calls this form, reading the
+    /// evidence again inside the fence before it commits; an authority that
+    /// decides on it (the host's local authority permits only a workspace this
+    /// device sealed, placed in the actor's own Profile) overrides it. The
+    /// default ignores the evidence, which only an authority that never needed
+    /// it can do.
     fn check_sealed_activation(
         &self,
         basis: &ActivationBasis,
-        _seal: Option<&crate::creation::Seal>,
+        _evidence: &ActivationEvidence,
     ) -> Result<()> {
         self.check_activation(basis)
     }

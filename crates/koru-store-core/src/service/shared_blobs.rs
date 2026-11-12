@@ -94,8 +94,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         authority: &dyn Authority,
         at: Timestamp,
     ) -> Result<ActivationStart> {
-        let seal = self.workspace_creation_seal(basis.workspace)?;
-        authority.check_sealed_activation(&basis, seal.as_ref())?;
+        let evidence = self.workspace_activation_evidence(basis.workspace)?;
+        authority.check_sealed_activation(&basis, &evidence)?;
         authority.check_current(basis.workspace, &basis.actor)?;
         self.workspace(basis.workspace)?;
         self.ensure_open(basis.workspace)?;
@@ -132,8 +132,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         document: DocumentId,
         authority: &dyn Authority,
     ) -> Result<CapturedDocument> {
-        let seal = self.workspace_creation_seal(basis.workspace)?;
-        authority.check_sealed_activation(basis, seal.as_ref())?;
+        let evidence = self.workspace_activation_evidence(basis.workspace)?;
+        authority.check_sealed_activation(basis, &evidence)?;
         authority.check_current(basis.workspace, &basis.actor)?;
         self.workspace(basis.workspace)?;
         self.ensure_open(basis.workspace)?;
@@ -178,11 +178,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 .repo
                 .validate_attachment_seal(&existing, commit.sealed.as_ref())?;
         }
-        // Immutable birth evidence: read before the fence, checked inside it.
-        let seal = self.workspace_creation_seal(workspace)?;
         let mut result = None;
         authority.with_current(workspace, &basis.actor, &mut || {
-            authority.check_sealed_activation(basis, seal.as_ref())?;
+            // Read again inside the fence: a move since the begin refuses.
+            let evidence = self.workspace_activation_evidence(workspace)?;
+            authority.check_sealed_activation(basis, &evidence)?;
             authority.check_current(workspace, &basis.actor)?;
             self.workspace(workspace)?;
             if activation_lifecycle(&self.catalog, workspace, self.peer_id)? != prepared.lifecycle

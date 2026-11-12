@@ -62,12 +62,19 @@ use koru_sync_control::{LocalBinding, MAX_LOCAL_BINDINGS};
 ///
 /// At most [`MAX_LOCAL_BINDINGS`]: over it, the earliest-created Profiles are
 /// kept (by seal time, then id), so a later Profile can never take authority
-/// from an earlier one, and the drop is logged.
+/// from an earlier one; how many were left out is returned for the caller to
+/// say once, when it changes.
+pub(crate) struct Anchored {
+    pub bindings: Vec<LocalBinding>,
+    /// Profiles created and completed here that the bound left out.
+    pub withheld: usize,
+}
+
 pub(crate) fn local_bindings(
     view: &TrustView,
     creations: &[ProfileCreation],
     live_profiles: &[(ProfileId, i64)],
-) -> Vec<LocalBinding> {
+) -> Anchored {
     let identity = signed_identity(&view.local_device);
     let live: BTreeMap<ProfileId, i64> = live_profiles.iter().copied().collect();
     let mut anchored: BTreeMap<ProfileId, i64> = BTreeMap::new();
@@ -98,21 +105,65 @@ pub(crate) fn local_bindings(
         }
     }
     verified.sort();
-    if verified.len() > MAX_LOCAL_BINDINGS {
-        tracing::warn!(
-            anchored = verified.len(),
-            published = MAX_LOCAL_BINDINGS,
-            "own-Profile bindings: more Profiles were created here than are published; \
-             the latest ones cannot act in shared workspaces"
-        );
-        verified.truncate(MAX_LOCAL_BINDINGS);
-    }
+    let withheld = verified.len().saturating_sub(MAX_LOCAL_BINDINGS);
+    verified.truncate(MAX_LOCAL_BINDINGS);
     let mut bindings: Vec<LocalBinding> = verified
         .into_iter()
         .map(|(_, profile, reference)| LocalBinding { profile, reference })
         .collect();
     bindings.sort_by_key(|binding| binding.profile);
-    bindings
+    Anchored { bindings, withheld }
+}
+
+/// Whether this pass sends the binding list: after **every** snapshot it
+/// sent, because the Store drops the list on each revoking snapshot and a
+/// list is only ever judged under the evidence it follows (an identical list
+/// re-arms there without a second drain); otherwise only when it changed.
+pub(crate) fn must_publish(
+    snapshot_sent: bool,
+    previous: Option<&[LocalBinding]>,
+    next: &[LocalBinding],
+) -> bool {
+    snapshot_sent || previous != Some(next)
+}
+
+/// What the control loop says about the binding list, once per change rather
+/// than on every two-second pass.
+#[derive(Default)]
+pub(crate) struct Reported {
+    withheld: usize,
+    unreadable: Option<&'static str>,
+}
+
+impl Reported {
+    /// A pass that read the journal and left out `withheld` Profiles; true
+    /// when it said something.
+    pub(crate) fn read(&mut self, withheld: usize) -> bool {
+        let recovered = self.unreadable.take().is_some();
+        if recovered {
+            tracing::info!("own-Profile bindings: the creation journal is readable again");
+        }
+        let changed = withheld != self.withheld;
+        if changed {
+            self.withheld = withheld;
+            if withheld > 0 {
+                tracing::warn!(
+                    withheld,
+                    published = MAX_LOCAL_BINDINGS,
+                    "own-Profile bindings: more Profiles were created here than are published; \
+                     the latest ones cannot act in shared workspaces"
+                );
+            } else {
+                tracing::info!("own-Profile bindings: every Profile created here is published");
+            }
+        }
+        recovered || changed
+    }
+
+    /// A pass that could not read the journal; true when this is news.
+    pub(crate) fn unreadable(&mut self, code: &'static str) -> bool {
+        self.unreadable.replace(code) != Some(code)
+    }
 }
 
 #[cfg(test)]

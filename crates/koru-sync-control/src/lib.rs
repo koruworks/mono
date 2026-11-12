@@ -221,8 +221,11 @@ pub const MAX_LOCAL_BINDINGS: usize = 64;
 
 /// One Profile this device speaks for, as its Agent found it: the encoded
 /// own-Profile binding reference (`koru_store_core::profile_units::binding`).
-/// A claim, not a verdict: the Store verifies it against the device identity
-/// its bridge reported before it authorizes anything with it.
+/// The Agent's judgement that this device created the Profile is carried by
+/// the publication and taken on trust by the Store, behind the same-user
+/// control endpoint. The Store checks only that the reference is the
+/// zero-edge origin claim of exactly the device identity its bridge reported,
+/// and that an actor carries its evidence id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalBinding {

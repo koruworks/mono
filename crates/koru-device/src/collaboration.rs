@@ -6,9 +6,9 @@
 
 use crate::{DevicePublicKey, DeviceSigningKey, SignatureBytes};
 use koru_store_core::collaboration::{
-    ActivationBasis, Actor, Authority, FactBody, GenesisBody, SignedFact, SignedGenesis,
+    ActivationBasis, ActivationEvidence, Actor, Authority, FactBody, GenesisBody, SignedFact,
+    SignedGenesis,
 };
-use koru_store_core::creation::Seal;
 use koru_store_core::{Code, Error, Result, WorkspaceId};
 
 pub mod own_profile;
@@ -21,10 +21,14 @@ pub trait TrustedBindings {
     /// Includes unique initial resource custody; absence of local state and
     /// root placement are explicitly insufficient to establish this authority.
     fn check_activation(&self, basis: &ActivationBasis) -> Result<()>;
-    /// `check_activation` with the creation seal the Store read from the
-    /// workspace's root catalog unit (`Authority::check_sealed_activation`).
-    /// The default ignores the seal; bindings that decide on it override.
-    fn check_sealed_activation(&self, basis: &ActivationBasis, _seal: Option<&Seal>) -> Result<()> {
+    /// `check_activation` with what the Store read about the workspace: its
+    /// creation seal and current placement (`Authority::check_sealed_activation`).
+    /// The default ignores it; bindings that decide on it override.
+    fn check_sealed_activation(
+        &self,
+        basis: &ActivationBasis,
+        _evidence: &ActivationEvidence,
+    ) -> Result<()> {
         self.check_activation(basis)
     }
     fn with_current(
@@ -56,8 +60,12 @@ impl Authority for Verifier<'_> {
     fn check_activation(&self, basis: &ActivationBasis) -> Result<()> {
         self.bindings.check_activation(basis)
     }
-    fn check_sealed_activation(&self, basis: &ActivationBasis, seal: Option<&Seal>) -> Result<()> {
-        self.bindings.check_sealed_activation(basis, seal)
+    fn check_sealed_activation(
+        &self,
+        basis: &ActivationBasis,
+        evidence: &ActivationEvidence,
+    ) -> Result<()> {
+        self.bindings.check_sealed_activation(basis, evidence)
     }
     fn with_current(
         &self,
@@ -90,8 +98,12 @@ impl<B: TrustedBindings + Send + Sync> Authority for Verified<B> {
     fn check_activation(&self, basis: &ActivationBasis) -> Result<()> {
         self.0.check_activation(basis)
     }
-    fn check_sealed_activation(&self, basis: &ActivationBasis, seal: Option<&Seal>) -> Result<()> {
-        self.0.check_sealed_activation(basis, seal)
+    fn check_sealed_activation(
+        &self,
+        basis: &ActivationBasis,
+        evidence: &ActivationEvidence,
+    ) -> Result<()> {
+        self.0.check_sealed_activation(basis, evidence)
     }
     fn with_current(
         &self,

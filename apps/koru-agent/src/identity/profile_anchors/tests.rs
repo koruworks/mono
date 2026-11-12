@@ -70,7 +70,7 @@ impl Device {
 
     fn bindings(&self, live: &[(ProfileId, i64)]) -> Vec<LocalBinding> {
         let view = self.repository.trust_view().unwrap();
-        local_bindings(&view, &self.repository.profile_creations().unwrap(), live)
+        local_bindings(&view, &self.repository.profile_creations().unwrap(), live).bindings
     }
 }
 
@@ -158,7 +158,7 @@ fn a_profile_the_trust_view_records_deleted_is_not_published() {
     let mut view = here.repository.trust_view().unwrap();
     let creations = here.repository.profile_creations().unwrap();
     assert_eq!(
-        profiles(&local_bindings(&view, &creations, &[(profile, 1_000)])),
+        profiles(&local_bindings(&view, &creations, &[(profile, 1_000)]).bindings),
         vec![profile]
     );
     view.lifecycles.insert(
@@ -174,7 +174,11 @@ fn a_profile_the_trust_view_records_deleted_is_not_published() {
             &here.key,
         ),
     );
-    assert!(local_bindings(&view, &creations, &[(profile, 1_000)]).is_empty());
+    assert!(
+        local_bindings(&view, &creations, &[(profile, 1_000)])
+            .bindings
+            .is_empty()
+    );
 }
 
 /// Another device's issuance journal, even for the same Profile and time,
@@ -188,7 +192,11 @@ fn an_issuance_signed_by_another_identity_anchors_nothing() {
     let theirs = there.repository.profile_creations().unwrap();
     assert_eq!(theirs.len(), 1);
     let view = here.repository.trust_view().unwrap();
-    assert!(local_bindings(&view, &theirs, &[(profile, 1_000)]).is_empty());
+    assert!(
+        local_bindings(&view, &theirs, &[(profile, 1_000)])
+            .bindings
+            .is_empty()
+    );
 }
 
 /// Over the bound the earliest-created Profiles are published, never a later
@@ -210,4 +218,64 @@ fn the_published_list_is_bounded_and_keeps_the_earliest() {
         .collect();
     earliest.sort();
     assert_eq!(profiles(&bindings), earliest);
+}
+
+/// The bound is reported, not just applied: how many Profiles were left out.
+#[test]
+fn the_withheld_count_is_returned_for_the_caller_to_report() {
+    let mut here = device();
+    let mut live = Vec::new();
+    for index in 0..(MAX_LOCAL_BINDINGS as i64 + 2) {
+        let profile = ProfileId::new();
+        here.issue(profile, true, 1_000 + index);
+        live.push((profile, 1_000 + index));
+    }
+    let view = here.repository.trust_view().unwrap();
+    let creations = here.repository.profile_creations().unwrap();
+    assert_eq!(local_bindings(&view, &creations, &live).withheld, 2);
+    assert_eq!(
+        local_bindings(&view, &creations, &live[..MAX_LOCAL_BINDINGS]).withheld,
+        0
+    );
+}
+
+/// Review fix 2, the Agent's half: the list follows **every** snapshot sent,
+/// identical or not, because the Store drops it on a revoking one; between
+/// snapshots, only a changed list is sent.
+#[test]
+fn the_list_is_republished_after_every_snapshot() {
+    let profile = ProfileId::new();
+    let one = vec![LocalBinding {
+        profile,
+        reference: vec![1],
+    }];
+    let other = vec![LocalBinding {
+        profile,
+        reference: vec![2],
+    }];
+    assert!(must_publish(false, None, &[]), "a session's first list");
+    assert!(
+        must_publish(true, Some(&one), &one),
+        "same list, new snapshot"
+    );
+    assert!(must_publish(true, Some(&[]), &[]), "even an empty one");
+    assert!(!must_publish(false, Some(&one), &one), "nothing moved");
+    assert!(must_publish(false, Some(&one), &other), "the list changed");
+}
+
+/// Review fix 5: the two binding-list log lines are said once per change,
+/// not on every two-second pass.
+#[test]
+fn the_binding_list_is_reported_once_per_change() {
+    let mut reported = Reported::default();
+    assert!(!reported.read(0), "nothing to say");
+    assert!(reported.read(3), "the bound starts withholding");
+    assert!(!reported.read(3), "said already");
+    assert!(reported.read(4), "a different count is news");
+    assert!(reported.unreadable("db_error"), "the journal fails");
+    assert!(!reported.unreadable("db_error"), "said already");
+    assert!(reported.unreadable("other"), "a different failure is news");
+    assert!(reported.read(4), "readable again is news");
+    assert!(!reported.read(4));
+    assert!(reported.read(0), "nothing withheld any more");
 }

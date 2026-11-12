@@ -47,6 +47,25 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(seal)
     }
 
+    /// What an activation check is told about `workspace`, read from this
+    /// Store's own catalog: the creation seal of its root unit, and its current
+    /// placement Profile when the root unit and the `workspaces.owner`
+    /// projection agree on one (a Holder placement reads as unassigned).
+    pub fn workspace_activation_evidence(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<crate::collaboration::ActivationEvidence> {
+        let seal = self.workspace_creation_seal(workspace)?;
+        let root = self
+            .root_placement(workspace)?
+            .and_then(|placement| placement.profile);
+        let owner = self.catalog.workspace(workspace)?.map(|row| row.owner);
+        Ok(crate::collaboration::ActivationEvidence {
+            seal,
+            placement: root.filter(|profile| Some(*profile) == owner),
+        })
+    }
+
     /// Capture before awaiting Agent. This is private local management, not a
     /// public Profile binding; unknown/deleted lifecycle never becomes live.
     pub fn begin_workspace_creation(&mut self, intent: &Intent) -> Result<Basis> {

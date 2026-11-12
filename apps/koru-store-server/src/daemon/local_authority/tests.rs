@@ -12,12 +12,12 @@
 //! `tokio::time::timeout`, every runtime is shut down with a timeout, and work
 //! that could deadlock runs on a detached thread. The bound is a liveness
 //! guard only; no ordering depends on it. Every ordering is signalled, with
-//! three exceptions that poll state under the bound because nothing can signal
+//! two exceptions that poll state under the bound because nothing can signal
 //! them: [`writer_queued`] (a thread blocked inside `RwLock::write` cannot
-//! announce it, so the test watches for the lock refusing a new reader),
+//! announce it, so the test watches for the lock refusing a new reader) and
 //! [`wait_for_identity`] (the refresher loop installs on its own task, after
-//! the bridge call the test does see), and [`wait_until`] for the retention
-//! task, which writes the identity unit on its own blocking task.
+//! the bridge call the test does see). The retention task signals its own
+//! completion ([`retention_settled`]).
 
 use super::*;
 use crate::daemon::{StoreWorkerClient, WorkerCommand};
@@ -26,8 +26,8 @@ use koru_device::DeviceSigningKey;
 use koru_device::collaboration::Verified;
 use koru_store_api::creation::{CreationIssuer, Issued, IssuerFuture};
 use koru_store_core::admission::workspace::conformance;
-use koru_store_core::collaboration::{Authority, Generation};
-use koru_store_core::creation::{Allocation, Intent, Request, Retry, WorkspaceFields};
+use koru_store_core::collaboration::{ActivationEvidence, Authority, Generation, SignedGenesis};
+use koru_store_core::creation::{Allocation, Intent, Request, Retry, Seal, WorkspaceFields};
 use koru_store_core::profile_units::binding::{EdgeReference, GrantKind};
 use koru_store_core::profile_units::vouch::{DeviceVouchId, DeviceVouchV1, VouchedDevice};
 use koru_store_core::profile_units::{IdentityManifest, ProfileUnitRef};
@@ -94,8 +94,30 @@ impl LocalBindings for Vouch {
     fn current(&self, inputs: &Inputs, _: &Actor) -> bool {
         inputs.fingerprint == self.0
     }
-    fn activation(&self, inputs: &Inputs, _: &ActivationBasis, _: Option<&Seal>) -> bool {
+    fn activation(&self, inputs: &Inputs, _: &ActivationBasis, _: &ActivationEvidence) -> bool {
         inputs.fingerprint == self.0
+    }
+}
+
+/// A test verdict that admits every actor and no activation: effects run
+/// whatever the binding list says, so a list change can be watched against a
+/// held effect without the list itself deciding admission.
+struct Always;
+impl LocalBindings for Always {
+    fn current(&self, _: &Inputs, _: &Actor) -> bool {
+        true
+    }
+    fn activation(&self, _: &Inputs, _: &ActivationBasis, _: &ActivationEvidence) -> bool {
+        false
+    }
+}
+
+/// What the Store would read for a workspace sealed by `seal`, placed in
+/// `placement`.
+fn evidence(seal: &Seal, placement: Option<ProfileId>) -> ActivationEvidence {
+    ActivationEvidence {
+        seal: Some(seal.clone()),
+        placement,
     }
 }
 
@@ -879,10 +901,12 @@ fn a_fingerprint_change_waits_for_the_real_worker_effect_and_the_next_command_re
     assert_eq!(f.publish().unwrap_err().code(), Code::Forbidden);
 
     // Order 2: the revocation lands first. The vouched fingerprint returns
-    // (with a fresh identity, as after any fingerprint change) and is revoked
-    // again with no effect in flight; what follows refuses.
+    // (with a fresh identity, and the list the Agent sends after every
+    // snapshot) and is revoked again with no effect in flight; what follows
+    // refuses.
     f.control.publish(VOUCHED);
     f.control.refetch();
+    f.control.bind_origins(&[f.context.actor.profile]);
     f.commit().unwrap();
     f.control.publish(CHANGED);
     assert_eq!(f.commit().unwrap_err().code(), Code::Forbidden);
@@ -1187,9 +1211,10 @@ fn history_verifies_only_signatures_this_devices_own_key_made() {
             .verify_history(workspace, &actor, &altered, &mine)
             .is_err()
     );
-    // A fingerprint change clears the identity, so history refuses until the
-    // fresh one lands (F4); then it verifies although the new fingerprint is
-    // not vouched — history is not current authority.
+    // A fingerprint change clears the identity and the list, so history
+    // refuses until the fresh identity and the list the Agent sends after the
+    // snapshot land (F4, review fix 2); then it verifies although the new
+    // fingerprint is not vouched — history is not current authority.
     control.publish(CHANGED);
     assert!(
         authority
@@ -1197,6 +1222,12 @@ fn history_verifies_only_signatures_this_devices_own_key_made() {
             .is_err()
     );
     control.refetch();
+    assert!(
+        authority
+            .verify_history(workspace, &actor, &message, &mine)
+            .is_err()
+    );
+    control.bind_origins(&[actor.profile]);
     authority
         .verify_history(workspace, &actor, &message, &mine)
         .unwrap();
@@ -1844,7 +1875,7 @@ fn nested_checks_never_wait_on_a_queued_binding_revocation() {
                 seen = Some((
                     authority.check_current(workspace, &actor).is_ok(),
                     authority
-                        .check_sealed_activation(&basis, Some(&seal))
+                        .check_sealed_activation(&basis, &evidence(&seal, Some(mine)))
                         .is_ok(),
                     authority
                         .verify_history(workspace, &actor, &message, &signature)
@@ -1892,10 +1923,12 @@ fn seal_by(workspace: WorkspaceId, issuer: DeviceIdentity, signer: &DeviceSignin
     }
 }
 
-/// W1 decisive test 6, the verdict: a workspace this device sealed permits a
-/// current actor; no seal, another issuer (another device, or this device id
-/// under another key), a seal for another workspace, a forged signature, a
-/// non-current actor, and a fence whose identity was cleared all refuse.
+/// W1 decisive test 6, the verdict: a workspace this device sealed, placed in
+/// the actor's Profile, permits a current actor; no seal, another issuer
+/// (another device, or this device id under another key), a seal for another
+/// workspace, a forged signature, a workspace placed in another Profile or
+/// unassigned, a non-current actor, and a fence whose identity was cleared
+/// all refuse.
 #[test]
 fn activation_needs_this_devices_seal_and_a_current_actor() {
     let control = published();
@@ -1910,12 +1943,23 @@ fn activation_needs_this_devices_seal_and_a_current_actor() {
         authority_id: [4; 32],
     };
     let check = |basis: &ActivationBasis, seal: Option<&Seal>| {
-        TrustedBindings::check_sealed_activation(local, basis, seal).is_ok()
+        let read = ActivationEvidence {
+            seal: seal.cloned(),
+            placement: Some(basis.actor.profile),
+        };
+        TrustedBindings::check_sealed_activation(local, basis, &read).is_ok()
     };
     let ours = seal_by(workspace, here, &key());
     assert!(check(&basis, Some(&ours)));
     assert!(!check(&basis, None));
     assert!(TrustedBindings::check_activation(local, &basis).is_err());
+    for placement in [None, Some(ProfileId::new())] {
+        assert!(
+            TrustedBindings::check_sealed_activation(local, &basis, &evidence(&ours, placement))
+                .is_err(),
+            "a workspace placed in {placement:?} permitted"
+        );
+    }
     let stranger = DeviceSigningKey::from_secret_bytes([8; 32]);
     let theirs = seal_by(
         workspace,
@@ -1956,6 +2000,11 @@ fn activation_needs_this_devices_seal_and_a_current_actor() {
     control.publish(CHANGED);
     assert!(!check(&basis, Some(&ours)), "permitted with no identity");
     control.refetch();
+    assert!(
+        !check(&basis, Some(&ours)),
+        "permitted with no list after it"
+    );
+    control.bind_origins(&[mine]);
     assert!(check(&basis, Some(&ours)));
 }
 
@@ -2066,6 +2115,7 @@ fn the_store_hands_the_root_units_seal_to_the_activation_check() {
         ("sealed by another device", theirs, owner),
         ("without a seal", unsealed, owner),
         ("for an unbound Profile", unbound, other),
+        ("of another Profile, by the bound one", unbound, owner),
     ] {
         assert_eq!(
             prepare(workspace, profile).map(|_| ()).unwrap_err().code(),
@@ -2075,14 +2125,317 @@ fn the_store_hands_the_root_units_seal_to_the_activation_check() {
     }
 }
 
-/// Polls state under the bound (see the module header): the retention task
-/// writes on its own blocking task.
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + BOUND;
-    while !done() {
-        assert!(Instant::now() < deadline, "{what} never happened");
-        std::thread::sleep(Duration::from_millis(5));
+/// Review attack A: the actor bound for one Profile cannot activate a
+/// workspace this device sealed inside another Profile (an older or synced
+/// one, not bound here): the policy refuses on the evidence the Store reads,
+/// and the Store refuses to prepare the genesis.
+#[test]
+fn a_bound_actor_activates_another_profiles_sealed_workspace() {
+    let control = published();
+    let state = memory_state(Composition::legacy_unsealed());
+    let authority = Verified(Arc::clone(&control.local));
+    let here = identity_of(control.device);
+    let mut store = state.store.lock().unwrap();
+    let owner = store
+        .create_profile("Owner", None, None, Locale::default(), at())
+        .unwrap()
+        .id;
+    let other = store
+        .create_profile("Other", None, None, Locale::default(), at())
+        .unwrap()
+        .id;
+    control.bind_origins(&[owner]);
+    let foreign = sealed_workspace(&mut store, other, here, &key());
+    assert_eq!(store.workspace(foreign).unwrap().owner, other);
+    let basis = ActivationBasis {
+        workspace: foreign,
+        actor: actor_on(owner, control.device),
+        authority_id: [4; 32],
+    };
+    let read = store.workspace_activation_evidence(foreign).unwrap();
+    assert_eq!(read.placement, Some(other));
+    let policy_permits =
+        TrustedBindings::check_sealed_activation(control.local.as_ref(), &basis, &read).is_ok();
+    let prepared = store
+        .prepare_shared_activation(basis.clone(), [5; 16], DocumentId::new(), &authority, at())
+        .is_ok();
+    let begun = store
+        .begin_sealed_activation(basis, [6; 16], DocumentId::new(), &authority, at())
+        .is_ok();
+    assert!(
+        !policy_permits && !prepared && !begun,
+        "Owner's actor may activate Other's workspace: policy permits = {policy_permits}, \
+         Store prepared the genesis = {prepared}, began the sealed activation = {begun}"
+    );
+}
+
+/// The genesis for `body`, signed by the test key directly: `sign_genesis`
+/// asks the seal-less `check_activation`, which the production policy refuses.
+fn signed(body: koru_store_core::collaboration::GenesisBody) -> SignedGenesis {
+    let message = SignedGenesis::signing_bytes(&body).unwrap();
+    SignedGenesis {
+        body,
+        signature: key().sign_message(&message).as_bytes().to_vec(),
     }
+}
+
+/// Review fix 1: activation follows the workspace's **current** placement,
+/// read at prepare and again inside the fence at commit, on the
+/// collaboration path and the sealed (shared-blob) path. A workspace this
+/// device sealed in another Profile and moved into the bound one activates;
+/// one moved out of it refuses; and a move between the prepare and the commit
+/// (the signing wait, the only window in which a move can race: both run
+/// under the Store mutex) refuses the commit.
+#[test]
+fn activation_follows_the_workspaces_current_placement() {
+    let control = published();
+    let state = memory_state(Composition::legacy_unsealed());
+    let authority = Verified(Arc::clone(&control.local));
+    let here = identity_of(control.device);
+    let mut store = state.store.lock().unwrap();
+    let owner = store
+        .create_profile("Owner", None, None, Locale::default(), at())
+        .unwrap()
+        .id;
+    let other = store
+        .create_profile("Other", None, None, Locale::default(), at())
+        .unwrap()
+        .id;
+    control.bind_origins(&[owner]);
+    let basis = |workspace| ActivationBasis {
+        workspace,
+        actor: actor_on(owner, control.device),
+        authority_id: [4; 32],
+    };
+
+    // Moved in: sealed inside Other, moved to Owner before sharing.
+    let moved_in = sealed_workspace(&mut store, other, here, &key());
+    store.move_workspace(moved_in, owner).unwrap();
+    let body = store
+        .prepare_shared_activation(
+            basis(moved_in),
+            [5; 16],
+            DocumentId::new(),
+            &authority,
+            at(),
+        )
+        .expect("a workspace moved into the bound Profile refused");
+    store
+        .activate_shared_workspace(&signed(body), &authority, at())
+        .expect("a workspace moved into the bound Profile did not activate");
+
+    // Moved out: sealed in Owner, moved to Other.
+    let moved_out = sealed_workspace(&mut store, owner, here, &key());
+    store.move_workspace(moved_out, other).unwrap();
+    for refused in [
+        store
+            .prepare_shared_activation(
+                basis(moved_out),
+                [5; 16],
+                DocumentId::new(),
+                &authority,
+                at(),
+            )
+            .map(|_| ()),
+        store
+            .begin_sealed_activation(
+                basis(moved_out),
+                [6; 16],
+                DocumentId::new(),
+                &authority,
+                at(),
+            )
+            .map(|_| ()),
+    ] {
+        assert_eq!(refused.unwrap_err().code(), Code::Forbidden);
+    }
+
+    // Moved between the prepare and the commit.
+    let racing = sealed_workspace(&mut store, owner, here, &key());
+    let body = store
+        .prepare_shared_activation(basis(racing), [5; 16], DocumentId::new(), &authority, at())
+        .unwrap();
+    store.move_workspace(racing, other).unwrap();
+    assert_eq!(
+        store
+            .activate_shared_workspace(&signed(body.clone()), &authority, at())
+            .unwrap_err()
+            .code(),
+        Code::Forbidden,
+        "the commit did not read the placement again"
+    );
+    // Moved back, the same genesis commits.
+    store.move_workspace(racing, owner).unwrap();
+    store
+        .activate_shared_workspace(&signed(body), &authority, at())
+        .unwrap();
+}
+
+/// Review attack B: a list the Agent judged under the previous evidence does
+/// not bind under the new evidence. A fingerprint change (a hosted deletion
+/// record, say, which is in the fingerprint and in the Agent's own check)
+/// drops the list with the identity; the refresher reinstalls the same
+/// identity, and nothing is current until the Agent's next list.
+#[test]
+fn a_fingerprint_change_rearms_the_previous_binding_list() {
+    let control = published();
+    let mine = ProfileId::new();
+    control.bind_origins(&[mine]);
+    let actor = actor_on(mine, control.device);
+    assert!(allowed(&control.local, &actor));
+    control.publish(CHANGED);
+    assert!(!allowed(&control.local, &actor));
+    control.refetch();
+    assert!(
+        !allowed(&control.local, &actor),
+        "a list published under the previous evidence authorizes under the new one"
+    );
+    assert!(!historical(&control.local, &actor));
+    // The list the Agent sends after the new snapshot binds again.
+    control.bind_origins(&[mine]);
+    assert!(allowed(&control.local, &actor));
+    // A sequence-only snapshot (the evidence did not move) keeps it.
+    control.publish(CHANGED);
+    assert!(allowed(&control.local, &actor));
+    // A device change forgets it too.
+    let mut moved = control.snapshot(control.current(), 1_000, CHANGED);
+    moved.local_device = DeviceId::new();
+    control.local.authorized(&moved);
+    assert!(
+        control
+            .local
+            .load()
+            .unwrap()
+            .inputs
+            .unwrap()
+            .bindings
+            .is_empty()
+    );
+}
+
+/// Review fix 2: re-arming, after a revoking snapshot, with the very list it
+/// dropped needs no drain beyond the snapshot's own: it is acknowledged while
+/// an admitted effect is still running. Any other list after a snapshot
+/// drains as usual.
+#[test]
+fn rearming_the_same_list_after_a_snapshot_needs_no_second_drain() {
+    let issuer = Issuer::answering(Err(Code::CreationUnavailable));
+    let state = memory_state(required(&issuer));
+    let local = Arc::new(LocalAuthority::new(Arc::new(Always)));
+    let control = Control::new(
+        &state,
+        Arc::clone(&local),
+        crate::daemon::test_store_client(),
+    );
+    *issuer.answer.lock().unwrap() = Ok(identity_of(control.device));
+    control.open();
+    control.publish(VOUCHED);
+    control.refetch();
+    let (mine, also) = (ProfileId::new(), ProfileId::new());
+    let actor = actor_on(mine, control.device);
+    control.bind_origins(&[mine]);
+    assert!(historical(&local, &actor));
+
+    let hold = |local: &Arc<LocalAuthority>| {
+        let (entered, inside) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let holder = Arc::clone(local);
+        let held_actor = actor.clone();
+        let effect = spawn_bounded(move || {
+            holder.with_current(WorkspaceId::new(), &held_actor, &mut || {
+                let _ = entered.send(());
+                let _ = held.recv_timeout(BOUND);
+                Ok(())
+            })
+        });
+        inside.recv_timeout(BOUND).unwrap();
+        (release, effect)
+    };
+
+    control.publish(CHANGED);
+    control.refetch();
+    assert!(!historical(&local, &actor), "the snapshot kept the list");
+    let (release, effect) = hold(&local);
+    let rearm = Arc::clone(&control);
+    bounded(move || rearm.bind_origins(&[mine]));
+    release.send(()).unwrap();
+    effect.recv_timeout(BOUND).unwrap().unwrap();
+    assert!(historical(&local, &actor), "the same list did not re-arm");
+
+    // Another list after a snapshot drains before it is acknowledged.
+    control.publish(VOUCHED);
+    control.refetch();
+    let (release, effect) = hold(&local);
+    let (sent, acknowledged) = mpsc::channel();
+    let changer = Arc::clone(&control);
+    std::thread::spawn(move || {
+        let _ = sent.send(changer.bind_origins(&[mine, also]));
+    });
+    if writer_queued(&local, &acknowledged).is_err() {
+        panic!("a different list after a snapshot was acknowledged without a drain");
+    }
+    release.send(()).unwrap();
+    acknowledged.recv_timeout(BOUND).unwrap();
+    effect.recv_timeout(BOUND).unwrap().unwrap();
+}
+
+/// Review fix 4: a bridge that fails when the session starts is retried on
+/// the refresher's own backoff while the session has no identity, with no
+/// new publication; and a binding list that arrives with no identity runs the
+/// fetch at once rather than waiting for the backoff.
+#[test]
+fn a_missing_identity_is_retried_on_a_backoff_and_when_a_list_arrives() {
+    for by_list in [false, true] {
+        let issuer = Issuer::answering(Err(Code::CreationUnavailable));
+        let state = memory_state(required(&issuer));
+        let local = Arc::new(LocalAuthority::new(Arc::new(Published)));
+        let control = Control::new(
+            &state,
+            Arc::clone(&local),
+            crate::daemon::test_store_client(),
+        );
+        let (calls, called) = mpsc::channel();
+        *issuer.calls.lock().unwrap() = Some(calls);
+        let runtime = TestRuntime::multi(1);
+        // With `by_list`, the backoff is far past the bound: only the list can
+        // trigger the second fetch inside it.
+        let (first, longest) = if by_list {
+            (BOUND * 6, BOUND * 6)
+        } else {
+            (Duration::from_millis(10), Duration::from_millis(40))
+        };
+        runtime.spawn(refresh_with_backoff(
+            Arc::clone(&state),
+            Arc::clone(&local),
+            first,
+            longest,
+        ));
+        control.open();
+        control.publish(VOUCHED);
+        assert_eq!(called.recv_timeout(BOUND).unwrap(), 1);
+        assert!(local.identity().is_none());
+        *issuer.answer.lock().unwrap() = Ok(identity_of(control.device));
+        let mine = ProfileId::new();
+        if by_list {
+            control.bind_origins(&[mine]);
+        }
+        assert!(called.recv_timeout(BOUND).unwrap() >= 2, "no retry");
+        wait_for_identity(&local);
+        if !by_list {
+            control.bind_origins(&[mine]);
+        }
+        assert!(allowed(&local, &actor_on(mine, control.device)));
+    }
+}
+
+/// Wait, bounded, until the retention task has finished a pass for every
+/// change made so far: its own completion signal, not a poll.
+fn retention_settled(runtime: &TestRuntime, local: &LocalAuthority) {
+    let target = *local.retention.borrow();
+    let mut done = local.retained.subscribe();
+    runtime
+        .run(async move { done.wait_for(|seen| *seen >= target).await.map(|_| ()) })
+        .expect("the retention task stopped");
 }
 
 /// The reference the identity unit retains under `evidence`, if any.
@@ -2149,8 +2502,13 @@ fn the_store_retains_each_published_binding_once_and_never_decides_with_it() {
     // is retained until the identity does.
     control.bind(std::slice::from_ref(&reference));
     let before = identity_version(&state, first);
+    retention_settled(&runtime, &local);
+    assert!(
+        retained(&state, first, evidence).is_none(),
+        "retained before the identity"
+    );
     control.refetch();
-    wait_until("retention", || retained(&state, first, evidence).is_some());
+    retention_settled(&runtime, &local);
     assert_eq!(retained(&state, first, evidence), Some(reference.clone()));
     let after = identity_version(&state, first);
     assert_ne!(before, after);
@@ -2163,9 +2521,8 @@ fn the_store_retains_each_published_binding_once_and_never_decides_with_it() {
     let ghost = ProfileId::new();
     control.bind_origins(&[first, second, ghost]);
     let kept = origin_of(second, here).id().unwrap();
-    wait_until("the second retention", || {
-        retained(&state, second, kept).is_some()
-    });
+    retention_settled(&runtime, &local);
+    assert!(retained(&state, second, kept).is_some());
     assert_eq!(identity_version(&state, first), after);
     assert_eq!(
         state
@@ -2184,11 +2541,9 @@ fn the_store_retains_each_published_binding_once_and_never_decides_with_it() {
     // A binding that does not bind this device is never retained.
     let foreign = origin_of(first, identity_of(DeviceId::new()));
     control.bind(&[foreign.clone()]);
-    control.bind_origins(&[first, second]);
-    wait_until("the list to settle", || {
-        allowed(&local, &actor_on(second, control.device))
-    });
+    retention_settled(&runtime, &local);
     assert!(retained(&state, first, foreign.id().unwrap()).is_none());
+    assert_eq!(identity_version(&state, first), after);
 }
 
 /// W1 decisive test 8, on the Store side: a binding list the host refuses
