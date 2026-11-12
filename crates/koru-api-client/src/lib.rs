@@ -122,6 +122,11 @@ pub use koru_store_client::{
     WorkspaceAppearance, WorkspaceAuthority, WorkspaceAuthorityState, WorkspaceAvailabilityIssue,
     WorkspaceCreationContext,
 };
+/// A shared workspace as the Store states it, and the closed-feature refusal.
+pub use koru_store_client::{
+    ClosedFeature, MemberRole, SharedStanding, SharedWorkspaceUnsupported, accept_stated_sharing,
+    shared_workspace_unsupported,
+};
 pub use koru_store_client::{debug, store_session_debug, sync, sync_debug};
 
 #[derive(Clone)]

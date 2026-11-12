@@ -516,6 +516,81 @@ pub struct AssociateBlob {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ManifestRef {
     pub document: DocumentId,
+    /// Present only when the workspace is shared, and only for a local client
+    /// that is a member admitted to read it. A private workspace's answer has
+    /// no such field at all, byte for byte what it was before this existed; a
+    /// caller that may not read a shared workspace is refused, not told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<SharedStanding>,
+}
+
+/// What the Store states about a shared workspace to a member that may read
+/// it: the sharing identity its activation receipt holds, and the caller's
+/// own standing.
+///
+/// The identity is what a client gives `Manifest::accept_sharing` before its
+/// replica of the shared manifest will write. It comes from the Store's
+/// receipt, never from the manifest's own content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SharedStanding {
+    /// The workspace's governance unit, as the activation receipt names it.
+    pub governance: DocumentId,
+    /// The activation genesis fact id: 64 lowercase hexadecimal characters.
+    pub genesis: String,
+    /// The calling member's role.
+    pub role: MemberRole,
+    /// Whether the calling member may write: edit documents, and create,
+    /// rename, move, trash and purge them. `false` for a Viewer, whose room
+    /// joins answer read-only and whose writes are refused.
+    pub may_write: bool,
+}
+
+impl SharedStanding {
+    /// The genesis as the fact id it spells, or `None` when it is not 64
+    /// lowercase hexadecimal characters.
+    pub fn genesis_id(&self) -> Option<koru_store_core::collaboration::FactId> {
+        let text = self.genesis.as_bytes();
+        if text.len() != 64 {
+            return None;
+        }
+        let mut bytes = [0u8; 32];
+        for (index, pair) in text.chunks(2).enumerate() {
+            let digit = |c: u8| match c {
+                b'0'..=b'9' => Some(c - b'0'),
+                b'a'..=b'f' => Some(c - b'a' + 10),
+                _ => None,
+            };
+            bytes[index] = digit(pair[0])? << 4 | digit(pair[1])?;
+        }
+        Some(koru_store_core::collaboration::FactId(bytes))
+    }
+}
+
+impl From<koru_store_core::shared_local::LocalSharing> for SharedStanding {
+    fn from(sharing: koru_store_core::shared_local::LocalSharing) -> Self {
+        use koru_store_core::collaboration::Role;
+        Self {
+            governance: sharing.governance,
+            genesis: sharing.genesis.key(),
+            role: match sharing.role {
+                Role::Owner => MemberRole::Owner,
+                Role::Admin => MemberRole::Admin,
+                Role::Editor => MemberRole::Editor,
+                Role::Viewer => MemberRole::Viewer,
+            },
+            may_write: sharing.may_write,
+        }
+    }
+}
+
+/// A member's role in a shared workspace, as the wire spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberRole {
+    Owner,
+    Admin,
+    Editor,
+    Viewer,
 }
 
 // ------------------------------------------------------------------- history

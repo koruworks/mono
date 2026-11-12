@@ -1,0 +1,1399 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! **The app's workspace client against a shared workspace**, end to end: a
+//! real Store on temporary SQLite behind the real HTTP routes and sync rooms,
+//! served in-process with the gateway's rendezvous emulated the way the
+//! standalone daemon does it, and `koru_workspace::Workspace` opening it
+//! exactly as a window does. The local-member seam is installed under a test
+//! authority, as the Store's own shared-local suites install it; production
+//! composition is untouched.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use koru_api_client::{MemberRole, SharedStanding};
+use koru_core::node::Node;
+use koru_core::schema::{Parent, WorkspaceDoc};
+use koru_store_api::AppState;
+use koru_store_core::collaboration::*;
+use koru_store_core::manifest::Manifest;
+use koru_store_core::model::{Scope, Timestamp};
+use koru_store_core::shared_local::{LocalMember, Refused};
+use koru_store_core::{Code, DocumentId, Error, Locale, ProfileId, Result, WorkspaceId};
+use koru_store_sqlite::{SqliteBackend, SqliteCatalog};
+use koru_workspace::Workspace;
+use koru_workspace::shared::{SharedState, adopt};
+use tower::ServiceExt;
+
+fn at() -> Timestamp {
+    Timestamp::from_millis(1_770_000_000_000)
+}
+
+/// Not a signature scheme: verifiable, which is all governance replay needs
+/// from a test authority.
+fn signature(message: &[u8]) -> Vec<u8> {
+    message.iter().rev().take(64).copied().collect()
+}
+
+#[derive(Default)]
+struct Keys(Mutex<Vec<Actor>>);
+
+impl Authority for Keys {
+    fn verify_history(&self, _: WorkspaceId, _: &Actor, message: &[u8], sig: &[u8]) -> Result<()> {
+        if signature(message) == sig {
+            Ok(())
+        } else {
+            Err(Error::bare(Code::Forbidden))
+        }
+    }
+    fn check_current(&self, _: WorkspaceId, actor: &Actor) -> Result<()> {
+        if self.0.lock().unwrap().contains(actor) {
+            Ok(())
+        } else {
+            Err(Error::bare(Code::Forbidden))
+        }
+    }
+    fn check_activation(&self, basis: &ActivationBasis) -> Result<()> {
+        self.check_current(basis.workspace, &basis.actor)
+    }
+    fn with_current(
+        &self,
+        workspace: WorkspaceId,
+        actor: &Actor,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.check_current(workspace, actor)?;
+        effect()
+    }
+}
+
+struct NoReferences;
+impl koru_store_core::shared_blobs::ReferenceExtractor for NoReferences {
+    fn extract(&self, _: &str, _: loro::LoroDoc) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
+}
+
+/// Who acts for local clients: the placement Profile's actor, unless a test
+/// chose another member to act as.
+#[derive(Default)]
+struct Members(Mutex<HashMap<ProfileId, Actor>>, Mutex<Option<ProfileId>>);
+
+impl LocalMember for Members {
+    fn acting(&self, _: WorkspaceId, placement: ProfileId) -> Result<Actor> {
+        let acting = self.1.lock().unwrap().unwrap_or(placement);
+        self.0
+            .lock()
+            .unwrap()
+            .get(&acting)
+            .cloned()
+            .ok_or_else(|| Error::bare(Code::Forbidden))
+    }
+}
+
+/// The Store's routes and rooms on a loopback port, and a gateway rendezvous
+/// at `root` that greets a client with that port and a fresh session — what
+/// `koru_api_client::Client::open_at` and every `Workspace` session dial.
+struct Server {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Server {
+    fn start(state: Arc<AppState>, root: &Path) -> Self {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let root = root.to_path_buf();
+        let thread = std::thread::Builder::new()
+            .name("shared-client-test-store".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async move {
+                    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                        .await
+                        .unwrap();
+                    let port = listener.local_addr().unwrap().port();
+                    let segment = koru_channel::segment().to_owned();
+                    let rendezvous =
+                        koru_api_discovery::server::Rendezvous::bind_at(&segment, &root).unwrap();
+                    let greeting = state.clone();
+                    let policy = Arc::new(move |hello: &koru_api_discovery::ClientHello| {
+                        if let Some(refusal) = koru_api_discovery::admission_refusal(
+                            hello,
+                            &segment,
+                            koru_api_wire::API_VERSION,
+                        ) {
+                            return refusal;
+                        }
+                        let (token, expires) =
+                            greeting.mint_session(&hello.product, Scope::ALL.to_vec());
+                        koru_api_discovery::GatewayResponse::Welcome(Box::new(
+                            koru_api_discovery::GatewayHello {
+                                instance_id: "shared-client-test".into(),
+                                supervisor_launch_id: None,
+                                gateway_version: "test".into(),
+                                segment: segment.clone(),
+                                api_version: koru_api_wire::API_VERSION,
+                                api_endpoint: format!("http://127.0.0.1:{port}"),
+                                capabilities: vec!["store".into(), "ai-disabled".into()],
+                                session: koru_api_discovery::SessionCredential::new(token, expires),
+                            },
+                        ))
+                    });
+                    let gateway = tokio::spawn(rendezvous.serve(policy));
+                    ready_tx.send(()).unwrap();
+                    let served = axum::serve(listener, koru_store_api::router(state));
+                    tokio::select! {
+                        _ = served => {}
+                        _ = stopped => {}
+                    }
+                    gateway.abort();
+                });
+                runtime.shutdown_timeout(Duration::from_secs(2));
+            })
+            .unwrap();
+        ready_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the test Store did not start");
+        Self {
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    server: Option<Server>,
+    state: Arc<AppState>,
+    keys: Arc<Keys>,
+    members: Arc<Members>,
+    genesis: SignedGenesis,
+    owner: Actor,
+    profile: ProfileId,
+    shared: WorkspaceId,
+    private: WorkspaceId,
+    other_private: WorkspaceId,
+    page: DocumentId,
+    private_page: DocumentId,
+    _derived: crate::derived::Derived,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("root")).unwrap();
+        let mut store = Self::open_store(dir.path());
+        let profile = store
+            .create_profile("Owner", None, None, Locale::default(), at())
+            .unwrap()
+            .id;
+        let shared = store.create_workspace(profile, "Shared", at()).unwrap().id;
+        let private = store.create_workspace(profile, "Private", at()).unwrap().id;
+        let other_private = store
+            .create_workspace(profile, "Other private", at())
+            .unwrap()
+            .id;
+        let page = store
+            .create_document(shared, "Page", "page", None, None, at())
+            .unwrap()
+            .0;
+        let private_page = store
+            .create_document(private, "Private page", "page", None, None, at())
+            .unwrap()
+            .0;
+        let owner = Actor {
+            profile,
+            device: [2; 16],
+            binding: BindingEvidenceId([3; 32]),
+        };
+        let keys = Arc::new(Keys(Mutex::new(vec![owner.clone()])));
+        // The sealed activation with invitations on, as the Store's own
+        // shared-local route suite activates: governance format 3, which is
+        // what admits an Admin.
+        let basis = ActivationBasis {
+            workspace: shared,
+            actor: owner.clone(),
+            authority_id: [4; 32],
+        };
+        let mut prep = store
+            .begin_sealed_activation(
+                basis.clone(),
+                [5; 16],
+                DocumentId::new(),
+                keys.as_ref(),
+                at(),
+            )
+            .unwrap()
+            .decode()
+            .unwrap();
+        while let Some(id) = prep.next_resource() {
+            let captured = store
+                .capture_sealed_content(&basis, id, keys.as_ref())
+                .unwrap();
+            prep.extract(captured, &NoReferences).unwrap();
+        }
+        prep.enable_invitations();
+        let body = prep.signing_body().unwrap();
+        let genesis = SignedGenesis {
+            signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
+            body,
+        };
+        let sealed = prep.stage(genesis.clone(), keys.as_ref(), at()).unwrap();
+        store
+            .commit_sealed_activation(&sealed, keys.as_ref())
+            .unwrap();
+        let members = Arc::new(Members::default());
+        members.0.lock().unwrap().insert(profile, owner.clone());
+        let state = Self::state(store, &keys, &members);
+        let derived = crate::derived::Derived::Memory(Arc::new(
+            crate::derived::MemoryDerived::open().unwrap(),
+        ));
+        Self::install_ports(&state, &derived);
+        let server = Server::start(state.clone(), &dir.path().join("root"));
+        Self {
+            dir,
+            server: Some(server),
+            state,
+            keys,
+            members,
+            genesis,
+            owner,
+            profile,
+            shared,
+            private,
+            other_private,
+            page,
+            private_page,
+            _derived: derived,
+        }
+    }
+
+    fn open_store(dir: &Path) -> crate::WorkerStore {
+        let catalog = SqliteCatalog::open(&dir.join("catalog.db")).unwrap();
+        koru_store_core::service::Store::open(catalog, SqliteBackend::new(dir)).unwrap()
+    }
+
+    /// The served state with the seam installed, in the order a host would.
+    fn state(store: crate::WorkerStore, keys: &Arc<Keys>, members: &Arc<Members>) -> Arc<AppState> {
+        let state = Arc::new(AppState::new(
+            store,
+            "<root>".into(),
+            koru_channel::segment().into(),
+            at().millis(),
+        ));
+        assert!(state.set_collaboration_authority(keys.clone()));
+        assert!(state.set_local_member(members.clone()));
+        state
+    }
+
+    fn install_ports(state: &Arc<AppState>, derived: &crate::derived::Derived) {
+        crate::search::install_empty_for_test(state);
+        let sweeps = koru_projection::worker::Sweeps::default();
+        state.set_task_service(crate::tasks::task_port(derived, sweeps.clone(), state).unwrap());
+        state.set_attribute_service(
+            crate::attributes::attribute_port(derived, sweeps, state).unwrap(),
+        );
+    }
+
+    /// Stop the Store and start a new one on the same databases.
+    fn restart(&mut self) {
+        self.close_store();
+        let store = Self::open_store(self.dir.path());
+        self.state = Self::state(store, &self.keys, &self.members);
+        Self::install_ports(&self.state, &self._derived);
+        self.server = Some(Server::start(self.state.clone(), &self.root()));
+    }
+
+    /// Stop serving and let go of the databases: the served state is the
+    /// last owner of the Store once the server thread has ended.
+    fn close_store(&mut self) {
+        drop(self.server.take());
+        let placeholder = koru_store_core::service::Store::open(
+            SqliteCatalog::in_memory().unwrap(),
+            SqliteBackend::in_memory(),
+        )
+        .unwrap();
+        self.state = Arc::new(AppState::new(
+            placeholder,
+            "<none>".into(),
+            koru_channel::segment().into(),
+            at().millis(),
+        ));
+    }
+
+    fn root(&self) -> PathBuf {
+        self.dir.path().join("root")
+    }
+
+    fn client(&self) -> koru_api_client::Client {
+        koru_api_client::Client::open_at(koru_channel::segment(), self.root()).unwrap()
+    }
+
+    /// A window's workspace, opened the way the app opens one.
+    fn open(&self, workspace: WorkspaceId) -> std::result::Result<Workspace, Error> {
+        let mut window =
+            Workspace::new(WorkspaceDoc::create(koru_core::WorkspaceId::new(), "").unwrap());
+        window.open_from_store(
+            koru_channel::segment(),
+            Some(&self.root()),
+            koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+        )?;
+        Ok(window)
+    }
+
+    fn act_as(&self, profile: ProfileId) {
+        *self.members.1.lock().unwrap() = Some(profile);
+    }
+
+    fn sign(&self, deps: &[FactId], action: Action) -> SignedFact {
+        let body = FactBody {
+            workspace: self.shared,
+            governance: self.genesis.body.governance,
+            genesis: self.genesis.id().unwrap(),
+            actor: self.owner.clone(),
+            issuer_generation: Generation::Initial,
+            dependencies: deps.iter().copied().collect(),
+            action,
+        };
+        SignedFact {
+            signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+            body,
+        }
+    }
+
+    /// A new local Profile granted `role` in the shared workspace.
+    fn member(&self, role: Role) -> (ProfileId, FactId) {
+        let profile = self.local_profile(&format!("{role:?}"));
+        let fact = self.sign(
+            &[],
+            Action::Grant {
+                target: profile,
+                expected: None,
+                role,
+            },
+        );
+        self.state
+            .store
+            .lock()
+            .unwrap()
+            .apply_governance_fact(&fact, self.keys.as_ref(), at())
+            .unwrap();
+        (profile, fact.id().unwrap())
+    }
+
+    /// A live local Profile with a vouched actor and no membership.
+    fn local_profile(&self, name: &str) -> ProfileId {
+        let profile = self
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .create_profile(name, None, None, Locale::default(), at())
+            .unwrap()
+            .id;
+        let actor = Actor {
+            profile,
+            device: [2; 16],
+            binding: BindingEvidenceId([9; 32]),
+        };
+        self.keys.0.lock().unwrap().push(actor.clone());
+        self.members.0.lock().unwrap().insert(profile, actor);
+        profile
+    }
+
+    fn remove(&self, profile: ProfileId, grant: FactId) {
+        let fact = self.sign(
+            &[grant],
+            Action::Remove {
+                target: profile,
+                expected: Expected {
+                    generation: Generation::Granted(grant),
+                    predecessor: Some(grant),
+                },
+            },
+        );
+        self.state
+            .store
+            .lock()
+            .unwrap()
+            .apply_governance_fact(&fact, self.keys.as_ref(), at())
+            .unwrap();
+    }
+
+    /// The Store's own manifest for `workspace`, read as the Owner.
+    fn store_manifest(&self, workspace: WorkspaceId) -> Manifest {
+        let acting = self.members.1.lock().unwrap().take();
+        let bytes = {
+            let mut guard = self.state.store.lock().unwrap();
+            let mut store = guard.local_client();
+            let id = store.manifest_id(workspace).unwrap();
+            store.snapshot(workspace, id).unwrap()
+        };
+        *self.members.1.lock().unwrap() = acting;
+        Manifest::from_snapshot(&bytes).unwrap()
+    }
+
+    /// The Store's copy of a document's text rows, read as the Owner.
+    fn store_texts(&self, workspace: WorkspaceId, document: DocumentId) -> Vec<String> {
+        let acting = self.members.1.lock().unwrap().take();
+        let bytes = self
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(workspace, document)
+            .unwrap();
+        *self.members.1.lock().unwrap() = acting;
+        texts(&WorkspaceDoc::from_snapshot(&bytes).unwrap())
+    }
+
+    fn store_version(&self, workspace: WorkspaceId, document: DocumentId) -> loro::VersionVector {
+        let acting = self.members.1.lock().unwrap().take();
+        let version = self
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .version(workspace, document)
+            .unwrap();
+        *self.members.1.lock().unwrap() = acting;
+        version
+    }
+
+    fn manifest_id(&self, workspace: WorkspaceId) -> DocumentId {
+        let acting = self.members.1.lock().unwrap().take();
+        let id = self
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .manifest_id(workspace)
+            .unwrap();
+        *self.members.1.lock().unwrap() = acting;
+        id
+    }
+}
+
+/// A request to the Store's routes as a trusted local caller, answered on a
+/// runtime of its own: the blocking clients these tests also drive must not
+/// run inside one.
+fn route(
+    state: &Arc<AppState>,
+    method: &str,
+    uri: String,
+    body: Option<Vec<u8>>,
+) -> (axum::http::StatusCode, Vec<u8>) {
+    let mut request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(body.map_or_else(axum::body::Body::empty, axum::body::Body::from))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(koru_store_api::auth::Caller {
+            scopes: Scope::ALL.to_vec(),
+            label: "test".into(),
+        });
+    let router = koru_store_api::router_for_trusted_requests(state.clone());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async move {
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .to_vec();
+            (status, bytes)
+        })
+}
+
+/// A raw `GET` of the manifest route: the status and the exact body bytes.
+fn manifest_route(
+    state: &Arc<AppState>,
+    workspace: WorkspaceId,
+) -> (axum::http::StatusCode, Vec<u8>) {
+    route(
+        state,
+        "GET",
+        format!("/v1/workspaces/{}/manifest", workspace.to_storage()),
+        None,
+    )
+}
+
+fn texts(doc: &WorkspaceDoc) -> Vec<String> {
+    doc.walk()
+        .unwrap()
+        .into_iter()
+        .filter_map(|(id, _)| doc.read(id).ok())
+        .filter_map(|node| node.content.as_text().map(str::to_owned))
+        .collect()
+}
+
+/// Poll until `f` is true. A liveness deadline: nothing is claimed by it.
+fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !f() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn settle(window: &mut Workspace) {
+    wait_for("the store to acknowledge everything owed", || {
+        window.tick();
+        window.owed() == 0
+    });
+}
+
+fn koru(id: DocumentId) -> koru_core::DocumentId {
+    koru_workspace::explore::koru_document(id)
+}
+
+/// What a window lists, as the Store's own manifest would list it.
+fn listing(
+    window: &Workspace,
+) -> BTreeSet<(koru_core::DocumentId, String, Option<koru_core::DocumentId>)> {
+    window
+        .entries()
+        .into_iter()
+        .map(|entry| (entry.id, entry.title, entry.parent))
+        .collect()
+}
+
+fn store_listing(
+    manifest: &Manifest,
+) -> BTreeSet<(koru_core::DocumentId, String, Option<koru_core::DocumentId>)> {
+    manifest
+        .partitioned_entries()
+        .0
+        .into_iter()
+        .filter(|entry| koru_core::explore::listed(&entry.kind))
+        .map(|entry| (koru(entry.id), entry.title, entry.parent.map(koru)))
+        .collect()
+}
+
+// ------------------------------------------------------------------ 1
+
+//// A private workspace's manifest answer and room join are what they were,
+/// and a stamp someone put on a private manifest keeps it too new in the
+/// client, open or reopened.
+#[test]
+fn a_private_workspace_answers_as_before_and_a_stamp_keeps_it_too_new() {
+    let f = Fixture::new();
+    let manifest = f.manifest_id(f.private);
+    let (status, body) = manifest_route(&f.state, f.private);
+    assert!(status.is_success());
+    assert_eq!(
+        body,
+        format!(
+            "{{\"document\":{}}}",
+            serde_json::to_string(&manifest).unwrap()
+        )
+        .into_bytes(),
+        "the private answer changed: {}",
+        String::from_utf8_lossy(&body)
+    );
+    // The room join, encoded, is the response it always was.
+    let caller = koru_store_api::auth::Caller {
+        scopes: Scope::ALL.to_vec(),
+        label: "test".into(),
+    };
+    let room = koru_workspace::store::manifest_room(f.private);
+    let outcome = koru_store_api::protocol::handle(
+        &mut f.state.store.lock().unwrap().local_client(),
+        &caller,
+        loro_protocol::ProtocolMessage::JoinRequest {
+            crdt: loro_protocol::CrdtType::Loro,
+            room_id: room.clone(),
+            auth: Vec::new(),
+            version: Vec::new(),
+        },
+        at(),
+    );
+    let expected = loro_protocol::ProtocolMessage::JoinResponseOk {
+        crdt: loro_protocol::CrdtType::Loro,
+        room_id: room,
+        permission: loro_protocol::Permission::Write,
+        version: f.store_version(f.private, manifest).encode(),
+        extra: None,
+    };
+    assert_eq!(
+        loro_protocol::encode(outcome.reply.as_ref().unwrap()).unwrap(),
+        loro_protocol::encode(&expected).unwrap()
+    );
+
+    // The window opens it as private, and writes.
+    let mut window = f.open(f.private).unwrap();
+    assert_eq!(window.shared(), None);
+    assert!(window.may_write());
+    window
+        .rename_document(koru(f.private_page), "Renamed while private")
+        .unwrap();
+    settle(&mut window);
+
+    // Someone stamps the private manifest through its room, renaming the page
+    // in the same update so the window can be seen to have taken it.
+    let (mut other, snapshot) = koru_workspace::store::StoreSession::join_manifest(
+        koru_channel::segment(),
+        Some(&f.root()),
+        f.private,
+    )
+    .unwrap();
+    assert!(
+        other.stated_sharing().is_none(),
+        "a private workspace states nothing"
+    );
+    let stamp = {
+        let doc = loro::LoroDoc::new();
+        doc.import(&snapshot).unwrap();
+        let before = doc.oplog_vv();
+        let meta = doc.get_map("meta");
+        meta.insert("schema_version", SHARED_MANIFEST_FORMAT)
+            .unwrap();
+        meta.insert("shared_governance", f.genesis.body.governance.to_storage())
+            .unwrap();
+        meta.insert("shared_genesis", f.genesis.id().unwrap().key())
+            .unwrap();
+        let tree = doc.get_tree("documents");
+        for node in tree.nodes() {
+            if tree.is_node_deleted(&node).unwrap_or(true) {
+                continue;
+            }
+            let meta = tree.get_meta(node).unwrap();
+            let is_page = matches!(
+                meta.get("doc_id"),
+                Some(loro::ValueOrContainer::Value(loro::LoroValue::String(id)))
+                    if id.to_string() == f.private_page.to_storage()
+            );
+            if is_page {
+                meta.insert("title", "Stamped").unwrap();
+            }
+        }
+        doc.commit();
+        doc.export(loro::ExportMode::updates(&before)).unwrap()
+    };
+    let mut replica = Manifest::from_snapshot(&snapshot).unwrap();
+    replica.import_frames(&[stamp]).unwrap();
+    let batch = other
+        .publish(&replica)
+        .unwrap()
+        .expect("the stamp went out");
+    wait_for("the Store to take the stamp", || {
+        let _ = other.drain(&mut replica);
+        other.is_durable(batch)
+    });
+    assert!(!f.store_manifest(f.private).is_writable());
+    // The open window takes it from its room and stops writing.
+    wait_for("the window to take the stamp", || {
+        window.tick();
+        window
+            .entries()
+            .iter()
+            .any(|entry| entry.title == "Stamped")
+    });
+    assert_eq!(
+        window
+            .rename_document(koru(f.private_page), "Under the stamp")
+            .unwrap_err()
+            .code(),
+        Code::SchemaTooNew
+    );
+    assert_eq!(window.shared(), None, "a stamp is not a statement");
+    // The manifest route still states nothing, and a reopened window agrees.
+    let (status, body) = manifest_route(&f.state, f.private);
+    assert!(status.is_success());
+    assert!(!String::from_utf8_lossy(&body).contains("sharing"));
+    drop(window);
+    let mut window = f.open(f.private).unwrap();
+    assert_eq!(window.shared(), None);
+    assert_eq!(
+        window
+            .rename_document(koru(f.private_page), "After the stamp")
+            .unwrap_err()
+            .code(),
+        Code::SchemaTooNew,
+        "a stamped private manifest stays too new"
+    );
+    assert_eq!(
+        f.store_manifest(f.private)
+            .partitioned_entries()
+            .0
+            .into_iter()
+            .find(|entry| entry.id == f.private_page)
+            .unwrap()
+            .title,
+        "Stamped",
+        "a refused write reached the Store"
+    );
+}
+
+// ------------------------------------------------------------------ 2
+
+/// An Owner, an Admin and an Editor each create, rename, move, trash and
+/// empty the trash through the app's client; closed and reopened, client and
+/// Store agree.
+#[test]
+fn writers_change_a_shared_workspace_and_client_and_store_agree_after_reopening() {
+    let mut f = Fixture::new();
+    let (admin, _) = f.member(Role::Admin);
+    let (editor, _) = f.member(Role::Editor);
+    let mut kept = Vec::new();
+    for (profile, role) in [
+        (f.profile, MemberRole::Owner),
+        (admin, MemberRole::Admin),
+        (editor, MemberRole::Editor),
+    ] {
+        f.act_as(profile);
+        let mut window = f.open(f.shared).unwrap();
+        let shared = window.shared().cloned().expect("stated as shared");
+        assert_eq!(shared.role, role);
+        assert_eq!(shared.state, SharedState::Writable);
+
+        // An edit inside a document.
+        window.open_document(koru(f.page)).unwrap();
+        let root = koru_workspace::document_root(&window.ws).unwrap();
+        window
+            .ws
+            .insert(
+                Parent::Node(root),
+                Node::paragraph(&format!("{role:?} was here")).unwrap(),
+            )
+            .unwrap();
+        settle(&mut window);
+
+        let a = window.create_document(&format!("{role:?} A")).unwrap();
+        let b = window.create_document(&format!("{role:?} B")).unwrap();
+        // A move answers `false` until the manifest room has delivered both
+        // entries (a provisional row is not an entry), then moves once.
+        wait_for("both new documents to reach the manifest", || {
+            window.tick();
+            window.move_entry(b, Some(a), 0).unwrap()
+        });
+        window
+            .rename_document(a, &format!("{role:?} A renamed"))
+            .unwrap();
+        window.trash_document(b).unwrap();
+        assert_eq!(window.empty_trashed_documents().unwrap(), 1);
+        settle(&mut window);
+        assert_eq!(listing(&window), store_listing(&f.store_manifest(f.shared)));
+        assert!(
+            window.trashed_entries().is_empty(),
+            "{role:?}: the trash was not emptied"
+        );
+        kept.push((a, format!("{role:?} A renamed")));
+        drop(window);
+
+        let window = f.open(f.shared).unwrap();
+        assert_eq!(listing(&window), store_listing(&f.store_manifest(f.shared)));
+    }
+
+    f.act_as(f.profile);
+    f.restart();
+    let manifest = f.store_manifest(f.shared);
+    let mut window = f.open(f.shared).unwrap();
+    assert_eq!(listing(&window), store_listing(&manifest));
+    for (id, title) in &kept {
+        assert!(
+            listing(&window)
+                .iter()
+                .any(|(e, t, _)| e == id && t == title),
+            "{title} did not survive the reopen"
+        );
+    }
+    let page = f.store_texts(f.shared, f.page);
+    for role in ["Owner", "Admin", "Editor"] {
+        assert!(
+            page.iter().any(|row| row == &format!("{role} was here")),
+            "{role}'s edit is not in the Store: {page:?}"
+        );
+    }
+    window.open_document(koru(f.page)).unwrap();
+    assert_eq!(texts(&window.ws), page);
+}
+
+// ------------------------------------------------------------------ 3
+
+/// A Viewer's window knows it reads only before it tries anything, shows the
+/// documents, and every forced write leaves its replica equal to the Store's.
+#[test]
+fn a_viewer_opens_read_only_and_a_forced_write_leaves_the_replica_equal_to_the_store() {
+    let f = Fixture::new();
+    // The Owner writes something to read.
+    let mut owner = f.open(f.shared).unwrap();
+    owner.open_document(koru(f.page)).unwrap();
+    let root = koru_workspace::document_root(&owner.ws).unwrap();
+    owner
+        .ws
+        .insert(Parent::Node(root), Node::paragraph("for everyone").unwrap())
+        .unwrap();
+    settle(&mut owner);
+    drop(owner);
+
+    let (viewer, _) = f.member(Role::Viewer);
+    f.act_as(viewer);
+    let mut window = f.open(f.shared).unwrap();
+    let shared = window.shared().cloned().unwrap();
+    assert_eq!(shared.role, MemberRole::Viewer);
+    assert_eq!(shared.state, SharedState::ReadOnly);
+    assert!(!window.may_write());
+    assert_eq!(listing(&window), store_listing(&f.store_manifest(f.shared)));
+    window.open_document(koru(f.page)).unwrap();
+    assert!(texts(&window.ws).iter().any(|row| row == "for everyone"));
+
+    let manifest_id = f.manifest_id(f.shared);
+    let manifest_before = f.store_version(f.shared, manifest_id);
+    let page_before = f.store_version(f.shared, f.page);
+    let listed = listing(&window);
+    // Every write through the window is refused before it changes anything.
+    for refused in [
+        window.rename_document(koru(f.page), "Viewer rename"),
+        window.trash_document(koru(f.page)),
+        window.restore_document(koru(f.page)),
+        window.move_entry(koru(f.page), None, 0).map(|_| ()),
+        window.empty_trashed_documents().map(|_| ()),
+        window.purge_document(koru(f.page)).map(|_| ()),
+        window.create_document("Viewer page").map(|_| ()),
+    ] {
+        assert_eq!(refused.unwrap_err().code(), Code::Forbidden);
+    }
+    assert_eq!(
+        listing(&window),
+        listed,
+        "a refused write changed the listing"
+    );
+
+    // A document edit made anyway is never sent, and the replica goes back to
+    // the Store's copy on the next turn.
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    window
+        .ws
+        .insert(Parent::Node(root), Node::paragraph("forced").unwrap())
+        .unwrap();
+    assert!(window.tick(), "the restored document is a change to draw");
+    assert_eq!(texts(&window.ws), f.store_texts(f.shared, f.page));
+    for _ in 0..20 {
+        window.tick();
+        assert_eq!(window.owed(), 0, "a read-only window queued work");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(f.store_version(f.shared, f.page), page_before);
+    assert_eq!(f.store_version(f.shared, manifest_id), manifest_before);
+    assert_eq!(listing(&window), store_listing(&f.store_manifest(f.shared)));
+    window.save();
+    assert_no_outbox(&f.root(), f.shared);
+
+    // A write sent anyway, past the window, is refused by the room with the
+    // typed status, and the session stops at once instead of resending.
+    let (mut session, snapshot) = koru_workspace::store::StoreSession::join(
+        koru_channel::segment(),
+        Some(&f.root()),
+        f.shared,
+        f.page,
+    )
+    .unwrap();
+    let mut doc = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
+    let root = koru_workspace::document_root(&doc).unwrap();
+    doc.insert(Parent::Node(root), Node::paragraph("sent anyway").unwrap())
+        .unwrap();
+    session.publish(&doc).unwrap().expect("a batch went out");
+    wait_for("the room to refuse the viewer's update", || {
+        let _ = session.drain(&mut doc);
+        session.refused().is_some()
+    });
+    assert!(session.stopped().is_some());
+    assert_eq!(session.unacknowledged(), 0);
+    assert_eq!(
+        session.publish(&doc).unwrap_err().code(),
+        Code::Forbidden,
+        "a refused session does not resend"
+    );
+    assert_eq!(f.store_version(f.shared, f.page), page_before);
+}
+
+fn assert_no_outbox(root: &Path, workspace: WorkspaceId) {
+    let dir = root.join("outbox").join(workspace.to_storage());
+    let mut found = Vec::new();
+    let mut stack = vec![dir];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                stack.push(entry.path());
+            } else {
+                found.push(entry.path());
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "work was buffered to push later: {found:?}"
+    );
+}
+
+// ------------------------------------------------------------------ 4
+
+/// A member removed while the window is open: the next edit and the next
+/// manifest change are refused, the window ends in `Refused` without
+/// retrying, waking or buffering, and nothing reaches the Store.
+#[test]
+fn a_member_removed_while_open_ends_refused_without_looping() {
+    let f = Fixture::new();
+    let (editor, grant) = f.member(Role::Editor);
+    f.act_as(editor);
+    // Two windows: one makes the next edit, the other the next manifest change.
+    let mut editing = f.open(f.shared).unwrap();
+    editing.open_document(koru(f.page)).unwrap();
+    settle(&mut editing);
+    let mut listing_window = f.open(f.shared).unwrap();
+    settle(&mut listing_window);
+    assert_eq!(
+        editing.shared().unwrap().state,
+        SharedState::Writable,
+        "an Editor writes"
+    );
+    let manifest_id = f.manifest_id(f.shared);
+    let page_before = f.store_version(f.shared, f.page);
+    let manifest_before = f.store_version(f.shared, manifest_id);
+
+    f.remove(editor, grant);
+
+    // The next edit goes out, is refused, and the window stops.
+    let root = koru_workspace::document_root(&editing.ws).unwrap();
+    editing
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("after removal").unwrap(),
+        )
+        .unwrap();
+    wait_for("the edit to be refused", || {
+        editing.tick();
+        matches!(editing.shared().unwrap().state, SharedState::Refused { .. })
+    });
+    // The next manifest change goes out from the other window and is refused.
+    listing_window
+        .rename_document(koru(f.page), "Renamed after removal")
+        .unwrap();
+    wait_for("the manifest change to be refused", || {
+        listing_window.tick();
+        matches!(
+            listing_window.shared().unwrap().state,
+            SharedState::Refused { .. }
+        )
+    });
+    for window in [&mut editing, &mut listing_window] {
+        // Refused from here on before anything changes, and nothing is sent,
+        // retried, buffered or scheduled.
+        assert!(!window.may_write());
+        assert_eq!(
+            window
+                .rename_document(koru(f.page), "Again")
+                .unwrap_err()
+                .code(),
+            Code::Forbidden
+        );
+        assert_eq!(
+            window.create_document("New").unwrap_err().code(),
+            Code::Forbidden
+        );
+        let started = Instant::now();
+        for _ in 0..50 {
+            window.tick();
+            assert_eq!(window.owed(), 0);
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "a turn blocked"
+        );
+        assert_eq!(window.next_due(), None, "a refused window keeps waking");
+        window.save();
+    }
+    assert_eq!(f.store_version(f.shared, f.page), page_before);
+    assert_eq!(f.store_version(f.shared, manifest_id), manifest_before);
+    assert_no_outbox(&f.root(), f.shared);
+    // And it does not open again.
+    assert_eq!(f.open(f.shared).err().unwrap().code(), Code::Forbidden);
+}
+
+// ------------------------------------------------------------------ 5
+
+/// The identity is accepted only as the Store stated it: a wrong governance
+/// id or genesis leaves the replica unwritable, and so does a manifest that
+/// carries a different stamp than the one stated.
+#[test]
+fn the_sharing_identity_comes_only_from_the_stores_statement() {
+    let f = Fixture::new();
+    let client = f.client();
+    let reference = client.manifest_ref(f.shared).unwrap();
+    let stated = reference.sharing.clone().expect("the Owner is told");
+    assert_eq!(
+        stated,
+        SharedStanding {
+            governance: f.genesis.body.governance,
+            genesis: f.genesis.id().unwrap().key(),
+            role: MemberRole::Owner,
+            may_write: true,
+        }
+    );
+    let snapshot = client.snapshot(f.shared, reference.document).unwrap();
+
+    let mut right = Manifest::from_snapshot(&snapshot).unwrap();
+    assert_eq!(
+        adopt(&mut right, Some(&stated)).unwrap().state,
+        SharedState::Writable
+    );
+    right.rename_document(f.page, "Right").unwrap();
+
+    for wrong in [
+        SharedStanding {
+            governance: DocumentId::new(),
+            ..stated.clone()
+        },
+        SharedStanding {
+            genesis: FactId([9; 32]).key(),
+            ..stated.clone()
+        },
+    ] {
+        let mut manifest = Manifest::from_snapshot(&snapshot).unwrap();
+        assert_eq!(
+            adopt(&mut manifest, Some(&wrong)).unwrap().state,
+            SharedState::IdentityMismatch
+        );
+        assert_eq!(
+            manifest
+                .rename_document(f.page, "Wrong")
+                .unwrap_err()
+                .code(),
+            Code::SchemaTooNew
+        );
+    }
+
+    // A manifest stamped with another identity, given the true statement.
+    let forged = {
+        let doc = loro::LoroDoc::new();
+        doc.import(&snapshot).unwrap();
+        doc.get_map("meta")
+            .insert("shared_genesis", FactId([8; 32]).key())
+            .unwrap();
+        doc.commit();
+        doc.export(loro::ExportMode::Snapshot).unwrap()
+    };
+    let mut manifest = Manifest::from_snapshot(&forged).unwrap();
+    assert_eq!(
+        adopt(&mut manifest, Some(&stated)).unwrap().state,
+        SharedState::IdentityMismatch
+    );
+    assert_eq!(
+        manifest
+            .rename_document(f.page, "Forged")
+            .unwrap_err()
+            .code(),
+        Code::SchemaTooNew
+    );
+    // With no statement at all, the Store's own shared manifest stays too new.
+    let mut unstated = Manifest::from_snapshot(&snapshot).unwrap();
+    assert_eq!(adopt(&mut unstated, None), None);
+    assert!(!unstated.is_writable());
+}
+
+// ------------------------------------------------------------------ 6
+
+/// Every closed feature answers the typed client error naming it for the
+/// shared workspace, and works as before for a private one.
+#[test]
+fn closed_features_answer_the_typed_client_error_and_private_ones_work() {
+    let f = Fixture::new();
+    let client = f.client();
+    let expect_closed = |what: &str, result: std::result::Result<(), Error>, feature: Refused| {
+        let error = result.expect_err(what);
+        let typed = koru_api_client::shared_workspace_unsupported(&error)
+            .unwrap_or_else(|| panic!("{what}: not the typed refusal: {error}"));
+        assert_eq!(typed.feature, Some(feature), "{what}: {error}");
+    };
+    let not_closed = |what: &str, result: std::result::Result<(), Error>| {
+        if let Err(error) = result {
+            assert!(
+                koru_api_client::shared_workspace_unsupported(&error).is_none(),
+                "{what}: a private workspace answered the shared refusal: {error}"
+            );
+            panic!("{what} failed for a private workspace: {error}");
+        }
+    };
+    let search = |workspace| {
+        // The Store client itself: `store().search` would go through the
+        // gateway's federated route, which this test does not serve.
+        std::ops::Deref::deref(&client)
+            .search(&koru_store_wire::search::SearchRequest {
+                query: koru_store_wire::search::SearchQuery {
+                    text: "page".into(),
+                    workspaces: vec![workspace],
+                    ..Default::default()
+                },
+                include_facets: false,
+                recent_queries: None,
+            })
+            .map(drop)
+    };
+    let tasks = |workspace| {
+        client
+            .query_tasks(&koru_store_wire::tasks::TaskQuery {
+                workspaces: vec![workspace],
+                ..Default::default()
+            })
+            .map(drop)
+    };
+    let attributes = |workspace| {
+        client
+            .query_attributes(&koru_store_wire::attributes::AttributeQuery {
+                workspaces: vec![workspace],
+                ..Default::default()
+            })
+            .map(drop)
+    };
+    let history = |workspace, document| {
+        client
+            .history(
+                workspace,
+                document,
+                &koru_store_wire::HistoryQuery {
+                    before_at: None,
+                    before_id: None,
+                    limit: Some(5),
+                },
+            )
+            .map(drop)
+    };
+    let capture = |workspace, document| {
+        client
+            .capture_history(
+                workspace,
+                document,
+                &koru_store_wire::CaptureHistory {
+                    reason: "manual".into(),
+                    frontiers: None,
+                    label: None,
+                    message: None,
+                    boundary: None,
+                },
+            )
+            .map(drop)
+    };
+    let put_blob = |workspace| {
+        client
+            .put_blob(workspace, b"bytes".to_vec(), "text/plain", Some("a.txt"))
+            .map(drop)
+    };
+    let list_blobs = |workspace| client.blobs(workspace).map(drop);
+    let export = |workspace| client.export_workspace(workspace).map(drop);
+    let import = |workspace| {
+        let doc = loro::LoroDoc::new();
+        doc.get_text("t").insert(0, "imported").unwrap();
+        doc.commit();
+        client
+            .import_document(
+                workspace,
+                "Imported",
+                "page",
+                doc.export(loro::ExportMode::Snapshot).unwrap(),
+            )
+            .map(drop)
+    };
+    let appearance = |workspace| {
+        client
+            .set_workspace_appearance(workspace, Some("star"), Some("red"), false, false)
+            .map(drop)
+    };
+    let rename = |workspace| client.rename_workspace(workspace, "Renamed").map(drop);
+
+    expect_closed("search", search(f.shared), Refused::Search);
+    expect_closed("tasks", tasks(f.shared), Refused::Tasks);
+    expect_closed("attributes", attributes(f.shared), Refused::Attributes);
+    expect_closed("history", history(f.shared, f.page), Refused::History);
+    expect_closed("capture", capture(f.shared, f.page), Refused::History);
+    expect_closed("put blob", put_blob(f.shared), Refused::Blobs);
+    expect_closed("list blobs", list_blobs(f.shared), Refused::Blobs);
+    expect_closed(
+        "file note",
+        client.ensure_file_note(f.shared, f.page).map(drop),
+        Refused::Blobs,
+    );
+    expect_closed("export", export(f.shared), Refused::Export);
+    expect_closed("import", import(f.shared), Refused::Import);
+    expect_closed(
+        "transfer out",
+        client
+            .transfer_documents(f.shared, f.private, f.page, None, 0)
+            .map(drop),
+        Refused::Transfer,
+    );
+    expect_closed(
+        "transfer in",
+        client
+            .transfer_documents(f.private, f.shared, f.private_page, None, 0)
+            .map(drop),
+        Refused::Transfer,
+    );
+    expect_closed("appearance", appearance(f.shared), Refused::Appearance);
+    expect_closed("rename", rename(f.shared), Refused::Appearance);
+
+    not_closed("search", search(f.private));
+    not_closed("tasks", tasks(f.private));
+    not_closed("attributes", attributes(f.private));
+    not_closed("history", history(f.private, f.private_page));
+    not_closed("capture", capture(f.private, f.private_page));
+    not_closed("put blob", put_blob(f.private));
+    not_closed("list blobs", list_blobs(f.private));
+    not_closed("export", export(f.private));
+    not_closed("import", import(f.private));
+    not_closed("appearance", appearance(f.private));
+    not_closed("rename", rename(f.private));
+    not_closed(
+        "transfer",
+        client
+            .transfer_documents(f.private, f.other_private, f.private_page, None, 0)
+            .map(drop),
+    );
+    // A file note on something that is not a file fails as it always did,
+    // and not with the shared refusal.
+    let note = client
+        .ensure_file_note(f.private, f.private_page)
+        .unwrap_err();
+    assert!(koru_api_client::shared_workspace_unsupported(&note).is_none());
+
+    // Usage is a per-Profile table: the shared workspace is left out, and the
+    // Profile's private ones still answer.
+    let usage = client.workspace_usage(f.profile).unwrap();
+    assert!(usage.iter().all(|row| row.workspace != f.shared));
+    assert!(usage.iter().any(|row| row.workspace == f.private));
+
+    // Moving it to another Profile: no client method exists (the app moves
+    // through the gateway's lifecycle route), so the route itself is asked.
+    let other = f.local_profile("Elsewhere");
+    for (workspace, closed) in [(f.shared, true), (f.private, false)] {
+        let (status, body) = route(
+            &f.state,
+            "POST",
+            format!("/v1/workspaces/{}/move", workspace.to_storage()),
+            Some(serde_json::to_vec(&koru_store_wire::MoveWorkspace { owner: other }).unwrap()),
+        );
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        if closed {
+            assert_eq!(
+                body["code"],
+                Code::SharedWorkspaceUnsupported.as_str(),
+                "{body}"
+            );
+            assert_eq!(body["message"], Refused::Move.as_str(), "{body}");
+        } else {
+            assert!(status.is_success(), "private move: {status} {body}");
+        }
+    }
+}
+
+// ------------------------------------------------------------------ 7
+
+/// Only a member admitted to read is told the identity or a standing: not a
+/// local Profile that is not a member, not a removed member, not a Store
+/// with no local member installed, and not an internal reader.
+#[test]
+fn only_an_admitted_member_is_told_the_sharing_identity() {
+    let mut f = Fixture::new();
+    let genesis = f.genesis.id().unwrap().key();
+    let governance = f.genesis.body.governance.to_storage();
+    let untold = |what: &str, (status, body): (axum::http::StatusCode, Vec<u8>)| {
+        let text = String::from_utf8_lossy(&body).into_owned();
+        assert!(!status.is_success(), "{what} was answered: {text}");
+        assert!(
+            !text.contains(&genesis) && !text.contains(&governance) && !text.contains("sharing"),
+            "{what} was told: {text}"
+        );
+    };
+    // The Owner is told, and a Viewer is told it reads only.
+    let (status, body) = manifest_route(&f.state, f.shared);
+    assert!(status.is_success());
+    let told: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(told["sharing"]["genesis"], genesis.as_str());
+    assert_eq!(told["sharing"]["governance"], governance.as_str());
+    assert_eq!(told["sharing"]["role"], "owner");
+    assert_eq!(told["sharing"]["may_write"], true);
+    let (viewer, _) = f.member(Role::Viewer);
+    f.act_as(viewer);
+    let told: serde_json::Value =
+        serde_json::from_slice(&manifest_route(&f.state, f.shared).1).unwrap();
+    assert_eq!(told["sharing"]["role"], "viewer");
+    assert_eq!(told["sharing"]["may_write"], false);
+
+    let stranger = f.local_profile("Stranger");
+    f.act_as(stranger);
+    untold("a non-member", manifest_route(&f.state, f.shared));
+
+    let (removed, grant) = f.member(Role::Editor);
+    f.act_as(removed);
+    assert!(manifest_route(&f.state, f.shared).0.is_success());
+    f.remove(removed, grant);
+    untold("a removed member", manifest_route(&f.state, f.shared));
+
+    // An internal reader of the same Store never states a local client.
+    f.act_as(f.profile);
+    assert_eq!(
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .local_sharing(f.shared)
+            .unwrap_err()
+            .code(),
+        Code::ReadOnly
+    );
+    assert_eq!(
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .local_sharing(f.private)
+            .unwrap(),
+        None
+    );
+
+    // The same databases under a Store with no local member installed.
+    f.close_store();
+    let unseamed = Arc::new(AppState::new(
+        Fixture::open_store(f.dir.path()),
+        "<root>".into(),
+        koru_channel::segment().into(),
+        at().millis(),
+    ));
+    f.state = unseamed.clone();
+    untold(
+        "a Store with no local member",
+        manifest_route(&unseamed, f.shared),
+    );
+    assert!(manifest_route(&unseamed, f.private).0.is_success());
+}

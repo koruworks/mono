@@ -58,6 +58,29 @@ pub struct LocalAccess {
     pub member: Arc<dyn LocalMember>,
 }
 
+/// What the Store states to a local client about a shared workspace that
+/// client may read ([`Store::local_sharing`](crate::service::Store::local_sharing)).
+///
+/// The identity is the activation receipt's, exactly what
+/// [`Manifest::accept_sharing`](crate::manifest::Manifest::accept_sharing)
+/// needs, so a client never reads it from the manifest it is about to trust.
+/// The standing is the acting member's own, so a client knows up front
+/// whether it may write instead of learning it from refusals. Only an
+/// admitted member is ever told: a caller who may not read the workspace is
+/// refused as any read is, and learns neither.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalSharing {
+    /// The governance unit's document id, as the receipt holds it.
+    pub governance: crate::DocumentId,
+    /// The activation genesis fact, as the receipt holds it.
+    pub genesis: crate::collaboration::FactId,
+    /// The acting member's role at the governance position admission read.
+    pub role: crate::collaboration::Role,
+    /// Whether that role may write content and the manifest
+    /// ([`can_write_content`](crate::collaboration::can_write_content)).
+    pub may_write: bool,
+}
+
 /// An operation that stays closed for shared workspaces, by name.
 ///
 /// Each answers [`Code::SharedWorkspaceUnsupported`] with its token as the

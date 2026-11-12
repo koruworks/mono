@@ -71,4 +71,56 @@ pub use koru_store_wire::{
     WorkspaceAuthority, WorkspaceAuthorityState, WorkspaceAvailabilityIssue,
     WorkspaceCreationContext,
 };
+pub use koru_store_wire::{MemberRole, SharedStanding};
 pub use sync::{Ack, Connection, Event};
+
+/// The features a shared workspace keeps closed, by name: search, tasks,
+/// attributes, history, blobs and file notes, export, import, transfer,
+/// appearance and rename, usage, and moving it to another Profile.
+pub use koru_store_core::shared_local::Refused as ClosedFeature;
+
+/// "Not available in a shared workspace", told apart from an error.
+///
+/// The Store answers a closed feature with the code
+/// `shared_workspace_unsupported` and the feature's token as its detail. A
+/// caller that meets one should say the feature is not available there yet,
+/// never that something failed, and must not retry it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedWorkspaceUnsupported {
+    /// The feature the Store named, or `None` for a token this build does not
+    /// know (a newer Store closing something this client has not heard of).
+    pub feature: Option<ClosedFeature>,
+}
+
+/// Whether `error` is the Store's refusal of a feature closed in a shared
+/// workspace, and which feature. `None` for every other error.
+pub fn shared_workspace_unsupported(
+    error: &koru_store_core::errors::Error,
+) -> Option<SharedWorkspaceUnsupported> {
+    (error.code() == koru_store_core::errors::Code::SharedWorkspaceUnsupported).then(|| {
+        SharedWorkspaceUnsupported {
+            feature: ClosedFeature::of(error),
+        }
+    })
+}
+
+/// **Make a replica of a shared manifest writable on the Store's word.**
+///
+/// `stated` is what the manifest route answered ([`Client::manifest_ref`]);
+/// nothing read from the manifest itself is ever used. Refused with
+/// `schema_too_new`, leaving the replica as unwritable as it was, when the
+/// stated genesis is malformed or the manifest does not carry exactly the
+/// stated stamp. The replica rechecks the stamp before every write, so an
+/// update that changes it afterwards stops local writes again.
+pub fn accept_stated_sharing(
+    manifest: &mut koru_store_core::manifest::Manifest,
+    stated: &SharedStanding,
+) -> koru_store_core::errors::Result<()> {
+    let genesis = stated.genesis_id().ok_or_else(|| {
+        koru_store_core::errors::Error::new(
+            koru_store_core::errors::Code::SchemaTooNew,
+            "the stated sharing genesis is not a fact id",
+        )
+    })?;
+    manifest.accept_sharing(stated.governance, genesis)
+}

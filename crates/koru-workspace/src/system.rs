@@ -969,9 +969,11 @@ impl SystemSession {
             || self.open_failure.is_some()
             || self.retry_after.is_some()
             || self.sessions().any(|session| {
-                session.unacknowledged() > 0
-                    || !session.link_state().is_live()
-                    || session.stopped().is_some()
+                // A held room has nothing a clock could change.
+                !session.is_held()
+                    && (session.unacknowledged() > 0
+                        || !session.link_state().is_live()
+                        || session.stopped().is_some())
             })
     }
 
@@ -985,6 +987,17 @@ impl SystemSession {
 
     pub(super) fn session_count(&self) -> usize {
         self.sessions().count()
+    }
+
+    /// Hold every open system room: publish, buffer and replay nothing. For a
+    /// shared workspace this member may no longer write (`Workspace::shared`).
+    pub(super) fn hold(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.session.set_read_only();
+        }
+        for loser in &mut self.losers {
+            loser.session.set_read_only();
+        }
     }
 
     pub(super) fn take_trouble(&mut self) -> Vec<String> {

@@ -443,6 +443,18 @@ pub fn report_to_console(
     Ok(())
 }
 
+/// The search port over an empty in-memory index, installed as `spawn`
+/// installs the real one, for a suite that drives the HTTP routes without
+/// starting an indexer.
+#[cfg(test)]
+pub(crate) fn install_empty_for_test(state: &Arc<AppState>) {
+    let index = SearchIndex::in_memory().expect("an in-memory search index");
+    state.set_search_service(Arc::new(Port {
+        search: Arc::new(Search::new(index, Queue::default(), Sweeps::default())),
+        state: Arc::downgrade(state),
+    }));
+}
+
 #[cfg(test)]
 mod collaboration_tests;
 

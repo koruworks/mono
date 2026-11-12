@@ -7918,6 +7918,20 @@
         "properties": {
           "document": {
             "$ref": "#/components/schemas/DocumentId"
+          },
+          "sharing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SharedStanding"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Present only when the workspace is shared, and only for a local client\nthat is a member admitted to read it. A private workspace's answer has\nno such field at all, byte for byte what it was before this existed; a\ncaller that may not read a shared workspace is refused, not told."
           }
         },
         "required": [
@@ -7947,6 +7961,16 @@
       },
       "MediaType": {
         "description": "A `type/subtype` media type, ASCII and lowercased, as the blob store\nrecords it. Not content: it prints in full.",
+        "type": "string"
+      },
+      "MemberRole": {
+        "description": "A member's role in a shared workspace, as the wire spells it.",
+        "enum": [
+          "owner",
+          "admin",
+          "editor",
+          "viewer"
+        ],
         "type": "string"
       },
       "Message": {
@@ -14631,6 +14655,42 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "SharedStanding": {
+        "description": "What the Store states about a shared workspace to a member that may read\nit: the sharing identity its activation receipt holds, and the caller's\nown standing.\n\nThe identity is what a client gives `Manifest::accept_sharing` before its\nreplica of the shared manifest will write. It comes from the Store's\nreceipt, never from the manifest's own content.",
+        "properties": {
+          "genesis": {
+            "description": "The activation genesis fact id: 64 lowercase hexadecimal characters.",
+            "type": "string"
+          },
+          "governance": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DocumentId"
+              }
+            ],
+            "description": "The workspace's governance unit, as the activation receipt names it."
+          },
+          "may_write": {
+            "description": "Whether the calling member may write: edit documents, and create,\nrename, move, trash and purge them. `false` for a Viewer, whose room\njoins answer read-only and whose writes are refused.",
+            "type": "boolean"
+          },
+          "role": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MemberRole"
+              }
+            ],
+            "description": "The calling member's role."
+          }
+        },
+        "required": [
+          "governance",
+          "genesis",
+          "role",
+          "may_write"
+        ],
         "type": "object"
       },
       "SnapshotRequest": {
@@ -37093,7 +37153,7 @@
     },
     "/v1/workspaces/{id}/manifest": {
       "get": {
-        "description": "a document id",
+        "description": "a document id; for a shared workspace and a member that may read it, also the sharing identity and that member's role and write permission",
         "parameters": [
           {
             "in": "path",
@@ -37113,7 +37173,7 @@
                 }
               }
             },
-            "description": "a document id"
+            "description": "a document id; for a shared workspace and a member that may read it, also the sharing identity and that member's role and write permission"
           },
           "401": {
             "content": {
