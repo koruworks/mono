@@ -335,8 +335,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .members
             .get(&actor.profile)
             .copied()
-            .ok_or_else(|| Error::new(Code::Forbidden, "not a member of this workspace"))?;
-        let role = role.ok_or_else(|| Error::new(Code::Forbidden, "no longer a member"))?;
+            .ok_or_else(|| Error::new(Code::Forbidden, crate::shared_local::NOT_A_MEMBER))?;
+        let role = role
+            .ok_or_else(|| Error::new(Code::Forbidden, crate::shared_local::NO_LONGER_A_MEMBER))?;
         if access == Access::Write && !can_write_content(role) {
             return Err(not_a_writer());
         }

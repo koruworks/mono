@@ -284,6 +284,11 @@ impl Workspace {
             .manifest
             .as_ref()
             .is_some_and(|m| m.contains_document(explore::store_document(document)));
+        // A member who may not write gets no genesis document to type into:
+        // the page's note does not exist yet, and making it is a write.
+        if !listed && !self.writable_in(explore::store_workspace(workspace)) {
+            return None;
+        }
         let entry = if listed {
             let mut entry =
                 PageEntry::new(page, workspace, document, generation, PagePhase::Loading);
@@ -433,11 +438,23 @@ impl Workspace {
             // of it, stamped and replayed as every open does.
             match WorkspaceDoc::from_snapshot(&snapshot) {
                 Ok(mut doc) => {
+                    // Opened for a member who may not write: held before the
+                    // replay, and refusing edits at the source.
+                    let held = !self
+                        .standings
+                        .get(&explore::store_workspace(workspace))
+                        .is_none_or(|standing| standing.shared.state.is_writable());
+                    if held {
+                        session.set_read_only();
+                    }
                     self.replay_trouble
                         .extend(session.replay_buffered(&mut doc));
                     let _ = doc.stamp_workspace_id(workspace);
                     let _ = doc.stamp_document_id(id);
                     doc.enable_undo();
+                    if held {
+                        doc.set_read_only(true);
+                    }
                     entry.baseline = doc.version();
                     entry.replica = doc.peer_id();
                     if self.current == Some(workspace) {
@@ -619,6 +636,10 @@ impl Workspace {
         if entry.phase == PagePhase::Loading || entry.revision_write.is_some() {
             return;
         }
+        // Nothing of a member who may not write is put on disk to send later.
+        if !self.writable_in(explore::store_workspace(entry.workspace)) {
+            return;
+        }
         let Some(doc) = self.page_doc(id) else {
             return;
         };
@@ -774,6 +795,11 @@ impl Workspace {
         let Some(workspace) = self.current else {
             return;
         };
+        // Revisions left on this disk register documents when taken up; a
+        // member who may not write leaves them where they are.
+        if !self.may_write() {
+            return;
+        }
         let root = self.store.as_ref().and_then(|(_, root)| root.clone());
         let base = match root.as_deref() {
             Some(root) => root.to_path_buf(),

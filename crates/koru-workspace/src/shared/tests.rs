@@ -124,3 +124,21 @@ fn a_stamp_that_changes_after_acceptance_stops_writes() {
         Code::SchemaTooNew
     );
 }
+
+/// A role this build does not know reads as read-only, never writable, even
+/// when the statement says it may write.
+#[test]
+fn an_unknown_role_reads_as_read_only() {
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let (mut manifest, page) = stamped(governance, genesis);
+    let stated = SharedStanding {
+        role: MemberRole::Unknown,
+        ..standing(governance, genesis, true)
+    };
+    let shared = adopt(&mut manifest, Some(&stated)).unwrap();
+    assert_eq!(shared.state, SharedState::ReadOnly);
+    // The identity was accepted; only the standing withholds writes.
+    manifest
+        .rename_document(page, "Allowed by the manifest")
+        .unwrap();
+}

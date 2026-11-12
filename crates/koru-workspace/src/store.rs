@@ -238,21 +238,25 @@ pub struct StoreSession {
     /// (`Client::manifest_ref`). `None` for a private workspace and for every
     /// document session.
     stated: Option<koru_api_client::SharedStanding>,
-    /// **This replica may not send.** Set by the workspace for a member who
-    /// reads only, or whose access the Store refused: nothing is published,
-    /// nothing is buffered to disk, and no buffer is replayed into it, so no
-    /// work it cannot send is queued anywhere.
+    /// **This replica may not send.** Set by the workspace for a session of
+    /// a shared workspace whose member may not write there now: nothing is
+    /// published, nothing is buffered to disk, and no buffer is replayed into
+    /// it, so no work it cannot send is queued anywhere. Never set for a
+    /// private workspace's session.
     read_only: bool,
+    /// Whether this replica held local work the Store had not confirmed at
+    /// the moment it was held ([`hold`](Self::hold)): work that will now not
+    /// be sent, which is what [`owes`](Self::owes) reports for a held session
+    /// until the workspace restores the Store's copy ([`release_stranded`]).
+    ///
+    /// [`release_stranded`]: Self::release_stranded
+    stranded: bool,
     /// The Store refused an update for want of permission (`PermissionDenied`:
     /// not a member, no longer a member, not a writer, a document too new).
-    /// Final: the session stops at once instead of resending. The workspace
-    /// decides whether to hold it ([`is_held`](Self::is_held)).
+    /// The session stops at once instead of resending. What follows is the
+    /// workspace's to decide: a private session keeps its work owed and
+    /// buffered, a shared one asks the Store what this member may do.
     refused: Option<String>,
-    /// The version this replica held when it last equalled what it had been
-    /// handed by the Store — the snapshot, then each import — for a read-only
-    /// session. A replica whose version differs has local operations nothing
-    /// will ever send; see [`diverged`](Self::diverged).
-    seen: Option<loro::VersionVector>,
 }
 
 /// Where a session buffers, if it buffers at all.
@@ -376,8 +380,8 @@ impl StoreSession {
             replay_reported: false,
             stated: None,
             read_only: false,
+            stranded: false,
             refused: None,
-            seen: None,
         }
     }
 
@@ -460,23 +464,63 @@ impl StoreSession {
         self.stated.as_ref()
     }
 
-    /// Hold this replica: publish nothing, buffer nothing, replay nothing.
-    /// See the field. Holding is never lifted on a live session; a member
-    /// granted write access again reopens the workspace.
+    /// Hold a replica that has nothing of its own yet — a session joined in
+    /// a shared workspace this member may not write. Publish nothing, buffer
+    /// nothing, replay nothing.
     pub fn set_read_only(&mut self) {
         self.read_only = true;
-        // Whatever is in flight is no longer owed: a held replica will never
-        // resend it, and a room that refused it with a room error rather
-        // than an acknowledgement (the manifest room, for a removed member)
-        // would otherwise count it as unconfirmed for ever.
+        self.inflight.clear();
+    }
+
+    /// Hold a replica that may already have local work: as
+    /// [`set_read_only`](Self::set_read_only), and remember whether the Store
+    /// had confirmed everything `doc` holds. Asked before holding, because a
+    /// held session owes nothing by the ordinary rule.
+    pub fn hold<T: Synced + ?Sized>(&mut self, doc: &T) {
+        if !self.read_only {
+            self.stranded = self.owes(doc);
+        }
+        self.read_only = true;
+        // Whatever is in flight is no longer resent; a room that refused it
+        // with a room error rather than an acknowledgement (the manifest room,
+        // for a removed member) would otherwise count it unconfirmed for ever.
+        self.inflight.clear();
+    }
+
+    /// Lift a hold, when the Store states this member may write again. The
+    /// next publish re-exports everything since the last confirmed version.
+    pub fn release(&mut self) {
+        self.read_only = false;
+        self.stranded = false;
+        self.sent = self.acked.clone();
+    }
+
+    /// The replica now equals the Store's copy again: nothing is stranded.
+    pub fn release_stranded(&mut self) {
+        self.stranded = false;
+    }
+
+    /// Whether this held replica has local work the Store never confirmed.
+    pub fn is_stranded(&self) -> bool {
+        self.read_only && self.stranded
+    }
+
+    /// Start a stopped session again: forget why it stopped and rejoin on the
+    /// next publish. For a shared workspace whose member the Store has just
+    /// confirmed; a session refused again stops again.
+    pub fn resume(&mut self) {
+        self.stopped = None;
+        self.refused = None;
+        self.refusals = 0;
+        self.rejoin = true;
+        self.sent = self.acked.clone();
         self.inflight.clear();
     }
 
     /// Whether the workspace holds this session: it sends, buffers and
     /// replays nothing. A refusal alone stops the session but does not hold
     /// it — in a private workspace the refused work stays buffered on this
-    /// machine as it always was; a shared workspace holds every session once
-    /// one is refused (`Workspace::shared`).
+    /// machine as it always was.
     pub fn is_held(&self) -> bool {
         self.read_only
     }
@@ -487,19 +531,10 @@ impl StoreSession {
         self.refused.as_deref()
     }
 
-    /// Record `doc` as equal to what the Store handed this replica, so a
-    /// later local operation can be told apart ([`diverged`](Self::diverged)).
-    pub fn mark_seen<T: Synced + ?Sized>(&mut self, doc: &T) {
-        self.seen = Some(doc.version());
-    }
-
-    /// Whether a read-only replica holds operations the Store never handed
-    /// it — a write made anyway, which nothing will send. Always `false` for a
-    /// session that has not been [`mark_seen`](Self::mark_seen).
-    pub fn diverged<T: Synced + ?Sized>(&self, doc: &T) -> bool {
-        self.seen
-            .as_ref()
-            .is_some_and(|seen| *seen != doc.version())
+    /// The room this session is joined to: what the shared state keys a
+    /// stopped room by.
+    pub fn room(&self) -> &str {
+        &self.room
     }
 
     /// Hand the store everything written since the last call.
@@ -607,9 +642,6 @@ impl StoreSession {
         // name no document. The span prefixes them with the room, which does.
         let _span = tracing::info_span!("doc", room = %self.room).entered();
         let mut changed = false;
-        // A read-only replica that still equals what it was handed stays
-        // equal through these imports; one that does not, stays diverged.
-        let clean = self.read_only && self.seen.as_ref() == Some(&doc.version());
         // Bounded, so a busy room cannot hold the event loop: whatever is left
         // is still there on the next poll. Unbounded draining here would make a
         // remote paste of a thousand rows a frame the window skips.
@@ -690,9 +722,6 @@ impl StoreSession {
                 }
                 Event::Joined { .. } => {}
             }
-        }
-        if clean && changed {
-            self.seen = Some(doc.version());
         }
         match failed {
             Some(e) => Err(e),
@@ -782,12 +811,12 @@ impl StoreSession {
     /// most is at stake. This asks the question a person is actually asking:
     /// has everything I typed reached the store's disk.
     pub fn owes<T: Synced + ?Sized>(&self, doc: &T) -> bool {
-        // A held replica owes the Store nothing it could ever send: a member
-        // who reads only has nothing to send, and work the Store refused a
-        // member is not owed to it. The workspace's shared state is what says
-        // so to a person.
+        // A held replica sends nothing, so what it owes is what it held when
+        // it was held and has not been put back to the Store's copy: nothing
+        // for a member who reads only, the refused work for one who lost
+        // write access. Closing loses that, and this is what says so.
         if self.is_held() {
-            return false;
+            return self.stranded;
         }
         !self
             .acked

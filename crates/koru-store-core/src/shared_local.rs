@@ -58,6 +58,27 @@ pub struct LocalAccess {
     pub member: Arc<dyn LocalMember>,
 }
 
+/// The detail of the refusal a caller gets when the acting member has never
+/// been a member of the shared workspace. With [`NO_LONGER_A_MEMBER`], the
+/// only refusals that state a member's standing is gone; every other refusal
+/// of a shared read (no local member yet, a vouching that is not current, a
+/// repository activated behind a cached one) can pass.
+pub const NOT_A_MEMBER: &str = "not a member of this workspace";
+
+/// The detail of the refusal a caller gets when the acting member was
+/// removed from the shared workspace.
+pub const NO_LONGER_A_MEMBER: &str = "no longer a member";
+
+/// Whether `error` is the Store stating that the acting member has no
+/// standing in a shared workspace — never a member, or removed — as opposed
+/// to a refusal that can be transient. Reads the detail as a local client
+/// receives it too (`forbidden: <detail>`).
+pub fn states_no_standing(error: &Error) -> bool {
+    error.code() == Code::Forbidden
+        && (error.message().ends_with(NOT_A_MEMBER)
+            || error.message().ends_with(NO_LONGER_A_MEMBER))
+}
+
 /// What the Store states to a local client about a shared workspace that
 /// client may read ([`Store::local_sharing`](crate::service::Store::local_sharing)).
 ///

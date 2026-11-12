@@ -288,6 +288,8 @@ impl Workspace {
         priority: Option<Priority>,
         rank: Option<i64>,
     ) -> Result<NativeTask, koru_store_core::errors::Error> {
+        // Refused before the tasks document is found or made.
+        self.require_writable()?;
         let document = self.ensure_task_list()?;
         let current = self.current;
         let ((node, created, dated), landed) = if self.active == Some(document) {
@@ -373,6 +375,10 @@ impl Workspace {
         document: DocumentId,
         edit: impl FnOnce(&mut WorkspaceDoc) -> Result<T, koru_core::StoreError>,
     ) -> Result<(T, Landed), koru_store_core::errors::Error> {
+        // A document this member may not edit refuses with the typed code,
+        // before it is opened or touched; an open one would refuse the edit
+        // at the source anyway.
+        self.require_editable(document)?;
         let current = self.current;
         if self.active == Some(document) {
             let before = own_counter(&self.ws);

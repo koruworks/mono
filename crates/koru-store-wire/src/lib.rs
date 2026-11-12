@@ -520,8 +520,31 @@ pub struct ManifestRef {
     /// that is a member admitted to read it. A private workspace's answer has
     /// no such field at all, byte for byte what it was before this existed; a
     /// caller that may not read a shared workspace is refused, not told.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ///
+    /// **Read leniently.** A statement this build cannot understand — a role
+    /// added later, a field that changed shape — still says the workspace is
+    /// shared, so it reads as [`SharedStanding::unreadable`]: shared, an
+    /// unknown role, no write permission and no identity a replica could
+    /// accept. It never fails the manifest read itself.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_sharing"
+    )]
     pub sharing: Option<SharedStanding>,
+}
+
+fn lenient_sharing<'de, D>(deserializer: D) -> Result<Option<SharedStanding>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => {
+            Some(serde_json::from_value(value).unwrap_or_else(|_| SharedStanding::unreadable()))
+        }
+    })
 }
 
 /// What the Store states about a shared workspace to a member that may read
@@ -539,13 +562,28 @@ pub struct SharedStanding {
     pub genesis: String,
     /// The calling member's role.
     pub role: MemberRole,
-    /// Whether the calling member may write: edit documents, and create,
-    /// rename, move, trash and purge them. `false` for a Viewer, whose room
-    /// joins answer read-only and whose writes are refused.
+    /// Whether the caller may write: edit documents, and create, rename,
+    /// move, trash and purge them. The caller's effective standing — the
+    /// member's role, narrowed by the credential's own scopes — so `false`
+    /// for a Viewer, and for a credential without the edit scope whatever
+    /// the role.
     pub may_write: bool,
 }
 
 impl SharedStanding {
+    /// What a statement this build cannot read stands for: a shared
+    /// workspace, a role it does not know, no write permission, and an
+    /// identity no manifest carries (an empty genesis is no fact id), so a
+    /// client treats the workspace as read-only.
+    pub fn unreadable() -> Self {
+        Self {
+            governance: DocumentId::new(),
+            genesis: String::new(),
+            role: MemberRole::Unknown,
+            may_write: false,
+        }
+    }
+
     /// The genesis as the fact id it spells, or `None` when it is not 64
     /// lowercase hexadecimal characters.
     pub fn genesis_id(&self) -> Option<koru_store_core::collaboration::FactId> {
@@ -584,13 +622,33 @@ impl From<koru_store_core::shared_local::LocalSharing> for SharedStanding {
 }
 
 /// A member's role in a shared workspace, as the wire spells it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// **Read leniently**: a role this build has not heard of reads as
+/// [`MemberRole::Unknown`] rather than failing the answer it is part of. The
+/// Store never states `Unknown`; a client treats it as read-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MemberRole {
     Owner,
     Admin,
     Editor,
     Viewer,
+    /// A role a later Store states and this build does not know.
+    #[schemars(skip)]
+    Unknown,
+}
+
+impl<'de> Deserialize<'de> for MemberRole {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let token = String::deserialize(deserializer)?;
+        Ok(match token.as_str() {
+            "owner" => Self::Owner,
+            "admin" => Self::Admin,
+            "editor" => Self::Editor,
+            "viewer" => Self::Viewer,
+            _ => Self::Unknown,
+        })
+    }
 }
 
 // ------------------------------------------------------------------- history

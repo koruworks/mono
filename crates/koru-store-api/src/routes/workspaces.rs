@@ -1149,7 +1149,13 @@ pub async fn get_manifest(
     let document = store.manifest_id(workspace)?;
     // A shared workspace states its identity and the caller's standing, to a
     // member admitted to read it; a private one adds nothing to the answer.
-    let sharing = store.local_sharing(workspace)?.map(Into::into);
+    // The standing is the caller's effective one: the member's role, and a
+    // write permission no wider than this credential's own scopes.
+    let sharing = store.local_sharing(workspace)?.map(|sharing| {
+        let mut stated = koru_store_wire::SharedStanding::from(sharing);
+        stated.may_write &= caller.allows(Scope::EditDocuments);
+        stated
+    });
     Ok(Json(ManifestRef { document, sharing }))
 }
 

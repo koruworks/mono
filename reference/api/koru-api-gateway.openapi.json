@@ -7931,7 +7931,7 @@
                 "nullable": true
               }
             ],
-            "description": "Present only when the workspace is shared, and only for a local client\nthat is a member admitted to read it. A private workspace's answer has\nno such field at all, byte for byte what it was before this existed; a\ncaller that may not read a shared workspace is refused, not told."
+            "description": "Present only when the workspace is shared, and only for a local client\nthat is a member admitted to read it. A private workspace's answer has\nno such field at all, byte for byte what it was before this existed; a\ncaller that may not read a shared workspace is refused, not told.\n\n**Read leniently.** A statement this build cannot understand — a role\nadded later, a field that changed shape — still says the workspace is\nshared, so it reads as [`SharedStanding::unreadable`]: shared, an\nunknown role, no write permission and no identity a replica could\naccept. It never fails the manifest read itself."
           }
         },
         "required": [
@@ -7964,14 +7964,18 @@
         "type": "string"
       },
       "MemberRole": {
-        "description": "A member's role in a shared workspace, as the wire spells it.",
-        "enum": [
-          "owner",
-          "admin",
-          "editor",
-          "viewer"
-        ],
-        "type": "string"
+        "description": "A member's role in a shared workspace, as the wire spells it.\n\n**Read leniently**: a role this build has not heard of reads as\n[`MemberRole::Unknown`] rather than failing the answer it is part of. The\nStore never states `Unknown`; a client treats it as read-only.",
+        "oneOf": [
+          {
+            "enum": [
+              "owner",
+              "admin",
+              "editor",
+              "viewer"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Message": {
         "properties": {
@@ -14673,7 +14677,7 @@
             "description": "The workspace's governance unit, as the activation receipt names it."
           },
           "may_write": {
-            "description": "Whether the calling member may write: edit documents, and create,\nrename, move, trash and purge them. `false` for a Viewer, whose room\njoins answer read-only and whose writes are refused.",
+            "description": "Whether the caller may write: edit documents, and create, rename,\nmove, trash and purge them. The caller's effective standing — the\nmember's role, narrowed by the credential's own scopes — so `false`\nfor a Viewer, and for a credential without the edit scope whatever\nthe role.",
             "type": "boolean"
           },
           "role": {

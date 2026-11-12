@@ -224,10 +224,15 @@ impl Durability {
 /// gates this on a screen reader actually being attached, which is the same
 /// gate `View::semantics_revision` is behind.
 pub(crate) fn of(workspace: &Workspace) -> Durability {
-    // The one workspace-wide read-only fact: a folder-backed session that
-    // opened a document written by a newer build. It applies to every document
-    // in the workspace, so it is resolved once.
-    let session_read_only = workspace.read_only().map(str::to_owned);
+    // The read-only facts above a document: a folder-backed session that
+    // opened a document written by a newer build, and the shared standing of
+    // the workspace a document belongs to — which is per workspace, because
+    // a window shows documents of more than one.
+    let read_only_in = |session: &StoreSession| {
+        workspace
+            .read_only_in(session.workspace())
+            .map(str::to_owned)
+    };
 
     let mut documents = Vec::with_capacity(workspace.doc_sessions.len());
     if let Some(active) = workspace.active
@@ -235,20 +240,22 @@ pub(crate) fn of(workspace: &Workspace) -> Durability {
     {
         documents.push((
             active,
-            of_document(session, &workspace.ws, session_read_only.clone()),
+            of_document(session, &workspace.ws, read_only_in(session)),
         ));
     }
     for (id, doc) in workspace.others.iter() {
         if let Some(session) = workspace.doc_sessions.get(id) {
-            documents.push((*id, of_document(session, doc, session_read_only.clone())));
+            documents.push((*id, of_document(session, doc, read_only_in(session))));
         }
     }
 
     let document_list = match (&workspace.manifest_session, &workspace.manifest) {
         // The manifest is a `LoroDoc` behind the same façade and syncs through
-        // the same session type, so the same three states apply to it. It has
-        // no schema gate of its own that this build reads, hence no read-only.
-        (Some(session), Some(manifest)) => Some(of_session(session, manifest, None)),
+        // the same session type, so the same three states apply to it. Its
+        // read-only fact is the current workspace's shared standing.
+        (Some(session), Some(manifest)) => {
+            Some(of_session(session, manifest, read_only_in(session)))
+        }
         _ => None,
     };
 
