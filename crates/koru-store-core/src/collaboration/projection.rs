@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::caps;
+use super::history::{self, MEMBER_PROFILE_ALLOWANCE, Past};
 use super::pins::{self, PinKind};
 use super::*;
 use koru_collab_governance as model;
@@ -25,6 +25,16 @@ pub struct GovernanceProjection {
 
 /// One active member as other members are shown them: role, what the
 /// membership is pinned to, and the public name and color the member stated.
+///
+/// **`name` and `color` are exactly as stored, and chosen by the member.**
+/// `validate_name` only trims and bounds the length: a name may hold
+/// bidirectional overrides, control characters, zero-width or other
+/// empty-looking text, or look like another member's name. Display code must
+/// neutralize those (isolate the direction, strip or show controls, fall back
+/// when nothing visible remains) and never rely on a name to tell members
+/// apart; the Profile is the identity. A stated name also stays in the
+/// unit's bytes after the membership ends: it is no longer projected, but
+/// anyone holding the unit can read it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MemberView {
     pub profile: ProfileId,
@@ -134,32 +144,24 @@ impl GovernanceProjection {
 }
 
 impl Governance {
+    /// Every fact that verifies goes to the membership model, which alone
+    /// decides what applies. The one exception is a member-profile fact, which
+    /// the model never sees: a membership fact that depends on one sees its
+    /// dependencies through it, so causal order among membership facts is
+    /// exactly what it was.
     pub fn project(&self, authority: &dyn Authority) -> Result<GovernanceProjection> {
-        self.project_with(authority, Caps::DEFAULT)
-    }
-
-    /// [`Self::project`] under explicit caps. Every Store path uses
-    /// [`Caps::DEFAULT`]; another value exists for measuring and testing.
-    pub fn project_with(
-        &self,
-        authority: &dyn Authority,
-        caps: Caps,
-    ) -> Result<GovernanceProjection> {
         self.verify(authority)?;
         let genesis = self.genesis()?;
         let facts = self.facts()?;
         let owner = genesis.body.basis.actor.profile;
-        let accepted = caps::accepted(caps, owner, &facts);
-        // What the membership model sees: accepted facts other than member
-        // profiles, each with its dependencies seen through what it does not.
-        let membership: BTreeSet<FactId> = accepted
+        let membership: BTreeSet<FactId> = facts
             .iter()
-            .copied()
-            .filter(|id| !facts[id].body.action.is_member_profile())
+            .filter(|(_, fact)| !fact.body.action.is_member_profile())
+            .map(|(id, _)| *id)
             .collect();
         let dependencies: BTreeMap<FactId, BTreeSet<FactId>> = membership
             .iter()
-            .map(|id| (*id, caps::model_dependencies(*id, &facts, &membership)))
+            .map(|id| (*id, model_dependencies(*id, &facts, &membership)))
             .collect();
         let mut profiles = BTreeSet::from([owner]);
         let mut ids: BTreeSet<_> = membership.clone();
@@ -356,11 +358,6 @@ impl Governance {
                 )
             })
             .collect();
-        for id in facts.keys() {
-            if !accepted.contains(id) {
-                outcomes.insert(*id, Outcome::OverCap);
-            }
-        }
         let (pins, stated) = if self.is_pinned() {
             let references = self.references()?;
             let mut pins = BTreeMap::new();
@@ -369,7 +366,9 @@ impl Governance {
                 let reference = references.get(&pin).ok_or_else(refusal)?;
                 pins.insert(*profile, (pin, PinKind::of(reference)));
             }
-            let stated = member_profiles(&facts, &accepted, &members, &mut outcomes);
+            let order = history::causal_order(&facts).ok_or_else(refusal)?;
+            let past = Past::of(&order, &facts);
+            let stated = member_profiles(&facts, &order, &past, &members, &mut outcomes);
             (pins, stated)
         } else {
             (BTreeMap::new(), BTreeMap::new())
@@ -392,53 +391,56 @@ impl Governance {
 
 /// Each active member's own latest member-profile fact, signed at the
 /// generation they hold now: the causally latest, and among concurrent ones
-/// the greatest fact id. Records every accepted member-profile fact's outcome:
-/// applied when its signer holds that generation now, otherwise refused at
-/// this projection (revisable, like every projection).
+/// the greatest fact id.
+///
+/// Each signing pin's first [`MEMBER_PROFILE_ALLOWANCE`] member-profile facts
+/// in the canonical order count; later ones are
+/// [`Outcome::BeyondProfileAllowance`]. The allowance is the pin's, never the
+/// ProfileId's, so another device holding a reference for the same Profile
+/// spends only its own. A fact that counts is applied when its signer holds
+/// the generation it names now, otherwise refused at this projection
+/// (revisable, like every projection). Generation and pin go together (the
+/// pin is the generation's), so a reference squatted for a member's
+/// ProfileId never states that member's name.
 fn member_profiles(
     facts: &BTreeMap<FactId, SignedFact>,
-    accepted: &BTreeSet<FactId>,
+    order: &[FactId],
+    past: &Past,
     members: &BTreeMap<ProfileId, (Generation, Option<FactId>, Option<Role>)>,
     outcomes: &mut BTreeMap<FactId, Outcome>,
 ) -> BTreeMap<ProfileId, MemberProfile> {
+    let mut spent: BTreeMap<BindingEvidenceId, usize> = BTreeMap::new();
     let mut candidates: BTreeMap<ProfileId, Vec<FactId>> = BTreeMap::new();
-    for id in accepted {
+    for id in order {
         let fact = &facts[id];
         if !fact.body.action.is_member_profile() {
             continue;
         }
-        let missing: BTreeSet<_> = fact
-            .body
-            .dependencies
-            .iter()
-            .copied()
-            .filter(|dependency| !facts.contains_key(dependency))
-            .collect();
+        let used = spent.entry(fact.body.actor.binding).or_default();
+        if *used >= MEMBER_PROFILE_ALLOWANCE {
+            outcomes.insert(*id, Outcome::BeyondProfileAllowance);
+            continue;
+        }
+        *used += 1;
         let profile = fact.body.actor.profile;
-        let outcome = if !missing.is_empty() {
-            Outcome::PendingDependencies(missing)
-        } else {
-            match members.get(&profile) {
-                Some((generation, _, Some(_))) if *generation == fact.body.issuer_generation => {
-                    candidates.entry(profile).or_default().push(*id);
-                    Outcome::Applied
-                }
-                Some((_, _, Some(_))) => {
-                    Outcome::RejectedAtProjection(koru_collab_governance::Refusal::IssuerGeneration)
-                }
-                _ => Outcome::RejectedAtProjection(koru_collab_governance::Refusal::IssuerInactive),
+        let outcome = match members.get(&profile) {
+            Some((generation, _, Some(_))) if *generation == fact.body.issuer_generation => {
+                candidates.entry(profile).or_default().push(*id);
+                Outcome::Applied
             }
+            Some((_, _, Some(_))) => {
+                Outcome::RejectedAtProjection(koru_collab_governance::Refusal::IssuerGeneration)
+            }
+            _ => Outcome::RejectedAtProjection(koru_collab_governance::Refusal::IssuerInactive),
         };
         outcomes.insert(*id, outcome);
     }
     let mut stated = BTreeMap::new();
     for (profile, ids) in candidates {
-        let ancestry: BTreeMap<FactId, BTreeSet<FactId>> =
-            ids.iter().map(|id| (*id, ancestors(*id, facts))).collect();
         let latest = ids
             .iter()
             .copied()
-            .filter(|id| !ids.iter().any(|other| ancestry[other].contains(id)))
+            .filter(|id| !ids.iter().any(|other| past.contains(*other, *id)))
             .max()
             .expect("a member with candidates has a latest one");
         if let Action::SetMemberProfile(value) = &facts[&latest].body.action {
@@ -448,14 +450,28 @@ fn member_profiles(
     stated
 }
 
-/// Every fact of this unit in `id`'s causal past.
-fn ancestors(id: FactId, facts: &BTreeMap<FactId, SignedFact>) -> BTreeSet<FactId> {
+/// `id`'s dependencies as the model sees them: a member-profile dependency is
+/// replaced by its own dependencies, recursively. A dependency absent from the
+/// unit (formats 1 and 2 only; format 3 is causally complete) is kept, and the
+/// model reports it pending.
+fn model_dependencies(
+    id: FactId,
+    facts: &BTreeMap<FactId, SignedFact>,
+    membership: &BTreeSet<FactId>,
+) -> BTreeSet<FactId> {
     let mut found = BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let mut stack: Vec<FactId> = facts[&id].body.dependencies.iter().copied().collect();
-    while let Some(next) = stack.pop() {
-        if let Some(fact) = facts.get(&next) {
-            if found.insert(next) {
-                stack.extend(fact.body.dependencies.iter().copied());
+    while let Some(dependency) = stack.pop() {
+        if !seen.insert(dependency) {
+            continue;
+        }
+        match facts.get(&dependency) {
+            Some(fact) if !membership.contains(&dependency) => {
+                stack.extend(fact.body.dependencies.iter().copied())
+            }
+            _ => {
+                found.insert(dependency);
             }
         }
     }

@@ -256,14 +256,28 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     {
                         return Err(admission::refused());
                     }
-                    // Causal heads: the Grant observes the whole held cut.
+                    // Causal heads: the Grant observes the whole held cut. A
+                    // fact names at most `MAX_DEPENDENCIES`; beyond that the
+                    // applied heads go first (then by id), so junk that many
+                    // concurrent refused facts make cannot crowd out what
+                    // the Grant must observe.
                     let facts = held.facts()?;
-                    let mut dependencies: BTreeSet<_> = facts.keys().copied().collect();
+                    let mut heads: BTreeSet<_> = facts.keys().copied().collect();
                     for fact in facts.values() {
                         for dependency in &fact.body.dependencies {
-                            dependencies.remove(dependency);
+                            heads.remove(dependency);
                         }
                     }
+                    let mut heads: Vec<_> = heads.into_iter().collect();
+                    heads.sort_by_key(|id| {
+                        (
+                            projection.outcomes.get(id)
+                                != Some(&crate::collaboration::Outcome::Applied),
+                            *id,
+                        )
+                    });
+                    heads.truncate(MAX_DEPENDENCIES);
+                    let dependencies: BTreeSet<_> = heads.into_iter().collect();
                     Kind::Admit {
                         signer_generation,
                         // A removed member's regrant names its exact closed
@@ -338,6 +352,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// Grant pins it and the governance unit carries it. Whoever carries the
     /// claim over a network must first have checked the endpoint it
     /// authenticated against it ([`check_claimant_endpoint`]).
+    ///
+    /// **A reference is a self-claim (recorded, review F7).** A zero-edge
+    /// origin can be made by anyone, for any ProfileId, under their own key.
+    /// So whoever holds an invitation can be admitted under a coworker's
+    /// visible ProfileId, pinned to their own device; the pin then stops only
+    /// a second binding for that membership afterwards. Nothing here can tell
+    /// that the device really originated the Profile.
     #[allow(clippy::too_many_arguments)]
     pub fn workspace_admission_prepare(
         &mut self,

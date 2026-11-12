@@ -2,7 +2,7 @@
 
 //! Governance format 3 through the real Store over real in-memory SQLite:
 //! history verified from the governance unit alone, pins deciding who acts as
-//! a member, member names, and the caps on what a member can add.
+//! a member, and member names.
 
 use super::*;
 
@@ -26,6 +26,37 @@ impl Authority for NoHost {
         _: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         Err(Error::bare(Code::Forbidden))
+    }
+}
+
+/// A key of the attacker's own making, never the fixture's test key.
+fn attacker_key() -> koru_device::DeviceSigningKey {
+    koru_device::DeviceSigningKey::from_secret_bytes([0xA5; 32])
+}
+/// `profile`'s zero-edge origin on `device` under the attacker's key: a
+/// self-claim anyone can make for any ProfileId.
+fn attacker_reference(
+    profile: ProfileId,
+    device: [u8; 16],
+) -> koru_store_core::profile_units::binding::BindingReference {
+    let identity = koru_store_core::profile_units::binding::DeviceIdentity {
+        device,
+        public_key: *attacker_key().public_key().as_bytes(),
+        endpoint: [0xA5; 32],
+    };
+    koru_store_core::profile_units::binding::BindingReference::device_chain(
+        profile,
+        identity,
+        identity,
+        vec![],
+    )
+    .unwrap()
+}
+fn attacker(profile: ProfileId, device: [u8; 16]) -> Actor {
+    Actor {
+        profile,
+        device,
+        binding: attacker_reference(profile, device).id().unwrap(),
     }
 }
 
@@ -188,7 +219,7 @@ fn only_the_pinned_device_acts_and_a_new_pin_replaces_the_cached_cut() {
     f.page_write().unwrap();
     // The same Profile on another device: current for the host, and the
     // cached cut for this governance position already exists. Not the pin.
-    let second = bound(editor, [9; 16]);
+    let second = attacker(editor, [9; 16]);
     f.keys.actors.lock().unwrap().push(second.clone());
     f.members.0.lock().unwrap().insert(editor, second.clone());
     let rows = f.rows();
@@ -224,7 +255,12 @@ fn only_the_pinned_device_acts_and_a_new_pin_replaces_the_cached_cut() {
         },
     );
     f.store
-        .apply_governance_grant(&regrant, &reference(editor, [9; 16]), f.keys.as_ref(), at())
+        .apply_governance_grant(
+            &regrant,
+            &attacker_reference(editor, [9; 16]),
+            f.keys.as_ref(),
+            at(),
+        )
         .unwrap();
     // The cut moved with the position: the new device writes, the old
     // device no longer does, though the host still vouches for both.
@@ -265,13 +301,13 @@ fn a_member_cannot_pin_a_squatter_and_nothing_enters_the_map_without_an_applied_
             target: newcomer,
             expected: None,
             role: Role::Editor,
-            pin: Some(bound(newcomer, [44; 16]).binding),
+            pin: Some(attacker(newcomer, [44; 16]).binding),
         },
     );
     assert_eq!(
         refused(f.store.apply_governance_grant(
             &squat,
-            &reference(newcomer, [44; 16]),
+            &attacker_reference(newcomer, [44; 16]),
             f.keys.as_ref(),
             at()
         )),
@@ -289,13 +325,13 @@ fn a_member_cannot_pin_a_squatter_and_nothing_enters_the_map_without_an_applied_
                 predecessor: Some(grant),
             }),
             role: Role::Editor,
-            pin: Some(bound(editor, [45; 16]).binding),
+            pin: Some(attacker(editor, [45; 16]).binding),
         },
     );
     assert_eq!(
         refused(f.store.apply_governance_grant(
             &rebind,
-            &reference(editor, [45; 16]),
+            &attacker_reference(editor, [45; 16]),
             f.keys.as_ref(),
             at()
         )),
@@ -308,14 +344,14 @@ fn a_member_cannot_pin_a_squatter_and_nothing_enters_the_map_without_an_applied_
             target: newcomer,
             expected: None,
             role: Role::Viewer,
-            pin: Some(bound(newcomer, [46; 16]).binding),
+            pin: Some(attacker(newcomer, [46; 16]).binding),
         },
     );
     assert!(
         f.store
             .apply_governance_grant(
                 &mismatched,
-                &reference(newcomer, [47; 16]),
+                &attacker_reference(newcomer, [47; 16]),
                 f.keys.as_ref(),
                 at()
             )
@@ -386,9 +422,11 @@ fn a_removed_members_name_leaves_the_member_list() {
             .is_err()
     );
     // Another member's profile cannot be stated at all: there is no target,
-    // and signing as them is not their pin.
+    // and a key of the attacker's own making, claiming the Owner's ProfileId,
+    // is not the Owner's pin.
+    let squatter = attacker(f.owner.profile, [0xA5; 16]);
     let mut as_owner = f.sign_as(
-        &actor,
+        &squatter,
         Generation::Initial,
         &f.heads(),
         Action::SetMemberProfile(MemberProfile {
@@ -396,88 +434,14 @@ fn a_removed_members_name_leaves_the_member_list() {
             color: None,
         }),
     );
-    as_owner.body.actor.profile = f.owner.profile;
-    as_owner.signature = signature(&SignedFact::signing_bytes(&as_owner.body).unwrap());
+    as_owner.signature = attacker_key()
+        .sign_message(&SignedFact::signing_bytes(&as_owner.body).unwrap())
+        .as_bytes()
+        .to_vec();
+    f.keys.actors.lock().unwrap().push(squatter);
     assert!(
         f.store
             .apply_governance_fact(&as_owner, f.keys.as_ref(), at())
             .is_err()
     );
-}
-
-#[test]
-fn a_members_seventeenth_fact_is_over_the_cap_and_changes_nothing() {
-    let mut f = Fixture::format_three();
-    let (admin, grant) = f.member(Role::Admin);
-    let actor = f.actor_of(admin);
-    // The Admin's own allowance is sixteen membership facts.
-    for _ in 0..Caps::DEFAULT.member_membership {
-        let viewer = ProfileId::new();
-        let deps = f.heads();
-        let fact = f.sign_as(
-            &actor,
-            Generation::Granted(grant),
-            &deps,
-            Action::Grant {
-                target: viewer,
-                expected: None,
-                role: Role::Viewer,
-                pin: Some(bound(viewer, [3; 16]).binding),
-            },
-        );
-        f.store
-            .apply_governance_grant(&fact, &reference(viewer, [3; 16]), f.keys.as_ref(), at())
-            .unwrap();
-    }
-    let before = f
-        .store
-        .shared_governance_projection(f.workspace, f.keys.as_ref())
-        .unwrap();
-    let rows = f.rows();
-    let viewer = ProfileId::new();
-    let deps = f.heads();
-    let over = f.sign_as(
-        &actor,
-        Generation::Granted(grant),
-        &deps,
-        Action::Grant {
-            target: viewer,
-            expected: None,
-            role: Role::Viewer,
-            pin: Some(bound(viewer, [3; 16]).binding),
-        },
-    );
-    assert_eq!(
-        refused(f.store.apply_governance_grant(
-            &over,
-            &reference(viewer, [3; 16]),
-            f.keys.as_ref(),
-            at()
-        )),
-        Code::Forbidden
-    );
-    assert_eq!(f.rows(), rows);
-    let after = f
-        .store
-        .shared_governance_projection(f.workspace, f.keys.as_ref())
-        .unwrap();
-    assert_eq!(after.members, before.members);
-    assert_eq!(after.outcomes, before.outcomes);
-    // The Owner, with an allowance of its own, still removes the Admin.
-    let deps = f.heads();
-    let remove = f.sign(
-        &deps,
-        Action::Remove {
-            target: admin,
-            expected: Expected {
-                generation: Generation::Granted(grant),
-                predecessor: Some(grant),
-            },
-        },
-    );
-    let projection = f
-        .store
-        .apply_governance_fact(&remove, f.keys.as_ref(), at())
-        .unwrap();
-    assert_eq!(projection.active_role(admin), None);
 }

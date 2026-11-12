@@ -1233,4 +1233,5 @@ fn one_reducer_for_every_format_refuses_a_second_owner() {
     }
 }
 
+mod attacks;
 mod pinned;

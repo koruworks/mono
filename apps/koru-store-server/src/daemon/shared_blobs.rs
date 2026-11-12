@@ -135,6 +135,32 @@ impl BlobWork {
     }
 }
 
+/// **The Store's sealed activation creates governance format 3 only.** A
+/// sealed genesis without the invitation marker would be format 2: it carries
+/// no binding references, so its history could only ever be verified through
+/// the host's published list, never from the unit. The caller selects format
+/// 3 with `ActivationPreparation::enable_invitations` and the Owner's
+/// reference.
+///
+/// What can still create format 1 or 2: only Rust callers of store-core's
+/// `Store::activate_shared_workspace` (format 1) or of
+/// `ActivationPreparation::stage` without invitations (format 2), and no
+/// production code calls either. A stored format 1 or 2 unit, of which none
+/// exists on any disk, would still load, verified through the host
+/// (`Authority::verify_history`).
+fn refuse_legacy_governance_format(
+    genesis: &koru_store_core::collaboration::SignedGenesis,
+) -> Result<()> {
+    if genesis.body.issues_invitations() {
+        Ok(())
+    } else {
+        Err(Error::new(
+            Code::Forbidden,
+            "sealed activation creates governance format 3 only",
+        ))
+    }
+}
+
 pub(super) fn run(state: &koru_store_api::AppState, command: Command) -> Result<Reply> {
     let authority = state
         .collaboration_authority()
@@ -145,6 +171,7 @@ pub(super) fn run(state: &koru_store_api::AppState, command: Command) -> Result<
         at,
     } = command
     {
+        refuse_legacy_governance_format(&genesis)?;
         return Ok(Reply::StageWork(ActivationWork {
             preparation,
             genesis,

@@ -62,6 +62,12 @@ pub enum PinError {
     Unpinned,
     /// The pinned reference's key did not sign these bytes.
     Signature,
+    /// A Grant whose target is the genesis Owner's Profile: the membership
+    /// model never applies one, so it can only be a pin for a squatter.
+    OwnerTarget,
+    /// The Grant of the generation a fact names is not in that fact's causal
+    /// past: its signer could not have held that generation when signing.
+    GenerationNotInPast,
 }
 
 impl std::fmt::Display for PinError {
@@ -82,6 +88,10 @@ impl std::fmt::Display for PinError {
             Self::PinRequired => "a format 3 Grant must pin the admitted member's binding",
             Self::Unpinned => "a binding reference that no fact pins",
             Self::Signature => "the pinned binding's key did not sign this",
+            Self::OwnerTarget => "a Grant names the workspace's Owner",
+            Self::GenerationNotInPast => {
+                "the Grant of the generation a fact names is not in its causal past"
+            }
         })
     }
 }

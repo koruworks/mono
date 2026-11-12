@@ -12,6 +12,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// once their membership ends). Read from the governance unit alone, so a
     /// member who never shared a device with this one is shown the same.
     ///
+    /// Names and colors are returned as stored; see [`MemberView`] for what
+    /// display code must neutralize, and for why an ended member's name is
+    /// still in the unit's bytes.
+    ///
     /// Trusted internal read, like `shared_governance_projection`: no route
     /// reaches it, and a caller must authorize its requester first. Formats 1
     /// and 2 carry no pins and refuse.

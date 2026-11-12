@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Governance format 3: pins, the reference map, member profiles and the caps,
-//! at the unit. The Store paths over real SQLite are in koru-store-sqlite.
+//! Governance format 3 at the unit: pins, the reference map, member profiles,
+//! the structural rules and the size bounds. The Store paths over real SQLite
+//! are in koru-store-sqlite.
 
 use super::*;
 use crate::profile_units::binding::{EdgeReference, GrantKind, evidence_key};
@@ -778,7 +779,10 @@ fn concurrent_member_profiles_converge_and_an_ended_membership_drops_its_name() 
     for (peer, order) in [(8, [&a, &b]), (9, [&b, &a])] {
         let mut arrival = team_facts.clone();
         arrival.extend(order);
-        let projection = holding(&x, &arrival, peer).project(&Evidence).unwrap();
+        let projection = holding(&x, &arrival, peer)
+            .unwrap()
+            .project(&Evidence)
+            .unwrap();
         assert_eq!(projection.profiles[&actor(3).profile].name, winner);
         seen.push((projection.outcomes, projection.profiles));
     }
@@ -826,22 +830,11 @@ fn concurrent_member_profiles_converge_and_an_ended_membership_drops_its_name() 
     );
 }
 
-// --------------------------------------------------------------- the caps
+// -------------------------------------------------- structural rules (B)
 
-/// Small caps, so a test reaches them with a handful of facts. The same code
-/// runs at [`Caps::DEFAULT`] in the Store.
-const SMALL: Caps = Caps {
-    owner_membership: 4,
-    member_membership: 2,
-    membership_pool: 3,
-    owner_profile: 2,
-    member_profile: 2,
-    profile_pool: 3,
-};
-
-/// A unit holding exactly these facts, written raw (the caps are a
-/// projection rule, not a history rule).
-fn holding(x: &Fx, facts: &[&SignedFact], peer: u64) -> Governance {
+/// A unit holding exactly these facts, written raw, with the reference of
+/// every Grant's pin among the target's known devices.
+fn holding(x: &Fx, facts: &[&SignedFact], peer: u64) -> Result<Governance> {
     let doc = raw(&x.create(peer));
     for f in facts {
         put_fact(&doc, f);
@@ -851,346 +844,447 @@ fn holding(x: &Fx, facts: &[&SignedFact], peer: u64) -> Governance {
             ..
         } = &f.body.action
         {
-            let reference = if *pin == pinned(n_of(*target)).binding {
-                reference(n_of(*target))
-            } else {
-                panic!("fixture pins origins only")
-            };
-            put_ref(&doc, &reference);
+            for seed in [n_of(*target) as u8, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4] {
+                let candidate = reference_with(n_of(*target), seed);
+                if candidate.id().unwrap() == *pin {
+                    put_ref(&doc, &candidate);
+                }
+            }
         }
         doc.commit();
     }
-    reopen(&doc, &x.g).unwrap()
+    reopen(&doc, &x.g)
 }
 
+/// Rule 2. A member pins a key of its own making for the Owner's ProfileId:
+/// refused outright, whoever signs it, so nobody can ever sign as the Owner
+/// under a second pin.
 #[test]
-fn a_fact_over_a_cap_changes_nothing_and_every_order_agrees_which_it_is() {
-    let x = Fx::pinned();
-    let admin = x.fact(1, Generation::Initial, &[], grant(2, Role::Admin));
-    let a = admin.id().unwrap();
-    // The Admin admits members 10, 11, 12: its own cap is 2.
-    let by_admin: Vec<SignedFact> = (10..13)
-        .map(|n| x.fact(2, Generation::Granted(a), &[a], grant(n, Role::Viewer)))
-        .collect();
-    let mut all = vec![&admin];
-    all.extend(by_admin.iter());
-    let unit = holding(&x, &all, 7);
-    let projection = unit.project_with(&Evidence, SMALL).unwrap();
-    let over: Vec<_> = projection
-        .outcomes
-        .iter()
-        .filter(|(_, outcome)| **outcome == Outcome::OverCap)
-        .map(|(id, _)| *id)
-        .collect();
-    assert_eq!(over.len(), 1);
-    // Concurrent facts are taken smallest id first.
-    let mut admitted: Vec<_> = by_admin.iter().map(|f| f.id().unwrap()).collect();
-    admitted.sort();
-    assert_eq!(over, vec![admitted[2]]);
-    // Exactly the projection without that fact.
-    let without: Vec<&SignedFact> = all
-        .iter()
-        .copied()
-        .filter(|f| f.id().unwrap() != over[0])
-        .collect();
-    let reference_projection = holding(&x, &without, 8)
-        .project_with(&Evidence, SMALL)
-        .unwrap();
-    assert_eq!(projection.members, reference_projection.members);
-    assert_eq!(projection.pins, reference_projection.pins);
-    let mut outcomes = projection.outcomes.clone();
-    outcomes.remove(&over[0]);
-    assert_eq!(outcomes, reference_projection.outcomes);
-    // Every arrival order accepts the same facts.
-    let mut reversed = all.clone();
-    reversed.reverse();
-    let other = holding(&x, &reversed, 9)
-        .project_with(&Evidence, SMALL)
-        .unwrap();
-    assert_eq!(other.outcomes, projection.outcomes);
-    assert_eq!(other.members, projection.members);
-    // Appended last, it is the one over the cap: the Store's write paths
-    // commit only an applied fact, so they refuse it.
-    let late = all.iter().find(|f| f.id().unwrap() == over[0]).unwrap();
-    let candidate = x.add(&holding(&x, &without, 10), late).unwrap();
-    assert_eq!(
-        candidate.project_with(&Evidence, SMALL).unwrap().outcomes[&over[0]],
-        Outcome::OverCap
-    );
-}
-
-#[test]
-fn a_hostile_member_filling_the_pool_cannot_lock_the_owner_out() {
-    let x = Fx::pinned();
-    let admin = x.fact(1, Generation::Initial, &[], grant(2, Role::Admin));
-    let a = admin.id().unwrap();
-    let other = x.fact(1, Generation::Initial, &[a], grant(3, Role::Admin));
-    let o = other.id().unwrap();
-    // Admins 2 and 3 fill the non-Owner pool with junk renames (refused at
-    // their basis, but counted), each with no dependencies so they sort
-    // early.
-    let mut junk: Vec<SignedFact> = Vec::new();
-    for (n, generation, count) in [(2, a, 2), (3, o, 1)] {
-        for i in 0..count {
-            junk.push(x.fact(
-                n,
-                Generation::Granted(generation),
-                &[generation],
-                Action::SetAppearance(appearance(&format!("junk {n} {i}"))),
-            ));
-        }
-    }
-    // An honest act by Admin 3, within its own allowance but after the pool
-    // is full, is over the cap ...
-    let seen: Vec<FactId> = junk.iter().map(|f| f.id().unwrap()).collect();
-    let honest = x.fact(3, Generation::Granted(o), &seen, grant(20, Role::Viewer));
-    // ... but the Owner, having seen all of it, still removes Admin 2.
-    let mut heads: Vec<FactId> = junk.iter().map(|f| f.id().unwrap()).collect();
-    heads.push(honest.id().unwrap());
-    let remove = x.fact(
-        1,
-        Generation::Initial,
-        &heads,
-        Action::Remove {
-            target: actor(2).profile,
-            expected: Expected {
-                generation: Generation::Granted(a),
-                predecessor: Some(a),
-            },
-        },
-    );
-    let mut all = vec![&admin, &other];
-    all.extend(junk.iter());
-    all.push(&honest);
-    all.push(&remove);
-    let projection = holding(&x, &all, 7).project_with(&Evidence, SMALL).unwrap();
-    assert_eq!(projection.outcomes[&honest.id().unwrap()], Outcome::OverCap);
-    assert_eq!(projection.outcomes[&remove.id().unwrap()], Outcome::Applied);
-    assert_eq!(projection.active_role(actor(2).profile), None);
-}
-
-#[test]
-fn member_profiles_have_their_own_bound() {
+fn a_grant_naming_the_owner_refuses_the_unit_whoever_signs_it() {
     let x = Fx::pinned();
     let (unit, a, e) = team(&x);
-    // Member 3 states three names: only the first two (in the canonical
-    // order) count, and membership facts are untouched by them.
-    let mut last = e;
-    let mut stated = Vec::new();
-    for name in ["One", "Two", "Three"] {
-        let f = x.fact(3, Generation::Granted(e), &[last], named(name));
-        last = f.id().unwrap();
-        stated.push(f);
-    }
-    let mut held = unit;
-    for f in &stated {
-        held = x.add(&held, f).unwrap();
-    }
-    let admin_act = x.fact(2, Generation::Granted(a), &[last], grant(21, Role::Viewer));
-    held = x.add(&held, &admin_act).unwrap();
-    let projection = held.project_with(&Evidence, SMALL).unwrap();
-    assert_eq!(
-        projection.outcomes[&stated[2].id().unwrap()],
-        Outcome::OverCap
-    );
-    assert_eq!(projection.profiles[&actor(3).profile].name, "Two");
-    assert_eq!(
-        projection.outcomes[&admin_act.id().unwrap()],
-        Outcome::Applied
-    );
-}
-
-/// Four Admins by the Owner, then `per_admin` facts by each, every fact
-/// depending on the one before (the costliest shape: every basis is every
-/// earlier fact). Admin facts admit Viewers; the Owner then changes those
-/// Viewers' roles back and forth, each change a reduction or a promotion the
-/// model must judge against every line.
-fn chained(x: &Fx, per_admin: usize, owner_changes: usize) -> Vec<SignedFact> {
-    let mut facts: Vec<SignedFact> = Vec::new();
-    let mut last: Vec<FactId> = vec![];
-    let mut admins = Vec::new();
-    for n in 2..6 {
-        let f = x.fact(1, Generation::Initial, &last, grant(n, Role::Admin));
-        last = vec![f.id().unwrap()];
-        admins.push((n, f.id().unwrap()));
-        facts.push(f);
-    }
-    let mut viewers: Vec<(u128, FactId, FactId, Role)> = Vec::new();
-    let mut next = 100;
-    for _ in 0..per_admin {
-        for (n, generation) in &admins {
-            let f = x.fact(
-                *n,
-                Generation::Granted(*generation),
-                &last,
-                grant(next, Role::Viewer),
-            );
-            let id = f.id().unwrap();
-            last = vec![id];
-            viewers.push((next, id, id, Role::Viewer));
-            next += 1;
-            facts.push(f);
-        }
-    }
-    for i in 0..owner_changes {
-        let slot = i % viewers.len();
-        let (n, generation, predecessor, role) = viewers[slot];
-        let role_next = if role == Role::Viewer {
-            Role::Editor
-        } else {
-            Role::Viewer
-        };
-        let f = x.fact(
-            1,
-            Generation::Initial,
-            &last,
-            Action::SetRole {
-                target: actor(n).profile,
-                expected: Expected {
-                    generation: Generation::Granted(generation),
-                    predecessor: Some(predecessor),
-                },
-                role: role_next,
+    let squat = reference_with(1, 0xA1);
+    for (by, generation) in [(3, Generation::Granted(e)), (2, Generation::Granted(a))] {
+        let pin_owner = x.fact(
+            by,
+            generation,
+            &[e],
+            Action::Grant {
+                target: actor(1).profile,
+                expected: None,
+                role: Role::Viewer,
+                pin: Some(squat.id().unwrap()),
             },
         );
-        let id = f.id().unwrap();
-        last = vec![id];
-        viewers[slot] = (n, generation, id, role_next);
-        facts.push(f);
+        let doc = raw(&unit);
+        put_fact(&doc, &pin_owner);
+        put_ref(&doc, &squat);
+        says(reopen(&doc, &x.g), PinError::OwnerTarget);
+        assert!(unit.with_grant(&pin_owner, &squat, &Evidence).is_err());
     }
-    facts
 }
 
+/// Rule 3. A fact naming a generation whose Grant is not in its causal past
+/// refuses: an honest member's detached fact, and a squatter's facts
+/// backdated before the Grant that gave it its pin.
 #[test]
-fn at_the_real_caps_hostile_admins_fill_the_pool_and_the_owner_still_removes_one() {
+fn a_fact_naming_a_generation_outside_its_causal_past_refuses() {
     let x = Fx::pinned();
-    let caps = Caps::DEFAULT;
-    let mut facts: Vec<SignedFact> = Vec::new();
-    let mut admins = Vec::new();
-    for n in 2..2 + (caps.membership_pool / caps.member_membership) as u128 {
-        let f = x.fact(1, Generation::Initial, &[], grant(n, Role::Admin));
-        admins.push((n, f.id().unwrap()));
-        facts.push(f);
-    }
-    // Each Admin spends its whole allowance on junk refused at its basis.
-    let mut junk = Vec::new();
-    for (n, generation) in &admins {
-        for i in 0..caps.member_membership {
-            let f = x.fact(
-                *n,
-                Generation::Granted(*generation),
-                &[*generation],
-                Action::SetAppearance(appearance(&format!("junk {n} {i}"))),
-            );
-            junk.push(f.id().unwrap());
-            facts.push(f);
-        }
-    }
-    // The first Admin's honest act after it, and the Owner's removal of the
-    // first Admin having seen everything.
-    let (first, generation) = admins[0];
-    let honest = x.fact(
-        first,
-        Generation::Granted(generation),
-        &junk,
-        grant(90, Role::Viewer),
-    );
-    let remove = x.fact(
-        1,
-        Generation::Initial,
-        &[honest.id().unwrap()],
-        Action::Remove {
-            target: actor(first).profile,
-            expected: Expected {
-                generation: Generation::Granted(generation),
-                predecessor: Some(generation),
-            },
+    let (unit, _, e) = team(&x);
+    let detached = x.fact(3, Generation::Granted(e), &[], named("Detached"));
+    let doc = raw(&unit);
+    put_fact(&doc, &detached);
+    says(reopen(&doc, &x.g), PinError::GenerationNotInPast);
+    // A squatter pinned for newcomer 9 by Editor 3's Grant (which the model
+    // refuses), then signing as 9 backdated before that Grant.
+    let squat = reference_with(9, 0xA2);
+    let pin = x.fact(
+        3,
+        Generation::Granted(e),
+        &[e],
+        Action::Grant {
+            target: actor(9).profile,
+            expected: None,
+            role: Role::Editor,
+            pin: Some(squat.id().unwrap()),
         },
     );
-    let (h, r) = (honest.id().unwrap(), remove.id().unwrap());
-    facts.push(honest);
-    facts.push(remove);
-    let all: Vec<&SignedFact> = facts.iter().collect();
-    let projection = holding(&x, &all, 7).project(&Evidence).unwrap();
-    assert_eq!(projection.outcomes[&h], Outcome::OverCap);
-    assert_eq!(projection.outcomes[&r], Outcome::Applied);
-    assert_eq!(projection.active_role(actor(first).profile), None);
-    assert_eq!(
-        projection
-            .outcomes
-            .values()
-            .filter(|outcome| **outcome != Outcome::OverCap)
-            .count(),
-        admins.len() + caps.membership_pool + 1
+    let backdated = signed_with(
+        &x.g,
+        9,
+        0xA2,
+        Generation::Granted(pin.id().unwrap()),
+        &[e],
+        named("Backdated"),
     );
+    let doc = raw(&unit);
+    put_fact(&doc, &pin);
+    put_ref(&doc, &squat);
+    put_fact(&doc, &backdated);
+    says(reopen(&doc, &x.g), PinError::GenerationNotInPast);
 }
 
-/// The projection's cost at the caps, on this machine. Run in a release
-/// build: `cargo test --release -p koru-store-core --lib projection_cost_at
-/// -- --ignored --nocapture`.
+/// Rule 5. A pin source is valid only by the same rules: a Grant signed by a
+/// key of the attacker's own making, claiming member 3, is not member 3's
+/// pin, so neither it nor anything signed under the pin it names enters.
+#[test]
+fn a_grant_by_a_device_that_is_not_its_signers_pin_is_no_pin_source() {
+    let x = Fx::pinned();
+    let (unit, _, e) = team(&x);
+    let puppet = reference_with(9, 0xA3);
+    let forged = signed_with(
+        &x.g,
+        3,
+        0xA4,
+        Generation::Granted(e),
+        &[e],
+        Action::Grant {
+            target: actor(9).profile,
+            expected: None,
+            role: Role::Editor,
+            pin: Some(puppet.id().unwrap()),
+        },
+    );
+    let as_puppet = signed_with(
+        &x.g,
+        9,
+        0xA3,
+        Generation::Granted(forged.id().unwrap()),
+        &[forged.id().unwrap()],
+        named("Puppet"),
+    );
+    let doc = raw(&unit);
+    put_fact(&doc, &forged);
+    put_ref(&doc, &reference_with(3, 0xA4));
+    put_ref(&doc, &puppet);
+    put_fact(&doc, &as_puppet);
+    says(reopen(&doc, &x.g), PinError::NotThePin);
+}
+
+/// Rule 5, what it leaves: an Editor's Grant verifies (its signer held its
+/// generation by structure), the model refuses it, and everything its target
+/// signs, with a key of the attacker's own making, verifies and changes
+/// nothing: no member, role, pin, name or appearance.
+#[test]
+fn a_refused_grants_target_signs_facts_that_cost_time_and_change_nothing() {
+    let x = Fx::pinned();
+    let (unit, a, e) = team(&x);
+    let before = unit.project(&Evidence).unwrap();
+    let squat = reference_with(9, 0xA0);
+    let mint = x.fact(
+        3,
+        Generation::Granted(e),
+        &[e],
+        Action::Grant {
+            target: actor(9).profile,
+            expected: None,
+            role: Role::Editor,
+            pin: Some(squat.id().unwrap()),
+        },
+    );
+    let m = mint.id().unwrap();
+    let generation = Generation::Granted(m);
+    let junk = [
+        signed_with(&x.g, 9, 0xA0, generation, &[m], grant(10, Role::Viewer)),
+        signed_with(
+            &x.g,
+            9,
+            0xA0,
+            generation,
+            &[m],
+            Action::Remove {
+                target: actor(3).profile,
+                expected: Expected {
+                    generation: Generation::Granted(e),
+                    predecessor: Some(e),
+                },
+            },
+        ),
+        signed_with(
+            &x.g,
+            9,
+            0xA0,
+            generation,
+            &[m],
+            Action::Leave {
+                expected: Expected {
+                    generation,
+                    predecessor: Some(m),
+                },
+            },
+        ),
+        signed_with(&x.g, 9, 0xA0, generation, &[m, a], named("Admin")),
+        signed_with(
+            &x.g,
+            9,
+            0xA0,
+            generation,
+            &[m],
+            Action::SetAppearance(appearance("Taken")),
+        ),
+    ];
+    let held = unit.facts().unwrap();
+    let mut all: Vec<&SignedFact> = held.values().collect();
+    all.push(&mint);
+    all.extend(junk.iter());
+    let after = holding(&x, &all, 9).unwrap().project(&Evidence).unwrap();
+    assert_eq!(after.members, before.members);
+    assert_eq!(after.pins, before.pins);
+    assert_eq!(after.profiles, before.profiles);
+    assert_eq!(after.appearance, before.appearance);
+    for f in std::iter::once(&mint).chain(junk.iter()) {
+        assert_ne!(after.outcomes[&f.id().unwrap()], Outcome::Applied);
+    }
+}
+
+// ---------------------------------------------------- size bounds (C)
+
+#[test]
+fn a_unit_beyond_its_size_bounds_is_invalid_before_any_signature_is_checked() {
+    let x = Fx::pinned();
+    let unit = x.create(7);
+    // More facts than a unit may hold of both kinds: refused on the count of
+    // keys, before a value is even read.
+    let doc = raw(&unit);
+    for i in 0..=MAX_FACTS + MAX_MEMBER_PROFILES {
+        doc.get_map("facts")
+            .insert(&format!("{i:064x}"), "not read")
+            .unwrap();
+    }
+    assert_eq!(
+        reopen(&doc, &x.g).err().unwrap().code(),
+        Code::PayloadTooLarge
+    );
+    // More membership facts than a unit may hold, each signed by nobody:
+    // refused on the bound, not on a signature.
+    let doc = raw(&unit);
+    for i in 0..=MAX_FACTS {
+        let mut f = x.fact(
+            1,
+            Generation::Initial,
+            &[],
+            Action::SetAppearance(appearance(&format!("Name {i}"))),
+        );
+        f.signature = vec![0; 64];
+        put_fact(&doc, &f);
+    }
+    assert_eq!(
+        reopen(&doc, &x.g).err().unwrap().code(),
+        Code::PayloadTooLarge
+    );
+    // A fact naming more dependencies than a fact may, with a signature
+    // nobody made: refused on the bound, not on the signature.
+    let deps: Vec<FactId> = (0..=MAX_DEPENDENCIES as u8)
+        .map(|i| FactId([i; 32]))
+        .collect();
+    let mut wide = x.fact(1, Generation::Initial, &deps, named("Wide"));
+    wide.signature = vec![0; 64];
+    let doc = raw(&unit);
+    put_fact(&doc, &wide);
+    assert_eq!(
+        reopen(&doc, &x.g).err().unwrap().code(),
+        Code::PayloadTooLarge
+    );
+    // More member-profile facts than a unit may hold.
+    let doc = raw(&unit);
+    for i in 0..=MAX_MEMBER_PROFILES {
+        let mut f = x.fact(1, Generation::Initial, &[], named(&format!("Name {i}")));
+        f.signature = vec![0; 64];
+        put_fact(&doc, &f);
+    }
+    assert_eq!(
+        reopen(&doc, &x.g).err().unwrap().code(),
+        Code::PayloadTooLarge
+    );
+    // A snapshot larger than a unit may be: refused before it is decoded.
+    let refused =
+        Governance::from_snapshot(&vec![0; MAX_UNIT_BYTES + 1], &receipt(&x.g), &Evidence)
+            .err()
+            .unwrap();
+    assert_eq!(refused.code(), Code::PayloadTooLarge);
+    assert_eq!(MAX_FACTS, 2 * FACT_WATERMARK);
+    assert_eq!(MAX_MEMBER_PROFILES, 2 * MEMBER_PROFILE_WATERMARK);
+}
+
+#[test]
+fn the_stores_write_paths_stop_at_half_the_bound_with_history_full() {
+    let x = Fx::pinned();
+    let doc = raw(&x.create(7));
+    // The Owner's own member-profile statements, up to their watermark.
+    for i in 0..MEMBER_PROFILE_WATERMARK {
+        put_fact(
+            &doc,
+            &x.fact(1, Generation::Initial, &[], named(&format!("Owner {i}"))),
+        );
+    }
+    let held = reopen(&doc, &x.g).unwrap();
+    let full = held
+        .with_fact(
+            &x.fact(1, Generation::Initial, &[], named("One more")),
+            &Evidence,
+        )
+        .err()
+        .unwrap();
+    assert_eq!(full.code(), Code::PayloadTooLarge);
+    assert!(full.to_string().contains(&HistoryFull.to_string()));
+    // A membership fact still fits.
+    held.with_fact(
+        &x.fact(
+            1,
+            Generation::Initial,
+            &[],
+            Action::SetAppearance(appearance("Still")),
+        ),
+        &Evidence,
+    )
+    .unwrap();
+    // Membership facts up to their watermark, then nothing more.
+    for i in 0..FACT_WATERMARK {
+        put_fact(
+            &doc,
+            &x.fact(
+                1,
+                Generation::Initial,
+                &[],
+                Action::SetAppearance(appearance(&format!("Name {i}"))),
+            ),
+        );
+    }
+    let held = reopen(&doc, &x.g).unwrap();
+    let full = held
+        .with_fact(
+            &x.fact(
+                1,
+                Generation::Initial,
+                &[],
+                Action::SetAppearance(appearance("More")),
+            ),
+            &Evidence,
+        )
+        .err()
+        .unwrap();
+    assert!(full.to_string().contains(&HistoryFull.to_string()));
+    // The unit itself stays valid and readable.
+    held.project(&Evidence).unwrap();
+}
+
+// --------------------------------------------- member-profile allowance (D)
+
+#[test]
+fn each_signing_pin_has_its_own_member_profile_allowance() {
+    let x = Fx::pinned();
+    let (unit, _, e) = team(&x);
+    let mut held = unit;
+    let mut last = e;
+    let mut stated = Vec::new();
+    for i in 0..=MEMBER_PROFILE_ALLOWANCE {
+        let f = x.fact(
+            3,
+            Generation::Granted(e),
+            &[last],
+            named(&format!("Name {i}")),
+        );
+        last = f.id().unwrap();
+        held = x.add(&held, &f).unwrap();
+        stated.push(f);
+    }
+    let projection = held.project(&Evidence).unwrap();
+    assert_eq!(
+        projection.outcomes[&stated[MEMBER_PROFILE_ALLOWANCE].id().unwrap()],
+        Outcome::BeyondProfileAllowance
+    );
+    assert_eq!(
+        projection.profiles[&actor(3).profile].name,
+        format!("Name {}", MEMBER_PROFILE_ALLOWANCE - 1)
+    );
+    // The Owner's allowance is untouched by member 3's.
+    let owner = x.fact(1, Generation::Initial, &[last], named("Owner"));
+    let projection = x.add(&held, &owner).unwrap().project(&Evidence).unwrap();
+    assert_eq!(projection.profiles[&actor(1).profile].name, "Owner");
+}
+
+// ------------------------------------------------------- measurements
+
+/// One Admin, acting alone, at growing sizes, in the shapes that cost the
+/// membership model most that a non-Owner can sign: (1) junk refused at its
+/// basis, every fact a chain link; (2) Grants of sockpuppet Viewers the Admin
+/// controls (self-claimed references), every one applied and chained, then
+/// every puppet's own Leave, which is lawful and so draws a line the model
+/// must judge. Prints verify and projection time per size. Run in a release
+/// build: `cargo test --release -p koru-store-core --lib projection_cost_of_one_admin
+/// -- --ignored --nocapture`. `KORU_MEASURE_SIZES` (comma-separated) sets
+/// the sizes.
 #[test]
 #[ignore = "measurement; run in release with --ignored --nocapture"]
-fn projection_cost_at_the_caps() {
+fn projection_cost_of_one_admin_acting_alone() {
+    let sizes: Vec<usize> = std::env::var("KORU_MEASURE_SIZES")
+        .ok()
+        .map(|v| v.split(',').filter_map(|s| s.parse().ok()).collect())
+        .unwrap_or_else(|| vec![128, 256, 512, 1024, MAX_FACTS - 4]);
     let x = Fx::pinned();
-    let caps = Caps::DEFAULT;
-    let per_admin = caps.member_membership;
-    let owner_changes = caps.owner_membership - 4;
-    let facts = chained(&x, per_admin, owner_changes);
-    let all: Vec<&SignedFact> = facts.iter().collect();
-    let report = |label: &str, facts: &[&SignedFact]| {
-        let unit = holding(&x, facts, 7);
-        let mut verify = Vec::new();
-        let mut project = Vec::new();
-        for _ in 0..5 {
+    let admin = x.fact(1, Generation::Initial, &[], grant(2, Role::Admin));
+    let a = admin.id().unwrap();
+    for &n in &sizes {
+        for shape in ["junk chain", "puppets then leaves"] {
+            let mut facts = vec![admin.clone()];
+            let mut last = a;
+            if shape == "junk chain" {
+                for i in 0..n {
+                    let f = x.fact(
+                        2,
+                        Generation::Granted(a),
+                        &[last],
+                        Action::SetAppearance(appearance(&format!("junk {i}"))),
+                    );
+                    last = f.id().unwrap();
+                    facts.push(f);
+                }
+            } else {
+                let mut puppets = Vec::new();
+                for i in 0..n / 2 {
+                    let target = 1000 + i as u128;
+                    let f = x.fact(
+                        2,
+                        Generation::Granted(a),
+                        &[last],
+                        grant(target, Role::Viewer),
+                    );
+                    last = f.id().unwrap();
+                    puppets.push((target, last));
+                    facts.push(f);
+                }
+                for (target, generation) in puppets {
+                    let f = x.fact(
+                        target,
+                        Generation::Granted(generation),
+                        &[last],
+                        Action::Leave {
+                            expected: Expected {
+                                generation: Generation::Granted(generation),
+                                predecessor: Some(generation),
+                            },
+                        },
+                    );
+                    last = f.id().unwrap();
+                    facts.push(f);
+                }
+            }
+            let all: Vec<&SignedFact> = facts.iter().collect();
+            let unit = holding(&x, &all, 7).unwrap();
             let started = std::time::Instant::now();
             unit.verify(&Evidence).unwrap();
-            verify.push(started.elapsed());
+            let verify = started.elapsed();
             let started = std::time::Instant::now();
             let projection = unit.project(&Evidence).unwrap();
-            project.push(started.elapsed() - verify[verify.len() - 1]);
-            assert_eq!(projection.owner(), actor(1).profile);
+            let project = started.elapsed().saturating_sub(verify);
+            println!(
+                "{shape:<22} facts={:<5} verify={:>9.1}ms projection={:>10.1}ms per fact={:>7.3}ms members={}",
+                facts.len(),
+                verify.as_secs_f64() * 1e3,
+                project.as_secs_f64() * 1e3,
+                (verify + project).as_secs_f64() * 1e3 / facts.len() as f64,
+                projection.members.len(),
+            );
         }
-        verify.sort();
-        project.sort();
-        println!(
-            "{label:<52} facts={:<5} verify median={:>8.1}ms projection (incl. caps, model) median={:>8.1}ms max={:>8.1}ms",
-            facts.len(),
-            verify[2].as_secs_f64() * 1e3,
-            project[2].as_secs_f64() * 1e3,
-            project[4].as_secs_f64() * 1e3,
-        );
-    };
-    report("128 accepted membership facts, one causal chain", &all);
-    // Plus junk over the caps: 512 facts by the four Admins, each depending
-    // on the chain's head, so each is over its Admin's allowance.
-    let head = facts.last().unwrap().id().unwrap();
-    let mut over = Vec::new();
-    for i in 0..512 {
-        let n = 2 + (i % 4) as u128;
-        let generation = facts[(n - 2) as usize].id().unwrap();
-        over.push(x.fact(
-            n,
-            Generation::Granted(generation),
-            &[head],
-            Action::SetAppearance(appearance(&format!("over {i}"))),
-        ));
     }
-    let mut with_over = all.clone();
-    with_over.extend(over.iter());
-    report("... plus 512 facts over the caps", &with_over);
-    // Member profiles at their pool bound.
-    let mut stated = Vec::new();
-    for i in 0..caps.profile_pool {
-        let n = 2 + (i % 4) as u128;
-        let generation = facts[(n - 2) as usize].id().unwrap();
-        stated.push(x.fact(
-            n,
-            Generation::Granted(generation),
-            &[head],
-            named(&format!("Name {i}")),
-        ));
-    }
-    let mut with_profiles = all.clone();
-    with_profiles.extend(stated.iter());
-    report("... plus 256 member-profile facts", &with_profiles);
 }

@@ -212,6 +212,26 @@ impl Authority for Evidence {
         koru_device::collaboration::TrustedBindings::with_current(self, workspace, actor, effect)
     }
 }
+/// `profile`'s zero-edge origin reference on `device` under `key`: what a
+/// governance format 3 membership pins.
+fn origin(
+    profile: koru_store_core::ProfileId,
+    device: [u8; 16],
+    key: &koru_device::DeviceSigningKey,
+) -> koru_store_core::profile_units::binding::BindingReference {
+    let identity = koru_store_core::profile_units::binding::DeviceIdentity {
+        device,
+        public_key: *key.public_key().as_bytes(),
+        endpoint: [device[0]; 32],
+    };
+    koru_store_core::profile_units::binding::BindingReference::device_chain(
+        profile,
+        identity,
+        identity,
+        vec![],
+    )
+    .unwrap()
+}
 fn at() -> Timestamp {
     Timestamp::from_millis(1000)
 }
@@ -222,6 +242,8 @@ struct Fixture {
     objects: Arc<MemoryBlobStore>,
     authority: Arc<Evidence>,
     key: koru_device::DeviceSigningKey,
+    /// The Owner's reference, which the format 3 genesis pins.
+    owner_reference: koru_store_core::profile_units::binding::BindingReference,
     basis: ActivationBasis,
     document: DocumentId,
     empty: DocumentId,
@@ -364,10 +386,11 @@ fn fixture() -> Fixture {
     let store = koru_store_core::service::Store::open(catalog, backend).unwrap();
     objects.calls.store(0, Ordering::SeqCst);
     let key = koru_device::DeviceSigningKey::from_secret_bytes([7; 32]);
+    let owner_reference = origin(profile.id, [2; 16], &key);
     let actor = Actor {
         profile: profile.id,
         device: [2; 16],
-        binding: BindingEvidenceId([3; 32]),
+        binding: owner_reference.id().unwrap(),
     };
     let basis = ActivationBasis {
         workspace,
@@ -394,6 +417,7 @@ fn fixture() -> Fixture {
         objects,
         authority,
         key,
+        owner_reference,
         basis,
         document,
         empty,
@@ -408,11 +432,14 @@ fn fixture() -> Fixture {
     }
 }
 async fn activate(f: &Fixture) -> (ActivationReceipt, Arc<SealedActivation>) {
-    let preparation = f
+    let mut preparation = f
         .client
         .prepare_sealed_activation(f.basis.clone(), [5; 16], DocumentId::new(), at())
         .await
         .unwrap()
+        .unwrap();
+    preparation
+        .enable_invitations(f.owner_reference.clone())
         .unwrap();
     let body = preparation.signing_body().unwrap();
     let genesis =
@@ -799,11 +826,14 @@ async fn conflicting_note_kind_and_mislabeled_or_future_system_refuse_without_au
 #[tokio::test]
 async fn a_manifest_kind_change_after_extraction_invalidates_the_signed_cut() {
     let f = fixture();
-    let preparation = f
+    let mut preparation = f
         .client
         .prepare_sealed_activation(f.basis.clone(), [5; 16], DocumentId::new(), at())
         .await
         .unwrap()
+        .unwrap();
+    preparation
+        .enable_invitations(f.owner_reference.clone())
         .unwrap();
     let genesis = koru_device::collaboration::sign_genesis(
         preparation.signing_body().unwrap(),
@@ -855,11 +885,14 @@ async fn a_system_content_change_after_extraction_invalidates_the_signed_cut() {
         store.flush(f.basis.workspace, id, at()).unwrap();
         id
     };
-    let preparation = f
+    let mut preparation = f
         .client
         .prepare_sealed_activation(f.basis.clone(), [5; 16], DocumentId::new(), at())
         .await
         .unwrap()
+        .unwrap();
+    preparation
+        .enable_invitations(f.owner_reference.clone())
         .unwrap();
     let genesis = koru_device::collaboration::sign_genesis(
         preparation.signing_body().unwrap(),
@@ -1243,10 +1276,12 @@ async fn role_change_and_leave_after_preparation_stop_publication() {
     // The reading member is an Editor with its own device: the Owner can
     // neither demote itself nor Leave.
     let member_key = koru_device::DeviceSigningKey::from_secret_bytes([8; 32]);
+    let member_profile = koru_store_core::ProfileId::new();
+    let member_reference = origin(member_profile, [5; 16], &member_key);
     let member = Actor {
-        profile: koru_store_core::ProfileId::new(),
+        profile: member_profile,
         device: [5; 16],
-        binding: BindingEvidenceId([6; 32]),
+        binding: member_reference.id().unwrap(),
     };
     f.authority
         .members
@@ -1273,12 +1308,15 @@ async fn role_change_and_leave_after_preparation_stop_publication() {
             f.authority.as_ref(),
         )
         .unwrap();
-        f.state
-            .store
-            .lock()
-            .unwrap()
-            .apply_governance_fact(&fact, f.authority.as_ref(), at())
-            .unwrap();
+        let mut store = f.state.store.lock().unwrap();
+        match &fact.body.action {
+            Action::Grant { pin: Some(_), .. } => {
+                store.apply_governance_grant(&fact, &member_reference, f.authority.as_ref(), at())
+            }
+            _ => store.apply_governance_fact(&fact, f.authority.as_ref(), at()),
+        }
+        .unwrap();
+        drop(store);
         dependencies.insert(fact.id().unwrap());
         fact.id().unwrap()
     };
@@ -1290,7 +1328,7 @@ async fn role_change_and_leave_after_preparation_stop_publication() {
             target: member.profile,
             expected: None,
             role: Role::Editor,
-            pin: None,
+            pin: Some(member.binding),
         },
     );
     let generation = Generation::Granted(grant);
@@ -1451,11 +1489,14 @@ async fn sealed_worker_preparation_capacity_measurement() {
             &f.page,
         );
         let start = std::time::Instant::now();
-        let preparation = f
+        let mut preparation = f
             .client
             .prepare_sealed_activation(f.basis.clone(), [5; 16], DocumentId::new(), at())
             .await
             .unwrap()
+            .unwrap();
+        preparation
+            .enable_invitations(f.owner_reference.clone())
             .unwrap();
         let prepare = start.elapsed();
         let body = preparation.signing_body().unwrap();
@@ -1492,4 +1533,39 @@ async fn sealed_worker_preparation_capacity_measurement() {
             retry.as_micros()
         );
     }
+}
+
+/// The Store's production sealed activation creates governance format 3
+/// only: a sealed genesis without the invitation marker (format 2, whose
+/// history only the host could verify) is refused before anything is staged,
+/// and nothing is written.
+#[tokio::test]
+async fn sealed_activation_refuses_to_create_a_legacy_governance_format() {
+    let f = fixture();
+    let preparation = f
+        .client
+        .prepare_sealed_activation(f.basis.clone(), [5; 16], DocumentId::new(), at())
+        .await
+        .unwrap()
+        .unwrap();
+    let body = preparation.signing_body().unwrap();
+    assert_eq!(body.governance_format(), SEALED_GOVERNANCE_FORMAT);
+    let genesis =
+        koru_device::collaboration::sign_genesis(body, &f.key, f.authority.as_ref()).unwrap();
+    let refused = f
+        .client
+        .stage_sealed_activation(preparation, genesis, at())
+        .await
+        .unwrap()
+        .err()
+        .expect("format 2 refused");
+    assert!(refused.to_string().contains("governance format 3 only"));
+    assert!(
+        !f.state
+            .store
+            .lock()
+            .unwrap()
+            .has_shared_authority(f.basis.workspace)
+            .unwrap()
+    );
 }
