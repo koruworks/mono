@@ -20,6 +20,8 @@ http-body = "1"
 koru-store-core = { path = "../koru-store-core", features = ["schema"] }
 koru-store-sqlite = { path = "../koru-store-sqlite" }
 koru-sync-control = { path = "../koru-sync-control" }
+# The collaborator port's contract only: transport-neutral, no Iroh type.
+koru-network-edge = { path = "../koru-network-edge" }
 koru-time-zone = { path = "../koru-time-zone" }
 # Every request and response body, defined once and named by the client too.
 koru-store-wire = { path = "../koru-store-wire" }

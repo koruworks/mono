@@ -89,6 +89,17 @@ impl AgentNetwork {
                     network_config(relay_enabled),
                     ingress,
                 );
+                // A collaborator address naming this machine is for two
+                // roots on one machine, a development setup: internal builds
+                // allow it, published ones refuse it. "Internal" is decided
+                // at compile time by `KORU_RELEASE_CHANNEL` (koru-channel's
+                // `build_info`): "internal" or "dev" — or the variable unset,
+                // as in every local cargo build — allow loopback; "nightly",
+                // "beta" and anything else refuse it. A release build that
+                // forgot to set it would therefore allow loopback.
+                edge.set_collaborator_loopback(
+                    koru_channel::ReleaseChannel::this_build_is_internal(),
+                );
                 edge.provision_endpoint(endpoint_secret);
                 let _ = ready.send(Ok((edge.clone(), runtime.handle().clone())));
                 let egress: Arc<dyn NetworkEgress> = Arc::new(IrohEgress(edge));
@@ -253,6 +264,41 @@ impl NetworkEgress for IrohEgress {
         Box<dyn std::future::Future<Output = Result<TransportSession, EdgeError>> + Send + '_>,
     > {
         Box::pin(self.0.open_product_session(target, protocol))
+    }
+
+    /// The Store's collaborator registration, as the bridge Link forwards it
+    /// with its own identity as `owner`: the runtime puts the collaborator
+    /// ALPN on the endpoint while it holds one and ends every collaborator
+    /// session when the Link withdraws or closes. Nothing in the Agent asks on
+    /// its own.
+    fn listen_collaborators(
+        &self,
+        owner: u64,
+        listening: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u64, EdgeError>> + Send + 'static>>
+    {
+        Box::pin(self.0.listen_collaborators(owner, listening))
+    }
+
+    /// So the Link can tell the Store when the runtime let a registration go
+    /// on its own (cleared, a released grace expiring).
+    fn collaborator_registration_ended(
+        &self,
+        owner: u64,
+        token: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+        Box::pin(self.0.collaborator_registration_ended(owner, token))
+    }
+
+    /// The Store's known collaborators, as the bridge Link forwards them for
+    /// its own registration.
+    fn set_known_collaborators(
+        &self,
+        owner: u64,
+        sequence: u64,
+        endpoints: Vec<koru_device::ReplicationEndpointId>,
+    ) {
+        self.0.set_known_collaborators(owner, sequence, endpoints);
     }
 }
 

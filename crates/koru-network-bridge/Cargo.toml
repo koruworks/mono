@@ -21,4 +21,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 koru-account-runtime = { path = "../koru-account-runtime", features = ["test-support"] }
+# The collaborator channel end to end: bridge Links over in-process endpoints.
+koru-network-iroh = { path = "../koru-network-iroh" }
 tempfile = "3"

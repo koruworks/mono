@@ -1208,6 +1208,16 @@ async fn run(
             Arc::clone(&state.cloud_activity),
             Arc::clone(&blob_engine_slot),
         );
+        // The channel to devices of other people, composed before the first
+        // bridged session like the Cloud owner. Composing it registers
+        // nothing: the Agent offers the collaborator protocol only while a
+        // listener from this port is alive, and no production code opens one
+        // yet.
+        let collaborators = koru_network_edge::collaborator::EdgeCollaboratorPort::new(Arc::clone(
+            &network_edge.egress,
+        ));
+        replication.set_collaborator_acceptor(collaborators.acceptor());
+        let _ = state.set_collaborator_port(Arc::new(collaborators));
         let mut sessions = network_edge
             .sessions
             .lock()
