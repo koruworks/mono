@@ -543,6 +543,7 @@ async fn a_reset_is_never_dropped_for_a_full_lane() {
         current: RwLock::new(()),
         creation: creation::State::new().0,
         collaborator: State::new(),
+        signer: super::signer::State::new(None),
         link_id: next_owner(),
         egress: None,
         opening: Mutex::new(HashMap::new()),
@@ -746,14 +747,17 @@ async fn unknown_kinds_and_shapes_are_refused_as_before() {
     assert_eq!(Kind::parse(13).unwrap(), Kind::CollaboratorCredit);
     assert_eq!(Kind::parse(14).unwrap(), Kind::CollaboratorEnded);
     assert_eq!(Kind::parse(15).unwrap(), Kind::CollaboratorKnown);
-    assert!(Kind::parse(16).is_err());
+    // 16 and 17 are the signer family's; 18 is the first kind nobody knows.
+    assert_eq!(Kind::parse(16).unwrap(), Kind::SignerRequest);
+    assert_eq!(Kind::parse(17).unwrap(), Kind::SignerReply);
+    assert!(Kind::parse(18).is_err());
 
     let (mut raw, gateway_stream) = tokio::io::duplex(DATA_CHUNK * 2);
     let gateway = Link::attach(gateway_stream, Side::Gateway, None).unwrap();
     let mut header = [0u8; HEADER_LEN];
     header[..4].copy_from_slice(&MAGIC);
     header[4] = WIRE_VERSION;
-    header[5] = 16;
+    header[5] = 18;
     raw.write_all(&header).await.unwrap();
     eventually(|| gateway.is_closed()).await;
 
@@ -793,4 +797,103 @@ fn listen_and_ended_bodies_refuse_unknown_fields() {
     );
     assert!(serde_json::from_slice::<EndedBody>(br#"{"sequence":1}"#).is_ok());
     assert!(serde_json::from_slice::<EndedBody>(br#"{"sequence":1,"owner":3}"#).is_err());
+}
+
+/// The owner as the real runtime answers a Link that asks again while it
+/// already holds the registration: the same token every time, and an end
+/// that comes only when the test says.
+struct SameRegistration {
+    ended: tokio::sync::watch::Sender<bool>,
+}
+
+impl NetworkEgress for SameRegistration {
+    fn open(
+        &self,
+        _: NetworkTarget,
+        _: ProtocolToken,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<TransportSession, EdgeError>> + Send + '_>,
+    > {
+        Box::pin(async { Err(EdgeError::Closed) })
+    }
+    fn listen_collaborators(
+        &self,
+        _: u64,
+        _: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u64, EdgeError>> + Send + 'static>>
+    {
+        Box::pin(async { Ok(1) })
+    }
+    fn collaborator_registration_ended(
+        &self,
+        _: u64,
+        _: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+        let mut ended = self.ended.subscribe();
+        Box::pin(async move {
+            let _ = ended.wait_for(|ended| *ended).await;
+        })
+    }
+}
+
+/// Review round: listen requests repeated for a registration the Link
+/// already holds leave one watcher, not one per request, and the end is
+/// still reported, under the highest sequence, which answers every wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_listen_requests_leave_one_watcher_per_registration() {
+    let owner = Arc::new(SameRegistration {
+        ended: tokio::sync::watch::channel(false).0,
+    });
+    let (agent_stream, gateway_stream) = tokio::io::duplex(DATA_CHUNK * 2);
+    let agent = Link::attach(agent_stream, Side::Agent, Some(owner.clone())).unwrap();
+    let gateway = Link::attach(gateway_stream, Side::Gateway, None).unwrap();
+    let egress: Arc<dyn NetworkEgress> = owner.clone();
+    const REQUESTS: u64 = 50;
+    // One at a time, as the Store asks: each answered before the next.
+    for sequence in 1..=REQUESTS {
+        dispatch(&agent.core, Some(&egress), listen_frame(sequence, true)).unwrap();
+        eventually(|| gateway.core.collaborator.answered.borrow().0 == sequence).await;
+    }
+    let live = || {
+        agent
+            .core
+            .tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|task| !task.is_finished())
+            .count()
+    };
+    // The reader, the writer, the creation queue and one watcher remain.
+    eventually(|| live() <= 8).await;
+    owner.ended.send_replace(true);
+    eventually(|| *gateway.core.collaborator.ended.borrow() == REQUESTS).await;
+}
+
+/// Review round: listen requests whose answers are not taken up are bounded.
+/// With the owner never confirming, `LISTEN_PLACES` requests hold every
+/// place and one more closes the Link, instead of one more task per request.
+#[tokio::test(flavor = "multi_thread")]
+async fn listen_requests_beyond_their_places_close_the_link() {
+    let owner = Owner::new(0, 0);
+    let (agent, _gateway) = links(owner.clone());
+    let egress: Arc<dyn NetworkEgress> = owner.clone();
+    for sequence in 1..=LISTEN_PLACES as u64 {
+        dispatch(&agent.core, Some(&egress), listen_frame(sequence, true)).unwrap();
+    }
+    assert_eq!(
+        agent.core.collaborator.listening_places.taken(),
+        LISTEN_PLACES
+    );
+    assert!(!agent.is_closed());
+    dispatch(
+        &agent.core,
+        Some(&egress),
+        listen_frame(LISTEN_PLACES as u64 + 1, true),
+    )
+    .unwrap();
+    assert!(
+        agent.is_closed(),
+        "one request too many did not close the Link"
+    );
 }
