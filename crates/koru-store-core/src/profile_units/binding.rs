@@ -21,6 +21,14 @@
 //! every other byte string is refused with a [`BindingCodecError`]. The
 //! evidence id is the blake3 hash of that byte string.
 //!
+//! **No claim that can never verify is representable.** A reference is built
+//! only through its checked constructors or [`BindingReference::decode`], and
+//! both refuse a zero-edge chain whose anchor is not exactly its actor, and a
+//! statement that names another Profile or device than the reference. This is
+//! decided before the format freezes because it cannot be tightened later: the
+//! identity unit refuses a whole unit when any retained text fails to decode.
+//! `koru-device`'s verifier repeats both checks as defence in depth.
+//!
 //! | Offset | Size | Field |
 //! | --- | --- | --- |
 //! | 0 | 28 | `b"koru:own-profile-binding:v2\0"` |
@@ -79,6 +87,13 @@ pub enum BindingCodecError {
     Statement(VouchCodecError),
     /// The storage text is not lowercase hex of a possible reference.
     Storage,
+    /// A kind-1 chain with zero edges whose anchor is not exactly its actor
+    /// (device id, signing key and endpoint): it claims a device is the origin
+    /// device while naming another one.
+    OriginIsNotActor,
+    /// A kind-2 statement whose Profile or device (device id, signing key,
+    /// endpoint) is not the reference's own Profile and actor.
+    StatementNamesAnother,
 }
 
 impl fmt::Display for BindingCodecError {
@@ -91,6 +106,12 @@ impl fmt::Display for BindingCodecError {
             Self::GrantKind => f.write_str("binding reference grant kind is unknown"),
             Self::Statement(error) => write!(f, "binding reference statement: {error}"),
             Self::Storage => f.write_str("binding reference storage text is malformed"),
+            Self::OriginIsNotActor => {
+                f.write_str("binding reference names another device as the origin")
+            }
+            Self::StatementNamesAnother => {
+                f.write_str("binding reference statement names another Profile or device")
+            }
         }
     }
 }
@@ -133,39 +154,133 @@ pub struct EdgeReference {
     pub reverse_grant: [u8; 16],
 }
 
-/// One claim that `actor` speaks for `profile`, and what it rests on.
+/// One claim that `actor` speaks for `profile`, and what it rests on. The
+/// fields are private so that only the checked constructors and
+/// [`BindingReference::decode`] make one: see the module documentation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BindingReference {
-    pub profile: ProfileId,
-    pub actor: DeviceIdentity,
-    pub basis: BindingBasis,
+    profile: ProfileId,
+    actor: DeviceIdentity,
+    basis: BindingBasis,
+}
+
+/// The two kinds, without their contents.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BindingKind {
+    /// Kind 1: rests on the Profile's origin device.
+    DeviceChain,
+    /// Kind 2: rests on the account's signed statement.
+    AccountVouched,
 }
 
 /// What a [`BindingReference`] rests on: its kind.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BindingBasis {
     /// Kind 1. `path` leads from `anchor`, the Profile's origin device, to the
-    /// actor; an empty path claims the actor is the origin device.
+    /// actor; an empty path claims the actor is the origin device, and is
+    /// refused unless `anchor` is exactly the actor.
     DeviceChain {
         anchor: DeviceIdentity,
         path: Vec<EdgeReference>,
     },
-    /// Kind 2. The account's statement for the actor. A decoded statement
-    /// encodes back to exactly the bytes it was decoded from (the layout is
+    /// Kind 2. The account's statement for the actor, which must name the
+    /// reference's Profile and exactly its actor. A decoded statement encodes
+    /// back to exactly the bytes it was decoded from (the layout is
     /// fixed-width and every byte is a field), so the issued bytes are what
     /// this reference carries and hashes.
     AccountVouched { statement: DeviceVouchV1 },
 }
 
 impl BindingReference {
-    /// The canonical v2 bytes. The resource bound is checked before
-    /// allocating; there is no cap on the number of retained evidence IDs.
-    pub fn encode(&self) -> std::result::Result<Vec<u8>, BindingCodecError> {
-        let mut bytes = match &self.basis {
-            BindingBasis::DeviceChain { path, .. } => {
+    /// Kind 1. Refuses more than [`MAX_PATH_EDGES`] edges, and an empty path
+    /// whose `anchor` is not exactly `actor`.
+    pub fn device_chain(
+        profile: ProfileId,
+        actor: DeviceIdentity,
+        anchor: DeviceIdentity,
+        path: Vec<EdgeReference>,
+    ) -> std::result::Result<Self, BindingCodecError> {
+        Self::checked(profile, actor, BindingBasis::DeviceChain { anchor, path })
+    }
+
+    /// Kind 2. Refuses a statement that is not well formed, or that names
+    /// another Profile or device than `profile` and `actor`.
+    pub fn account_vouched(
+        profile: ProfileId,
+        actor: DeviceIdentity,
+        statement: DeviceVouchV1,
+    ) -> std::result::Result<Self, BindingCodecError> {
+        Self::checked(profile, actor, BindingBasis::AccountVouched { statement })
+    }
+
+    fn checked(
+        profile: ProfileId,
+        actor: DeviceIdentity,
+        basis: BindingBasis,
+    ) -> std::result::Result<Self, BindingCodecError> {
+        let reference = Self {
+            profile,
+            actor,
+            basis,
+        };
+        reference.validate()?;
+        Ok(reference)
+    }
+
+    /// Every rule that is not the byte layout itself. Constructors and decode
+    /// run it; encode runs it again, so a rule added here holds everywhere.
+    fn validate(&self) -> std::result::Result<(), BindingCodecError> {
+        match &self.basis {
+            BindingBasis::DeviceChain { anchor, path } => {
                 if path.len() > MAX_PATH_EDGES {
                     return Err(BindingCodecError::PathTooLong);
                 }
+                if path.is_empty() && *anchor != self.actor {
+                    return Err(BindingCodecError::OriginIsNotActor);
+                }
+            }
+            BindingBasis::AccountVouched { statement } => {
+                statement.validate().map_err(BindingCodecError::Statement)?;
+                let device = &statement.device;
+                if statement.profile != self.profile
+                    || device.device != self.actor.device
+                    || device.public_key != self.actor.public_key
+                    || device.endpoint != self.actor.endpoint
+                {
+                    return Err(BindingCodecError::StatementNamesAnother);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn profile(&self) -> ProfileId {
+        self.profile
+    }
+
+    pub fn actor(&self) -> DeviceIdentity {
+        self.actor
+    }
+
+    pub fn basis(&self) -> &BindingBasis {
+        &self.basis
+    }
+
+    pub fn kind(&self) -> BindingKind {
+        match self.basis {
+            BindingBasis::DeviceChain { .. } => BindingKind::DeviceChain,
+            BindingBasis::AccountVouched { .. } => BindingKind::AccountVouched,
+        }
+    }
+
+    /// The canonical v2 bytes. The resource bound is checked before
+    /// allocating; there is no cap on the number of retained evidence IDs.
+    /// A value from a constructor or `decode` always encodes; the rules are
+    /// checked again here only as a guard.
+    pub fn encode(&self) -> std::result::Result<Vec<u8>, BindingCodecError> {
+        self.validate()?;
+        let mut bytes = match &self.basis {
+            BindingBasis::DeviceChain { path, .. } => {
                 Vec::with_capacity(CHAIN_BASE_BYTES + path.len() * EDGE_BYTES)
             }
             BindingBasis::AccountVouched { .. } => Vec::with_capacity(ACCOUNT_VOUCHED_BYTES),
@@ -263,11 +378,7 @@ impl BindingReference {
         if !cursor.is_empty() {
             return Err(BindingCodecError::Length);
         }
-        Ok(Self {
-            profile,
-            actor,
-            basis,
-        })
+        Self::checked(profile, actor, basis)
     }
 
     /// The blake3 hash of the canonical bytes, so the two kinds, and any two
@@ -376,7 +487,7 @@ pub(super) fn validate_history(doc: &loro::LoroDoc, profile: ProfileId, schema: 
                 return Err(unavailable());
             };
             let reference = BindingReference::from_storage(text.as_str())?;
-            if reference.profile != profile
+            if reference.profile() != profile
                 || evidence_key(reference.id()?) != key.as_str()
                 || seen
                     .insert(key, text.clone())

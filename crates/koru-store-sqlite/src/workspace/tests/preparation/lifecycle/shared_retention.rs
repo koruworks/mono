@@ -4,7 +4,7 @@ use super::*;
 use koru_store_core::collaboration::*;
 use koru_store_core::profile_units::ProfileUnitRef;
 use koru_store_core::profile_units::binding::{
-    BindingBasis, BindingReference, DeviceIdentity, EdgeReference, GrantKind,
+    BindingReference, DeviceIdentity, EdgeReference, GrantKind,
 };
 
 // Trusted fixture verifier, not a production key resolver. Signature behavior
@@ -86,28 +86,27 @@ fn second_store(f: &Root) -> Store<SqliteCatalog, FaultBackend> {
 }
 
 fn reference(profile: ProfileId) -> BindingReference {
-    BindingReference {
+    BindingReference::device_chain(
         profile,
-        actor: DeviceIdentity {
+        DeviceIdentity {
             device: [1; 16],
             public_key: [5; 32],
             endpoint: [6; 32],
         },
-        basis: BindingBasis::DeviceChain {
-            anchor: DeviceIdentity {
-                device: [0; 16],
-                public_key: [3; 32],
-                endpoint: [4; 32],
-            },
-            path: vec![EdgeReference {
-                forward_kind: GrantKind::Profile,
-                reverse_kind: GrantKind::Profile,
-                relationship: [7; 16],
-                forward_grant: [8; 16],
-                reverse_grant: [9; 16],
-            }],
+        DeviceIdentity {
+            device: [0; 16],
+            public_key: [3; 32],
+            endpoint: [4; 32],
         },
-    }
+        vec![EdgeReference {
+            forward_kind: GrantKind::Profile,
+            reverse_kind: GrantKind::Profile,
+            relationship: [7; 16],
+            forward_grant: [8; 16],
+            reverse_grant: [9; 16],
+        }],
+    )
+    .unwrap()
 }
 
 #[test]

@@ -6,15 +6,27 @@
 //! the Koru account's signed statement for the device, checked against the
 //! build's service keys.
 //!
-//! Both trust roots are supplied by a trusted host, never learned from the
+//! The trust root is supplied by a trusted host, never learned from the
 //! Profile CRDT, a foreign caller, or a self-signed disconnected trust island.
 //! No production anchor, reset or restore rule is installed here, and no
 //! production caller exists yet.
 //!
-//! **Verifying either kind authorizes nothing about which kind a Profile
-//! uses.** A host that holds both roots accepts both kinds; refusing a proof of
-//! the kind a membership did not pin is the caller's rule, which is why every
-//! answer says which kind verified ([`BindingAnchor`]).
+//! **A caller hands in exactly one root, so exactly one kind can verify.**
+//! [`BindingRoot::Device`] verifies only device chains and
+//! [`BindingRoot::Account`] only account-vouched references; a reference of
+//! the other kind refuses with [`BindingError::MissingRoot`]. A membership that
+//! pins its Profile's kind passes the root of that kind, and the refusal of the
+//! other kind follows from the type. Every answer also says which kind verified
+//! ([`BindingAnchor`]).
+//!
+//! **The origin device's lifetime.** Revocations are matched by relationship
+//! id only. No revocation of an edge ends the origin device: it crosses no
+//! edge. Revoking the relationship between the origin and a device linked from
+//! it ends every chain through that relationship, the linked device's
+//! included, and leaves the origin current, whichever device signed the
+//! revocation. The only way to end an origin device is for the host to stop
+//! supplying it as the anchor. How an origin device is revoked is a design
+//! decision still open; this module does not decide it.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -23,7 +35,8 @@ use crate::vouch::{VouchError, VouchKeys, VouchedDevice, verify_vouch};
 use crate::{DeviceDescriptorV1, DevicePublicKey, TrustView};
 use koru_store_core::collaboration::{Actor, BindingEvidenceId};
 use koru_store_core::profile_units::binding::{
-    BindingBasis, BindingCodecError, BindingReference, DeviceIdentity, EdgeReference, GrantKind,
+    BindingBasis, BindingCodecError, BindingKind, BindingReference, DeviceIdentity, EdgeReference,
+    GrantKind,
 };
 use koru_store_core::profile_units::vouch::{DeviceVouchId, DeviceVouchV1};
 use koru_store_core::{Code, Error, ProfileId};
@@ -38,16 +51,26 @@ pub struct OwnProfileAnchor {
     pub identity: DeviceIdentity,
 }
 
-/// The trust roots a host hands in, one per kind. A missing root refuses every
-/// reference of its kind; neither root is ever consulted for the other kind.
+/// The one trust root a host hands in. It decides which kind can verify.
 #[derive(Clone, Copy, Debug)]
-pub struct BindingRoots<'a> {
-    /// The origin device the host trusts for this Profile. `None` refuses
-    /// every device-chain reference with [`BindingError::NoAnchor`].
-    pub anchor: Option<OwnProfileAnchor>,
-    /// The build's service keys. Unconfigured refuses every account-vouched
-    /// reference with `BindingError::Vouch(VouchError::NoServiceKey)`.
-    pub vouch_keys: &'a VouchKeys,
+pub enum BindingRoot<'a> {
+    /// Device-anchored: the origin device the host trusts for this Profile.
+    /// Only device chains verify under it.
+    Device(OwnProfileAnchor),
+    /// Account-anchored: the build's service keys. Only account-vouched
+    /// references verify under it; unconfigured keys refuse every one with
+    /// `BindingError::Vouch(VouchError::NoServiceKey)`.
+    Account(&'a VouchKeys),
+}
+
+impl BindingRoot<'_> {
+    /// The kind this root verifies.
+    pub fn kind(&self) -> BindingKind {
+        match self {
+            Self::Device(_) => BindingKind::DeviceChain,
+            Self::Account(_) => BindingKind::AccountVouched,
+        }
+    }
 }
 
 /// Which kind verified, and on what it rests. A membership pins this.
@@ -98,13 +121,13 @@ pub enum BindingError {
     Codec(BindingCodecError),
     /// The governance actor names another Profile, device or evidence id.
     Actor,
-    /// A device-chain reference, and the host trusts no origin device here.
-    NoAnchor,
+    /// The reference is of this kind, and the root handed in is for the other
+    /// kind: the root this reference needs is missing.
+    MissingRoot(BindingKind),
     /// A device-chain reference whose anchor is not the trusted origin device
     /// of this Profile.
     Anchor,
-    /// The chain does not authenticate from the anchor to the actor, including
-    /// a zero-edge chain whose actor is not the origin device.
+    /// The chain does not authenticate from the anchor to the actor.
     Path,
     /// Verified, but no longer current: the Profile is deleted on this device,
     /// or an edge of the chain is revoked.
@@ -113,7 +136,8 @@ pub enum BindingError {
     /// `DistrustedKey`, `Signature`, `Malformed`).
     Vouch(VouchError),
     /// The statement verified but names another Profile or device than the
-    /// binding.
+    /// binding. The codec already refuses such a reference; this is the
+    /// verifier's own check, kept as defence in depth.
     StatementMismatch,
 }
 
@@ -122,7 +146,12 @@ impl fmt::Display for BindingError {
         match self {
             Self::Codec(error) => write!(f, "own-Profile binding: {error}"),
             Self::Actor => f.write_str("the actor does not match the own-Profile binding"),
-            Self::NoAnchor => f.write_str("no trusted origin device for this Profile"),
+            Self::MissingRoot(BindingKind::DeviceChain) => {
+                f.write_str("a device-chain binding, and no trusted origin device was given")
+            }
+            Self::MissingRoot(BindingKind::AccountVouched) => {
+                f.write_str("an account-vouched binding, and no service keys were given")
+            }
             Self::Anchor => f.write_str("the binding's origin device is not the trusted one"),
             Self::Path => f.write_str("authenticated own-Profile binding path is unavailable"),
             Self::NotCurrent => f.write_str("the own-Profile binding is no longer current"),
@@ -167,28 +196,28 @@ pub fn signed_identity(descriptor: &DeviceDescriptorV1) -> DeviceIdentity {
 /// Exact existing governance Actor seam. Matching ProfileId alone, another
 /// device, or an invented evidence digest cannot select a historical key.
 pub fn resolve_actor_history(
-    roots: &BindingRoots<'_>,
+    root: &BindingRoot<'_>,
     actor: &Actor,
     reference: &BindingReference,
     view: &TrustView,
 ) -> Result<VerifiedBinding, BindingError> {
     check_actor_reference(actor, reference)?;
-    verify_historical(roots, reference, view)
+    verify_historical(root, reference, view)
 }
 
 pub fn check_actor_current(
-    roots: &BindingRoots<'_>,
+    root: &BindingRoot<'_>,
     actor: &Actor,
     reference: &BindingReference,
     view: &TrustView,
 ) -> Result<VerifiedBinding, BindingError> {
     check_actor_reference(actor, reference)?;
-    verify_current(roots, reference, view)
+    verify_current(root, reference, view)
 }
 
 fn check_actor_reference(actor: &Actor, reference: &BindingReference) -> Result<(), BindingError> {
-    if actor.profile != reference.profile
-        || actor.device != reference.actor.device
+    if actor.profile != reference.profile()
+        || actor.device != reference.actor().device
         || actor.binding != reference.id()?
     {
         return Err(BindingError::Actor);
@@ -196,39 +225,46 @@ fn check_actor_reference(actor: &Actor, reference: &BindingReference) -> Result<
     Ok(())
 }
 
-/// Verify a reference of either kind as history. Current revocation
-/// deliberately does not invalidate signatures in already accepted history.
-/// This alone MUST NOT admit fresh foreign facts (the separate ingress
-/// contract remains gated).
+/// Verify a reference as history, under the one root handed in. Current
+/// revocation deliberately does not invalidate signatures in already accepted
+/// history. This alone MUST NOT admit fresh foreign facts (the separate
+/// ingress contract remains gated).
 ///
-/// - **Device chain:** the reference's anchor must be the host's trusted
-///   origin device for this Profile, and every edge must authenticate from it
-///   to the actor. With zero edges that means the actor's device identity
-///   (device id, signing key, endpoint) is the origin device's.
-/// - **Account-vouched:** [`verify_vouch`] must accept the embedded statement
-///   under the host's keys, and the statement must name this binding's Profile
-///   and exactly the actor's device identity. **Withdrawals are not consulted
-///   here**: a later piece draws a withdrawn statement's removal line from the
-///   governance fact that records the withdrawal, never from this check.
+/// - **Device chain**, under [`BindingRoot::Device`]: the reference's anchor
+///   must be exactly the host's trusted origin device for this Profile (device
+///   id, signing key and endpoint), and every edge must authenticate from it
+///   to the actor. With zero edges the actor is the origin device itself; the
+///   codec already refuses a zero-edge reference whose anchor is not its
+///   actor, and the chain walk checks it again.
+/// - **Account-vouched**, under [`BindingRoot::Account`]: [`verify_vouch`]
+///   must accept the embedded statement under the host's keys, and the
+///   statement must name this binding's Profile and exactly the actor's device
+///   identity (the codec refuses a mismatch; this repeats it). **Withdrawals
+///   are not consulted here**: a later piece draws a withdrawn statement's
+///   removal line from the governance fact that records the withdrawal, never
+///   from this check.
+///
+/// A reference of the other kind than the root refuses with
+/// [`BindingError::MissingRoot`] naming the reference's kind.
 pub fn verify_historical(
-    roots: &BindingRoots<'_>,
+    root: &BindingRoot<'_>,
     reference: &BindingReference,
     view: &TrustView,
 ) -> Result<VerifiedBinding, BindingError> {
     let evidence = reference.id()?;
-    let anchor = match &reference.basis {
-        BindingBasis::DeviceChain { anchor, path } => {
-            let trusted = roots.anchor.ok_or(BindingError::NoAnchor)?;
-            resolve_chain(&trusted, reference, *anchor, path, view)?;
+    let anchor = match (reference.basis(), root) {
+        (BindingBasis::DeviceChain { anchor, path }, BindingRoot::Device(trusted)) => {
+            resolve_chain(trusted, reference, *anchor, path, view)?;
             BindingAnchor::Device { origin: *anchor }
         }
-        BindingBasis::AccountVouched { statement } => {
-            verify_statement(roots.vouch_keys, reference, statement)?
+        (BindingBasis::AccountVouched { statement }, BindingRoot::Account(keys)) => {
+            verify_statement(keys, reference, statement)?
         }
+        _ => return Err(BindingError::MissingRoot(reference.kind())),
     };
     Ok(VerifiedBinding {
-        profile: reference.profile,
-        actor: reference.actor,
+        profile: reference.profile(),
+        actor: reference.actor(),
         evidence,
         anchor,
     })
@@ -242,13 +278,22 @@ pub fn verify_historical(
 /// a device chain also stops when any of its edges is revoked. An
 /// account-vouched reference has no further current check here (see
 /// [`verify_historical`] on withdrawals).
+///
+/// **What this does not end.** Revocations are matched by relationship id
+/// only, not by who signed them or in which direction. No edge revocation ends
+/// the origin device, because the origin crosses no edge: revoking the
+/// relationship between the origin and a linked device ends the linked
+/// device's chain and leaves the origin current, even when the linked device
+/// signed the revocation to remove the origin. The only way to end an origin
+/// device is for the host to stop supplying it in [`BindingRoot::Device`].
+/// How an origin device is revoked is still an open design decision.
 pub fn verify_current(
-    roots: &BindingRoots<'_>,
+    root: &BindingRoot<'_>,
     reference: &BindingReference,
     view: &TrustView,
 ) -> Result<VerifiedBinding, BindingError> {
-    let verified = verify_historical(roots, reference, view)?;
-    let revoked = match &reference.basis {
+    let verified = verify_historical(root, reference, view)?;
+    let revoked = match reference.basis() {
         BindingBasis::DeviceChain { path, .. } => path.iter().any(|edge| {
             view.revocations
                 .iter()
@@ -256,7 +301,7 @@ pub fn verify_current(
         }),
         BindingBasis::AccountVouched { .. } => false,
     };
-    if view.profile_is_deleted(reference.profile) || revoked {
+    if view.profile_is_deleted(reference.profile()) || revoked {
         return Err(BindingError::NotCurrent);
     }
     Ok(verified)
@@ -273,12 +318,15 @@ fn verify_statement(
         .encode()
         .map_err(|error| BindingError::Codec(BindingCodecError::Statement(error)))?;
     let verified = verify_vouch(keys, &bytes)?;
+    let actor = reference.actor();
     let actor = VouchedDevice {
-        device: reference.actor.device,
-        public_key: reference.actor.public_key,
-        endpoint: reference.actor.endpoint,
+        device: actor.device,
+        public_key: actor.public_key,
+        endpoint: actor.endpoint,
     };
-    if verified.profile() != reference.profile || verified.device() != actor {
+    // Defence in depth: the codec refuses a reference whose statement names
+    // another Profile or device, so this cannot fail for a decoded value.
+    if verified.profile() != reference.profile() || verified.device() != actor {
         return Err(BindingError::StatementMismatch);
     }
     Ok(BindingAnchor::Account {
@@ -297,9 +345,12 @@ fn resolve_chain(
     path: &[EdgeReference],
     view: &TrustView,
 ) -> Result<(), BindingError> {
-    if trusted.profile != reference.profile || trusted.identity != origin {
+    // The whole identity: a device id reused with another key or endpoint is
+    // another device, and naming itself origin does not make it one.
+    if trusted.profile != reference.profile() || trusted.identity != origin {
         return Err(BindingError::Anchor);
     }
+    let profile = reference.profile();
     let mut current = origin;
     let mut visited = BTreeSet::from([current.device]);
     for edge in path {
@@ -326,7 +377,7 @@ fn resolve_chain(
         };
         verify_grant(
             view,
-            reference.profile,
+            profile,
             edge.relationship,
             edge.forward_kind,
             edge.forward_grant,
@@ -335,7 +386,7 @@ fn resolve_chain(
         )?;
         verify_grant(
             view,
-            reference.profile,
+            profile,
             edge.relationship,
             edge.reverse_kind,
             edge.reverse_grant,
@@ -347,9 +398,10 @@ fn resolve_chain(
             return Err(BindingError::Path);
         }
     }
-    // With zero edges this is the origin-device rule: the whole identity,
-    // not only the device id.
-    if current != reference.actor {
+    // With zero edges this is the origin-device rule, the whole identity. The
+    // codec already refuses a zero-edge reference whose anchor is not its
+    // actor; this repeats it as defence in depth.
+    if current != reference.actor() {
         return Err(BindingError::Path);
     }
     Ok(())

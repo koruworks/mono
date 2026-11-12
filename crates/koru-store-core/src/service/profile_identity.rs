@@ -11,7 +11,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         &mut self,
         reference: &crate::profile_units::binding::BindingReference,
     ) -> Result<crate::collaboration::BindingEvidenceId> {
-        let id = reference.profile;
+        let id = reference.profile();
         self.profile(id)?;
         self.ensure_profile_manifest(id)?;
         let manifest =

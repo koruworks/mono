@@ -84,7 +84,7 @@ impl IdentityManifest {
                 "complete binding history is unavailable",
             ));
         }
-        if reference.profile != self.unit().profile() {
+        if reference.profile() != self.unit().profile() {
             return Err(scope_mismatch());
         }
         let id = reference.id()?;
