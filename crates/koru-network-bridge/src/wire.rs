@@ -833,15 +833,33 @@ async fn dispatch(
 
 /// A reset is never dropped for a full lane: the session it ends would
 /// otherwise hold its slots on the other side until some deadline.
+///
+/// Only the authenticated bridge peer can provoke resets in bulk (Data for
+/// routes the other side never had, for one), never a network stranger. A
+/// reset that finds the lane full waits from a task holding one of
+/// [`collaborator::RESET_PLACES`]; a peer that keeps provoking resets while
+/// it stops reading runs out of places and loses the Link, rather than the
+/// Agent holding one waiting task per frame. A peer that is still reading
+/// drains the lane, so a legitimate burst never gets near the bound.
 fn send_reset(core: &Arc<Core>, session_id: u64, code: u64) {
-    collaborator::send_reliably(
-        core,
-        WireFrame {
-            kind: Kind::Reset,
-            session_id,
-            body: code.to_le_bytes().to_vec(),
-        },
-    );
+    let frame = WireFrame {
+        kind: Kind::Reset,
+        session_id,
+        body: code.to_le_bytes().to_vec(),
+    };
+    match core.control.try_send(frame) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(frame)) => {
+            match core.collaborator.reset_places.take() {
+                Some(place) => collaborator::send_holding(core, frame, place),
+                None => {
+                    tracing::warn!("bridge: resets are not being read; closing");
+                    close(core);
+                }
+            }
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {}
+    }
 }
 
 fn reset_route(core: &Arc<Core>, session_id: u64, code: u64) {

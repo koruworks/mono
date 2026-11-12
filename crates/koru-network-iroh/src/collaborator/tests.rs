@@ -116,6 +116,7 @@ fn short_limits() -> Limits {
         outgoing: 4,
         eviction_waiters: 2,
         handshake: Duration::from_millis(1500),
+        queue: Duration::from_secs(30),
         admission: Duration::from_secs(30),
         eviction_age: Duration::from_millis(1500),
         backoff: Duration::from_secs(30),
@@ -828,7 +829,13 @@ async fn pairing_and_enrollment_complete_while_strangers_send_into_every_slot() 
 /// every slot holds one the newcomer is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_pool_evicts_the_oldest_unadmitted_session_and_never_an_admitted_one() {
-    let limits = short_limits();
+    // An eviction age well above the time it takes to fill the pool on a
+    // loaded machine, so "younger than it" is true when it is checked.
+    let limits = Limits {
+        eviction_age: Duration::from_secs(4),
+        idle: Duration::from_secs(30),
+        ..short_limits()
+    };
     let b = Node::start(limits).await;
     b.listen().await;
     let b_addr = node_addr(&b);
@@ -922,6 +929,8 @@ async fn an_unadmitted_session_is_reset_at_its_deadline_and_an_admitted_one_is_n
     let busy = stranger().await;
     let (busy_connection, mut busy_send, _r) = stranger_session(&busy, b_addr.clone()).await;
     let mut unadmitted = CollaboratorSession::from_transport(b.ingress.next().await).unwrap();
+    // The Store takes it: the admission clock starts here.
+    unadmitted.mark_taken().await.unwrap();
     let chatter = tokio::spawn(async move {
         // One-byte frames, well inside the idle deadline.
         let frame = encode_frame(&[1]).unwrap();
@@ -1358,7 +1367,9 @@ async fn trickling_strangers_cannot_hold_the_incoming_slots() {
         let endpoint = stranger().await;
         let (connection, mut send, recv) = stranger_session(&endpoint, b_addr.clone()).await;
         let mut store_side = CollaboratorSession::from_transport(b.ingress.next().await).unwrap();
-        // The Store reads promptly, so nothing is ever back-pressured.
+        // The Store takes it and reads promptly, so nothing is ever
+        // back-pressured and the admission clock runs.
+        store_side.mark_taken().await.unwrap();
         readers.push(tokio::spawn(async move {
             while let Ok(Some(_)) = store_side.recv_frame().await {}
         }));
@@ -1732,100 +1743,6 @@ fn the_default_provider_counts_its_own_relays_as_configured() {
     assert_eq!(target.relay_urls().collect::<Vec<_>>(), vec![&first]);
 }
 
-/// G2 (review attack, renamed): a few reused endpoint ids reconnecting every
-/// 100 ms cannot keep an honest newcomer out. Sessions younger than the
-/// eviction age are never evicted, so the newcomer has that long for the
-/// Store to admit it, and an endpoint whose session is evicted backs off,
-/// taking its other unadmitted sessions with it.
-#[tokio::test(flavor = "multi_thread")]
-async fn eviction_churn_does_not_deny_an_honest_newcomer() {
-    let limits = Limits {
-        incoming: 4,
-        pending: 2,
-        per_endpoint: 2,
-        handshake: Duration::from_secs(3),
-        admission: Duration::from_secs(30),
-        ..short_limits()
-    };
-    let b = Node::start(limits).await;
-    b.listen().await;
-    let b_addr = node_addr(&b);
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut churners = Vec::new();
-    for _ in 0..4 {
-        let endpoint = stranger().await;
-        let to = b_addr.clone();
-        let stop = Arc::clone(&stop);
-        let attempts = Arc::clone(&attempts);
-        churners.push(tokio::spawn(async move {
-            let mut held = Vec::new();
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if let Ok(Ok(connection)) = tokio::time::timeout(
-                    Duration::from_secs(2),
-                    endpoint.connect(to.clone(), COLLABORATOR_ALPN_V1),
-                )
-                .await
-                    && let Ok((mut send, recv)) = connection.open_bi().await
-                {
-                    let _ = send.write_all(&HELLO).await;
-                    held.push((connection, send, recv));
-                }
-                held.retain(|(connection, _, _)| connection.close_reason().is_none());
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            drop(held);
-            endpoint
-        }));
-    }
-    tokio::time::sleep(Duration::from_secs(2)).await;
-
-    let honest = stranger().await;
-    let honest_id = ReplicationEndpointId::from_bytes(*honest.id().as_bytes());
-    let (connection, _send, _recv) = stranger_session(&honest, b_addr.clone()).await;
-    let found = tokio::time::timeout(WAIT, async {
-        loop {
-            {
-                let mut sessions = b.ingress.sessions.lock().unwrap();
-                if let Some(index) = sessions.iter().position(|s| remote_of(s) == honest_id) {
-                    return sessions.remove(index);
-                }
-            }
-            if connection.close_reason().is_some() {
-                return futures_never().await;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await;
-    let outcome = match found {
-        Ok(session) => {
-            let session = CollaboratorSession::from_transport(session).unwrap();
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let admit = session.admit().await;
-            let survived = !closed_within(&connection, Duration::from_secs(2)).await;
-            drop(session);
-            format!("delivered; admit={admit:?} survived={survived}")
-        }
-        Err(_) => "never delivered".to_owned(),
-    };
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    eprintln!(
-        "eviction churn: attempts={} honest: {outcome}; close_reason={:?}",
-        attempts.load(std::sync::atomic::Ordering::Relaxed),
-        connection.close_reason()
-    );
-    assert!(
-        outcome.ends_with("survived=true"),
-        "four reused endpoint ids kept the honest newcomer out: {outcome}"
-    );
-    for churner in churners {
-        churner.abort();
-    }
-    b.runtime.clear();
-}
-
 /// Never resolves; the surrounding timeout decides.
 async fn futures_never<T>() -> T {
     std::future::pending().await
@@ -2021,44 +1938,6 @@ async fn known_members_have_a_pool_strangers_cannot_fill_or_evict_from() {
     b.runtime.clear();
 }
 
-/// G2: an endpoint whose session was evicted backs off: its other unadmitted
-/// sessions end and it is refused until the back-off passes.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_evicted_endpoint_backs_off() {
-    let limits = Limits {
-        incoming: 2,
-        per_endpoint: 2,
-        eviction_age: Duration::from_millis(200),
-        ..short_limits()
-    };
-    let b = Node::start(limits).await;
-    b.listen().await;
-    let b_addr = node_addr(&b);
-    let churner = stranger().await;
-    let (first, _s1, _r1) = stranger_session(&churner, b_addr.clone()).await;
-    let _ = b.ingress.next().await;
-    let (second, _s2, _r2) = stranger_session(&churner, b_addr.clone()).await;
-    let _ = b.ingress.next().await;
-    tokio::time::sleep(limits.eviction_age * 2).await;
-
-    let newcomer = stranger().await;
-    let (newcomer_connection, _s3, _r3) = stranger_session(&newcomer, b_addr.clone()).await;
-    let _ = b.ingress.next().await;
-    assert!(closed_within(&first, WAIT).await);
-    assert!(
-        closed_within(&second, WAIT).await,
-        "the backed-off endpoint kept a session"
-    );
-    assert!(newcomer_connection.close_reason().is_none());
-    if let Ok(again) = churner.connect(b_addr.clone(), COLLABORATOR_ALPN_V1).await {
-        assert!(
-            closed_within(&again, WAIT).await,
-            "a backed-off endpoint was let back in"
-        );
-    }
-    b.runtime.clear();
-}
-
 /// G4: a connection authenticated as an own device (replication) or reached
 /// by the Agent's own Cloud dial is raised to the window it had before the
 /// stranger bound — the raise reaches the remote as a MAX_DATA frame — and a
@@ -2141,4 +2020,375 @@ async fn authenticated_connections_get_the_raised_window_and_strangers_do_not() 
     own.close().await;
     worker.close().await;
     s.close().await;
+}
+
+/// The reason the other side gave when it closed `connection`, once closed.
+fn close_reason(connection: &iroh::endpoint::Connection) -> Option<Vec<u8>> {
+    match connection.close_reason() {
+        Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) => {
+            Some(close.reason.to_vec())
+        }
+        _ => None,
+    }
+}
+
+/// Connect and say hello; the connection, whether or not it is kept.
+async fn try_session(endpoint: &Endpoint, to: EndpointAddr) -> Option<iroh::endpoint::Connection> {
+    let connection = endpoint.connect(to, COLLABORATOR_ALPN_V1).await.ok()?;
+    if let Ok((mut send, recv)) = connection.open_bi().await {
+        let _ = send.write_all(&HELLO).await;
+        // Keep the stream alive with the connection.
+        std::mem::forget((send, recv));
+    }
+    Some(connection)
+}
+
+/// H1 (review attack, renamed): an endpoint evicted because the Store had not
+/// admitted it yet is not backed off. Its immediate retry is refused only for
+/// capacity — the newcomer that took its slot is still inside its own
+/// eviction age — and once that passes it gets back in.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_evicted_endpoint_is_not_backed_off() {
+    let limits = Limits {
+        incoming: 1,
+        pending: 1,
+        per_endpoint: 2,
+        backoff: Duration::from_secs(60),
+        ..short_limits()
+    };
+    let b = Node::start(limits).await;
+    b.listen().await;
+    let b_addr = node_addr(&b);
+    let honest = stranger().await;
+    let honest_id = ReplicationEndpointId::from_bytes(*honest.id().as_bytes());
+    let (first, _s, _r) = stranger_session(&honest, b_addr.clone()).await;
+    let _store_side = b.ingress.next().await; // the Store is slow: not taken
+    tokio::time::sleep(limits.eviction_age + Duration::from_millis(300)).await;
+
+    let newcomer = stranger().await;
+    let (_n, _ns, _nr) = stranger_session(&newcomer, b_addr.clone()).await;
+    let _newcomer_side = b.ingress.next().await;
+    assert!(
+        closed_within(&first, WAIT).await,
+        "the honest session was not evicted"
+    );
+    assert_eq!(
+        close_reason(&first).as_deref(),
+        Some(b"collaborator session evicted".as_slice())
+    );
+
+    // At once: refused for capacity, never for back-off.
+    if let Some(retry) = try_session(&honest, b_addr.clone()).await {
+        assert!(closed_within(&retry, WAIT).await);
+        assert_ne!(
+            close_reason(&retry).as_deref(),
+            Some(b"collaborator endpoint backing off".as_slice()),
+            "being evicted backed the endpoint off"
+        );
+    }
+    // Once the newcomer is past its eviction age, the honest one gets back in.
+    tokio::time::sleep(limits.eviction_age + Duration::from_millis(300)).await;
+    let again = try_session(&honest, b_addr.clone()).await.unwrap();
+    let delivered = b.ingress.next().await;
+    assert_eq!(remote_of(&delivered), honest_id);
+    assert!(again.close_reason().is_none());
+    b.runtime.clear();
+}
+
+/// H1: a protocol violation — here a second stream — backs the endpoint off:
+/// its retry is refused for the back-off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_protocol_violation_backs_the_endpoint_off() {
+    let b = Node::start(short_limits()).await;
+    b.listen().await;
+    let b_addr = node_addr(&b);
+    let rude = stranger().await;
+    let (connection, _send, _recv) = stranger_session(&rude, b_addr.clone()).await;
+    let _store_side = b.ingress.next().await;
+    let (mut extra, _) = connection.open_bi().await.unwrap();
+    extra.write_all(b"more").await.unwrap();
+    assert!(closed_within(&connection, WAIT).await);
+    let retry = try_session(&rude, b_addr.clone()).await.unwrap();
+    assert!(closed_within(&retry, WAIT).await);
+    assert_eq!(
+        close_reason(&retry).as_deref(),
+        Some(b"collaborator endpoint backing off".as_slice())
+    );
+
+    // A broken hello counts as well.
+    let garbled = stranger().await;
+    let connection = garbled
+        .connect(b_addr.clone(), COLLABORATOR_ALPN_V1)
+        .await
+        .unwrap();
+    let (mut send, _recv) = connection.open_bi().await.unwrap();
+    send.write_all(b"NOPE").await.unwrap();
+    assert!(closed_within(&connection, WAIT).await);
+    let retry = try_session(&garbled, b_addr.clone()).await.unwrap();
+    assert!(closed_within(&retry, WAIT).await);
+    assert_eq!(
+        close_reason(&retry).as_deref(),
+        Some(b"collaborator endpoint backing off".as_slice())
+    );
+    b.runtime.clear();
+}
+
+/// H1: a session the Store never takes is reset at the queue bound, without
+/// holding it against the remote, which may come straight back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untaken_session_is_reset_at_the_queue_bound_without_back_off() {
+    let limits = Limits {
+        queue: Duration::from_secs(1),
+        ..short_limits()
+    };
+    let b = Node::start(limits).await;
+    b.listen().await;
+    let b_addr = node_addr(&b);
+    let waiting = stranger().await;
+    let waiting_id = ReplicationEndpointId::from_bytes(*waiting.id().as_bytes());
+    let (connection, _send, _recv) = stranger_session(&waiting, b_addr.clone()).await;
+    let _untaken = b.ingress.next().await;
+    assert!(closed_within(&connection, WAIT).await);
+    assert_eq!(
+        close_reason(&connection).as_deref(),
+        Some(b"collaborator session not taken".as_slice())
+    );
+    let retry = try_session(&waiting, b_addr.clone()).await.unwrap();
+    let held = b.ingress.next().await;
+    assert_eq!(remote_of(&held), waiting_id);
+    assert!(
+        !closed_within(&retry, Duration::from_millis(300)).await,
+        "the retry was refused: {:?}",
+        close_reason(&retry).map(|reason| String::from_utf8_lossy(&reason).into_owned())
+    );
+    b.runtime.clear();
+}
+
+/// H1: the admission clock starts when the Store takes the session, not when
+/// it was queued: a session queued longer than the admission deadline is
+/// still fine, and is reset — with back-off — only that long after it was
+/// taken without being admitted.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admission_clock_starts_when_the_store_takes_the_session() {
+    let limits = Limits {
+        queue: Duration::from_secs(10),
+        admission: Duration::from_secs(1),
+        ..short_limits()
+    };
+    let b = Node::start(limits).await;
+    b.listen().await;
+    let b_addr = node_addr(&b);
+    let slow = stranger().await;
+    let (connection, _send, _recv) = stranger_session(&slow, b_addr.clone()).await;
+    let session = CollaboratorSession::from_transport(b.ingress.next().await).unwrap();
+    tokio::time::sleep(limits.admission * 2).await;
+    assert!(
+        connection.close_reason().is_none(),
+        "time in the Store's queue counted against the remote"
+    );
+    session.mark_taken().await.unwrap();
+    let started = std::time::Instant::now();
+    assert!(closed_within(&connection, WAIT).await);
+    assert!(started.elapsed() >= limits.admission / 2);
+    assert_eq!(
+        close_reason(&connection).as_deref(),
+        Some(b"collaborator session not admitted".as_slice())
+    );
+    let retry = try_session(&slow, b_addr.clone()).await.unwrap();
+    assert!(closed_within(&retry, WAIT).await);
+    assert_eq!(
+        close_reason(&retry).as_deref(),
+        Some(b"collaborator endpoint backing off".as_slice())
+    );
+    drop(session);
+    b.runtime.clear();
+}
+
+/// H5: a known endpoint reset at the admission deadline backs off too: it
+/// cannot take a known slot again until the back-off passes, and it never
+/// falls into the stranger pool instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_endpoint_reset_unadmitted_backs_off_from_the_known_pool() {
+    let limits = Limits {
+        admission: Duration::from_secs(1),
+        ..short_limits()
+    };
+    let b = Node::start(limits).await;
+    b.listen().await;
+    let b_addr = node_addr(&b);
+    let wrongly_named = stranger().await;
+    let id = ReplicationEndpointId::from_bytes(*wrongly_named.id().as_bytes());
+    b.runtime.set_known_collaborators(1, 1, vec![id]);
+    eventually(|| b.runtime.collaborators.state().known.len() == 1).await;
+
+    let (connection, _send, _recv) = stranger_session(&wrongly_named, b_addr.clone()).await;
+    let session = CollaboratorSession::from_transport(b.ingress.next().await).unwrap();
+    session.mark_taken().await.unwrap();
+    assert!(closed_within(&connection, WAIT).await);
+    eventually(|| b.runtime.collaborators.free_known() == limits.known).await;
+
+    let retry = try_session(&wrongly_named, b_addr.clone()).await.unwrap();
+    assert!(closed_within(&retry, WAIT).await);
+    assert_eq!(
+        close_reason(&retry).as_deref(),
+        Some(b"collaborator member backing off".as_slice())
+    );
+    assert_eq!(
+        b.runtime.collaborators.live(),
+        0,
+        "it fell into the stranger pool"
+    );
+    assert_eq!(b.runtime.collaborators.free_known(), limits.known);
+    drop(session);
+    b.runtime.clear();
+}
+
+/// G2/H1: eviction churn from a few reused endpoint ids cannot keep a known
+/// member out: its pool is one strangers cannot reach. (Strangers joining
+/// for the first time can still be kept out by such churn; that is the
+/// accepted limit, now that being evicted no longer backs anyone off.)
+#[tokio::test(flavor = "multi_thread")]
+async fn eviction_churn_cannot_keep_a_known_member_out() {
+    let limits = Limits {
+        incoming: 4,
+        pending: 2,
+        per_endpoint: 2,
+        handshake: Duration::from_secs(3),
+        ..short_limits()
+    };
+    let b = Node::start(limits).await;
+    b.listen().await;
+    let b_addr = node_addr(&b);
+    let member = stranger().await;
+    let member_id = ReplicationEndpointId::from_bytes(*member.id().as_bytes());
+    b.runtime.set_known_collaborators(1, 1, vec![member_id]);
+    eventually(|| b.runtime.collaborators.state().known.len() == 1).await;
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut churners = Vec::new();
+    for _ in 0..4 {
+        let endpoint = stranger().await;
+        let to = b_addr.clone();
+        let stop = Arc::clone(&stop);
+        churners.push(tokio::spawn(async move {
+            let mut held = Vec::new();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok(Ok(connection)) = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    endpoint.connect(to.clone(), COLLABORATOR_ALPN_V1),
+                )
+                .await
+                    && let Ok((mut send, recv)) = connection.open_bi().await
+                {
+                    let _ = send.write_all(&HELLO).await;
+                    held.push((connection, send, recv));
+                }
+                held.retain(|(connection, _, _)| connection.close_reason().is_none());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            drop(held);
+            endpoint
+        }));
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let (connection, _send, _recv) = stranger_session(&member, b_addr.clone()).await;
+    let found = tokio::time::timeout(WAIT, async {
+        loop {
+            {
+                let mut sessions = b.ingress.sessions.lock().unwrap();
+                if let Some(index) = sessions.iter().position(|s| remote_of(s) == member_id) {
+                    return sessions.remove(index);
+                }
+            }
+            if connection.close_reason().is_some() {
+                return futures_never().await;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the member was never delivered");
+    let session = CollaboratorSession::from_transport(found).unwrap();
+    session.mark_taken().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    session.admit().await.unwrap();
+    assert!(
+        !closed_within(&connection, Duration::from_secs(2)).await,
+        "churning strangers disturbed a known member"
+    );
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for churner in churners {
+        churner.abort();
+    }
+    drop(session);
+    b.runtime.clear();
+}
+
+/// H2: where loopback is refused, a direct address that is one of this
+/// endpoint's own addresses is refused too, on any port.
+#[test]
+fn an_address_naming_this_machine_is_recognised() {
+    let own: Vec<std::net::IpAddr> =
+        vec!["192.0.2.5".parse().unwrap(), "2001:db8::5".parse().unwrap()];
+    let address = |direct: &str| {
+        let mut address =
+            CollaboratorAddress::new(ReplicationEndpointSecret::generate().endpoint_id());
+        address.direct_addresses = vec![direct.parse().unwrap()];
+        address
+    };
+    assert!(names_this_machine(&address("192.0.2.5:4433"), &own));
+    assert!(names_this_machine(&address("192.0.2.5:9"), &own));
+    assert!(names_this_machine(&address("[::ffff:192.0.2.5]:9"), &own));
+    assert!(names_this_machine(&address("[2001:db8::5]:1"), &own));
+    assert!(!names_this_machine(&address("192.0.2.6:4433"), &own));
+}
+
+/// H2 (review attack, renamed): this machine's own non-loopback interface
+/// address does not get past a published build's gate.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_interface_address_is_refused_where_loopback_is_refused() {
+    let probe = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    if probe.connect("10.255.255.254:9").is_err() {
+        eprintln!("own interface: no route, skipped");
+        return;
+    }
+    let local_ip = probe.local_addr().unwrap().ip();
+    if local_ip.is_loopback() || local_ip.is_unspecified() {
+        eprintln!("own interface: no non-loopback interface, skipped");
+        return;
+    }
+    let a = Node::start(Limits {
+        dial: Duration::from_secs(3),
+        open: Duration::from_secs(5),
+        ..Limits::default()
+    })
+    .await;
+    a.listen().await;
+    a.runtime.set_collaborator_loopback(false);
+    let udp = tokio::net::UdpSocket::bind("0.0.0.0:0").await.unwrap();
+    let port = udp.local_addr().unwrap().port();
+    let mut address = CollaboratorAddress::new(ReplicationEndpointSecret::generate().endpoint_id());
+    address.direct_addresses = vec![std::net::SocketAddr::new(local_ip, port)];
+    let runtime = a.runtime.clone();
+    let dial = tokio::spawn(async move {
+        runtime
+            .open_product_session(
+                koru_network_edge::NetworkTarget::Collaborator { address },
+                collaborator_protocol(),
+            )
+            .await
+    });
+    let mut datagram = [0u8; 1500];
+    let hit = tokio::time::timeout(Duration::from_secs(3), udp.recv_from(&mut datagram))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|(len, _)| len);
+    let _ = dial.await;
+    assert!(
+        hit.is_none(),
+        "a published build sent a QUIC Initial to this machine through its own interface address"
+    );
+    a.runtime.clear();
 }

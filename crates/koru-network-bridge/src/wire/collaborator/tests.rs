@@ -897,3 +897,69 @@ async fn listen_requests_beyond_their_places_close_the_link() {
         "one request too many did not close the Link"
     );
 }
+
+/// H3 (review attack, renamed): a bridge peer that writes Data for routes the
+/// Agent never had and does not read its side of the socket cannot make the
+/// Agent hold one waiting reset per frame: past the reset places the Link
+/// closes, and its tasks with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_data_from_a_peer_that_does_not_read_is_bounded() {
+    use tokio::io::AsyncWriteExt;
+    let owner = Owner::new(0, 0);
+    let (agent_stream, mut raw) = tokio::io::duplex(1024);
+    let agent = Link::attach(agent_stream, Side::Agent, Some(owner)).unwrap();
+    const FRAMES: u64 = 20_000;
+    let mut bytes = Vec::new();
+    for index in 0..FRAMES {
+        crate::wire::write_wire(
+            &mut bytes,
+            WireFrame {
+                kind: Kind::Data,
+                session_id: 2 * index + 1,
+                body: vec![0],
+            },
+        )
+        .unwrap();
+    }
+    // The Agent's reader keeps reading until it gives up on the peer.
+    let _ = tokio::time::timeout(Duration::from_secs(30), raw.write_all(&bytes)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let pending = agent
+        .core
+        .tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|task| !task.is_finished())
+        .count();
+    assert!(
+        pending < RESET_PLACES,
+        "{pending} reset tasks wait on the control lane for {FRAMES} stale frames"
+    );
+    assert!(
+        agent.is_closed(),
+        "a peer provoking resets it never read kept its Link"
+    );
+    drop(raw);
+}
+
+/// H3: a peer that does read is never closed for a burst of stale Data.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_data_from_a_reading_peer_never_closes_the_link() {
+    let owner = Owner::new(0, 0);
+    let (agent, gateway) = links(owner);
+    for index in 0..2_000u64 {
+        gateway
+            .core
+            .writer
+            .send(WireFrame {
+                kind: Kind::Data,
+                session_id: 2 * index + 1_000_001,
+                body: vec![0],
+            })
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!agent.is_closed() && !gateway.is_closed());
+}
