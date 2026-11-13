@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Read-only remote selection projection over an already prepared body.
+//!
+//! These are in-process presentation values, not a wire format or authority.
+//! The host must supply only authenticated, currently readable participants;
+//! names/color come from signed member appearance, never unsigned presence.
+//! This module owns no transport, persistence, local cursor, undo or reflow.
+use crate::{Body, dictation::Mapped, rowlayout};
+use koru_core::{DocumentId, NodeId, StableTextRange, WorkspaceDoc, WorkspaceId};
+use koru_draw::{geometry::Rect, pill::PillCache};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentScope {
+    pub workspace: WorkspaceId,
+    pub document: DocumentId,
+}
+
+/// Text endpoints may cross rows and preserve direction. Block selection is
+/// separate because the existing editor also supports non-adjacent blocks.
+#[derive(Clone, Debug)]
+pub enum RemoteSelection {
+    Text(StableTextRange),
+    Blocks {
+        nodes: Vec<NodeId>,
+        focus: Option<NodeId>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextPoint {
+    pub node: NodeId,
+    pub row: usize,
+    pub byte: usize,
+    shaped: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolvedSelection {
+    Text {
+        anchor: TextPoint,
+        focus: TextPoint,
+    },
+    Blocks {
+        nodes: HashSet<NodeId>,
+        focus: Option<(NodeId, usize)>,
+    },
+}
+#[derive(Clone, Debug)]
+pub struct Projection {
+    scope: DocumentScope,
+    version: Vec<u8>,
+    selection: ResolvedSelection,
+}
+impl Projection {
+    pub fn selection(&self) -> &ResolvedSelection {
+        &self.selection
+    }
+}
+
+/// Rebuilt with the body's structural projection, not on remote motion or a
+/// frame. A stale row index fails closed until the host refreshes this map.
+pub struct BodyIndex {
+    scope: DocumentScope,
+    rows: HashMap<NodeId, usize>,
+}
+impl BodyIndex {
+    pub fn new(scope: DocumentScope, body: &Body) -> Self {
+        Self {
+            scope,
+            rows: body
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, row)| (row.id, i))
+                .collect(),
+        }
+    }
+    pub fn resolve(
+        &self,
+        scope: DocumentScope,
+        doc: &WorkspaceDoc,
+        body: &Body,
+        selection: &RemoteSelection,
+    ) -> Option<Projection> {
+        if scope != self.scope
+            || doc.id() != Some(scope.workspace)
+            || doc.own_document_id() != Some(scope.document)
+            || body.synced_version.as_ref() != Some(&doc.version().encode())
+        {
+            return None;
+        }
+        let point = |position: &koru_core::StableTextPosition| {
+            let node = position.node();
+            let row = *self.rows.get(&node)?;
+            let paragraph = body.rows.get(row)?;
+            if paragraph.id != node || !text_visible(paragraph) {
+                return None;
+            }
+            let byte = doc.resolve_text_position(position).ok()?;
+            if byte > paragraph.text.len() || !paragraph.text.is_char_boundary(byte) {
+                return None;
+            }
+            Some(TextPoint {
+                node,
+                row,
+                byte,
+                shaped: paragraph.shaped,
+            })
+        };
+        let selection = match selection {
+            RemoteSelection::Text(range) => ResolvedSelection::Text {
+                anchor: point(&range.anchor)?,
+                focus: point(&range.focus)?,
+            },
+            RemoteSelection::Blocks { nodes, focus } => {
+                let mut selected = HashSet::with_capacity(nodes.len());
+                for node in nodes {
+                    let row = *self.rows.get(node)?;
+                    if body.rows.get(row)?.id != *node {
+                        return None;
+                    }
+                    selected.insert(*node);
+                }
+                let focus = match focus {
+                    Some(node) => {
+                        let row = *self.rows.get(node)?;
+                        if body.rows.get(row)?.id != *node {
+                            return None;
+                        }
+                        Some((*node, row))
+                    }
+                    None => None,
+                };
+                ResolvedSelection::Blocks {
+                    nodes: selected,
+                    focus,
+                }
+            }
+        };
+        Some(Projection {
+            scope,
+            version: body.synced_version.as_ref()?.clone(),
+            selection,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Geometry {
+    pub selection: Vec<Rect>,
+    pub caret: Option<Rect>,
+    pub label_anchor: Option<Rect>,
+}
+
+/// Read cached layouts for visible rows only. In particular, do not temporarily
+/// replace Paragraph::selection to borrow the local selection drawing path.
+pub fn geometry(
+    scope: DocumentScope,
+    body: &Body,
+    pills: &PillCache,
+    projection: &Projection,
+    visible: Range<usize>,
+    scroll: f32,
+    width: f32,
+) -> Geometry {
+    let mut geometry = Geometry::default();
+    if projection.scope != scope || body.synced_version.as_ref() != Some(&projection.version) {
+        return geometry;
+    }
+    let selection = &projection.selection;
+    let range = visible.start.min(body.rows.len())..visible.end.min(body.rows.len());
+    let directed = match selection {
+        ResolvedSelection::Text { anchor, focus } => {
+            if body
+                .rows
+                .get(anchor.row)
+                .is_none_or(|r| r.id != anchor.node || r.shaped != anchor.shaped)
+                || body
+                    .rows
+                    .get(focus.row)
+                    .is_none_or(|r| r.id != focus.node || r.shaped != focus.shaped)
+            {
+                return geometry;
+            }
+            Some(if (anchor.row, anchor.byte) <= (focus.row, focus.byte) {
+                (*anchor, *focus)
+            } else {
+                (*focus, *anchor)
+            })
+        }
+        _ => None,
+    };
+    for i in range {
+        let row = &body.rows[i];
+        if row.dirty || row.shaped == 0 {
+            continue;
+        }
+        let ox = row.text_x();
+        let oy = row.y - scroll;
+        if let ResolvedSelection::Blocks { nodes, focus } = selection {
+            if nodes.contains(&row.id) {
+                geometry
+                    .selection
+                    .push(Rect::new(ox, oy, (width - ox).max(0.), row.height));
+            }
+            if focus.is_some_and(|(node, index)| node == row.id && index == i) {
+                geometry.label_anchor =
+                    Some(Rect::new(ox, oy, koru_draw::theme::caret_w(), row.height));
+            }
+            continue;
+        }
+        let Some((start, end)) = directed else {
+            continue;
+        };
+        if i < start.row || i > end.row || !text_visible(row) {
+            continue;
+        }
+        let begin = if i == start.row { start.byte } else { 0 };
+        let end = if i == end.row {
+            end.byte
+        } else {
+            row.text.len()
+        };
+        if begin > end
+            || end > row.text.len()
+            || !row.text.is_char_boundary(begin)
+            || !row.text.is_char_boundary(end)
+        {
+            continue;
+        }
+        let (Mapped::Authored(begin), Mapped::Authored(end)) =
+            (row.layout_pos(begin), row.layout_pos(end))
+        else {
+            continue;
+        };
+        if begin != end {
+            row.layout_selection(begin..end)
+                .geometry_with(&row.layout, |bb, _| {
+                    geometry.selection.push(Rect::new(
+                        ox + bb.x0 as f32,
+                        oy + bb.y0 as f32,
+                        (bb.x1 - bb.x0) as f32,
+                        (bb.y1 - bb.y0) as f32,
+                    ));
+                });
+        }
+        if let ResolvedSelection::Text { focus, .. } = selection
+            && focus.row == i
+        {
+            let Mapped::Authored(at) = row.layout_pos(focus.byte) else {
+                continue;
+            };
+            let bb = rowlayout::caret_geometry_mapped_at(
+                row,
+                pills,
+                focus.byte,
+                at,
+                koru_draw::theme::caret_w(),
+            );
+            geometry.caret = Some(Rect::new(
+                ox + bb.x0 as f32,
+                oy + bb.y0 as f32,
+                (bb.x1 - bb.x0) as f32,
+                (bb.y1 - bb.y0) as f32,
+            ));
+            geometry.label_anchor = geometry.caret;
+        }
+    }
+    geometry
+}
+
+fn text_visible(row: &crate::Paragraph) -> bool {
+    row.image.is_none()
+        && row.kind != koru_core::Kind::Divider
+        && !row
+            .diagram
+            .as_ref()
+            .is_some_and(|state| state.shows_picture())
+        && !(row.kind == koru_core::Kind::Table
+            && !row.table_source_visible
+            && row.table.as_ref().is_some_and(|table| table.grid.is_some()))
+}
+
+/// Resolved by the host from signed member appearance and current theme. This
+/// must never be populated from an unsigned name inside a presence payload.
+pub struct Appearance<'a> {
+    pub public_name: &'a str,
+    pub caret: peniko::Color,
+    pub selection: peniko::Color,
+}
+
+#[derive(Default)]
+pub struct NamedCaret {
+    cache: koru_draw::el::TextCache,
+    measured: Option<(
+        String,
+        koru_draw::theme::TextStyle,
+        koru_draw::theme::FontChoice,
+        f32,
+    )>,
+}
+impl NamedCaret {
+    /// Paint existing geometry only. Empty/expired projections paint nothing;
+    /// the label cache never retains a last position or keeps a session alive.
+    pub fn draw(
+        &mut self,
+        canvas: &mut vello::Scene,
+        root: vello::kurbo::Affine,
+        engine: &mut koru_draw::text::TextEngine,
+        geometry: &Geometry,
+        appearance: &Appearance<'_>,
+        viewport: Rect,
+    ) -> Option<Rect> {
+        use koru_draw::{
+            el::{FrameCx, col, text},
+            scene,
+            theme::{self, Profile, Radius, Space, roles},
+        };
+        use vello::peniko::Fill;
+        if geometry.selection.is_empty()
+            && geometry.caret.is_none()
+            && geometry.label_anchor.is_none()
+        {
+            return None;
+        }
+        canvas.push_clip_layer(
+            Fill::NonZero,
+            root,
+            &scene::rect(viewport.x, viewport.y, viewport.w, viewport.h),
+        );
+        for rect in &geometry.selection {
+            canvas.fill(
+                Fill::NonZero,
+                root,
+                appearance.selection,
+                None,
+                &scene::rect(rect.x, rect.y, rect.w, rect.h),
+            );
+        }
+        if let Some(rect) = geometry.caret {
+            canvas.fill(
+                Fill::NonZero,
+                root,
+                appearance.caret,
+                None,
+                &scene::rect(rect.x, rect.y, rect.w, rect.h),
+            );
+        }
+        let anchor = geometry
+            .label_anchor
+            .or(geometry.caret)
+            .filter(|r| r.intersects(viewport));
+        let result = anchor.map(|anchor| {
+            let name: String = appearance
+                .public_name
+                .chars()
+                .map(|c| match c {
+                    '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' => {
+                        '\u{fffd}'
+                    }
+                    c if c.is_control() => '\u{fffd}',
+                    c => c,
+                })
+                .collect();
+            let name = format!("\u{2068}{name}\u{2069}");
+            let style = theme::role::hint();
+            let font = theme::ui_font();
+            if self
+                .measured
+                .as_ref()
+                .is_none_or(|(old, s, f, _)| *old != name || *s != style || *f != font)
+            {
+                let width = engine.simple_layout(&name, style).width();
+                self.measured = Some((name.clone(), style, font, width));
+            }
+            let pad = Space::S1.px(Profile::Desktop);
+            let width = (self.measured.as_ref().unwrap().3 + pad * 2.)
+                .min(viewport.w)
+                .max(1.);
+            let tree = col("Remote caret name")
+                .pad(Space::S1)
+                .child(text(&name).role(roles::HINT).truncate());
+            let measured = tree.layout(
+                engine,
+                &mut self.cache,
+                Rect::new(0., 0., width, viewport.h),
+                FrameCx::root(),
+            );
+            let height = measured
+                .nodes
+                .iter()
+                .filter(|n| n.parent == Some(0))
+                .map(|n| n.rect.y + n.rect.h)
+                .fold(0f32, f32::max)
+                + pad;
+            let x = anchor.x.clamp(
+                viewport.x,
+                (viewport.x + viewport.w - width).max(viewport.x),
+            );
+            let y = if anchor.y - height >= viewport.y {
+                anchor.y - height
+            } else {
+                (anchor.y + anchor.h).min((viewport.y + viewport.h - height).max(viewport.y))
+            };
+            let bounds = Rect::new(x, y, width, height);
+            let frame = tree.layout(engine, &mut self.cache, bounds, FrameCx::root());
+            let _scope = scene::floating_panel_scope(
+                canvas,
+                root,
+                x,
+                y,
+                width,
+                height,
+                &scene::Panel::popover(Radius::S.px(Profile::Desktop, width, height)),
+            );
+            frame.paint(&tree, canvas, root, engine);
+            bounds
+        });
+        canvas.pop_layer();
+        result
+    }
+}

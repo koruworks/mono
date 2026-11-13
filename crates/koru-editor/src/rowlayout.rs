@@ -1456,8 +1456,27 @@ pub fn caret_geometry(row: &Paragraph, cache: &PillCache, width: f32) -> Boundin
 /// Like [`caret_geometry`] for an arbitrary byte index (tests, sticky column).
 pub fn caret_geometry_at(row: &Paragraph, cache: &PillCache, at: usize, width: f32) -> BoundingBox {
     let at = at.min(row.text.len());
-    let cursor = Cursor::from_byte_index(&row.layout, at, parley::layout::Affinity::Downstream);
-    pin_caret_to_pill(row, cache, at, cursor.geometry(&row.layout, width), width)
+    caret_geometry_mapped_at(row, cache, at, at, width)
+}
+
+/// Geometry for an authored position mapped through a local provisional run.
+/// The authored index identifies pill boundaries; the layout index addresses
+/// cached glyphs. Neither changes the local selection or builds a layout.
+pub fn caret_geometry_mapped_at(
+    row: &Paragraph,
+    cache: &PillCache,
+    authored: usize,
+    layout: usize,
+    width: f32,
+) -> BoundingBox {
+    let cursor = Cursor::from_byte_index(&row.layout, layout, parley::layout::Affinity::Downstream);
+    pin_caret_to_pill(
+        row,
+        cache,
+        authored,
+        cursor.geometry(&row.layout, width),
+        width,
+    )
 }
 
 fn pin_caret_to_pill(
