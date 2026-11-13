@@ -99,12 +99,20 @@ impl LocalMember for Members {
 struct Server {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    #[cfg(feature = "test-support")]
+    block_manifest: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(feature = "test-support")]
+    manifest_blocked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Server {
     fn start(state: Arc<AppState>, root: &Path) -> Self {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let block_manifest = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let manifest_gate = block_manifest.clone();
+        let manifest_blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let entered_manifest_gate = manifest_blocked.clone();
         let root = root.to_path_buf();
         let thread = std::thread::Builder::new()
             .name("shared-client-test-store".into())
@@ -148,7 +156,27 @@ impl Server {
                     });
                     let gateway = tokio::spawn(rendezvous.serve(policy));
                     ready_tx.send(()).unwrap();
-                    let served = axum::serve(listener, koru_store_api::router(state));
+                    let router = koru_store_api::router(state).layer(axum::middleware::from_fn(
+                        move |request: axum::extract::Request, next: axum::middleware::Next| {
+                            let gate = manifest_gate.clone();
+                            let entered = entered_manifest_gate.clone();
+                            async move {
+                                if gate.load(std::sync::atomic::Ordering::SeqCst)
+                                    && request.uri().path().ends_with("/manifest")
+                                {
+                                    entered.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    while gate.load(std::sync::atomic::Ordering::SeqCst) {
+                                        tokio::time::sleep(Duration::from_millis(10)).await;
+                                    }
+                                    return axum::response::IntoResponse::into_response(
+                                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                    );
+                                }
+                                next.run(request).await
+                            }
+                        },
+                    ));
+                    let served = axum::serve(listener, router);
                     tokio::select! {
                         _ = served => {}
                         _ = stopped => {}
@@ -164,6 +192,10 @@ impl Server {
         Self {
             stop: Some(stop),
             thread: Some(thread),
+            #[cfg(feature = "test-support")]
+            block_manifest,
+            #[cfg(feature = "test-support")]
+            manifest_blocked,
         }
     }
 }
@@ -2427,5 +2459,60 @@ fn a_document_of_an_unknown_workspace_opens_at_once_and_a_viewers_early_edit_is_
         f.private,
         f.private_page,
         "private, opened in place"
+    ));
+}
+
+/// Keep the manifest route unanswered until the foreign open returns. A
+/// synchronous standing read can only finish after the watchdog releases it,
+/// and fails this test even if the subsequent 503 was swallowed correctly.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "native disk-backed route-gating proof"]
+fn a_private_foreign_open_does_not_wait_for_or_fail_with_the_standing_probe() {
+    let f = Fixture::new();
+    seed_private_page(&f);
+    let mut window = f.open(f.shared).unwrap();
+    let gate = f.server.as_ref().unwrap().block_manifest.clone();
+    gate.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (returned, wait_for_return) = std::sync::mpsc::channel();
+    let release = gate.clone();
+    let watchdog = std::thread::spawn(move || {
+        let timed_out = wait_for_return
+            .recv_timeout(Duration::from_secs(10))
+            .is_err();
+        release.store(false, std::sync::atomic::Ordering::SeqCst);
+        timed_out
+    });
+    let opened = window.open_document_in(private_ws(&f), koru(f.private_page));
+    wait_for(
+        "the background standing probe to reach the blocked route",
+        || {
+            f.server
+                .as_ref()
+                .unwrap()
+                .manifest_blocked
+                .load(std::sync::atomic::Ordering::SeqCst)
+        },
+    );
+    let _ = returned.send(());
+    assert!(
+        !watchdog.join().unwrap(),
+        "foreign open waited on the standing route"
+    );
+    opened.expect("a failed standing probe cannot fail an ordinary document open");
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    window
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("private edit while standing unavailable").unwrap(),
+        )
+        .unwrap();
+    assert!(reaches_store(
+        &f,
+        &mut window,
+        f.private,
+        f.private_page,
+        "private edit while standing unavailable"
     ));
 }

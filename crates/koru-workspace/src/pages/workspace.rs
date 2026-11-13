@@ -413,12 +413,23 @@ impl Workspace {
         };
         let client = session.client().clone();
         let open_as = self.open_as(explore::store_workspace(home), &client);
+        // Apply the send guard before any branch can publish. A registration
+        // may finish after this workspace lost permission, including while
+        // its document is already open or parked in the registry.
+        if matches!(open_as, crate::shared::OpenAs::Deferred) {
+            session.set_deferred(true);
+        }
+        let held = matches!(open_as, crate::shared::OpenAs::Held);
         let Some(entry) = self.pages.entries.get_mut(&id) else {
             return false;
         };
         let workspace = entry.workspace;
         let mut changed = false;
         let imported: Result<(), String> = if self.active == Some(id) {
+            if held {
+                session.hold(&self.ws);
+                self.ws.set_read_only(true);
+            }
             let r = self.ws.import(&snapshot).map_err(|e| e.to_string());
             if r.is_ok() {
                 self.doc_sessions.insert(id, session);
@@ -427,6 +438,10 @@ impl Workspace {
             }
             r
         } else if let Some(doc) = self.others.get_mut(&id) {
+            if held {
+                session.hold(doc);
+                doc.set_read_only(true);
+            }
             let r = doc.import(&snapshot).map_err(|e| e.to_string());
             if r.is_ok() {
                 let _ = session.publish(doc);
@@ -434,6 +449,10 @@ impl Workspace {
             }
             r
         } else if let Some(doc) = entry.held.as_mut() {
+            if held {
+                session.hold(doc);
+                doc.set_read_only(true);
+            }
             let r = doc.import(&snapshot).map_err(|e| e.to_string());
             if r.is_ok() {
                 let _ = session.publish(doc);
@@ -519,6 +538,9 @@ impl Workspace {
         let Some(entry) = self.pages.entries.get(&id) else {
             return;
         };
+        if !self.writable_in(explore::store_workspace(entry.workspace)) {
+            return;
+        }
         if entry.phase == PagePhase::Empty {
             let moved = self
                 .page_doc(id)
@@ -802,16 +824,11 @@ impl Workspace {
 
     /// The rooms of page documents the registry parks (not shown) for
     /// `workspace`.
-    pub(crate) fn page_sessions_in(
-        &self,
-        workspace: koru_store_core::ids::WorkspaceId,
-    ) -> Vec<&StoreSession> {
+    pub(crate) fn page_sessions(&self) -> impl Iterator<Item = &StoreSession> {
         self.pages
             .entries
             .values()
-            .filter(|entry| explore::store_workspace(entry.workspace) == workspace)
             .filter_map(|entry| entry.session.as_ref())
-            .collect()
     }
 
     /// Hold every parked page document of `workspace`.
@@ -820,8 +837,10 @@ impl Workspace {
             if explore::store_workspace(entry.workspace) != workspace {
                 continue;
             }
-            if let (Some(session), Some(doc)) = (&mut entry.session, &mut entry.held) {
-                session.hold(doc);
+            if let Some(doc) = &mut entry.held {
+                if let Some(session) = &mut entry.session {
+                    session.hold(doc);
+                }
                 doc.set_read_only(true);
             }
         }
@@ -851,6 +870,9 @@ impl Workspace {
             }
             if let Some(session) = &mut entry.session {
                 session.release();
+                if let Some(standing) = self.standings.get_mut(&workspace) {
+                    standing.resume_session(session);
+                }
             }
             if let Some(doc) = &mut entry.held {
                 doc.set_read_only(false);
@@ -865,6 +887,21 @@ impl Workspace {
                 && let Some(session) = &mut entry.session
             {
                 session.set_deferred(false);
+            }
+        }
+    }
+
+    /// A positive standing probe restarts stopped parked rooms too, even
+    /// when the workspace never stopped being writable.
+    pub(crate) fn resume_pages_in(&mut self, workspace: koru_store_core::ids::WorkspaceId) {
+        let Some(standing) = self.standings.get_mut(&workspace) else {
+            return;
+        };
+        for entry in self.pages.entries.values_mut() {
+            if explore::store_workspace(entry.workspace) == workspace
+                && let Some(session) = &mut entry.session
+            {
+                standing.resume_session(session);
             }
         }
     }
@@ -1014,7 +1051,8 @@ impl Workspace {
             .entries
             .iter()
             .filter(|(id, entry)| {
-                entry.revision_write.is_none()
+                self.writable_in(explore::store_workspace(entry.workspace))
+                    && entry.revision_write.is_none()
                     && self.page_doc(**id).is_some_and(|doc| {
                         doc.version() != entry.baseline
                             && entry.written.as_ref() != Some(&doc.version())
@@ -1433,6 +1471,9 @@ impl Workspace {
         changed
     }
 }
+
+#[cfg(test)]
+mod shared_tests;
 
 fn phase_token(phase: &PagePhase) -> &'static str {
     match phase {

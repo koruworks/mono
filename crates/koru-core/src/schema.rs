@@ -1001,8 +1001,9 @@ impl WorkspaceDoc {
     /// **Refuse every local edit at the source**, or allow them again.
     ///
     /// For a replica whose owner may not write it — a Viewer's copy of a
-    /// shared document. Every mutation then answers an error before anything
-    /// changes, so no edit exists that would have to be withheld, reverted or
+    /// shared document. Mutations cannot change content; an operation that
+    /// already has nothing to do may still succeed. This is a content guard,
+    /// not an authorization check. No edit exists to withhold, revert or
     /// explained later; imports still apply, so the replica keeps following
     /// the document. A cheap, synchronous answer for a view that wants to
     /// draw itself read-only is [`is_read_only`](Self::is_read_only).

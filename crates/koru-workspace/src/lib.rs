@@ -473,21 +473,16 @@ impl Workspace {
         // Every room went with the old workspace, and so does every restore;
         // what is known about each workspace is kept for the window's life.
         self.restores.clear();
-        self.record_standing(
-            explore::store_workspace(workspace),
-            shared,
-            session.stated_sharing(),
-            &client,
-        );
         self.manifest = Some(manifest);
         if let Some(waker) = &self.waker {
             session.set_waker(waker.clone());
         }
+        let stated = session.stated_sharing().cloned();
         self.manifest_session = Some(session);
         self.store = Some((segment.to_owned(), root.map(|r| r.to_path_buf())));
         // Built here, once, so every later call — create, rename, blobs — reuses
         // one session rather than running the handshake again.
-        self.client = Some(client);
+        self.client = Some(client.clone());
         self.current = Some(workspace);
         self.others.clear();
         self.active = None;
@@ -497,6 +492,12 @@ impl Workspace {
         // list table travels with it — same document, same reason.
         self.tags_changed = true;
         self.lists_changed = true;
+        self.record_standing(
+            explore::store_workspace(workspace),
+            shared,
+            stated.as_ref(),
+            &client,
+        );
         // Notes written above a Tasks page before a crash: taken up and
         // registered again, whatever page they were for.
         self.discover_pages();
@@ -539,25 +540,26 @@ impl Workspace {
         self.close_store_sessions_except(keep);
         // A kept tab keeps its own workspace's standing, which is kept for
         // the window's life anyway; the current one is restated.
-        self.record_standing(
-            explore::store_workspace(workspace),
-            shared,
-            session.stated_sharing(),
-            &client,
-        );
         self.manifest = Some(manifest);
         if let Some(waker) = &self.waker {
             session.set_waker(waker.clone());
         }
+        let stated = session.stated_sharing().cloned();
         self.manifest_session = Some(session);
         self.store = Some((segment.to_owned(), root.map(|r| r.to_path_buf())));
-        self.client = Some(client);
+        self.client = Some(client.clone());
         self.current = Some(workspace);
         self.others.retain(|id, _| keep.contains(id));
         self.active = None;
         self.pending_documents.clear();
         self.tags_changed = true;
         self.lists_changed = true;
+        self.record_standing(
+            explore::store_workspace(workspace),
+            shared,
+            stated.as_ref(),
+            &client,
+        );
         self.discover_pages();
         Ok(())
     }

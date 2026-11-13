@@ -27,8 +27,10 @@
 //! later, either lets the room send (private, or a member who writes) or holds
 //! it and puts the document back to the Store's copy (a member who reads
 //! only: what was typed in that moment was typed without the right to write).
-//! A failed answer counts as private: the Store still enforces a shared
-//! workspace's rules, and a refusal asks again. What is remembered changes
+//! A failed transport answer counts as private: the Store still enforces a
+//! shared workspace's rules, and a room refusal asks again with bounded
+//! retries. An explicit no-standing answer holds even without a cached
+//! identity. What is remembered changes
 //! when that workspace opens as the current one (the manifest route's
 //! statement replaces it) and when one of its rooms is refused or stops (it
 //! is asked again).
@@ -58,8 +60,8 @@
 //! (`Refused`, `ReadOnly`, `IdentityMismatch`) was written without the right
 //! to write, and is discarded: every document and the list are put back to
 //! the Store's copy, off the event loop, before they write again, and the
-//! system document is reopened. The client tells them apart by the state it
-//! is leaving.
+//! system document is reopened. A stated denial remains remembered through
+//! later transient probe errors; those cannot make denied work sendable.
 
 use std::collections::HashSet;
 use std::sync::mpsc;
@@ -197,7 +199,8 @@ const PROBE_SPACING: Duration = Duration::from_secs(10);
 pub(crate) enum Known {
     /// Asked, not yet answered: its rooms are deferred.
     Pending,
-    /// The Store said private, or could not say: as before.
+    /// The Store said private, or could not say through a transport failure:
+    /// permissive until a room refusal invalidates the cached answer.
     Private,
     /// The Store stated it shared.
     Shared(Shared),
@@ -209,6 +212,9 @@ pub(crate) struct Standing {
     pub(crate) known: Known,
     /// The identity the Store stated, compared with every later statement.
     identity: Option<(StoreDocumentId, String)>,
+    /// A stated denial is not undone by a later transient probe failure.
+    /// Held work must be restored before a future writable answer releases it.
+    discard_on_recovery: bool,
     /// A client for the probe; the same Store every session here reaches.
     client: koru_api_client::Client,
     /// Rooms whose stop has been asked about, so a stop is asked about once.
@@ -226,10 +232,20 @@ pub(crate) struct Standing {
 }
 
 impl Standing {
+    /// Restart a room once after a positive standing answer. Shared by open
+    /// documents and the page registry, which can take ownership of a room.
+    pub(crate) fn resume_session(&mut self, session: &mut store::StoreSession) {
+        if session.stopped().is_some() && self.resumed.insert(session.room().to_owned()) {
+            self.asked.remove(session.room());
+            session.resume();
+        }
+    }
+
     fn new(known: Known, client: koru_api_client::Client) -> Self {
         Self {
             known,
             identity: None,
+            discard_on_recovery: false,
             client,
             asked: HashSet::new(),
             resumed: HashSet::new(),
@@ -317,6 +333,10 @@ impl Workspace {
     pub fn may_write(&self) -> bool {
         self.current
             .is_none_or(|current| self.writable_in(explore::store_workspace(current)))
+            && !self
+                .manifest_session
+                .as_ref()
+                .is_some_and(|session| session.is_held())
     }
 
     /// **May this document be edited now?** A cheap, synchronous answer for a
@@ -364,7 +384,18 @@ impl Workspace {
         match self.current {
             Some(current) => self.require_writable_in(explore::store_workspace(current)),
             None => Ok(()),
+        }?;
+        if self
+            .manifest_session
+            .as_ref()
+            .is_some_and(|session| session.is_held())
+        {
+            return Err(Error::new(
+                Code::Forbidden,
+                "the workspace list is being restored before it can be changed",
+            ));
         }
+        Ok(())
     }
 
     /// The refusal a write to `document` answers when it may not be edited.
@@ -425,18 +456,49 @@ impl Workspace {
         stated: Option<&SharedStanding>,
         client: &koru_api_client::Client,
     ) {
+        let previous = self
+            .standings
+            .get(&workspace)
+            .and_then(Standing::shared)
+            .map(|shared| shared.state.clone());
+        let next = shared.as_ref().map(|shared| shared.state.clone());
         let standing = self
             .standings
             .entry(workspace)
             .or_insert_with(|| Standing::new(Known::Pending, client.clone()));
         match (shared, stated) {
             (Some(shared), Some(stated)) => {
+                standing.discard_on_recovery |= matches!(
+                    shared.state,
+                    SharedState::ReadOnly
+                        | SharedState::IdentityMismatch
+                        | SharedState::Refused { .. }
+                );
                 standing.known = Known::Shared(shared);
                 standing.identity = Some((stated.governance, stated.genesis.clone()));
             }
             _ => {
                 standing.known = Known::Private;
                 standing.identity = None;
+            }
+        }
+        // Called after the new current manifest and rooms are installed.
+        // Kept tabs still need the same hold/recovery transition as a probe.
+        if let Some(next) = next {
+            if next.is_writable() {
+                if let Some(previous) = previous.filter(|state| !state.is_writable()) {
+                    let discard = standing.discard_on_recovery
+                        || !matches!(previous, SharedState::Unconfirmed { .. });
+                    if let Known::Shared(shared) = &mut standing.known {
+                        shared.state = previous;
+                    }
+                    self.leave_for_writable(workspace, discard);
+                }
+            } else {
+                self.hold_rooms(
+                    workspace,
+                    matches!(next, SharedState::ReadOnly | SharedState::IdentityMismatch),
+                );
             }
         }
     }
@@ -477,16 +539,29 @@ impl Workspace {
             return false;
         }
         let mut changed = self.poll_restores();
+        self.notice_stopped_rooms();
         let workspaces: Vec<StoreWorkspaceId> = self.standings.keys().copied().collect();
         for workspace in workspaces {
             changed |= self.tick_standing(workspace);
         }
         // A system room adopted since the last turn is held too.
-        if !self.may_write()
-            && let Some(system) = &mut self.system
-        {
-            system.hold();
+        let writable = self.may_write();
+        let recovering = self
+            .current
+            .map(explore::store_workspace)
+            .and_then(|workspace| self.standings.get(&workspace))
+            .is_some_and(|standing| standing.discard_on_recovery);
+        if let Some(system) = &mut self.system {
+            if !writable {
+                system.hold();
+            } else if recovering {
+                // A lazy system read may have opened while the manifest
+                // restore still held workspace writes. Once that completes,
+                // its fresh Store copy may write under the confirmed role.
+                system.release();
+            }
         }
+        self.clear_completed_recoveries();
         changed
     }
 
@@ -526,32 +601,6 @@ impl Workspace {
         {
             standing.ask_soon();
         }
-        // A room that newly stopped or was refused is asked about — about the
-        // member, once per room; its own trouble changes nothing else.
-        let new_stops: Vec<String> = {
-            let Some(standing) = self.standings.get(&workspace) else {
-                return changed;
-            };
-            if standing.known == Known::Pending {
-                Vec::new()
-            } else {
-                self.sessions_in(workspace)
-                    .into_iter()
-                    .filter(|session| session.stopped().is_some())
-                    .map(|session| session.room().to_owned())
-                    .filter(|room| !standing.asked.contains(room))
-                    .collect()
-            }
-        };
-        if !new_stops.is_empty()
-            && let Some(standing) = self.standings.get_mut(&workspace)
-        {
-            standing.asked.extend(new_stops);
-            standing.retries = 0;
-            if standing.probe.is_none() {
-                standing.next_probe = Some(Instant::now());
-            }
-        }
         // While writable, the current manifest must keep carrying the
         // identity it was accepted with.
         let current = self.current.map(explore::store_workspace) == Some(workspace);
@@ -578,24 +627,70 @@ impl Workspace {
         changed
     }
 
-    /// Every session of `workspace` this window holds: its manifest and
-    /// system rooms when it is current, its documents wherever they are
-    /// shown, and page documents the registry parks for it.
-    fn sessions_in(&self, workspace: StoreWorkspaceId) -> Vec<&store::StoreSession> {
-        let current = self.current.map(explore::store_workspace) == Some(workspace);
-        let mut sessions: Vec<&store::StoreSession> = self
+    /// A room stop invalidates even a cached private answer: another window
+    /// may have shared it, or the first probe may have failed transiently.
+    /// Scan held sessions once per turn, not once per remembered workspace.
+    /// A healthy private workspace schedules no request and no timer.
+    fn notice_stopped_rooms(&mut self) {
+        let sessions = self
             .doc_sessions
             .values()
-            .filter(|session| session.workspace() == workspace)
+            .chain(self.page_sessions())
+            .chain(self.manifest_session.iter())
+            .chain(self.system.iter().flat_map(|system| system.sessions()));
+        // Collect only new stops before mutating the disjoint standing map.
+        let stopped: Vec<_> = sessions
+            .filter(|session| session.stopped().is_some())
+            .filter(|session| {
+                self.standings
+                    .get(&session.workspace())
+                    .is_some_and(|standing| {
+                        standing.known != Known::Pending && !standing.asked.contains(session.room())
+                    })
+            })
+            .map(|session| (session.workspace(), session.room().to_owned()))
             .collect();
-        sessions.extend(self.page_sessions_in(workspace));
-        if current {
-            sessions.extend(self.manifest_session.iter());
-            if let Some(system) = &self.system {
-                sessions.extend(system.sessions());
+        for (workspace, room) in stopped {
+            if let Some(standing) = self.standings.get_mut(&workspace) {
+                standing.asked.insert(room);
+                standing.retries = 0;
+                if standing.probe.is_none() {
+                    standing.next_probe = Some(Instant::now());
+                }
             }
         }
-        sessions
+    }
+
+    /// A stated denial remains sticky until every held room has finished
+    /// recovery. Scheduling a restore is not completion: another transient
+    /// probe can arrive while its snapshot is still on the way.
+    fn clear_completed_recoveries(&mut self) {
+        if !self.standings.values().any(|standing| {
+            standing.discard_on_recovery
+                && standing
+                    .shared()
+                    .is_some_and(|shared| shared.state.is_writable())
+        }) {
+            return;
+        }
+        let held: HashSet<_> = self
+            .doc_sessions
+            .values()
+            .chain(self.page_sessions())
+            .chain(self.manifest_session.iter())
+            .chain(self.system.iter().flat_map(|system| system.sessions()))
+            .filter(|session| session.is_held())
+            .map(|session| session.workspace())
+            .collect();
+        for (workspace, standing) in &mut self.standings {
+            if standing
+                .shared()
+                .is_some_and(|shared| shared.state.is_writable())
+                && !held.contains(workspace)
+            {
+                standing.discard_on_recovery = false;
+            }
+        }
     }
 
     /// When the next standing probe is due, if one is scheduled: the clock a
@@ -634,16 +729,43 @@ impl Workspace {
                     });
                     self.undefer(workspace);
                     if !state.is_writable() {
+                        self.standings
+                            .get_mut(&workspace)
+                            .unwrap()
+                            .discard_on_recovery = true;
                         // Typed while the answer was on its way, by a member
                         // who may not write: held, and put back.
                         self.hold_rooms(workspace, true);
+                    } else {
+                        self.resume_stopped(workspace);
                     }
+                    return true;
+                }
+                Err(error) if koru_store_core::shared_local::states_no_standing(&error) => {
+                    standing.known = Known::Shared(Shared {
+                        role: MemberRole::Unknown,
+                        state: SharedState::Refused {
+                            reason: reason_of(&error),
+                        },
+                    });
+                    standing.discard_on_recovery = true;
+                    self.undefer(workspace);
+                    self.hold_rooms(workspace, false);
                     return true;
                 }
                 // Private, or no answer: as before. The Store still enforces
                 // a shared workspace's rules, and a refusal asks again.
-                _ => {
+                other => {
                     standing.known = Known::Private;
+                    // A healthy private open never polls. If a room already
+                    // contradicted that cached answer, however, a transient
+                    // failed rediscovery must not consume its only chance.
+                    if other.is_err() && !standing.asked.is_empty() {
+                        standing.retries += 1;
+                        standing.next_probe = (standing.retries <= PROBE_RETRIES).then(|| {
+                            Instant::now() + Duration::from_secs(1 << (standing.retries - 1))
+                        });
+                    }
                     if was_pending {
                         self.undefer(workspace);
                     }
@@ -654,6 +776,14 @@ impl Workspace {
         let leaving = standing.shared().map(|s| s.state.clone());
         let next = match answer {
             Ok(reference) => match (&standing.identity, reference.sharing) {
+                (None, Some(stated)) => {
+                    let state = standing_of(&stated);
+                    standing.identity = Some((stated.governance, stated.genesis.clone()));
+                    if let Known::Shared(shared) = &mut standing.known {
+                        shared.role = stated.role;
+                    }
+                    Some(state)
+                }
                 (Some(identity), Some(stated))
                     if stated.governance == identity.0 && stated.genesis == identity.1 =>
                 {
@@ -712,7 +842,11 @@ impl Workspace {
             // Held only while unconfirmed: the Store never said this member
             // lost standing, so what waited is sent. Anything else the Store
             // stated: written without the right to write, so discarded.
-            let discard = !matches!(leaving, Some(SharedState::Unconfirmed { .. }));
+            let discard = self
+                .standings
+                .get(&workspace)
+                .is_some_and(|s| s.discard_on_recovery)
+                || !matches!(leaving, Some(SharedState::Unconfirmed { .. }));
             return self.leave_for_writable(workspace, discard);
         }
         self.enter(workspace, next)
@@ -732,6 +866,16 @@ impl Workspace {
                 return false;
             }
             shared.state = state;
+        }
+        if let Some(standing) = self.standings.get_mut(&workspace) {
+            standing.discard_on_recovery |= matches!(
+                standing.shared().map(|s| &s.state),
+                Some(
+                    SharedState::ReadOnly
+                        | SharedState::IdentityMismatch
+                        | SharedState::Refused { .. }
+                )
+            );
         }
         self.hold_rooms(workspace, restore);
         true
@@ -876,8 +1020,12 @@ impl Workspace {
         for document in stopped {
             self.resume_once(workspace, Some(document));
         }
+        self.resume_pages_in(workspace);
         if self.current.map(explore::store_workspace) == Some(workspace) {
             self.resume_once(workspace, None);
+            if let Some(system) = &mut self.system {
+                system.release();
+            }
         }
     }
 
@@ -902,10 +1050,7 @@ impl Workspace {
         let Some(standing) = self.standings.get_mut(&workspace) else {
             return;
         };
-        if standing.resumed.insert(session.room().to_owned()) {
-            standing.asked.remove(session.room());
-            session.resume();
-        }
+        standing.resume_session(session);
     }
 
     /// Fetch the Store's copy of a document (or of the list, for `None`) on

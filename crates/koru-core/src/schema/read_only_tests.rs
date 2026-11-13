@@ -70,8 +70,9 @@ fn a_read_only_replica_refuses_edits_and_still_takes_imports() {
 }
 
 /// Every mutation a view or host can reach, on a read-only
-/// replica: none panics and none leaves an operation. Undo and redo with a
-/// non-empty history too.
+/// replica: none panics and none leaves an operation. Genuine no-ops may
+/// succeed; only the explicit set below may do so in this fixture. Undo and
+/// redo have a non-empty history too.
 #[test]
 fn every_mutation_on_a_read_only_replica_refuses_without_panicking() {
     let mut doc = WorkspaceDoc::create(WorkspaceId::new(), "shared").unwrap();
@@ -99,11 +100,8 @@ fn every_mutation_on_a_read_only_replica_refuses_without_panicking() {
     let mut accepted = Vec::new();
     macro_rules! attempt {
         ($name:literal, $e:expr) => {{
-            let doc_ptr: *mut WorkspaceDoc = &mut doc;
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                // SAFETY: single-threaded, the closure is the only user.
-                let doc = unsafe { &mut *doc_ptr };
-                let r: std::result::Result<(), String> = ($e)(doc);
+                let r: std::result::Result<(), String> = ($e)(&mut doc);
                 r
             }));
             match outcome {
@@ -111,6 +109,7 @@ fn every_mutation_on_a_read_only_replica_refuses_without_panicking() {
                 Ok(Ok(())) => accepted.push($name),
                 Ok(Err(_)) => {}
             }
+            assert_eq!(doc.version(), before, "{} left an operation", $name);
         }};
     }
     fn e<T, E: std::fmt::Debug>(r: std::result::Result<T, E>) -> std::result::Result<(), String> {
@@ -261,11 +260,18 @@ fn every_mutation_on_a_read_only_replica_refuses_without_panicking() {
         "W5A2-CORE panicked={panicked:?} accepted={accepted:?} reads_ok={read_ok} version_changed={changed} bad_import_err={bad} still_read_only={still}"
     );
     assert!(
-        // An edit that has nothing to do may answer `Ok` (a list style
-        // already absent, a schema already stamped): it leaves no operation,
-        // which `changed` checks.
         panicked.is_empty() && !changed && read_ok && still,
         "panicked {panicked:?}, accepted {accepted:?}, version changed {changed}, reads ok {read_ok}, still read-only {still}"
+    );
+    assert_eq!(
+        accepted,
+        [
+            "set_list_style",
+            "outdent",
+            "stamp_schema_version",
+            "prune_empty_containers"
+        ],
+        "only known no-ops in this fixture may succeed"
     );
 }
 

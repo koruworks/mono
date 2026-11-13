@@ -142,3 +142,483 @@ fn an_unknown_role_reads_as_read_only() {
         .rename_document(page, "Allowed by the manifest")
         .unwrap();
 }
+
+/// A stopped document is evidence about its room, not about membership.
+/// Keep the standing reply pending to prove another document can still edit
+/// and publish before the Store confirms the member's unchanged standing.
+#[test]
+fn a_stopped_room_only_probes_and_does_not_freeze_other_documents() {
+    let workspace = WorkspaceId::new();
+    let stopped = DocumentId::new();
+    let healthy = DocumentId::new();
+    let (mut stopped_session, stopped_link) =
+        store::StoreSession::for_system_test(workspace, stopped);
+    let (mut healthy_session, healthy_link) =
+        store::StoreSession::for_system_test(workspace, healthy);
+    let stopped_id = koru_core::DocumentId::from_uuid(stopped.as_uuid());
+    let healthy_id = koru_core::DocumentId::from_uuid(healthy.as_uuid());
+    let doc = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "page").unwrap();
+    healthy_session.publish(&doc).unwrap();
+    let mut other = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "other").unwrap();
+    stopped_link.push(koru_api_client::Event::RoomProblem {
+        room: stopped_session.room().to_owned(),
+        code: loro_protocol::RoomErrorCode::Evicted,
+        message: "only this document stopped".into(),
+    });
+    assert!(stopped_session.drain(&mut other).is_err());
+    let client = stopped_session.client().clone();
+    let room = stopped_session.room().to_owned();
+    let mut window = Workspace::new(doc);
+    window.active = Some(healthy_id);
+    window.others.insert(stopped_id, other);
+    window.doc_sessions.insert(healthy_id, healthy_session);
+    window.doc_sessions.insert(stopped_id, stopped_session);
+    let stated = standing(DocumentId::new(), FactId([7; 32]), true);
+    window.record_standing(
+        workspace,
+        Some(Shared {
+            role: stated.role,
+            state: SharedState::Writable,
+        }),
+        Some(&stated),
+        &client,
+    );
+    // An injected unanswered probe prevents any HTTP; tick must neither wait
+    // for it nor infer a workspace-wide hold from the stopped room.
+    let (reply, answer) = mpsc::channel();
+    window.standings.get_mut(&workspace).unwrap().probe = Some(answer);
+    window.notice_stopped_rooms();
+    window.tick_standing(workspace);
+    assert!(window.standings[&workspace].asked.contains(&room));
+    assert_eq!(
+        window.standings[&workspace].shared().unwrap().state,
+        SharedState::Writable
+    );
+    assert!(window.may_edit(healthy_id));
+    assert!(!window.doc_sessions[&healthy_id].is_held());
+    window
+        .ws
+        .insert(
+            koru_core::schema::Parent::Root,
+            koru_core::node::Node::paragraph("still writes").unwrap(),
+        )
+        .unwrap();
+    window
+        .doc_sessions
+        .get_mut(&healthy_id)
+        .unwrap()
+        .publish(&window.ws)
+        .unwrap();
+    let sent = healthy_link.sent();
+    let mut received = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "received").unwrap();
+    received.import_frames(&sent).unwrap();
+    assert!(
+        received.walk().unwrap().into_iter().any(|(id, _)| received
+            .read(id)
+            .unwrap()
+            .content
+            .as_text()
+            == Some("still writes"))
+    );
+    reply
+        .send(Ok(ManifestRef {
+            document: DocumentId::new(),
+            sharing: Some(stated),
+        }))
+        .unwrap();
+    window.tick_standing(workspace);
+    assert!(window.doc_sessions[&stopped_id].stopped().is_none());
+    assert_eq!(
+        stopped_link.joins().len(),
+        0,
+        "resume requests rejoin on publish"
+    );
+    assert_eq!(
+        window.standings[&workspace].shared().unwrap().state,
+        SharedState::Writable
+    );
+}
+
+/// An initial failed probe is deliberately permissive for ordinary private
+/// documents. A later room refusal must still invalidate that cached answer,
+/// just as it invalidates an earlier successful private answer.
+#[test]
+fn a_late_room_refusal_rediscovers_sharing_after_a_private_or_failed_probe() {
+    for failed in [false, true] {
+        let workspace = WorkspaceId::new();
+        let document = DocumentId::new();
+        let id = explore::koru_document(document);
+        let (mut session, link) = store::StoreSession::for_system_test(workspace, document);
+        let doc = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "page").unwrap();
+        session.set_deferred(true);
+        let mut window = Workspace::new(doc);
+        window.active = Some(id);
+        window.standings.insert(
+            workspace,
+            Standing::new(Known::Pending, session.client().clone()),
+        );
+        window.doc_sessions.insert(id, session);
+        let private = ManifestRef {
+            document: DocumentId::new(),
+            sharing: None,
+        };
+        window.apply_answer(
+            workspace,
+            if failed {
+                Err(Error::bare(Code::Internal))
+            } else {
+                Ok(private)
+            },
+        );
+        assert_eq!(window.standings[&workspace].known, Known::Private);
+        // Healthy private sessions are never polled and have no retry timer.
+        for _ in 0..20 {
+            window.notice_stopped_rooms();
+            assert!(window.standings[&workspace].next_probe.is_none());
+            assert!(!window.tick_standing(workspace));
+        }
+        window
+            .ws
+            .insert(
+                koru_core::schema::Parent::Root,
+                koru_core::node::Node::paragraph("kept until confirmed").unwrap(),
+            )
+            .unwrap();
+        let session = window.doc_sessions.get_mut(&id).unwrap();
+        let batch = session.publish(&window.ws).unwrap().unwrap();
+        link.acks(batch, loro_protocol::UpdateStatusCode::PermissionDenied);
+        let _ = session.drain(&mut window.ws);
+        assert!(session.stopped().is_some());
+        assert!(
+            session.owes(&window.ws),
+            "a failed probe must not discard private edits"
+        );
+        window.notice_stopped_rooms();
+        assert!(
+            window.standings[&workspace].next_probe.is_some(),
+            "failed={failed}: a late refusal never asks again"
+        );
+        window.standings.get_mut(&workspace).unwrap().next_probe = None;
+        window.apply_answer(workspace, Err(Error::bare(Code::Internal)));
+        assert!(
+            window.standings[&workspace].next_probe.is_some(),
+            "a transient failed rediscovery consumed its only retry"
+        );
+        // Inject the scheduled probe's reply without starting HTTP.
+        window.standings.get_mut(&workspace).unwrap().next_probe = None;
+        let (reply, answer) = mpsc::channel();
+        window.standings.get_mut(&workspace).unwrap().probe = Some(answer);
+        reply
+            .send(Ok(ManifestRef {
+                document: DocumentId::new(),
+                sharing: Some(standing(DocumentId::new(), FactId([7; 32]), true)),
+            }))
+            .unwrap();
+        window.tick_standing(workspace);
+        assert_eq!(
+            window.standings[&workspace].shared().unwrap().state,
+            SharedState::Writable
+        );
+        assert!(
+            window.doc_sessions[&id].stopped().is_none(),
+            "rediscovered writer's room stayed stopped"
+        );
+        window
+            .doc_sessions
+            .get_mut(&id)
+            .unwrap()
+            .publish(&window.ws)
+            .unwrap();
+        assert_eq!(link.joins().len(), 1);
+        assert!(
+            window.ws.walk().unwrap().into_iter().any(|(id, _)| window
+                .ws
+                .read(id)
+                .unwrap()
+                .content
+                .as_text()
+                == Some("kept until confirmed"))
+        );
+    }
+}
+
+/// A denial needs no cached genesis to be authoritative. A later transient
+/// answer cannot erase that denial and turn held edits into sendable work.
+#[test]
+fn an_initial_explicit_denial_survives_transient_answers_until_restore() {
+    for transient in [false, true] {
+        let workspace = WorkspaceId::new();
+        let document = DocumentId::new();
+        let id = explore::koru_document(document);
+        let (mut session, link) = store::StoreSession::for_system_test(workspace, document);
+        let clean = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "page").unwrap();
+        let mut local = WorkspaceDoc::from_snapshot(&clean.export_snapshot().unwrap()).unwrap();
+        local
+            .insert(
+                koru_core::schema::Parent::Root,
+                koru_core::Node::paragraph("must never be sent").unwrap(),
+            )
+            .unwrap();
+        session.set_deferred(true);
+        let mut window = Workspace::new(local);
+        window.active = Some(id);
+        window.standings.insert(
+            workspace,
+            Standing::new(Known::Pending, session.client().clone()),
+        );
+        window.doc_sessions.insert(id, session);
+        window.apply_answer(
+            workspace,
+            Err(Error::bare(Code::Forbidden).with_standing(Some("no_longer_a_member".into()))),
+        );
+        assert!(matches!(
+            window.standings[&workspace].shared().unwrap().state,
+            SharedState::Refused { .. }
+        ));
+        assert!(!window.may_edit(id));
+        assert!(window.doc_sessions[&id].is_held());
+        if transient {
+            window.apply_answer(workspace, Err(Error::bare(Code::Forbidden)));
+            assert!(matches!(
+                window.standings[&workspace].shared().unwrap().state,
+                SharedState::Unconfirmed { .. }
+            ));
+        }
+        // Supply the restore asynchronously, with the existing restore seam,
+        // so this proof never starts HTTP or a Store.
+        let (restored, answer) = mpsc::channel();
+        window.restores.push(Restore {
+            document: Some(id),
+            workspace,
+            release: true,
+            answer,
+        });
+        window.apply_answer(
+            workspace,
+            Ok(ManifestRef {
+                document: DocumentId::new(),
+                sharing: Some(standing(DocumentId::new(), FactId([7; 32]), true)),
+            }),
+        );
+        assert!(
+            !window.may_edit(id),
+            "permission recovered before the denied work was replaced"
+        );
+        assert!(
+            window
+                .doc_sessions
+                .get_mut(&id)
+                .unwrap()
+                .publish(&window.ws)
+                .is_err()
+        );
+        assert!(link.sent().is_empty());
+        // The scheduled snapshot has not arrived. A second uncertainty and
+        // writable answer must not release the old denied replica meanwhile.
+        window.apply_answer(workspace, Err(Error::bare(Code::Forbidden)));
+        window.apply_answer(
+            workspace,
+            Ok(ManifestRef {
+                document: DocumentId::new(),
+                sharing: Some(standing(
+                    window.standings[&workspace].identity.as_ref().unwrap().0,
+                    FactId([7; 32]),
+                    true,
+                )),
+            }),
+        );
+        assert!(
+            !window.may_edit(id),
+            "a pending restore was mistaken for completed recovery"
+        );
+        let mut clean = clean;
+        clean.set_read_only(true);
+        assert!(restored.send(Some(Restored::Document(clean))).is_ok());
+        assert!(window.poll_restores());
+        assert!(window.may_edit(id));
+        window.clear_completed_recoveries();
+        assert!(!window.standings[&workspace].discard_on_recovery);
+        assert!(
+            window.ws.walk().unwrap().is_empty(),
+            "denied work survived restore"
+        );
+        window
+            .doc_sessions
+            .get_mut(&id)
+            .unwrap()
+            .publish(&window.ws)
+            .unwrap();
+        let mut received = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "received").unwrap();
+        received.import_frames(&link.sent()).unwrap();
+        assert!(
+            received.walk().unwrap().is_empty(),
+            "denied work reached the receiver"
+        );
+    }
+}
+
+#[test]
+fn a_restated_standing_reconciles_kept_tabs_in_both_directions() {
+    let workspace = WorkspaceId::new();
+    let document = DocumentId::new();
+    let id = explore::koru_document(document);
+    let (mut session, link) = store::StoreSession::for_system_test(workspace, document);
+    let mut doc = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "kept tab").unwrap();
+    let batch = session.publish(&doc).unwrap().unwrap();
+    link.acks(batch, loro_protocol::UpdateStatusCode::Ok);
+    session.drain(&mut doc).unwrap();
+    let client = session.client().clone();
+    let mut window =
+        Workspace::new(WorkspaceDoc::create(koru_core::WorkspaceId::new(), "window").unwrap());
+    window.others.insert(id, doc);
+    window.doc_sessions.insert(id, session);
+    let stated = standing(DocumentId::new(), FactId([7; 32]), true);
+    for state in [SharedState::Writable, SharedState::ReadOnly] {
+        window.record_standing(
+            workspace,
+            Some(Shared {
+                role: stated.role,
+                state,
+            }),
+            Some(&stated),
+            &client,
+        );
+    }
+    assert!(
+        !window.may_edit(id),
+        "restating Viewer left a kept tab editable"
+    );
+    assert!(window.others[&id].is_read_only());
+    let copy = WorkspaceDoc::from_snapshot(&window.others[&id].export_snapshot().unwrap()).unwrap();
+    let (restored, answer) = mpsc::channel();
+    window.restores.push(Restore {
+        document: Some(id),
+        workspace,
+        release: true,
+        answer,
+    });
+    window.record_standing(
+        workspace,
+        Some(Shared {
+            role: stated.role,
+            state: SharedState::Writable,
+        }),
+        Some(&stated),
+        &client,
+    );
+    assert!(
+        !window.may_edit(id),
+        "reopen released a held tab before restore"
+    );
+    assert!(restored.send(Some(Restored::Document(copy))).is_ok());
+    assert!(window.poll_restores());
+    assert!(
+        window.may_edit(id),
+        "restating writer stranded a kept tab read-only"
+    );
+    window
+        .others
+        .get_mut(&id)
+        .unwrap()
+        .insert(
+            koru_core::schema::Parent::Root,
+            koru_core::Node::paragraph("writes after reopen").unwrap(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn workspace_writes_wait_for_a_pending_manifest_restore() {
+    let workspace = WorkspaceId::new();
+    let (mut session, _) = store::StoreSession::for_system_test(workspace, DocumentId::new());
+    let mut manifest = Manifest::create(workspace, "list", Timestamp::from_millis(1)).unwrap();
+    let system = DocumentId::new();
+    manifest
+        .add_document(system, "System", koru_core::explore::KIND_SYSTEM, None)
+        .unwrap();
+    session.hold(&manifest);
+    let mut window =
+        Workspace::new(WorkspaceDoc::create(koru_core::WorkspaceId::new(), "window").unwrap());
+    window.current = Some(koru_core::WorkspaceId::from_uuid(workspace.as_uuid()));
+    window.manifest = Some(manifest);
+    let client = session.client().clone();
+    window.manifest_session = Some(session);
+    let stated = standing(DocumentId::new(), FactId([7; 32]), true);
+    window.record_standing(
+        workspace,
+        Some(Shared {
+            role: stated.role,
+            state: SharedState::Writable,
+        }),
+        Some(&stated),
+        &client,
+    );
+    window
+        .standings
+        .get_mut(&workspace)
+        .unwrap()
+        .discard_on_recovery = true;
+    window.system_store_for_tests =
+        Some(std::sync::Arc::new(crate::system::tests::FakeStore::new([
+            (
+                explore::koru_document(system),
+                koru_core::SystemDoc::create().unwrap(),
+            ),
+        ])));
+    let until = Instant::now() + Duration::from_secs(5);
+    while !window.ensure_system(false) {
+        assert!(Instant::now() < until, "fake system open did not finish");
+        std::thread::yield_now();
+    }
+    assert!(window.create_tag("must wait").is_none());
+    assert!(!window.may_write());
+    assert_eq!(
+        window.require_writable().unwrap_err().code(),
+        Code::Forbidden
+    );
+    window.manifest_session.as_mut().unwrap().release();
+    window.tick_shared();
+    assert!(window.may_write());
+    window.require_writable().unwrap();
+    assert!(
+        window.create_tag("allowed after restore").is_some(),
+        "a lazy system opened during restore stayed held"
+    );
+}
+
+#[test]
+fn unconfirmed_standing_keeps_its_own_timer_and_edit_attempts_can_schedule_one() {
+    let workspace = WorkspaceId::new();
+    let (session, _) = store::StoreSession::for_system_test(workspace, DocumentId::new());
+    let mut window =
+        Workspace::new(WorkspaceDoc::create(koru_core::WorkspaceId::new(), "window").unwrap());
+    window.current = Some(koru_core::WorkspaceId::from_uuid(workspace.as_uuid()));
+    let stated = standing(DocumentId::new(), FactId([7; 32]), true);
+    window.record_standing(
+        workspace,
+        Some(Shared {
+            role: stated.role,
+            state: SharedState::Writable,
+        }),
+        Some(&stated),
+        session.client(),
+    );
+    for attempt in 0..PROBE_RETRIES + 2 {
+        window.apply_answer(workspace, Err(Error::bare(Code::Forbidden)));
+        assert!(
+            window.next_shared_due().is_some(),
+            "standing itself has no next probe after attempt {attempt}"
+        );
+    }
+    // Exercise the independent edit-attempt path without starting HTTP:
+    // spacing after a just-finished probe keeps the request in the future.
+    let standing = window.standings.get_mut(&workspace).unwrap();
+    standing.next_probe = None;
+    standing.last_probe = Some(Instant::now());
+    assert!(!window.may_edit(koru_core::DocumentId::new()));
+    window.tick_standing(workspace);
+    assert!(
+        window.next_shared_due().is_some(),
+        "a refused edit attempt never scheduled a probe"
+    );
+}
