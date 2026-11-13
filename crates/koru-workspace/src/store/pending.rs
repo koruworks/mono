@@ -33,6 +33,8 @@ pub(super) struct Pending {
     pub preservation_failure: Option<String>,
     pub handshake_failure: Option<String>,
     refresh_standing: bool,
+    page: Option<shared::Page>,
+    blob_sources: Vec<(String, PathBuf)>,
 }
 
 impl Pending {
@@ -62,6 +64,8 @@ impl Pending {
             preservation_failure: None,
             handshake_failure: None,
             refresh_standing: false,
+            page: None,
+            blob_sources: Vec::new(),
         }
     }
 
@@ -128,6 +132,13 @@ impl Pending {
                     // bytes, but does not yet preserve the later observation.
                     if preserved.record.registration.observed_held
                         == self.registration.observed_held
+                        && preserved.record.page == self.page
+                        && preserved.record.blobs
+                            == self
+                                .blob_sources
+                                .iter()
+                                .map(|(hash, _)| hash.clone())
+                                .collect::<Vec<_>>()
                     {
                         self.written = loro::VersionVector::decode(&preserved.record.version).ok();
                     }
@@ -228,6 +239,19 @@ impl Pending {
             .is_some_and(|written| written.includes_vv(&doc.version()))
     }
 
+    pub fn page_capture(&mut self, page: shared::Page, blobs: Vec<(String, PathBuf)>) {
+        let same_blobs = self
+            .blob_sources
+            .iter()
+            .map(|(hash, _)| hash)
+            .eq(blobs.iter().map(|(hash, _)| hash));
+        if self.page.as_ref() != Some(&page) || !same_blobs {
+            self.written = None;
+        }
+        self.page = Some(page);
+        self.blob_sources = blobs;
+    }
+
     pub fn preserve<T: Synced + ?Sized>(
         &mut self,
         root: Option<PathBuf>,
@@ -248,14 +272,26 @@ impl Pending {
             workspace,
             registration: self.registration.clone(),
             version: doc.version().encode(),
-            blobs: Vec::new(),
-            page: None,
+            blobs: self
+                .blob_sources
+                .iter()
+                .map(|(hash, _)| hash.clone())
+                .collect(),
+            page: self.page.clone(),
         };
         let name = RevisionName {
             replica: doc.peer_id(),
             rev: self.next_revision,
         };
-        match shared::Capture::start(root, name, record, source, Vec::new(), fs_factory, waker) {
+        match shared::Capture::start(
+            root,
+            name,
+            record,
+            source,
+            self.blob_sources.clone(),
+            fs_factory,
+            waker,
+        ) {
             Ok(capture) => {
                 self.next_revision += 1;
                 self.capture = Some(capture);

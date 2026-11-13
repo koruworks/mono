@@ -57,6 +57,7 @@ pub mod link;
 pub mod outbox;
 mod pending;
 pub mod revisions;
+pub(crate) mod seed;
 use link::{Inbound, Link, ThreadLink};
 
 /// Boundary-owned client construction used by explicit embedded/test hosts.
@@ -290,6 +291,7 @@ pub struct StoreSession {
 }
 
 /// Where a session buffers, if it buffers at all.
+#[derive(Clone)]
 enum Buffering {
     /// No disk behind this session — the fake-link tests, and anything
     /// in-memory. Nothing is written, and nothing is claimed about safety.
@@ -605,6 +607,76 @@ impl StoreSession {
         self.pending
             .as_ref()
             .map(|pending| pending.registration.clone())
+    }
+
+    /// Reserve an unlisted content identity on the existing owning transport.
+    /// No room is joined and no bytes are exported until the seed worker has
+    /// registered this original branch and durably retained its payload.
+    pub(crate) fn candidate(&self, document: StoreDocumentId) -> Self {
+        let mut candidate = Self::over(
+            self.link.clone(),
+            self.client.clone(),
+            self.workspace,
+            document,
+            document_room(document),
+        );
+        candidate.outbox = self.outbox.clone();
+        candidate.revision_fs = self.revision_fs.clone();
+        candidate.waker = self.waker.clone();
+        candidate.configure_shared(self.current_basis.as_ref(), true);
+        candidate
+    }
+
+    pub(crate) fn accepted<T: Synced + ?Sized>(&self, doc: &T) -> bool {
+        !self.needs_clean_restore()
+            && self
+                .acked()
+                .is_some_and(|version| version.includes_vv(&doc.version()))
+    }
+
+    pub(crate) fn candidate_seed(&self) -> Option<seed::CandidateSeed> {
+        let pending = self.pending.as_ref()?;
+        // A later capture must never change a retry's initial request bytes.
+        // The caller retains this descriptor until its outcome is confirmed.
+        let publication = serde_json::from_slice::<
+            koru_store_core::local_pending::LocalPendingAuthV1,
+        >(&pending.auth()?)
+        .ok()?
+        .publication;
+        let preserved = pending.preserved.iter().find(|preserved| {
+            !preserved.record.registration.observed_held
+                && preserved.record.registration.branch_id == publication.branch_id
+        })?;
+        Some(seed::CandidateSeed::new(
+            self.client.clone(),
+            self.workspace,
+            publication,
+            preserved
+                .directory
+                .join(preserved.name.dir_name())
+                .join(revisions::UPDATES),
+            preserved.record.version.clone(),
+            self.revision_fs.clone(),
+            self.document,
+        ))
+    }
+
+    /// Attach only blob copies this pending page actually owns. Sources are
+    /// read and validated on the revision worker, never on the caller's turn.
+    pub(crate) fn page_capture(
+        &mut self,
+        page: revisions::shared::Page,
+        blob_sources: Vec<(String, std::path::PathBuf)>,
+    ) {
+        if let Some(pending) = &mut self.pending {
+            pending.page_capture(page, blob_sources);
+        }
+    }
+
+    pub(crate) fn seed_accepted(&mut self, version: loro::VersionVector) {
+        self.acked = Some(version.clone());
+        self.sent = Some(version);
+        self.rejoin = true;
     }
 
     pub(crate) fn set_revision_fs(&mut self, factory: revisions::RevisionFsFactory) {
