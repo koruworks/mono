@@ -178,3 +178,248 @@ fn an_unregistered_candidate_is_held_without_starting_registration_or_a_timer() 
     assert!(ws.pages.entries[&document].request.is_none());
     assert!(ws.pages_next_due().is_none());
 }
+
+#[test]
+fn a_shared_page_denial_never_discards_its_original_replica_on_restore() {
+    let (mut ws, workspace, document, mut session, _) = recorded(SharedState::ReadOnly);
+    let mut doc = WorkspaceDoc::create(workspace, "page").unwrap();
+    doc.insert(
+        Parent::Root,
+        Node::paragraph("retained refused page").unwrap(),
+    )
+    .unwrap();
+    session.configure_shared(None, false);
+    let original = session.pending_registration().unwrap();
+    let version = doc.version();
+    let mut page = entry(workspace, document, doc);
+    page.session = Some(session);
+    ws.pages.entries.insert(document, page);
+    ws.hold_pages_in(explore::store_workspace(workspace));
+    ws.release_pages_in(explore::store_workspace(workspace), true);
+    ws.retry_page(ws.pages.entries[&document].page);
+    let page = &ws.pages.entries[&document];
+    assert!(page.shared);
+    assert_eq!(page.held.as_ref().unwrap().version(), version);
+    assert!(page.held.as_ref().unwrap().is_read_only());
+    let retained = page
+        .session
+        .as_ref()
+        .unwrap()
+        .pending_registration()
+        .unwrap();
+    assert_eq!(retained.branch_id, original.branch_id);
+    assert_eq!(retained.basis, original.basis);
+    assert!(retained.observed_held);
+}
+
+#[test]
+fn a_positive_standing_never_releases_ownerless_shared_legacy_bytes() {
+    let (mut ws, workspace, document, _, _) = recorded(SharedState::Writable);
+    let mut doc = WorkspaceDoc::create(workspace, "retained legacy page").unwrap();
+    doc.insert(
+        Parent::Root,
+        Node::paragraph("unprovenanced original bytes").unwrap(),
+    )
+    .unwrap();
+    let version = doc.version();
+    doc.set_read_only(true);
+    let mut page = entry(workspace, document, doc);
+    page.shared = true;
+    page.phase = PagePhase::Failed {
+        why: "ReadOnly".into(),
+        opening: false,
+    };
+    ws.pages.entries.insert(document, page);
+    for discard in [false, true] {
+        ws.release_pages_in(explore::store_workspace(workspace), discard);
+        let page = &ws.pages.entries[&document];
+        assert!(page.session.is_none());
+        assert!(page.held.as_ref().unwrap().is_read_only());
+        assert_eq!(page.held.as_ref().unwrap().version(), version);
+    }
+}
+
+#[test]
+fn owned_copy_coverage_requires_the_current_branch_frontier_and_every_dependency() {
+    let (mut ws, workspace, document, mut session, _) = recorded(SharedState::Writable);
+    let mut doc = WorkspaceDoc::create(workspace, "page").unwrap();
+    let old = doc.version();
+    doc.insert(Parent::Root, Node::paragraph("current page").unwrap())
+        .unwrap();
+    let current = doc.version();
+    session.configure_shared(None, false);
+    let branch = session.pending_registration().unwrap().branch_id;
+    let mut page = entry(workspace, document, doc);
+    page.session = Some(session);
+    let mut sources = vec![(
+        "owned-copy".to_owned(),
+        std::path::PathBuf::from("immutable/owned-copy.blob"),
+    )];
+    page.set_owned_blobs(sources.clone());
+    page.shared = true;
+    ws.pages.entries.insert(document, page);
+    let requests = ws.pending_page_coverage_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].branch_id, branch);
+    assert_eq!(requests[0].version, current);
+    assert_eq!(requests[0].owned, sources);
+    assert!(!ws.accept_page_coverage(
+        document,
+        koru_store_core::local_pending::LocalPendingBranchId::new(),
+        &current,
+        &sources
+    ));
+    assert!(!ws.accept_page_coverage(document, branch, &old, &sources));
+    assert!(!ws.accept_page_coverage(document, branch, &current, &[]));
+    assert!(ws.accept_page_coverage(document, branch, &current, &sources));
+    assert!(ws.page_coverage_is_current(document, branch, &current));
+    assert!(ws.pending_page_coverage_requests().is_empty());
+    let stale_sources = sources.clone();
+    sources[0].1 = "immutable/replacement-copy.blob".into();
+    ws.pages
+        .entries
+        .get_mut(&document)
+        .unwrap()
+        .set_owned_blobs(sources.clone());
+    assert!(!ws.accept_page_coverage(document, branch, &current, &stale_sources));
+    assert!(!ws.page_coverage_is_current(document, branch, &current));
+    assert!(ws.accept_page_coverage(document, branch, &current, &sources));
+    assert!(!ws.page_coverage_is_current(
+        document,
+        koru_store_core::local_pending::LocalPendingBranchId::new(),
+        &current
+    ));
+    ws.pages
+        .entries
+        .get_mut(&document)
+        .unwrap()
+        .held
+        .as_mut()
+        .unwrap()
+        .insert(
+            Parent::Root,
+            Node::paragraph("new frontier requires new coverage").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(ws.pending_page_coverage_requests().len(), 1);
+    let page = ws.pages.entries.get_mut(&document).unwrap();
+    assert_eq!(page.owned_blobs, sources);
+    assert!(page.owned_blobs_covered);
+    page.set_owned_blobs(vec![(
+        "another-copy".into(),
+        "immutable/another-copy.blob".into(),
+    )]);
+    assert!(!page.owned_blobs_covered);
+    assert!(page.covered_version.is_none());
+}
+
+#[test]
+fn completed_page_capture_and_seed_keep_the_original_owner_and_later_edits() {
+    use crate::store::revisions::{RevisionFs, shared};
+    use koru_store_core::collaboration::{Actor, BindingEvidenceId, Expected, FactId, Generation};
+    use koru_store_core::local_pending::{LocalPendingStatus, LocalPublicationBasisV1};
+    let root = crate::pages::tests::memory::Root::new();
+    let (mut ws, workspace, document, session, _) = recorded(SharedState::Writable);
+    let mut session = session.buffering_into(Some(root.path()));
+    session.set_revision_fs(root.factory());
+    let (wake, woke) = std::sync::mpsc::channel();
+    session.set_waker(crate::store::link::Waker::new(move || {
+        let _ = wake.send(());
+    }));
+    session.configure_shared(
+        Some(&LocalPublicationBasisV1 {
+            workspace: explore::store_workspace(workspace),
+            genesis: FactId([7; 32]),
+            actor: Actor {
+                profile: koru_store_core::ProfileId::new(),
+                device: [3; 16],
+                binding: BindingEvidenceId([4; 32]),
+            },
+            membership: Expected {
+                generation: Generation::Initial,
+                predecessor: None,
+            },
+        }),
+        true,
+    );
+    let original = session.pending_registration().unwrap();
+    session.observe_branch_states(&[koru_api_client::LocalPendingBranchState {
+        branch_id: original.branch_id,
+        status: LocalPendingStatus::Pending,
+    }]);
+    let mut doc = WorkspaceDoc::create(workspace, "page").unwrap();
+    doc.insert(Parent::Root, Node::paragraph("seed frontier").unwrap())
+        .unwrap();
+    let first = doc.version();
+    let blob = root.path().join("original-copy.blob");
+    root.fs().create_dir(root.path()).unwrap();
+    root.fs().write_file(&blob, b"owned bytes").unwrap();
+    session.page_capture(
+        shared::Page {
+            key: PageKey::Bucket(koru_core::tasks::Bucket::Today).to_storage(),
+            generation: 0,
+            state: "registering".into(),
+            seen_listed: false,
+        },
+        vec![("owned-copy".into(), blob)],
+    );
+    session.buffer_now(&doc);
+    woke.recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    session.poll_pending(&doc);
+    assert!(session.buffered_covers(&doc));
+    let directory = shared::document_dir(
+        Some(root.path()),
+        explore::store_workspace(workspace),
+        explore::store_document(document),
+    )
+    .unwrap()
+    .join(original.branch_id.to_storage());
+    let found = crate::store::revisions::discover_records::<shared::Record>(&root.fs(), &directory)
+        .unwrap();
+    assert!(!found.complete.is_empty());
+    let copied = directory
+        .join(found.complete[0].name.dir_name())
+        .join("owned-copy.blob");
+    assert_eq!(root.fs().read_file(&copied).unwrap(), b"owned bytes");
+    doc.insert(Parent::Root, Node::paragraph("later local edit").unwrap())
+        .unwrap();
+    let later = doc.version();
+    let mut page = entry(workspace, document, doc);
+    page.shared = true;
+    page.session = Some(session);
+    ws.pages.entries.insert(document, page);
+    let independent = Arc::new(FakeLink::new());
+    ws.page_seeded(
+        document,
+        crate::store::seed::SeededCandidate::for_test(independent, Some(first)),
+    );
+    let page = &ws.pages.entries[&document];
+    let session = page.session.as_ref().unwrap();
+    assert_eq!(
+        session.pending_registration().unwrap().branch_id,
+        original.branch_id
+    );
+    assert_eq!(page.held.as_ref().unwrap().version(), later);
+    assert!(session.owes(page.held.as_ref().unwrap()));
+}
+
+#[test]
+fn detaching_a_ready_page_reclaims_its_edited_global_session() {
+    let (mut ws, workspace, document, session, _) = recorded(SharedState::Writable);
+    let mut doc = WorkspaceDoc::create(workspace, "ready page").unwrap();
+    doc.insert(Parent::Root, Node::paragraph("later unsent edit").unwrap())
+        .unwrap();
+    let version = doc.version();
+    let mut page = entry(workspace, document, doc);
+    page.phase = PagePhase::Ready;
+    page.seed = false;
+    ws.others.insert(document, page.held.take().unwrap());
+    ws.doc_sessions.insert(document, session);
+    ws.pages.entries.insert(document, page);
+    ws.detach_pages();
+    assert!(!ws.doc_sessions.contains_key(&document));
+    let page = &ws.pages.entries[&document];
+    assert!(page.session.is_some());
+    assert_eq!(page.held.as_ref().unwrap().version(), version);
+}
