@@ -423,3 +423,82 @@ fn detaching_a_ready_page_reclaims_its_edited_global_session() {
     assert!(page.session.is_some());
     assert_eq!(page.held.as_ref().unwrap().version(), version);
 }
+
+#[test]
+fn an_unpolled_capture_cannot_cover_a_replaced_dependency_path() {
+    use crate::store::revisions::{RevisionFs, shared};
+    let root = crate::pages::tests::memory::Root::new();
+    let (_, workspace, document, session, _) = recorded(SharedState::Writable);
+    let mut session = session.buffering_into(Some(root.path()));
+    session.set_revision_fs(root.factory());
+    session.configure_shared(None, false);
+    let registration = session.pending_registration().unwrap();
+    let (wake, woke) = std::sync::mpsc::channel();
+    session.set_waker(crate::store::link::Waker::new(move || {
+        let _ = wake.send(());
+    }));
+    let mut doc = WorkspaceDoc::create(workspace, "retained page").unwrap();
+    doc.insert(Parent::Root, Node::paragraph("same frontier").unwrap())
+        .unwrap();
+    root.fs().create_dir(root.path()).unwrap();
+    let first = root.path().join("first.blob");
+    let second = root.path().join("second.blob");
+    root.fs()
+        .write_file(&first, b"original dependency")
+        .unwrap();
+    root.fs()
+        .write_file(&second, b"replacement dependency")
+        .unwrap();
+    let page = shared::Page {
+        key: PageKey::Bucket(koru_core::tasks::Bucket::Today).to_storage(),
+        generation: 0,
+        state: "failed".into(),
+        seen_listed: false,
+    };
+    session.page_capture(page.clone(), vec![("same-key".into(), first)]);
+    session.buffer_now(&doc);
+    // Completion cannot be consumed before poll_pending. Replacing the
+    // dependency here is deterministic even when the first worker has finished.
+    session.page_capture(page, vec![("same-key".into(), second)]);
+    woke.recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    session.poll_pending(&doc);
+    assert!(
+        !session.buffered_covers(&doc),
+        "old path completion covered replacement bytes"
+    );
+    session.buffer_now(&doc);
+    woke.recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    session.poll_pending(&doc);
+    assert!(session.buffered_covers(&doc));
+    let directory = shared::document_dir(
+        Some(root.path()),
+        explore::store_workspace(workspace),
+        explore::store_document(document),
+    )
+    .unwrap()
+    .join(registration.branch_id.to_storage());
+    let found = crate::store::revisions::discover_records::<shared::Record>(&root.fs(), &directory)
+        .unwrap();
+    assert_eq!(
+        found.complete.len(),
+        2,
+        "stale immutable capture must remain preserved"
+    );
+    let copies: Vec<_> = found
+        .complete
+        .iter()
+        .map(|revision| {
+            root.fs()
+                .read_file(
+                    &directory
+                        .join(revision.name.dir_name())
+                        .join("same-key.blob"),
+                )
+                .unwrap()
+        })
+        .collect();
+    assert!(copies.contains(&b"original dependency".to_vec()));
+    assert!(copies.contains(&b"replacement dependency".to_vec()));
+}
