@@ -24,9 +24,10 @@
 //! | [`Purpose::Genesis`] | the signed bytes | `SignedGenesis::signing_bytes` (`koru:workspace-governance:genesis:v1\0`, `v2`, `v3`) |
 //! | [`Purpose::Fact`] | the signed bytes | `SignedFact::signing_bytes` (`koru:workspace-governance:fact:v1\0`) |
 //! | [`Purpose::ClaimProof`] | `Request::canonical` ‖ inviter endpoint id (32) ‖ session binding (32) | `claim_proof::message`, built by the Agent (`koru:workspace-claim-proof:v1\0`) |
+//! | [`Purpose::MemberReadProof`] | full canonical member-read context | parsed/rebuilt `member_read_proof::Context::message` (`koru:workspace-member-read-proof:v1\0`),278 bytes |
 //!
 //! **Frames.** Request (16, gateway to Agent), the frame id being the request
-//! id: one purpose byte (1 genesis, 2 fact, 3 claim proof), the acting
+//! id: one purpose byte (1 genesis, 2 fact, 3 claim proof, 4 member read), the acting
 //! identity (Profile 16 bytes, device 16, binding evidence id 32), then the
 //! input, 1 to [`MAX_MESSAGE`] bytes. Reply (17, Agent to gateway), same id:
 //! `0` and the 64-byte signature, or `1` and one [`Refusal`] code byte.
@@ -52,6 +53,7 @@
 //! keeps its work finite, and a signature nobody waits for is discarded.
 use super::*;
 use koru_device::collaboration::claim_proof;
+use koru_device::collaboration::member_read_proof;
 use koru_store_core::admission::Target;
 use koru_store_core::collaboration::{
     Actor, BindingEvidenceId, FactBody, GenesisBody, SignedFact, SignedGenesis,
@@ -91,16 +93,23 @@ pub enum Purpose {
     Genesis,
     Fact,
     ClaimProof,
+    MemberReadProof,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 3] = [Self::Genesis, Self::Fact, Self::ClaimProof];
+    pub const ALL: [Self; 4] = [
+        Self::Genesis,
+        Self::Fact,
+        Self::ClaimProof,
+        Self::MemberReadProof,
+    ];
 
     fn code(self) -> u8 {
         match self {
             Self::Genesis => 1,
             Self::Fact => 2,
             Self::ClaimProof => 3,
+            Self::MemberReadProof => 4,
         }
     }
 
@@ -109,6 +118,7 @@ impl Purpose {
             1 => Some(Self::Genesis),
             2 => Some(Self::Fact),
             3 => Some(Self::ClaimProof),
+            4 => Some(Self::MemberReadProof),
             _ => None,
         }
     }
@@ -274,6 +284,12 @@ impl SignerHandle {
         if actor.device != identity.device {
             return Err(Refusal::NotThisDevice);
         }
+        if checked
+            .claimant_endpoint
+            .is_some_and(|endpoint| endpoint != identity.endpoint)
+        {
+            return Err(Refusal::NotThisDevice);
+        }
         let evidence = match self.anchors.published(actor.profile)? {
             None => return Err(Refusal::NotAnchored),
             Some(evidence) if evidence != actor.binding => return Err(Refusal::BindingMismatch),
@@ -297,6 +313,7 @@ impl SignerHandle {
 pub struct Checked {
     pub message: Vec<u8>,
     pub genesis_workspace: Option<WorkspaceId>,
+    pub claimant_endpoint: Option<[u8; 32]>,
 }
 
 /// The structural half of the decision, pure: `input` is exactly `purpose`'s
@@ -328,10 +345,12 @@ pub fn check_input(
         Parsed::Genesis(body) if body.basis.actor == *actor => Ok(Checked {
             message: input.to_vec(),
             genesis_workspace: Some(body.basis.workspace),
+            claimant_endpoint: None,
         }),
         Parsed::Fact(body) if body.actor == *actor => Ok(Checked {
             message: input.to_vec(),
             genesis_workspace: None,
+            claimant_endpoint: None,
         }),
         Parsed::Claim {
             request,
@@ -352,13 +371,21 @@ pub fn check_input(
             Ok(Checked {
                 message,
                 genesis_workspace: None,
+                claimant_endpoint: None,
             })
         }
+        Parsed::MemberRead(context) if context.actor == *actor => Ok(Checked {
+            message: context.message().map_err(|_| Refusal::Malformed)?,
+            genesis_workspace: None,
+            claimant_endpoint: Some(context.claimant_endpoint),
+        }),
+        Parsed::MemberRead(_) => Err(Refusal::ActorMismatch),
         Parsed::Genesis(_) | Parsed::Fact(_) => Err(Refusal::ActorMismatch),
     }
 }
 
 enum Parsed {
+    MemberRead(Box<member_read_proof::Context>),
     Genesis(Box<GenesisBody>),
     Fact(Box<FactBody>),
     Claim {
@@ -370,6 +397,9 @@ enum Parsed {
 
 fn parse(purpose: Purpose, input: &[u8]) -> Option<Parsed> {
     match purpose {
+        Purpose::MemberReadProof => member_read_proof::Context::decode(input)
+            .ok()
+            .map(|context| Parsed::MemberRead(Box::new(context))),
         Purpose::Genesis => {
             let body: GenesisBody = serde_json::from_slice(json_after_domain(input)?).ok()?;
             (SignedGenesis::signing_bytes(&body).ok()? == input)

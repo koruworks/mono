@@ -12,6 +12,7 @@ use koru_store_core::collaboration::{
 use koru_store_core::{Code, Error, Result, WorkspaceId};
 
 pub mod claim_proof;
+pub mod member_read_proof;
 pub mod own_profile;
 
 pub trait TrustedBindings {

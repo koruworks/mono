@@ -661,7 +661,135 @@ async fn invitation_claim_uses_authenticated_providers_and_one_atomic_result_the
         .unwrap()
         .prepare_admission_probe(f.workspace)
         .unwrap();
-    assert!(probe.observe(&outcome).unwrap().matches(&outcome));
+    let observed = probe.observe(&outcome).unwrap();
+    assert!(observed.matches(&outcome));
+    // W9 consumes the exact W8 package, not an unsigned Outcome assertion.
+    {
+        use crate::daemon::invitations::protocol::admitted;
+        let (receipt, held) = f
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .read_shared_governance_unit(f.workspace, authority.as_ref())
+            .unwrap();
+        let governance_bytes = held.snapshot().unwrap();
+        let accepted = crate::daemon::invitations::protocol::Summary {
+            workspace: f.workspace,
+            instance,
+            workspace_name: projection.appearance.name.clone(),
+            inviter: body.actor.profile,
+            inviter_name: None,
+            inviter_color: None,
+            role: policy.role,
+            mode: policy.mode,
+            disclosure: policy.disclosure,
+            expires_at_ms: policy.expires_at_ms,
+            policy: policy_id,
+            policy_digest: policy.digest().unwrap(),
+            genesis: receipt.genesis_id,
+        };
+        let bytes = admitted::encode(
+            &admitted::AdmittedMetadata {
+                outcome: outcome.clone(),
+                receipt,
+            },
+            observed.result_bytes(),
+            &governance_bytes,
+        )
+        .unwrap();
+        let expected = || admitted::Expected {
+            accepted: &accepted,
+            request: &request,
+            actor: &actor,
+            claimant_endpoint: &remote_identity.endpoint,
+            provider_endpoint: &f.identity.endpoint,
+        };
+        let verified = admitted::decode(&bytes, expected(), authority.as_ref()).unwrap();
+        assert_eq!(verified.metadata().outcome, outcome);
+        assert_eq!(verified.result().request, request);
+        assert_eq!(verified.result_bytes(), observed.result_bytes());
+        assert_eq!(verified.governance().version(), held.version());
+        assert_eq!(verified.governance_bytes(), governance_bytes);
+        for field in 0..8 {
+            let mut changed = accepted.clone();
+            match field {
+                0 => changed.genesis.0[0] ^= 1,
+                1 => changed.policy.0[0] ^= 1,
+                2 => changed.role = Role::Viewer,
+                3 => changed.disclosure.history = false,
+                4 => changed.expires_at_ms += 1,
+                5 => changed.workspace = WorkspaceId::new(),
+                6 => changed.inviter = ProfileId::new(),
+                _ => changed.mode = Mode::Open,
+            }
+            assert!(
+                admitted::decode(
+                    &bytes,
+                    admitted::Expected {
+                        accepted: &changed,
+                        ..expected()
+                    },
+                    authority.as_ref()
+                )
+                .is_err()
+            );
+        }
+        for end in [0, 3, 4, bytes.len() - 1] {
+            assert!(admitted::decode(&bytes[..end], expected(), authority.as_ref()).is_err());
+        }
+        let mut wrong_request = request.clone();
+        wrong_request.claimant = ProfileId::new();
+        assert!(
+            admitted::decode(
+                &bytes,
+                admitted::Expected {
+                    request: &wrong_request,
+                    ..expected()
+                },
+                authority.as_ref()
+            )
+            .is_err()
+        );
+        assert!(
+            admitted::decode(
+                &bytes,
+                admitted::Expected {
+                    provider_endpoint: &[0; 32],
+                    ..expected()
+                },
+                authority.as_ref()
+            )
+            .is_err()
+        );
+        assert!(
+            admitted::decode(
+                &bytes,
+                admitted::Expected {
+                    claimant_endpoint: &[0; 32],
+                    ..expected()
+                },
+                authority.as_ref()
+            )
+            .is_err()
+        );
+        let mut wrong_actor = actor.clone();
+        wrong_actor.binding.0[0] ^= 1;
+        assert!(
+            admitted::decode(
+                &bytes,
+                admitted::Expected {
+                    actor: &wrong_actor,
+                    ..expected()
+                },
+                authority.as_ref()
+            )
+            .is_err()
+        );
+        let mut changed = bytes.clone();
+        changed[3] ^= 1;
+        assert!(admitted::decode(&changed, expected(), authority.as_ref()).is_err());
+    }
     // Capture authorization, then backpressure the response before queue
     // publication. Removal must refuse the pending frame after capacity frees.
     let host = f.state.workspace_admission().unwrap();

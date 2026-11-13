@@ -55,6 +55,7 @@ pub enum SigningPurpose {
     Genesis,
     Fact,
     ClaimProof,
+    MemberReadProof,
 }
 
 /// Why the device did not sign. Mirrors the bridge's closed tokens.
@@ -340,6 +341,32 @@ impl AppState {
         .await?;
         prepared.authority.check_current(workspace, actor)?;
         Ok(proof)
+    }
+
+    /// Bootstrap possession proof has no governance mutation. The caller pins
+    /// selected Profile and current local binding before/after this wait.
+    pub async fn sign_member_read_proof(
+        &self,
+        context: &koru_device::collaboration::member_read_proof::Context,
+    ) -> Result<Vec<u8>, SigningError> {
+        let message = context.message()?;
+        let prepared = self.signing_inputs()?;
+        prepared
+            .authority
+            .check_current(context.workspace, &context.actor)?;
+        let signature = Self::obtain(
+            &prepared,
+            SigningPurpose::MemberReadProof,
+            context.workspace,
+            &context.actor,
+            message.clone(),
+            &message,
+        )
+        .await?;
+        prepared
+            .authority
+            .check_current(context.workspace, &context.actor)?;
+        Ok(signature)
     }
 
     /// The wait, holding no lock, then the historical check of exactly the

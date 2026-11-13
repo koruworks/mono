@@ -15,6 +15,7 @@ use koru_store_core::profile_units::binding::{BindingReference, MAX_ENCODED_BYTE
 use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
+pub(in crate::daemon) mod admitted;
 
 pub const VERSION: u8 = 1;
 pub const MAX_FRAME: usize = koru_network_edge::collaborator::MAX_FRAME_BYTES;

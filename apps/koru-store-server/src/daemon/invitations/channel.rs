@@ -35,12 +35,6 @@ fn nonce() -> Result<[u8; 32]> {
     Ok(bytes)
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AdmittedMetadata {
-    pub outcome: koru_store_core::admission::Outcome,
-    pub receipt: ActivationReceipt,
-}
 struct Package {
     bytes: Vec<u8>,
     publication: Arc<koru_store_core::service::GovernancePublication>,
@@ -76,22 +70,11 @@ fn package(
         &host,
         authority.as_ref(),
     )?;
-    let metadata =
-        serde_json::to_vec(&AdmittedMetadata { outcome, receipt }).map_err(|_| refused())?;
-    let length = 8usize
-        .checked_add(metadata.len())
-        .and_then(|length| length.checked_add(observed.result_bytes().len()))
-        .and_then(|length| length.checked_add(governance.len()))
-        .ok_or_else(refused)?;
-    if metadata.len() > protocol::MAX_FRAME || length > protocol::MAX_RESULT {
-        return Err(Error::bare(Code::PayloadTooLarge));
-    }
-    let mut bytes = Vec::with_capacity(length);
-    bytes.extend_from_slice(&(metadata.len() as u32).to_be_bytes());
-    bytes.extend_from_slice(&metadata);
-    bytes.extend_from_slice(&(observed.result_bytes().len() as u32).to_be_bytes());
-    bytes.extend_from_slice(observed.result_bytes());
-    bytes.extend_from_slice(&governance);
+    let bytes = protocol::admitted::encode(
+        &protocol::admitted::AdmittedMetadata { outcome, receipt },
+        observed.result_bytes(),
+        &governance,
+    )?;
     Ok(Package {
         bytes,
         publication: Arc::new(publication),

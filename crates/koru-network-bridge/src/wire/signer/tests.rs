@@ -130,6 +130,20 @@ fn claim(actor: &Actor) -> Vec<u8> {
         SESSION,
     )
 }
+fn member_read(actor: &Actor) -> Vec<u8> {
+    member_read_proof::Context {
+        workspace: WorkspaceId::new(),
+        genesis: FactId([51; 32]),
+        actor: actor.clone(),
+        generation: Generation::Granted(FactId([52; 32])),
+        claimant_endpoint: identity().endpoint,
+        provider_endpoint: INVITER,
+        scope: member_read_proof::Scope::Bootstrap,
+        nonce: SESSION,
+    }
+    .message()
+    .unwrap()
+}
 
 /// The bytes the Agent signs for `input`.
 fn signed(purpose: Purpose, actor: &Actor, input: &[u8]) -> Vec<u8> {
@@ -358,6 +372,7 @@ async fn each_purpose_signs_its_own_input_and_nothing_crosses() {
             (Purpose::Genesis, genesis(&actor)),
             (Purpose::Fact, fact(&actor)),
             (Purpose::ClaimProof, claim(&actor)),
+            (Purpose::MemberReadProof, member_read(&actor)),
         ];
         let messages: Vec<Vec<u8>> = inputs
             .iter()
@@ -368,6 +383,7 @@ async fn each_purpose_signs_its_own_input_and_nothing_crosses() {
         assert_eq!(messages[0], inputs[0].1);
         assert_eq!(messages[1], inputs[1].1);
         assert!(messages[2].starts_with(claim_proof::DOMAIN));
+        assert!(messages[3].starts_with(member_read_proof::DOMAIN));
         let mut signatures = Vec::new();
         for ((purpose, input), message) in inputs.iter().zip(&messages) {
             let before = fixture.uses();
@@ -428,6 +444,63 @@ async fn each_purpose_signs_its_own_input_and_nothing_crosses() {
 /// mismatched and other-purpose inputs refuse, typed, and neither the key
 /// nor the Agent's anchors are consulted. "Other purposes" include
 /// everything else this key signs.
+#[tokio::test(flavor = "multi_thread")]
+async fn member_read_binds_current_agent_endpoint_actor_and_publication() {
+    within(async {
+        let fixture = Fixture::new();
+        let profile = ProfileId::new();
+        fixture.facts.publish(profile, origin(profile));
+        let actor = actor(profile);
+        let (_agent, gateway) = fixture.pair();
+        let input = member_read(&actor);
+        let context = member_read_proof::Context::decode(&input).unwrap();
+        let mut changed = context.clone();
+        changed.claimant_endpoint = [99; 32];
+        assert_eq!(
+            gateway
+                .sign_record(
+                    Purpose::MemberReadProof,
+                    &actor,
+                    &changed.message().unwrap()
+                )
+                .await,
+            Err(SignError::Refused(Refusal::NotThisDevice))
+        );
+        changed = context.clone();
+        changed.actor.profile = ProfileId::new();
+        assert_eq!(
+            gateway
+                .sign_record(
+                    Purpose::MemberReadProof,
+                    &actor,
+                    &changed.message().unwrap()
+                )
+                .await,
+            Err(SignError::Refused(Refusal::ActorMismatch))
+        );
+        assert_eq!(fixture.uses(), 0);
+        let signature = gateway
+            .sign_record(Purpose::MemberReadProof, &actor, &input)
+            .await
+            .unwrap();
+        context
+            .verify(
+                &DevicePublicKey::from_bytes(identity().public_key),
+                &signature,
+            )
+            .unwrap();
+        fixture.facts.withdraw(profile);
+        assert_eq!(
+            gateway
+                .sign_record(Purpose::MemberReadProof, &actor, &input)
+                .await,
+            Err(SignError::Refused(Refusal::NotAnchored))
+        );
+        assert_eq!(fixture.uses(), 1);
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn structural_refusals_never_reach_the_key() {
     within(async {
