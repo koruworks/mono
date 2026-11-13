@@ -1161,6 +1161,14 @@ async fn run(
         creation,
         store_client.clone(),
     );
+    // Only this explicit disk-root opening path installs the physical medium.
+    // Generic compose_state is also used by memory fixtures and must never
+    // infer an object directory from its diagnostic root string.
+    assert!(
+        state.set_shared_blob_objects(Arc::new(shared_blobs::SqliteObjects::new(
+            SqliteBackend::new(&root).objects(),
+        )))
+    );
     let _ = state.set_backup_service(Arc::new(crate::store_backup::LiveBackup::new(&root)));
     // **Before anything is served**, so the first request's mutation already
     // has somewhere to report itself. A host that opened no journal leaves this
@@ -1584,6 +1592,7 @@ fn compose_state(
             .with_creation(creation),
     );
     let local = local_authority::install(&state);
+    assert!(state.set_scoped_blob_service(Arc::new(client.clone())));
     if let Some(local) = &local {
         let admission = first_share::install(&state, client.clone(), local.clone());
         invitations::install(&state, client, local.clone(), admission);

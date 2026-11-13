@@ -6,6 +6,68 @@ use crate::collaboration::{ActivationBasis, ActivationReceipt, Authority, Resour
 use crate::shared_blobs::{ActivationStart, CapturedDocument, SealedActivation};
 
 impl<C: Catalog, B: Backend> Store<C, B> {
+    /// App-facing local read only. The host must take `local_client`; request
+    /// fields supply target/hash/range, never an Actor or authority context.
+    pub fn prepare_local_shared_blob(
+        &mut self,
+        workspace: WorkspaceId,
+        resource: DocumentId,
+        hash: BlobHash,
+        request: crate::shared_blobs::BlobRequest,
+    ) -> Result<crate::shared_blobs::PreparedLocalBlobRead> {
+        use crate::scoped_content::{AccessFence, Carrier, Ceiling, Context, Target};
+        let permit = self.prepare_local_read_publication(workspace, resource)?;
+        let admitted = self
+            .ensure_member_open(workspace, shared_local::Access::Read)?
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        let target = Target {
+            workspace,
+            resource,
+            genesis: admitted.genesis,
+        };
+        let context = Context {
+            target,
+            actor: admitted.actor,
+            generation: admitted.generation,
+            ceiling: Ceiling::Read,
+            carrier: Carrier::Store {},
+            fence: AccessFence::default(),
+        };
+        let read =
+            self.prepare_shared_blob(target, context, hash, request, admitted.authority.as_ref())?;
+        permit.matches_blob(&read.check, &read.context)?;
+        Ok(crate::shared_blobs::PreparedLocalBlobRead { permit, read })
+    }
+
+    /// One original local read gate and one combined workspace writer. All
+    /// observations, including object absence/read errors, stay behind it.
+    pub fn publish_local_shared_blob<T>(
+        &mut self,
+        prepared: crate::shared_blobs::PreparedLocalBlobPublication,
+        publish: impl FnOnce(Result<crate::shared_blobs::BlobValue>) -> Result<T>,
+    ) -> Result<T> {
+        let permit = prepared.permit;
+        let read = prepared.read;
+        permit.matches_blob(&read.check, &read.context)?;
+        // Worker-only original-basis refresh, never fresh admission for these
+        // bytes. Routine unrelated catalog DML need not force range retries.
+        self.refresh_local_read_publication(&permit)?;
+        let mut value = Some(read.value);
+        let mut publish = Some(publish);
+        let mut result = None;
+        read.context.fence.with_current(|| {
+            self.publish_local_blob_checked(&permit, &read.check, &mut || {
+                result = Some(publish
+                    .take()
+                    .ok_or_else(|| Error::bare(Code::Internal))?(
+                    value.take().ok_or_else(|| Error::bare(Code::Internal))?,
+                )?);
+                Ok(())
+            })
+        })?;
+        result.ok_or_else(|| Error::bare(Code::Internal))
+    }
+
     pub fn prepare_shared_blob(
         &mut self,
         target: crate::scoped_content::Target,

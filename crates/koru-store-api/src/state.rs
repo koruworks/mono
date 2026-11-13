@@ -244,6 +244,8 @@ pub struct AppState {
     /// Read-only local object composition for the internal scoped worker. This
     /// supplies a medium, never authority; ordinary memory backends stay closed.
     shared_blob_objects: std::sync::OnceLock<Arc<dyn koru_store_core::shared_blobs::ObjectReader>>,
+    scoped_blob_service:
+        std::sync::OnceLock<Arc<dyn crate::routes::workspaces::scoped_blobs::ScopedBlobService>>,
     /// Internal admission only; production composition leaves this absent.
     admission_authority:
         std::sync::OnceLock<Arc<dyn koru_store_core::admission::Authority + Send + Sync>>,
@@ -415,6 +417,7 @@ impl AppState {
             invitation_service: std::sync::OnceLock::new(),
             join_service: std::sync::OnceLock::new(),
             shared_blob_objects: std::sync::OnceLock::new(),
+            scoped_blob_service: std::sync::OnceLock::new(),
             collaboration_authority: std::sync::OnceLock::new(),
             local_member: std::sync::OnceLock::new(),
             admission_authority: std::sync::OnceLock::new(),
@@ -569,6 +572,17 @@ impl AppState {
         objects: Arc<dyn koru_store_core::shared_blobs::ObjectReader>,
     ) -> bool {
         self.shared_blob_objects.set(objects).is_ok()
+    }
+    pub fn set_scoped_blob_service(
+        &self,
+        service: Arc<dyn crate::routes::workspaces::scoped_blobs::ScopedBlobService>,
+    ) -> bool {
+        self.scoped_blob_service.set(service).is_ok()
+    }
+    pub fn scoped_blob_service(
+        &self,
+    ) -> Option<Arc<dyn crate::routes::workspaces::scoped_blobs::ScopedBlobService>> {
+        self.scoped_blob_service.get().cloned()
     }
     pub fn shared_blob_objects(
         &self,

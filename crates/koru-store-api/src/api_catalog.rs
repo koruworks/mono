@@ -172,6 +172,34 @@ pub struct QueryParameter {
 pub const QUERY_PARAMETERS: &[QueryParameter] = &[
     QueryParameter {
         method: "GET",
+        path: "/v1/workspaces/{id}/blobs/{hash}",
+        name: "resource",
+        required: false,
+        description: "Exact Content resource UUID selects scoped sealed shared-blob read; requires mode. Absent preserves legacy private read and shared refusal.",
+    },
+    QueryParameter {
+        method: "GET",
+        path: "/v1/workspaces/{id}/blobs/{hash}",
+        name: "mode",
+        required: false,
+        description: "With resource, exactly presence or range. Presence accepts neither offset nor length; range requires both.",
+    },
+    QueryParameter {
+        method: "GET",
+        path: "/v1/workspaces/{id}/blobs/{hash}",
+        name: "offset",
+        required: false,
+        description: "Range-only u64 byte offset; offset+length must not overflow.",
+    },
+    QueryParameter {
+        method: "GET",
+        path: "/v1/workspaces/{id}/blobs/{hash}",
+        name: "length",
+        required: false,
+        description: "Range-only length 1..1048576 bytes; no hydration or total-size disclosure.",
+    },
+    QueryParameter {
+        method: "GET",
         path: "/v1/profiles/{profile}/workspace-joins",
         name: "after",
         required: false,
@@ -204,6 +232,29 @@ pub const QUERY_PARAMETERS: &[QueryParameter] = &[
         name: "entity",
         required: false,
         description: "Optional canonical entity reference; omission clears the profile",
+    },
+];
+
+/// Additional success media are catalog declarations, not route-specific
+/// generator branches. Existing JSON-only `Route::response` remains unchanged.
+pub struct ResponseContent {
+    pub method: &'static str,
+    pub path: &'static str,
+    pub media_type: &'static str,
+    pub schema: SchemaFor,
+}
+pub const RESPONSE_CONTENT: &[ResponseContent] = &[
+    ResponseContent {
+        method: "GET",
+        path: "/v1/workspaces/{id}/blobs/{hash}",
+        media_type: "application/json",
+        schema: |g| g.subschema_for::<koru_store_wire::SharedBlobPresence>(),
+    },
+    ResponseContent {
+        method: "GET",
+        path: "/v1/workspaces/{id}/blobs/{hash}",
+        media_type: "application/octet-stream",
+        schema: |_| schemars::json_schema!({"type":"string","format":"binary"}),
     },
 ];
 
@@ -1456,12 +1507,12 @@ pub const ROUTES: &[Route] = &[
         method: "GET",
         audience: Audience::Public,
         path: "/v1/workspaces/{id}/blobs/{hash}",
-        handler: || get(routes::workspaces::get_blob),
+        handler: || get(routes::workspaces::get_blob_with_query),
         request: None,
         response: None,
         scope: Some(Scope::ReadDocuments),
-        summary: "The local or on-demand hydrated bytes behind a hash",
-        returns: "application/octet-stream, fetched from an authorized connected peer when absent locally, then verified and persisted against the address",
+        summary: "Private blob bytes or exact sealed shared-resource presence/range",
+        returns: "Without resource: unchanged private application/octet-stream read, including authorized hydration; shared workspaces refuse. With resource+mode: local sealed eligible Content resource only, never generic fallback/hydration. Presence returns SharedBlobPresence JSON; range returns at most requested bytes as application/octet-stream. Scoped success requires X-Koru-Scoped-Blob: 1, exact X-Koru-Blob-Resource UUID and X-Koru-Blob-Hash echo. Eligible absent range is blob_not_found; presence is available:false. Authority, absence and object errors share the original final read-publication fence. No MIME, filename, origin or total size metadata.",
     },
     Route {
         method: "POST",
@@ -1818,6 +1869,26 @@ pub fn openapi(audience: Audience, api_version: u32) -> serde_json::Value {
         if let Some(response) = route.response {
             operation["responses"]["200"]["content"] =
                 json!({ "application/json": { "schema": response(&mut schemas) } });
+        }
+        for response in RESPONSE_CONTENT
+            .iter()
+            .filter(|entry| entry.method == route.method && entry.path == route.path)
+        {
+            let content = &mut operation["responses"]["200"]["content"];
+            if content.is_null() {
+                *content = json!({});
+            }
+            let previous = content
+                .as_object_mut()
+                .expect("success content is a catalog object")
+                .insert(
+                    response.media_type.into(),
+                    json!({"schema":(response.schema)(&mut schemas)}),
+                );
+            assert!(
+                previous.is_none(),
+                "duplicate success media in route catalog"
+            );
         }
         if is_reminder_route(route) {
             for (status, description) in reminder_error_responses(route) {

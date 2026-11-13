@@ -84,7 +84,7 @@ pub(super) enum Access {
 #[derive(Clone)]
 pub(super) struct Admitted {
     pub(super) actor: Actor,
-    generation: Generation,
+    pub(super) generation: Generation,
     predecessor: Option<crate::collaboration::FactId>,
     /// The role admission found, which `local_sharing` states to the client.
     role: Role,

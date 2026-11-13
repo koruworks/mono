@@ -92,6 +92,16 @@ pub(super) enum Command {
         prepared: PreparedBlobPublication,
         publish: Box<dyn FnOnce(BlobValue) -> Result<()> + Send>,
     },
+    PrepareLocalRead {
+        workspace: koru_store_core::WorkspaceId,
+        resource: DocumentId,
+        hash: BlobHash,
+        request: BlobRequest,
+    },
+    PublishLocalRead {
+        prepared: PreparedLocalBlobPublication,
+        publish: Box<dyn FnOnce(Result<BlobValue>) -> Result<()> + Send>,
+    },
 }
 pub(super) enum Reply {
     Start(ActivationStart),
@@ -99,12 +109,24 @@ pub(super) enum Reply {
     StageWork(ActivationWork),
     Activated(ActivationReceipt),
     Read(BlobWork),
+    LocalRead(LocalBlobWork),
     Published,
 }
 
 pub struct BlobWork {
     prepared: PreparedBlobRead,
     objects: Arc<dyn ObjectReader>,
+}
+pub struct LocalBlobWork {
+    prepared: PreparedLocalBlobRead,
+    objects: Arc<dyn ObjectReader>,
+}
+impl LocalBlobWork {
+    async fn read(self) -> Result<PreparedLocalBlobPublication> {
+        tokio::task::spawn_blocking(move || self.prepared.read(self.objects.as_ref()))
+            .await
+            .map_err(|_| Error::bare(Code::Internal))
+    }
 }
 /// Host-owned historical verifier plus immutable input. This work is returned
 /// from dispatch before full manifest export/signature staging begins.
@@ -234,8 +256,71 @@ pub(super) fn run(state: &koru_store_api::AppState, command: Command) -> Result<
             store.publish_shared_blob(prepared, authority.as_ref(), publish)?;
             Reply::Published
         }
+        Command::PrepareLocalRead {
+            workspace,
+            resource,
+            hash,
+            request,
+        } => {
+            let objects = state
+                .shared_blob_objects()
+                .ok_or_else(|| Error::bare(Code::Forbidden))?;
+            let prepared = store
+                .local_client()
+                .prepare_local_shared_blob(workspace, resource, hash, request)?;
+            Reply::LocalRead(LocalBlobWork { prepared, objects })
+        }
+        Command::PublishLocalRead { prepared, publish } => {
+            store.publish_local_shared_blob(prepared, publish)?;
+            Reply::Published
+        }
         Command::Stage { .. } => unreachable!(),
     })
+}
+
+impl koru_store_api::routes::workspaces::scoped_blobs::ScopedBlobService for StoreWorkerClient {
+    fn read(
+        &self,
+        workspace: koru_store_core::WorkspaceId,
+        resource: DocumentId,
+        hash: BlobHash,
+        request: BlobRequest,
+    ) -> koru_store_api::routes::workspaces::scoped_blobs::ScopedBlobFuture<'_> {
+        Box::pin(async move {
+            let work = match self
+                .blob_command(Command::PrepareLocalRead {
+                    workspace,
+                    resource,
+                    hash,
+                    request,
+                })
+                .await
+                .map_err(|_| Error::new(Code::StorageFailed, "scoped blob worker unavailable"))??
+            {
+                Reply::LocalRead(work) => work,
+                _ => return Err(Error::bare(Code::Internal)),
+            };
+            let prepared = work.read().await?;
+            // Reserve exactly one bounded observation slot before the final
+            // worker turn. Never await/send a network body under Store guards.
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let publish = Box::new(move |observation| {
+                send.send(observation)
+                    .map_err(|_| Error::new(Code::StorageFailed, "scoped blob response closed"))
+            });
+            match self
+                .blob_command(Command::PublishLocalRead { prepared, publish })
+                .await
+                .map_err(|_| Error::new(Code::StorageFailed, "scoped blob worker unavailable"))??
+            {
+                Reply::Published => {}
+                _ => return Err(Error::bare(Code::Internal)),
+            }
+            receive
+                .await
+                .map_err(|_| Error::new(Code::StorageFailed, "scoped blob response closed"))
+        })
+    }
 }
 
 fn suggest_rejoin(state: &koru_store_api::AppState, rooms: &[koru_store_api::rooms::Room]) {

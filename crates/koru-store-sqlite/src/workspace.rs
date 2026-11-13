@@ -490,6 +490,21 @@ impl WorkspaceRepo for SqliteWorkspace {
     ) -> Result<()> {
         self.publish_attachment(check, publish)
     }
+    fn publish_local_blob(
+        &mut self,
+        basis: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        check: &koru_store_core::shared_blobs::BlobCheck,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_failed)?;
+        read_publication::check(&tx, basis)?;
+        shared_blobs::check_read(&tx, check)?;
+        publish()?;
+        tx.rollback().map_err(sql_failed)
+    }
     fn capture_activation_document(
         &self,
         id: DocumentId,

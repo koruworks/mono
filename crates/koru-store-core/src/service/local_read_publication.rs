@@ -34,6 +34,35 @@ impl LocalReadPublication {
     pub fn workspace(&self) -> WorkspaceId {
         self.0.repository.workspace
     }
+
+    pub(super) fn matches_blob(
+        &self,
+        check: &crate::shared_blobs::BlobCheck,
+        context: &crate::scoped_content::Context,
+    ) -> Result<()> {
+        let basis = &self.0;
+        let shared = basis.repository.shared.as_ref().ok_or_else(stale)?;
+        if basis.actor.as_ref() != Some(&context.actor)
+            || shared.descriptor != check.descriptor
+            || shared.governance != check.governance
+            || shared.genesis != check.descriptor.genesis
+            || basis.repository.document != check.descriptor.resource
+            || basis.repository.workspace != check.descriptor.workspace
+        {
+            return Err(stale());
+        }
+        context.check_target(crate::scoped_content::Target {
+            workspace: basis.repository.workspace,
+            resource: basis.repository.document,
+            genesis: shared.genesis,
+        })?;
+        let original =
+            loro::VersionVector::decode(&shared.governance_version).map_err(|_| stale())?;
+        if original != check.governance_version {
+            return Err(stale());
+        }
+        Ok(())
+    }
 }
 
 impl<C: Catalog, B: Backend> Store<C, B> {
@@ -166,6 +195,24 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         permit: &LocalReadPublication,
         publish: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
+        self.publish_local_read_checked(permit, None, publish)
+    }
+
+    pub(super) fn publish_local_blob_checked(
+        &mut self,
+        permit: &LocalReadPublication,
+        check: &crate::shared_blobs::BlobCheck,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_local_read_checked(permit, Some(check), publish)
+    }
+
+    fn publish_local_read_checked(
+        &mut self,
+        permit: &LocalReadPublication,
+        blob: Option<&crate::shared_blobs::BlobCheck>,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
         let basis = &permit.0;
         let state = basis.state.lock().map_err(|_| stale())?;
         if state.retired || basis.epoch != self.local_epoch {
@@ -175,9 +222,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let catalog = &mut self.catalog;
         let repo = &mut self.open.get_mut(&workspace).ok_or_else(stale)?.repo;
         let mut effect = || {
-            repo.publish_local_read(&basis.repository, &mut || {
-                catalog.publish_local_read(state.observation, publish)
-            })
+            let mut slot = || catalog.publish_local_read(state.observation, publish);
+            match blob {
+                Some(check) => repo.publish_local_blob(&basis.repository, check, &mut slot),
+                None => repo.publish_local_read(&basis.repository, &mut slot),
+            }
         };
         match (&basis.actor, &basis.authority) {
             (None, None) => effect(),
