@@ -21,6 +21,49 @@ fn document() -> (WorkspaceDoc, NodeId, NodeId) {
 }
 
 #[test]
+fn read_only_capture_never_creates_or_repairs_text_or_operations() {
+    let (doc, a, _) = document();
+    let meta = doc.nodes().get_meta(doc.tree_id(a).unwrap()).unwrap();
+    meta.delete(K_TEXT).unwrap();
+    doc.doc.commit();
+    let version = doc.version();
+    let operations = doc.doc.len_ops();
+    assert!(doc.capture_existing_text_position(a, 0).is_err());
+    doc.doc.commit();
+    assert!(meta.get(K_TEXT).is_none());
+    assert_eq!(doc.doc.len_ops(), operations);
+    assert_eq!(doc.version(), version);
+    meta.insert(K_TEXT, "wrong type").unwrap();
+    doc.doc.commit();
+    let version = doc.version();
+    let operations = doc.doc.len_ops();
+    assert!(doc.capture_existing_text_position(a, 0).is_err());
+    doc.doc.commit();
+    assert!(
+        matches!(meta.get(K_TEXT), Some(ValueOrContainer::Value(value)) if value == loro::LoroValue::from("wrong type"))
+    );
+    assert_eq!(doc.doc.len_ops(), operations);
+    assert_eq!(doc.version(), version);
+}
+
+#[test]
+fn read_only_capture_roundtrips_unicode_and_rejects_scalar_splits_without_mutation() {
+    let (doc, a, _) = document();
+    let version = doc.version();
+    let operations = doc.doc.len_ops();
+    for byte in [0, 1, 5, 6, 8, 11, 12] {
+        let position = doc.capture_existing_text_position(a, byte).unwrap();
+        assert_eq!(doc.resolve_text_position(&position).unwrap(), byte);
+    }
+    for byte in [2, 3, 4, 7, 9, 10] {
+        assert!(doc.capture_existing_text_position(a, byte).is_err());
+    }
+    doc.doc.commit();
+    assert_eq!(doc.doc.len_ops(), operations);
+    assert_eq!(doc.version(), version);
+}
+
+#[test]
 fn remote_cursor_adapter_preserves_unicode_direction_and_checks_actual_container() {
     let (doc, a, b) = document();
     let anchor = doc.capture_text_position(a, 11).unwrap();
