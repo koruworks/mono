@@ -120,6 +120,16 @@ turns them into `TextRun`s and nothing downstream parses anything.
   before resolving. Koru's ordinary `text_handle` can create missing text, so
   it is not a read-only validation helper. Wrong-node, missing-text and deleted
   targets refuse without changing the document version.
+- **The pinned Cursor codec encodes `origin_pos`.** Its upstream field comment
+  says otherwise, but the serde/postcard implementation includes it. Presence
+  uses the actual codec and frozen byte vectors, not a parallel interpretation.
+  StoreCore's `presence::TextEndpoint` validates the single 512-byte wire limit
+  and canonical round trip before decoding for the frontend. Koru core then
+  checks the decoded cursor against the claimed node's actual container; it
+  does not duplicate the wire limit or depend on StoreCore. The pinned postcard
+  string decoder checks remaining input before allocating a root-container
+  name, so a bounded cursor also bounds that string. Both a valid 512-byte
+  cursor and refusal at 513 bytes are tested.
 - **`LoroText` has no embed API.** A pill needs a real anchor character
   (ADR-9).
 
