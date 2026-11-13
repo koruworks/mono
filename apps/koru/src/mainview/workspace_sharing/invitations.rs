@@ -363,6 +363,10 @@ impl SharePanel {
             h,
         );
         let frame = tree.layout(engine, &mut self.cache, rect, FrameCx::root());
+        let max_scroll = frame
+            .scrollbar(el::Key::surface(SURFACE, "invite-scroll"))
+            .map_or(0., |bar| bar.max_scroll);
+        self.invite_scroll = self.invite_scroll.clamp(0., max_scroll);
         let _panel = scene::floating_panel_scope(
             canvas,
             root,
@@ -533,6 +537,7 @@ impl MainView {
     pub(super) fn revise_invitation(&self, rev: &mut koru_workspace_host::accessibility::Revision) {
         if let Some(panel) = &self.workspace_share {
             rev.u64(panel.instance)
+                .f32(panel.invite_scroll)
                 .str(panel.invite_focus)
                 .bool(panel.invite_copied);
             if let Some(draft) = self.workspace_controller.borrow().invitations.active() {

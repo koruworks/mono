@@ -11467,13 +11467,7 @@ impl View for MainView {
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
         if self.sharing_is_top() {
-            if self
-                .workspace_share
-                .as_ref()
-                .is_some_and(|panel| panel.inviting)
-            {
-                self.invitation_scroll(delta);
-            }
+            self.sharing_scroll(delta);
             return;
         }
         if let Some(preview) = self.file_preview.as_mut() {

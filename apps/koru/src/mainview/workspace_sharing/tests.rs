@@ -3,6 +3,172 @@
 use super::*;
 use crate::mainview::harness::container;
 
+fn share_preview(shared: bool) -> (MainView, koru_workspaces_ui::links::WorkspaceFixture) {
+    use koru_api_client::{MemberRole, SharingEligibility, WorkspaceMember, WorkspaceSharing};
+    use koru_workspaces_ui::{WorkspaceLinks, WorkspacesController};
+    let (mut view, _) = container();
+    let (links, fixture) = WorkspaceLinks::fixture(std::sync::Arc::new(|| {}));
+    let mut controller = WorkspacesController::with_links(links);
+    let workspace = koru_store_core::WorkspaceId::new();
+    let profile = koru_store_core::ProfileId::new();
+    let members = if shared {
+        (0..10)
+            .map(|index| WorkspaceMember {
+                profile: if index == 0 {
+                    profile
+                } else {
+                    koru_store_core::ProfileId::new()
+                },
+                role: if index == 0 {
+                    MemberRole::Owner
+                } else {
+                    MemberRole::Editor
+                },
+                display_name: Some(format!("Confirmed public member {index}")),
+                color: Some("blue".into()),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    controller.open_sharing(workspace, profile);
+    fixture.settle_sharing(
+        Ok(WorkspaceSharing {
+            eligibility: if shared {
+                SharingEligibility::Shared
+            } else {
+                SharingEligibility::NeedsName
+            },
+            shared,
+            local_profile: Some(profile),
+            local_role: shared.then_some(MemberRole::Owner),
+            may_manage: shared,
+            complete: shared,
+            pending_attempt: None,
+            members,
+        }),
+        None,
+        None,
+        true,
+    );
+    controller.poll();
+    *view.workspace_controller.borrow_mut() = controller;
+    view.workspace_share = Some(SharePanel::new(
+        &mut view.engine,
+        "A workspace with a long public title for the sharing confirmation".into(),
+    ));
+    (view, fixture)
+}
+
+fn paint_share(view: &mut MainView) {
+    let draft = view
+        .workspace_controller
+        .borrow()
+        .sharing
+        .active()
+        .unwrap()
+        .clone();
+    let panel = view.workspace_share.as_mut().unwrap();
+    panel.draw(
+        &mut Scene::new(),
+        Affine::IDENTITY,
+        &mut view.engine,
+        (480., 300.),
+        &draft,
+    );
+}
+
+#[test]
+fn ten_shared_members_scroll_without_displacing_the_confirmation_actions() {
+    let (mut view, _fixture) = share_preview(true);
+    paint_share(&mut view);
+    let panel = view.workspace_share.as_ref().unwrap();
+    let frame = panel.frame.as_ref().unwrap();
+    assert!(
+        frame
+            .scrollbar(el::Key::surface(SURFACE, "share-scroll"))
+            .is_some()
+    );
+    for action in [CLOSE, ACCEPT] {
+        let rect = frame.rect_of(action).unwrap();
+        assert!(
+            rect.y >= 0. && rect.y + rect.h <= 300.,
+            "{action} is clipped: {rect:?}"
+        );
+    }
+    let last = view
+        .workspace_controller
+        .borrow()
+        .sharing
+        .active()
+        .unwrap()
+        .status
+        .as_ref()
+        .unwrap()
+        .members
+        .last()
+        .unwrap()
+        .profile;
+    assert!(
+        frame
+            .node(el::Key::model(last.as_uuid().as_u128(), "member"))
+            .is_some(),
+        "all signed member rows remain in the content tree"
+    );
+    let mut before = koru_workspace_host::accessibility::Revision::new();
+    view.revise_sharing(&mut before);
+    view.sharing_key(
+        &Key::Named(NamedKey::PageDown),
+        None,
+        ModifiersState::empty(),
+    );
+    assert!(view.workspace_share.as_ref().unwrap().share_scroll > 0.);
+    let mut after = koru_workspace_host::accessibility::Revision::new();
+    view.revise_sharing(&mut after);
+    assert_ne!(
+        before.finish(),
+        after.finish(),
+        "scrolling must update accessible bounds"
+    );
+    paint_share(&mut view);
+    for action in [CLOSE, ACCEPT] {
+        let rect = view
+            .workspace_share
+            .as_ref()
+            .unwrap()
+            .frame
+            .as_ref()
+            .unwrap()
+            .rect_of(action)
+            .unwrap();
+        assert!(rect.y + rect.h <= 300.);
+    }
+}
+
+#[test]
+fn tab_reveals_the_public_name_field_inside_the_scrolled_confirmation() {
+    let (mut view, _fixture) = share_preview(false);
+    view.workspace_share.as_mut().unwrap().share_scroll = f32::MAX;
+    paint_share(&mut view);
+    view.sharing_key(&Key::Named(NamedKey::Tab), None, ModifiersState::empty());
+    assert!(view.sharing_accepts_text());
+    paint_share(&mut view);
+    let frame = view
+        .workspace_share
+        .as_ref()
+        .unwrap()
+        .frame
+        .as_ref()
+        .unwrap();
+    let input = frame.rect_of(INPUT).unwrap();
+    let body = frame.rect_of("Sharing details").unwrap();
+    assert!(
+        input.y >= body.y && input.y + input.h <= body.y + body.h,
+        "focused field not revealed: {input:?} in {body:?}"
+    );
+    assert!(frame.rect_of(ACCEPT).unwrap().y + frame.rect_of(ACCEPT).unwrap().h <= 300.);
+}
+
 #[test]
 fn a_higher_modal_keeps_pointer_and_paste_ownership() {
     let (mut view, _) = container();
@@ -16,6 +182,11 @@ fn a_higher_modal_keeps_pointer_and_paste_ownership() {
     assert!(!view.sharing_double_click(10.0, 10.0));
     assert!(!view.sharing_paste_text("hidden input"));
     assert!(!view.sharing_accepts_text());
+    assert!(!view.sharing_key(
+        &Key::Named(NamedKey::PageDown),
+        None,
+        ModifiersState::empty()
+    ));
     assert_eq!(view.workspace_share.as_ref().unwrap().input.value(), "");
 }
 

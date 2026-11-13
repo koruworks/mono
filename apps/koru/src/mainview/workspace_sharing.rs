@@ -36,6 +36,8 @@ pub(super) struct SharePanel {
     focus: Focus,
     cache: TextCache,
     frame: Option<Frame>,
+    share_scroll: f32,
+    share_scroll_grab: Option<f32>,
     pub(super) inviting: bool,
     invite_focus: &'static str,
     invite_copied: bool,
@@ -137,6 +139,20 @@ fn role(role: koru_api_client::MemberRole) -> Option<Words> {
 }
 
 impl SharePanel {
+    fn reveal_focus(&mut self) {
+        let part = match self.focus {
+            Focus::Name => "name",
+            Focus::Accept => "accept",
+            Focus::Close => "close",
+        };
+        if let Some((_, offset)) = self
+            .frame
+            .as_ref()
+            .and_then(|frame| frame.reveal(el::Key::surface(SURFACE, part)))
+        {
+            self.share_scroll = offset;
+        }
+    }
     pub(super) fn dictation_field(&mut self) -> &mut TextInput {
         self.touched = true;
         &mut self.input
@@ -152,6 +168,8 @@ impl SharePanel {
             focus: Focus::Close,
             cache: TextCache::default(),
             frame: None,
+            share_scroll: 0.,
+            share_scroll_grab: None,
             inviting: false,
             invite_focus: "invite-back",
             invite_copied: false,
@@ -179,13 +197,9 @@ impl SharePanel {
         }
     }
 
-    fn tree(&self, draft: &ShareDraft) -> El {
+    fn tree(&self, draft: &ShareDraft, body_height: f32) -> El {
         let key = |part| el::Key::surface(SURFACE, part);
-        let mut tree = col(SURFACE)
-            .id(key("dialog"))
-            .semantics(Role::Group)
-            .name(Words::SharingTitle)
-            .pad(Space::S4)
+        let mut tree = col("Sharing content")
             .gap(Space::S3)
             .child(
                 text(format!(
@@ -253,22 +267,39 @@ impl SharePanel {
                 .action(el::Action::Click)
                 .disabled(disabled)
         };
-        tree.child(
-            row("Sharing actions")
-                .gap(Space::S2)
-                .child(action(CLOSE, "close", Words::WorkspacesCancel, false))
-                .child(action(
-                    ACCEPT,
-                    "accept",
-                    Self::primary(draft),
-                    draft.busy
-                        || draft
-                            .status
-                            .as_ref()
-                            .is_some_and(|status| status.shared && status.complete)
-                            && !invitations::may_invite(draft),
-                )),
-        )
+        col(SURFACE)
+            .id(key("dialog"))
+            .semantics(Role::Group)
+            .name(Words::SharingTitle)
+            .pad(Space::S4)
+            .gap(Space::S3)
+            .child(
+                el::scroll_y("Sharing details")
+                    .id(key("share-scroll"))
+                    .max_h(el::Length::Runtime(
+                        body_height,
+                        "available sharing body height",
+                    ))
+                    .offset(self.share_scroll)
+                    .scrollbar()
+                    .child(tree),
+            )
+            .child(
+                row("Sharing actions")
+                    .gap(Space::S2)
+                    .child(action(CLOSE, "close", Words::WorkspacesCancel, false))
+                    .child(action(
+                        ACCEPT,
+                        "accept",
+                        Self::primary(draft),
+                        draft.busy
+                            || draft
+                                .status
+                                .as_ref()
+                                .is_some_and(|status| status.shared && status.complete)
+                                && !invitations::may_invite(draft),
+                    )),
+            )
     }
 
     fn draw(
@@ -286,12 +317,14 @@ impl SharePanel {
             self.input.set_text(engine, name);
             self.prefilled = true;
         }
-        let tree = self.tree(draft);
+        let pad = Space::S4.px(theme::Profile::Desktop);
+        let footer = metrics::BUTTON_MIN.value + Space::S3.px(theme::Profile::Desktop) + pad * 2.;
+        let body_height = (viewport.1 - pad * 2. - footer).max(1.);
+        let tree = self.tree(draft, body_height);
         let preview = draft
             .display_name
             .clone()
             .unwrap_or_else(|| self.input.value());
-        let pad = Space::S4.px(theme::Profile::Desktop);
         let w = koru_ui::prompt::KoruPrompt::<()>::WIDTH.min((viewport.0 - pad * 2.0).max(1.0));
         let provisional = tree.layout(
             engine,
@@ -302,7 +335,7 @@ impl SharePanel {
         let height = provisional
             .nodes
             .iter()
-            .skip(1)
+            .filter(|node| node.parent == Some(0))
             .map(|node| node.rect.y + node.rect.h)
             .fold(0.0_f32, f32::max)
             + pad;
@@ -313,6 +346,10 @@ impl SharePanel {
             height.min((viewport.1 - pad).max(1.0)),
         );
         let frame = tree.layout(engine, &mut self.cache, panel, FrameCx::root());
+        let max_scroll = frame
+            .scrollbar(el::Key::surface(SURFACE, "share-scroll"))
+            .map_or(0., |bar| bar.max_scroll);
+        self.share_scroll = self.share_scroll.clamp(0., max_scroll);
         let _panel = scene::floating_panel_scope(
             canvas,
             root,
@@ -647,6 +684,7 @@ impl MainView {
                 return;
             }
             rev.u64(panel.instance)
+                .f32(panel.share_scroll)
                 .u64(panel.focus as u64)
                 .str(&panel.input.value())
                 .u64(
@@ -733,7 +771,9 @@ impl MainView {
             return false;
         }
         if action == accesskit::Action::Focus {
-            self.workspace_share.as_mut().expect("target checked").focus = focus;
+            let panel = self.workspace_share.as_mut().expect("target checked");
+            panel.focus = focus;
+            panel.reveal_focus();
             return true;
         }
         if action == accesskit::Action::SetValue
@@ -788,6 +828,14 @@ impl MainView {
             }
             return true;
         }
+        if let Some(grab) = panel.share_scroll_grab
+            && let Some(offset) = panel.frame.as_ref().and_then(|frame| {
+                frame.drag_offset(el::Key::surface(SURFACE, "share-scroll"), y, grab)
+            })
+        {
+            panel.share_scroll = offset;
+            return true;
+        }
         if accepts_text
             && let Some(rect) = panel.frame.as_ref().and_then(|frame| frame.rect_of(INPUT))
         {
@@ -805,6 +853,7 @@ impl MainView {
         };
         panel.input.release();
         panel.invite_scroll_grab = None;
+        panel.share_scroll_grab = None;
         true
     }
 
@@ -822,6 +871,29 @@ impl MainView {
         self.workspace_share = Some(SharePanel::new(&mut self.engine, facts.name));
         self.arm_workspaces_poll();
         true
+    }
+
+    pub(super) fn sharing_scroll(&mut self, delta: MouseScrollDelta) {
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|panel| panel.inviting)
+        {
+            self.invitation_scroll(delta);
+            return;
+        }
+        let pixels = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y * metrics::BUTTON_MIN.value,
+            MouseScrollDelta::PixelDelta(point) => point.y as f32,
+        };
+        if let Some(panel) = self.workspace_share.as_mut() {
+            let max = panel
+                .frame
+                .as_ref()
+                .and_then(|frame| frame.scrollbar(el::Key::surface(SURFACE, "share-scroll")))
+                .map_or(0., |bar| bar.max_scroll);
+            panel.share_scroll = (panel.share_scroll - pixels).clamp(0., max);
+        }
     }
 
     pub(super) fn draw_workspace_sharing(&mut self, canvas: &mut Scene, root: Affine) {
@@ -905,6 +977,37 @@ impl MainView {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
+        if !self.sharing_is_top() {
+            return false;
+        }
+        if matches!(key, Key::Named(NamedKey::PageUp | NamedKey::PageDown))
+            && self
+                .workspace_share
+                .as_ref()
+                .is_some_and(|panel| panel.inviting || panel.focus != Focus::Name)
+        {
+            let panel = self.workspace_share.as_ref().unwrap();
+            let height = panel
+                .frame
+                .as_ref()
+                .and_then(|frame| {
+                    frame.rect_of(if panel.inviting {
+                        "Invitation details"
+                    } else {
+                        "Sharing details"
+                    })
+                })
+                .map_or(metrics::BUTTON_MIN.value, |rect| rect.h);
+            let direction = if *key == Key::Named(NamedKey::PageDown) {
+                -1.
+            } else {
+                1.
+            };
+            self.sharing_scroll(MouseScrollDelta::PixelDelta(
+                winit::dpi::PhysicalPosition::new(0., f64::from(direction * height)),
+            ));
+            return true;
+        }
         if self
             .workspace_share
             .as_ref()
@@ -932,6 +1035,7 @@ impl MainView {
                     (Focus::Close, true) => Focus::Accept,
                     (Focus::Accept, true) => Focus::Close,
                 };
+                panel.reveal_focus();
             }
             Key::Named(NamedKey::Enter) if panel.focus == Focus::Close => {
                 self.close_workspace_sharing()
@@ -960,6 +1064,8 @@ impl MainView {
         let Some(panel) = self.workspace_share.as_mut() else {
             return false;
         };
+        panel.share_scroll_grab = None;
+        panel.invite_scroll_grab = None;
         let hit = panel.frame.as_ref().and_then(|frame| frame.hit_at(x, y));
         if panel.inviting {
             if let Some(hit) = hit
@@ -980,6 +1086,18 @@ impl MainView {
             return true;
         }
         match hit.map(|key| key.part) {
+            Some("share-scroll") => {
+                if let Some(bar) = panel
+                    .frame
+                    .as_ref()
+                    .and_then(|frame| frame.scrollbar(el::Key::surface(SURFACE, "share-scroll")))
+                {
+                    let grab = bar.grab_at(x, y);
+                    panel.input.release();
+                    panel.share_scroll_grab = Some(grab);
+                    panel.share_scroll = bar.scroll_for_pointer(y, grab);
+                }
+            }
             Some("close") => self.close_workspace_sharing(),
             Some("accept") => {
                 panel.focus = Focus::Accept;
