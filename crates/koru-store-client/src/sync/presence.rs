@@ -470,12 +470,104 @@ pub struct PresenceConnection {
 
 impl PresenceConnection {
     pub fn open(discovery: &Discovery, window: PresenceId) -> Result<Self> {
+        Self::open_cancellable(
+            discovery,
+            window,
+            Duration::from_secs(5),
+            || false,
+            |_| true,
+        )
+    }
+    /// Presence-only finite establishment. Discovery names the existing plain
+    /// loopback endpoint; this does not alter the ordinary content connection.
+    /// The abort clone is handed off before the WebSocket upgrade begins.
+    pub fn open_cancellable(
+        discovery: &Discovery,
+        window: PresenceId,
+        timeout: Duration,
+        cancelled: impl Fn() -> bool,
+        mut register_abort: impl FnMut(TcpStream) -> bool,
+    ) -> Result<Self> {
+        use std::net::{Ipv4Addr, SocketAddr};
+        use std::time::Instant;
+        use tungstenite::{HandshakeError, client::IntoClientRequest};
+
         let state = State::new(window)?;
-        let mut inner = Connection::open(discovery)?;
-        inner.socket.set_config(|config| {
-            config.max_message_size = Some(MAX_FRAME_BYTES);
-            config.max_frame_size = Some(MAX_FRAME_BYTES);
-        });
+        let deadline = Instant::now().checked_add(timeout).ok_or_else(stale)?;
+        if cancelled() || timeout.is_zero() {
+            return Err(stale());
+        }
+        let stream = TcpStream::connect_timeout(
+            &SocketAddr::from((Ipv4Addr::LOCALHOST, discovery.port)),
+            timeout,
+        )
+        .map_err(|_| Error::new(Code::StorageFailed, "presence connect failed"))?;
+        if cancelled() || !register_abort(stream.try_clone().map_err(|_| invalid())?) {
+            return Err(stale());
+        }
+        if cancelled() || Instant::now() >= deadline {
+            return Err(stale());
+        }
+        stream.set_nonblocking(true).map_err(|_| invalid())?;
+        let mut request = discovery
+            .sync_url()
+            .into_client_request()
+            .map_err(|_| invalid())?;
+        request.headers_mut().insert(
+            "authorization",
+            format!("Bearer {}", discovery.token).parse().map_err(|_| {
+                Error::new(Code::Unauthenticated, "the token is not a header value")
+            })?,
+        );
+        let config = tungstenite::protocol::WebSocketConfig::default()
+            .max_message_size(Some(MAX_FRAME_BYTES))
+            .max_frame_size(Some(MAX_FRAME_BYTES));
+        if cancelled() || Instant::now() >= deadline {
+            return Err(stale());
+        }
+        let mut result = tungstenite::client::client_with_config(
+            request,
+            tungstenite::stream::MaybeTlsStream::Plain(stream),
+            Some(config),
+        );
+        let socket = loop {
+            if cancelled() || Instant::now() >= deadline {
+                return Err(Error::new(
+                    Code::StorageFailed,
+                    "presence upgrade cancelled or timed out",
+                ));
+            }
+            match result {
+                Ok((socket, _)) => break socket,
+                Err(HandshakeError::Failure(_)) => {
+                    return Err(Error::new(Code::StorageFailed, "presence upgrade failed"));
+                }
+                Err(HandshakeError::Interrupted(handshake)) => {
+                    std::thread::sleep(
+                        Duration::from_millis(10)
+                            .min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                    result = handshake.handshake();
+                }
+            }
+        };
+        if let tungstenite::stream::MaybeTlsStream::Plain(stream) = socket.get_ref() {
+            stream.set_nonblocking(false).map_err(|_| invalid())?;
+            // A nonreading peer must not indefinitely block heartbeat/expiry
+            // or a privacy Clear. Any ambiguous write retires the whole owner
+            // in the worker; candidates are never retried on this socket.
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .map_err(|_| invalid())?;
+        }
+        let inner = Connection {
+            socket,
+            next_batch: 1,
+            fragments: None,
+        };
+        if cancelled() || Instant::now() >= deadline {
+            return Err(stale());
+        }
         Ok(Self { inner, state })
     }
     pub fn set_read_timeout(&mut self, timeout: Option<Duration>) -> Result<()> {

@@ -1,0 +1,683 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use crate::presence::{capture::CapturedLocation, received::ReceivedDocument};
+use crate::store::presence::ReplicaLease;
+use koru_api_client::{
+    Client,
+    sync::presence::{Event, PresenceConnection},
+};
+use koru_store_core::presence::envelope::SourceMeta;
+use koru_store_core::{DocumentId as StoreDocumentId, WorkspaceId as StoreWorkspaceId};
+use std::{
+    net::{Shutdown, TcpStream},
+    sync::{Condvar, Mutex},
+    time::{Duration, Instant},
+};
+
+const READ: Duration = Duration::from_millis(50);
+const HEARTBEAT: Duration = Duration::from_secs(5);
+const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone)]
+pub(super) struct Ready {
+    pub(super) source: PublicationSource,
+    pub(super) metadata: Arc<SourceMeta>,
+}
+#[derive(Clone)]
+pub(super) struct Pending {
+    source: PublicationSource,
+    privacy: u64,
+    payload: Option<Arc<PresenceV1>>,
+    lease: Option<(PresenceScope, ReplicaLease)>,
+    closed: Arc<AtomicBool>,
+    current: Arc<AtomicU64>,
+}
+impl Pending {
+    pub(super) fn location(
+        source: PublicationSource,
+        privacy: u64,
+        location: CapturedLocation,
+        closed: Arc<AtomicBool>,
+        current: Arc<AtomicU64>,
+    ) -> Self {
+        let lease = matches!(
+            location.payload,
+            PresenceV1::Text { .. } | PresenceV1::Blocks { .. }
+        )
+        .then_some((location.scope, location.lease));
+        Self {
+            source,
+            privacy,
+            payload: Some(Arc::new(location.payload)),
+            lease,
+            closed,
+            current,
+        }
+    }
+    pub(super) fn clear(
+        source: PublicationSource,
+        privacy: u64,
+        closed: Arc<AtomicBool>,
+        current: Arc<AtomicU64>,
+    ) -> Self {
+        Self {
+            source,
+            privacy,
+            payload: None,
+            lease: None,
+            closed,
+            current,
+        }
+    }
+    fn online(
+        source: PublicationSource,
+        privacy: u64,
+        closed: Arc<AtomicBool>,
+        current: Arc<AtomicU64>,
+    ) -> Self {
+        Self {
+            source,
+            privacy,
+            payload: Some(Arc::new(PresenceV1::OnlineOnly)),
+            lease: None,
+            closed,
+            current,
+        }
+    }
+    fn current(&self) -> bool {
+        !self.closed.load(Ordering::Acquire)
+            && self.current.load(Ordering::Acquire) == self.privacy
+            && self.lease.as_ref().is_none_or(|(scope, lease)| {
+                lease.is_current_for(
+                    StoreWorkspaceId::from_uuid(scope.workspace),
+                    StoreDocumentId::from_uuid(scope.document),
+                )
+            })
+    }
+    fn send(
+        &self,
+        connection: &mut PresenceConnection,
+        shared: &Shared,
+    ) -> koru_store_core::Result<()> {
+        let candidate = match &self.payload {
+            Some(payload) => self.source.selection(self.privacy, (**payload).clone()),
+            None => self.source.clear(self.privacy),
+        };
+        connection.publish_if_current(candidate, || {
+            self.current() && !shared.stop.load(Ordering::Acquire)
+        })
+    }
+}
+#[derive(Default)]
+pub(super) struct PendingRoom {
+    clear: Option<Pending>,
+    latest: Option<Pending>,
+}
+impl PendingRoom {
+    pub(super) fn insert(&mut self, pending: Pending) {
+        if self
+            .clear
+            .as_ref()
+            .or(self.latest.as_ref())
+            .is_some_and(|old| old.source != pending.source)
+        {
+            self.clear = None;
+            self.latest = None;
+        }
+        if pending.payload.is_none() {
+            if self
+                .latest
+                .as_ref()
+                .is_some_and(|old| old.privacy < pending.privacy)
+            {
+                self.latest = None;
+            }
+            if self
+                .clear
+                .as_ref()
+                .is_none_or(|old| old.privacy <= pending.privacy)
+            {
+                self.clear = Some(pending);
+            }
+        } else {
+            self.latest = Some(pending);
+        }
+    }
+    fn take(self) -> impl Iterator<Item = Pending> {
+        self.clear.into_iter().chain(self.latest)
+    }
+}
+pub(super) struct Delivery {
+    pub(super) ready: Option<Ready>,
+    pub(super) snapshot: Arc<DocumentSnapshot>,
+}
+#[derive(Default)]
+pub(super) struct Batch {
+    pub(super) reset: bool,
+    pub(super) deliveries: HashMap<PresenceScope, Delivery>,
+}
+#[derive(Default)]
+struct Commands {
+    desired: HashSet<PresenceScope>,
+    pending: HashMap<PresenceScope, PendingRoom>,
+    reentered: HashSet<PresenceScope>,
+}
+struct Shared {
+    commands: Mutex<Commands>,
+    signal: Condvar,
+    output: Mutex<Batch>,
+    abort: Mutex<Option<TcpStream>>,
+    stop: AtomicBool,
+    stopped: AtomicBool,
+    ui_retry: AtomicBool,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+pub(super) struct Worker {
+    shared: Arc<Shared>,
+    completion: std::thread::JoinHandle<()>,
+}
+impl Worker {
+    pub(super) fn start(
+        window: PresenceId,
+        client: Client,
+        closed: Arc<AtomicBool>,
+        privacy: Arc<AtomicU64>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<Self> {
+        let shared = Arc::new(Shared {
+            commands: Mutex::new(Commands::default()),
+            signal: Condvar::new(),
+            output: Mutex::new(Batch::default()),
+            abort: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            ui_retry: AtomicBool::new(false),
+            wake,
+        });
+        let own = shared.clone();
+        let completion = std::thread::Builder::new()
+            .name("koru-presence".into())
+            .spawn(move || {
+                struct End(Arc<Shared>);
+                impl Drop for End {
+                    fn drop(&mut self) {
+                        self.0.reset();
+                        self.0.stopped.store(true, Ordering::Release);
+                        (self.0.wake)();
+                    }
+                }
+                let _end = End(own.clone());
+                run(&own, window, client, closed, privacy);
+            })?;
+        Ok(Self { shared, completion })
+    }
+    pub(super) fn submit(
+        &self,
+        desired: Option<&HashSet<PresenceScope>>,
+        pending: &mut HashMap<PresenceScope, PendingRoom>,
+        reentered: &mut HashSet<PresenceScope>,
+    ) -> bool {
+        let Ok(mut commands) = self.shared.commands.try_lock() else {
+            self.shared.ui_retry.store(true, Ordering::Release);
+            return false;
+        };
+        if let Some(desired) = desired {
+            commands.desired = desired.clone();
+            commands.pending.retain(|scope, _| desired.contains(scope));
+        }
+        commands.reentered.extend(reentered.drain());
+        for (scope, room) in pending.drain() {
+            if commands.desired.contains(&scope) {
+                let target = commands.pending.entry(scope).or_default();
+                for packet in room.take() {
+                    target.insert(packet);
+                }
+            }
+        }
+        self.shared.signal.notify_one();
+        true
+    }
+    pub(super) fn poll(&self) -> Option<Batch> {
+        let mut output = match self.shared.output.try_lock() {
+            Ok(output) => output,
+            Err(std::sync::TryLockError::Poisoned(error)) => {
+                self.shared.stop.store(true, Ordering::Release);
+                let mut output = error.into_inner();
+                output.reset = true;
+                output.deliveries.clear();
+                output
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.shared.ui_retry.store(true, Ordering::Release);
+                return None;
+            }
+        };
+        (output.reset || !output.deliveries.is_empty()).then(|| std::mem::take(&mut *output))
+    }
+    pub(super) fn stopped(&self) -> bool {
+        self.completion.is_finished()
+    }
+    pub(super) fn stopping(&self) -> bool {
+        self.shared.stop.load(Ordering::Acquire)
+    }
+    pub(super) fn stop(&self) {
+        self.shared.stop.store(true, Ordering::Release);
+        self.shared.signal.notify_one();
+        if let Ok(mut abort) = self.shared.abort.try_lock()
+            && let Some(stream) = abort.take()
+        {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+impl Shared {
+    fn reset(&self) {
+        let mut out = self
+            .output
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        out.reset = true;
+        out.deliveries.clear();
+        drop(out);
+        (self.wake)();
+    }
+    fn deliver(&self, scope: PresenceScope, ready: Option<Ready>, received: &ReceivedDocument) {
+        let Ok(commands) = self.commands.lock() else {
+            return;
+        };
+        if !commands.desired.contains(&scope) {
+            return;
+        }
+        let mut out = self
+            .output
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        out.deliveries
+            .retain(|scope, _| commands.desired.contains(scope));
+        out.deliveries.insert(
+            scope,
+            Delivery {
+                ready,
+                snapshot: received.snapshot(),
+            },
+        );
+        drop(out);
+        drop(commands);
+        (self.wake)();
+    }
+    fn take(
+        &self,
+    ) -> Option<(
+        HashSet<PresenceScope>,
+        HashMap<PresenceScope, PendingRoom>,
+        HashSet<PresenceScope>,
+    )> {
+        let mut commands = self.commands.lock().ok()?;
+        let result = (
+            commands.desired.clone(),
+            std::mem::take(&mut commands.pending),
+            std::mem::take(&mut commands.reentered),
+        );
+        drop(commands);
+        if self.ui_retry.swap(false, Ordering::AcqRel) {
+            (self.wake)();
+        }
+        Some(result)
+    }
+}
+struct Room {
+    requested: Instant,
+    ready: Option<Ready>,
+    received: ReceivedDocument,
+    last: Option<Pending>,
+    heartbeat: Instant,
+}
+
+#[derive(Default)]
+struct Refusals(HashMap<PresenceScope, (Option<Instant>, Duration)>);
+impl Refusals {
+    fn demand(&mut self, desired: &HashSet<PresenceScope>, reentered: HashSet<PresenceScope>) {
+        self.0.retain(|scope, _| desired.contains(scope));
+        for scope in reentered {
+            self.0.remove(&scope);
+        }
+    }
+    fn may_join(&self, scope: &PresenceScope, now: Instant) -> bool {
+        self.0
+            .get(scope)
+            .is_none_or(|(retry, _)| retry.is_some_and(|retry| now >= retry))
+    }
+    fn refused(&mut self, scope: PresenceScope, terminal: bool, now: Instant) {
+        let delay = self
+            .0
+            .get(&scope)
+            .map_or(Duration::from_secs(1), |(_, delay)| {
+                (*delay * 2).min(Duration::from_secs(16))
+            });
+        self.0
+            .insert(scope, ((!terminal).then_some(now + delay), delay));
+    }
+    fn accepted(&mut self, scope: &PresenceScope) {
+        self.0.remove(scope);
+    }
+}
+
+fn terminal_refusal(code: loro_protocol::protocol::JoinErrorCode, app: Option<&str>) -> bool {
+    use koru_store_core::Code;
+    // The local protocol carries no authoritative standing statement. Bare
+    // authority/not-found/auth errors can reflect bridge or seed readiness;
+    // only an unchanged malformed/unsupported request is terminal here.
+    code == loro_protocol::protocol::JoinErrorCode::AppError
+        && app == Some(Code::InvalidRequest.as_str())
+}
+
+fn run(
+    shared: &Shared,
+    window: PresenceId,
+    client: Client,
+    closed: Arc<AtomicBool>,
+    privacy: Arc<AtomicU64>,
+) {
+    let mut connection: Option<PresenceConnection> = None;
+    let mut rooms: HashMap<PresenceScope, Room> = HashMap::new();
+    let mut refusals = Refusals::default();
+    let mut retry = Instant::now();
+    let mut backoff = Duration::from_secs(1);
+    while !shared.stop.load(Ordering::Acquire) && !closed.load(Ordering::Acquire) {
+        let Some((desired, pending, reentered)) = shared.take() else {
+            break;
+        };
+        let now = Instant::now();
+        refusals.demand(&desired, reentered);
+        if connection.is_none() {
+            if desired.is_empty() || now < retry {
+                let Ok(commands) = shared.commands.lock() else {
+                    break;
+                };
+                drop(shared.signal.wait_timeout(commands, READ));
+                continue;
+            }
+            // The existing API client renews discovery only on reconnect.
+            // Healthy presence never polls HTTP or walks a document.
+            let opened = client.status().and_then(|_| {
+                PresenceConnection::open_cancellable(
+                    &client.store().discovery(),
+                    window,
+                    Duration::from_secs(5),
+                    || shared.stop.load(Ordering::Acquire) || closed.load(Ordering::Acquire),
+                    |stream| {
+                        let mut abort = shared
+                            .abort
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        if shared.stop.load(Ordering::Acquire) || closed.load(Ordering::Acquire) {
+                            return false;
+                        }
+                        *abort = Some(stream);
+                        true
+                    },
+                )
+            });
+            match opened {
+                Ok(mut fresh) => {
+                    if fresh.set_read_timeout(Some(READ)).is_err() {
+                        retry = now + backoff;
+                        continue;
+                    }
+                    *shared
+                        .abort
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) = fresh.abort_handle();
+                    connection = Some(fresh);
+                }
+                _ => {
+                    retry = now + backoff;
+                    backoff = (backoff * 2).min(Duration::from_secs(16));
+                    continue;
+                }
+            }
+        }
+        if shared.stop.load(Ordering::Acquire) || closed.load(Ordering::Acquire) {
+            break;
+        }
+        let Some(socket) = connection.as_mut() else {
+            continue;
+        };
+        let step = step(
+            shared,
+            socket,
+            &mut rooms,
+            &mut refusals,
+            &desired,
+            pending,
+            &closed,
+            &privacy,
+            now,
+        );
+        if step.is_err() {
+            connection.take();
+            rooms.clear();
+            *shared
+                .abort
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = None;
+            shared.reset();
+            retry = Instant::now() + backoff;
+            backoff = (backoff * 2).min(Duration::from_secs(16));
+        }
+    }
+    drop(connection);
+}
+
+fn step(
+    shared: &Shared,
+    socket: &mut PresenceConnection,
+    rooms: &mut HashMap<PresenceScope, Room>,
+    refusals: &mut Refusals,
+    desired: &HashSet<PresenceScope>,
+    pending: HashMap<PresenceScope, PendingRoom>,
+    closed: &Arc<AtomicBool>,
+    privacy: &Arc<AtomicU64>,
+    now: Instant,
+) -> Result<(), ()> {
+    if shared.stop.load(Ordering::Acquire) || closed.load(Ordering::Acquire) {
+        return Err(());
+    }
+    let removed: Vec<_> = rooms
+        .keys()
+        .filter(|scope| !desired.contains(scope))
+        .copied()
+        .collect();
+    for scope in removed {
+        rooms.remove(&scope);
+        socket
+            .leave(StoreDocumentId::from_uuid(scope.document))
+            .map_err(|_| ())?;
+    }
+    for scope in desired {
+        if !rooms.contains_key(scope) && refusals.may_join(scope, now) {
+            socket
+                .join(
+                    StoreWorkspaceId::from_uuid(scope.workspace),
+                    StoreDocumentId::from_uuid(scope.document),
+                )
+                .map_err(|_| ())?;
+            rooms.insert(
+                *scope,
+                Room {
+                    requested: now,
+                    ready: None,
+                    received: ReceivedDocument::new(*scope),
+                    last: None,
+                    heartbeat: now + HEARTBEAT,
+                },
+            );
+        }
+    }
+    for (scope, packets) in pending {
+        let Some(room) = rooms.get_mut(&scope).filter(|room| room.ready.is_some()) else {
+            continue;
+        };
+        for packet in packets.take() {
+            if !packet.current() {
+                continue;
+            }
+            match packet.send(socket, shared) {
+                Ok(()) => {
+                    room.last = Some(if packet.payload.is_none() {
+                        Pending::online(
+                            packet.source,
+                            packet.privacy,
+                            closed.clone(),
+                            privacy.clone(),
+                        )
+                    } else {
+                        packet
+                    });
+                    room.heartbeat = now + HEARTBEAT;
+                }
+                Err(error) if error.code() == koru_store_core::Code::InvalidRequest => {}
+                Err(_) => return Err(()),
+            }
+        }
+    }
+    for (scope, room) in rooms.iter_mut() {
+        if room.ready.is_none() && now.duration_since(room.requested) >= JOIN_TIMEOUT {
+            return Err(());
+        }
+        if room.received.maintain(now) {
+            shared.deliver(*scope, room.ready.clone(), &room.received);
+        }
+        if now >= room.heartbeat
+            && let Some(last) = room.last.clone()
+        {
+            let current = privacy.load(Ordering::Acquire);
+            let packet = if last.privacy != current {
+                Pending::clear(last.source, current, closed.clone(), privacy.clone())
+            } else if !last.current() {
+                let previous = privacy
+                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+                        value.checked_add(1)
+                    })
+                    .map_err(|_| ())?;
+                Pending::clear(last.source, previous + 1, closed.clone(), privacy.clone())
+            } else {
+                last
+            };
+            match packet.send(socket, shared) {
+                Ok(()) => {
+                    room.last = Some(if packet.payload.is_none() {
+                        Pending::online(
+                            packet.source,
+                            packet.privacy,
+                            closed.clone(),
+                            privacy.clone(),
+                        )
+                    } else {
+                        packet
+                    });
+                    room.heartbeat = now + HEARTBEAT;
+                }
+                Err(error) if error.code() == koru_store_core::Code::InvalidRequest => {
+                    room.heartbeat = now + READ
+                }
+                Err(_) => return Err(()),
+            }
+        }
+    }
+    match socket.next_event().map_err(|_| ())? {
+        Some(Event::Joined {
+            document,
+            allocation,
+            source,
+            ..
+        }) => {
+            let scope = PresenceScope {
+                workspace: allocation.metadata.workspace.as_uuid(),
+                document: document.as_uuid(),
+            };
+            let Some(room) = rooms.get_mut(&scope) else {
+                return Ok(());
+            };
+            refusals.accepted(&scope);
+            let ready = Ready {
+                source,
+                metadata: Arc::new(allocation.metadata),
+            };
+            // Admission itself establishes online/sequence0/privacy0. A raced
+            // initial Clear retries from that exact state, never a fake ACK.
+            room.last = Some(Pending::online(source, 0, closed.clone(), privacy.clone()));
+            room.heartbeat = Instant::now() + READ;
+            let current = privacy.load(Ordering::Acquire);
+            let packet = if current > 0 {
+                Pending::clear(source, current, closed.clone(), privacy.clone())
+            } else {
+                Pending::online(source, 0, closed.clone(), privacy.clone())
+            };
+            if packet.current() {
+                match packet.send(socket, shared) {
+                    Ok(()) => {
+                        room.last = Some(Pending::online(
+                            source,
+                            current,
+                            closed.clone(),
+                            privacy.clone(),
+                        ));
+                        room.heartbeat = Instant::now() + HEARTBEAT;
+                    }
+                    Err(error) if error.code() == koru_store_core::Code::InvalidRequest => {}
+                    Err(_) => return Err(()),
+                }
+            }
+            room.ready = Some(ready.clone());
+            shared.deliver(scope, Some(ready), &room.received);
+        }
+        Some(Event::Observation {
+            document,
+            observation,
+        }) => {
+            if let Some((scope, room)) = rooms
+                .iter_mut()
+                .find(|(scope, _)| scope.document == document.as_uuid())
+            {
+                if room
+                    .received
+                    .apply(observation, Instant::now())
+                    .map_err(|_| ())?
+                {
+                    shared.deliver(*scope, room.ready.clone(), &room.received);
+                }
+            }
+        }
+        Some(Event::JoinRefused {
+            document,
+            code,
+            app_code,
+        }) => {
+            if let Some(scope) = rooms
+                .keys()
+                .find(|scope| scope.document == document.as_uuid())
+                .copied()
+            {
+                rooms.remove(&scope);
+                refusals.refused(
+                    scope,
+                    terminal_refusal(code, app_code.as_deref()),
+                    Instant::now(),
+                );
+            }
+        }
+        Some(Event::RoomProblem { .. }) => return Err(()),
+        None => {}
+    }
+    Ok(())
+}

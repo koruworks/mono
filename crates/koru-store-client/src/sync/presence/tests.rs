@@ -469,3 +469,74 @@ fn read_only_join_can_receive_but_never_publishes_and_room_capacity_does_not_evi
     );
     assert_eq!(state.rooms.len(), MAX_SOURCES_PER_CONNECTION);
 }
+#[test]
+#[ignore = "explicit disposable loopback handshake fixture; no Store"]
+fn presence_upgrade_deadline_and_cancel_bound_stalled_or_slow_peer() {
+    use std::{
+        io::Write,
+        net::{Ipv4Addr, TcpListener},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::{Duration, Instant},
+    };
+    for (slow, cancel) in [(false, false), (true, false), (false, true)] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let done = Arc::new(AtomicBool::new(false));
+        let server_done = done.clone();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline);
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("loopback accept: {error}"),
+                }
+            };
+            stream
+                .set_write_timeout(Some(Duration::from_millis(50)))
+                .unwrap();
+            let mut header = b"HTTP/1.1 101 Switching Protocols\r\n".iter();
+            while !server_done.load(Ordering::Acquire) && Instant::now() < deadline {
+                if slow && let Some(byte) = header.next() {
+                    if stream.write_all(&[*byte]).is_err() {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let cancelled = AtomicBool::new(false);
+        let mut abort = None;
+        let start = Instant::now();
+        let result = PresenceConnection::open_cancellable(
+            &Discovery {
+                port,
+                token: "isolated-fixture".into(),
+                expires_at_millis: 0,
+            },
+            PresenceId::new_v4(),
+            Duration::from_millis(150),
+            || cancelled.load(Ordering::Acquire),
+            |stream| {
+                abort = Some(stream);
+                if cancel {
+                    cancelled.store(true, Ordering::Release);
+                }
+                true
+            },
+        );
+        assert!(result.is_err());
+        assert!(abort.is_some(), "abort must be registered before upgrade");
+        assert!(start.elapsed() < Duration::from_secs(1));
+        done.store(true, Ordering::Release);
+        drop(abort);
+        server.join().unwrap();
+    }
+}
