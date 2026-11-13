@@ -110,6 +110,16 @@ turns them into `TextRun`s and nothing downstream parses anything.
   and clears only that.
 - **Loro counts unicode scalars by default; parley counts UTF-8 bytes.** Always
   the `_utf8` variants. `Utf8Pos` exists so the two cannot be mixed silently.
+- **A successful byte-to-scalar conversion does not prove a UTF-8 boundary.**
+  With pinned 1.13.9, `convert_pos` can resolve an interior byte of a multibyte
+  scalar. Stable-position capture checks that converting the result back to
+  bytes returns the original offset. The adjacent `stable_position_tests`
+  cover emoji, combining marks, CJK and backward ranges through remote inserts.
+- **Resolving a remote cursor must not create its target text.** Read the
+  existing node's text container and require its ID to equal `cursor.container`
+  before resolving. Koru's ordinary `text_handle` can create missing text, so
+  it is not a read-only validation helper. Wrong-node, missing-text and deleted
+  targets refuse without changing the document version.
 - **`LoroText` has no embed API.** A pill needs a real anchor character
   (ADR-9).
 
