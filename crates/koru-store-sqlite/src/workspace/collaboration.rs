@@ -303,6 +303,41 @@ impl SqliteWorkspace {
         batch: &UpdateBatch,
         expected: &loro::VersionVector,
     ) -> Result<u64> {
+        self.commit_governance_checked(batch, expected, &mut |_| Ok(()))
+    }
+
+    pub(super) fn commit_invitation_fact_atomic(
+        &mut self,
+        batch: &UpdateBatch,
+        expected: &loro::VersionVector,
+        expected_admission: &koru_store_core::admission::Coordinator,
+        expires_at_ms: Option<i64>,
+        now: &mut dyn FnMut() -> Result<i64>,
+        recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<u64> {
+        self.commit_governance_checked(batch, expected, &mut |tx| {
+            let receipt = activation(tx)?.ok_or_else(|| Error::bare(Code::Forbidden))?;
+            if super::admission::fence(tx)?.as_ref()
+                != Some(&(expected_admission.clone(), receipt.genesis_id))
+            {
+                return Err(Error::bare(Code::Forbidden));
+            }
+            recheck_lifecycle()?;
+            if let Some(expiry) = expires_at_ms {
+                if now()? >= expiry {
+                    return Err(Error::bare(Code::Forbidden));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn commit_governance_checked(
+        &mut self,
+        batch: &UpdateBatch,
+        expected: &loro::VersionVector,
+        recheck: &mut dyn FnMut(&Connection) -> Result<()>,
+    ) -> Result<u64> {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -317,6 +352,7 @@ impl SqliteWorkspace {
             return Err(Error::bare(Code::Forbidden));
         }
         same_position(&tx, batch.document, expected)?;
+        recheck(&tx)?;
         let seq = append(&tx, batch)?;
         tx.commit().map_err(sql_failed)?;
         Ok(seq)

@@ -1109,6 +1109,7 @@ impl Workspace {
                                         genesis: genesis.clone(),
                                         role: MemberRole::Unknown,
                                         may_write: false,
+                                        publication_basis: None,
                                     };
                                     koru_api_client::accept_stated_sharing(&mut manifest, &stated)
                                         .ok()?;

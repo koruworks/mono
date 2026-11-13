@@ -14,6 +14,44 @@ fn principal(endpoint_id: ReplicationEndpointId) -> NetworkPrincipal {
     }
 }
 
+#[tokio::test]
+async fn reserved_frames_wait_outside_publication_and_refuse_finished_or_canceled_slots() {
+    let (a, b) = TransportSession::pair(
+        principal(endpoint()),
+        principal(endpoint()),
+        collaborator_protocol(),
+        1,
+    );
+    let a = CollaboratorSession::from_transport(a).unwrap();
+    let mut b = CollaboratorSession::from_transport(b).unwrap();
+    a.send_frame(b"first").await.unwrap();
+    let mut waiting = Box::pin(a.reserve_frame(b"second"));
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(waiting.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    assert_eq!(b.recv_frame().await.unwrap(), Some(b"first".to_vec()));
+    let reserved = waiting.await.unwrap();
+    reserved.publish().unwrap();
+    assert_eq!(b.recv_frame().await.unwrap(), Some(b"second".to_vec()));
+    let reserved = a.reserve_frame(b"after finish").await.unwrap();
+    a.finish();
+    assert!(reserved.publish().is_err());
+    assert_eq!(b.recv_frame().await.unwrap(), None);
+    let (c, d) = TransportSession::pair(
+        principal(endpoint()),
+        principal(endpoint()),
+        collaborator_protocol(),
+        1,
+    );
+    let c = CollaboratorSession::from_transport(c).unwrap();
+    let _d = CollaboratorSession::from_transport(d).unwrap();
+    let reserved = c.reserve_frame(b"after cancel").await.unwrap();
+    c.cancel();
+    assert!(reserved.publish().is_err());
+}
+
 #[test]
 fn frames_round_trip_across_any_chunking() {
     let bodies: Vec<Vec<u8>> = vec![vec![1], vec![7; 300], vec![9; MAX_FRAME_BYTES]];

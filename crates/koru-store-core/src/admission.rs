@@ -41,6 +41,7 @@ impl Target {
 pub struct Digest(pub [u8; 32]);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Mode {
     OneOff,
     Open,

@@ -109,6 +109,8 @@ pub const CONTROL_SCOPE: &str = "gateway.control";
 /// [`CONTROL_SCOPE`]'s are pinned.
 pub const EVENTS_READ_SCOPE: &str = "events.read";
 
+pub use koru_store_client::InvitationDraft;
+pub use koru_store_client::states_authoritative_denial;
 pub use koru_store_client::{
     Ack, BatchId, Connection, CreateProfileWithWorkspace, Created, CreatedProfile, CreationAttempt,
     DeletedProfile, DeletedProfileListing, DeletionId, Discovery, DocumentOutline,
@@ -128,6 +130,9 @@ pub use koru_store_client::{
     shared_workspace_unsupported,
 };
 pub use koru_store_client::{
+    CommitInvitation, InvitationMode, PrepareInvitation, PreparedInvitation, WorkspaceInvitation,
+};
+pub use koru_store_client::{
     LocalPendingAuthV1, LocalPendingBranchId, LocalPendingBranchState, LocalPendingHoldReason,
     LocalPendingProbeReply, LocalPendingProbeRequest, LocalPendingRegistration,
     LocalPendingResourceKind, LocalPendingStatus, LocalPublicationBasisV1, LocalPublicationV1,
@@ -136,7 +141,6 @@ pub use koru_store_client::{
     ShareWorkspace, SharingEligibility, WorkspaceMember, WorkspaceSharing,
 };
 pub use koru_store_client::{debug, store_session_debug, sync, sync_debug};
-pub use koru_store_client::states_authoritative_denial;
 
 #[derive(Clone)]
 pub struct Client {

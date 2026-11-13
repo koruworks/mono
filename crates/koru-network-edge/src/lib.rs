@@ -240,9 +240,17 @@ pub trait NetworkIngress: Send + Sync + 'static {
     fn disconnected(&self, _connection_id: u64) {}
 }
 
-/// Opens a new product stream through the transport owner without exposing a
-/// routable address or transport-specific connection handle.
+/// Opens product streams through the transport owner, exposing no
+/// transport-specific connection handle. The explicit invitation self-route
+/// snapshot is the only routable-address query; it carries no member authority.
 pub trait NetworkEgress: Send + Sync + 'static {
+    /// Actual self routes observed by the existing transport owner. Metadata
+    /// only: callers compare its endpoint with their published identity.
+    fn collaborator_local_address(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<CollaboratorAddress, EdgeError>> + Send + '_>> {
+        Box::pin(std::future::ready(Err(EdgeError::Closed)))
+    }
     fn open(
         &self,
         target: NetworkTarget,
@@ -312,7 +320,43 @@ pub struct ByteSender {
     terminal: Arc<std::sync::Mutex<Option<TerminalError>>>,
 }
 
+/// One slot in the existing bounded transport queue. Reservation may wait;
+/// publication is synchronous, single-use, and rechecks close/cancellation.
+pub struct BytePublication {
+    permit: mpsc::OwnedPermit<Vec<u8>>,
+    sender: mpsc::Sender<Vec<u8>>,
+    terminal: Arc<std::sync::Mutex<Option<TerminalError>>>,
+}
+impl BytePublication {
+    pub fn publish(self, bytes: Vec<u8>) -> Result<(), EdgeError> {
+        let terminal = self.terminal.lock().expect("terminal state");
+        if let Some(error) = terminal.clone() {
+            return Err(edge_error(error));
+        }
+        if self.sender.is_closed() {
+            return Err(EdgeError::Closed);
+        }
+        self.permit.send(bytes);
+        Ok(())
+    }
+}
+
 impl ByteSender {
+    /// Wait for capacity before taking a Store/authority guard. Dropping the
+    /// returned permit releases capacity without publishing any bytes.
+    pub async fn reserve_publication(&self) -> Result<BytePublication, EdgeError> {
+        let permit = self
+            .sender
+            .clone()
+            .reserve_owned()
+            .await
+            .map_err(|_| EdgeError::Closed)?;
+        Ok(BytePublication {
+            permit,
+            sender: self.sender.clone(),
+            terminal: self.terminal.clone(),
+        })
+    }
     /// Wake the transport pump when its consumer leaves, even if the remote
     /// stream is idle and never sends another byte.
     pub async fn closed(&self) {

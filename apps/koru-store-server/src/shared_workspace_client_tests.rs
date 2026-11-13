@@ -1147,8 +1147,10 @@ fn the_sharing_identity_comes_only_from_the_stores_statement() {
             genesis: f.genesis.id().unwrap().key(),
             role: MemberRole::Owner,
             may_write: true,
+            publication_basis: stated.publication_basis.clone(),
         }
     );
+    assert!(stated.publication_basis.is_some());
     let snapshot = client.snapshot(f.shared, reference.document).unwrap();
 
     let mut right = Manifest::from_snapshot(&snapshot).unwrap();

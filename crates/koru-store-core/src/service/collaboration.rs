@@ -6,6 +6,20 @@
 use super::*;
 use crate::collaboration::*;
 
+/// Store-created authorization for publication of one immutable governance
+/// response. Private fields prevent caller-supplied cuts from becoming an allow.
+/// Every queued frame must recheck it; any governance change refuses cheaply.
+pub struct GovernancePublication {
+    workspace: WorkspaceId,
+    genesis: FactId,
+    governance: DocumentId,
+    row_version: Vec<u8>,
+    custodian: Actor,
+    lifecycle: ActivationLifecycleBasis,
+    pub(super) admission: crate::admission::Coordinator,
+    expires_at_ms: Option<i64>,
+}
+
 #[derive(PartialEq)]
 pub(crate) struct ActivationLifecycleBasis {
     scope: crate::ids::UserScopeId,
@@ -52,6 +66,132 @@ pub(crate) fn activation_lifecycle<C: Catalog>(
 }
 
 impl<C: Catalog, B: Backend> Store<C, B> {
+    /// Internal admitted-response capture. Host must authenticate the remote
+    /// claimant separately; current pinned membership is required here.
+    pub fn prepare_governance_publication(
+        &mut self,
+        workspace: WorkspaceId,
+        claimant: &Actor,
+        host: &crate::admission::workspace::Host,
+        authority: &dyn Authority,
+    ) -> Result<(ActivationReceipt, Vec<u8>, GovernancePublication)> {
+        let custodian = self.workspace_admission_custodian(workspace, host)?;
+        let (receipt, held) = self.read_shared_governance_unit(workspace, authority)?;
+        let projection = held.project(authority)?;
+        if projection.active_role(claimant.profile).is_none()
+            || projection.pin(claimant.profile) != Some(claimant.binding)
+            || projection.owner() != custodian.profile
+            || projection.pin(custodian.profile) != Some(custodian.binding)
+        {
+            return Err(refusal());
+        }
+        let token = self.governance_publication(workspace, &receipt, &held, custodian, None)?;
+        Ok((receipt, held.snapshot()?, token))
+    }
+
+    pub(super) fn governance_publication(
+        &mut self,
+        workspace: WorkspaceId,
+        receipt: &ActivationReceipt,
+        held: &Governance,
+        custodian: Actor,
+        expires_at_ms: Option<i64>,
+    ) -> Result<GovernancePublication> {
+        let governance = receipt.genesis.body.governance;
+        let row_version = self.open[&workspace]
+            .repo
+            .document(governance)?
+            .ok_or_else(refusal)?
+            .version_vector;
+        let current = if row_version.is_empty() {
+            loro::VersionVector::default()
+        } else {
+            loro::VersionVector::decode(&row_version).map_err(|_| refusal())?
+        };
+        if current != held.version() {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        let admission = self.admission_fence(workspace)?.ok_or_else(refusal)?;
+        if admission.status != crate::admission::Status::Active
+            || self.admission_coordinator(admission.target)?.as_ref() != Some(&admission)
+        {
+            return Err(refusal());
+        }
+        Ok(GovernancePublication {
+            workspace,
+            genesis: receipt.genesis_id,
+            governance,
+            row_version,
+            custodian,
+            lifecycle: activation_lifecycle(&self.catalog, workspace, self.peer_id)?,
+            admission,
+            expires_at_ms,
+        })
+    }
+
+    /// The bounded queue-publication boundary, called with one already reserved
+    /// frame slot. Callback must only synchronously enqueue; never wait, reenter
+    /// Store, sign, or perform network I/O. No projection replay per frame.
+    pub fn publish_governance_response(
+        &mut self,
+        token: &GovernancePublication,
+        host: &crate::admission::workspace::Host,
+        authority: &dyn Authority,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let workspace = token.workspace;
+        if activation_lifecycle(&self.catalog, workspace, self.peer_id)? != token.lifecycle
+            || self.workspace_admission_custodian(workspace, host)? != token.custodian
+        {
+            return Err(refusal());
+        }
+        self.open_workspace_state(workspace, false)?;
+        let open = &self.open[&workspace];
+        if open.shared.as_ref().map(|receipt| receipt.genesis_id) != Some(token.genesis)
+            || open
+                .repo
+                .document(token.governance)?
+                .ok_or_else(refusal)?
+                .version_vector
+                != token.row_version
+        {
+            return Err(refusal());
+        }
+        let catalog = &self.catalog;
+        let peer = self.peer_id;
+        let repo = &mut self.open.get_mut(&workspace).ok_or_else(refusal)?.repo;
+        authority.with_current(workspace, &token.custodian, &mut || {
+            authority.check_current(workspace, &token.custodian)?;
+            repo.publish_governance(
+                token.genesis,
+                token.governance,
+                &token.row_version,
+                &token.admission,
+                &mut || {
+                    if catalog
+                        .admission_coordinator(token.admission.target)?
+                        .as_ref()
+                        != Some(&token.admission)
+                        || token.expires_at_ms.is_some_and(|expiry| {
+                            host.evidence.now_ms().map_or(true, |now| now >= expiry)
+                        })
+                    {
+                        return Err(refusal());
+                    }
+                    if activation_lifecycle(catalog, workspace, peer)? != token.lifecycle {
+                        return Err(refusal());
+                    }
+                    let placement =
+                        super::workspace_admission::custodian_placement(catalog, workspace, peer)?;
+                    if host.custodian.acting(workspace, placement)? != token.custodian {
+                        return Err(refusal());
+                    }
+                    Ok(())
+                },
+                publish,
+            )
+        })
+    }
     /// Internal legacy-adapter fence. Only the durable authority receipt marks
     /// sharing; private header text never does. This grants no reader access.
     pub fn has_shared_authority(&self, workspace: WorkspaceId) -> Result<bool> {
@@ -338,6 +478,23 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .clone()
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
         Ok((receipt, projection))
+    }
+
+    /// Host-internal verified immutable governance cut. This is not a reader
+    /// authorization or a network preview: the host must authorize the caller
+    /// before exposing any part of the unit. Invitation preparation needs the
+    /// exact retained bodies for idempotent retries, not only their projection.
+    pub fn read_shared_governance_unit(
+        &mut self,
+        workspace: WorkspaceId,
+        authority: &dyn Authority,
+    ) -> Result<(ActivationReceipt, Governance)> {
+        let held = self.load_governance(workspace, authority)?;
+        let receipt = self.open[&workspace]
+            .shared
+            .clone()
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        Ok((receipt, held))
     }
 
     /// The local signed authority path. Imported reader-carried facts will use

@@ -41,6 +41,8 @@ impl Drop for DialGuard {
 /// `confirmations` has a permit, answers an open only once `answers` has one,
 /// and ends every registration it confirmed when `lost` is set.
 struct Owner {
+    address: Mutex<Option<CollaboratorAddress>>,
+    address_ready: tokio::sync::Semaphore,
     listens: Mutex<Vec<(u64, bool)>>,
     confirmations: Arc<tokio::sync::Semaphore>,
     answers: Arc<tokio::sync::Semaphore>,
@@ -54,6 +56,8 @@ struct Owner {
 impl Owner {
     fn new(confirmations: usize, answers: usize) -> Arc<Self> {
         Arc::new(Self {
+            address: Mutex::new(None),
+            address_ready: tokio::sync::Semaphore::new(4),
             listens: Mutex::new(Vec::new()),
             confirmations: Arc::new(tokio::sync::Semaphore::new(confirmations)),
             answers: Arc::new(tokio::sync::Semaphore::new(answers)),
@@ -71,6 +75,24 @@ impl Owner {
 }
 
 impl NetworkEgress for Owner {
+    fn collaborator_local_address(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<CollaboratorAddress, EdgeError>> + Send + '_>,
+    > {
+        Box::pin(async {
+            let _ready = self
+                .address_ready
+                .acquire()
+                .await
+                .map_err(|_| EdgeError::Closed)?;
+            self.address
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or(EdgeError::Closed)
+        })
+    }
     fn open(
         &self,
         target: NetworkTarget,
@@ -214,6 +236,125 @@ fn links(owner: Arc<Owner>) -> (Link, Link) {
         Link::attach(agent_stream, Side::Agent, Some(owner)).unwrap(),
         Link::attach(gateway_stream, Side::Gateway, None).unwrap(),
     )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_address_crosses_the_bridge_and_closed_links_refuse() {
+    let owner = Owner::new(0, 0);
+    let expected = CollaboratorAddress {
+        endpoint_id: ReplicationEndpointSecret::generate().endpoint_id(),
+        relay_url: Some("https://relay.example.invalid./".into()),
+        direct_addresses: vec!["192.0.2.31:4433".parse().unwrap()],
+    };
+    *owner.address.lock().unwrap() = Some(expected.clone());
+    let (agent, gateway) = links(owner);
+    assert_eq!(
+        gateway.collaborator_local_address().await.unwrap(),
+        expected
+    );
+    assert!(
+        gateway
+            .core
+            .collaborator
+            .address_calls
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+    agent.close();
+    eventually(|| gateway.is_closed()).await;
+    assert!(gateway.collaborator_local_address().await.is_err());
+}
+
+#[tokio::test]
+async fn local_address_replies_reject_malformed_oversize_and_unknown_fields() {
+    let owner = Owner::new(0, 0);
+    let (agent, gateway) = links(owner);
+    for body in [
+        vec![0; ADDRESS_MAX_BYTES + 1],
+        b"{}".to_vec(),
+        b"null trailing".to_vec(),
+        b"{\"endpoint_id\":null,\"extra\":true}".to_vec(),
+    ] {
+        assert!(
+            dispatch(
+                &gateway.core,
+                None,
+                WireFrame {
+                    kind: Kind::CollaboratorAddressReply,
+                    session_id: 1,
+                    body
+                }
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        dispatch(
+            &agent.core,
+            None,
+            WireFrame {
+                kind: Kind::CollaboratorAddressRequest,
+                session_id: 1,
+                body: vec![1]
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        dispatch(
+            &gateway.core,
+            None,
+            WireFrame {
+                kind: Kind::CollaboratorAddressReply,
+                session_id: 999,
+                body: b"null".to_vec()
+            }
+        )
+        .is_ok()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn canceled_address_queries_cannot_close_a_saturated_bridge() {
+    let owner = Owner::new(0, 0);
+    *owner.address.lock().unwrap() = Some(CollaboratorAddress::new(
+        ReplicationEndpointSecret::generate().endpoint_id(),
+    ));
+    let blocked = owner.address_ready.acquire_many(4).await.unwrap();
+    let (agent, gateway) = links(owner.clone());
+    let mut queries = Vec::new();
+    for _ in 0..4 {
+        let gateway = gateway.clone();
+        queries.push(tokio::spawn(async move {
+            gateway.collaborator_local_address().await
+        }));
+    }
+    eventually(|| agent.core.collaborator.address_places.taken() == 4).await;
+    for query in queries {
+        query.abort();
+        let _ = query.await;
+    }
+    assert!(
+        gateway
+            .core
+            .collaborator
+            .address_calls
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        tokio::time::timeout(WAIT, gateway.collaborator_local_address())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert!(!agent.is_closed() && !gateway.is_closed());
+    drop(blocked);
+    eventually(|| agent.core.collaborator.address_places.taken() == 0).await;
+    assert!(gateway.collaborator_local_address().await.is_ok());
+    assert!(!agent.is_closed() && !gateway.is_closed());
 }
 
 fn listen_frame(sequence: u64, listening: bool) -> WireFrame {

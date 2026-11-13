@@ -74,6 +74,7 @@ pub use availability::{
 };
 mod admission;
 pub(crate) mod collaboration;
+pub use collaboration::GovernancePublication;
 mod creation;
 mod local_pending;
 mod members;

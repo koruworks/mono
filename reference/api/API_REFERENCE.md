@@ -20,6 +20,24 @@ Read the Store's own fine-grained capability list through the public gateway.
 
 Returns: The Store status response.
 
+## POST `/v1/workspaces/{id}/invitations/prepare`
+
+Prepare an exact local Issue or Cancel without signing
+
+Returns: caller-retained exact attempt and redeemer availability; also requires read_documents and current invitation-management rights
+
+## POST `/v1/workspaces/{id}/invitations/commit`
+
+Commit or replay the exact prepared Issue or Cancel
+
+Returns: durable invitation state, never bearer text; also requires read_documents and current invitation-management rights
+
+## GET `/v1/workspaces/{id}/invitations/{instance}`
+
+Read retained invitation definitions as a current workspace member
+
+Returns: exact definitions and cancellation/conflict status; no secret or recoverable code
+
 ## GET `/v1/workspaces/{id}/sharing`
 
 Read local sharing eligibility and current authorized members
@@ -499,6 +517,12 @@ Returns: the document ids that moved, root first. Ids are preserved.
 The document id a client joins to see the workspace's contents
 
 Returns: a document id; for a shared workspace and a member that may read it, also the sharing identity and that member's role and write permission
+
+## POST `/v1/workspaces/{id}/local-pending/probe`
+
+Register or durably hold local pending branches and observe current standing
+
+Returns: scoped durable branch states; denial is data only after persistence
 
 ## GET `/v1/sync`
 

@@ -89,7 +89,7 @@ fn workspace_of(request: &Request) -> Result<WorkspaceId> {
 
 /// Both projections must name the same live local Profile. Used again under
 /// the resource writer, without borrowing the Store or waiting on its worker.
-fn custodian_placement(
+pub(super) fn custodian_placement(
     catalog: &impl Catalog,
     workspace: WorkspaceId,
     peer: u64,
@@ -121,6 +121,219 @@ fn custodian_placement(
 }
 
 impl<C: Catalog, B: Backend> Store<C, B> {
+    /// Final local invitation transaction. The Agent-facing owner retains the
+    /// signature privately until this succeeds. Reuses governance staging and
+    /// append/CAS, with exact placement/designation/expiry under the writer.
+    pub fn commit_local_invitation(
+        &mut self,
+        fact: &SignedFact,
+        expected_profile: ProfileId,
+        host: &Host,
+        authority: &dyn Authority,
+        at: Timestamp,
+    ) -> Result<()> {
+        if self
+            .check_local_invitation_candidate(&fact.body, expected_profile, host, authority, at)?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let workspace = fact.body.workspace;
+        let held = self.load_governance(workspace, authority)?;
+        let expected = held.version();
+        if fact.body.dependencies != held.facts()?.keys().copied().collect() {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        let candidate = held.with_fact(fact, authority)?;
+        if candidate.project(authority)?.outcomes.get(&fact.id()?)
+            != Some(&crate::collaboration::Outcome::Applied)
+        {
+            return Err(admission::refused());
+        }
+        let batch = super::collaboration::authority_batch(
+            fact.body.governance,
+            candidate.updates_since(&expected)?,
+            candidate.version().encode(),
+            candidate.frontiers(),
+            at,
+        );
+        let current = self
+            .admission_fence(workspace)?
+            .ok_or_else(admission::refused)?;
+        if current.status != Status::Active
+            || self.admission_coordinator(current.target)?.as_ref() != Some(&current)
+        {
+            return Err(admission::refused());
+        }
+        let expires = match &fact.body.action {
+            Action::Issue(policy)
+                if current.generation == policy.redeemer.generation
+                    && current.transfer == Some(policy.redeemer.transfer) =>
+            {
+                Some(policy.expires_at_ms)
+            }
+            Action::Cancel { .. } => None,
+            _ => return Err(admission::refused()),
+        };
+        let catalog = &self.catalog;
+        let peer = self.peer_id;
+        let repo = &mut self
+            .open
+            .get_mut(&workspace)
+            .ok_or_else(admission::refused)?
+            .repo;
+        authority.with_current(workspace, &fact.body.actor, &mut || {
+            authority.check_current(workspace, &fact.body.actor)?;
+            repo.commit_invitation_fact(
+                &batch,
+                &expected,
+                &current,
+                expires,
+                &mut || host.evidence.now_ms(),
+                &mut || {
+                    super::collaboration::activation_lifecycle(catalog, workspace, peer)?;
+                    let placement = custodian_placement(catalog, workspace, peer)?;
+                    if placement != expected_profile
+                        || host.custodian.acting(workspace, placement)? != fact.body.actor
+                        || catalog.admission_coordinator(current.target)?.as_ref() != Some(&current)
+                    {
+                        return Err(admission::refused());
+                    }
+                    Ok(())
+                },
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Bearer-authorized minimal preview only, bound to the host's exact
+    /// verified summary cut. Does not admit the claimant or authorize a full
+    /// governance response. Publication rechecks cut, expiry and both fences.
+    pub fn prepare_invitation_preview_publication(
+        &mut self,
+        workspace: WorkspaceId,
+        instance: crate::ids::AdmissionInvitationId,
+        secret: &crate::admission::code::InvitationSecret,
+        expected: &loro::VersionVector,
+        host: &Host,
+        authority: &dyn Authority,
+    ) -> Result<super::GovernancePublication> {
+        let custodian = self.workspace_admission_custodian(workspace, host)?;
+        let (receipt, held) = self.read_shared_governance_unit(workspace, authority)?;
+        if held.version() != *expected {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        let projection = held.project(authority)?;
+        let issued = projection
+            .redeemable(instance)
+            .map_err(|_| admission::refused())?;
+        if projection.owner() != custodian.profile
+            || projection.pin(custodian.profile) != Some(custodian.binding)
+            || !secret.matches_digest(workspace, instance, &issued.policy.secret_digest)
+            || !issued.policy.disclosure.history
+            || !issued.policy.disclosure.trash
+            || host.evidence.now_ms()? >= issued.policy.expires_at_ms
+        {
+            return Err(admission::refused());
+        }
+        let token = self.governance_publication(
+            workspace,
+            &receipt,
+            &held,
+            custodian,
+            Some(issued.policy.expires_at_ms),
+        )?;
+        if token.admission.generation != issued.policy.redeemer.generation
+            || token.admission.transfer != Some(issued.policy.redeemer.transfer)
+        {
+            return Err(admission::refused());
+        }
+        Ok(token)
+    }
+
+    /// Local Issue/Cancel fence, used before signing and again immediately
+    /// before commit under the same Store serialization. A retained exact body
+    /// is replay without a second key request. Caller Profile only compares;
+    /// actual authority always comes from placement and the installed member.
+    pub fn check_local_invitation_candidate(
+        &mut self,
+        body: &FactBody,
+        expected_profile: ProfileId,
+        host: &Host,
+        authority: &dyn Authority,
+        now: Timestamp,
+    ) -> Result<Option<SignedFact>> {
+        let actor = self.workspace_admission_custodian(body.workspace, host)?;
+        if actor != body.actor
+            || actor.profile != expected_profile
+            || !body.action.is_invitation_policy()
+        {
+            return Err(admission::refused());
+        }
+        authority.check_current(body.workspace, &actor)?;
+        let (receipt, held) = self.read_shared_governance_unit(body.workspace, authority)?;
+        let projection = held.project(authority)?;
+        if body.genesis != receipt.genesis_id
+            || body.governance != receipt.genesis.body.governance
+            || projection.pin(actor.profile) != Some(actor.binding)
+            || !projection
+                .active_role(actor.profile)
+                .is_some_and(can_manage_invitations)
+            || projection
+                .members
+                .get(&actor.profile)
+                .map(|member| member.0)
+                != Some(body.issuer_generation)
+        {
+            return Err(admission::refused());
+        }
+        let facts = held.facts()?;
+        if let Action::Issue(policy) = &body.action {
+            if !policy.disclosure.history || !policy.disclosure.trash {
+                return Err(Error::bare(Code::BundleFormatUnsupported));
+            }
+        }
+        let id = SignedFact {
+            body: body.clone(),
+            signature: Vec::new(),
+        }
+        .id()?;
+        if let Some(fact) = facts.get(&id) {
+            if fact.body != *body {
+                return Err(admission::refused());
+            }
+            return Ok(Some(fact.clone()));
+        }
+        if body.dependencies != facts.keys().copied().collect() {
+            return Err(admission::refused());
+        }
+        match &body.action {
+            Action::Issue(policy) => {
+                let resource = self
+                    .admission_fence(body.workspace)?
+                    .ok_or_else(admission::refused)?;
+                if resource.status != Status::Active
+                    || self
+                        .admission_coordinator(Target::Workspace(body.workspace))?
+                        .as_ref()
+                        != Some(&resource)
+                    || resource.generation != policy.redeemer.generation
+                    || resource.transfer != Some(policy.redeemer.transfer)
+                    || policy.expires_at_ms <= now.millis()
+                    || policy.secret_digest == [0; 32]
+                    || policy.instance.as_uuid().is_nil()
+                    || projection.invitations.contains_key(&policy.instance)
+                {
+                    return Err(admission::refused());
+                }
+            }
+            Action::Cancel { invitation } if projection.invitations.contains_key(invitation) => {}
+            _ => return Err(admission::refused()),
+        }
+        held.would_apply(body, None, authority)?;
+        Ok(None)
+    }
+
     /// Current local custody from the host's existing local-member seam,
     /// bound to the live, writable root and its catalog placement.
     pub fn workspace_admission_custodian(
