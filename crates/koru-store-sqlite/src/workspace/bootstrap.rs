@@ -10,6 +10,89 @@ mod tests;
 use koru_store_core::bootstrap::{PreparedResource, ResourceView};
 use koru_store_core::collaboration::{ResourceDescriptor, ResourceKind};
 
+fn install_version(connection: &Connection, version: &DocumentVersion) -> Result<()> {
+    let held = connection.query_row("SELECT id,document_id,snapshot,version_vector,frontiers,checksum,captured_at FROM document_versions WHERE id=?1", [version.id.to_storage()], read_document_version).optional().map_err(sql_failed)?.transpose()?;
+    if let Some(held) = held {
+        return if held == *version {
+            Ok(())
+        } else {
+            Err(Error::bare(Code::IdempotencyConflict))
+        };
+    }
+    if collaboration::activation(connection)?.is_some() {
+        return Err(Error::bare(Code::Forbidden));
+    }
+    let duplicate: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM document_versions WHERE document_id=?1 AND frontiers=?2)",
+            params![version.document.to_storage(), version.frontiers],
+            |row| row.get(0),
+        )
+        .map_err(sql_failed)?;
+    if duplicate {
+        return Err(Error::bare(Code::IdempotencyConflict));
+    }
+    connection.execute("INSERT INTO document_versions(id,document_id,snapshot,version_vector,frontiers,checksum,captured_at) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![version.id.to_storage(),version.document.to_storage(),version.snapshot,version.version_vector,version.frontiers,version.checksum,version.captured_at.millis()]).map_err(sql_failed)?;
+    Ok(())
+}
+
+fn install_marker(connection: &Connection, marker: &HistoryEntry) -> Result<()> {
+    let held = connection.query_row("SELECT id,document_id,version_id,reason,recorded_at,label,message,boundary,pinned FROM document_history WHERE id=?1", [marker.id.to_storage()], read_history_entry).optional().map_err(sql_failed)?.transpose()?;
+    if let Some(held) = held {
+        return if held == *marker {
+            Ok(())
+        } else {
+            Err(Error::bare(Code::IdempotencyConflict))
+        };
+    }
+    if collaboration::activation(connection)?.is_some() {
+        return Err(Error::bare(Code::Forbidden));
+    }
+    let version_present: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM document_versions WHERE id=?1 AND document_id=?2)",
+            params![marker.version.to_storage(), marker.document.to_storage()],
+            |row| row.get(0),
+        )
+        .map_err(sql_failed)?;
+    if !version_present {
+        return Err(Error::bare(Code::VersionUnavailable));
+    }
+    connection.execute("INSERT INTO document_history(id,document_id,version_id,reason,recorded_at,label,message,boundary,pinned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)", params![marker.id.to_storage(),marker.document.to_storage(),marker.version.to_storage(),marker.reason.as_str(),marker.recorded_at.millis(),marker.label,marker.message,marker.boundary,i64::from(marker.pinned)]).map_err(sql_failed)?;
+    Ok(())
+}
+
+pub(super) fn validate_history_set(
+    connection: &Connection,
+    index: &koru_store_core::bootstrap::VerifiedIndex,
+) -> Result<()> {
+    use koru_store_core::bootstrap::Identity;
+    for (table, versions) in [("document_versions", true), ("document_history", false)] {
+        let expected: std::collections::BTreeSet<String> = index
+            .index()
+            .entries
+            .iter()
+            .filter_map(|entry| match entry.identity {
+                Identity::HistoryVersion { version, .. } if versions => Some(version.to_storage()),
+                Identity::HistoryMarker { entry, .. } if !versions => Some(entry.to_storage()),
+                _ => None,
+            })
+            .collect();
+        let mut query = connection
+            .prepare(&format!("SELECT id FROM {table}"))
+            .map_err(sql_failed)?;
+        let actual = query
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(sql_failed)?
+            .map(|row| row.map_err(sql_failed))
+            .collect::<Result<std::collections::BTreeSet<_>>>()?;
+        if actual != expected {
+            return Err(Error::bare(Code::CorruptState));
+        }
+    }
+    Ok(())
+}
+
 fn describe(connection: &Connection, descriptor: &ResourceDescriptor) -> Result<()> {
     if let Some(held) = collaboration::descriptor(connection, descriptor.resource)? {
         return if held == *descriptor {
@@ -199,8 +282,17 @@ impl SqliteWorkspace {
                         return Err(Error::bare(Code::IdempotencyConflict));
                     }
                 }
-                Identity::HistoryVersion { .. } | Identity::HistoryMarker { .. } => {
-                    return Err(Error::bare(Code::SharedWorkspaceUnsupported));
+                Identity::HistoryVersion { document, version } => {
+                    let present: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM document_versions WHERE id=?1 AND document_id=?2)", params![version.to_storage(),document.to_storage()], |row|row.get(0)).map_err(sql_failed)?;
+                    if !present {
+                        return Err(Error::bare(Code::VersionUnavailable));
+                    }
+                }
+                Identity::HistoryMarker { document, entry } => {
+                    let present: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM document_history WHERE id=?1 AND document_id=?2)", params![entry.to_storage(),document.to_storage()], |row|row.get(0)).map_err(sql_failed)?;
+                    if !present {
+                        return Err(Error::bare(Code::VersionUnavailable));
+                    }
                 }
                 _ => {}
             }
@@ -217,6 +309,7 @@ impl SqliteWorkspace {
         if actual != resources.iter().map(|id| id.to_storage()).collect() {
             return Err(Error::bare(Code::CorruptState));
         }
+        validate_history_set(&tx, index)?;
         let held = collaboration::activation(&tx)?;
         match held {
             Some(held) if held == *receipt => {}
@@ -244,6 +337,12 @@ impl SqliteWorkspace {
             .map_err(sql_failed)?;
         recheck()?;
         match resource.view() {
+            ResourceView::HistoryVersion(version) => {
+                install_version(&tx, version)?;
+            }
+            ResourceView::HistoryMarker(marker) => {
+                install_marker(&tx, marker)?;
+            }
             ResourceView::Current {
                 descriptor,
                 snapshot,

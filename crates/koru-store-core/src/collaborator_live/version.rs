@@ -32,6 +32,14 @@ pub fn preflight(bytes: &[u8]) -> Result<()> {
     if bytes.len() > MAX_VERSION_BYTES {
         return Err(oversized());
     }
+    preflight_raw_clock(bytes)
+}
+
+/// Pinned postcard map/ID-vector layout without the Live metadata byte cap.
+/// Bootstrap validates its enclosing payload lengths before calling this and
+/// validates the decoded clock against the complete snapshot afterwards.
+/// The count is bounded by bytes actually present before Loro may allocate.
+pub(crate) fn preflight_raw_clock(bytes: &[u8]) -> Result<()> {
     let mut reader = Reader::new(bytes);
     let count = usize::try_from(varint(&mut reader, usize::BITS)?).map_err(|_| invalid())?;
     // Every postcard u64 peer/i32 zigzag counter takes at least two bytes.

@@ -18,6 +18,59 @@ pub struct CapturedCut {
     seal: FactId,
 }
 impl CapturedCut {
+    /// Reproduce an immutable indexed history row; a missing retained version
+    /// refuses rather than substituting a newer document or capture time.
+    pub fn history<R: WorkspaceRepo>(
+        &self,
+        repo: &R,
+        ordinal: u64,
+    ) -> Result<(ResourceHeader, Vec<u8>)> {
+        let entry = self
+            .index
+            .index()
+            .entries
+            .get(usize::try_from(ordinal).map_err(|_| invalid())?)
+            .ok_or_else(invalid)?;
+        let bytes = match entry.identity {
+            Identity::HistoryVersion { document, version } => {
+                let row = repo
+                    .document_version(version)?
+                    .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
+                if row.document != document || row.id != version {
+                    return Err(invalid());
+                }
+                let bytes = super::history::encode_history_version(&row)?;
+                let vv = loro::VersionVector::decode(&row.version_vector).map_err(|_| invalid())?;
+                if semantic_position(&SemanticVersion::of(&vv))? != entry.position {
+                    return Err(invalid());
+                }
+                bytes
+            }
+            Identity::HistoryMarker {
+                document,
+                entry: id,
+            } => {
+                let row = repo
+                    .history_entry(id)?
+                    .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
+                if row.document != document || row.id != id {
+                    return Err(invalid());
+                }
+                let bytes = marker_bytes(&row)?;
+                super::history::verify_history_marker(&bytes, entry)?;
+                bytes
+            }
+            _ => return Err(invalid()),
+        };
+        let header = ResourceHeader {
+            cut: self.index.digest(),
+            ordinal,
+            length: bytes.len().try_into().map_err(|_| invalid())?,
+            digest: Digest(*blake3::hash(&bytes).as_bytes()),
+        };
+        header.check(&self.index)?;
+        Ok((header, bytes))
+    }
     pub fn reads(&self, start: usize, length: usize) -> Result<Vec<ReadResource>> {
         let end = start.checked_add(length).ok_or_else(invalid)?;
         let entries = self

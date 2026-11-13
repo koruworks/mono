@@ -3,6 +3,26 @@
 use super::*;
 
 #[test]
+fn raw_clock_guard_accepts_frontiers_and_does_not_extend_the_live_cap() {
+    let doc = loro::LoroDoc::new();
+    doc.set_peer_id(u64::MAX).unwrap();
+    doc.get_text("clock").insert(0, "a").unwrap();
+    doc.commit();
+    preflight_raw_clock(&doc.oplog_frontiers().encode()).unwrap();
+    preflight_raw_clock(&doc.oplog_vv().encode()).unwrap();
+    //32767 pairs plus the three-byte count exceed Live's envelope but remain
+    // structurally bounded by bytes present for a stored history clock.
+    let mut stored = vec![0xff, 0xff, 1];
+    stored.resize(3 + 32767 * 2, 0);
+    assert!(preflight_raw_clock(&stored).is_ok());
+    assert_eq!(
+        preflight(&stored).unwrap_err().code(),
+        Code::PayloadTooLarge
+    );
+    assert!(preflight_raw_clock(&[127, 0, 0]).is_err());
+}
+
+#[test]
 fn hostile_map_count_never_reaches_the_allocating_dependency_decoder() {
     let mut count = vec![0xff; (usize::BITS / 7) as usize];
     count.push(if usize::BITS == 64 { 1 } else { 15 });

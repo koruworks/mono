@@ -13,6 +13,8 @@ pub struct PreparedResource {
     body: Body,
 }
 enum Body {
+    HistoryVersion(crate::ports::DocumentVersion),
+    HistoryMarker(crate::ports::HistoryEntry),
     Current {
         descriptor: ResourceDescriptor,
         snapshot: Vec<u8>,
@@ -27,6 +29,8 @@ enum Body {
     },
 }
 pub enum ResourceView<'a> {
+    HistoryVersion(&'a crate::ports::DocumentVersion),
+    HistoryMarker(&'a crate::ports::HistoryEntry),
     Current {
         descriptor: &'a ResourceDescriptor,
         snapshot: &'a [u8],
@@ -49,6 +53,8 @@ impl PreparedResource {
     }
     pub fn view(&self) -> ResourceView<'_> {
         match &self.body {
+            Body::HistoryVersion(version) => ResourceView::HistoryVersion(version),
+            Body::HistoryMarker(marker) => ResourceView::HistoryMarker(marker),
             Body::Current {
                 descriptor,
                 snapshot,
@@ -110,6 +116,22 @@ pub fn prepare_resource(
         .get(usize::try_from(header.ordinal).map_err(|_| invalid())?)
         .ok_or_else(invalid)?;
     let body = match entry.identity {
+        Identity::HistoryVersion { .. } => Body::HistoryVersion(
+            super::history::verify_history_version(&bytes, entry, extractor)?,
+        ),
+        Identity::HistoryMarker { .. } => {
+            let marker = super::history::verify_history_marker(&bytes, entry)?;
+            if !index.index().entries.iter().any(|entry| {
+                entry.identity
+                    == (Identity::HistoryVersion {
+                        document: marker.document,
+                        version: marker.version,
+                    })
+            }) {
+                return Err(invalid());
+            }
+            Body::HistoryMarker(marker)
+        }
         Identity::Current { .. } => {
             let descriptor = entry.descriptor.as_ref().ok_or_else(invalid)?.clone();
             match descriptor.kind {

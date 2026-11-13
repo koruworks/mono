@@ -53,6 +53,7 @@ pub fn verify_installation<R: WorkspaceRepo>(
         return Err(invalid());
     }
     repo.validate_attachment_seal(receipt, None)?;
+    repo.validate_bootstrap_history(index)?;
     let proof = InitialCut::decode(&repo.initial_attachment_cut(receipt)?)?;
     if !proof.matches(&receipt.genesis.body)? {
         return Err(invalid());
@@ -167,10 +168,35 @@ pub fn verify_installation<R: WorkspaceRepo>(
                     return Err(Error::bare(Code::CorruptState));
                 }
             }
-            // Never claim Complete while an eligible history resource has not
-            // passed its exact metadata/causal persistence implementation.
-            Identity::HistoryVersion { .. } | Identity::HistoryMarker { .. } => {
-                return Err(Error::bare(Code::SharedWorkspaceUnsupported));
+            Identity::HistoryVersion { document, version } => {
+                let row = repo
+                    .document_version(*version)?
+                    .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
+                if row.document != *document || row.id != *version {
+                    return Err(invalid());
+                }
+                super::history::validate_history_version(&row, entry, extractor)?;
+            }
+            Identity::HistoryMarker {
+                document,
+                entry: id,
+            } => {
+                let row = repo
+                    .history_entry(*id)?
+                    .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
+                if row.document != *document || row.id != *id {
+                    return Err(invalid());
+                }
+                super::history::verify_history_marker(&super::capture::marker_bytes(&row)?, entry)?;
+                if !index.index().entries.iter().any(|entry| {
+                    entry.identity
+                        == (Identity::HistoryVersion {
+                            document: row.document,
+                            version: row.version,
+                        })
+                }) {
+                    return Err(invalid());
+                }
             }
         }
     }

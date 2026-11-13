@@ -214,6 +214,9 @@ pub(super) async fn handle(
             held.with_current(&mut || {
                 output = Some(match read_cut.index.index().entries[ordinal].identity {
                     Identity::Current { .. } => read_cut.current(&*source, ordinal as u64)?,
+                    Identity::HistoryVersion { .. } | Identity::HistoryMarker { .. } => {
+                        read_cut.history(&*source, ordinal as u64)?
+                    }
                     Identity::BlobAuthority => {
                         let bytes = koru_store_core::ports::WorkspaceRepo::initial_attachment_cut(
                             &*source,
