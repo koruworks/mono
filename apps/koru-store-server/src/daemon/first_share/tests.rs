@@ -27,8 +27,100 @@ mod invitation_network;
 mod invitation_runtime;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bootstrap_capture_detaches_complete_cut_and_checks_original_genesis_proof() {
+    use koru_store_core::bootstrap::Identity;
+    use koru_store_core::ports::WorkspaceRepo;
+    let f = Fixture::new().await;
+    let document = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .create_document(
+            f.workspace,
+            "Page",
+            koru_core::explore::KIND_DOCUMENT,
+            None,
+            None,
+            at(),
+        )
+        .unwrap()
+        .0;
+    f.share(ShareWorkspace::fresh(f.profile)).await.unwrap();
+    let authority = f.state.collaboration_authority().unwrap();
+    let host = f.state.workspace_admission().unwrap();
+    let reference = f.local.member_reference(f.profile).unwrap();
+    let actor = Actor {
+        profile: f.profile,
+        device: reference.actor().device,
+        binding: reference.id().unwrap(),
+    };
+    let (source, receipt, token) = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .prepare_bootstrap_source(
+            f.workspace,
+            &actor,
+            Generation::Initial,
+            &host,
+            authority.as_ref(),
+        )
+        .unwrap();
+    let cut = source
+        .capture_bootstrap_cut(
+            &receipt,
+            authority.as_ref(),
+            &crate::daemon::shared_blobs::KoruReferences,
+        )
+        .unwrap();
+    assert!(
+        cut.index
+            .index()
+            .entries
+            .iter()
+            .any(|entry| entry.identity == Identity::Current { document })
+    );
+    let proof = source.initial_attachment_cut(&receipt).unwrap();
+    let initial = koru_store_core::shared_blobs::InitialCut::decode(&proof).unwrap();
+    assert!(initial.matches(&receipt.genesis.body).unwrap());
+    for (ordinal, entry) in cut.index.index().entries.iter().enumerate() {
+        if matches!(entry.identity, Identity::Current { .. }) {
+            let (header, bytes) = cut.current(&source, ordinal as u64).unwrap();
+            assert_eq!(header.length as usize, bytes.len());
+            assert_eq!(header.cut, cut.index.digest());
+        }
+    }
+    let mut published = 0;
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .publish_governance_response(&token, &host, authority.as_ref(), &mut || {
+            published += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(published, 1);
+    drop(source);
+    drop(authority);
+    drop(host);
+    f.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "explicit isolated on-disk WAL writer-wait/cancellation fixture"]
 async fn invitation_native_wal_cancel_after_admission_fence_refuses_after_writer_wait() {
+    invitation_native_wal_interruption(false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit disposable WAL writer-wait/original transport reset fixture"]
+async fn invitation_native_wal_transport_reset_after_fence_refuses_after_writer_wait() {
+    invitation_native_wal_interruption(true).await;
+}
+async fn invitation_native_wal_interruption(reset_transport: bool) {
     use crate::daemon::invitations::{authority::Lifetime, claims};
     use koru_store_core::admission::{Invitation, Mode, Request, code::InvitationSecret};
     let directory = tempfile::tempdir().unwrap();
@@ -123,6 +215,23 @@ async fn invitation_native_wal_cancel_after_admission_fence_refuses_after_writer
         lifetime.clone(),
     )
     .unwrap();
+    assert!(
+        session.check().is_err(),
+        "an unbound authenticated claim cannot dispatch"
+    );
+    let principal = |endpoint| koru_network_edge::NetworkPrincipal::Collaborator {
+        collaborator: koru_network_edge::CollaboratorPrincipal {
+            endpoint_id: koru_device::ReplicationEndpointId::from_bytes(endpoint),
+        },
+    };
+    let (incoming, _outgoing) = koru_network_edge::TransportSession::pair(
+        principal(identity.endpoint),
+        principal(f.identity.endpoint),
+        koru_network_edge::collaborator::collaborator_protocol(),
+        2,
+    );
+    let transport_control = incoming.control();
+    session.bind_transport(transport_control.clone()).unwrap();
     let path = directory
         .path()
         .join("workspaces")
@@ -145,7 +254,11 @@ async fn invitation_native_wal_cancel_after_admission_fence_refuses_after_writer
     });
     tokio::time::timeout(BOUND, waiting).await.unwrap().unwrap();
     assert!(!operation.is_finished());
-    lifetime.cancel(); // immediate even while a blocking-pool drain is delayed
+    if reset_transport {
+        transport_control.reset(91);
+    } else {
+        lifetime.cancel();
+    } // immediate even while a blocking-pool drain is delayed
     writer.execute_batch("ROLLBACK").unwrap();
     let error = tokio::time::timeout(BOUND, operation)
         .await
@@ -545,6 +658,60 @@ async fn invitation_claim_uses_authenticated_providers_and_one_atomic_result_the
     );
     // Resource Grant/result/outbox commits, then coordinator observation is
     // interrupted. Reopen every Store/backend/provider before admin recovery.
+    let preview_authority = f.state.collaboration_authority().unwrap();
+    let preview_host = f.state.workspace_admission().unwrap();
+    let preview = {
+        let mut store = f.state.store.lock().unwrap();
+        let (_, held) = store
+            .read_shared_governance_unit(f.workspace, preview_authority.as_ref())
+            .unwrap();
+        let (preview, availability) = store
+            .prepare_invitation_preview_publication(
+                f.workspace,
+                instance,
+                &secret,
+                &held.version(),
+                &preview_host,
+                preview_authority.as_ref(),
+            )
+            .unwrap();
+        assert_eq!(
+            availability,
+            koru_store_core::service::InvitationPreviewAvailability::Available
+        );
+        preview
+    };
+    // Reserve only: governance has not changed. This proves the slot fence
+    // independently of the governance row-version publication guard.
+    {
+        let _serialization = f.state.store.lock().unwrap();
+        let mut catalog = SqliteCatalog::in_named_memory(&name).unwrap();
+        let expected = catalog
+            .admission_coordinator(Target::Workspace(f.workspace))
+            .unwrap()
+            .unwrap();
+        catalog
+            .admission_reserve(&request, &actor, &expected)
+            .unwrap();
+    }
+    let mut stale_published = false;
+    assert!(
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .publish_governance_response(
+                &preview,
+                &preview_host,
+                preview_authority.as_ref(),
+                &mut || {
+                    stale_published = true;
+                    Ok(())
+                },
+            )
+            .is_err()
+    );
+    assert!(!stale_published);
     f.admission.interruption.store(5, Ordering::SeqCst);
     assert!(
         claims::accept(
@@ -563,6 +730,47 @@ async fn invitation_claim_uses_authenticated_providers_and_one_atomic_result_the
         .is_err()
     );
     assert_eq!(f.signer.calls.load(Ordering::SeqCst), calls + 1);
+    let mut published = false;
+    assert!(
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .publish_governance_response(
+                &preview,
+                &preview_host,
+                preview_authority.as_ref(),
+                &mut || {
+                    published = true;
+                    Ok(())
+                },
+            )
+            .is_err()
+    );
+    assert!(
+        !published,
+        "a changed slot published a stale available summary"
+    );
+    {
+        let mut store = f.state.store.lock().unwrap();
+        let (_, held) = store
+            .read_shared_governance_unit(f.workspace, preview_authority.as_ref())
+            .unwrap();
+        let (_, availability) = store
+            .prepare_invitation_preview_publication(
+                f.workspace,
+                instance,
+                &secret,
+                &held.version(),
+                &preview_host,
+                preview_authority.as_ref(),
+            )
+            .unwrap();
+        assert_eq!(
+            availability,
+            koru_store_core::service::InvitationPreviewAvailability::Pending
+        );
+    }
     let (device, identity, profile, workspace) = (f.device, f.identity, f.profile, f.workspace);
     let coordinator_before = keeper
         .admission_coordinator(Target::Workspace(workspace))
@@ -674,13 +882,10 @@ async fn invitation_claim_uses_authenticated_providers_and_one_atomic_result_the
             .read_shared_governance_unit(f.workspace, authority.as_ref())
             .unwrap();
         let governance_bytes = held.snapshot().unwrap();
-        let accepted = crate::daemon::invitations::protocol::Summary {
+        let accepted = koru_store_core::adoption::Consent {
             workspace: f.workspace,
             instance,
-            workspace_name: projection.appearance.name.clone(),
             inviter: body.actor.profile,
-            inviter_name: None,
-            inviter_color: None,
             role: policy.role,
             mode: policy.mode,
             disclosure: policy.disclosure,
@@ -936,21 +1141,49 @@ impl CreationIssuer for Issuer {
 struct Signer {
     state: Weak<AppState>,
     calls: AtomicUsize,
+    fact_calls: AtomicUsize,
     fail_at: AtomicUsize,
     before_return: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl RecordSigner for Signer {
-    fn sign(&self, _: SigningPurpose, _: Actor, input: Vec<u8>) -> SignerFuture<'_> {
+    fn sign(&self, purpose: SigningPurpose, actor: Actor, input: Vec<u8>) -> SignerFuture<'_> {
         Box::pin(async move {
-            assert!(
-                self.state.upgrade().unwrap().store.try_lock().is_ok(),
-                "signing held the Store"
-            );
+            // Concurrent pure status reads may briefly own Store. A bounded
+            // independent acquisition proves that the caller did not retain
+            // it across this Agent wait, without mistaking another reader's
+            // legitimate turn for a same-call-chain deadlock.
+            let state = self.state.upgrade().unwrap();
+            tokio::time::timeout(
+                BOUND,
+                tokio::task::spawn_blocking(move || {
+                    drop(state.store.lock().unwrap());
+                }),
+            )
+            .await
+            .expect("signing held the Store across Agent wait")
+            .unwrap();
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             if call == self.fail_at.load(Ordering::SeqCst) {
                 return Err(SigningError::Closed);
             }
-            let signature = *key().sign_message(&input).as_bytes();
+            if matches!(&purpose, SigningPurpose::Fact) {
+                self.fact_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            let message = match purpose {
+                SigningPurpose::ClaimProof => {
+                    let split = input.len().checked_sub(64).unwrap();
+                    let request =
+                        koru_device::collaboration::claim_proof::decode(&input[..split]).unwrap();
+                    let inviter = input[split..split + 32].try_into().unwrap();
+                    let nonce = input[split + 32..].try_into().unwrap();
+                    koru_device::collaboration::claim_proof::message(
+                        &request, &actor, &inviter, &nonce,
+                    )
+                    .unwrap()
+                }
+                _ => input,
+            };
+            let signature = *key().sign_message(&message).as_bytes();
             let effect = self.before_return.lock().unwrap().take();
             if let Some(effect) = effect {
                 effect();
@@ -1092,6 +1325,7 @@ impl Fixture {
         let signer = Arc::new(Signer {
             state: Arc::downgrade(&state),
             calls: AtomicUsize::new(0),
+            fact_calls: AtomicUsize::new(0),
             fail_at: AtomicUsize::new(0),
             before_return: Mutex::new(None),
         });

@@ -343,6 +343,7 @@ pub struct SqliteWorkspace {
     connection: Connection,
 }
 
+mod bootstrap;
 mod inspection;
 
 impl SqliteWorkspace {
@@ -383,7 +384,7 @@ impl SqliteWorkspace {
         Self::from_connection(db::open_named_memory(name)?)
     }
 
-    fn from_connection(mut connection: Connection) -> Result<Self> {
+    pub(crate) fn from_connection(mut connection: Connection) -> Result<Self> {
         let before = db::user_version(&connection)?;
         let after = db::migrate(
             &mut connection,
@@ -524,6 +525,44 @@ impl WorkspaceRepo for SqliteWorkspace {
     ) -> Result<()> {
         shared_blobs::validate_seal(&self.connection, receipt, staged)
     }
+    fn initial_attachment_cut(
+        &self,
+        receipt: &koru_store_core::collaboration::ActivationReceipt,
+    ) -> Result<Vec<u8>> {
+        shared_blobs::validate_seal(&self.connection, receipt, None)?;
+        self.connection
+            .query_row(
+                "SELECT canonical_cut FROM shared_attachment_seal WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sql_failed)
+    }
+    fn capture_bootstrap_cut(
+        &self,
+        receipt: &koru_store_core::collaboration::ActivationReceipt,
+        authority: &dyn koru_store_core::collaboration::Authority,
+        extractor: &dyn koru_store_core::shared_blobs::ReferenceExtractor,
+    ) -> Result<koru_store_core::bootstrap::CapturedCut> {
+        let dirty_reads: bool = self
+            .connection
+            .pragma_query_value(None, "read_uncommitted", |row| row.get(0))
+            .map_err(sql_failed)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            if dirty_reads {
+                rusqlite::TransactionBehavior::Immediate
+            } else {
+                rusqlite::TransactionBehavior::Deferred
+            },
+        )
+        .map_err(sql_failed)?;
+        let cut = koru_store_core::bootstrap::capture_repository_snapshot(
+            self, receipt, authority, extractor,
+        )?;
+        tx.rollback().map_err(sql_failed)?;
+        Ok(cut)
+    }
     fn commit_shared_content(
         &mut self,
         commit: &koru_store_core::scoped_content::Commit,
@@ -551,33 +590,29 @@ impl WorkspaceRepo for SqliteWorkspace {
         recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
         publish: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(sql_failed)?;
-        let receipt =
-            collaboration::activation(&tx)?.ok_or_else(|| Error::bare(Code::Forbidden))?;
-        if receipt.genesis_id != genesis || receipt.genesis.body.governance != governance {
-            return Err(Error::bare(Code::Forbidden));
-        }
-        if admission::fence(&tx)?.as_ref() != Some(&(expected_admission.clone(), genesis)) {
-            return Err(Error::bare(Code::Forbidden));
-        }
-        let current: Vec<u8> = tx
-            .query_row(
-                "SELECT version_vector FROM loro_documents WHERE id=?1",
-                [governance.to_storage()],
-                |row| row.get(0),
-            )
-            .map_err(sql_failed)?;
-        if current != version {
-            return Err(Error::bare(Code::IdempotencyConflict));
-        }
-        recheck_lifecycle()?;
-        publish()?;
-        // Empty COMMIT changes shared-cache data_version. This is a read-only
-        // writer reservation, so rollback preserves genuine read semantics.
-        tx.rollback().map_err(sql_failed)
+        self.publish_governance_cut(
+            genesis,
+            governance,
+            version,
+            expected_admission,
+            &[],
+            recheck_lifecycle,
+            publish,
+        )
+    }
+    fn publish_bootstrap(
+        &mut self,
+        genesis: koru_store_core::collaboration::FactId,
+        governance: DocumentId,
+        version: &[u8],
+        admission: &koru_store_core::admission::Coordinator,
+        resources: &[koru_store_core::bootstrap::ReadResource],
+        recheck: &mut dyn FnMut() -> Result<()>,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_governance_cut(
+            genesis, governance, version, admission, resources, recheck, publish,
+        )
     }
     fn resource_descriptor(
         &self,
@@ -620,6 +655,22 @@ impl WorkspaceRepo for SqliteWorkspace {
             expires_at_ms,
             now,
             recheck_lifecycle,
+        )
+    }
+    fn commit_member_profile(
+        &mut self,
+        batch: &UpdateBatch,
+        expected: &loro::VersionVector,
+        admission: &koru_store_core::admission::Coordinator,
+        recheck: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<u64> {
+        self.commit_admission_fenced_governance(
+            batch,
+            expected,
+            admission,
+            None,
+            &mut || Ok(0),
+            recheck,
         )
     }
     fn commit_shared_checkpoint(&mut self, id: DocumentId, checkpoint: &Checkpoint) -> Result<()> {

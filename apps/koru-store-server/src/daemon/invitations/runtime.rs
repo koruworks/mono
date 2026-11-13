@@ -100,6 +100,7 @@ pub(super) async fn serve(
     listening: Arc<AtomicBool>,
     mut retries: tokio::sync::watch::Receiver<u64>,
     mut stop: tokio::sync::watch::Receiver<bool>,
+    mut joins: tokio::sync::mpsc::Receiver<join::Work>,
 ) {
     struct Clear(Arc<AtomicBool>);
     impl Drop for Clear {
@@ -125,6 +126,9 @@ pub(super) async fn serve(
     let mut register = true;
     let mut recover_everything = true;
     let mut pending = std::collections::BTreeSet::new();
+    let mut outgoing = tokio::task::JoinSet::new();
+    let mut outgoing_live =
+        std::collections::HashMap::<tokio::task::Id, Arc<authority::Lifetime>>::new();
     loop {
         if *stop.borrow() {
             break;
@@ -191,6 +195,7 @@ pub(super) async fn serve(
             changed = changes.changed() => {
                 if changed.is_err() { break; }
                 changes.borrow_and_update();
+                for lifetime in outgoing_live.values() { lifetime.cancel(); }
                 recover_everything = true; if listener.is_none() { register = true; }
             }
             retried = retries.changed() => {
@@ -208,11 +213,34 @@ pub(super) async fn serve(
             }
             _ = recovery.join_next(), if !recovery.is_empty() => {}
                 _ = sessions.drains.join_next(), if !sessions.drains.is_empty() => {}
+            work = joins.recv(), if outgoing.len() < 8 => {
+                let Some(work) = work else { break; };
+                let Some(state) = state.upgrade() else { break; };
+                let local = local.clone();
+                let lifetime = authority::Lifetime::new(); let held = lifetime.clone();
+                let task = outgoing.spawn(async move {
+                    let profile = work.profile; let operation = work.operation;
+                    let _ = join::execute(state, local, work, lifetime).await;
+                    (profile, operation)
+                });
+                outgoing_live.insert(task.id(), held);
+            }
+            ended = outgoing.join_next_with_id(), if !outgoing.is_empty() => {
+                match ended {
+                    Some(Ok((id, _))) => { outgoing_live.remove(&id); }
+                    Some(Err(error)) => { if let Some(lifetime) = outgoing_live.remove(&error.id()) { lifetime.cancel(); } }
+                    None => {}
+                }
+            }
         }
     }
     listening.store(false, Ordering::Release);
     drop(listener);
     sessions.cancel();
+    joins.close();
+    for lifetime in outgoing_live.values() {
+        lifetime.cancel();
+    }
     registrations.abort_all();
     // Recovery observes the same stop watch. Await its blocking snapshot
     // rather than detaching that job with an abort, then cancel any reply wait.
@@ -220,4 +248,10 @@ pub(super) async fn serve(
     while sessions.drains.join_next().await.is_some() {}
     while registrations.join_next().await.is_some() {}
     while recovery.join_next().await.is_some() {}
+    // Do not abort outgoing futures: each owns bounded awaited blocking turns
+    // that must finish before dispatcher shutdown. Cancellation fences effects.
+    while outgoing.join_next().await.is_some() {}
+    while let Ok(work) = joins.try_recv() {
+        drop(work);
+    }
 }

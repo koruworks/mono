@@ -315,6 +315,24 @@ impl SqliteWorkspace {
         now: &mut dyn FnMut() -> Result<i64>,
         recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
     ) -> Result<u64> {
+        self.commit_admission_fenced_governance(
+            batch,
+            expected,
+            expected_admission,
+            expires_at_ms,
+            now,
+            recheck_lifecycle,
+        )
+    }
+    pub(super) fn commit_admission_fenced_governance(
+        &mut self,
+        batch: &UpdateBatch,
+        expected: &loro::VersionVector,
+        expected_admission: &koru_store_core::admission::Coordinator,
+        expires_at_ms: Option<i64>,
+        now: &mut dyn FnMut() -> Result<i64>,
+        recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<u64> {
         self.commit_governance_checked(batch, expected, &mut |tx| {
             let receipt = activation(tx)?.ok_or_else(|| Error::bare(Code::Forbidden))?;
             if super::admission::fence(tx)?.as_ref()
@@ -332,7 +350,7 @@ impl SqliteWorkspace {
         })
     }
 
-    fn commit_governance_checked(
+    pub(super) fn commit_governance_checked(
         &mut self,
         batch: &UpdateBatch,
         expected: &loro::VersionVector,

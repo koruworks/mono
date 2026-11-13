@@ -791,6 +791,17 @@ pub trait Catalog {
     ) -> Result<Vec<crate::adoption::Job>> {
         Err(crate::admission::refused())
     }
+    /// One transaction publishes every route/root projection and the complete
+    /// exact adoption job. Generic phase transitions cannot publish Complete.
+    fn publish_adoption(
+        &mut self,
+        _expected: &crate::adoption::Job,
+        _complete: &crate::adoption::Job,
+        _publication: &crate::adoption::Publication,
+        _recheck: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::admission::refused())
+    }
 
     /// Disposable anti-entropy leaves. They are derived from authoritative
     /// document version vectors and may be replaced wholesale after a crash or
@@ -1245,6 +1256,24 @@ pub trait WorkspaceRepo {
             Ok(())
         }
     }
+    /// Original canonical proof, independently matched to signed genesis;
+    /// later snapshots are never used to reconstruct initial blob authority.
+    fn initial_attachment_cut(
+        &self,
+        _receipt: &crate::collaboration::ActivationReceipt,
+    ) -> Result<Vec<u8>> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    /// Detached, one committed read snapshot; expensive Loro/application audits
+    /// happen outside Store and publication guards, one resource at a time.
+    fn capture_bootstrap_cut(
+        &self,
+        _receipt: &crate::collaboration::ActivationReceipt,
+        _authority: &dyn crate::collaboration::Authority,
+        _extractor: &dyn crate::shared_blobs::ReferenceExtractor,
+    ) -> Result<crate::bootstrap::CapturedCut> {
+        Err(crate::Error::bare(crate::Code::SharedWorkspaceUnsupported))
+    }
     /// Typed internal shared-content effect; all guards and both version CASes
     /// belong to this same transaction. No generic UpdateBatch bypass.
     fn commit_shared_content(&mut self, _commit: &crate::scoped_content::Commit) -> Result<u64> {
@@ -1272,6 +1301,18 @@ pub trait WorkspaceRepo {
         _version: &[u8],
         _admission: &crate::admission::Coordinator,
         _recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        _publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    fn publish_bootstrap(
+        &mut self,
+        _genesis: crate::collaboration::FactId,
+        _governance: DocumentId,
+        _version: &[u8],
+        _admission: &crate::admission::Coordinator,
+        _resources: &[crate::bootstrap::ReadResource],
+        _recheck: &mut dyn FnMut() -> Result<()>,
         _publish: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         Err(crate::Error::bare(crate::Code::Forbidden))
@@ -1318,6 +1359,18 @@ pub trait WorkspaceRepo {
         _expires_at_ms: Option<i64>,
         _now: &mut dyn FnMut() -> Result<i64>,
         _recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<u64> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    /// Fresh authenticated member's own profile only; the service prepares the
+    /// signed candidate and exact pre-name cut. Shares the existing fenced
+    /// governance writer algorithm; no admission Grant/result transaction.
+    fn commit_member_profile(
+        &mut self,
+        _batch: &UpdateBatch,
+        _expected: &loro::VersionVector,
+        _admission: &crate::admission::Coordinator,
+        _recheck: &mut dyn FnMut() -> Result<()>,
     ) -> Result<u64> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }

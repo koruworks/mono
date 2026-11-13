@@ -79,6 +79,42 @@ pub(super) fn transition(
     next: &Job,
     effect: &mut dyn FnMut() -> Result<()>,
 ) -> Result<()> {
+    if matches!(next.phase, Phase::Complete { .. }) {
+        return Err(conflict());
+    }
+    transition_inner(connection, expected, next, None, effect)
+}
+
+pub(super) fn publish(
+    connection: &mut Connection,
+    expected: &Job,
+    complete: &Job,
+    publication: &koru_store_core::adoption::Publication,
+    recheck: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    if !matches!(expected.phase, Phase::Promoted { .. })
+        || !matches!(complete.phase, Phase::Complete { .. })
+        || publication.workspace().id != complete.intent.consent.workspace
+        || publication.workspace().owner != complete.intent.expected_profile
+    {
+        return Err(conflict());
+    }
+    transition_inner(
+        connection,
+        Some(expected),
+        complete,
+        Some(publication),
+        recheck,
+    )
+}
+
+fn transition_inner(
+    connection: &mut Connection,
+    expected: Option<&Job>,
+    next: &Job,
+    publication: Option<&koru_store_core::adoption::Publication>,
+    effect: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
     let value = next.canonical()?;
     match expected {
         None if next.revision == 0 && matches!(next.phase, Phase::Accepted) => {}
@@ -91,6 +127,9 @@ pub(super) fn transition(
     let intent = &next.intent;
     if intent.scope != root_catalog::local_user_scope(&tx)? {
         return Err(Error::bare(Code::Forbidden));
+    }
+    if profile_removal::read(&tx, intent.expected_profile)?.is_some() {
+        return Err(Error::bare(Code::ProfileBeingRemoved));
     }
     let persona: Option<(String, bool)> = tx
         .query_row(
@@ -137,9 +176,56 @@ pub(super) fn transition(
     if raw(&tx, &active)?.is_some_and(|owner| owner != key) {
         return Err(conflict());
     }
+    if matches!(
+        next.phase,
+        Phase::Retiring { .. } | Phase::Superseded { .. }
+    ) {
+        let occupied: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=?1) OR EXISTS(SELECT 1 FROM root_catalog_units WHERE unit_kind='workspace_catalog' AND subject_id=?1) OR EXISTS(SELECT 1 FROM root_catalog_overlays WHERE unit_kind='workspace_catalog' AND subject_id=?1)",
+            [intent.consent.workspace.to_storage()], |row| row.get(0)).map_err(sql_failed)?;
+        if occupied {
+            return Err(Error::bare(Code::WorkspaceExists));
+        }
+    }
     effect()?;
+    if let Some(publication) = publication {
+        let workspace = publication.workspace();
+        // Any retained root history/overlay blocks resurrection, even when a
+        // prior deletion/purge removed its ordinary listing. Never replace a
+        // foreign document route or infer ownership from storage shape.
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=?1) OR EXISTS(SELECT 1 FROM root_catalog_units WHERE unit_kind='workspace_catalog' AND subject_id=?1) OR EXISTS(SELECT 1 FROM root_catalog_overlays WHERE unit_kind='workspace_catalog' AND subject_id=?1)",
+            [workspace.id.to_storage()], |row| row.get(0)).map_err(sql_failed)?;
+        if exists {
+            return Err(Error::bare(Code::WorkspaceExists));
+        }
+        for document in publication.locations() {
+            let occupied: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM document_locations WHERE document_id=?1)",
+                    [document.to_storage()],
+                    |row| row.get(0),
+                )
+                .map_err(sql_failed)?;
+            if occupied {
+                return Err(conflict());
+            }
+        }
+        root_catalog::commit_root_catalog_unit(&tx, intent.scope, publication.unit())?;
+        write_workspace_projection(&tx, workspace)?;
+        for document in publication.locations() {
+            tx.execute(
+                "INSERT INTO document_locations(document_id,workspace_id) VALUES(?1,?2)",
+                params![document.to_storage(), workspace.id.to_storage()],
+            )
+            .map_err(sql_failed)?;
+        }
+    }
     tx.execute("INSERT INTO store_state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(sql_failed)?;
-    if matches!(next.phase, Phase::Cancelled | Phase::Closed { .. }) {
+    if matches!(
+        next.phase,
+        Phase::Cancelled | Phase::Closed { .. } | Phase::Superseded { .. }
+    ) {
         tx.execute(
             "DELETE FROM store_state WHERE key=?1 AND value=?2",
             params![active, key],

@@ -38,6 +38,7 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
 use crate::http::Discovery;
+pub mod presence;
 
 /// Leave room for the protocol header, room id and varints beneath Loro's
 /// 256 KiB encoded-message ceiling. The update itself is split; the WebSocket

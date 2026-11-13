@@ -10,8 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod capture;
 #[cfg(test)]
 mod tests;
+pub use capture::{LocalSelection, ViewDisposition};
 
 const LIFETIME: Duration = Duration::from_secs(15);
 

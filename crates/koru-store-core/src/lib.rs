@@ -48,6 +48,7 @@
 
 pub mod admission;
 pub mod adoption;
+pub mod bootstrap;
 pub mod bundle;
 pub mod collaboration;
 pub mod collaborator_live;

@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::PresenceScope;
+use crate::{Workspace, shared::SharedState, store::presence::ReplicaLease};
+use koru_core::{DocumentId, NodeId, WorkspaceDoc};
+use koru_store_core::presence::{MAX_BLOCKS, PresenceV1, TextEndpoint};
+use koru_store_core::{DocumentId as StoreDocumentId, WorkspaceId as StoreWorkspaceId};
+
+#[cfg(test)]
+mod tests;
+
+/// View intent is separate from document read-only/write permission. A Viewer
+/// may publish accepted locations; a private recovery view may never do so,
+/// even when its bytes happen to equal the accepted base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewDisposition {
+    AcceptedDocument,
+    PrivateRecovery,
+    Unsupported,
+}
+
+pub enum LocalSelection {
+    Text {
+        anchor: (NodeId, usize),
+        focus: (NodeId, usize),
+    },
+    Blocks {
+        nodes: Vec<NodeId>,
+        focus: Option<NodeId>,
+    },
+    Unavailable,
+}
+
+#[derive(Clone)]
+pub(super) struct CapturedLocation {
+    pub(super) scope: PresenceScope,
+    pub(super) payload: PresenceV1,
+    pub(super) lease: ReplicaLease,
+}
+impl CapturedLocation {
+    pub(super) fn is_current(&self) -> bool {
+        self.lease.is_current_for(
+            StoreWorkspaceId::from_uuid(self.scope.workspace),
+            StoreDocumentId::from_uuid(self.scope.document),
+        )
+    }
+}
+
+impl Workspace {
+    /// Resolve the actual retained document/page owner. There is no fallback
+    /// to the window's selected workspace and this grants no transport read.
+    pub fn presence_scope_for_document(&self, document: DocumentId) -> Option<PresenceScope> {
+        let session = self
+            .doc_sessions
+            .get(&document)
+            .or_else(|| self.pages.session(document))?;
+        let shared = self.shared_in(koru_core::WorkspaceId::from_uuid(
+            session.workspace().as_uuid(),
+        ))?;
+        if !matches!(shared.state, SharedState::Writable | SharedState::ReadOnly) {
+            return None;
+        }
+        Some(PresenceScope {
+            workspace: session.workspace().as_uuid(),
+            document: session.document().as_uuid(),
+        })
+    }
+
+    /// Provenance capture only. The window controller additionally requires
+    /// its current, positive typed allocation before queuing this payload.
+    pub(super) fn capture_presence_location(
+        &self,
+        actual: &WorkspaceDoc,
+        disposition: ViewDisposition,
+        selection: LocalSelection,
+    ) -> Option<CapturedLocation> {
+        if disposition != ViewDisposition::AcceptedDocument {
+            return None;
+        }
+        let document = actual.own_document_id()?;
+        let session = self
+            .doc_sessions
+            .get(&document)
+            .or_else(|| self.pages.session(document))?;
+        let accepted = session.accepted_replica(actual)?;
+        let doc = accepted.document();
+        let endpoint = |(node, byte)| {
+            let position = doc.capture_existing_text_position(node, byte).ok()?;
+            TextEndpoint::new(node.as_uuid(), &position.encoded_cursor()).ok()
+        };
+        let payload = match selection {
+            LocalSelection::Text { anchor, focus } => PresenceV1::Text {
+                anchor: endpoint(anchor)?,
+                focus: endpoint(focus)?,
+            },
+            LocalSelection::Blocks { mut nodes, focus } => {
+                if nodes.len() > MAX_BLOCKS {
+                    PresenceV1::SelectionUnavailable
+                } else {
+                    if nodes
+                        .iter()
+                        .chain(focus.iter())
+                        .any(|node| doc.kind_of(*node).is_none())
+                    {
+                        return None;
+                    }
+                    nodes.sort_unstable();
+                    nodes.dedup();
+                    if nodes.is_empty() && focus.is_none() {
+                        PresenceV1::OnlineOnly
+                    } else {
+                        PresenceV1::Blocks {
+                            nodes: nodes.into_iter().map(|n| n.as_uuid()).collect(),
+                            focus: focus.map(|n| n.as_uuid()),
+                        }
+                    }
+                }
+            }
+            LocalSelection::Unavailable => PresenceV1::SelectionUnavailable,
+        };
+        Some(CapturedLocation {
+            scope: PresenceScope {
+                workspace: session.workspace().as_uuid(),
+                document: session.document().as_uuid(),
+            },
+            payload,
+            lease: accepted.lease(),
+        })
+    }
+}

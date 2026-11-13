@@ -112,7 +112,7 @@ pub const EVENTS_READ_SCOPE: &str = "events.read";
 pub use koru_store_client::InvitationDraft;
 pub use koru_store_client::states_authoritative_denial;
 pub use koru_store_client::{
-    AcceptWorkspaceJoin, InvitationCodeText, JoinDraft, PreviewWorkspaceJoin,
+    AcceptWorkspaceJoin, InvitationCodeText, JoinDraft, LocalJoinResume, PreviewWorkspaceJoin,
     SupersedeWorkspaceJoin, WorkspaceAdoptionId, WorkspaceJoinConsent, WorkspaceJoinPage,
     WorkspaceJoinPreview, WorkspaceJoinProblem, WorkspaceJoinProgress, WorkspaceJoinQuery,
     WorkspaceJoinState, WorkspaceJoinStatus, WorkspaceJoinStep,

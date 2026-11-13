@@ -46,6 +46,7 @@ use koru_store_core::profile_units::binding::BindingReference;
 use koru_store_core::{Code, Error, Timestamp, WorkspaceId};
 
 use crate::state::AppState;
+mod adoption;
 
 /// What a signature is for. Each has exactly one signing input:
 /// `SignedGenesis::signing_bytes`, `SignedFact::signing_bytes`, and the
