@@ -22,8 +22,8 @@
 //! 3. verifies the signature with the installed authority before handing it
 //!    out, and for a claim proof checks the actor is still current.
 //!
-//! **A signature must not leave this Store before the commit that uses it
-//! has succeeded.** Nothing here commits. The commit re-checks authority
+//! **A fact signature never leaves this Store before its commit succeeds.**
+//! `sign_and_commit_fact` and `sign_and_commit_grant` own both steps. The commit re-checks authority
 //! inside the fence with evidence read again (the activation path reads the
 //! seal and placement again; `apply_governance_fact` and
 //! `apply_governance_grant` verify the unit and replay the projection),
@@ -43,7 +43,7 @@ use koru_store_core::collaboration::{
     Actor, Authority, FactBody, GenesisBody, SignedFact, SignedGenesis,
 };
 use koru_store_core::profile_units::binding::BindingReference;
-use koru_store_core::{Code, Error, WorkspaceId};
+use koru_store_core::{Code, Error, Timestamp, WorkspaceId};
 
 use crate::state::AppState;
 
@@ -190,29 +190,30 @@ impl AppState {
     /// in its causal past, the actor's binding its generation's pin), the
     /// write watermark is not reached, and the membership model applies it —
     /// everything `apply_governance_fact` checks except the signature only the
-    /// device can make. Nothing is written. Commit the result with
-    /// `apply_governance_fact`, which checks it all again, signature included,
-    /// and re-checks authority inside the fence; the signature must not leave
-    /// the Store before that commit succeeds. A governance format 3 Grant
-    /// goes through [`Self::sign_grant`] instead.
-    pub async fn sign_fact(&self, body: FactBody) -> Result<SignedFact, SigningError> {
-        self.sign_checked_fact(body, None).await
+    /// device can make. After signing, commit rechecks everything, including
+    /// current authority inside its fence. A failed commit returns only the
+    /// error, never a transferable signed artifact. A format 3 Grant uses
+    /// [`Self::sign_and_commit_grant`].
+    pub async fn sign_and_commit_fact(&self, body: FactBody) -> Result<SignedFact, SigningError> {
+        self.sign_and_commit_checked_fact(body, None).await
     }
 
-    /// [`Self::sign_fact`] for a governance format 3 Grant: `reference` is
+    /// [`Self::sign_and_commit_fact`] for a governance format 3 Grant: `reference` is
     /// the admitted member's binding reference, the one the Grant's `pin`
     /// names, which the Store checks with the candidate (a zero-edge origin
-    /// for the Profile the Grant admits). Commit the result with
-    /// `apply_governance_grant` and the same reference.
-    pub async fn sign_grant(
+    /// for the Profile the Grant admits). Commits with that same reference
+    /// before returning any signed bytes. Invitation redemption must instead
+    /// commit its Grant with its result and outbox in the admission transaction.
+    pub async fn sign_and_commit_grant(
         &self,
         body: FactBody,
         reference: &BindingReference,
     ) -> Result<SignedFact, SigningError> {
-        self.sign_checked_fact(body, Some(reference)).await
+        self.sign_and_commit_checked_fact(body, Some(reference))
+            .await
     }
 
-    async fn sign_checked_fact(
+    async fn sign_and_commit_checked_fact(
         &self,
         body: FactBody,
         reference: Option<&BindingReference>,
@@ -233,7 +234,22 @@ impl AppState {
             &message,
         )
         .await?;
-        Ok(SignedFact { body, signature })
+        let fact = SignedFact { body, signature };
+        // No mutex or authority permit crosses the Agent wait above. The
+        // signature stays private until the Store's final recheck and commit.
+        let mut store = self.locked_store()?;
+        match reference {
+            Some(reference) => store.apply_governance_grant(
+                &fact,
+                reference,
+                prepared.authority.as_ref(),
+                Timestamp::now(),
+            )?,
+            None => {
+                store.apply_governance_fact(&fact, prepared.authority.as_ref(), Timestamp::now())?
+            }
+        };
+        Ok(fact)
     }
 
     /// This device's claim proof: its signature that `actor` claims
