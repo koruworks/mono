@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use std::sync::{atomic::AtomicUsize, mpsc};
+
+fn blocked_worker(wake: Arc<dyn Fn() + Send + Sync>) -> (Worker, mpsc::Sender<()>) {
+    let shared = Arc::new(Shared {
+        commands: Mutex::new(Commands::default()),
+        signal: Condvar::new(),
+        output: Mutex::new(Batch::default()),
+        abort: Mutex::new(None),
+        stop: AtomicBool::new(false),
+        stopped: AtomicBool::new(false),
+        ui_retry: AtomicBool::new(false),
+        wake,
+    });
+    let (release, wait) = mpsc::channel();
+    let completion = std::thread::spawn(move || {
+        let _ = wait.recv();
+    });
+    (Worker { shared, completion }, release)
+}
+
+fn scope() -> PresenceScope {
+    PresenceScope {
+        workspace: PresenceId::new_v4(),
+        document: PresenceId::new_v4(),
+    }
+}
+
+#[test]
+fn contention_then_empty_wake_flushes_deferred_demand() {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counter = wakes.clone();
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let (worker, release) = blocked_worker(wake.clone());
+    let shared = worker.shared.clone();
+    let mut owner = WindowPresence::new(PresenceId::new_v4(), wake);
+    owner.worker = Some(worker);
+    let requested = scope();
+    owner.desired.insert(requested);
+    owner.desired_dirty = true;
+    let held = shared.commands.lock().unwrap();
+    owner.flush();
+    assert!(owner.desired_dirty);
+    drop(held);
+    shared.take().unwrap();
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    assert!(!owner.poll()); // No delivery or reset accompanied this wake.
+    assert!(!owner.desired_dirty);
+    assert!(shared.commands.lock().unwrap().desired.contains(&requested));
+    release.send(()).unwrap();
+}
+
+#[test]
+fn repeated_attach_reuses_owner_and_replacement_waits_for_discovery_completion() {
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let id = PresenceId::new_v4();
+    let mut slot = None;
+    WindowPresence::attach(&mut slot, id, wake.clone());
+    let first = slot.as_ref().unwrap().witness();
+    let (worker, release) = blocked_worker(wake.clone());
+    let shared = worker.shared.clone();
+    slot.as_mut().unwrap().worker = Some(worker);
+    WindowPresence::attach(&mut slot, id, wake.clone());
+    assert!(first.same_owner(&slot.as_ref().unwrap().witness()));
+    for _ in 0..8 {
+        WindowPresence::attach(&mut slot, PresenceId::new_v4(), wake.clone());
+        let next = slot.as_ref().unwrap();
+        assert!(!first.is_current());
+        assert!(Arc::ptr_eq(&next.worker.as_ref().unwrap().shared, &shared));
+        assert!(next.worker.as_ref().unwrap().stopping());
+        assert!(!next.worker.as_ref().unwrap().stopped());
+        assert!(next.maintenance_deadline().is_some());
+    }
+    release.send(()).unwrap();
+    // Wait on this test-owned thread, never from the production UI path.
+    let worker = slot.as_mut().unwrap().worker.take().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !worker.completion.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "test-owned predecessor did not finish"
+        );
+        std::thread::yield_now();
+    }
+    slot.as_mut().unwrap().worker = Some(worker);
+    assert!(slot.as_mut().unwrap().poll());
+    assert!(slot.as_ref().unwrap().worker.is_none());
+}
+
+#[test]
+fn room_refusal_isolated_and_transient_backoff_survives_reconnect() {
+    let now = Instant::now();
+    let denied = scope();
+    let valid = scope();
+    let transient = scope();
+    let mut refusals = Refusals::default();
+    refusals.refused(denied, true, now);
+    assert!(!refusals.may_join(&denied, now + Duration::from_secs(100)));
+    assert!(refusals.may_join(&valid, now));
+    refusals.refused(transient, false, now);
+    assert!(!refusals.may_join(&transient, now));
+    assert!(refusals.may_join(&transient, now + Duration::from_secs(1)));
+    refusals.refused(transient, false, now + Duration::from_secs(1));
+    assert!(!refusals.may_join(&transient, now + Duration::from_secs(2)));
+    refusals.demand(&HashSet::from([valid, transient]), HashSet::new());
+    assert!(refusals.may_join(&denied, now)); // A real demand removal resets it.
+}
+
+#[test]
+fn coalesced_remove_readd_resets_only_reentered_room_refusal() {
+    let (worker, release) = blocked_worker(Arc::new(|| {}));
+    let first = scope();
+    let unrelated = scope();
+    let desired = HashSet::from([first, unrelated]);
+    let mut pending = HashMap::new();
+    let mut reentered = HashSet::from([first]);
+    assert!(worker.submit(Some(&desired), &mut pending, &mut reentered));
+    assert!(reentered.is_empty());
+    let (desired, _, reentered) = worker.shared.take().unwrap();
+    assert_eq!(reentered, HashSet::from([first]));
+    let now = Instant::now();
+    let mut refusals = Refusals::default();
+    refusals.refused(first, true, now);
+    refusals.refused(unrelated, true, now);
+    refusals.demand(&desired, reentered);
+    assert!(refusals.may_join(&first, now));
+    assert!(!refusals.may_join(&unrelated, now));
+    release.send(()).unwrap();
+}
+
+#[test]
+fn ambiguous_authority_or_missing_seed_refusal_can_later_join() {
+    use koru_store_core::Code;
+    use loro_protocol::protocol::JoinErrorCode;
+    let target = scope();
+    let now = Instant::now();
+    let mut refusals = Refusals::default();
+    for code in [Code::Forbidden, Code::ReadOnly, Code::DocumentNotFound] {
+        let terminal = terminal_refusal(JoinErrorCode::AppError, Some(code.as_str()));
+        assert!(!terminal);
+        refusals.refused(target, terminal, now);
+    }
+    assert!(!terminal_refusal(JoinErrorCode::AuthFailed, None));
+    assert!(terminal_refusal(
+        JoinErrorCode::AppError,
+        Some(Code::InvalidRequest.as_str())
+    ));
+    assert!(!refusals.may_join(&target, now));
+    assert!(refusals.may_join(&target, now + Duration::from_secs(16)));
+    refusals.accepted(&target); // Same successful-Joined transition as worker.
+    assert!(refusals.may_join(&target, now));
+    refusals.refused(target, false, now);
+    assert!(refusals.may_join(&target, now + Duration::from_secs(1)));
+}

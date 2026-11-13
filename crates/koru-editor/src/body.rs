@@ -17,6 +17,7 @@
 //! it for the length of the call.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use koru_core::Kind;
 use koru_core::NodeId;
@@ -55,6 +56,9 @@ fn note_unfinished_children(ws: &WorkspaceDoc, row: &mut Paragraph) {
 /// `TaskOutline`. It does not own the document.
 #[derive(Default)]
 pub struct Body {
+    /// Immutable lookup produced by the existing structural row walk. Presence
+    /// snapshots share it; remote motion never scans the document's rows.
+    pub(crate) presence_rows: Rc<HashMap<NodeId, usize>>,
     pub(crate) layout_clock: crate::layout_readiness::Clock,
     pub(crate) layout_band_settled: bool,
     pub rows: Vec<Paragraph>,
@@ -371,6 +375,7 @@ impl Body {
         self.callout_boxes.clear();
         self.list_blocks.clear();
         let mut reread = 0usize;
+        let mut presence_rows = HashMap::new();
 
         // The title is the root's own text, and `walk_under` starts at its
         // children — so it is prepended here rather than falling out of the
@@ -404,6 +409,7 @@ impl Body {
             row.wear_title_chips();
             note_unfinished_children(ws, &mut row);
             row.bind_layout_clock(&self.layout_clock);
+            presence_rows.insert(row.id, self.rows.len());
             self.rows.push(row);
         }
 
@@ -586,6 +592,7 @@ impl Body {
                     && row.callout == callout
             }) {
                 row.bind_layout_clock(&self.layout_clock);
+                presence_rows.insert(row.id, self.rows.len());
                 self.rows.push(row);
                 continue;
             }
@@ -600,12 +607,14 @@ impl Body {
             row.callout = callout;
             note_unfinished_children(ws, &mut row);
             row.bind_layout_clock(&self.layout_clock);
+            presence_rows.insert(row.id, self.rows.len());
             self.rows.push(row);
         }
         // A box the walk ended inside closes at the last row.
         while !callout_stack.is_empty() {
             self.close_callout_box(&mut callout_stack);
         }
+        self.presence_rows = Rc::new(presence_rows);
 
         // Keep the caret on the same node where possible; the row it lives on
         // may have moved, been indented, or been hidden.

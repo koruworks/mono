@@ -50,6 +50,8 @@ pub mod first_share;
 pub(crate) mod foreign_governance;
 pub mod invitations;
 pub mod local_authority;
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) mod native_blob_fixture;
 pub mod workspace_admission;
 
 #[cfg(test)]

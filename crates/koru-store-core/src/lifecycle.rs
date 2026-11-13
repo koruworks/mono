@@ -242,6 +242,20 @@ pub fn checksum(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+/// The same addressed checksum over bounded pieces. This state has no wire or
+/// storage representation and grants no acceptance/authority on its own.
+#[derive(Default)]
+pub struct Checksum(blake3::Hasher);
+
+impl Checksum {
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+    pub fn finish(self) -> String {
+        self.0.finalize().to_hex().to_string()
+    }
+}
+
 pub(crate) fn validate_cloud_import(doc: &LoroDoc, bytes: &[u8]) -> Result<()> {
     let staged = doc.fork();
     staged

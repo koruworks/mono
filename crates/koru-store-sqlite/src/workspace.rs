@@ -313,6 +313,12 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[],
         sql: include_str!("../migrations/032_workspace_local_pending_branches.sql"),
     },
+    Migration {
+        to: 19,
+        name: "033_workspace_collaborator_origin_migration.sql",
+        columns: &[],
+        sql: include_str!("../migrations/033_workspace_collaborator_origin_migration.sql"),
+    },
 ];
 
 mod admission;

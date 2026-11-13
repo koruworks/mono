@@ -1172,7 +1172,19 @@ impl StoreSession {
                 // **A refused join is final.** `Unauthenticated` or
                 // `DocumentNotFound` will be refused identically forever, so
                 // retrying is this session's old swallow with extra steps.
-                Event::JoinRefused { message, .. } => {
+                Event::JoinRefused {
+                    room,
+                    code,
+                    app_code,
+                    message,
+                } => {
+                    koru_api_client::sync_debug!(
+                        "at_millis={} direction=store_to_local stage=join_refused room={} code={:?} app_code={}",
+                        sync_wall_time_millis(),
+                        room,
+                        code,
+                        app_code.as_deref().unwrap_or("-"),
+                    );
                     self.stopped.get_or_insert_with(|| message.clone());
                     failed = failed.or(Some(koru_store_core::errors::Error::new(
                         koru_store_core::errors::Code::Unauthenticated,

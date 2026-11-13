@@ -1,0 +1,3 @@
+-- Collaborator delivery extends the closed shared_content_v1 journal codec.
+-- The owning migration transaction stamps user_version 19 so older readers
+-- refuse before replay or writing. No structure, rows or content change.
