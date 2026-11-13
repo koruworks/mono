@@ -428,7 +428,7 @@ impl StoreSession {
     /// A system-session test room over the same fake link as the StoreSession
     /// bookkeeping tests. Kept here so the fake transport remains private to
     /// the store module while the injected system opener can exercise it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn for_system_test(
         workspace: StoreWorkspaceId,
         document: StoreDocumentId,

@@ -251,5 +251,5 @@ pub use thread::ThreadLink;
 mod candidate;
 pub(super) use candidate::Candidate;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod fake;

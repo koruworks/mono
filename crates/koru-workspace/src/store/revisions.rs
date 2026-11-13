@@ -62,6 +62,9 @@ use serde::{Deserialize, Serialize};
 
 pub mod shared;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod memory;
+
 /// The updates file inside a revision directory.
 pub const UPDATES: &str = "updates.loro";
 /// The extension of a blob copy inside a revision directory: `<hash>.blob`.

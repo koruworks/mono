@@ -169,6 +169,7 @@ rtf-parser = { version = "0.4", default-features = false }
 pulldown-cmark.workspace = true
 
 [dev-dependencies]
+koru-workspace = { path = "../koru-workspace", features = ["test-support"] }
 # Every surface on by default in tests; `koru_features::testing::with` opts
 # one test into the simplified product.
 koru-features = { path = "../koru-features", features = ["testing"] }
