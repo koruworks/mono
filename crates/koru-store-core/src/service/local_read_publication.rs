@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use crate::collaboration::{Actor, Authority, ResourceKind};
+use crate::local_read_publication::{CatalogObservation, RepositoryReadBasis, SharedReadBasis};
+use std::sync::{Arc, Mutex};
+
+/// An original successful room read, shared across subscribers at the same
+/// resource/basis. This value has no wire representation and grants no writes.
+#[derive(Clone)]
+pub struct LocalReadPublication(Arc<ReadBasis>);
+
+pub(super) struct ReadBasis {
+    repository: RepositoryReadBasis,
+    actor: Option<Actor>,
+    placement: ProfileId,
+    member: Option<Arc<dyn crate::shared_local::LocalMember>>,
+    authority: Option<Arc<dyn Authority + Send + Sync>>,
+    epoch: u64,
+    catalog: Vec<u8>,
+    state: Mutex<ReadState>,
+}
+
+struct ReadState {
+    observation: CatalogObservation,
+    retired: bool,
+}
+
+fn stale() -> Error {
+    Error::bare(Code::IdempotencyConflict)
+}
+
+impl LocalReadPublication {
+    pub fn workspace(&self) -> WorkspaceId {
+        self.0.repository.workspace
+    }
+}
+
+impl<C: Catalog, B: Backend> Store<C, B> {
+    /// Capture BEFORE deriving the Join response's bytes, under the same
+    /// Store turn. A later admission must never relabel already queued bytes.
+    /// No caller-supplied Actor or authority basis is accepted.
+    pub fn prepare_local_read_publication(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<LocalReadPublication> {
+        let before = self.catalog.local_read_observation()?;
+        let admitted = self.ensure_member_open(workspace, shared_local::Access::Read)?;
+        let placement = self.catalog.workspace(workspace)?.ok_or_else(stale)?.owner;
+        let repo = &self.open[&workspace].repo;
+        let shared = match &admitted {
+            None => None,
+            Some(admitted) => {
+                let receipt = repo.shared_activation()?.ok_or_else(stale)?;
+                let governance = receipt.genesis.body.governance;
+                let descriptor = repo.resource_descriptor(document)?.ok_or_else(stale)?;
+                if descriptor.workspace != workspace
+                    || descriptor.resource != document
+                    || descriptor.genesis != admitted.genesis
+                    || descriptor.format != 1
+                    || !matches!(
+                        descriptor.kind,
+                        ResourceKind::Content | ResourceKind::Manifest
+                    )
+                {
+                    return Err(Error::bare(Code::Forbidden));
+                }
+                let governance_version =
+                    repo.document(governance)?.ok_or_else(stale)?.version_vector;
+                let version = if governance_version.is_empty() {
+                    loro::VersionVector::default()
+                } else {
+                    loro::VersionVector::decode(&governance_version).map_err(|_| stale())?
+                };
+                if version != admitted.governance_version {
+                    return Err(stale());
+                }
+                Some(SharedReadBasis {
+                    genesis: admitted.genesis,
+                    governance,
+                    governance_version,
+                    descriptor,
+                })
+            }
+        };
+        let repository = RepositoryReadBasis {
+            workspace,
+            document,
+            shared,
+        };
+        let (observation, catalog) = self.catalog.local_read_basis(workspace, document)?;
+        if observation != before {
+            return Err(stale());
+        }
+        let actor = admitted.as_ref().map(|admitted| admitted.actor.clone());
+        let key = (workspace, document);
+        if let Some(old) = self
+            .local_read_permits
+            .get(&key)
+            .and_then(std::sync::Weak::upgrade)
+        {
+            let mut state = old.state.lock().map_err(|_| stale())?;
+            if !state.retired
+                && old.repository == repository
+                && old.epoch == self.local_epoch
+                && old.actor == actor
+                && old.catalog == catalog
+                && state.observation.incarnation == observation.incarnation
+            {
+                state.observation = observation;
+                drop(state);
+                return Ok(LocalReadPublication(old));
+            }
+        }
+        // Only live permits own snapshots. Weak cache entries disappear on
+        // the next Join; it is not a history or timer-driven document walk.
+        self.local_read_permits
+            .retain(|_, permit| permit.strong_count() != 0);
+        let basis = Arc::new(ReadBasis {
+            repository,
+            actor,
+            placement,
+            member: admitted
+                .as_ref()
+                .and_then(|_| self.local_access.as_ref().map(|local| local.member.clone())),
+            authority: admitted.map(|admitted| admitted.authority),
+            epoch: self.local_epoch,
+            catalog,
+            state: Mutex::new(ReadState {
+                observation,
+                retired: false,
+            }),
+        });
+        self.local_read_permits.insert(key, Arc::downgrade(&basis));
+        Ok(LocalReadPublication(basis))
+    }
+
+    /// Worker-only refresh of the ORIGINAL basis, coalesced through its shared
+    /// state. It does not project governance, import bytes or issue a new permit.
+    pub fn refresh_local_read_publication(&mut self, permit: &LocalReadPublication) -> Result<()> {
+        let basis = &permit.0;
+        let mut state = basis.state.lock().map_err(|_| stale())?;
+        if state.retired || basis.epoch != self.local_epoch {
+            return Err(stale());
+        }
+        let current = self.catalog.local_read_observation()?;
+        if current == state.observation {
+            return Ok(());
+        }
+        let (observation, catalog) = self
+            .catalog
+            .local_read_basis(basis.repository.workspace, basis.repository.document)?;
+        if observation.incarnation != state.observation.incarnation || catalog != basis.catalog {
+            state.retired = true;
+            return Err(stale());
+        }
+        state.observation = observation;
+        Ok(())
+    }
+
+    /// Final synchronous admission to ONE already-ready writer slot. Any
+    /// flush/network wait must happen after this returns and all guards drop.
+    pub fn publish_local_read_frame(
+        &mut self,
+        permit: &LocalReadPublication,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let basis = &permit.0;
+        let state = basis.state.lock().map_err(|_| stale())?;
+        if state.retired || basis.epoch != self.local_epoch {
+            return Err(stale());
+        }
+        let workspace = basis.repository.workspace;
+        let catalog = &mut self.catalog;
+        let repo = &mut self.open.get_mut(&workspace).ok_or_else(stale)?.repo;
+        let mut effect = || {
+            repo.publish_local_read(&basis.repository, &mut || {
+                catalog.publish_local_read(state.observation, publish)
+            })
+        };
+        match (&basis.actor, &basis.authority) {
+            (None, None) => effect(),
+            (Some(actor), Some(authority)) => authority.with_current(workspace, actor, &mut || {
+                authority.check_current(workspace, actor)?;
+                if basis
+                    .member
+                    .as_ref()
+                    .ok_or_else(stale)?
+                    .acting(workspace, basis.placement)?
+                    != *actor
+                {
+                    return Err(stale());
+                }
+                effect()
+            }),
+            _ => Err(stale()),
+        }
+    }
+}

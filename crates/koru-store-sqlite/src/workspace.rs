@@ -319,6 +319,7 @@ mod admission;
 mod collaboration;
 mod creation;
 mod local_pending;
+mod read_publication;
 mod scoped_content;
 mod shared_blobs;
 pub(crate) mod shared_local;
@@ -466,6 +467,13 @@ impl SqliteWorkspace {
 }
 
 impl WorkspaceRepo for SqliteWorkspace {
+    fn publish_local_read(
+        &mut self,
+        basis: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        read_publication::publish(&mut self.connection, basis, publish)
+    }
     fn prepare_creation(
         &mut self,
         preparation: &koru_store_core::creation::Preparation,

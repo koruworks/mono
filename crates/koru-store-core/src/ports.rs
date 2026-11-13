@@ -301,6 +301,29 @@ pub struct SyncStateEvent {
 /// this is the only thing opened at startup, and opening anything else is a
 /// response to a request.
 pub trait Catalog {
+    /// Process-local read-publication continuity. A changed observation is
+    /// only a request to compare the original basis, never a new admission.
+    fn local_read_observation(&self) -> Result<crate::local_read_publication::CatalogObservation> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    /// Worker-only exact catalog basis; implementations must return one
+    /// consistent snapshot and its observation, without changing any rows.
+    fn local_read_basis(
+        &mut self,
+        _workspace: WorkspaceId,
+        _document: DocumentId,
+    ) -> Result<(crate::local_read_publication::CatalogObservation, Vec<u8>)> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    /// Last reservation in lock order: authority -> workspace -> catalog.
+    /// Callback is synchronous publication to one already-ready writer slot.
+    fn publish_local_read(
+        &mut self,
+        _expected: crate::local_read_publication::CatalogObservation,
+        _publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
     /// Trusted local admission journal. Defaults refuse; these ports never
     /// accept bearer tokens or imply that a resource committed membership.
     fn admission_coordinator(
@@ -1159,6 +1182,16 @@ pub struct SeededDocument {
 
 /// One workspace's Loro state.
 pub trait WorkspaceRepo {
+    /// Compare the original read authority under the workspace writer, then
+    /// reserve the catalog and synchronously publish one frame. No await or
+    /// Store reentry is permitted inside the callback.
+    fn publish_local_read(
+        &mut self,
+        _basis: &crate::local_read_publication::RepositoryReadBasis,
+        _publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
     /// Atomically plant the private manifest and its exact local creation seal,
     /// or recognize the already committed same request. No expiry, rewriting,
     /// migration backfill or cleanup of unknown/pre-existing bytes is allowed.
