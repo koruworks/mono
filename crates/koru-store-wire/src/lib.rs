@@ -660,36 +660,6 @@ impl<'de> Deserialize<'de> for MemberRole {
     }
 }
 
-/// A member's role in a shared workspace, as the wire spells it.
-///
-/// **Read leniently**: a role this build has not heard of reads as
-/// [`MemberRole::Unknown`] rather than failing the answer it is part of. The
-/// Store never states `Unknown`; a client treats it as read-only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum MemberRole {
-    Owner,
-    Admin,
-    Editor,
-    Viewer,
-    /// A role a later Store states and this build does not know.
-    #[schemars(skip)]
-    Unknown,
-}
-
-impl<'de> Deserialize<'de> for MemberRole {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let token = String::deserialize(deserializer)?;
-        Ok(match token.as_str() {
-            "owner" => Self::Owner,
-            "admin" => Self::Admin,
-            "editor" => Self::Editor,
-            "viewer" => Self::Viewer,
-            _ => Self::Unknown,
-        })
-    }
-}
-
 // ------------------------------------------------------------------- history
 
 /// `POST /v1/workspaces/{workspace}/documents/{document}/history`.
