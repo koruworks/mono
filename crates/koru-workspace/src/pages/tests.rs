@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The registry without a store: what exists before anything is written,
-//! what the first write leaves on disk, what a failed registration keeps,
-//! and what a restart finds. The store's half — the seed, the join, the
-//! release on acknowledgement — needs a store and is acceptance-tested.
+//! what the first write preserves, what an explicit registration refusal keeps,
+//! and what a restart finds. Every filesystem operation uses the memory model;
+//! native Store durability remains a separate acceptance gate.
 
 use std::time::{Duration, Instant};
 
@@ -11,15 +11,24 @@ use koru_core::ids::{ListId, PageKey, WorkspaceId};
 use koru_core::schema::{WorkspaceDoc, genesis_root_id, genesis_seed_id};
 
 use super::*;
-use crate::store::revisions::{DiskFs, discover};
+use crate::store::revisions::{RevisionFs, discover};
 
-/// A workspace that believes it is open on a store at `root`, with no store
-/// there: a registration fails at once, which is the branch these tests are
-/// about.
-fn workspace_at(root: &std::path::Path, id: WorkspaceId) -> Workspace {
+pub(crate) mod memory;
+use memory::Root;
+
+/// Every save goes to memory; registration has an explicit chosen refusal.
+/// Neither a real Store nor its absence can change these assertions.
+fn workspace_at(root: &Root, id: WorkspaceId) -> Workspace {
     let mut ws = Workspace::new(WorkspaceDoc::create(id, "test").unwrap());
     ws.current = Some(id);
-    ws.store = Some(("test".to_owned(), Some(root.to_path_buf())));
+    ws.store = Some(("test".to_owned(), Some(root.path().to_path_buf())));
+    ws.set_revision_fs_factory(root.factory()).unwrap();
+    ws.system_store_for_tests = Some(std::sync::Arc::new(
+        crate::system::tests::FakeStore::new([]),
+    ));
+    ws.pages.registration_for_tests = Some(std::sync::Arc::new(|| {
+        Err("the fixture refused this registration".into())
+    }));
     ws
 }
 
@@ -42,9 +51,9 @@ fn settle(ws: &mut Workspace, document: DocumentId) -> PagePhase {
 /// on disk, no generation recorded.
 #[test]
 fn an_empty_page_is_a_genesis_document_parked_under_its_derived_id_and_nothing_else() {
-    let root = tempfile::tempdir().unwrap();
+    let root = Root::new();
     let id = WorkspaceId::new();
-    let mut ws = workspace_at(root.path(), id);
+    let mut ws = workspace_at(&root, id);
     let page = PageKey::List(ListId::new());
 
     let state = ws.ensure_page(page).expect("a page in an open workspace");
@@ -61,7 +70,10 @@ fn an_empty_page_is_a_genesis_document_parked_under_its_derived_id_and_nothing_e
     ws.buffer_pages_now();
     ws.tick_pages();
     assert_eq!(ws.pages.phase(state.document), Some(PagePhase::Empty));
-    assert!(!root.path().join("outbox").exists(), "nothing on disk");
+    assert!(
+        !root.exists(&root.path().join("outbox")),
+        "nothing persisted"
+    );
     assert_eq!(ws.unconfirmed().documents, 0);
 }
 
@@ -71,9 +83,9 @@ fn an_empty_page_is_a_genesis_document_parked_under_its_derived_id_and_nothing_e
 /// again.
 #[test]
 fn the_first_write_leaves_a_revision_on_disk_and_a_failed_registration_keeps_it() {
-    let root = tempfile::tempdir().unwrap();
+    let root = Root::new();
     let id = WorkspaceId::new();
-    let mut ws = workspace_at(root.path(), id);
+    let mut ws = workspace_at(&root, id);
     let page = PageKey::List(ListId::new());
     let state = ws.ensure_page(page).unwrap();
     let document = state.document;
@@ -93,7 +105,7 @@ fn the_first_write_leaves_a_revision_on_disk_and_a_failed_registration_keeps_it(
         "{phase:?}"
     );
     let dir = document_dir(Some(root.path()), id, document).unwrap();
-    let found = discover(&DiskFs, &dir).unwrap();
+    let found = discover(&root.fs(), &dir).unwrap();
     assert_eq!(found.complete.len(), 1, "one revision, written first");
     let record = &found.complete[0].record;
     assert_eq!(record.page, page.to_storage());
@@ -107,7 +119,7 @@ fn the_first_write_leaves_a_revision_on_disk_and_a_failed_registration_keeps_it(
     let phase = settle(&mut ws, document);
     assert!(
         matches!(phase, PagePhase::Failed { opening: false, .. }),
-        "no store to register with: {phase:?}"
+        "injected registration refusal: {phase:?}"
     );
     let owed = ws.unconfirmed();
     assert_eq!(owed.documents, 1);
@@ -116,7 +128,7 @@ fn the_first_write_leaves_a_revision_on_disk_and_a_failed_registration_keeps_it(
     ws.retry_page(page);
     assert_eq!(ws.pages.phase(document), Some(PagePhase::Registering));
     // The revision is still there, and the writing with it.
-    assert_eq!(discover(&DiskFs, &dir).unwrap().complete.len(), 1);
+    assert_eq!(discover(&root.fs(), &dir).unwrap().complete.len(), 1);
     let _ = settle(&mut ws, document);
 }
 
@@ -125,11 +137,11 @@ fn the_first_write_leaves_a_revision_on_disk_and_a_failed_registration_keeps_it(
 /// takes the writing up again (§6.5 discovery).
 #[test]
 fn a_closed_pending_page_is_held_and_a_restart_finds_its_writing() {
-    let root = tempfile::tempdir().unwrap();
+    let root = Root::new();
     let id = WorkspaceId::new();
     let page = PageKey::List(ListId::new());
     let document = {
-        let mut ws = workspace_at(root.path(), id);
+        let mut ws = workspace_at(&root, id);
         let state = ws.ensure_page(page).unwrap();
         let document = state.document;
         // Written while parked, as a second tab's edit would be.
@@ -150,7 +162,7 @@ fn a_closed_pending_page_is_held_and_a_restart_finds_its_writing() {
         document
     };
 
-    let mut fresh = workspace_at(root.path(), id);
+    let mut fresh = workspace_at(&root, id);
     fresh.discover_pages();
     assert_eq!(fresh.pages.phase(document), Some(PagePhase::Registering));
     let held = fresh
@@ -175,18 +187,22 @@ fn a_closed_pending_page_is_held_and_a_restart_finds_its_writing() {
 /// A directory without a record is kept and counted, never consumed.
 #[test]
 fn discovery_keeps_and_counts_what_it_cannot_consume() {
-    let root = tempfile::tempdir().unwrap();
+    let root = Root::new();
     let id = WorkspaceId::new();
     let document = DocumentId::new();
     let dir = document_dir(Some(root.path()), id, document).unwrap();
-    std::fs::create_dir_all(dir.join("00000000000000aa.1")).unwrap();
-    std::fs::write(dir.join("00000000000000aa.1").join("updates.loro"), b"x").unwrap();
+    root.fs()
+        .create_dir(&dir.join("00000000000000aa.1"))
+        .unwrap();
+    root.fs()
+        .write_file(&dir.join("00000000000000aa.1").join("updates.loro"), b"x")
+        .unwrap();
 
-    let mut ws = workspace_at(root.path(), id);
+    let mut ws = workspace_at(&root, id);
     ws.discover_pages();
     assert_eq!(ws.unconfirmed().documents, 1, "owed, and said so");
     assert!(ws.pages.get_held(document).is_none(), "nothing consumable");
-    assert!(dir.join("00000000000000aa.1").exists(), "kept");
+    assert!(root.exists(&dir.join("00000000000000aa.1")), "kept");
 }
 
 /// Rung 3 (P2): a bucket's page is per workspace — Today in workspace A and
@@ -200,10 +216,10 @@ fn a_buckets_page_is_per_workspace_and_the_first_input_records_its_generation() 
     use koru_core::tasks::Bucket;
     use std::sync::Arc;
 
-    let root = tempfile::tempdir().unwrap();
+    let root = Root::new();
     let (a_id, b_id) = (WorkspaceId::new(), WorkspaceId::new());
-    let mut a = workspace_at(root.path(), a_id);
-    let mut b = workspace_at(root.path(), b_id);
+    let mut a = workspace_at(&root, a_id);
+    let mut b = workspace_at(&root, b_id);
     a.system_store_for_tests = Some(Arc::new(FakeStore::new([])) as Arc<dyn SystemStore>);
     b.system_store_for_tests = Some(Arc::new(FakeStore::new([])) as Arc<dyn SystemStore>);
     let today = PageKey::Bucket(Bucket::Today);
@@ -258,9 +274,9 @@ fn a_notes_title_is_resolved_from_the_list_and_a_direct_rename_overrides_it() {
     use koru_core::system::PageTitle;
     use std::sync::Arc;
 
-    let root = tempfile::tempdir().unwrap();
+    let root = Root::new();
     let id = WorkspaceId::new();
-    let mut ws = workspace_at(root.path(), id);
+    let mut ws = workspace_at(&root, id);
     ws.system_store_for_tests = Some(Arc::new(FakeStore::new([])) as Arc<dyn SystemStore>);
     let list = ws.create_list("Bike", None).expect("a list");
     let page = PageKey::List(list);
@@ -315,9 +331,9 @@ fn a_permanent_delete_is_a_recoverable_tombstone_and_a_concurrent_write_is_a_con
     use koru_core::pages::deletion::Resolution;
     use std::sync::Arc;
 
-    let root = tempfile::tempdir().unwrap();
+    let root = Root::new();
     let id = WorkspaceId::new();
-    let mut ws = workspace_at(root.path(), id);
+    let mut ws = workspace_at(&root, id);
     ws.system_store_for_tests = Some(Arc::new(FakeStore::new([])) as Arc<dyn SystemStore>);
     let list = ws.create_list("Bike", None).expect("a list");
     let page = PageKey::List(list);
@@ -386,9 +402,9 @@ fn a_pages_note_and_attachments_ride_on_its_state() {
     use crate::system::tests::FakeStore;
     use std::sync::Arc;
 
-    let root = tempfile::tempdir().unwrap();
+    let root = Root::new();
     let id = WorkspaceId::new();
-    let mut ws = workspace_at(root.path(), id);
+    let mut ws = workspace_at(&root, id);
     ws.system_store_for_tests = Some(Arc::new(FakeStore::new([])) as Arc<dyn SystemStore>);
     let list = ws.create_list("Bike", None).expect("a list");
     let page = PageKey::List(list);
