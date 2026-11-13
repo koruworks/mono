@@ -248,6 +248,8 @@ pub trait Link: Send + Sync {
 
 mod thread;
 pub use thread::ThreadLink;
+mod candidate;
+pub(super) use candidate::Candidate;
 
 #[cfg(test)]
 pub(crate) mod fake;

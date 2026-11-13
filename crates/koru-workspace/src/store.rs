@@ -613,8 +613,18 @@ impl StoreSession {
     /// No room is joined and no bytes are exported until the seed worker has
     /// registered this original branch and durably retained its payload.
     pub(crate) fn candidate(&self, document: StoreDocumentId) -> Self {
+        self.candidate_for(document, true)
+    }
+
+    pub(crate) fn unprovenanced_candidate(&self, document: StoreDocumentId) -> Self {
+        self.candidate_for(document, false)
+    }
+
+    fn candidate_for(&self, document: StoreDocumentId, clean: bool) -> Self {
         let mut candidate = Self::over(
-            self.link.clone(),
+            Arc::new(link::Candidate {
+                management_io: self.link.management_io(),
+            }),
             self.client.clone(),
             self.workspace,
             document,
@@ -623,7 +633,7 @@ impl StoreSession {
         candidate.outbox = self.outbox.clone();
         candidate.revision_fs = self.revision_fs.clone();
         candidate.waker = self.waker.clone();
-        candidate.configure_shared(self.current_basis.as_ref(), true);
+        candidate.configure_shared(self.current_basis.as_ref(), clean);
         candidate
     }
 
@@ -660,6 +670,7 @@ impl StoreSession {
             self.document,
             kind.to_owned(),
             title.to_owned(),
+            self.link.management_io(),
         ))
     }
 
@@ -675,9 +686,13 @@ impl StoreSession {
         }
     }
 
-    pub(crate) fn seed_accepted(&mut self, version: loro::VersionVector) {
-        self.acked = Some(version.clone());
-        self.sent = Some(version);
+    pub(crate) fn seed_accepted(&mut self, seeded: seed::SeededCandidate) {
+        self.link = seeded.link;
+        if let Some(waker) = self.waker.get() {
+            self.link.set_waker(waker.clone());
+        }
+        self.acked = Some(seeded.version.clone());
+        self.sent = Some(seeded.version);
         self.rejoin = true;
     }
 

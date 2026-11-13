@@ -18,6 +18,12 @@ pub(crate) struct CandidateSeed {
     document: DocumentId,
     kind: String,
     title: String,
+    management_io: bool,
+}
+
+pub(crate) struct SeededCandidate {
+    pub(super) version: loro::VersionVector,
+    pub(super) link: std::sync::Arc<dyn super::link::Link>,
 }
 
 impl CandidateSeed {
@@ -31,6 +37,7 @@ impl CandidateSeed {
         document: DocumentId,
         kind: String,
         title: String,
+        management_io: bool,
     ) -> Self {
         Self {
             client,
@@ -42,12 +49,16 @@ impl CandidateSeed {
             document,
             kind,
             title,
+            management_io,
         }
     }
 
     /// Worker-only: read retained bytes, then ask Store to fence their exact
     /// original publication in the same transaction as candidate creation.
-    pub fn publish(&self) -> Result<loro::VersionVector, String> {
+    pub fn publish(&self) -> Result<SeededCandidate, String> {
+        if !self.management_io {
+            return Err("an injected candidate cannot open a production connection".into());
+        }
         let bytes = (self.fs)()
             .read_file(&self.payload)
             .map_err(|e| e.to_string())?;
@@ -74,6 +85,18 @@ impl CandidateSeed {
                 Some(self.publication.clone()),
             )
             .map_err(|e| e.to_string())?;
-        Ok(version)
+        let client = self.client.clone();
+        let factory = std::sync::Arc::new(move || {
+            // The retained owning client renews discovery/credentials on an
+            // unreachable Store; this runs only on the transport worker.
+            client.store().status()?;
+            Ok(client.clone())
+        });
+        let link = super::link::ThreadLink::open_with_client_factory(factory)
+            .map_err(|e| e.to_string())?;
+        Ok(SeededCandidate {
+            version,
+            link: std::sync::Arc::new(link),
+        })
     }
 }

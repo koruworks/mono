@@ -50,6 +50,30 @@ fn session() -> (StoreSession, Arc<FakeLink>, WorkspaceDoc) {
     (session, link, doc)
 }
 
+#[test]
+fn an_unlisted_candidate_cannot_consume_its_parents_inbox() {
+    let (mut parent, link, mut doc) = session();
+    let mut candidate = parent.unprovenanced_candidate(StoreDocumentId::new());
+    let original = candidate.pending_registration().unwrap();
+    link.push(Event::RoomProblem {
+        room: parent.room().to_owned(),
+        code: loro_protocol::RoomErrorCode::RejoinSuggested,
+        message: "parent only".into(),
+    });
+    candidate.drain(&mut doc).expect("detached drain is empty");
+    assert!(!candidate.take_standing_hint());
+    assert!(
+        !candidate.link.management_io(),
+        "a fake candidate opened management I/O"
+    );
+    assert!(link.sent().is_empty());
+    parent
+        .drain(&mut doc)
+        .expect("the parent still owns its event");
+    assert!(parent.take_standing_hint());
+    assert_eq!(candidate.pending_registration().unwrap(), original);
+}
+
 /// Everything the link was handed, replayed into a replica that never saw the
 /// original. What comes out is what the store would hold.
 fn replica_of(link: &FakeLink) -> WorkspaceDoc {
