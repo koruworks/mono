@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#![cfg_attr(not(test), allow(dead_code))]
+
 //! A link with no socket, for testing what a session does when the answer is
 //! not "fine".
 //!

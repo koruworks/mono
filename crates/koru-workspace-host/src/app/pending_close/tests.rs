@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod captures;
+
 #[test]
 fn a_canceled_close_does_not_resume_when_the_worker_finishes() {
     let window = Arc::new(());
@@ -41,7 +43,9 @@ fn retry_consumes_a_veto_and_rechecks_the_current_unsaved_frontier() {
     let mut pending = PendingCloses::default();
     pending.request(7u64, &window, false);
     let mut current = koru_workspace::Unconfirmed {
-        documents: 1, document_list: false, not_buffered: Some("capture in flight".into()),
+        documents: 1,
+        document_list: false,
+        not_buffered: Some("capture in flight".into()),
     };
     assert_eq!(work(&current, true), Work::Preserving);
     assert!(pending.take_ready(true).is_none());

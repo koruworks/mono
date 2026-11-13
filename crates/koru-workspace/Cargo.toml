@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Explicit dependency-level fixtures; never enabled by a product dependency.
+test-support = []
+
 [dependencies]
 koru-env = { path = "../koru-env" }
 # The `doc` span around store-link imports: loro-internal's own warnings name
