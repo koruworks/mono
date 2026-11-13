@@ -437,6 +437,9 @@ fn an_unpolled_capture_cannot_cover_a_replaced_dependency_path() {
     session.set_waker(crate::store::link::Waker::new(move || {
         let _ = wake.send(());
     }));
+    // Installation itself wakes an existing Pending owner. Wait below for
+    // actual capture completion rather than consuming that initial notice.
+    while woke.try_recv().is_ok() {}
     let mut doc = WorkspaceDoc::create(workspace, "retained page").unwrap();
     doc.insert(Parent::Root, Node::paragraph("same frontier").unwrap())
         .unwrap();
@@ -457,6 +460,7 @@ fn an_unpolled_capture_cannot_cover_a_replaced_dependency_path() {
     };
     session.page_capture(page.clone(), vec![("same-key".into(), first)]);
     session.buffer_now(&doc);
+    assert!(session.is_preserving(), "the first capture never started");
     // Completion cannot be consumed before poll_pending. Replacing the
     // dependency here is deterministic even when the first worker has finished.
     session.page_capture(page, vec![("same-key".into(), second)]);
