@@ -130,7 +130,6 @@ impl koru_store_core::shared_blobs::ReferenceExtractor for NoReferences {
 }
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     state: Arc<AppState>,
     keys: Arc<Keys>,
     members: Arc<Members>,
@@ -152,9 +151,8 @@ fn caller() -> Caller {
 
 impl Fixture {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let catalog = SqliteCatalog::open(&dir.path().join("catalog.db")).unwrap();
-        let mut store: KoruStore = Store::open(catalog, SqliteBackend::new(dir.path())).unwrap();
+        let catalog = SqliteCatalog::in_memory().unwrap();
+        let mut store: KoruStore = Store::open(catalog, SqliteBackend::in_memory()).unwrap();
         let profile = store
             .create_profile("Owner", None, None, Locale::parse("en").unwrap(), at())
             .unwrap();
@@ -244,7 +242,6 @@ impl Fixture {
         assert!(state.set_collaboration_authority(keys.clone()));
         assert!(state.set_local_member(members.clone()));
         Self {
-            _dir: dir,
             state,
             keys,
             members,
@@ -263,8 +260,48 @@ impl Fixture {
     }
 
     fn send(&self, message: ProtocolMessage) -> protocol::Outcome {
-        // As the sync route does: every room client is a local client.
-        protocol::handle(&mut self.store().local_client(), &caller(), message, at())
+        // These transport-neutral positive fixtures explicitly establish a
+        // fresh admitted branch. Route tests below exercise retained contexts.
+        let room = match &message {
+            ProtocolMessage::JoinRequest { room_id, .. }
+            | ProtocolMessage::DocUpdate { room_id, .. } => Room::parse(room_id),
+            _ => None,
+        };
+        let mut guard = self.store();
+        let publication = room.as_ref().and_then(|room| {
+            let target = protocol::resolve(&mut guard.local_client(), room)
+                .ok()
+                .flatten()?;
+            let basis = guard
+                .local_client()
+                .local_sharing(target.workspace)
+                .ok()
+                .flatten()?
+                .publication_basis?;
+            let publication = koru_store_core::local_pending::LocalPublicationV1 {
+                branch_id: koru_store_core::local_pending::LocalPendingBranchId::new(),
+                basis,
+            };
+            guard
+                .local_client()
+                .admit_local_pending_room(
+                    &publication,
+                    matches!(room, Room::Document(_)).then_some(target.document),
+                    true,
+                    true,
+                )
+                .unwrap();
+            Some(publication)
+        });
+        match publication {
+            Some(publication) => protocol::handle(
+                &mut guard.local_client_with_publication(publication),
+                &caller(),
+                message,
+                at(),
+            ),
+            None => protocol::handle(&mut guard.local_client(), &caller(), message, at()),
+        }
     }
 
     fn page_room(&self) -> String {
@@ -369,6 +406,146 @@ fn permission(outcome: &protocol::Outcome) -> Permission {
         Some(ProtocolMessage::JoinResponseOk { permission, .. }) => *permission,
         other => panic!("not a join: {other:?}"),
     }
+}
+
+#[test]
+fn pending_room_auth_fences_unjoined_read_only_held_and_replaced_subscriptions() {
+    use crate::routes::sync::handle_and_register;
+    use koru_store_core::local_pending::*;
+    let f = Fixture::new();
+    let room = Room::Document(f.page);
+    let who = f.state.rooms.next_connection();
+    let (outgoing, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let mut publications = HashMap::new();
+    let update = || ProtocolMessage::DocUpdate {
+        crdt: CrdtType::Loro,
+        room_id: room.to_id(),
+        updates: vec![f.type_into_page("retained")],
+        batch_id: BatchId([77; 8]),
+    };
+    let unjoined = handle_and_register(
+        &f.state,
+        &caller(),
+        update(),
+        who,
+        &outgoing,
+        &mut publications,
+    )
+    .unwrap();
+    assert_eq!(acked(&unjoined), UpdateStatusCode::PermissionDenied);
+    let join = |auth| ProtocolMessage::JoinRequest {
+        crdt: CrdtType::Loro,
+        room_id: room.to_id(),
+        auth,
+        version: vec![],
+    };
+    handle_and_register(
+        &f.state,
+        &caller(),
+        join(vec![]),
+        who,
+        &outgoing,
+        &mut publications,
+    )
+    .unwrap();
+    let first = received.try_recv().unwrap();
+    assert!(matches!(
+        loro_protocol::encoding::try_decode(&first),
+        Some(ProtocolMessage::JoinResponseOk {
+            permission: Permission::Read,
+            ..
+        })
+    ));
+    while received.try_recv().is_ok() {}
+    let readonly = handle_and_register(
+        &f.state,
+        &caller(),
+        update(),
+        who,
+        &outgoing,
+        &mut publications,
+    )
+    .unwrap();
+    assert_eq!(acked(&readonly), UpdateStatusCode::PermissionDenied);
+    let basis = f
+        .store()
+        .local_client()
+        .local_sharing(f.workspace)
+        .unwrap()
+        .unwrap()
+        .publication_basis
+        .unwrap();
+    let publication = LocalPublicationV1 {
+        branch_id: LocalPendingBranchId::new(),
+        basis,
+    };
+    let auth = serde_json::to_vec(&LocalPendingAuthV1 {
+        version: AUTH_VERSION,
+        publication: publication.clone(),
+    })
+    .unwrap();
+    handle_and_register(
+        &f.state,
+        &caller(),
+        join(auth.clone()),
+        who,
+        &outgoing,
+        &mut publications,
+    )
+    .unwrap();
+    let first = received.try_recv().unwrap();
+    assert!(matches!(
+        loro_protocol::encoding::try_decode(&first),
+        Some(ProtocolMessage::JoinResponseOk {
+            permission: Permission::Write,
+            ..
+        })
+    ));
+    while received.try_recv().is_ok() {}
+    // A retained source must be dependency complete after earlier refusals.
+    let bytes = f.source.export(loro::ExportMode::all_updates()).unwrap();
+    let accepted = handle_and_register(
+        &f.state,
+        &caller(),
+        ProtocolMessage::DocUpdate {
+            crdt: CrdtType::Loro,
+            room_id: room.to_id(),
+            updates: vec![bytes],
+            batch_id: BatchId([78; 8]),
+        },
+        who,
+        &outgoing,
+        &mut publications,
+    )
+    .unwrap();
+    assert_eq!(acked(&accepted), UpdateStatusCode::Ok);
+    f.store()
+        .local_client()
+        .hold_registered_publication(
+            f.workspace,
+            &publication,
+            LocalPendingHoldReason::ObservedDenied,
+        )
+        .unwrap();
+    let failed = handle_and_register(
+        &f.state,
+        &caller(),
+        join(auth),
+        who,
+        &outgoing,
+        &mut publications,
+    )
+    .unwrap();
+    assert!(matches!(
+        failed.reply,
+        Some(ProtocolMessage::JoinError { .. })
+    ));
+    assert!(publications.is_empty());
+    assert_eq!(f.state.rooms.subscribers(&room), 0);
+    f.state
+        .rooms
+        .broadcast(&room, f.state.rooms.next_connection(), vec![42]);
+    assert!(received.try_recv().is_err());
 }
 
 #[test]
@@ -544,6 +721,141 @@ fn assert_refused(status: axum::http::StatusCode, body: &serde_json::Value, refu
         body.to_string().contains(refused.as_str()),
         "{refused:?}: {body}"
     );
+}
+
+#[tokio::test]
+async fn pending_http_seed_keeps_original_candidate_bytes_and_terminal_branch() {
+    use koru_store_core::local_pending::*;
+    let f = Fixture::new();
+    let candidate = DocumentId::new();
+    let basis = f
+        .store()
+        .local_client()
+        .local_sharing(f.workspace)
+        .unwrap()
+        .unwrap()
+        .publication_basis
+        .unwrap();
+    let publication = LocalPublicationV1 {
+        branch_id: LocalPendingBranchId::new(),
+        basis,
+    };
+    let document = loro::LoroDoc::new();
+    document
+        .get_text("text")
+        .insert(0, "retained seed")
+        .unwrap();
+    document.commit();
+    let mut seed = koru_store_wire::SeedDocumentWithCandidateRequest {
+        publication: None,
+        candidate,
+        title: "Seed".into(),
+        kind: "page".into(),
+        parent: None,
+        index: None,
+        idempotency_key: "pending-seed".into(),
+        request_hash: "same-semantic-request".into(),
+        initial_update: document.export(loro::ExportMode::all_updates()).unwrap(),
+    };
+    let route = format!("/v2/internal/workspaces/{}/documents/seeded", f.workspace);
+    let (status, _) = status_and_body(
+        &f.state,
+        "POST",
+        route.clone(),
+        Some(serde_json::to_value(&seed).unwrap()),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+    let mut registration = LocalPendingRegistration {
+        branch_id: publication.branch_id,
+        document: candidate,
+        kind: LocalPendingResourceKind::Content,
+        basis: Some(publication.basis.clone()),
+        observed_held: false,
+    };
+    let probe = format!("/v1/workspaces/{}/local-pending/probe", f.workspace);
+    let (status, reply) = status_and_body(
+        &f.state,
+        "POST",
+        probe.clone(),
+        Some(
+            serde_json::to_value(koru_store_wire::LocalPendingProbeRequest {
+                branches: vec![registration.clone()],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "{reply}");
+    let reply: koru_store_wire::LocalPendingProbeReply = serde_json::from_value(reply).unwrap();
+    assert_eq!(reply.branches[0].status, LocalPendingStatus::Pending);
+    seed.publication = Some(publication.clone());
+    let (status, _) = status_and_body(
+        &f.state,
+        "POST",
+        route.clone(),
+        Some(serde_json::to_value(&seed).unwrap()),
+    )
+    .await;
+    assert!(status.is_success());
+    let original = seed.initial_update.clone();
+    document.get_text("text").insert(0, "different ").unwrap();
+    document.commit();
+    seed.initial_update = document.export(loro::ExportMode::all_updates()).unwrap();
+    let (status, _) = status_and_body(
+        &f.state,
+        "POST",
+        route.clone(),
+        Some(serde_json::to_value(&seed).unwrap()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::CONFLICT,
+        "changed retained bytes were falsely acknowledged"
+    );
+    seed.initial_update = original;
+    seed.candidate = DocumentId::new();
+    let (status, _) = status_and_body(
+        &f.state,
+        "POST",
+        route.clone(),
+        Some(serde_json::to_value(&seed).unwrap()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::CONFLICT,
+        "branch rebound to another candidate"
+    );
+    seed.candidate = candidate;
+    registration.observed_held = true;
+    let (status, reply) = status_and_body(
+        &f.state,
+        "POST",
+        probe,
+        Some(
+            serde_json::to_value(koru_store_wire::LocalPendingProbeRequest {
+                branches: vec![registration],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "{reply}");
+    let reply: koru_store_wire::LocalPendingProbeReply = serde_json::from_value(reply).unwrap();
+    assert!(matches!(
+        reply.branches[0].status,
+        LocalPendingStatus::Held(_)
+    ));
+    let (status, _) = status_and_body(
+        &f.state,
+        "POST",
+        route,
+        Some(serde_json::to_value(&seed).unwrap()),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

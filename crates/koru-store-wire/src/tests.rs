@@ -140,6 +140,7 @@ fn a_failure_is_a_code_and_a_message() {
         waiting_on: Vec::new(),
         // And absent on one that is not a blob transfer hold.
         hold: None,
+        standing: None,
     })
     .unwrap();
     assert_eq!(keys(&body), ["code", "message"]);
@@ -149,6 +150,7 @@ fn a_failure_is_a_code_and_a_message() {
         message: "the holder is offline".into(),
         waiting_on: vec!["Pixel 8".into()],
         hold: None,
+        standing: None,
     })
     .unwrap();
     assert_eq!(keys(&waiting), ["code", "message", "waiting_on"]);
@@ -163,6 +165,7 @@ fn a_failure_is_a_code_and_a_message() {
         message: "the holder is offline".into(),
         waiting_on: vec!["Pixel 8".into()],
         hold: Some("mode_refuses_transport".into()),
+        standing: None,
     })
     .unwrap();
     assert_eq!(keys(&held), ["code", "hold", "message", "waiting_on"]);

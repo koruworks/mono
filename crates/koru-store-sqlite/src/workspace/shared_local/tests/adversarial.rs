@@ -186,8 +186,9 @@ fn a_resource_claimed_elsewhere_between_import_and_flush_is_refused() {
     let before = client.version();
     client.add_document(x, "Shared X", "page", None).unwrap();
     let shared_manifest = f.manifest_id();
+    let publication = f.publication(shared_manifest).unwrap();
     f.store
-        .local_client()
+        .local_client_with_publication(publication)
         .apply_update(
             f.workspace,
             shared_manifest,
@@ -277,8 +278,9 @@ fn a_refused_manifest_flush_leaves_a_clean_workspace() {
     let before = client.version();
     client.add_document(x, "Queued X", "page", None).unwrap();
     let id = f.manifest_id();
+    let publication = f.publication(id).unwrap();
     f.store
-        .local_client()
+        .local_client_with_publication(publication)
         .apply_update(
             f.workspace,
             id,
@@ -352,24 +354,30 @@ fn measure_reopen_after_typing() {
                     .id
             };
             let source = rows_doc(555, ROWS);
-            let page = f
-                .store
-                .local_client()
-                .create_seeded_document(
-                    workspace,
-                    "Big",
-                    "page",
-                    None,
-                    None,
-                    "review",
-                    &format!("key-{shared}-{edits}"),
-                    "hash",
-                    None,
-                    source.export(loro::ExportMode::all_updates()).unwrap(),
-                    at(),
-                )
-                .unwrap()
-                .document;
+            let candidate = DocumentId::new();
+            let publication = shared.then(|| f.publication(candidate).unwrap());
+            let page = {
+                let mut local = match &publication {
+                    Some(publication) => f.store.local_client_with_publication(publication.clone()),
+                    None => f.store.local_client(),
+                };
+                local
+                    .create_seeded_document(
+                        workspace,
+                        "Big",
+                        "page",
+                        None,
+                        None,
+                        "review",
+                        &format!("key-{shared}-{edits}"),
+                        "hash",
+                        Some(candidate),
+                        source.export(loro::ExportMode::all_updates()).unwrap(),
+                        at(),
+                    )
+                    .unwrap()
+                    .document
+            };
             let list = source.get_movable_list("rows");
             let typed = Instant::now();
             for i in 0..edits {
@@ -379,10 +387,17 @@ fn measure_reopen_after_typing() {
                 text.insert(0, "x").unwrap();
                 source.commit();
                 let frame = source.export(loro::ExportMode::updates(&before)).unwrap();
-                f.store
-                    .local_client()
-                    .apply_update(workspace, page, frame, at(), UpdateOrigin::Store)
-                    .unwrap();
+                {
+                    let mut local = match &publication {
+                        Some(publication) => {
+                            f.store.local_client_with_publication(publication.clone())
+                        }
+                        None => f.store.local_client(),
+                    };
+                    local
+                        .apply_update(workspace, page, frame, at(), UpdateOrigin::Store)
+                        .unwrap();
+                }
                 f.store.local_client().flush(workspace, page, at()).unwrap();
             }
             let typed = typed.elapsed();

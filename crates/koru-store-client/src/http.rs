@@ -824,6 +824,19 @@ impl Client {
         self.decode(response)
     }
 
+    /// Register original local branch identities and durably record any
+    /// explicit denial before returning the current standing observation.
+    pub fn probe_local_pending(
+        &self,
+        workspace: WorkspaceId,
+        request: &koru_store_wire::LocalPendingProbeRequest,
+    ) -> Result<koru_store_wire::LocalPendingProbeReply> {
+        self.post(
+            &format!("/v1/workspaces/{workspace}/local-pending/probe"),
+            request,
+        )
+    }
+
     /// Own-Profile confirmed person name; this grants no collaboration authority.
     pub fn profile_collaboration_display_name(
         &self,
@@ -1585,6 +1598,7 @@ impl Client {
         initial_update: Vec<u8>,
     ) -> Result<SeededCreate> {
         let request = SeedDocumentRequest {
+            publication: None,
             title: title.to_owned(),
             kind: kind.to_owned(),
             parent,
@@ -1621,7 +1635,37 @@ impl Client {
         request_hash: &str,
         initial_update: Vec<u8>,
     ) -> Result<SeededCreate> {
+        self.seed_document_with_candidate_and_publication(
+            workspace,
+            title,
+            kind,
+            parent,
+            index,
+            candidate,
+            idempotency_key,
+            request_hash,
+            initial_update,
+            None,
+        )
+    }
+
+    /// Retained shared content keeps its original branch and basis on retry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn seed_document_with_candidate_and_publication(
+        &self,
+        workspace: WorkspaceId,
+        title: &str,
+        kind: &str,
+        parent: Option<DocumentId>,
+        index: Option<usize>,
+        candidate: DocumentId,
+        idempotency_key: &str,
+        request_hash: &str,
+        initial_update: Vec<u8>,
+        publication: Option<koru_store_wire::LocalPublicationV1>,
+    ) -> Result<SeededCreate> {
         let request = SeedDocumentWithCandidateRequest {
+            publication,
             title: title.to_owned(),
             kind: kind.to_owned(),
             candidate,
@@ -1719,11 +1763,19 @@ impl Client {
 
     /// The document a client joins to see what a workspace contains.
     pub fn manifest(&self, workspace: WorkspaceId) -> Result<DocumentId> {
-        let reference: ManifestRef = self.get(&format!(
+        Ok(self.manifest_ref(workspace)?.document)
+    }
+
+    /// The manifest's document id **and what the Store states about sharing**:
+    /// for a shared workspace this caller may read, the identity its replica
+    /// of the manifest is to accept (`crate::accept_stated_sharing`) and the
+    /// caller's own role and write permission. `sharing` is `None` for a
+    /// private workspace.
+    pub fn manifest_ref(&self, workspace: WorkspaceId) -> Result<ManifestRef> {
+        self.get(&format!(
             "/v1/workspaces/{}/manifest",
             workspace.to_storage()
-        ))?;
-        Ok(reference.document)
+        ))
     }
 
     /// Rename a workspace, in the catalog and in its manifest.
@@ -2539,6 +2591,17 @@ impl Client {
         let Ok(failure) = serde_json::from_str::<Failure>(&body) else {
             return Err(Error::new(Code::Internal, body));
         };
+        // **A feature closed in a shared workspace keeps its token as the whole
+        // detail**, exactly as the Store built it, so `Refused::of` names the
+        // feature on this side too (`crate::shared_workspace_unsupported`).
+        // Prefixed like the others, the detail would match no token and the
+        // refusal would read as a generic failure.
+        if code_from(&failure.code) == Code::SharedWorkspaceUnsupported {
+            return Err(Error::new(
+                Code::SharedWorkspaceUnsupported,
+                failure.message,
+            ));
+        }
         // `waiting_on` is display data — the devices a parked hydration is
         // waiting for, so a client can name them in its own sentence. It rides
         // the `Error` structurally; `Display` renders the `\u{1f}`-joined
@@ -2555,7 +2618,11 @@ impl Client {
         // recovered by parsing the developer text above. The missing-image
         // placeholder branches on it to say the true thing rather than rung
         // 1's peer sentence.
-        .with_hold(failure.hold))
+        .with_hold(failure.hold)
+        // And a stated member standing, for the same reason: a client tells
+        // a shared workspace's lost standing from a refusal that can pass by
+        // this token, never by the developer text.
+        .with_standing(failure.standing))
     }
 }
 

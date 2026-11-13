@@ -105,6 +105,7 @@ fn bound(profile: koru_store_core::ProfileId, device: [u8; 16]) -> Actor {
 /// for the listed actors while `current` holds.
 struct Keys {
     current: AtomicBool,
+    deny_effect: AtomicBool,
     actors: Mutex<Vec<Actor>>,
 }
 
@@ -132,6 +133,11 @@ impl Authority for Keys {
         actor: &Actor,
         effect: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
+        if self.deny_effect.load(Ordering::SeqCst) {
+            return Err(koru_store_core::local_pending::authoritative_denial(
+                "test authoritative effect denial",
+            ));
+        }
         self.check_current(workspace, actor)?;
         effect()
     }
@@ -179,6 +185,7 @@ struct Fixture {
     /// A client replica of the page, for typing into it.
     source: loro::LoroDoc,
     owner: Actor,
+    pending: HashMap<DocumentId, koru_store_core::local_pending::LocalPublicationV1>,
 }
 
 impl Fixture {
@@ -231,6 +238,7 @@ impl Fixture {
         let owner = bound(profile.id, [2; 16]);
         let keys = Arc::new(Keys {
             current: AtomicBool::new(true),
+            deny_effect: AtomicBool::new(false),
             actors: Mutex::new(vec![owner.clone()]),
         });
         let basis = ActivationBasis {
@@ -298,6 +306,7 @@ impl Fixture {
             page,
             source,
             owner,
+            pending: HashMap::new(),
         };
         fixture.install(true);
         fixture
@@ -383,13 +392,10 @@ impl Fixture {
     fn send_manifest(&mut self, client: &Manifest, before: &loro::VersionVector) -> Result<()> {
         let id = self.manifest_id();
         let delta = client.export_updates_since(before).unwrap();
-        self.store.local_client().apply_update(
-            self.workspace,
-            id,
-            delta,
-            at(),
-            UpdateOrigin::Store,
-        )?;
+        let publication = self.publication(id)?;
+        self.store
+            .local_client_with_publication(publication)
+            .apply_update(self.workspace, id, delta, at(), UpdateOrigin::Store)?;
         self.store
             .local_client()
             .flush(self.workspace, id, at())
@@ -397,17 +403,55 @@ impl Fixture {
     }
 
     fn send_page(&mut self, bytes: Vec<u8>) -> Result<()> {
-        self.store.local_client().apply_update(
-            self.workspace,
-            self.page,
-            bytes,
-            at(),
-            UpdateOrigin::Store,
-        )?;
+        let publication = self.publication(self.page)?;
+        self.store
+            .local_client_with_publication(publication)
+            .apply_update(self.workspace, self.page, bytes, at(), UpdateOrigin::Store)?;
         self.store
             .local_client()
             .flush(self.workspace, self.page, at())
             .map(|_| ())
+    }
+
+    fn publication(
+        &mut self,
+        document: DocumentId,
+    ) -> Result<koru_store_core::local_pending::LocalPublicationV1> {
+        use koru_store_core::local_pending::*;
+        let basis = self
+            .store
+            .local_client()
+            .local_sharing(self.workspace)?
+            .and_then(|sharing| sharing.publication_basis)
+            .ok_or_else(|| authoritative_denial("fixture member cannot publish"))?;
+        if let Some(publication) = self.pending.get(&document)
+            && publication.basis == basis
+        {
+            return Ok(publication.clone());
+        }
+        let publication = LocalPublicationV1 {
+            branch_id: LocalPendingBranchId::new(),
+            basis,
+        };
+        let manifest = self.store.local_client().manifest_id(self.workspace)?;
+        self.store.local_client().probe_local_pending(
+            self.workspace,
+            &[LocalPendingRegistration {
+                branch_id: publication.branch_id,
+                document,
+                kind: if document == manifest {
+                    LocalPendingResourceKind::Manifest
+                } else {
+                    LocalPendingResourceKind::Content
+                },
+                basis: Some(publication.basis.clone()),
+                observed_held: false,
+            }],
+            true,
+            true,
+        )?;
+        self.pending.insert(document, publication.clone());
+        Ok(publication)
     }
 
     /// A local Profile granted `role`, with its own Actor on this device.
@@ -510,9 +554,11 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
         doc.commit();
         doc.export(loro::ExportMode::all_updates()).unwrap()
     };
+    let candidate = DocumentId::new();
+    let seed_publication = f.publication(candidate).unwrap();
     let seeded = f
         .store
-        .local_client()
+        .local_client_with_publication(seed_publication.clone())
         .create_seeded_document(
             f.workspace,
             "Seeded",
@@ -522,7 +568,7 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
             "test",
             "key-1",
             "hash-1",
-            None,
+            Some(candidate),
             initial.clone(),
             at(),
         )
@@ -531,7 +577,7 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
     assert_eq!(seeded.initial_update, initial);
     let replay = f
         .store
-        .local_client()
+        .local_client_with_publication(seed_publication)
         .create_seeded_document(
             f.workspace,
             "Seeded",
@@ -541,7 +587,7 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
             "test",
             "key-1",
             "hash-1",
-            None,
+            Some(candidate),
             initial.clone(),
             at(),
         )
@@ -603,8 +649,9 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
     assert!(f.descriptor(created).is_some());
     // And the reopened Store keeps editing.
     let frame = f.type_into_page("again ");
+    let publication = f.publication(f.page).unwrap();
     reopened
-        .local_client()
+        .local_client_with_publication(publication)
         .apply_update(f.workspace, f.page, frame, at(), UpdateOrigin::Store)
         .unwrap();
     reopened
@@ -643,8 +690,9 @@ fn a_crash_inside_the_commit_leaves_neither_the_entry_nor_its_descriptor() {
         let new = DocumentId::new();
         client.add_document(new, "Client", "page", None).unwrap();
         let id = f.manifest_id();
+        let publication = f.publication(id).unwrap();
         f.store
-            .local_client()
+            .local_client_with_publication(publication)
             .apply_update(
                 f.workspace,
                 id,
@@ -788,8 +836,9 @@ fn a_flush_after_losing_write_access_drops_the_refused_window() {
     let (editor, grant) = f.member(Role::Editor);
     f.act_as(editor);
     let frame = f.type_into_page("queued ");
+    let publication = f.publication(f.page).unwrap();
     f.store
-        .local_client()
+        .local_client_with_publication(publication)
         .apply_update(f.workspace, f.page, frame, at(), UpdateOrigin::Store)
         .unwrap();
     let remove = f.sign(
@@ -914,14 +963,19 @@ fn a_manifest_change_cannot_name_another_workspace_or_reuse_a_deleted_id() {
     let middle = client.version();
     client.rename_document(f.page, "Two").unwrap();
     let id = f.manifest_id();
+    let publication = f.publication(id).unwrap();
     assert_eq!(
-        code(f.store.local_client().apply_update(
-            f.workspace,
-            id,
-            client.export_updates_since(&middle).unwrap(),
-            at(),
-            UpdateOrigin::Store
-        )),
+        code(
+            f.store
+                .local_client_with_publication(publication)
+                .apply_update(
+                    f.workspace,
+                    id,
+                    client.export_updates_since(&middle).unwrap(),
+                    at(),
+                    UpdateOrigin::Store
+                )
+        ),
         Code::CrdtRejected
     );
     let _ = first;
@@ -1121,6 +1175,7 @@ fn closed_features_answer_their_typed_refusal() {
 }
 
 mod adversarial;
+mod local_pending;
 mod measure;
 mod pinned;
 mod refusals;

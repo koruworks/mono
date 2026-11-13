@@ -58,6 +58,70 @@ pub struct LocalAccess {
     pub member: Arc<dyn LocalMember>,
 }
 
+/// The detail of the refusal a caller gets when the acting member has never
+/// been a member of the shared workspace. With [`NO_LONGER_A_MEMBER`], the
+/// only refusals that state a member's standing is gone; every other refusal
+/// of a shared read (no local member yet, a vouching that is not current, a
+/// repository activated behind a cached one) can pass.
+pub const NOT_A_MEMBER: &str = "not a member of this workspace";
+
+/// The detail of the refusal a caller gets when the acting member was
+/// removed from the shared workspace.
+pub const NO_LONGER_A_MEMBER: &str = "no longer a member";
+
+/// The machine-readable standing a refusal states, carried beside the
+/// developer text ([`Error::standing`], `Failure::standing` on the wire).
+pub enum Standing {}
+
+impl Standing {
+    /// The acting member was never a member of the shared workspace.
+    pub const NOT_A_MEMBER: &'static str = "not_a_member";
+    /// The acting member was removed from the shared workspace.
+    pub const NO_LONGER_A_MEMBER: &'static str = "no_longer_a_member";
+}
+
+/// The refusal for an acting member with no standing: `Forbidden`, the
+/// developer text as it always read, and the machine-readable token.
+pub(crate) fn no_standing(detail: &'static str, standing: &'static str) -> Error {
+    Error::new(Code::Forbidden, detail).with_standing(Some(standing.to_owned()))
+}
+
+/// Whether `error` is the Store stating that the acting member has no
+/// standing in a shared workspace — never a member, or removed — as opposed
+/// to a refusal that can pass. Reads the machine-readable token, never the
+/// text, so the wording can change freely.
+pub fn states_no_standing(error: &Error) -> bool {
+    error.code() == Code::Forbidden
+        && matches!(
+            error.standing(),
+            Some(Standing::NOT_A_MEMBER | Standing::NO_LONGER_A_MEMBER)
+        )
+}
+
+/// What the Store states to a local client about a shared workspace that
+/// client may read ([`Store::local_sharing`](crate::service::Store::local_sharing)).
+///
+/// The identity is the activation receipt's, exactly what
+/// [`Manifest::accept_sharing`](crate::manifest::Manifest::accept_sharing)
+/// needs, so a client never reads it from the manifest it is about to trust.
+/// The standing is the acting member's own, so a client knows up front
+/// whether it may write instead of learning it from refusals. Only an
+/// admitted member is ever told: a caller who may not read the workspace is
+/// refused as any read is, and learns neither.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalSharing {
+    pub publication_basis: Option<crate::local_pending::LocalPublicationBasisV1>,
+    /// The governance unit's document id, as the receipt holds it.
+    pub governance: crate::DocumentId,
+    /// The activation genesis fact, as the receipt holds it.
+    pub genesis: crate::collaboration::FactId,
+    /// The acting member's role at the governance position admission read.
+    pub role: crate::collaboration::Role,
+    /// Whether that role may write content and the manifest
+    /// ([`can_write_content`](crate::collaboration::can_write_content)).
+    pub may_write: bool,
+}
+
 /// An operation that stays closed for shared workspaces, by name.
 ///
 /// Each answers [`Code::SharedWorkspaceUnsupported`] with its token as the
@@ -145,6 +209,8 @@ impl Refused {
 /// it adds and the document row it plants, **all in one transaction**. Built
 /// by the Store after admission; never a deserializable DTO.
 pub struct LocalCommit<'a> {
+    /// Original retained branch. None only for a fresh Store semantic command.
+    pub publication: Option<&'a crate::local_pending::LocalPublicationV1>,
     /// `Content` or `Manifest`; the repository refuses anything else and
     /// checks it against the stored descriptor of `batch.document`.
     pub kind: crate::collaboration::ResourceKind,

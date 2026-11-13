@@ -25,10 +25,14 @@ pub mod pages;
 pub mod profile;
 pub mod seed;
 pub mod session;
+pub mod shared;
 pub mod store;
 pub mod syncstats;
 pub mod system;
 pub mod tasks;
+
+#[cfg(feature = "test-support")]
+pub mod testing;
 
 #[cfg(test)]
 mod tests;
@@ -184,6 +188,9 @@ pub struct Workspace {
     /// The channel and an optional explicit root, which is what a test passes so
     /// several stores can run at once.
     store: Option<(String, Option<std::path::PathBuf>)>,
+    revision_fs: Option<store::revisions::RevisionFsFactory>,
+    recovery: store::recovery::Recovery,
+    closing: Vec<store::closing::Closing>,
     /// One HTTP client for this workspace.
     ///
     /// **Built once.** `Client::open` runs the discovery handshake and the store
@@ -237,6 +244,13 @@ pub struct Workspace {
     /// the writing on disk the store has not confirmed for them. See
     /// [`pages`].
     pages: pages::PageRegistry,
+    /// What this window knows about every workspace it has held documents
+    /// of — private, shared with this member's standing, or still being
+    /// asked (`shared.rs`). Kept for the window's life, so a switch away and
+    /// back asks nothing again. A workspace absent here writes as before.
+    standings: std::collections::HashMap<koru_store_core::ids::WorkspaceId, shared::Standing>,
+    /// Documents being put back to the Store's copy off the event loop.
+    restores: Vec<shared::Restore>,
     /// The `SystemStore` a test wants the lazy open to use, in place of the
     /// Store client production builds. `system.rs`'s `new_system_session` is
     /// the only reader, so a test exercises the real open path rather than
@@ -346,6 +360,9 @@ impl Workspace {
             waker: None,
             doc_sessions: std::collections::HashMap::new(),
             store: None,
+            revision_fs: None,
+            recovery: store::recovery::Recovery::default(),
+            closing: Vec::new(),
             session: None,
             current: None,
             actor: None,
@@ -356,6 +373,8 @@ impl Workspace {
             system: None,
             tags_changed: false,
             lists_changed: false,
+            standings: std::collections::HashMap::new(),
+            restores: Vec::new(),
             #[cfg(test)]
             system_store_for_tests: None,
         }
@@ -391,6 +410,9 @@ impl Workspace {
             waker: None,
             doc_sessions: std::collections::HashMap::new(),
             store: None,
+            revision_fs: None,
+            recovery: store::recovery::Recovery::default(),
+            closing: Vec::new(),
             session,
             current,
             actor: None,
@@ -401,6 +423,8 @@ impl Workspace {
             system: None,
             tags_changed: false,
             lists_changed: false,
+            standings: std::collections::HashMap::new(),
+            restores: Vec::new(),
             #[cfg(test)]
             system_store_for_tests: None,
         }
@@ -431,6 +455,10 @@ impl Workspace {
     ) -> Result<(), koru_store_core::errors::Error> {
         let (mut session, snapshot) =
             store::StoreSession::join_manifest(segment, root, explore::store_workspace(workspace))?;
+        session.set_recovery_sink(self.recovery.sink());
+        if let Some(factory) = &self.revision_fs {
+            session.set_revision_fs(factory.clone());
+        }
         let mut manifest = koru_store_core::manifest::Manifest::from_snapshot(&snapshot)?;
         require_live_manifest(&manifest, workspace)?;
         // Discover and authenticate the ordinary HTTP side too before touching
@@ -440,6 +468,12 @@ impl Workspace {
             Some(root) => koru_api_client::Client::open_at(segment, root),
             None => koru_api_client::Client::open(segment),
         }?;
+        // What the Store stated about sharing decides what this window may do,
+        // before anything is replayed into the replica.
+        let shared = shared::adopt(&mut manifest, session.stated_sharing());
+        if shared.as_ref().is_some_and(|s| !s.state.is_writable()) {
+            session.set_read_only();
+        }
         // Creating, renaming and trashing a document is work like any other, so
         // the manifest has an outbox for the same reason a document does.
         self.replay_trouble
@@ -452,15 +486,19 @@ impl Workspace {
         // quite correctly failed with `workspace_in_use`, even though this
         // window had already switched away from it.
         self.close_store_sessions();
+        // Every room went with the old workspace, and so does every restore;
+        // what is known about each workspace is kept for the window's life.
+        self.restores.clear();
         self.manifest = Some(manifest);
         if let Some(waker) = &self.waker {
             session.set_waker(waker.clone());
         }
+        let stated = session.stated_sharing().cloned();
         self.manifest_session = Some(session);
         self.store = Some((segment.to_owned(), root.map(|r| r.to_path_buf())));
         // Built here, once, so every later call — create, rename, blobs — reuses
         // one session rather than running the handshake again.
-        self.client = Some(client);
+        self.client = Some(client.clone());
         self.current = Some(workspace);
         self.others.clear();
         self.active = None;
@@ -470,6 +508,12 @@ impl Workspace {
         // list table travels with it — same document, same reason.
         self.tags_changed = true;
         self.lists_changed = true;
+        self.record_standing(
+            explore::store_workspace(workspace),
+            shared,
+            stated.as_ref(),
+            &client,
+        );
         // Notes written above a Tasks page before a crash: taken up and
         // registered again, whatever page they were for.
         self.discover_pages();
@@ -492,12 +536,20 @@ impl Workspace {
         }
         let (mut session, snapshot) =
             store::StoreSession::join_manifest(segment, root, explore::store_workspace(workspace))?;
+        session.set_recovery_sink(self.recovery.sink());
+        if let Some(factory) = &self.revision_fs {
+            session.set_revision_fs(factory.clone());
+        }
         let mut manifest = koru_store_core::manifest::Manifest::from_snapshot(&snapshot)?;
         require_live_manifest(&manifest, workspace)?;
         let client = match root {
             Some(root) => koru_api_client::Client::open_at(segment, root),
             None => koru_api_client::Client::open(segment),
         }?;
+        let shared = shared::adopt(&mut manifest, session.stated_sharing());
+        if shared.as_ref().is_some_and(|s| !s.state.is_writable()) {
+            session.set_read_only();
+        }
         self.replay_trouble
             .extend(session.replay_buffered(&mut manifest));
         if let Some(id) = self.active
@@ -506,19 +558,28 @@ impl Workspace {
             self.park_active();
         }
         self.close_store_sessions_except(keep);
+        // A kept tab keeps its own workspace's standing, which is kept for
+        // the window's life anyway; the current one is restated.
         self.manifest = Some(manifest);
         if let Some(waker) = &self.waker {
             session.set_waker(waker.clone());
         }
+        let stated = session.stated_sharing().cloned();
         self.manifest_session = Some(session);
         self.store = Some((segment.to_owned(), root.map(|r| r.to_path_buf())));
-        self.client = Some(client);
+        self.client = Some(client.clone());
         self.current = Some(workspace);
         self.others.retain(|id, _| keep.contains(id));
         self.active = None;
         self.pending_documents.clear();
         self.tags_changed = true;
         self.lists_changed = true;
+        self.record_standing(
+            explore::store_workspace(workspace),
+            shared,
+            stated.as_ref(),
+            &client,
+        );
         self.discover_pages();
         Ok(())
     }
@@ -536,25 +597,39 @@ impl Workspace {
     fn close_store_sessions(&mut self) {
         self.buffer_everything_owed();
         self.detach_pages();
-        if let Some(session) = &self.manifest_session {
-            session.leave();
+        if let (Some(session), Some(manifest)) =
+            (self.manifest_session.take(), self.manifest.as_ref())
+            && let Some(closing) = store::closing::Closing::retain(session, manifest)
+        {
+            self.closing.push(closing);
         }
-        for session in self.doc_sessions.values() {
-            session.leave();
+        for (id, session) in std::mem::take(&mut self.doc_sessions) {
+            let doc = if self.active == Some(id) {
+                Some(&self.ws)
+            } else {
+                self.others.get(&id)
+            };
+            if let Some(doc) = doc {
+                if let Some(closing) = store::closing::Closing::retain(session, doc) {
+                    self.closing.push(closing);
+                }
+            } else {
+                session.leave();
+            }
         }
-        if let Some(system) = &self.system {
-            system.leave();
+        if let Some(system) = self.system.take() {
+            self.closing.extend(system.into_closing());
         }
-        self.manifest_session = None;
-        self.doc_sessions.clear();
-        self.system = None;
     }
 
     fn close_store_sessions_except(&mut self, keep: &[koru_core::DocumentId]) {
         self.buffer_everything_owed();
         self.detach_pages();
-        if let Some(session) = &self.manifest_session {
-            session.leave();
+        if let (Some(session), Some(manifest)) =
+            (self.manifest_session.take(), self.manifest.as_ref())
+            && let Some(closing) = store::closing::Closing::retain(session, manifest)
+        {
+            self.closing.push(closing);
         }
         let drop: Vec<_> = self
             .doc_sessions
@@ -564,14 +639,23 @@ impl Workspace {
             .collect();
         for id in drop {
             if let Some(session) = self.doc_sessions.remove(&id) {
-                session.leave();
+                let doc = if self.active == Some(id) {
+                    Some(&self.ws)
+                } else {
+                    self.others.get(&id)
+                };
+                if let Some(doc) = doc {
+                    if let Some(closing) = store::closing::Closing::retain(session, doc) {
+                        self.closing.push(closing);
+                    }
+                } else {
+                    session.leave();
+                }
             }
         }
-        if let Some(system) = &self.system {
-            system.leave();
+        if let Some(system) = self.system.take() {
+            self.closing.extend(system.into_closing());
         }
-        self.manifest_session = None;
-        self.system = None;
     }
 
     /// Create a document in this workspace and return its id.
@@ -715,6 +799,7 @@ impl Workspace {
                 "this workspace is not open on a store",
             )
         })?;
+        self.require_writable()?;
         let note = self
             .client()?
             .ensure_file_note(
@@ -931,6 +1016,12 @@ impl Workspace {
         cuttings: &[(koru_core::schema::Cutting, Option<koru_core::ListStyle>)],
         inline: Option<(&[koru_core::TextRun], &[koru_core::node::Attr])>,
     ) -> Result<(), koru_store_core::errors::Error> {
+        // The target's own workspace decides, before anything is planted.
+        if self.doc_sessions.contains_key(&document) {
+            self.require_editable(document)?;
+        } else {
+            self.require_writable_in(explore::store_workspace(workspace))?;
+        }
         if self.current == Some(workspace) {
             if self.active == Some(document) {
                 plant_at_top(&mut self.ws, under, cuttings, inline)?;
@@ -1027,6 +1118,8 @@ impl Workspace {
                 "this workspace has no store to create a document in",
             )
         })?;
+        // Before the Store is asked: a member who may not write makes nothing.
+        self.require_writable()?;
         let client = self.client()?;
         let id = client.create_document_at(
             explore::store_workspace(workspace),
@@ -1043,11 +1136,23 @@ impl Workspace {
         // makes the HTTP result visible immediately without minting a competing
         // CRDT tree node. This remains an opportunistic grab that can replace
         // the provisional row before anybody observes it.
+        //
+        // **When it has, the row is not provisional.** The echo this grab took
+        // is the only manifest change that would have retired the row, so a
+        // provisional row added after it outlived its document: purge the
+        // document and its ghost was still listed until some unrelated
+        // manifest change arrived.
+        let mut confirmed = false;
         if let (Some(session), Some(manifest)) = (&mut self.manifest_session, &mut self.manifest) {
-            let _ = session.drain(manifest);
+            if session.drain(manifest).unwrap_or(false) {
+                self.entries_changed = true;
+                self.pending_documents
+                    .retain(|pending| !manifest.contains(explore::store_document(pending.id)));
+            }
+            confirmed = manifest.contains(id);
         }
         let id = explore::koru_document(id);
-        if !self.pending_documents.iter().any(|p| p.id == id) {
+        if !confirmed && !self.pending_documents.iter().any(|p| p.id == id) {
             self.pending_documents.push(Pending {
                 id,
                 title: title.to_owned(),
@@ -1200,6 +1305,7 @@ impl Workspace {
         parent: Option<koru_core::DocumentId>,
         index: usize,
     ) -> Result<bool, koru_store_core::errors::Error> {
+        self.require_writable()?;
         let manifest = self.manifest.as_mut().ok_or_else(|| {
             koru_store_core::errors::Error::new(
                 koru_store_core::errors::Code::InvalidRequest,
@@ -1289,6 +1395,27 @@ impl Workspace {
         self.manifest.is_some()
     }
 
+    /// Install an embedded host's revision filesystem before opening anything.
+    /// Native apps use disk; tests provide fixture-owned memory storage. An
+    /// open session never changes the owner of its pending bytes in place.
+    pub fn set_revision_fs_factory(
+        &mut self,
+        factory: store::revisions::RevisionFsFactory,
+    ) -> Result<(), koru_store_core::errors::Error> {
+        if self.manifest_session.is_some()
+            || !self.doc_sessions.is_empty()
+            || self.system.is_some()
+            || !self.pages.is_empty()
+        {
+            return Err(koru_store_core::errors::Error::new(
+                koru_store_core::errors::Code::InvalidRequest,
+                "install revision storage before opening Store sessions",
+            ));
+        }
+        self.revision_fs = Some(factory);
+        Ok(())
+    }
+
     /// The already-discovered Store client for read-only side panels and
     /// background commands. Cloning it reuses the HTTP pool and credential; it
     /// performs no discovery and opens no document.
@@ -1362,6 +1489,24 @@ impl Workspace {
                 format!("document {id:?}: {e}"),
             )
         })?;
+        // The standing of the workspace this document belongs to — which is
+        // not always the current one — decides whether its room may send. A
+        // room that may not takes nothing buffered back; held before the
+        // replay below. A workspace not known yet is asked off this thread,
+        // and its room sends nothing until the answer.
+        let client = session.client().clone();
+        let held = match self.open_as(explore::store_workspace(workspace), &client) {
+            shared::OpenAs::Writable => false,
+            shared::OpenAs::Held => {
+                session.set_read_only();
+                true
+            }
+            shared::OpenAs::Deferred => {
+                session.set_deferred(true);
+                false
+            }
+        };
+        self.configure_opened_session(&mut session);
         // **Before anything is published, and before the tab is swapped in.**
         // The snapshot is what the store has; whatever this machine buffered
         // while the store was away is not in it, and this is the one moment the
@@ -1425,6 +1570,11 @@ impl Workspace {
         // Inherited, so a document opened later wakes the loop like the rest.
         if let Some(waker) = &self.waker {
             session.set_waker(waker.clone());
+        }
+        // A member who may not write cannot make an edit here at all: the
+        // replica refuses it at the source. The stamps above stay local.
+        if held {
+            self.ws.set_read_only(true);
         }
         self.doc_sessions.insert(id, session);
         // A just-seeded document goes to the store now, not at the next tick:
@@ -1494,6 +1644,19 @@ impl Workspace {
                         format!("document {id:?}: {e}"),
                     )
                 })?;
+                let client = session.client().clone();
+                let held = match self.open_as(explore::store_workspace(workspace), &client) {
+                    shared::OpenAs::Writable => false,
+                    shared::OpenAs::Held => {
+                        session.set_read_only();
+                        true
+                    }
+                    shared::OpenAs::Deferred => {
+                        session.set_deferred(true);
+                        false
+                    }
+                };
+                self.configure_opened_session(&mut session);
                 self.replay_trouble
                     .extend(session.replay_buffered(&mut doc));
                 // The parked half of the same guarantee, in the same order and
@@ -1521,6 +1684,9 @@ impl Workspace {
                 doc.enable_undo();
                 if let Some(waker) = &self.waker {
                     session.set_waker(waker.clone());
+                }
+                if held {
+                    doc.set_read_only(true);
                 }
                 self.doc_sessions.insert(id, session);
                 if seeded && let Some(session) = self.doc_sessions.get_mut(&id) {
@@ -1576,6 +1742,7 @@ impl Workspace {
     /// that forgot the waker would be a document whose remote edits arrived only
     /// when something *else* happened to wake the window.
     pub fn set_store_waker(&mut self, waker: store::link::Waker) {
+        self.recovery.set_waker(waker.clone());
         for session in self
             .doc_sessions
             .values()
@@ -1587,6 +1754,9 @@ impl Workspace {
             system.set_waker(waker.clone());
         }
         self.wake_pages_with(&waker);
+        for closing in &self.closing {
+            closing.set_waker(waker.clone());
+        }
         self.waker = Some(waker);
     }
 
@@ -1630,11 +1800,19 @@ impl Workspace {
     /// has stopped outranks one that is retrying — because one document failing
     /// to save is the whole window failing to save as far as anybody cares.
     pub fn store_trouble(&self) -> Option<StoreTrouble> {
+        let (recovery_reason, recovery_active) = self.recovery.status();
         let mut fatal: Option<String> = None;
         // The *earliest* start, because a link that has been down longest is the
         // one worth naming — and the one the escalation threshold is measured
         // against.
         let mut since: Option<(std::time::Instant, String)> = None;
+        if let Some(message) = &recovery_reason {
+            if recovery_active {
+                since = Some((self.recovery.since, message.clone()));
+            } else {
+                fatal = Some(message.clone());
+            }
+        }
 
         for session in self
             .doc_sessions
@@ -1737,12 +1915,19 @@ impl Workspace {
         // Politeness, not correctness: the store drops a connection's rooms
         // when it goes, and the socket is about to. It saves the store from
         // relaying to somebody who has stopped listening in the meantime.
-        if let Some(session) = self.doc_sessions.get(&id) {
-            session.leave();
-        }
         // Dropping the session joins its thread, so this is where the cost is
         // reclaimed rather than merely forgotten.
-        let had_session = self.doc_sessions.remove(&id).is_some();
+        let session = self.doc_sessions.remove(&id);
+        let had_session = session.is_some();
+        if let Some(session) = session {
+            if let Some(doc) = self.others.get(&id) {
+                if let Some(closing) = store::closing::Closing::retain(session, doc) {
+                    self.closing.push(closing);
+                }
+            } else {
+                session.leave();
+            }
+        }
         let had_doc = self.others.remove(&id).is_some();
         had_session || had_doc
     }
@@ -1972,6 +2157,7 @@ impl Workspace {
     /// the names have to keep saying which, because the consequence of confusing
     /// them is destroying the wrong thing.
     pub fn empty_trashed_documents(&mut self) -> Result<usize, koru_store_core::errors::Error> {
+        self.require_writable()?;
         let doomed: Vec<_> = self.trashed_entries().into_iter().map(|e| e.id).collect();
         let mut removed = 0;
         for id in doomed {
@@ -1997,6 +2183,7 @@ impl Workspace {
         &mut self,
         id: koru_core::DocumentId,
     ) -> Result<bool, koru_store_core::errors::Error> {
+        self.require_writable()?;
         let store_id = explore::store_document(id);
         if self
             .manifest
@@ -2023,6 +2210,8 @@ impl Workspace {
             &mut koru_store_core::manifest::Manifest,
         ) -> Result<(), koru_store_core::errors::Error>,
     ) -> Result<(), koru_store_core::errors::Error> {
+        // Refused before the replica changes, so it stays equal to the Store's.
+        self.require_writable()?;
         let manifest = self.manifest.as_mut().ok_or_else(|| {
             koru_store_core::errors::Error::new(
                 koru_store_core::errors::Code::InvalidRequest,
@@ -2156,11 +2345,41 @@ impl Workspace {
     /// One turn of the sync loop. Returns true if a remote change arrived, in
     /// which case every view over this document has to rebuild.
     pub fn tick(&mut self) -> bool {
+        self.poll_recovery();
+        self.poll_closing();
         let folder = match &mut self.session {
             Some(s) => s.tick(&mut self.ws),
             None => false,
         };
         folder | self.tick_store()
+    }
+
+    /// Only metadata crosses the window thread. Discovery, causal checks and
+    /// delivery retain their original branch in the background owner.
+    fn poll_recovery(&mut self) {
+        if self.shared().is_some()
+            && let Some(session) = &self.manifest_session
+        {
+            self.recovery.scan(session.recovery_template());
+        }
+        for request in self.pending_page_coverage_requests() {
+            let document = explore::koru_document(request.document);
+            if let Some(session) = self
+                .doc_sessions
+                .get(&document)
+                .or_else(|| self.pages.session(document))
+            {
+                self.recovery.submit(session.recovery_template(), request);
+            }
+        }
+        for coverage in self.recovery.poll() {
+            self.accept_page_coverage(
+                explore::koru_document(coverage.document),
+                coverage.branch,
+                &coverage.version,
+                &coverage.sources,
+            );
+        }
     }
 
     /// Whether the document manifest changed since the shell last asked.
@@ -2208,6 +2427,11 @@ impl Workspace {
             pending.title.clone_from(&title);
             changed = true;
         }
+        // A document that may not be edited leaves the listing as the Store
+        // has it.
+        if !self.may_edit(active) {
+            return changed;
+        }
         let Some(manifest) = &mut self.manifest else {
             return changed;
         };
@@ -2254,7 +2478,9 @@ impl Workspace {
     /// Only the active document publishes, because it is the only one being
     /// typed into.
     fn tick_store(&mut self) -> bool {
-        let mut changed = false;
+        // Before anything publishes: a refused member is held this turn, and a
+        // read-only replica changed anyway is put back to the Store's copy.
+        let mut changed = self.tick_shared();
         // Accumulated rather than bracketed, because the two halves interleave:
         // the active document publishes and drains, then the background ones
         // drain, then the manifest does both. A single span around the whole
@@ -2452,6 +2678,8 @@ impl Workspace {
     /// is the only thing that means anything; a window closing between the two
     /// would take that work with it.
     pub fn buffer_everything_owed(&mut self) {
+        self.poll_recovery();
+        self.poll_closing();
         if let Some(active) = self.active
             && let Some(session) = self.doc_sessions.get_mut(&active)
         {
@@ -2473,22 +2701,61 @@ impl Workspace {
         self.buffer_pages_now();
     }
 
+    fn poll_closing(&mut self) {
+        self.closing.retain_mut(|closing| !closing.poll());
+    }
+
+    /// The close lifecycle waits for worker-owned captures, without blocking
+    /// the event thread or pretending that an in-flight write is already saved.
+    pub fn is_preserving(&self) -> bool {
+        self.closing.iter().any(store::closing::Closing::preserving)
+            || self
+                .doc_sessions
+                .values()
+                .chain(self.manifest_session.iter())
+                .chain(self.page_sessions())
+                .chain(self.system.iter().flat_map(|system| system.sessions()))
+                .any(store::StoreSession::is_preserving)
+            || self.pages_preserving()
+            || self.recovery.preserving()
+    }
+
+    /// Called only after the last window's close has passed every veto and
+    /// prompt. New shared imports cannot race the final capture snapshot.
+    pub fn quiesce_shared_work_for_close(&self) -> bool {
+        self.recovery.try_quiesce()
+    }
+
     /// Whether everything typed has reached the store's disk, and where it is
     /// if not. See [`Unconfirmed`].
     pub fn unconfirmed(&self) -> Unconfirmed {
         let mut out = Unconfirmed::default();
+        let recovery = self.recovery.current_summary();
         let mut why_not_buffered: Option<String> = None;
+        let mut counted = std::collections::BTreeSet::new();
 
         let mut owing = |session: &store::StoreSession, doc: &dyn store::Synced| {
+            if let Some(registration) = session.pending_registration()
+                && self.page_coverage_is_current(
+                    explore::koru_document(session.document()),
+                    registration.branch_id,
+                    &doc.version(),
+                )
+            {
+                return false;
+            }
             if !session.owes(doc) {
                 return false;
             }
-            if why_not_buffered.is_none()
-                && let Some(why) = session.buffer_failure()
-            {
-                why_not_buffered = Some(why.to_owned());
+            if why_not_buffered.is_none() && !session.buffered_covers(doc) {
+                why_not_buffered = Some(
+                    session
+                        .buffer_failure()
+                        .unwrap_or("Changes have not yet been saved on this computer")
+                        .to_owned(),
+                );
             }
-            true
+            counted.insert(session.document())
         };
 
         if let Some(active) = self.active
@@ -2507,16 +2774,49 @@ impl Workspace {
         if let (Some(session), Some(manifest)) = (&self.manifest_session, &self.manifest) {
             out.document_list = owing(session, manifest);
         }
+        if let Some(system) = &self.system {
+            for (session, doc) in system.pending_sources() {
+                if owing(session, doc) {
+                    out.documents += 1;
+                }
+            }
+        }
         // Notes above Tasks pages the store does not hold yet. Their writing
         // is on this disk as pending revisions unless a write failed, which
         // is the one case that makes closing unsafe.
-        let (pages, pages_not_buffered) = self.pages_owed();
-        out.documents += pages;
+        let (pages, pages_not_buffered) = self.pages_owed_ids();
+        for document in pages {
+            if counted.insert(explore::store_document(document)) {
+                out.documents += 1;
+            }
+        }
         if why_not_buffered.is_none() {
             why_not_buffered = pages_not_buffered;
         }
 
-        out.not_buffered = why_not_buffered;
+        for closing in &self.closing {
+            if closing.manifest {
+                out.document_list = true;
+            } else if counted.insert(closing.document()) {
+                out.documents += 1;
+            }
+            if why_not_buffered.is_none() {
+                why_not_buffered = Some(
+                    closing
+                        .failure()
+                        .unwrap_or("Changes are being saved on this computer")
+                        .to_owned(),
+                );
+            }
+        }
+
+        out.documents += recovery
+            .documents
+            .iter()
+            .filter(|id| !counted.contains(id))
+            .count();
+        out.document_list |= recovery.manifest;
+        out.not_buffered = why_not_buffered.or(recovery.not_buffered);
         out
     }
 
@@ -2570,7 +2870,17 @@ impl Workspace {
         // A note being typed above a Tasks page owes its next revision write
         // a second after the last one.
         let pages_due = self.pages_next_due();
-        [folder, store_due, pages_due].into_iter().flatten().min()
+        // A shared workspace's next standing probe, when one is scheduled.
+        let shared_due = self.next_shared_due();
+        let closing_due = self
+            .closing
+            .iter()
+            .filter_map(store::closing::Closing::next_due)
+            .min();
+        [folder, store_due, pages_due, shared_due, closing_due]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Whether anything about the store still needs looking at on a clock.
@@ -2584,12 +2894,20 @@ impl Workspace {
         self.doc_sessions
             .values()
             .chain(self.manifest_session.as_ref())
-            .any(|s| s.unacknowledged() > 0 || !s.link_state().is_live() || s.stopped().is_some())
+            // A held room has nothing a clock could change, so it never keeps
+            // the window waking.
+            .any(|s| {
+                !s.is_held()
+                    && (s.unacknowledged() > 0
+                        || !s.link_state().is_live()
+                        || s.stopped().is_some())
+            })
             || self
                 .system
                 .as_ref()
                 .is_some_and(system::SystemSession::busy)
             || self.pages_busy()
+            || self.recovery.busy()
     }
 
     /// Compact to a snapshot — on exit, and whenever the app goes quiet.
@@ -2622,7 +2940,25 @@ impl Workspace {
     /// workspace is not read-only — it is *unsaved*, which is a different thing
     /// and is why tests can still edit one.
     pub fn read_only(&self) -> Option<&str> {
-        self.session.as_ref().and_then(Session::read_only)
+        self.session
+            .as_ref()
+            .and_then(Session::read_only)
+            .or_else(|| {
+                let current = self.current?;
+                self.shared_reason_in(explore::store_workspace(current))
+            })
+    }
+
+    /// Why `workspace` will not be written from this window, if it will not:
+    /// the folder session's reason, or that workspace's shared standing.
+    pub(crate) fn read_only_in(
+        &self,
+        workspace: koru_store_core::ids::WorkspaceId,
+    ) -> Option<&str> {
+        self.session
+            .as_ref()
+            .and_then(Session::read_only)
+            .or_else(|| self.shared_reason_in(workspace))
     }
 
     /// The content-addressed blob store, if this workspace is backed by disk.
@@ -3131,6 +3467,16 @@ fn publish_durably(
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !session.is_durable(batch) {
             session.drain(doc)?;
+            // A refused write is not coming: say so now rather than after
+            // the whole wait.
+            if let Some(why) = session.stopped() {
+                let why = why.to_owned();
+                session.leave();
+                return Err(koru_store_core::errors::Error::new(
+                    koru_store_core::errors::Code::Forbidden,
+                    format!("the store refused the {what}: {why}"),
+                ));
+            }
             if std::time::Instant::now() >= deadline {
                 session.leave();
                 return Err(koru_store_core::errors::Error::new(

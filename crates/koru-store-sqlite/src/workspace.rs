@@ -307,11 +307,18 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[],
         sql: include_str!("../migrations/031_workspace_admission_migration.sql"),
     },
+    Migration {
+        to: 18,
+        name: "032_workspace_local_pending_branches.sql",
+        columns: &[],
+        sql: include_str!("../migrations/032_workspace_local_pending_branches.sql"),
+    },
 ];
 
 mod admission;
 mod collaboration;
 mod creation;
+mod local_pending;
 mod scoped_content;
 mod shared_blobs;
 pub(crate) mod shared_local;
@@ -522,6 +529,25 @@ impl WorkspaceRepo for SqliteWorkspace {
         &self,
     ) -> Result<Option<koru_store_core::admission::workspace::ResourceFence>> {
         self.admission_fence_read()
+    }
+    fn local_pending_branch(
+        &self,
+        id: koru_store_core::ids::LocalPendingBranchId,
+    ) -> Result<Option<koru_store_core::local_pending::LocalPendingBranch>> {
+        local_pending::read(&self.connection, id)
+    }
+    fn register_local_pending(
+        &mut self,
+        branch: &koru_store_core::local_pending::LocalPendingBranch,
+    ) -> Result<koru_store_core::local_pending::LocalPendingBranch> {
+        self.register_pending(branch)
+    }
+    fn hold_local_pending(
+        &mut self,
+        id: koru_store_core::ids::LocalPendingBranchId,
+        reason: koru_store_core::local_pending::LocalPendingHoldReason,
+    ) -> Result<koru_store_core::local_pending::LocalPendingBranch> {
+        self.hold_pending(id, reason)
     }
     fn initialize_admission_fence(
         &mut self,

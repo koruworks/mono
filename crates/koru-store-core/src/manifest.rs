@@ -286,6 +286,12 @@ impl Manifest {
 
     // ------------------------------------------------------------ transport
 
+    /// Cheap shared handle and exact frontier for an off-thread pending capture.
+    /// The caller forks/exports on its worker, never while answering UI input.
+    pub fn pending_source(&self) -> (loro::LoroDoc, loro::Frontiers) {
+        (self.doc.clone(), self.doc.oplog_frontiers())
+    }
+
     pub fn export_snapshot(&self) -> Result<Vec<u8>> {
         self.doc
             .export(ExportMode::snapshot())
@@ -622,6 +628,15 @@ impl Manifest {
         }
         self.sharing = Some(sharing);
         Ok(())
+    }
+
+    /// Whether a write would be accepted now: a manifest this build writes,
+    /// or a shared one whose accepted identity it still carries. The question
+    /// every mutation asks first, for a client that has to know before it
+    /// offers one — and that must stop writing when an imported update
+    /// changes the stamp under an accepted identity.
+    pub fn is_writable(&self) -> bool {
+        self.writable().is_ok()
     }
 
     fn carries(&self, sharing: &Sharing) -> bool {

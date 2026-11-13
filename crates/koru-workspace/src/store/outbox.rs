@@ -222,6 +222,11 @@ pub fn read_all(
 
 fn read_one(path: &Path) -> Result<Buffered> {
     let bytes = std::fs::read(path)?;
+    decode(path, &bytes)
+}
+
+/// Decode through an injected filesystem without a native fallback.
+pub(crate) fn decode(path: &Path, bytes: &[u8]) -> Result<Buffered> {
     if bytes.len() < HEAD || &bytes[..MAGIC.len()] != MAGIC {
         return Err(OutboxError("not an outbox file".into()));
     }
@@ -243,7 +248,9 @@ fn read_one(path: &Path) -> Result<Buffered> {
         )));
     }
     let acked_len = u32::from_le_bytes(bytes[16..20].try_into().expect("four bytes")) as usize;
-    let end = HEAD + acked_len;
+    let end = HEAD
+        .checked_add(acked_len)
+        .ok_or_else(|| OutboxError("invalid version vector length".into()))?;
     if bytes.len() < end {
         return Err(OutboxError("truncated before the version vector".into()));
     }

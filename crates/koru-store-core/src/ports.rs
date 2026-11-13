@@ -1262,6 +1262,27 @@ pub trait WorkspaceRepo {
     ) -> Result<crate::shared_local::LocalCommitted> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
     }
+    /// Root-local status only. Implementations retain immutable identity and
+    /// terminal Held; this port never persists or exports pending content.
+    fn local_pending_branch(
+        &self,
+        _id: crate::ids::LocalPendingBranchId,
+    ) -> Result<Option<crate::local_pending::LocalPendingBranch>> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    fn register_local_pending(
+        &mut self,
+        _branch: &crate::local_pending::LocalPendingBranch,
+    ) -> Result<crate::local_pending::LocalPendingBranch> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    fn hold_local_pending(
+        &mut self,
+        _id: crate::ids::LocalPendingBranchId,
+        _reason: crate::local_pending::LocalPendingHoldReason,
+    ) -> Result<crate::local_pending::LocalPendingBranch> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
     /// The workspace's admission authority fence, if initialized.
     fn admission_fence(&self) -> Result<Option<crate::admission::workspace::ResourceFence>> {
         Ok(None)

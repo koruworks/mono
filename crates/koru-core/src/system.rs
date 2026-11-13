@@ -350,6 +350,13 @@ impl SystemDoc {
         self.doc.oplog_vv()
     }
 
+    /// Capture a shared handle and exact frontier for a pending revision.
+    /// Forking and exporting the captured frontier belongs on a worker, so
+    /// preserving local work never walks the document on the event thread.
+    pub fn pending_source(&self) -> (LoroDoc, loro::Frontiers) {
+        (self.doc.clone(), self.doc.oplog_frontiers())
+    }
+
     /// This replica's Loro peer id — a replica handle, never an identity
     /// (ADR-39's rule, same as `WorkspaceDoc::peer_id`).
     pub fn peer_id(&self) -> u64 {

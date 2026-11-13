@@ -405,8 +405,9 @@ fn a_non_local_flush_refuses_only_when_work_is_queued() {
     assert_eq!(f.store.flush(f.workspace, f.page, at()).unwrap(), None);
     // Real queued work: a non-local caller is refused and the work stays.
     let frame = f.type_into_page("queued ");
+    let publication = f.publication(f.page).unwrap();
     f.store
-        .local_client()
+        .local_client_with_publication(publication)
         .apply_update(f.workspace, f.page, frame, at(), UpdateOrigin::Store)
         .unwrap();
     let rows = f.rows();

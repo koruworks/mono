@@ -97,6 +97,22 @@ fn the_same_hold_reported_again_is_not_a_redraw() {
     assert_eq!(images.hold("h"), Some("network_metered"));
 }
 
+/// **Blobs closed in a shared workspace are not retried.** The Store answers
+/// the same refusal forever, so a remembered address would be re-asked every
+/// few seconds for as long as the workspace is open.
+#[test]
+fn a_blob_closed_in_a_shared_workspace_is_not_retried() {
+    let mut loader = ImageLoader::for_test();
+    let mut images = ImageCache::new();
+    let workspace = WorkspaceId::new();
+    let parked = koru_store_core::errors::Error::new(Code::BlobWaitingForPeer, "parked");
+    loader.receive_for_test(workspace, "h", Err(parked), workspace, &mut images);
+    assert!(loader.retry.contains(&(workspace, "h".to_string())));
+    let closed = koru_store_core::shared_local::Refused::Blobs.error();
+    assert!(!loader.receive_for_test(workspace, "h", Err(closed), workspace, &mut images));
+    assert!(loader.retry.is_empty(), "the refusal left a retry behind");
+}
+
 /// A failure that names no hold clears the one that was there: the reason
 /// stopped applying, and a placeholder still explaining it would be a stale
 /// sentence about a state that has passed.

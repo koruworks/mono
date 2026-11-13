@@ -52,9 +52,13 @@ use koru_store_core::{
 };
 use loro_protocol::BatchId;
 
+pub(crate) mod closing;
 pub mod link;
 pub mod outbox;
+mod pending;
+pub(crate) mod recovery;
 pub mod revisions;
+pub(crate) mod seed;
 use link::{Inbound, Link, ThreadLink};
 
 /// Boundary-owned client construction used by explicit embedded/test hosts.
@@ -100,9 +104,16 @@ pub trait Synced {
     /// to keep apart.** Two windows on one document are two peer ids, so they
     /// are two files and nothing has to be locked.
     fn peer_id(&self) -> u64;
+    /// Capture a handle and frontier without exporting on the caller's thread.
+    /// A shared session requires this before it can replace unconfirmed work.
+    fn pending_source(&self) -> (loro::LoroDoc, loro::Frontiers);
 }
 
 impl Synced for WorkspaceDoc {
+    fn pending_source(&self) -> (loro::LoroDoc, loro::Frontiers) {
+        let doc = self.doc();
+        (doc.clone(), doc.oplog_frontiers())
+    }
     fn version(&self) -> loro::VersionVector {
         WorkspaceDoc::version(self)
     }
@@ -121,6 +132,9 @@ impl Synced for WorkspaceDoc {
 }
 
 impl Synced for koru_core::system::SystemDoc {
+    fn pending_source(&self) -> (loro::LoroDoc, loro::Frontiers) {
+        koru_core::system::SystemDoc::pending_source(self)
+    }
     fn version(&self) -> loro::VersionVector {
         koru_core::system::SystemDoc::version(self)
     }
@@ -139,6 +153,9 @@ impl Synced for koru_core::system::SystemDoc {
 }
 
 impl Synced for koru_store_core::manifest::Manifest {
+    fn pending_source(&self) -> (loro::LoroDoc, loro::Frontiers) {
+        koru_store_core::manifest::Manifest::pending_source(self)
+    }
     fn version(&self) -> loro::VersionVector {
         koru_store_core::manifest::Manifest::version(self)
     }
@@ -234,9 +251,51 @@ pub struct StoreSession {
     /// Whether the replay said anything out loud, so the confirmation that
     /// follows it only speaks if there was something to confirm.
     replay_reported: bool,
+    /// What the Store stated about sharing when this manifest session joined
+    /// (`Client::manifest_ref`). `None` for a private workspace and for every
+    /// document session.
+    stated: Option<koru_api_client::SharedStanding>,
+    /// **This replica may not send.** Set by the workspace for a session of
+    /// a shared workspace whose member may not write there now: nothing is
+    /// published, nothing is buffered to disk, and no buffer is replayed into
+    /// it, so no work it cannot send is queued anywhere. Never set for a
+    /// private workspace's session.
+    read_only: bool,
+    /// Whether this replica held local work the Store had not confirmed at
+    /// the moment it was held ([`hold`](Self::hold)): work that will now not
+    /// be sent, which is what [`owes`](Self::owes) reports for a held session
+    /// until the workspace restores the Store's copy ([`release_stranded`]).
+    ///
+    /// [`release_stranded`]: Self::release_stranded
+    stranded: bool,
+    /// **Send nothing yet**: the workspace this room belongs to has not been
+    /// asked about (a document opened in place from another workspace), so
+    /// whether this member may write there is not known. The replica edits
+    /// and buffers as usual; publishing waits for the answer, which arrives
+    /// off the event loop in about one request's time.
+    deferred: bool,
+    /// The Store refused an update for want of permission (`PermissionDenied`:
+    /// not a member, no longer a member, not a writer, a document too new).
+    /// The session stops at once instead of resending. What follows is the
+    /// workspace's to decide: a private session keeps its work owed and
+    /// buffered, a shared one asks the Store what this member may do.
+    refused: Option<String>,
+    /// Original branch authority, never replaced by a later standing answer.
+    pending: Option<pending::Pending>,
+    /// Metadata owners of preserved terminal branches after a clean restore.
+    retained: Vec<pending::Pending>,
+    current_basis: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
+    standing_hint: std::cell::Cell<bool>,
+    retry_send_at: Option<std::time::Instant>,
+    revision_fs: revisions::RevisionFsFactory,
+    waker: link::WorkerWaker,
+    live: Arc<std::sync::atomic::AtomicBool>,
+    owns_live: bool,
+    recovery_sink: Option<recovery::Sink>,
 }
 
 /// Where a session buffers, if it buffers at all.
+#[derive(Clone)]
 enum Buffering {
     /// No disk behind this session — the fake-link tests, and anything
     /// in-memory. Nothing is written, and nothing is claimed about safety.
@@ -263,6 +322,19 @@ const BUFFER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 /// infinite resend without this. Three, because one is a blip and two is bad
 /// luck; the same judgement `Session::write_failed` makes about disk writes.
 const REFUSALS_BEFORE_STOPPING: u32 = 3;
+
+impl Drop for StoreSession {
+    fn drop(&mut self) {
+        // Templates observe an editor; only the real session retires it.
+        // This also covers an async capture completing after its owner drops.
+        if self.owns_live {
+            self.live.store(false, std::sync::atomic::Ordering::Release);
+            if let Some(sink) = &self.recovery_sink {
+                sink.changed();
+            }
+        }
+    }
+}
 
 impl StoreSession {
     /// Join a document, and return the snapshot to open it from.
@@ -355,13 +427,28 @@ impl StoreSession {
             replayed: Vec::new(),
             replayed_covered: None,
             replay_reported: false,
+            stated: None,
+            read_only: false,
+            stranded: false,
+            deferred: false,
+            refused: None,
+            pending: None,
+            retained: Vec::new(),
+            current_basis: None,
+            standing_hint: std::cell::Cell::new(false),
+            retry_send_at: None,
+            revision_fs: revisions::disk_fs_factory(),
+            waker: Arc::new(std::sync::OnceLock::new()),
+            live: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            owns_live: true,
+            recovery_sink: None,
         }
     }
 
     /// A system-session test room over the same fake link as the StoreSession
     /// bookkeeping tests. Kept here so the fake transport remains private to
     /// the store module while the injected system opener can exercise it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn for_system_test(
         workspace: StoreWorkspaceId,
         document: StoreDocumentId,
@@ -387,7 +474,7 @@ impl StoreSession {
     /// Separate from [`over`](Self::over) so a session over a fake link writes
     /// nothing by default: a test that has not asked for a disk must not get
     /// one, and `Off` is the honest state for a session with nowhere to write.
-    fn buffering_into(mut self, root: Option<&std::path::Path>) -> Self {
+    pub(crate) fn buffering_into(mut self, root: Option<&std::path::Path>) -> Self {
         self.outbox = Buffering::Under(root.map(|r| r.to_path_buf()));
         self
     }
@@ -415,17 +502,476 @@ impl StoreSession {
             Some(root) => Client::open_at(segment, root),
             None => Client::open(segment),
         }?;
-        let document = client.manifest(workspace)?;
+        // The route that names the manifest is also where the Store states
+        // whether the workspace is shared, and what this member may do there.
+        let reference = client.manifest_ref(workspace)?;
+        let document = reference.document;
         let snapshot = client.snapshot(workspace, document)?;
 
         let link = Arc::new(ThreadLink::open(segment, root)?);
         let room = manifest_room(workspace);
         link.join(&room, &loro::VersionVector::new())?;
 
-        Ok((
-            Self::over(link, client, workspace, document, room).buffering_into(root),
-            snapshot,
+        let mut session = Self::over(link, client, workspace, document, room).buffering_into(root);
+        if let Some(stated) = &reference.sharing {
+            session.configure_shared(stated.publication_basis.as_ref(), true);
+        }
+        session.stated = reference.sharing;
+        Ok((session, snapshot))
+    }
+
+    /// What the Store stated about sharing when this manifest session joined:
+    /// the identity a replica of the shared manifest is to accept, and this
+    /// member's role and write permission. `None` for a private workspace.
+    pub fn stated_sharing(&self) -> Option<&koru_api_client::SharedStanding> {
+        self.stated.as_ref()
+    }
+
+    /// Establish authority only for a clean newly opened replica. Work already
+    /// present when a private/unknown workspace proves shared is unprovenanced;
+    /// it is preserved and held rather than stamped with today's authority.
+    pub(crate) fn configure_shared(
+        &mut self,
+        basis: Option<&koru_store_core::local_pending::LocalPublicationBasisV1>,
+        clean: bool,
+    ) {
+        use koru_store_core::local_pending::LocalPendingResourceKind;
+        self.current_basis = basis.cloned();
+        let kind = if self.room == manifest_room(self.workspace) {
+            LocalPendingResourceKind::Manifest
+        } else {
+            LocalPendingResourceKind::Content
+        };
+        if let Some(pending) = &mut self.pending {
+            pending.poll();
+            if pending.take_standing_refresh() {
+                self.standing_hint.set(true);
+            }
+            if basis.is_some() && pending.registration.basis.as_ref() != basis {
+                pending.observe_held();
+            }
+        } else {
+            self.pending = Some(pending::Pending::new(
+                self.document,
+                kind,
+                clean.then(|| basis.cloned()).flatten(),
+            ));
+            self.rejoin = true;
+        }
+    }
+
+    /// A stated denial applies to this original branch, including queued work.
+    pub(crate) fn observe_denied(&mut self) {
+        if self.pending.is_none() {
+            self.configure_shared(None, false);
+        }
+        if let Some(pending) = &mut self.pending {
+            pending.observe_held();
+        }
+    }
+
+    fn advance_pending<T: Synced + ?Sized>(&mut self, doc: &T, preserve: bool) -> bool {
+        let notice = (preserve
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| !pending.is_preserving() && !pending.covers(doc)))
+        .then(|| {
+            self.recovery_sink
+                .clone()
+                .map(|sink| (sink, self.recovery_template()))
+        })
+        .flatten();
+        let management_io = self.link.management_io();
+        let waker = self.waker.clone();
+        let root = match &self.outbox {
+            Buffering::Off => None,
+            Buffering::Under(root) => Some(root.clone()),
+        };
+        let Some(pending) = &mut self.pending else {
+            return false;
+        };
+        let changed = pending.poll();
+        if pending.take_standing_refresh() {
+            self.standing_hint.set(true);
+        }
+        if management_io {
+            pending.handshake(&self.client, self.workspace, waker.clone());
+        }
+        if preserve && let Some(root) = root {
+            if pending.preserve(
+                root,
+                self.workspace,
+                doc,
+                self.revision_fs.clone(),
+                waker,
+                notice,
+            ) {
+                self.buffered_at = Some(std::time::Instant::now());
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn ready_to_restore<T: Synced + ?Sized>(&mut self, doc: &T) -> bool {
+        self.advance_pending(doc, true);
+        self.pending
+            .as_ref()
+            .is_none_or(|pending| pending.ready_to_restore(doc))
+    }
+
+    /// Collect management/capture results without scheduling another export.
+    pub(crate) fn poll_pending<T: Synced + ?Sized>(&mut self, doc: &T) -> bool {
+        self.advance_pending(doc, false)
+    }
+
+    pub(crate) fn next_pending_due(&self) -> Option<std::time::Instant> {
+        self.pending
+            .as_ref()
+            .and_then(pending::Pending::next_due)
+            .into_iter()
+            .chain(self.retry_send_at)
+            .min()
+    }
+
+    pub(crate) fn is_preserving(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(pending::Pending::is_preserving)
+    }
+
+    pub(crate) fn needs_clean_restore(&self) -> bool {
+        self.pending.as_ref().is_some_and(pending::Pending::is_held)
+    }
+
+    pub(crate) fn take_standing_hint(&self) -> bool {
+        self.standing_hint.replace(false)
+    }
+
+    pub(crate) fn pending_registration(&self) -> Option<koru_api_client::LocalPendingRegistration> {
+        self.pending
+            .as_ref()
+            .map(|pending| pending.registration.clone())
+    }
+
+    /// Reserve an unlisted identity with a detached inbox. The existing client
+    /// owns discovery; a worker opens this candidate's independent transport
+    /// after registering the original branch and retaining its seed payload.
+    pub(crate) fn candidate(&self, document: StoreDocumentId) -> Self {
+        self.candidate_for(document, true)
+    }
+
+    pub(crate) fn unprovenanced_candidate(&self, document: StoreDocumentId) -> Self {
+        self.candidate_for(document, false)
+    }
+
+    pub(crate) fn unprovenanced_candidate_in(
+        &self,
+        workspace: StoreWorkspaceId,
+        document: StoreDocumentId,
+    ) -> Self {
+        let mut candidate = self.candidate_for(document, false);
+        candidate.workspace = workspace;
+        candidate.current_basis = None;
+        candidate.pending = Some(pending::Pending::new(
+            document,
+            koru_store_core::local_pending::LocalPendingResourceKind::Content,
+            None,
+        ));
+        candidate
+    }
+
+    pub(crate) fn recovery_template(&self) -> Self {
+        let mut template = Self::over(
+            Arc::new(link::Candidate {
+                management_io: self.link.management_io(),
+            }),
+            self.client.clone(),
+            self.workspace,
+            self.document,
+            self.room.clone(),
+        );
+        template.outbox = self.outbox.clone();
+        template.current_basis = self.current_basis.clone();
+        template.revision_fs = self.revision_fs.clone();
+        template.waker = self.waker.clone();
+        template.live = self.live.clone();
+        template.owns_live = false;
+        template
+    }
+
+    pub(crate) fn set_recovery_sink(&mut self, sink: recovery::Sink) {
+        self.recovery_sink = Some(sink);
+    }
+
+    pub(crate) fn candidate_from_revision(
+        &self,
+        preserved: revisions::shared::Preserved,
+    ) -> Result<Self, String> {
+        let record = &preserved.record;
+        if record.format != revisions::shared::FORMAT
+            || record.workspace != self.workspace
+            || (record.registration.kind
+                == koru_store_core::local_pending::LocalPendingResourceKind::Manifest
+                && (record.registration.document != self.document
+                    || self.room != manifest_room(self.workspace)))
+            || record
+                .registration
+                .basis
+                .as_ref()
+                .is_some_and(|basis| basis.workspace != self.workspace)
+        {
+            return Err("the retained content branch does not belong to this workspace".into());
+        }
+        let mut candidate = self.candidate_for(record.registration.document, false);
+        candidate.live = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        candidate.recovery_sink = None;
+        candidate.pending = Some(pending::Pending::recovered(preserved)?);
+        if candidate
+            .pending_registration()
+            .is_some_and(|registration| {
+                registration.kind
+                    == koru_store_core::local_pending::LocalPendingResourceKind::Manifest
+            })
+        {
+            candidate.room = manifest_room(self.workspace);
+        }
+        candidate.configure_shared(self.current_basis.as_ref(), false);
+        Ok(candidate)
+    }
+
+    fn candidate_for(&self, document: StoreDocumentId, clean: bool) -> Self {
+        let mut candidate = Self::over(
+            Arc::new(link::Candidate {
+                management_io: self.link.management_io(),
+            }),
+            self.client.clone(),
+            self.workspace,
+            document,
+            document_room(document),
+        );
+        candidate.outbox = self.outbox.clone();
+        candidate.revision_fs = self.revision_fs.clone();
+        candidate.waker = self.waker.clone();
+        candidate.recovery_sink = self.recovery_sink.clone();
+        candidate.configure_shared(self.current_basis.as_ref(), clean);
+        candidate
+    }
+
+    pub(crate) fn accepted<T: Synced + ?Sized>(&self, doc: &T) -> bool {
+        !self.needs_clean_restore()
+            && self
+                .acked()
+                .is_some_and(|version| version.includes_vv(&doc.version()))
+    }
+
+    pub(crate) fn candidate_seed(&self, kind: &str, title: &str) -> Option<seed::CandidateSeed> {
+        let pending = self.pending.as_ref()?;
+        // A later capture must never change a retry's initial request bytes.
+        // The caller retains this descriptor until its outcome is confirmed.
+        let publication = serde_json::from_slice::<
+            koru_store_core::local_pending::LocalPendingAuthV1,
+        >(&pending.auth()?)
+        .ok()?
+        .publication;
+        let preserved = pending.preserved.iter().find(|preserved| {
+            !preserved.record.registration.observed_held
+                && preserved.record.registration.branch_id == publication.branch_id
+        })?;
+        Some(seed::CandidateSeed::new(
+            self.client.clone(),
+            self.workspace,
+            publication,
+            preserved
+                .directory
+                .join(preserved.name.dir_name())
+                .join(revisions::UPDATES),
+            preserved.record.version.clone(),
+            self.revision_fs.clone(),
+            self.document,
+            kind.to_owned(),
+            title.to_owned(),
+            self.link.management_io(),
+            pending.recovered,
         ))
+    }
+
+    /// Attach only blob copies this pending page actually owns. Sources are
+    /// read and validated on the revision worker, never on the caller's turn.
+    pub(crate) fn page_capture(
+        &mut self,
+        page: revisions::shared::Page,
+        blob_sources: Vec<(String, std::path::PathBuf)>,
+    ) {
+        if let Some(pending) = &mut self.pending {
+            pending.page_capture(page, blob_sources);
+        }
+    }
+
+    pub(crate) fn seed_accepted(&mut self, seeded: seed::SeededCandidate) {
+        self.link = seeded.link;
+        if let Some(waker) = self.waker.get() {
+            self.link.set_waker(waker.clone());
+        }
+        self.acked = seeded.version.clone();
+        self.sent = seeded.version;
+        self.rejoin = true;
+    }
+
+    pub(crate) fn set_revision_fs(&mut self, factory: revisions::RevisionFsFactory) {
+        self.revision_fs = factory;
+    }
+
+    pub(crate) fn observe_branch_states(
+        &mut self,
+        states: &[koru_api_client::LocalPendingBranchState],
+    ) {
+        if let Some(pending) = &mut self.pending
+            && let Some(state) = states
+                .iter()
+                .find(|state| state.branch_id == pending.registration.branch_id)
+        {
+            pending.observe_status(state.status.clone());
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_pending_handshake_reply(
+        &mut self,
+        reply: koru_api_client::LocalPendingProbeReply,
+    ) {
+        self.pending
+            .as_mut()
+            .expect("the fixture configured its original branch")
+            .inject_handshake_reply(reply);
+    }
+
+    /// Called only after the original branch's exact frontier is preserved and
+    /// its terminal hold is acknowledged. The clean accepted copy gets a new
+    /// editing session; the original branch metadata and files stay retained.
+    pub(crate) fn accept_restored(&mut self) {
+        self.live.store(false, std::sync::atomic::Ordering::Release);
+        if let Some(sink) = &self.recovery_sink {
+            sink.changed();
+        }
+        self.live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        if let Some(pending) = self.pending.take() {
+            self.retained.push(pending);
+        }
+        let basis = self.current_basis.clone();
+        self.configure_shared(basis.as_ref(), true);
+        self.buffered = None;
+        // Old mutable paths are unprovenanced evidence. Shared cleanup must
+        // never retire them against the new accepted replica's frontier.
+        self.buffer_path = None;
+        self.replayed.clear();
+        self.replayed_covered = None;
+    }
+
+    /// Hold a replica that has nothing of its own yet — a session joined in
+    /// a shared workspace this member may not write. Publish nothing, buffer
+    /// nothing, replay nothing.
+    pub fn set_read_only(&mut self) {
+        self.read_only = true;
+        self.retry_send_at = None;
+        self.inflight.clear();
+    }
+
+    /// Hold a replica that may already have local work: as
+    /// [`set_read_only`](Self::set_read_only), and remember whether the Store
+    /// had confirmed everything `doc` holds. Asked before holding, because a
+    /// held session owes nothing by the ordinary rule.
+    pub fn hold<T: Synced + ?Sized>(&mut self, doc: &T) {
+        if !self.read_only {
+            self.stranded = !self
+                .acked
+                .clone()
+                .unwrap_or_default()
+                .includes_vv(&doc.version());
+        }
+        self.read_only = true;
+        self.retry_send_at = None;
+        // Whatever is in flight is no longer resent; a room that refused it
+        // with a room error rather than an acknowledgement (the manifest room,
+        // for a removed member) would otherwise count it unconfirmed for ever.
+        self.inflight.clear();
+        self.advance_pending(doc, true);
+    }
+
+    /// Lift a hold, when the Store states this member may write again. The
+    /// next publish re-exports everything since the last confirmed version.
+    pub fn release(&mut self) {
+        self.read_only = false;
+        self.stranded = false;
+        self.sent = self.acked.clone();
+    }
+
+    /// The replica now equals the Store's copy again: nothing is stranded.
+    pub fn release_stranded(&mut self) {
+        self.stranded = false;
+    }
+
+    /// Whether this held replica has local work the Store never confirmed.
+    pub fn is_stranded(&self) -> bool {
+        self.read_only && self.stranded
+    }
+
+    /// Start a stopped session again: forget why it stopped and rejoin on the
+    /// next publish. For a shared workspace whose member the Store has just
+    /// confirmed; a session refused again stops again.
+    pub fn resume(&mut self) {
+        self.stopped = None;
+        self.refused = None;
+        self.refusals = 0;
+        self.rejoin = true;
+        self.sent = self.acked.clone();
+        self.inflight.clear();
+        self.retry_send_at = None;
+    }
+
+    /// Withhold sending until the workspace's standing is known, or allow it
+    /// again. See the field.
+    pub fn set_deferred(&mut self, deferred: bool) {
+        self.deferred = deferred;
+    }
+
+    /// Join the room again naming what `doc` holds, so the Store hands over
+    /// everything the replica is missing. For a replica just replaced by a
+    /// copy fetched a moment ago: whatever the old replica took in while the
+    /// copy was on its way is not in the copy, and later updates from the
+    /// same peer would depend on it.
+    pub fn rejoin_at<T: Synced + ?Sized>(
+        &mut self,
+        doc: &T,
+    ) -> Result<(), koru_store_core::errors::Error> {
+        self.link.join_with_auth(
+            &self.room,
+            &doc.version(),
+            self.pending
+                .as_ref()
+                .and_then(pending::Pending::auth)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Whether the workspace holds this session: it sends, buffers and
+    /// replays nothing. A refusal alone stops the session but does not hold
+    /// it — in a private workspace the refused work stays buffered on this
+    /// machine as it always was.
+    pub fn is_held(&self) -> bool {
+        self.read_only || self.pending.as_ref().is_some_and(pending::Pending::is_held)
+    }
+
+    /// Why the Store refused this session's updates for want of permission,
+    /// if it did. See the field.
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
+    /// The room this session is joined to: what the shared state keys a
+    /// stopped room by.
+    pub fn room(&self) -> &str {
+        &self.room
     }
 
     /// Hand the store everything written since the last call.
@@ -460,12 +1006,49 @@ impl StoreSession {
         &mut self,
         doc: &T,
     ) -> Result<Option<BatchId>, koru_store_core::errors::Error> {
+        self.advance_pending(doc, self.read_only || self.stopped.is_some());
+        // A replica that may not send says so in the code a caller branches
+        // on, before anything is exported: nothing leaves, nothing is queued.
+        if let Some(why) = &self.refused {
+            return Err(koru_store_core::errors::Error::new(
+                koru_store_core::errors::Code::Forbidden,
+                why.clone(),
+            ));
+        }
+        if self.read_only {
+            return Err(koru_store_core::errors::Error::new(
+                koru_store_core::errors::Code::Forbidden,
+                "this member cannot write in this workspace",
+            ));
+        }
         if let Some(why) = &self.stopped {
             return Err(koru_store_core::errors::Error::new(
                 koru_store_core::errors::Code::StorageFailed,
                 why.clone(),
             ));
         }
+        // Not refused, not sent: the answer that decides is on its way.
+        if self.deferred {
+            return Ok(None);
+        }
+        // The Store has to acknowledge this exact original branch before any
+        // queued bytes can be admitted under it. An old Store stays held.
+        if self.pending.is_some()
+            && self
+                .pending
+                .as_ref()
+                .and_then(pending::Pending::auth)
+                .is_none()
+        {
+            return Ok(None);
+        }
+        if self
+            .retry_send_at
+            .is_some_and(|at| at > std::time::Instant::now())
+        {
+            return Ok(None);
+        }
+        self.retry_send_at = None;
         // **A rejoin happens here because this is the only place holding both
         // the flag and the document.** It has to name what this replica
         // actually holds — anything else and the store computes a catch-up from
@@ -473,7 +1056,7 @@ impl StoreSession {
         // applies nothing. That is the opposite of the empty vector `join` uses,
         // where the replica genuinely holds nothing yet.
         if self.rejoin {
-            self.link.join(&self.room, &doc.version())?;
+            self.rejoin_at(doc)?;
             self.rejoin = false;
         }
         let now = doc.version();
@@ -518,6 +1101,7 @@ impl StoreSession {
         // warnings (an inconsistent tree says "Missing in parent's children")
         // name no document. The span prefixes them with the room, which does.
         let _span = tracing::info_span!("doc", room = %self.room).entered();
+        self.advance_pending(doc, self.read_only);
         let mut changed = false;
         // Bounded, so a busy room cannot hold the event loop: whatever is left
         // is still there on the next poll. Unbounded draining here would make a
@@ -589,7 +1173,10 @@ impl StoreSession {
                 Event::RoomProblem {
                     code: loro_protocol::RoomErrorCode::RejoinSuggested,
                     ..
-                } => self.rejoin = true,
+                } => {
+                    self.rejoin = true;
+                    self.standing_hint.set(true);
+                }
                 Event::RoomProblem { message, .. } => {
                     self.stopped.get_or_insert_with(|| message.clone());
                     failed = failed.or(Some(koru_store_core::errors::Error::new(
@@ -639,6 +1226,7 @@ impl StoreSession {
             }
             self.durable.insert(ack.batch);
             self.refusals = 0;
+            self.retry_send_at = None;
             // The store confirmed it, so the copy on this machine has done its
             // job. Left behind, it would be replayed on the next open — which
             // is harmless but never stops happening.
@@ -652,6 +1240,28 @@ impl StoreSession {
         // store has by definition; the surplus it also carries is idempotent.
         self.sent = self.acked.clone();
         self.inflight.clear();
+        // **A permission refusal is final.** Not a member, no longer one, a
+        // role that cannot write, a document too new: the Store answers each
+        // identically forever, so resending would only spend the three tries
+        // below re-exporting work it will never take. Stop now; a shared
+        // workspace then holds the replica so nothing is buffered or pushed
+        // later (`Workspace::tick_shared`).
+        if ack.status == loro_protocol::UpdateStatusCode::PermissionDenied {
+            self.retry_send_at = None;
+            let why = format!("the store refused this update ({:?})", ack.status);
+            self.refused = Some(why.clone());
+            self.stopped.get_or_insert(why);
+            return;
+        }
+        if ack.status == loro_protocol::UpdateStatusCode::Unknown && self.pending.is_some() {
+            // Bridge/authority unavailability is uncertain, not a denial of
+            // this original branch. Retry through a fresh join without rotating
+            // its identity, and keep a wake scheduled even when nothing is in flight.
+            self.rejoin = true;
+            self.retry_send_at =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+            return;
+        }
         // A rate limit is the store asking for patience, not refusing the
         // content — resending is exactly the right answer and it must not count
         // toward giving up.
@@ -676,6 +1286,13 @@ impl StoreSession {
     /// most is at stake. This asks the question a person is actually asking:
     /// has everything I typed reached the store's disk.
     pub fn owes<T: Synced + ?Sized>(&self, doc: &T) -> bool {
+        // A held replica sends nothing, so what it owes is what it held when
+        // it was held and has not been put back to the Store's copy: nothing
+        // for a member who reads only, the refused work for one who lost
+        // write access. Closing loses that, and this is what says so.
+        if self.read_only {
+            return self.stranded;
+        }
         !self
             .acked
             .clone()
@@ -700,6 +1317,9 @@ impl StoreSession {
     /// [`owes`]: Self::owes
     /// [`buffer_now`]: Self::buffer_now
     pub fn buffered_covers<T: Synced + ?Sized>(&self, doc: &T) -> bool {
+        if let Some(pending) = &self.pending {
+            return pending.covers(doc);
+        }
         self.buffered
             .as_ref()
             .is_some_and(|buffered| buffered.includes_vv(&doc.version()))
@@ -707,6 +1327,13 @@ impl StoreSession {
 
     /// Why the last buffer attempt wrote nothing, if it wrote nothing.
     pub fn buffer_failure(&self) -> Option<&str> {
+        if let Some(pending) = &self.pending {
+            return pending.preservation_failure.as_deref().or_else(|| {
+                pending
+                    .is_preserving()
+                    .then_some("Changes are being saved on this computer")
+            });
+        }
         self.buffer_failure.as_deref()
     }
 
@@ -729,6 +1356,15 @@ impl StoreSession {
     /// closed would otherwise lose everything since the last acknowledgement
     /// before any exit path ran.
     pub fn buffer_now<T: Synced + ?Sized>(&mut self, doc: &T) {
+        if self.pending.is_some() {
+            self.advance_pending(doc, self.owes(doc));
+            return;
+        }
+        // Nothing a held replica holds may reach a later session: a buffer
+        // is replayed and published on the next open.
+        if self.is_held() {
+            return;
+        }
         let Buffering::Under(root) = &self.outbox else {
             return;
         };
@@ -801,11 +1437,22 @@ impl StoreSession {
     /// lines of nothing per document. Reported now: operations actually
     /// recovered, and anything that could not be applied.
     pub fn replay_buffered<T: Synced + ?Sized>(&mut self, doc: &mut T) -> Vec<String> {
+        if self.pending.is_some() {
+            // Legacy bytes have no original publication basis. Keep them in
+            // their original location; never import or delete them as shared
+            // work, including late files written by an older window.
+            return Vec::new();
+        }
         // Same reason as `drain`'s span: the imports below decode Loro bytes,
         // and the dependency's warnings name no document on their own.
         let _span =
             tracing::info_span!("doc", workspace = %self.workspace, document = %self.document)
                 .entered();
+        // A replica that cannot send must not take in work it would then hold
+        // diverged. The files stay where they are for a session that can.
+        if self.is_held() {
+            return Vec::new();
+        }
         let Buffering::Under(root) = &self.outbox else {
             return Vec::new();
         };
@@ -873,6 +1520,9 @@ impl StoreSession {
 
     /// Forget the buffer, because what it held is on the store's disk.
     fn discard_buffer(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
         if let Some(path) = self.buffer_path.take() {
             outbox::remove(&path);
         }
@@ -887,6 +1537,9 @@ impl StoreSession {
     /// may have confirmed *more* than a file held — another window's work
     /// through the same room, most obviously.
     fn prune_buffer(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
         let Some(acked) = self.acked.clone() else {
             return;
         };
@@ -944,6 +1597,10 @@ impl StoreSession {
     /// already stopped listening. A failure here means the socket is already
     /// gone, which is the outcome anyway.
     pub fn leave(&self) {
+        self.live.store(false, std::sync::atomic::Ordering::Release);
+        if let Some(sink) = &self.recovery_sink {
+            sink.changed();
+        }
         let _ = self.link.leave(&self.room);
     }
 
@@ -954,7 +1611,12 @@ impl StoreSession {
 
     /// How this session should wake whoever drains it.
     pub fn set_waker(&self, waker: link::Waker) {
-        self.link.set_waker(waker);
+        let installed = self.waker.set(waker.clone()).is_ok();
+        self.link.set_waker(waker.clone());
+        if installed && self.pending.is_some() {
+            // A worker may have completed before the event loop existed.
+            waker.wake_worker();
+        }
     }
 
     /// Why this session has given up, if it has. `None` while it is working.

@@ -345,8 +345,19 @@ impl LocalAuthority {
             device: inputs.identity.ok_or_else(refused)?.device,
             binding: published.evidence,
         };
-        inputs.bound(&actor).ok_or_else(refused)?;
+        inputs.bound(&actor).ok_or_else(|| {
+            koru_store_core::local_pending::authoritative_denial(
+                "published binding does not match the installed identity",
+            )
+        })?;
         Ok(published.reference.clone())
+    }
+
+    /// Recheck hint after identity installation or a binding publication.
+    /// The counter is notification only: it is not an authority generation
+    /// or proof of readiness, and does not cover every bridge drain/end.
+    pub(in crate::daemon) fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.retention.subscribe()
     }
 
     /// A new control session: everything admitted under the last one drains,
@@ -774,13 +785,25 @@ impl LocalAuthority {
     /// The current check, without the barrier: an installed identity for
     /// exactly this device, and the bindings' verdict on these inputs.
     fn admits(&self, actor: &Actor) -> bool {
-        let Some(inputs) = self.live() else {
-            return false;
-        };
-        inputs
-            .identity
-            .is_some_and(|identity| identity.device == actor.device)
-            && self.bindings.current(&inputs, actor)
+        self.classify_current(actor).is_ok()
+    }
+
+    fn classify_current(&self, actor: &Actor) -> Result<()> {
+        let inputs = self.live().ok_or_else(refused)?;
+        let identity = inputs.identity.ok_or_else(refused)?;
+        if identity.device == actor.device && self.bindings.current(&inputs, actor) {
+            return Ok(());
+        }
+        // Empty/missing publications are also the bridge's initial and
+        // reconnect states. Only a positive installed publication can prove
+        // this actor differs; absence is unconfirmed, never terminal Held.
+        if inputs.bindings.contains_key(&actor.profile) {
+            Err(koru_store_core::local_pending::authoritative_denial(
+                "published binding does not authorize this actor",
+            ))
+        } else {
+            Err(refused())
+        }
     }
 }
 
@@ -825,11 +848,7 @@ impl TrustedBindings for LocalAuthority {
     }
 
     fn check_current(&self, _: WorkspaceId, actor: &Actor) -> Result<()> {
-        if self.admits(actor) {
-            Ok(())
-        } else {
-            Err(refused())
-        }
+        self.classify_current(actor)
     }
 
     /// Without the evidence the Store read: what the policy says of a
@@ -856,9 +875,7 @@ impl TrustedBindings for LocalAuthority {
         effect: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         let _admitted = self.admit()?;
-        if !self.admits(actor) {
-            return Err(refused());
-        }
+        self.classify_current(actor)?;
         effect()
     }
 }
