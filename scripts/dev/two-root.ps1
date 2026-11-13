@@ -438,6 +438,7 @@ function Stop-RootStack([string] $RootValue) {
     # window's close button; nothing is force-killed.
     $windows = @(Get-CimInstance Win32_Process -Filter "Name='koru.exe'" -ErrorAction SilentlyContinue |
         Where-Object { Test-CommandLineHasRoot $_.CommandLine $rootPath })
+    $unclosed = @()
     foreach ($window in $windows) {
         $process = Get-Process -Id $window.ProcessId -ErrorAction SilentlyContinue
         if ($null -eq $process) { continue }
@@ -448,8 +449,21 @@ function Stop-RootStack([string] $RootValue) {
         $process = Get-Process -Id $window.ProcessId -ErrorAction SilentlyContinue
         if ($null -eq $process) { continue }
         if (-not $process.WaitForExit(10000)) {
+            $unclosed += $window.ProcessId
             Write-Warning "window pid $($window.ProcessId) on $rootPath did not close within 10 s; close it by hand. Nothing is force-killed."
         }
+    }
+    if ($unclosed.Count -gt 0) {
+        throw "stop incomplete for ${rootPath}: window(s) $($unclosed -join ', ') did not confirm closure; its Agent and saving services were left running. Finish saving or close the windows, then retry Stop."
+    }
+
+    # A close prompt or asynchronous save may still need the Store. Check the
+    # exact-root windows again before stopping their service stack; failure to
+    # verify closure must also leave that stack running.
+    $remaining = @(Get-CimInstance Win32_Process -Filter "Name='koru.exe'" -ErrorAction Stop |
+        Where-Object { Test-CommandLineHasRoot $_.CommandLine $rootPath })
+    if ($remaining.Count -gt 0) {
+        throw "stop incomplete for ${rootPath}: $($remaining.Count) window(s) remain open; its Agent and saving services were left running. Finish saving or close the windows, then retry Stop."
     }
 
     # **Then that root's Agent, by asking it.** `koru-agent --root <root> stop`
