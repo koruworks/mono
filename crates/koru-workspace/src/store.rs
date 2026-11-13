@@ -634,7 +634,7 @@ impl StoreSession {
                 .is_some_and(|version| version.includes_vv(&doc.version()))
     }
 
-    pub(crate) fn candidate_seed(&self) -> Option<seed::CandidateSeed> {
+    pub(crate) fn candidate_seed(&self, kind: &str, title: &str) -> Option<seed::CandidateSeed> {
         let pending = self.pending.as_ref()?;
         // A later capture must never change a retry's initial request bytes.
         // The caller retains this descriptor until its outcome is confirmed.
@@ -658,6 +658,8 @@ impl StoreSession {
             preserved.record.version.clone(),
             self.revision_fs.clone(),
             self.document,
+            kind.to_owned(),
+            title.to_owned(),
         ))
     }
 

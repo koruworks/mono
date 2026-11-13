@@ -16,6 +16,8 @@ pub(crate) struct CandidateSeed {
     version: Vec<u8>,
     fs: RevisionFsFactory,
     document: DocumentId,
+    kind: String,
+    title: String,
 }
 
 impl CandidateSeed {
@@ -27,6 +29,8 @@ impl CandidateSeed {
         version: Vec<u8>,
         fs: RevisionFsFactory,
         document: DocumentId,
+        kind: String,
+        title: String,
     ) -> Self {
         Self {
             client,
@@ -36,12 +40,14 @@ impl CandidateSeed {
             version,
             fs,
             document,
+            kind,
+            title,
         }
     }
 
     /// Worker-only: read retained bytes, then ask Store to fence their exact
     /// original publication in the same transaction as candidate creation.
-    pub fn publish(&self, kind: &str, title: &str) -> Result<loro::VersionVector, String> {
+    pub fn publish(&self) -> Result<loro::VersionVector, String> {
         let bytes = (self.fs)()
             .read_file(&self.payload)
             .map_err(|e| e.to_string())?;
@@ -57,8 +63,8 @@ impl CandidateSeed {
         self.client
             .seed_document_with_candidate_and_publication(
                 self.workspace,
-                title,
-                kind,
+                &self.title,
+                &self.kind,
                 None,
                 None,
                 self.document,
