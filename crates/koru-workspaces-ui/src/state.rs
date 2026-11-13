@@ -335,6 +335,7 @@ impl Notice {
 /// What came back from a management call, in the surface's own vocabulary.
 #[derive(Debug)]
 pub(crate) enum Answer {
+    Join(crate::joins::Reply),
     Invitation(crate::invitations::Reply),
     Sharing(crate::sharing::Reply),
     Created(koru_api_client::creation::Outcome),

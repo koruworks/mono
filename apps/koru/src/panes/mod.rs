@@ -321,6 +321,7 @@ pub enum Outcome {
     /// The "New workspace" row. What it is called is asked afterwards, by the
     /// container — the same contract [`Outcome::NewTab`] has.
     NewWorkspace,
+    JoinWorkspace,
     /// "New profile" — the Profile manager's create form.
     NewProfile,
     /// "Subscribe to Koru Cloud" — the website's Pricing page, the same

@@ -24,6 +24,7 @@ pub enum RowId {
     Feedback,
     Phone,
     Computer,
+    Join,
     /// Drawn, with nothing behind it yet.
     Watch,
     Ai,
@@ -36,7 +37,7 @@ pub enum RowId {
 }
 
 impl RowId {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::FirstDocument,
         Self::Documents,
         Self::Files,
@@ -47,6 +48,7 @@ impl RowId {
         Self::Feedback,
         Self::Phone,
         Self::Computer,
+        Self::Join,
         Self::Watch,
         Self::Ai,
         Self::Mcp,
@@ -67,6 +69,7 @@ impl RowId {
             Self::Feedback => "feedback",
             Self::Phone => "phone",
             Self::Computer => "computer",
+            Self::Join => "join-workspace",
             Self::Watch => "watch",
             Self::Ai => "ai",
             Self::Mcp => "mcp",
@@ -108,7 +111,7 @@ impl RowId {
 
     /// Whether the row carries a tick circle and can be ticked.
     pub const fn ticks(self) -> bool {
-        self.actionable()
+        self.actionable() && !matches!(self, Self::Join)
     }
 
     /// Whether the row is part of its section's *n of m done*. The device
@@ -162,7 +165,7 @@ impl Section {
                 RowId::Reminder,
                 RowId::Feedback,
             ],
-            Self::Devices => &[RowId::Phone, RowId::Computer, RowId::Watch],
+            Self::Devices => &[RowId::Phone, RowId::Computer, RowId::Join, RowId::Watch],
             Self::Further => &[RowId::Ai, RowId::TerminalAgent, RowId::Mcp, RowId::OwnApps],
         }
     }

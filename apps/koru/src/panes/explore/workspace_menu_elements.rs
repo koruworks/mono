@@ -14,6 +14,7 @@ pub enum MenuAction {
     Cloud,
     New,
     Import,
+    Join,
     Trash,
     Retry,
 }
@@ -27,6 +28,7 @@ impl MenuAction {
                 Self::Cloud => "workspace-cloud",
                 Self::New => "new-workspace",
                 Self::Import => "workspace-import",
+                Self::Join => "workspace-join",
                 Self::Trash => "workspace-trash",
                 Self::Retry => "workspace-retry",
             },
@@ -39,6 +41,7 @@ impl MenuAction {
             Self::Cloud => Words::CloudTitle,
             Self::New => Words::TerminalNewWorkspace,
             Self::Import => Words::WorkspacesImport,
+            Self::Join => Words::JoinWorkspace,
             Self::Trash => Words::WorkspacesTrash,
             Self::Retry => Words::TryAgain,
         }
@@ -50,6 +53,7 @@ impl MenuAction {
             Self::Cloud => Outcome::ManageCloud,
             Self::New => Outcome::NewWorkspace,
             Self::Import => Outcome::ImportContent,
+            Self::Join => Outcome::JoinWorkspace,
             Self::Trash => Outcome::OpenTrash,
             Self::Retry => Outcome::RetryWorkspaceOperation,
         }
@@ -61,6 +65,7 @@ impl MenuAction {
             Self::Cloud,
             Self::New,
             Self::Import,
+            Self::Join,
             Self::Trash,
             Self::Retry,
         ]
@@ -394,6 +399,7 @@ impl ExploreView {
         let glyph = match action {
             MenuAction::New => koru_draw::icons::PLUS,
             MenuAction::Import => koru_draw::icons::IMPORT,
+            MenuAction::Join => koru_draw::icons::PLUS,
             MenuAction::Trash => koru_draw::icons::TRASH,
             MenuAction::Sync => koru_draw::icons::ARROWS_CLOCKWISE,
             MenuAction::Cloud => koru_draw::icons::CLOUD,
@@ -434,6 +440,7 @@ impl ExploreView {
         let mut foot = col("Workspace menu footer")
             .child(rule())
             .child(self.workspace_menu_action(MenuAction::New))
+            .child(self.workspace_menu_action(MenuAction::Join))
             .child(self.workspace_menu_action(MenuAction::Import));
         if let Some(notice) = self
             .workspace_waiting

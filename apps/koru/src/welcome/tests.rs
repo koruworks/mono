@@ -208,7 +208,7 @@ fn the_header_counts_and_a_finished_card_stays_open() {
 #[test]
 fn every_action_raises_its_existing_command_and_ticks_its_row() {
     let _hints = guide();
-    let cases: [(Target, Option<WelcomeWant>, Option<RowId>); 12] = [
+    let cases: [(Target, Option<WelcomeWant>, Option<RowId>); 13] = [
         (Target::Customize, Some(WelcomeWant::Settings), None),
         (
             Target::Row(RowId::FirstDocument),
@@ -247,6 +247,11 @@ fn every_action_raises_its_existing_command_and_ticks_its_row() {
             Some(RowId::Computer),
         ),
         (Target::PairQr, Some(WelcomeWant::LinkDevice), None),
+        (
+            Target::Row(RowId::Join),
+            Some(WelcomeWant::JoinWorkspace),
+            None,
+        ),
         (
             Target::CopyMcp,
             Some(WelcomeWant::CopyMcpCommand(mcp::Agent::ClaudeCode)),
