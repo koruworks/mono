@@ -50,10 +50,51 @@ pub(super) fn recover(
     }
 }
 
+pub(super) fn open_published(backend: &SqliteBackend, job: &Job) -> Result<SqliteWorkspace> {
+    #[cfg(windows)]
+    {
+        native::open_published(backend, job)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (backend, job);
+        Err(koru_store_core::Error::bare(
+            koru_store_core::Code::SharedWorkspaceUnsupported,
+        ))
+    }
+}
+
+pub(super) fn retirement(
+    backend: &SqliteBackend,
+    job: &Job,
+) -> Result<Option<Box<dyn koru_store_core::adoption::OwnedPromotion>>> {
+    job.validate()?;
+    if backend.is_memory() {
+        return if matches!(job.phase, koru_store_core::adoption::Phase::Admitted) {
+            Ok(None)
+        } else {
+            Err(koru_store_core::Error::bare(
+                koru_store_core::Code::SharedWorkspaceUnsupported,
+            ))
+        };
+    }
+    #[cfg(windows)]
+    {
+        native::retirement(backend, job)
+    }
+    #[cfg(not(windows))]
+    {
+        Err(koru_store_core::Error::bare(
+            koru_store_core::Code::SharedWorkspaceUnsupported,
+        ))
+    }
+}
+
 #[cfg(windows)]
 mod native {
     use super::*;
     use koru_store_core::adoption::{AllocationReceipt, OwnedPromotion, Phase};
+    use koru_store_core::ports::WorkspaceRepo;
     use koru_store_core::{Code, Error};
     use std::fs::{File, OpenOptions};
     use std::io::{Read, Seek, SeekFrom, Write};
@@ -67,7 +108,25 @@ mod native {
     use windows_sys::Win32::System::IO::OVERLAPPED;
 
     const RECEIPT: &str = "adoption-owner.v1";
+    const INDEX: &str = "bootstrap-index.v1";
     const STAGES: &str = ".adoption";
+    pub(super) fn open_published(backend: &SqliteBackend, job: &Job) -> Result<SqliteWorkspace> {
+        if !matches!(job.phase, Phase::Complete { .. }) {
+            return Err(conflict());
+        }
+        let receipt = AllocationReceipt::for_job(job)?;
+        receipt.check_job(job)?;
+        let destination = backend.workspace_dir(receipt.workspace);
+        check_receipt(&destination.join(RECEIPT), &receipt, false)?;
+        let connection = rusqlite::Connection::open_with_flags(
+            destination.join(WORKSPACE_FILE),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .map_err(crate::db::sql_failed)?;
+        // Existing-only custody is established above. Normal supported forward
+        // migrations remain available; no CREATE flag/creation seal is used.
+        SqliteWorkspace::from_connection(connection)
+    }
     fn storage(_: impl std::fmt::Display) -> Error {
         Error::new(
             Code::StorageFailed,
@@ -90,6 +149,36 @@ mod native {
         source: PathBuf,
         destination: PathBuf,
         _lease: File,
+    }
+    fn retain_index(
+        directory: &Path,
+        job: &Job,
+        index: &koru_store_core::bootstrap::VerifiedIndex,
+    ) -> Result<()> {
+        if !matches!(job.phase,Phase::Receiving { cut, .. } if cut == index.digest()) {
+            return Err(conflict());
+        }
+        let bytes = index.index().canonical()?;
+        let path = directory.join(INDEX);
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                file.write_all(&bytes).map_err(storage)?;
+                file.sync_all().map_err(storage)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let held = std::fs::read(&path).map_err(storage)?;
+                if held != bytes {
+                    return Err(Error::bare(Code::CorruptState));
+                }
+            }
+            Err(error) => return Err(storage(error)),
+        }
+        Ok(())
     }
 
     fn source(backend: &SqliteBackend, receipt: &AllocationReceipt) -> PathBuf {
@@ -177,8 +266,18 @@ mod native {
     ) -> Result<Box<dyn OwnedStage<SqliteWorkspace>>> {
         if !matches!(
             job.phase,
-            Phase::Reserved { .. } | Phase::Allocated { .. } | Phase::Receiving { .. }
+            Phase::Reserved { .. }
+                | Phase::Allocated { .. }
+                | Phase::Receiving { .. }
+                | Phase::Ready { .. }
         ) {
+            return Err(conflict());
+        }
+        if matches!(job.phase, Phase::Ready { cut, .. } if job.member_name.as_ref().is_some_and(|name| name.acknowledged_cut == Some(cut)))
+        {
+            // After A's exact acknowledgement only read-only promotion
+            // recovery remains. Reopening Ready is solely the pending own-name
+            // transaction recovery, never a resource or public edit port.
             return Err(conflict());
         }
         let receipt = AllocationReceipt::for_job(job)?;
@@ -215,7 +314,7 @@ mod native {
         }))
     }
     pub(super) fn recover(backend: &SqliteBackend, job: &Job) -> Result<Box<dyn OwnedPromotion>> {
-        if !matches!(job.phase, Phase::Ready { .. }) {
+        if !matches!(job.phase, Phase::Ready { .. } | Phase::Promoted { .. }) {
             return Err(conflict());
         }
         let receipt = AllocationReceipt::for_job(job)?;
@@ -223,6 +322,11 @@ mod native {
         let lease = lease(backend, &receipt)?;
         let source = source(backend, &receipt);
         let destination = backend.workspace_dir(job.intent.consent.workspace);
+        if matches!(job.phase, Phase::Promoted { .. }) && source.try_exists().map_err(storage)? {
+            // A durable Promoted phase proves that the no-replace move already
+            // happened. Never publish a listing from an unpromoted source.
+            return Err(conflict());
+        }
         let retained = if source.try_exists().map_err(storage)? {
             &source
         } else {
@@ -244,12 +348,161 @@ mod native {
             _lease: lease,
         }))
     }
+    pub(super) fn retirement(
+        backend: &SqliteBackend,
+        job: &Job,
+    ) -> Result<Option<Box<dyn OwnedPromotion>>> {
+        if !job.phase.may_supersede() {
+            return Err(conflict());
+        }
+        let destination = backend.workspace_dir(job.intent.consent.workspace);
+        let canonical = destination.try_exists().map_err(storage)?;
+        if !canonical && !matches!(job.phase, Phase::Retiring { .. } | Phase::Promoted { .. }) {
+            return Ok(None);
+        }
+        if !matches!(
+            job.phase,
+            Phase::Ready { .. } | Phase::Promoted { .. } | Phase::Retiring { .. }
+        ) {
+            return Err(Error::bare(Code::WorkspaceExists));
+        }
+        let receipt = AllocationReceipt::for_job(job)?;
+        receipt.check_job(job)?;
+        let lease = lease(backend, &receipt)?;
+        let source = source(backend, &receipt);
+        if canonical {
+            check_receipt(&destination.join(RECEIPT), &receipt, false)?;
+            if source.try_exists().map_err(storage)? {
+                return Err(conflict());
+            }
+        } else {
+            // Only a durable Retiring phase can recover a completed reverse
+            // move. Promoted with no canonical bytes must not release a slot.
+            if !matches!(job.phase, Phase::Retiring { .. }) {
+                return Err(conflict());
+            }
+            check_receipt(&source.join(RECEIPT), &receipt, false)?;
+        }
+        Ok(Some(Box::new(Promotion {
+            receipt,
+            source,
+            destination,
+            _lease: lease,
+        })))
+    }
+
+    fn move_no_replace(source: &Path, destination: &Path) -> Result<()> {
+        let source_bytes: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+        let destination_bytes: Vec<u16> = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        // Deliberately omit REPLACE_EXISTING and COPY_ALLOWED. Both paths are
+        // on one owned volume; never check-then-overwrite or copy a directory.
+        if unsafe {
+            MoveFileExW(
+                source_bytes.as_ptr(),
+                destination_bytes.as_ptr(),
+                MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
+        {
+            let error = std::io::Error::last_os_error();
+            let collision = matches!(error.raw_os_error(), Some(80 | 183))
+                || std::fs::symlink_metadata(destination).is_ok();
+            return Err(Error::new(
+                if collision {
+                    Code::WorkspaceExists
+                } else {
+                    Code::StorageFailed
+                },
+                format!(
+                    "adoption destination could not be claimed without replacement (native error {:?})",
+                    error.raw_os_error()
+                ),
+            ));
+        }
+        Ok(())
+    }
     impl OwnedStage<SqliteWorkspace> for Stage {
         fn receipt(&self) -> &AllocationReceipt {
             &self.receipt
         }
         fn repository(&mut self) -> &mut SqliteWorkspace {
             self.repo.as_mut().expect("open owned stage")
+        }
+        fn retain_index(
+            &mut self,
+            job: &Job,
+            index: &koru_store_core::bootstrap::VerifiedIndex,
+        ) -> Result<()> {
+            self.receipt.check_job(job)?;
+            retain_index(&self.source, job, index)
+        }
+        fn install_resource(
+            &mut self,
+            resource: &koru_store_core::bootstrap::PreparedResource,
+            recheck: &mut dyn FnMut() -> Result<()>,
+        ) -> Result<()> {
+            if resource.allocation() != &self.receipt {
+                return Err(conflict());
+            }
+            self.repo
+                .as_mut()
+                .expect("open owned stage")
+                .install_bootstrap_resource(resource, recheck)
+        }
+        fn commit_member_name(
+            &mut self,
+            commit: &koru_store_core::bootstrap::PreparedNameCommit,
+            recheck: &mut dyn FnMut() -> Result<()>,
+        ) -> Result<()> {
+            if commit.allocation() != &self.receipt {
+                return Err(conflict());
+            }
+            self.repo
+                .as_mut()
+                .expect("open owned stage")
+                .commit_bootstrap_name(commit, recheck)
+        }
+        fn seal_bootstrap(
+            &mut self,
+            job: &Job,
+            index: &koru_store_core::bootstrap::VerifiedIndex,
+            receipt: &koru_store_core::collaboration::ActivationReceipt,
+            authority: &dyn koru_store_core::collaboration::Authority,
+            extractor: &dyn koru_store_core::shared_blobs::ReferenceExtractor,
+            objects: &dyn koru_store_core::shared_blobs::ObjectReader,
+            recheck: &mut dyn FnMut() -> Result<()>,
+        ) -> Result<koru_store_core::bootstrap::VerifiedInstallation> {
+            self.receipt.check_job(job)?;
+            let retained = koru_store_core::bootstrap::Index::decode(
+                &std::fs::read(self.source.join(INDEX)).map_err(storage)?,
+            )?;
+            if retained.digest() != index.digest() {
+                return Err(conflict());
+            }
+            let repo = self.repo.as_mut().expect("open owned stage");
+            if matches!(job.phase, Phase::Receiving { .. }) {
+                repo.install_bootstrap_receipt(job, index, receipt, recheck)?;
+            } else if matches!(job.phase, Phase::Ready { cut, .. } if cut == index.digest()) {
+                // Ready recovery reads the durable original index/receipt;
+                // never synthesize a missing marker or rewrite its resources.
+                recheck()?;
+            } else {
+                return Err(conflict());
+            }
+            koru_store_core::bootstrap::verify_installation(
+                &self.receipt,
+                repo,
+                job,
+                index,
+                receipt,
+                authority,
+                extractor,
+                objects,
+            )
         }
         fn close(mut self: Box<Self>) -> Result<Box<dyn OwnedPromotion>> {
             self.repo
@@ -275,6 +528,47 @@ mod native {
         fn receipt(&self) -> &AllocationReceipt {
             &self.receipt
         }
+        fn recover_installation(
+            &mut self,
+            job: &Job,
+            authority: &dyn koru_store_core::collaboration::Authority,
+            extractor: &dyn koru_store_core::shared_blobs::ReferenceExtractor,
+            objects: &dyn koru_store_core::shared_blobs::ObjectReader,
+        ) -> Result<koru_store_core::bootstrap::VerifiedInstallation> {
+            self.receipt.check_job(job)?;
+            let directory = if self.source.try_exists().map_err(storage)? {
+                &self.source
+            } else {
+                &self.destination
+            };
+            check_receipt(&directory.join(RECEIPT), &self.receipt, false)?;
+            let index = koru_store_core::bootstrap::Index::decode(
+                &std::fs::read(directory.join(INDEX)).map_err(storage)?,
+            )?;
+            if !matches!(job.phase,Phase::Ready { cut, .. } | Phase::Promoted { cut, .. } if cut==index.digest())
+            {
+                return Err(conflict());
+            }
+            let connection = rusqlite::Connection::open_with_flags(
+                directory.join(WORKSPACE_FILE),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(crate::db::sql_failed)?;
+            let repo = SqliteWorkspace::reopen_adoption(connection)?;
+            let receipt = repo.shared_activation()?.ok_or_else(conflict)?;
+            let verified = koru_store_core::bootstrap::verify_installation(
+                &self.receipt,
+                &repo,
+                job,
+                &index,
+                &receipt,
+                authority,
+                extractor,
+                objects,
+            )?;
+            drop(repo);
+            Ok(verified)
+        }
         fn promote(&mut self, ready: &Job) -> Result<()> {
             if !matches!(ready.phase, Phase::Ready { .. }) {
                 return Err(conflict());
@@ -284,46 +578,18 @@ mod native {
                 // Exact already-promoted receipt recovers a lost rename reply.
                 return check_receipt(&self.destination.join(RECEIPT), &self.receipt, false);
             }
-            let source: Vec<u16> = self
-                .source
-                .as_os_str()
-                .encode_wide()
-                .chain(Some(0))
-                .collect();
-            let destination: Vec<u16> = self
-                .destination
-                .as_os_str()
-                .encode_wide()
-                .chain(Some(0))
-                .collect();
-            // Deliberately omit REPLACE_EXISTING and COPY_ALLOWED. Both paths
-            // are children of one root; no check-then-overwriting rename.
-            if unsafe {
-                MoveFileExW(
-                    source.as_ptr(),
-                    destination.as_ptr(),
-                    MOVEFILE_WRITE_THROUGH,
-                )
-            } == 0
-            {
-                let error = std::io::Error::last_os_error();
-                // This post-failure observation only classifies the refusal;
-                // it never authorizes replacement or a second rename.
-                let collision = matches!(error.raw_os_error(), Some(80 | 183))
-                    || std::fs::symlink_metadata(&self.destination).is_ok();
-                return Err(Error::new(
-                    if collision {
-                        Code::WorkspaceExists
-                    } else {
-                        Code::StorageFailed
-                    },
-                    format!(
-                        "adoption destination could not be claimed without replacement (native error {:?})",
-                        error.raw_os_error()
-                    ),
-                ));
+            move_no_replace(&self.source, &self.destination)
+        }
+        fn retire(&mut self, retiring: &Job) -> Result<()> {
+            if !matches!(retiring.phase, Phase::Retiring { .. }) {
+                return Err(conflict());
             }
-            Ok(())
+            self.receipt.check_job(retiring)?;
+            if !self.destination.try_exists().map_err(storage)? {
+                return check_receipt(&self.source.join(RECEIPT), &self.receipt, false);
+            }
+            check_receipt(&self.destination.join(RECEIPT), &self.receipt, false)?;
+            move_no_replace(&self.destination, &self.source)
         }
     }
 }

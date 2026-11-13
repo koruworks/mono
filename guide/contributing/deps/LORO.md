@@ -120,6 +120,13 @@ turns them into `TextRun`s and nothing downstream parses anything.
   before resolving. Koru's ordinary `text_handle` can create missing text, so
   it is not a read-only validation helper. Wrong-node, missing-text and deleted
   targets refuse without changing the document version.
+- **Presence capture must also avoid the editing text helper.**
+  `WorkspaceDoc::capture_text_position` uses `ensure_mergeable_text`, which can
+  create or repair a missing/wrong-type text field even through `&self`.
+  Read-only consumers use `capture_existing_text_position`; it shares the
+  existing-container lookup with resolution and the Unicode boundary checks
+  with editing capture. Tests verify unchanged metadata, operation count and
+  version for absent/wrong-type text, as well as successful Unicode capture.
 - **The pinned Cursor codec encodes `origin_pos`.** Its upstream field comment
   says otherwise, but the serde/postcard implementation includes it. Presence
   uses the actual codec and frozen byte vectors, not a parallel interpretation.

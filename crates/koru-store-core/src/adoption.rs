@@ -35,6 +35,24 @@ pub struct Consent {
     pub disclosure: Disclosure,
     pub expires_at_ms: i64,
 }
+impl Consent {
+    pub fn validate(&self) -> Result<()> {
+        if self.workspace.as_uuid().is_nil()
+            || self.inviter.as_uuid().is_nil()
+            || self.genesis.0 == [0; 32]
+            || self.policy.0 == [0; 32]
+            || self.policy_digest.0 == [0; 32]
+            || self.instance.as_uuid().is_nil()
+            || self.expires_at_ms <= 0
+            || self.role == Role::Owner
+            || !self.disclosure.history
+            || !self.disclosure.trash
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +81,7 @@ pub struct Intent {
 }
 impl Intent {
     pub fn validate(&self) -> Result<()> {
+        self.consent.validate()?;
         self.member_profile.validate()?;
         if self.actor.profile != self.expected_profile
             || self.request.claimant != self.actor.profile
@@ -105,6 +124,14 @@ impl std::fmt::Debug for AllocationNonce {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetainedAllocation {
+    pub allocation: AllocationNonce,
+    pub receipt: Option<Digest>,
+    pub cut: Option<Digest>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Phase {
     Accepted,
@@ -138,11 +165,17 @@ pub enum Phase {
         receipt: Digest,
         cut: Digest,
     },
-    Published {
+    /// Recoverably return this exact unpublished owned canonical storage to
+    /// its private allocation before releasing the per-workspace active key.
+    Retiring {
         allocation: AllocationNonce,
         receipt: Digest,
         cut: Digest,
-        name: Option<FactId>,
+    },
+    /// Explicit local supersession, never remote leave or admission closure.
+    /// Ownership/result evidence remains retained; no worker may resume it.
+    Superseded {
+        retained: Option<RetainedAllocation>,
     },
     Complete {
         allocation: AllocationNonce,
@@ -152,6 +185,68 @@ pub enum Phase {
     },
 }
 impl Phase {
+    pub fn may_supersede(&self) -> bool {
+        matches!(
+            self,
+            Self::Admitted
+                | Self::Reserved { .. }
+                | Self::Allocated { .. }
+                | Self::Receiving { .. }
+                | Self::Ready { .. }
+                | Self::Promoted { .. }
+                | Self::Retiring { .. }
+        )
+    }
+    pub fn retained(&self) -> Option<RetainedAllocation> {
+        let (allocation, receipt, cut) = match self {
+            Self::Reserved { allocation } => (*allocation, None, None),
+            Self::Allocated {
+                allocation,
+                receipt,
+            } => (*allocation, Some(*receipt), None),
+            Self::Receiving {
+                allocation,
+                receipt,
+                cut,
+            }
+            | Self::Ready {
+                allocation,
+                receipt,
+                cut,
+            }
+            | Self::Promoted {
+                allocation,
+                receipt,
+                cut,
+            }
+            | Self::Retiring {
+                allocation,
+                receipt,
+                cut,
+            }
+            | Self::Complete {
+                allocation,
+                receipt,
+                cut,
+                ..
+            } => (*allocation, Some(*receipt), Some(*cut)),
+            Self::Superseded { retained } => return retained.clone(),
+            _ => return None,
+        };
+        Some(RetainedAllocation {
+            allocation,
+            receipt,
+            cut,
+        })
+    }
+    pub fn superseded(&self) -> Result<Self> {
+        if !self.may_supersede() {
+            return Err(conflict());
+        }
+        Ok(Self::Superseded {
+            retained: self.retained(),
+        })
+    }
     pub fn allocation(&self) -> Option<AllocationNonce> {
         match self {
             Self::Accepted
@@ -164,8 +259,9 @@ impl Phase {
             | Self::Receiving { allocation, .. }
             | Self::Ready { allocation, .. }
             | Self::Promoted { allocation, .. }
-            | Self::Published { allocation, .. }
+            | Self::Retiring { allocation, .. }
             | Self::Complete { allocation, .. } => Some(*allocation),
+            Self::Superseded { retained } => retained.as_ref().map(|owned| owned.allocation),
         }
     }
     fn valid_identifiers(&self) -> bool {
@@ -173,15 +269,42 @@ impl Phase {
             Self::Allocated { receipt, .. } => receipt.0 != [0; 32],
             Self::Receiving { receipt, cut, .. }
             | Self::Ready { receipt, cut, .. }
-            | Self::Promoted { receipt, cut, .. } => receipt.0 != [0; 32] && cut.0 != [0; 32],
-            Self::Published {
-                receipt, cut, name, ..
-            } => receipt.0 != [0; 32] && cut.0 != [0; 32] && name.is_none_or(|n| n.0 != [0; 32]),
+            | Self::Promoted { receipt, cut, .. }
+            | Self::Retiring { receipt, cut, .. } => receipt.0 != [0; 32] && cut.0 != [0; 32],
+            Self::Superseded {
+                retained: Some(owned),
+            } => {
+                owned.receipt.is_none_or(|receipt| receipt.0 != [0; 32])
+                    && owned
+                        .cut
+                        .is_none_or(|cut| cut.0 != [0; 32] && owned.receipt.is_some())
+            }
             Self::Complete {
                 receipt, cut, name, ..
             } => receipt.0 != [0; 32] && cut.0 != [0; 32] && name.0 != [0; 32],
             _ => true,
         }
+    }
+}
+
+/// Exact own-name input retained before the Agent wait. The signed artifact
+/// remains inside the owned stage until committed; this journal retains only
+/// its body-derived identity and the exact cut acknowledged by the provider.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberName {
+    pub body: crate::collaboration::FactBody,
+    pub committed: Option<FactId>,
+    pub acknowledged_cut: Option<Digest>,
+}
+impl MemberName {
+    pub fn fact_id(&self) -> Result<FactId> {
+        Ok(FactId(
+            *blake3::hash(&crate::collaboration::SignedFact::signing_bytes(
+                &self.body,
+            )?)
+            .as_bytes(),
+        ))
     }
 }
 
@@ -195,6 +318,7 @@ pub struct Job {
     /// payload store/journal is introduced for uncertain admission recovery.
     pub result_bytes: Option<Vec<u8>>,
     pub result_digest: Option<Digest>,
+    pub member_name: Option<MemberName>,
     pub phase: Phase,
 }
 impl Job {
@@ -206,6 +330,7 @@ impl Job {
             intent,
             result_bytes: None,
             result_digest: None,
+            member_name: None,
             phase: Phase::Accepted,
         })
     }
@@ -219,6 +344,47 @@ impl Job {
             || !self.phase.valid_identifiers()
         {
             return Err(invalid());
+        }
+        if let Some(name) = &self.member_name {
+            if name.body.workspace != self.intent.consent.workspace
+                || name.body.genesis != self.intent.consent.genesis
+                || name.body.actor != self.intent.actor
+                || name.body.action
+                    != crate::collaboration::Action::SetMemberProfile(
+                        self.intent.member_profile.clone(),
+                    )
+                || name
+                    .committed
+                    .is_some_and(|id| name.fact_id().ok() != Some(id))
+                || name
+                    .acknowledged_cut
+                    .is_some_and(|cut| cut.0 == [0; 32] || name.committed.is_none())
+                || self.result_bytes.is_none()
+            {
+                return Err(invalid());
+            }
+            let result = WorkspaceResult::decode(self.result_bytes.as_ref().ok_or_else(invalid)?)?;
+            if !matches!(result.decision, crate::admission::workspace::Decision::Admitted { generation, .. } if generation == name.body.issuer_generation)
+            {
+                return Err(invalid());
+            }
+        }
+        if let Phase::Promoted { cut, .. }
+        | Phase::Retiring { cut, .. }
+        | Phase::Complete { cut, .. } = self.phase
+        {
+            if self
+                .member_name
+                .as_ref()
+                .is_none_or(|name| name.committed.is_none() || name.acknowledged_cut != Some(cut))
+            {
+                return Err(invalid());
+            }
+        }
+        if let Phase::Complete { name, .. } = self.phase {
+            if self.member_name.as_ref().and_then(|n| n.committed) != Some(name) {
+                return Err(invalid());
+            }
         }
         match (&self.result_bytes, self.result_digest) {
             (None, None)
@@ -302,6 +468,46 @@ impl Job {
         {
             return Err(conflict());
         }
+        let name_progress = match (&old.member_name, &self.member_name) {
+            (None, None) => false,
+            (None, Some(name)) if name.committed.is_none() && name.acknowledged_cut.is_none() => {
+                true
+            }
+            (Some(a), Some(b)) if a == b => false,
+            (Some(a), Some(b))
+                if a.body == b.body
+                    && a.committed.is_none()
+                    && b.committed.is_some()
+                    && a.acknowledged_cut == b.acknowledged_cut =>
+            {
+                true
+            }
+            (Some(a), Some(b))
+                if a.body == b.body
+                    && a.committed.is_some()
+                    && a.committed == b.committed
+                    && matches!(self.phase, Phase::Ready { cut, .. } if b.acknowledged_cut == Some(cut)) =>
+            {
+                true
+            }
+            _ => return Err(conflict()),
+        };
+        if name_progress {
+            return if self.phase == old.phase
+                && matches!(self.phase, Phase::Receiving { .. } | Phase::Ready { .. })
+            {
+                Ok(())
+            } else {
+                Err(conflict())
+            };
+        }
+        if let Phase::Superseded { retained } = &self.phase {
+            return if old.phase.may_supersede() && *retained == old.phase.retained() {
+                Ok(())
+            } else {
+                Err(conflict())
+            };
+        }
         let valid = match (&old.phase, &self.phase) {
             (Phase::Accepted, Phase::Cancelled)
             | (Phase::AdmissionPending, Phase::Closed { .. }) => true,
@@ -326,6 +532,23 @@ impl Job {
                 Phase::Reserved { .. },
             ) => old.phase.allocation() != self.phase.allocation(),
             (
+                Phase::Ready {
+                    allocation: a,
+                    receipt: x,
+                    cut: c,
+                }
+                | Phase::Promoted {
+                    allocation: a,
+                    receipt: x,
+                    cut: c,
+                },
+                Phase::Retiring {
+                    allocation: b,
+                    receipt: y,
+                    cut: d,
+                },
+            ) => a == b && x == y && c == d,
+            (
                 Phase::Receiving {
                     allocation: a,
                     receipt: x,
@@ -355,41 +578,13 @@ impl Job {
                     receipt: x,
                     cut: c,
                 },
-                Phase::Published {
-                    allocation: b,
-                    receipt: y,
-                    cut: d,
-                    name: None,
-                },
-            ) => a == b && x == y && c == d,
-            (
-                Phase::Published {
-                    allocation: a,
-                    receipt: x,
-                    cut: c,
-                    name: None,
-                },
-                Phase::Published {
-                    allocation: b,
-                    receipt: y,
-                    cut: d,
-                    name: Some(_),
-                },
-            ) => a == b && x == y && c == d,
-            (
-                Phase::Published {
-                    allocation: a,
-                    receipt: x,
-                    cut: c,
-                    name: Some(n),
-                },
                 Phase::Complete {
                     allocation: b,
                     receipt: y,
                     cut: d,
-                    name: m,
+                    name: _,
                 },
-            ) => a == b && x == y && c == d && n == m,
+            ) => a == b && x == y && c == d,
             _ => false,
         };
         if valid { Ok(()) } else { Err(conflict()) }
@@ -407,6 +602,81 @@ pub fn active_key(workspace: WorkspaceId) -> String {
         "collaboration.adoption.workspace.{}",
         workspace.to_storage()
     )
+}
+
+/// Final local listing and all resource routes. Constructed only after the
+/// owned stage is promoted; the catalog commits it with the Complete job.
+/// No creation custody, admission coordinator or derived lineage is planted.
+pub struct Publication {
+    workspace: crate::Workspace,
+    unit: crate::ports::RootCatalogUnitCommit,
+    locations: Vec<crate::DocumentId>,
+}
+impl Publication {
+    pub fn new(
+        job: &Job,
+        workspace: crate::Workspace,
+        snapshot: Vec<u8>,
+        index: &crate::bootstrap::VerifiedIndex,
+        promotion: &dyn OwnedPromotion,
+    ) -> Result<Self> {
+        job.validate()?;
+        promotion.receipt().check_job(job)?;
+        if !matches!(job.phase, Phase::Complete { cut, .. } if cut == index.digest())
+            || workspace.id != job.intent.consent.workspace
+            || index.index().workspace != workspace.id
+            || index.index().genesis != job.intent.consent.genesis
+            || workspace.owner != job.intent.expected_profile
+            || workspace.deleted_at.is_some()
+        {
+            return Err(invalid());
+        }
+        let root =
+            crate::root_catalog::WorkspaceCatalogUnit::from_snapshot(&snapshot, workspace.id, 0)?;
+        if !root.is_live()
+            || !root.compatibility().writable()
+            || root.placement()
+                != Some(crate::root_catalog::Placement {
+                    profile: Some(workspace.owner),
+                    move_id: job.intent.id.as_uuid(),
+                })
+        {
+            return Err(invalid());
+        }
+        let mut locations: Vec<_> = index
+            .index()
+            .entries
+            .iter()
+            .filter_map(|entry| match entry.identity {
+                crate::bootstrap::Identity::Current { document } => Some(document),
+                _ => None,
+            })
+            .collect();
+        locations.sort_unstable();
+        if locations.is_empty() || locations.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            unit: crate::ports::RootCatalogUnitCommit {
+                unit: crate::root_catalog::CatalogUnitRef::Workspace {
+                    workspace: workspace.id,
+                },
+                snapshot,
+                expected_revision: None,
+            },
+            workspace,
+            locations,
+        })
+    }
+    pub fn workspace(&self) -> &crate::Workspace {
+        &self.workspace
+    }
+    pub fn unit(&self) -> &crate::ports::RootCatalogUnitCommit {
+        &self.unit
+    }
+    pub fn locations(&self) -> &[crate::DocumentId] {
+        &self.locations
+    }
 }
 
 /// Private backend ownership evidence. This never grants membership or makes
@@ -448,16 +718,7 @@ impl AllocationReceipt {
         if *self != Self::for_job(job)? {
             return Err(conflict());
         }
-        let receipt = match job.phase {
-            Phase::Reserved { .. } => None,
-            Phase::Allocated { receipt, .. }
-            | Phase::Receiving { receipt, .. }
-            | Phase::Ready { receipt, .. }
-            | Phase::Promoted { receipt, .. }
-            | Phase::Published { receipt, .. }
-            | Phase::Complete { receipt, .. } => Some(receipt),
-            _ => return Err(conflict()),
-        };
+        let receipt = job.phase.retained().ok_or_else(conflict)?.receipt;
         if receipt.is_some_and(|digest| self.digest().ok() != Some(digest)) {
             return Err(conflict());
         }
@@ -470,6 +731,37 @@ impl AllocationReceipt {
 pub trait OwnedStage<W>: Send {
     fn receipt(&self) -> &AllocationReceipt;
     fn repository(&mut self) -> &mut W;
+    fn retain_index(&mut self, _job: &Job, _index: &crate::bootstrap::VerifiedIndex) -> Result<()> {
+        Err(Error::bare(Code::SharedWorkspaceUnsupported))
+    }
+    /// Only a receipt-checked leased stage accepts verified bootstrap bytes;
+    /// this is not a generic workspace or local-client write path.
+    fn install_resource(
+        &mut self,
+        _resource: &crate::bootstrap::PreparedResource,
+        _recheck: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(Error::bare(Code::SharedWorkspaceUnsupported))
+    }
+    fn seal_bootstrap(
+        &mut self,
+        _job: &Job,
+        _index: &crate::bootstrap::VerifiedIndex,
+        _receipt: &crate::collaboration::ActivationReceipt,
+        _authority: &dyn crate::collaboration::Authority,
+        _extractor: &dyn crate::shared_blobs::ReferenceExtractor,
+        _objects: &dyn crate::shared_blobs::ObjectReader,
+        _recheck: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<crate::bootstrap::VerifiedInstallation> {
+        Err(Error::bare(Code::SharedWorkspaceUnsupported))
+    }
+    fn commit_member_name(
+        &mut self,
+        _commit: &crate::bootstrap::PreparedNameCommit,
+        _recheck: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(Error::bare(Code::SharedWorkspaceUnsupported))
+    }
     /// Checkpoint and close SQLite before promotion. The allocation lease
     /// remains owned by the returned object until it is dropped.
     fn close(self: Box<Self>) -> Result<Box<dyn OwnedPromotion>>;
@@ -477,9 +769,26 @@ pub trait OwnedStage<W>: Send {
 
 pub trait OwnedPromotion: Send {
     fn receipt(&self) -> &AllocationReceipt;
+    /// Reopen only this exact leased allocation and its durable original
+    /// index, validate resources/name, then close every child handle again.
+    fn recover_installation(
+        &mut self,
+        _job: &Job,
+        _authority: &dyn crate::collaboration::Authority,
+        _extractor: &dyn crate::shared_blobs::ReferenceExtractor,
+        _objects: &dyn crate::shared_blobs::ObjectReader,
+    ) -> Result<crate::bootstrap::VerifiedInstallation> {
+        Err(Error::bare(Code::SharedWorkspaceUnsupported))
+    }
     /// Call only in Catalog::transition_adoption's exact Ready -> Promoted
     /// callback. No waiting for another worker, Store, Agent or network.
     fn promote(&mut self, ready: &Job) -> Result<()>;
+    /// Only an exact Retiring -> Superseded catalog callback may return this
+    /// receipt-owned canonical destination to its private allocation, with
+    /// no replacement. It must recover a lost rename reply by exact receipt.
+    fn retire(&mut self, _retiring: &Job) -> Result<()> {
+        Err(Error::bare(Code::SharedWorkspaceUnsupported))
+    }
 }
 
 #[cfg(test)]

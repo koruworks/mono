@@ -99,6 +99,17 @@ pub(in crate::daemon) async fn accept(
         signature,
         super::authority::Lifetime::new(),
     )?;
+    let principal = |endpoint| koru_network_edge::NetworkPrincipal::Collaborator {
+        collaborator: koru_network_edge::CollaboratorPrincipal {
+            endpoint_id: koru_device::ReplicationEndpointId::from_bytes(endpoint),
+        },
+    };
+    session.retain_fixture_transport(koru_network_edge::TransportSession::pair(
+        principal(remote),
+        principal(local.member_reference(custodian.profile)?.actor().endpoint),
+        koru_network_edge::collaborator::collaborator_protocol(),
+        2,
+    ))?;
     let resolution = resolve(
         state,
         admission,

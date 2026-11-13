@@ -539,7 +539,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     ) -> Result<Vec<DocumentId>> {
         Ok(match self.open.get(&workspace) {
             Some(open) => open.repo.documents()?,
-            None => self.backend.open_workspace(workspace)?.documents()?,
+            None => self.open_workspace_storage(workspace)?.documents()?,
         }
         .into_iter()
         .map(|document| document.id)

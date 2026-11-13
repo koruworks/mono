@@ -18,6 +18,51 @@ pub struct GovernancePublication {
     lifecycle: ActivationLifecycleBasis,
     pub(super) admission: crate::admission::Coordinator,
     expires_at_ms: Option<i64>,
+    /// Fresh foreign proof subject, authoritative only while row_version still
+    /// names the exact verified projection. Never an own-Profile substitution.
+    claimant: Option<(Actor, Generation)>,
+    pub(super) preview_slot: Option<(crate::admission::ClaimKey, Option<crate::admission::Claim>)>,
+}
+
+/// Only the closed tag17 candidate check uses this adapter. The enclosing
+/// method has verified this exact format3 member/pin/generation at token VV;
+/// the actual effect still uses the local custodian's barrier and that same
+/// governance writer CAS. A's own-Profile authority cannot attest B's local
+/// binding readiness. This adapter grants neither an effect nor activation.
+struct BootstrapMemberCandidate<'a> {
+    history: &'a dyn Authority,
+    workspace: WorkspaceId,
+    actor: &'a Actor,
+}
+impl Authority for BootstrapMemberCandidate<'_> {
+    fn verify_history(
+        &self,
+        workspace: WorkspaceId,
+        actor: &Actor,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<()> {
+        self.history
+            .verify_history(workspace, actor, message, signature)
+    }
+    fn check_current(&self, workspace: WorkspaceId, actor: &Actor) -> Result<()> {
+        if workspace == self.workspace && actor == self.actor {
+            Ok(())
+        } else {
+            Err(refusal())
+        }
+    }
+    fn check_activation(&self, _: &ActivationBasis) -> Result<()> {
+        Err(refusal())
+    }
+    fn with_current(
+        &self,
+        _: WorkspaceId,
+        _: &Actor,
+        _: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(refusal())
+    }
 }
 
 #[derive(PartialEq)]
@@ -66,6 +111,206 @@ pub(crate) fn activation_lifecycle<C: Catalog>(
 }
 
 impl<C: Catalog, B: Backend> Store<C, B> {
+    /// Tag17's sole foreign effect: a fresh authenticated current member's
+    /// own exact signed profile. No reference insertion, Grant or role edit.
+    /// The returned token is A's exact post-name VV, not B's replica VV.
+    pub fn commit_bootstrap_member_profile(
+        &mut self,
+        token: &GovernancePublication,
+        claimant: &Actor,
+        generation: Generation,
+        fact: &SignedFact,
+        host: &crate::admission::workspace::Host,
+        authority: &dyn Authority,
+        check_session: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<GovernancePublication> {
+        if fact.body.workspace != token.workspace
+            || fact.body.governance != token.governance
+            || fact.body.genesis != token.genesis
+            || fact.body.actor != *claimant
+            || fact.body.issuer_generation != generation
+            || !matches!(fact.body.action, Action::SetMemberProfile(_))
+            || token.claimant.as_ref() != Some(&(claimant.clone(), generation))
+        {
+            return Err(refusal());
+        }
+        check_session()?;
+        let (receipt, held) = self.read_shared_governance_unit(token.workspace, authority)?;
+        if receipt.genesis_id != token.genesis
+            || held.version()
+                != loro::VersionVector::decode(&token.row_version).map_err(|_| refusal())?
+        {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        let projection = held.project(authority)?;
+        if !held.is_pinned()
+            || projection.active_role(claimant.profile).is_none()
+            || projection.pin(claimant.profile) != Some(claimant.binding)
+            || projection.members.get(&claimant.profile).map(|m| m.0) != Some(generation)
+        {
+            return Err(refusal());
+        }
+        let candidate = if let Some(existing) = held.facts()?.get(&fact.id()?) {
+            if existing != fact {
+                return Err(refusal());
+            }
+            self.publish_governance_response(token, host, authority, check_session)?;
+            held
+        } else {
+            let member = BootstrapMemberCandidate {
+                history: authority,
+                workspace: token.workspace,
+                actor: claimant,
+            };
+            let candidate = held.with_fact(fact, &member)?;
+            if candidate.project(&member)?.outcomes.get(&fact.id()?) != Some(&Outcome::Applied) {
+                return Err(refusal());
+            }
+            let batch = authority_batch(
+                token.governance,
+                candidate.updates_since(&held.version())?,
+                candidate.version().encode(),
+                candidate.frontiers(),
+                Timestamp::now(),
+            );
+            let catalog = &self.catalog;
+            let peer = self.peer_id;
+            let repo = &mut self
+                .open
+                .get_mut(&token.workspace)
+                .ok_or_else(refusal)?
+                .repo;
+            authority.with_current(token.workspace, &token.custodian, &mut || {
+                repo.commit_member_profile(&batch, &held.version(), &token.admission, &mut || {
+                    check_session()?;
+                    authority.check_current(token.workspace, &token.custodian)?;
+                    if activation_lifecycle(catalog, token.workspace, peer)? != token.lifecycle
+                        || catalog
+                            .admission_coordinator(token.admission.target)?
+                            .as_ref()
+                            != Some(&token.admission)
+                    {
+                        return Err(refusal());
+                    }
+                    let placement = super::workspace_admission::custodian_placement(
+                        catalog,
+                        token.workspace,
+                        peer,
+                    )?;
+                    if host.custodian.acting(token.workspace, placement)? != token.custodian {
+                        return Err(refusal());
+                    }
+                    Ok(())
+                })?;
+                Ok(())
+            })?;
+            candidate
+        };
+        // If an independent supported writer changes governance after commit,
+        // token construction refuses rather than blessing its later VV.
+        let mut post = self.governance_publication(
+            token.workspace,
+            &receipt,
+            &candidate,
+            token.custodian.clone(),
+            None,
+        )?;
+        post.claimant = token.claimant.clone();
+        Ok(post)
+    }
+    /// Exact closed evidence discloses no governance. AlreadyMember may name
+    /// only the authenticated holder of that exact historical generation's
+    /// immutable pin; a newly self-signed reference for its Profile UUID is
+    /// insufficient. Current read membership is not needed to recover one's
+    /// own retained closure after removal, and no membership is created here.
+    pub fn prepare_closed_admission_publication(
+        &mut self,
+        workspace: WorkspaceId,
+        claimant: &Actor,
+        result: &crate::admission::workspace::WorkspaceResult,
+        host: &crate::admission::workspace::Host,
+        authority: &dyn Authority,
+    ) -> Result<GovernancePublication> {
+        use crate::admission::workspace::{Closure, Decision};
+        if result.request.claimant != claimant.profile
+            || result.request.invitation.target != crate::admission::Target::Workspace(workspace)
+        {
+            return Err(refusal());
+        }
+        let custodian = self.workspace_admission_custodian(workspace, host)?;
+        let (receipt, held) = self.read_shared_governance_unit(workspace, authority)?;
+        let projection = held.project(authority)?;
+        if projection.owner() != custodian.profile
+            || projection.pin(custodian.profile) != Some(custodian.binding)
+        {
+            return Err(refusal());
+        }
+        match &result.decision {
+            Decision::Closed {
+                reason: Closure::AlreadyMember,
+                membership: Some(generation),
+            } => {
+                let pin = match generation {
+                    Generation::Initial
+                        if receipt.genesis.body.basis.actor.profile == claimant.profile =>
+                    {
+                        Some(receipt.genesis.body.basis.actor.binding)
+                    }
+                    Generation::Granted(id) => {
+                        held.facts()?
+                            .get(id)
+                            .and_then(|fact| match fact.body.action {
+                                Action::Grant { target, pin, .. } if target == claimant.profile => {
+                                    pin
+                                }
+                                _ => None,
+                            })
+                    }
+                    _ => None,
+                };
+                if pin != Some(claimant.binding) {
+                    return Err(refusal());
+                }
+            }
+            Decision::Closed {
+                reason: Closure::Expired | Closure::Cancelled,
+                membership: None,
+            } => {}
+            _ => return Err(refusal()),
+        }
+        self.governance_publication(workspace, &receipt, &held, custodian, None)
+    }
+    /// Host authenticates the closed Bootstrap proof first. Capture uses the
+    /// returned detached existing-only reader after releasing Store; the token
+    /// is rechecked for every bounded queue publication, not a bearer grant.
+    pub fn prepare_bootstrap_source(
+        &mut self,
+        workspace: WorkspaceId,
+        claimant: &Actor,
+        generation: Generation,
+        host: &crate::admission::workspace::Host,
+        authority: &dyn Authority,
+    ) -> Result<(B::Workspace, ActivationReceipt, GovernancePublication)> {
+        let custodian = self.workspace_admission_custodian(workspace, host)?;
+        let (receipt, held) = self.read_shared_governance_unit(workspace, authority)?;
+        let projection = held.project(authority)?;
+        if projection.active_role(claimant.profile).is_none()
+            || projection
+                .members
+                .get(&claimant.profile)
+                .map(|member| member.0)
+                != Some(generation)
+            || projection.pin(claimant.profile) != Some(claimant.binding)
+            || projection.owner() != custodian.profile
+            || projection.pin(custodian.profile) != Some(custodian.binding)
+        {
+            return Err(refusal());
+        }
+        let mut token = self.governance_publication(workspace, &receipt, &held, custodian, None)?;
+        token.claimant = Some((claimant.clone(), generation));
+        let source = self.backend.prepare_bootstrap_source(workspace)?;
+        Ok((source, receipt, token))
+    }
     /// Internal admitted-response capture. Host must authenticate the remote
     /// claimant separately; current pinned membership is required here.
     pub fn prepare_governance_publication(
@@ -126,6 +371,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             lifecycle: activation_lifecycle(&self.catalog, workspace, self.peer_id)?,
             admission,
             expires_at_ms,
+            claimant: None,
+            preview_slot: None,
         })
     }
 
@@ -137,6 +384,29 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         token: &GovernancePublication,
         host: &crate::admission::workspace::Host,
         authority: &dyn Authority,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_governance_resources(token, host, authority, &[], publish)
+    }
+    pub fn publish_bootstrap_response(
+        &mut self,
+        token: &GovernancePublication,
+        host: &crate::admission::workspace::Host,
+        authority: &dyn Authority,
+        resources: &[crate::bootstrap::ReadResource],
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        if token.claimant.is_none() {
+            return Err(refusal());
+        }
+        self.publish_governance_resources(token, host, authority, resources, publish)
+    }
+    fn publish_governance_resources(
+        &mut self,
+        token: &GovernancePublication,
+        host: &crate::admission::workspace::Host,
+        authority: &dyn Authority,
+        resources: &[crate::bootstrap::ReadResource],
         publish: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         let workspace = token.workspace;
@@ -162,34 +432,54 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let repo = &mut self.open.get_mut(&workspace).ok_or_else(refusal)?.repo;
         authority.with_current(workspace, &token.custodian, &mut || {
             authority.check_current(workspace, &token.custodian)?;
-            repo.publish_governance(
-                token.genesis,
-                token.governance,
-                &token.row_version,
-                &token.admission,
-                &mut || {
-                    if catalog
-                        .admission_coordinator(token.admission.target)?
-                        .as_ref()
-                        != Some(&token.admission)
-                        || token.expires_at_ms.is_some_and(|expiry| {
-                            host.evidence.now_ms().map_or(true, |now| now >= expiry)
-                        })
-                    {
+            let mut recheck = || {
+                if catalog
+                    .admission_coordinator(token.admission.target)?
+                    .as_ref()
+                    != Some(&token.admission)
+                    || token.expires_at_ms.is_some_and(|expiry| {
+                        host.evidence.now_ms().map_or(true, |now| now >= expiry)
+                    })
+                {
+                    return Err(refusal());
+                }
+                if activation_lifecycle(catalog, workspace, peer)? != token.lifecycle {
+                    return Err(refusal());
+                }
+                // Admission writes share this Store serialization. The SQL
+                // publication reservation independently fences governance.
+                if let Some((key, observed)) = &token.preview_slot {
+                    if catalog.admission_read(key)? != *observed {
                         return Err(refusal());
                     }
-                    if activation_lifecycle(catalog, workspace, peer)? != token.lifecycle {
-                        return Err(refusal());
-                    }
-                    let placement =
-                        super::workspace_admission::custodian_placement(catalog, workspace, peer)?;
-                    if host.custodian.acting(workspace, placement)? != token.custodian {
-                        return Err(refusal());
-                    }
-                    Ok(())
-                },
-                publish,
-            )
+                }
+                let placement =
+                    super::workspace_admission::custodian_placement(catalog, workspace, peer)?;
+                if host.custodian.acting(workspace, placement)? != token.custodian {
+                    return Err(refusal());
+                }
+                Ok(())
+            };
+            if resources.is_empty() {
+                repo.publish_governance(
+                    token.genesis,
+                    token.governance,
+                    &token.row_version,
+                    &token.admission,
+                    &mut recheck,
+                    publish,
+                )
+            } else {
+                repo.publish_bootstrap(
+                    token.genesis,
+                    token.governance,
+                    &token.row_version,
+                    &token.admission,
+                    resources,
+                    &mut recheck,
+                    publish,
+                )
+            }
         })
     }
     /// Internal legacy-adapter fence. Only the durable authority receipt marks

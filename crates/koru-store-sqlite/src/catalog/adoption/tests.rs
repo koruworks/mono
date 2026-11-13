@@ -9,6 +9,474 @@ use koru_store_core::collaboration::{
     Actor, BindingEvidenceId, Disclosure, FactId, Role, effect_digest,
 };
 
+struct PromotionReceipt(koru_store_core::adoption::AllocationReceipt);
+
+#[test]
+fn supersession_releases_only_its_own_slot_after_successful_retirement_and_never_resurrects() {
+    let (mut catalog, promoted, complete, publication) = promoted_fixture();
+    let retained = promoted.phase.retained().unwrap();
+    let retiring = next(
+        &promoted,
+        Phase::Retiring {
+            allocation: retained.allocation,
+            receipt: retained.receipt.unwrap(),
+            cut: retained.cut.unwrap(),
+        },
+    );
+    save(&mut catalog, &promoted, &retiring);
+    let superseded = next(&retiring, retiring.phase.superseded().unwrap());
+    let active = active_key(promoted.intent.consent.workspace);
+    let key = job_key(promoted.intent.expected_profile, promoted.intent.id);
+    assert!(
+        catalog
+            .transition_adoption(Some(&retiring), &superseded, &mut || Err(Error::bare(
+                Code::StorageFailed
+            )))
+            .is_err()
+    );
+    assert_eq!(
+        catalog
+            .adoption_job(promoted.intent.expected_profile, promoted.intent.id)
+            .unwrap(),
+        Some(retiring.clone())
+    );
+    assert_eq!(
+        catalog.state(&active).unwrap().as_deref(),
+        Some(key.as_str())
+    );
+    save(&mut catalog, &retiring, &superseded);
+    assert!(catalog.state(&active).unwrap().is_none());
+    assert_eq!(superseded.result_bytes, promoted.result_bytes);
+    let mut intent = promoted.intent.clone();
+    intent.id = WorkspaceAdoptionId::new();
+    let newer = Job::accepted(intent).unwrap();
+    catalog
+        .transition_adoption(None, &newer, &mut || Ok(()))
+        .unwrap();
+    let new_key = job_key(newer.intent.expected_profile, newer.intent.id);
+    let mut effects = 0;
+    catalog
+        .transition_adoption(Some(&retiring), &superseded, &mut || {
+            effects += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(effects, 0);
+    assert_eq!(
+        catalog.state(&active).unwrap().as_deref(),
+        Some(new_key.as_str())
+    );
+    assert!(
+        catalog
+            .publish_adoption(&promoted, &complete, &publication, &mut || {
+                effects += 1;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(effects, 0);
+    assert!(catalog.workspaces().unwrap().is_empty());
+    assert_eq!(
+        catalog.state(&active).unwrap().as_deref(),
+        Some(new_key.as_str())
+    );
+}
+
+#[test]
+fn retained_root_unit_blocks_retirement_before_its_owned_callback() {
+    let (mut catalog, promoted, _, publication) = promoted_fixture();
+    catalog
+        .commit_root_catalog_units(
+            promoted.intent.scope,
+            std::slice::from_ref(publication.unit()),
+        )
+        .unwrap();
+    let owned = promoted.phase.retained().unwrap();
+    let retiring = next(
+        &promoted,
+        Phase::Retiring {
+            allocation: owned.allocation,
+            receipt: owned.receipt.unwrap(),
+            cut: owned.cut.unwrap(),
+        },
+    );
+    let mut moved = false;
+    assert_eq!(
+        catalog
+            .transition_adoption(Some(&promoted), &retiring, &mut || {
+                moved = true;
+                Ok(())
+            })
+            .unwrap_err()
+            .code(),
+        Code::WorkspaceExists
+    );
+    assert!(!moved);
+    assert_eq!(
+        catalog
+            .adoption_job(promoted.intent.expected_profile, promoted.intent.id)
+            .unwrap(),
+        Some(promoted)
+    );
+}
+
+#[test]
+fn future_phase_preserves_exact_raw_job_and_active_key_and_runs_no_owned_effect() {
+    for tag in ["retiring_v2", "superseded_v2"] {
+        let (mut catalog, job) = fixture();
+        catalog
+            .transition_adoption(None, &job, &mut || Ok(()))
+            .unwrap();
+        let key = koru_store_core::adoption::job_key(job.intent.expected_profile, job.intent.id);
+        let active = koru_store_core::adoption::active_key(job.intent.consent.workspace);
+        let mut value = serde_json::to_value(&job).unwrap();
+        value["phase"] = serde_json::json!({"phase": tag});
+        let raw = serde_json::to_string(&value).unwrap();
+        catalog.set_state(&key, &raw).unwrap();
+        assert!(
+            catalog
+                .adoption_job(job.intent.expected_profile, job.intent.id)
+                .is_err()
+        );
+        assert!(
+            catalog
+                .adoption_jobs(job.intent.expected_profile, None, 32)
+                .is_err()
+        );
+        let mut pending = job.clone();
+        pending.revision += 1;
+        pending.phase = Phase::AdmissionPending;
+        let mut effects = 0;
+        assert!(
+            catalog
+                .transition_adoption(Some(&job), &pending, &mut || {
+                    effects += 1;
+                    Ok(())
+                })
+                .is_err()
+        );
+        let mut other = job.clone();
+        other.intent.id = WorkspaceAdoptionId::new();
+        assert!(
+            catalog
+                .transition_adoption(None, &other, &mut || {
+                    effects += 1;
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert_eq!(effects, 0);
+        assert_eq!(catalog.state(&key).unwrap().as_deref(), Some(raw.as_str()));
+        assert_eq!(
+            catalog.state(&active).unwrap().as_deref(),
+            Some(key.as_str())
+        );
+        assert!(catalog.workspaces().unwrap().is_empty());
+    }
+}
+impl koru_store_core::adoption::OwnedPromotion for PromotionReceipt {
+    fn receipt(&self) -> &koru_store_core::adoption::AllocationReceipt {
+        &self.0
+    }
+    fn promote(&mut self, _: &Job) -> Result<()> {
+        Err(Error::bare(Code::Forbidden))
+    }
+}
+
+fn promoted_fixture() -> (
+    SqliteCatalog,
+    Job,
+    Job,
+    koru_store_core::adoption::Publication,
+) {
+    use koru_store_core::collaboration::{Action, FactBody, Generation, SignedFact};
+    let (catalog, mut job) = fixture();
+    let governance = DocumentId::new();
+    let manifest = DocumentId::new();
+    use koru_store_core::bootstrap::{Entry, Identity, Index};
+    use koru_store_core::collaboration::{ResourceDescriptor, ResourceKind};
+    let mut entries = vec![Entry {
+        identity: Identity::BlobAuthority,
+        descriptor: None,
+        application_kind: None,
+        position: Digest([32; 32]),
+    }];
+    for (resource, kind) in [
+        (manifest, ResourceKind::Manifest),
+        (governance, ResourceKind::Governance),
+    ] {
+        entries.push(Entry {
+            identity: Identity::Current { document: resource },
+            descriptor: Some(ResourceDescriptor {
+                workspace: job.intent.consent.workspace,
+                genesis: job.intent.consent.genesis,
+                resource,
+                kind,
+                format: 3,
+            }),
+            application_kind: None,
+            position: Digest([33; 32]),
+        });
+    }
+    entries.sort_by(|a, b| a.identity.cmp(&b.identity));
+    let index = Index {
+        workspace: job.intent.consent.workspace,
+        genesis: job.intent.consent.genesis,
+        manifest,
+        governance,
+        entries,
+    }
+    .verify()
+    .unwrap();
+    let cut = index.digest();
+    let grant = SignedFact {
+        body: FactBody {
+            workspace: job.intent.consent.workspace,
+            governance,
+            genesis: job.intent.consent.genesis,
+            actor: job.intent.actor.clone(),
+            issuer_generation: Generation::Initial,
+            dependencies: Default::default(),
+            action: Action::Grant {
+                target: job.intent.expected_profile,
+                role: job.intent.consent.role,
+                expected: None,
+                pin: Some(job.intent.actor.binding),
+            },
+        },
+        signature: vec![0; 64],
+    };
+    let generation = Generation::Granted(grant.id().unwrap());
+    let result = result(
+        &job,
+        Decision::Admitted {
+            fact: grant,
+            generation,
+        },
+    );
+    job.result_bytes = Some(result.canonical().unwrap());
+    job.result_digest = Some(result.digest().unwrap());
+    let mut name = koru_store_core::adoption::MemberName {
+        body: FactBody {
+            workspace: job.intent.consent.workspace,
+            governance,
+            genesis: job.intent.consent.genesis,
+            actor: job.intent.actor.clone(),
+            issuer_generation: generation,
+            dependencies: Default::default(),
+            action: Action::SetMemberProfile(job.intent.member_profile.clone()),
+        },
+        committed: None,
+        acknowledged_cut: Some(cut),
+    };
+    let name_id = name.fact_id().unwrap();
+    name.committed = Some(name_id);
+    job.member_name = Some(name);
+    job.revision = 10;
+    job.phase = Phase::Receiving {
+        allocation: AllocationNonce([29; 32]),
+        receipt: Digest([30; 32]),
+        cut,
+    };
+    let promotion =
+        PromotionReceipt(koru_store_core::adoption::AllocationReceipt::for_job(&job).unwrap());
+    let receipt = promotion.0.digest().unwrap();
+    job.phase = Phase::Promoted {
+        allocation: AllocationNonce([29; 32]),
+        receipt,
+        cut,
+    };
+    let complete = next(
+        &job,
+        Phase::Complete {
+            allocation: AllocationNonce([29; 32]),
+            receipt,
+            cut,
+            name: name_id,
+        },
+    );
+    let mut workspace = Workspace::new(
+        job.intent.expected_profile,
+        "Joined",
+        Timestamp::from_millis(1),
+    )
+    .unwrap();
+    workspace.id = job.intent.consent.workspace;
+    let root =
+        koru_store_core::root_catalog::WorkspaceCatalogUnit::create(workspace.id, 41).unwrap();
+    root.set_placement(Some(workspace.owner), job.intent.id.as_uuid())
+        .unwrap();
+    let publication = koru_store_core::adoption::Publication::new(
+        &complete,
+        workspace.clone(),
+        root.snapshot().unwrap(),
+        &index,
+        &promotion,
+    )
+    .unwrap();
+    let mut changed = index.index().clone();
+    changed
+        .entries
+        .retain(|entry| entry.identity != Identity::Current { document: manifest });
+    assert!(
+        changed.verify().is_err(),
+        "omitting a required route is structurally incomplete"
+    );
+    let mut changed = index.index().clone();
+    let replacement = DocumentId::new();
+    changed.manifest = replacement;
+    for entry in &mut changed.entries {
+        if entry.identity == (Identity::Current { document: manifest }) {
+            entry.identity = Identity::Current {
+                document: replacement,
+            };
+            entry.descriptor.as_mut().unwrap().resource = replacement;
+        }
+    }
+    changed.entries.sort_by(|a, b| a.identity.cmp(&b.identity));
+    let changed = changed.verify().unwrap();
+    assert!(
+        koru_store_core::adoption::Publication::new(
+            &complete,
+            workspace.clone(),
+            root.snapshot().unwrap(),
+            &changed,
+            &promotion
+        )
+        .is_err(),
+        "a replaced route changes the pinned cut"
+    );
+    let mut wrong = promotion.0.clone();
+    wrong.allocation = AllocationNonce([88; 32]);
+    assert!(
+        koru_store_core::adoption::Publication::new(
+            &complete,
+            workspace,
+            root.snapshot().unwrap(),
+            &index,
+            &PromotionReceipt(wrong)
+        )
+        .is_err(),
+        "another promoted allocation cannot authorize this root"
+    );
+    catalog
+        .connection
+        .execute(
+            "INSERT INTO store_state(key,value) VALUES(?1,?2)",
+            params![
+                job_key(job.intent.expected_profile, job.intent.id),
+                job.canonical().unwrap()
+            ],
+        )
+        .unwrap();
+    catalog
+        .connection
+        .execute(
+            "INSERT INTO store_state(key,value) VALUES(?1,?2)",
+            params![
+                active_key(job.intent.consent.workspace),
+                job_key(job.intent.expected_profile, job.intent.id)
+            ],
+        )
+        .unwrap();
+    (catalog, job, complete, publication)
+}
+
+#[test]
+fn complete_job_and_every_route_publish_atomically_and_exact_retry_is_read_only() {
+    let (mut catalog, job, complete, publication) = promoted_fixture();
+    assert!(
+        catalog
+            .transition_adoption(Some(&job), &complete, &mut || Ok(()))
+            .is_err()
+    );
+    assert!(
+        catalog
+            .publish_adoption(&job, &complete, &publication, &mut || Err(Error::bare(
+                Code::Forbidden
+            )))
+            .is_err()
+    );
+    assert_eq!(
+        catalog
+            .adoption_job(job.intent.expected_profile, job.intent.id)
+            .unwrap(),
+        Some(job.clone())
+    );
+    let count: i64 = catalog
+        .connection
+        .query_row("SELECT COUNT(*) FROM workspaces", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    let mut effects = 0;
+    catalog
+        .publish_adoption(&job, &complete, &publication, &mut || {
+            effects += 1;
+            Ok(())
+        })
+        .unwrap();
+    catalog
+        .publish_adoption(&job, &complete, &publication, &mut || {
+            effects += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(effects, 1);
+    assert_eq!(
+        catalog
+            .adoption_job(job.intent.expected_profile, job.intent.id)
+            .unwrap(),
+        Some(complete)
+    );
+    let count: i64 = catalog
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM document_locations WHERE workspace_id=?1",
+            [job.intent.consent.workspace.to_storage()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count as usize, publication.locations().len());
+    let count: i64 = catalog
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM root_catalog_units WHERE subject_id=?1",
+            [job.intent.consent.workspace.to_storage()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn retained_root_without_listing_blocks_join_publication_and_keeps_job() {
+    let (mut catalog, job, complete, publication) = promoted_fixture();
+    root_catalog::commit_root_catalog_unit(
+        &catalog.connection,
+        job.intent.scope,
+        publication.unit(),
+    )
+    .unwrap();
+    assert_eq!(
+        catalog
+            .publish_adoption(&job, &complete, &publication, &mut || Ok(()))
+            .unwrap_err()
+            .code(),
+        Code::WorkspaceExists
+    );
+    assert_eq!(
+        catalog
+            .adoption_job(job.intent.expected_profile, job.intent.id)
+            .unwrap(),
+        Some(job)
+    );
+    let count: i64 = catalog
+        .connection
+        .query_row("SELECT COUNT(*) FROM document_locations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
 fn fixture() -> (SqliteCatalog, Job) {
     let mut catalog = SqliteCatalog::in_memory().unwrap();
     let profile = Profile::new(

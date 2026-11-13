@@ -89,6 +89,19 @@ pub struct InitialCut {
 }
 
 impl InitialCut {
+    /// Canonical original attachment proof. Current document snapshots cannot
+    /// reconstruct this initial signed commitment after subsequent edits.
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let body = bytes
+            .strip_prefix(b"koru:workspace-attachment-cut:current-state-with-trash:v1\0")
+            .ok_or_else(|| Error::bare(Code::CorruptState))?;
+        let value: Self =
+            serde_json::from_slice(body).map_err(|_| Error::bare(Code::CorruptState))?;
+        if value.canonical()? != bytes {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        Ok(value)
+    }
     pub fn canonical(&self) -> Result<Vec<u8>> {
         self.manifest_version.version()?;
         if self.manifest == self.governance

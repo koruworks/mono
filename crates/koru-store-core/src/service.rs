@@ -73,8 +73,11 @@ pub use availability::{
     WorkspaceAuthorityState, WorkspaceAvailabilityIssue, WorkspaceManifestInspection,
 };
 mod admission;
+mod adoption;
+pub use adoption::AdoptionContext;
 pub(crate) mod collaboration;
 pub use collaboration::GovernancePublication;
+pub use workspace_admission::InvitationPreviewAvailability;
 mod creation;
 mod local_pending;
 mod members;
@@ -237,6 +240,14 @@ pub trait Backend {
     ) -> Result<Box<dyn crate::adoption::OwnedPromotion>> {
         Err(Error::bare(Code::SharedWorkspaceUnsupported))
     }
+    /// Inspect only exact owned unpublished storage. None proves no canonical
+    /// destination exists; any foreign destination refuses instead of moving.
+    fn prepare_adoption_retirement(
+        &self,
+        _job: &crate::adoption::Job,
+    ) -> Result<Option<Box<dyn crate::adoption::OwnedPromotion>>> {
+        Err(Error::bare(Code::SharedWorkspaceUnsupported))
+    }
 
     /// Open (or create) one workspace's storage.
     fn open_workspace(&self, id: WorkspaceId) -> Result<Self::Workspace>;
@@ -245,6 +256,14 @@ pub trait Backend {
     /// not become a new repository after a concurrent purge or failed restore.
     fn open_existing_workspace(&self, _id: WorkspaceId) -> Result<Self::Workspace> {
         Err(Error::bare(Code::CreationUnavailable))
+    }
+    /// Existing bytes only, detached for expensive bootstrap capture outside
+    /// Store. This handle grants no continuing publication authority.
+    fn prepare_bootstrap_source(&self, _id: WorkspaceId) -> Result<Self::Workspace> {
+        Err(Error::bare(Code::SharedWorkspaceUnsupported))
+    }
+    fn open_adopted_workspace(&self, _job: &crate::adoption::Job) -> Result<Self::Workspace> {
+        Err(Error::bare(Code::SharedWorkspaceUnsupported))
     }
 
     /// Atomically claim absent storage for one issued fresh preparation, or
@@ -1669,7 +1688,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             // Content identity is the only thing an existing row is checked
             // against. Where this device places the Workspace is its root
             // unit's business, not the descriptor's.
-            let repo = self.backend.open_workspace(workspace.id)?;
+            let repo = self.open_workspace_storage(workspace.id)?;
             let manifests: Vec<_> = repo
                 .documents()?
                 .into_iter()
@@ -1818,7 +1837,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         };
         self.catalog
             .publish_replica(&record, manifest, scope, unit.as_ref())?;
-        let mut repo = self.backend.open_workspace(record.id)?;
+        let mut repo = self.open_workspace_storage(record.id)?;
         repo.create_document(manifest, DocumentKind::Manifest, at)?;
         tracing::info!(
             workspace = %record.id,
@@ -1871,7 +1890,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         if let Some(owner) = self.catalog.locate(document)? {
             if owner == workspace {
-                let repo = self.backend.open_workspace(workspace)?;
+                let repo = self.open_workspace_storage(workspace)?;
                 match repo.document(document)? {
                     Some(state) => {
                         return if state.kind == DocumentKind::Document {
@@ -1905,7 +1924,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     // not list, but it only walks physical documents — a
                     // catalog row whose document the owner does not physically
                     // hold is the same phantom as above, one hop away.
-                    let owner_repo = self.backend.open_workspace(owner)?;
+                    let owner_repo = self.open_workspace_storage(owner)?;
                     if owner_repo.document(document)?.is_some() {
                         return Err(Error::new(
                             Code::DocumentExists,
@@ -1916,7 +1935,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 }
             }
         }
-        let mut repo = self.backend.open_workspace(workspace)?;
+        let mut repo = self.open_workspace_storage(workspace)?;
         // The location table is a disposable projection. A crash after the
         // workspace row was committed, or a manifest/location repair racing
         // bounded bootstrap, can therefore leave the physical document here
@@ -2519,7 +2538,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         };
         match self.open.get(&workspace) {
             Some(open) => usage(&open.repo),
-            None => usage(&self.backend.open_workspace(workspace)?),
+            None => usage(&self.open_workspace_storage(workspace)?),
         }
     }
 
@@ -4709,7 +4728,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let Some(manifest) = bundle.manifest_document() else {
             return Ok(None);
         };
-        let repo = match self.backend.open_workspace(workspace) {
+        let repo = match self.open_workspace_storage(workspace) {
             Ok(repo) => repo,
             Err(error) => {
                 tracing::warn!(workspace = %workspace, error = %error,
@@ -5342,7 +5361,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return Ok(());
         }
         let span = crate::stats::Span::start(crate::stats::names::WORKSPACE_OPEN);
-        let repo = self.backend.open_workspace(workspace)?;
+        let repo = self.open_workspace_storage(workspace)?;
 
         // Find the manifest. Document locations are refreshed only after its
         // authoritative membership has been decoded below: physical rows can
@@ -5601,7 +5620,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             let deleted_at = deleted_projection.flatten();
             let documents: Vec<_> = match self.open.get(&id) {
                 Some(open) => open.repo.documents()?,
-                None => self.backend.open_workspace(id)?.documents()?,
+                None => self.open_workspace_storage(id)?.documents()?,
             }
             .into_iter()
             .map(|document| document.id)

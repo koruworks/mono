@@ -449,6 +449,12 @@ impl fmt::Debug for CollaboratorSession {
 }
 
 impl CollaboratorSession {
+    /// Original transport's shared cancellation/reset state. Keeping this
+    /// handle does not retain or authorize the stream; final effects recheck
+    /// it alongside their independently verified current member scope.
+    pub fn control(&self) -> SessionControl {
+        self.control.clone()
+    }
     /// Adopt a transport session that the owner authenticated as a
     /// collaborator on the collaborator protocol. Anything else is reset and
     /// refused: a device or Cloud principal can never become one of these.

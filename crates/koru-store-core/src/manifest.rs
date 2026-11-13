@@ -126,6 +126,31 @@ impl Manifest {
     /// Strict one-time activation reader over a captured complete document.
     /// This is deliberately separate from tolerant private indexing.
     pub(crate) fn from_activation_doc(doc: LoroDoc) -> Result<Self> {
+        let manifest = Self::from_strict_doc(doc)?;
+        if !manifest.compatibility().writable() || manifest.has_shared_history() {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        Ok(manifest)
+    }
+
+    /// Complete shared manifest under an independently verified receipt. The
+    /// stamp is a comparison against that input, never self-asserted authority.
+    pub(crate) fn from_bootstrap_doc(
+        doc: LoroDoc,
+        receipt: &crate::collaboration::ActivationReceipt,
+    ) -> Result<Self> {
+        if doc.is_shallow() {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        let mut manifest = Self::from_strict_doc(doc)?;
+        if !manifest.matches_shared(receipt) {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        manifest.accept_sharing(receipt.genesis.body.governance, receipt.genesis_id)?;
+        Ok(manifest)
+    }
+
+    fn from_strict_doc(doc: LoroDoc) -> Result<Self> {
         let LoroValue::Map(containers) =
             doc.with_state(|state| state.get_all_container_value_flat())
         else {
@@ -200,10 +225,7 @@ impl Manifest {
             sharing: None,
         };
         manifest.reindex();
-        if !manifest.compatibility().writable()
-            || manifest.has_shared_history()
-            || manifest.entries().len() != ids.len()
-        {
+        if manifest.entries().len() != ids.len() {
             return Err(Error::bare(Code::Forbidden));
         }
         Ok(manifest)

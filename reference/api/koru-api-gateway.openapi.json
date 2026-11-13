@@ -57,6 +57,26 @@
               "code"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Finish an already verified, name-acknowledged owned local installation.\nThe service rechecks eligibility; this carries no bearer credential.",
+            "properties": {
+              "action": {
+                "enum": [
+                  "resume_local"
+                ],
+                "type": "string"
+              },
+              "expected_profile": {
+                "$ref": "#/components/schemas/ProfileId"
+              }
+            },
+            "required": [
+              "action",
+              "expected_profile"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -19704,6 +19724,11 @@
           },
           "invitation_instance": {
             "$ref": "#/components/schemas/AdmissionInvitationId"
+          },
+          "may_resume_locally": {
+            "default": false,
+            "description": "Read-only durable job eligibility, never an authorization capability.",
+            "type": "boolean"
           },
           "operation": {
             "$ref": "#/components/schemas/WorkspaceAdoptionId"

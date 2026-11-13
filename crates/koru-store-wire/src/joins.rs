@@ -75,6 +75,9 @@ pub enum AcceptWorkspaceJoin {
         expected_profile: ProfileId,
         code: InvitationCodeText,
     },
+    /// Finish an already verified, name-acknowledged owned local installation.
+    /// The service rechecks eligibility; this carries no bearer credential.
+    ResumeLocal { expected_profile: ProfileId },
 }
 impl AcceptWorkspaceJoin {
     pub fn expected_profile(&self) -> ProfileId {
@@ -82,6 +85,7 @@ impl AcceptWorkspaceJoin {
             Self::Start {
                 expected_profile, ..
             }
+            | Self::ResumeLocal { expected_profile }
             | Self::Resume {
                 expected_profile, ..
             } => *expected_profile,
@@ -162,6 +166,9 @@ pub struct WorkspaceJoinStatus {
     /// They do not claim that a Workspace has been adopted or published.
     pub target_workspace: WorkspaceId,
     pub invitation_instance: AdmissionInvitationId,
+    /// Read-only durable job eligibility, never an authorization capability.
+    #[serde(default)]
+    pub may_resume_locally: bool,
     pub state: WorkspaceJoinState,
 }
 

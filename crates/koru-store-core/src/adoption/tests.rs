@@ -57,6 +57,81 @@ fn accepted() -> Job {
     .unwrap()
 }
 
+#[test]
+fn future_phase_is_rejected_by_the_actual_format1_reader_before_validation_or_fallback() {
+    for tag in ["retiring_v2", "superseded_v2"] {
+        let mut value = serde_json::to_value(admitted()).unwrap();
+        value["phase"] = serde_json::json!({"phase": tag});
+        let encoded = serde_json::to_string(&value).unwrap();
+        let error = serde_json::from_str::<Job>(&encoded).unwrap_err();
+        assert!(error.to_string().contains("unknown variant"));
+        assert_eq!(
+            Job::decode(&encoded).unwrap_err().code(),
+            Code::CorruptState
+        );
+    }
+}
+
+#[test]
+fn supersession_retains_exact_result_and_allocation_and_cannot_forget_uncertain_admission() {
+    assert!(accepted().phase.superseded().is_err());
+    assert!(Phase::AdmissionPending.superseded().is_err());
+    let admitted = admitted();
+    let terminal = advance(&admitted, admitted.phase.superseded().unwrap());
+    terminal.follows(&admitted).unwrap();
+    assert_eq!(terminal.result_bytes, admitted.result_bytes);
+    assert_eq!(
+        Job::decode(&terminal.canonical().unwrap()).unwrap(),
+        terminal
+    );
+    assert!(
+        advance(
+            &terminal,
+            Phase::Reserved {
+                allocation: AllocationNonce([55; 32])
+            }
+        )
+        .follows(&terminal)
+        .is_err()
+    );
+    let allocation = AllocationNonce([42; 32]);
+    let reserved = advance(&admitted, Phase::Reserved { allocation });
+    let receipt = AllocationReceipt::for_job(&reserved)
+        .unwrap()
+        .digest()
+        .unwrap();
+    let allocated = advance(
+        &reserved,
+        Phase::Allocated {
+            allocation,
+            receipt,
+        },
+    );
+    let receiving = advance(
+        &allocated,
+        Phase::Receiving {
+            allocation,
+            receipt,
+            cut: Digest([43; 32]),
+        },
+    );
+    let terminal = advance(&receiving, receiving.phase.superseded().unwrap());
+    terminal.follows(&receiving).unwrap();
+    assert_eq!(terminal.phase.retained(), receiving.phase.retained());
+    AllocationReceipt::for_job(&receiving)
+        .unwrap()
+        .check_job(&terminal)
+        .unwrap();
+    let mut wrong = terminal.clone();
+    if let Phase::Superseded {
+        retained: Some(owned),
+    } = &mut wrong.phase
+    {
+        owned.allocation = AllocationNonce([44; 32]);
+    }
+    assert!(wrong.follows(&receiving).is_err());
+}
+
 fn advance(old: &Job, phase: Phase) -> Job {
     let mut next = old.clone();
     next.revision += 1;
@@ -191,6 +266,73 @@ fn fresh_cut_uses_new_nonce_and_cannot_revive_old_worker() {
                 .is_err()
         );
     }
+    assert!(
+        advance(
+            &ready,
+            Phase::Promoted {
+                allocation: old,
+                receipt: Digest([13; 32]),
+                cut: Digest([14; 32]),
+            }
+        )
+        .follows(&ready)
+        .is_err(),
+        "no promotion before durable name and provider acknowledgement"
+    );
+    let generation = match WorkspaceResult::decode(ready.result_bytes.as_ref().unwrap())
+        .unwrap()
+        .decision
+    {
+        crate::admission::workspace::Decision::Admitted { generation, .. } => generation,
+        _ => unreachable!(),
+    };
+    let mut prepared = advance(&ready, ready.phase.clone());
+    prepared.member_name = Some(MemberName {
+        body: FactBody {
+            workspace: ready.intent.consent.workspace,
+            governance: crate::DocumentId::new(),
+            genesis: ready.intent.consent.genesis,
+            actor: ready.intent.actor.clone(),
+            issuer_generation: generation,
+            dependencies: Default::default(),
+            action: Action::SetMemberProfile(ready.intent.member_profile.clone()),
+        },
+        committed: None,
+        acknowledged_cut: None,
+    });
+    prepared.follows(&ready).unwrap();
+    let mut altered = advance(&prepared, prepared.phase.clone());
+    altered
+        .member_name
+        .as_mut()
+        .unwrap()
+        .body
+        .dependencies
+        .insert(FactId([91; 32]));
+    assert!(
+        altered.follows(&prepared).is_err(),
+        "retry cannot replace original Agent input"
+    );
+    let mut committed = advance(&prepared, prepared.phase.clone());
+    let fact = committed.member_name.as_ref().unwrap().fact_id().unwrap();
+    committed.member_name.as_mut().unwrap().committed = Some(fact);
+    committed.follows(&prepared).unwrap();
+    assert!(
+        advance(
+            &committed,
+            Phase::Promoted {
+                allocation: old,
+                receipt: Digest([13; 32]),
+                cut: Digest([14; 32]),
+            }
+        )
+        .follows(&committed)
+        .is_err(),
+        "local durable name is not provider acknowledgement"
+    );
+    let mut ready = advance(&committed, committed.phase.clone());
+    ready.member_name.as_mut().unwrap().acknowledged_cut = Some(Digest([14; 32]));
+    ready.follows(&committed).unwrap();
     let promoted = advance(
         &ready,
         Phase::Promoted {
@@ -200,6 +342,19 @@ fn fresh_cut_uses_new_nonce_and_cannot_revive_old_worker() {
         },
     );
     promoted.follows(&ready).unwrap();
+    let retiring = advance(
+        &promoted,
+        Phase::Retiring {
+            allocation: old,
+            receipt: Digest([13; 32]),
+            cut: Digest([14; 32]),
+        },
+    );
+    retiring.follows(&promoted).unwrap();
+    let superseded = advance(&retiring, retiring.phase.superseded().unwrap());
+    superseded.follows(&retiring).unwrap();
+    assert_eq!(superseded.result_bytes, promoted.result_bytes);
+    assert_eq!(superseded.member_name, promoted.member_name);
     assert!(
         advance(&promoted, Phase::Reserved { allocation: new })
             .follows(&promoted)
