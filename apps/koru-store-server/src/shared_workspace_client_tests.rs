@@ -2910,6 +2910,27 @@ fn native_scoped_blob_ranges_cover_only_the_original_eligible_resource_without_r
                 complete_reads && window.unconfirmed().documents == 0 && !window.is_preserving()
             },
         );
+        eprintln!(
+            "Q48 before full Manifest settlement restart={restart} pending={:?} preserving={} trouble={:?}",
+            window.unconfirmed(),
+            window.is_preserving(),
+            window.store_trouble().map(|trouble| trouble.message),
+        );
+        // The global saving projection includes the newly joined Manifest,
+        // independently of the artifact coverage completed above. Wait for
+        // that actual obligation before asserting global safety/retention.
+        wait_for(
+            "full shared Manifest and retained-artifact settlement",
+            || {
+                window.tick();
+                let pending = window.unconfirmed();
+                !pending.document_list
+                    && pending.documents == 0
+                    && pending.not_buffered.is_none()
+                    && !window.is_preserving()
+                    && window.next_due().is_none()
+            },
+        );
         assert!(window.unconfirmed().not_buffered.is_none());
         assert!(
             !f.server
