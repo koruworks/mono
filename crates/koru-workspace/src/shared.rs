@@ -632,7 +632,7 @@ impl Workspace {
         if let Some(system) = &mut self.system {
             if !writable {
                 system.hold();
-            } else if recovering {
+            } else if recovering && !system.needs_clean_restore() {
                 // A lazy system read may have opened while the manifest
                 // restore still held workspace writes. Once that completes,
                 // its fresh Store copy may write under the confirmed role.
@@ -703,6 +703,37 @@ impl Workspace {
                     restore.push((None, workspace, shared.state.is_writable()));
                 }
             }
+        }
+        let mut reopen_system = false;
+        if let Some(workspace) = self.current.map(explore::store_workspace)
+            && let Some(standing) = self.standings.get(&workspace)
+            && let Some(shared) = standing.shared()
+            && let Some(system) = &mut self.system
+        {
+            let candidate = system
+                .needs_local_identity()
+                .then(|| {
+                    self.manifest_session.as_ref().map(|manifest| {
+                        manifest.unprovenanced_candidate(koru_store_core::ids::DocumentId::new())
+                    })
+                })
+                .flatten();
+            let denied = matches!(
+                shared.state,
+                SharedState::ReadOnly | SharedState::Refused { .. } | SharedState::IdentityMismatch
+            );
+            system.configure_shared(standing.basis.as_ref(), denied, candidate);
+            if system.needs_clean_restore() {
+                system.hold();
+                reopen_system = shared.state.is_writable() && system.ready_to_restore();
+            }
+        }
+        if reopen_system {
+            if let Some(system) = self.system.take() {
+                self.closing.extend(system.into_closing());
+            }
+            self.tags_changed = true;
+            self.lists_changed = true;
         }
         for (document, workspace, release) in restore {
             self.start_restore(document, workspace, release);
@@ -1101,6 +1132,15 @@ impl Workspace {
                 session.hold(manifest);
             }
             if let Some(system) = &mut self.system {
+                let candidate = system
+                    .needs_local_identity()
+                    .then(|| {
+                        self.manifest_session.as_ref().map(|manifest| {
+                        manifest.unprovenanced_candidate(koru_store_core::ids::DocumentId::new())
+                    })
+                    })
+                    .flatten();
+                system.configure_shared(basis.as_ref(), denied, candidate);
                 system.hold();
             }
         }
@@ -1215,7 +1255,11 @@ impl Workspace {
                 }
                 // Reopened from the Store on the next read: nothing of what
                 // was held there survives.
-                self.system = None;
+                // The per-turn reconciliation retains System until exact
+                // capture and the original branch's terminal SQL hold finish.
+                if let Some(system) = &mut self.system {
+                    system.hold();
+                }
                 self.tags_changed = true;
                 self.lists_changed = true;
             }

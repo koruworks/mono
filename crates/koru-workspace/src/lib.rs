@@ -609,10 +609,9 @@ impl Workspace {
                 session.leave();
             }
         }
-        if let Some(system) = &self.system {
-            system.leave();
+        if let Some(system) = self.system.take() {
+            self.closing.extend(system.into_closing());
         }
-        self.system = None;
     }
 
     fn close_store_sessions_except(&mut self, keep: &[koru_core::DocumentId]) {
@@ -646,10 +645,9 @@ impl Workspace {
                 }
             }
         }
-        if let Some(system) = &self.system {
-            system.leave();
+        if let Some(system) = self.system.take() {
+            self.closing.extend(system.into_closing());
         }
-        self.system = None;
     }
 
     /// Create a document in this workspace and return its id.
@@ -2710,6 +2708,13 @@ impl Workspace {
         }
         if let (Some(session), Some(manifest)) = (&self.manifest_session, &self.manifest) {
             out.document_list = owing(session, manifest);
+        }
+        if let Some(system) = &self.system {
+            for (session, doc) in system.pending_sources() {
+                if owing(session, doc) {
+                    out.documents += 1;
+                }
+            }
         }
         // Notes above Tasks pages the store does not hold yet. Their writing
         // is on this disk as pending revisions unless a write failed, which
