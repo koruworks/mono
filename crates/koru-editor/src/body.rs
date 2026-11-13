@@ -1122,6 +1122,19 @@ impl Body {
         self.rows.iter().any(|r| r.selected)
     }
 
+    /// Presence reads the canonical set with a bounded collector instead of
+    /// scanning all projected rows to restore document order on every frame.
+    pub(crate) fn presence_block_selection(
+        &self,
+    ) -> Option<koru_workspace::presence::LocalSelection> {
+        (!self.selected.is_empty()).then(|| {
+            koru_workspace::presence::LocalSelection::blocks(
+                self.selected.iter().copied(),
+                self.focused_id(),
+            )
+        })
+    }
+
     /// The selected rows, or just the focused one when nothing is selected.
     ///
     /// Callers get a list either way, so "delete the selection" and "delete this

@@ -31,6 +31,18 @@ pub enum LocalSelection {
     },
     Unavailable,
 }
+impl LocalSelection {
+    /// Collect only the protocol's bounded selection, never a whole body row
+    /// walk. The wire cap remains owned by StoreCore rather than each editor.
+    pub fn blocks(nodes: impl IntoIterator<Item = NodeId>, focus: Option<NodeId>) -> Self {
+        let nodes: Vec<_> = nodes.into_iter().take(MAX_BLOCKS + 1).collect();
+        if nodes.len() > MAX_BLOCKS {
+            Self::Unavailable
+        } else {
+            Self::Blocks { nodes, focus }
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct CapturedLocation {

@@ -152,6 +152,7 @@ fn a_document_that_owns_its_window_draws_one() {
     assert_eq!(
         view.window_chrome(),
         Some(draw::WindowChrome {
+            presence_slot: None,
             maximized: false,
             pinned: false,
             menu_morph: 0.0,
@@ -3205,6 +3206,55 @@ fn a_frame_with_every_menu_and_the_bubble_draws_without_panicking() {
         true,
         (0.0, 0.0),
     );
+}
+
+#[test]
+fn actual_document_draw_reuses_preparation_but_edits_and_resize_still_prepare() {
+    use koru_draw::ImageCache;
+    use koru_workspace::Workspace;
+    use vello::{Scene, kurbo::Affine};
+    let (ws, mut view) = laid_out();
+    let mut workspace = Workspace::new(ws);
+    let images = ImageCache::new();
+    let draw = |view: &mut BuiltInDocument, workspace: &Workspace, caret_on| {
+        let mut scene = Scene::new();
+        View::draw(
+            view,
+            &mut scene,
+            workspace,
+            &images,
+            Affine::IDENTITY,
+            caret_on,
+            (0.0, 0.0),
+        );
+    };
+    draw(&mut view, &workspace, true);
+    let prepared = view.editor.view.reflows;
+    for caret_on in [false, true, false] {
+        draw(&mut view, &workspace, caret_on);
+        assert_eq!(view.editor.view.reflows, prepared);
+    }
+    assert!(view.key(
+        &mut workspace.ws,
+        &ch("x"),
+        Some("x"),
+        ModifiersState::empty()
+    ));
+    draw(&mut view, &workspace, true);
+    assert!(
+        view.editor.view.reflows > prepared,
+        "a real edit still prepares changed text"
+    );
+    let edited = view.editor.view.reflows;
+    View::set_viewport(&mut view, 640.0, 420.0);
+    draw(&mut view, &workspace, true);
+    assert!(
+        view.editor.view.reflows > edited,
+        "resize still prepares the new band"
+    );
+    let resized = view.editor.view.reflows;
+    draw(&mut view, &workspace, false);
+    assert_eq!(view.editor.view.reflows, resized);
 }
 
 /// The bubble waits for the drag that is making the selection to finish.

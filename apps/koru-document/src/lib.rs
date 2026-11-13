@@ -39,6 +39,7 @@ pub mod docview;
 pub mod draw;
 pub mod menu;
 pub mod page_menu;
+pub mod presence;
 pub mod search;
 pub mod spelling;
 mod structure;
@@ -64,6 +65,7 @@ use koru_workspace_host::routing::{Blockers, EditableTarget, FieldId, ModalKind,
 
 pub struct BuiltInDocument {
     pub editor: Editor,
+    presence: presence::PresenceView,
     intrinsic_read_only: bool,
     shared_read_only: bool,
     /// Whether this document *is* the window, and so draws its own title bar.
@@ -421,6 +423,7 @@ impl BuiltInDocument {
                 let search = search::LocalSearch::new(&mut editor.view.engine);
                 Self {
                     editor,
+                    presence: Default::default(),
                     window_chrome: false,
                     intrinsic_read_only: false,
                     shared_read_only: false,
@@ -503,6 +506,7 @@ impl BuiltInDocument {
         let search = search::LocalSearch::new(&mut editor.view.engine);
         Self {
             editor,
+            presence: Default::default(),
             window_chrome: false,
             intrinsic_read_only: false,
             shared_read_only: false,
@@ -554,6 +558,7 @@ impl BuiltInDocument {
         let search = search::LocalSearch::new(&mut editor.view.engine);
         Self {
             editor,
+            presence: Default::default(),
             window_chrome: false,
             intrinsic_read_only: false,
             shared_read_only: false,
@@ -982,6 +987,11 @@ impl BuiltInDocument {
     /// What the renderer needs to know about this window's title bar.
     fn window_chrome(&self) -> Option<draw::WindowChrome> {
         self.window_chrome.then_some(draw::WindowChrome {
+            presence_slot: caption::presence_slot(
+                self.editor.view.viewport.0,
+                self.store_trouble.is_some(),
+                self.presence.header,
+            ),
             maximized: self.maximized,
             pinned: self.pinned,
             menu_morph: self.menu_morph.progress(),

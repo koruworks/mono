@@ -54,6 +54,7 @@
 
 #[cfg(test)]
 mod harness;
+mod presence;
 #[cfg(test)]
 mod profile_menu_tests;
 
@@ -1341,6 +1342,11 @@ pub struct MainView {
     /// The singleton support window: the chat and only the chat, never a
     /// tab (ADR-276). Drawn and routed instead of the tab strip.
     support: Option<crate::support::SupportView>,
+    /// One physical hosted window, never a controller on each tab/leaf.
+    presence: Option<koru_workspace::presence::WindowPresence>,
+    /// Header geometry only, from current readable shown leaves; never a
+    /// content-acceptance or source-admission decision.
+    presence_headers: Vec<panes::PanePath>,
     support_only: bool,
     /// The floating support icon (D17), a container in icon-only mode.
     fab: Option<crate::support::FabView>,
@@ -2062,6 +2068,8 @@ impl MainView {
             retained_search: None,
             search_only: false,
             support: None,
+            presence: None,
+            presence_headers: Default::default(),
             support_only: false,
             fab: None,
             fab_only: false,
@@ -12619,6 +12627,13 @@ impl View for MainView {
     }
 
     fn attach_surface_host(&mut self, host: koru_workspace_host::native_surface::SurfaceHost) {
+        if !self.support_only && !self.fab_only {
+            koru_workspace::presence::WindowPresence::attach(
+                &mut self.presence,
+                host.presence_window().as_uuid(),
+                std::sync::Arc::new(host.waker()),
+            );
+        }
         if let Some(support) = self.support.as_mut() {
             support.attach_host(host.clone());
         }
@@ -15023,6 +15038,9 @@ impl View for MainView {
 
     fn maintenance_deadline(&self) -> Option<Instant> {
         [
+            self.presence
+                .as_ref()
+                .and_then(koru_workspace::presence::WindowPresence::maintenance_deadline),
             self.file_preview
                 .as_ref()
                 .and_then(file_preview::FilePreview::maintenance_deadline),
@@ -15094,6 +15112,10 @@ impl View for MainView {
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
+        let presence_changed = self
+            .presence
+            .as_mut()
+            .is_some_and(koru_workspace::presence::WindowPresence::poll);
         self.refresh_help();
         if self.support.is_some() || self.fab.is_some() {
             // Serviced by the background pass, which runs in both loop paths.
@@ -15572,7 +15594,8 @@ impl View for MainView {
         // deadline; the ask leaves as a request for Agent.
         let manage_asked = matches!(self.tabs().active_tab().view, TabView::Manage(_))
             && self.drain_manage_requests();
-        view_changed
+        presence_changed
+            || view_changed
             || calendar_changed
             || manage_asked
             || session_changed

@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Concrete document presentation forwarding, not a shared View contract.
+//! Container tabs never own a transport: only the actual window controller can
+//! supply a scoped, read-only received context. Embedded task/result editors
+//! remain outside this first consumer and clear location when focused.
+use super::*;
+use koru_core::{DocumentId, StableTextRange, WorkspaceId};
+use koru_editor::presence::{DocumentScope, Layer, PeerPresentation, RemoteSelection};
+use koru_workspace::{
+    Workspace,
+    presence::{
+        DocumentSnapshot, OwnerWitness, PeerKey, PeerView, PresenceScope, PresenceV1, SourceMeta,
+        ViewDisposition, WindowPresence,
+    },
+};
+use std::{collections::HashMap, sync::Arc};
+
+mod avatars;
+pub(crate) use avatars::AvatarStrip;
+pub use avatars::header_slot;
+
+/// No source admission or publisher is carried into a tab.
+#[derive(Clone)]
+pub struct Context {
+    witness: OwnerWitness,
+    scope: PresenceScope,
+    snapshot: Arc<DocumentSnapshot>,
+    own: Arc<SourceMeta>,
+}
+impl Context {
+    pub fn from_window(owner: &WindowPresence, scope: PresenceScope) -> Option<Self> {
+        let witness = owner.witness();
+        if !witness.is_current() {
+            return None;
+        }
+        let own = owner.own_metadata_shared(scope)?; // Positive typed Join only.
+        Some(Self {
+            witness,
+            scope,
+            snapshot: owner.snapshot(scope)?.clone(),
+            own,
+        })
+    }
+}
+
+struct CachedPeer {
+    source: PeerView,
+    retry_text: bool,
+}
+
+#[derive(Default)]
+pub(super) struct PresenceView {
+    pub(super) owner: Option<WindowPresence>,
+    context: Option<Context>,
+    layer: Layer,
+    dirty: bool,
+    version: Option<Vec<u8>>,
+    cached_scope: Option<DocumentScope>,
+    cached: HashMap<PeerKey, CachedPeer>,
+    pub(super) avatars: AvatarStrip,
+    pub(super) header: bool,
+}
+impl PresenceView {
+    pub(super) fn document(&self) -> Option<DocumentId> {
+        let context = self
+            .context
+            .as_ref()
+            .filter(|context| context.witness.is_current())?;
+        Some(DocumentId::from_uuid(context.scope.document))
+    }
+    fn apply(&mut self, context: Option<Context>) {
+        self.avatars.update(context.as_ref());
+        let unchanged = match (&self.context, &context) {
+            (None, None) => true,
+            (Some(old), Some(new)) => {
+                old.witness.same_owner(&new.witness)
+                    && old.scope == new.scope
+                    && Arc::ptr_eq(&old.snapshot, &new.snapshot)
+                    && Arc::ptr_eq(&old.own, &new.own)
+            }
+            _ => false,
+        };
+        if !unchanged {
+            self.context = context;
+            self.dirty = true;
+        }
+    }
+    pub(super) fn paint(
+        &mut self,
+        scene: &mut vello::Scene,
+        root: vello::kurbo::Affine,
+        doc: &WorkspaceDoc,
+        body: &Body,
+        view: &mut ViewState,
+    ) {
+        let Some(context) = self
+            .context
+            .as_ref()
+            .filter(|context| context.witness.is_current())
+        else {
+            self.layer.clear();
+            self.cached.clear();
+            self.cached_scope = None;
+            self.version = None;
+            return;
+        };
+        let scope = DocumentScope {
+            workspace: WorkspaceId::from_uuid(context.scope.workspace),
+            document: DocumentId::from_uuid(context.scope.document),
+        };
+        if doc.id() != Some(scope.workspace) || doc.own_document_id() != Some(scope.document) {
+            self.layer.clear();
+            self.cached.clear();
+            self.cached_scope = None;
+            self.version = None;
+            return;
+        }
+        if self.dirty || self.version.as_ref() != body.synced_version.as_ref() {
+            let version_changed = self.version.as_ref() != body.synced_version.as_ref();
+            if self.cached_scope != Some(scope) {
+                self.cached.clear();
+                self.cached_scope = Some(scope);
+            }
+            let peers = context.snapshot.peers();
+            let keys: Vec<_> = peers.iter().map(|peer| peer.key().bytes()).collect();
+            if !self.layer.retain(scope, &keys) {
+                return;
+            }
+            self.cached.retain(|key, _| keys.contains(&key.bytes()));
+            for peer in peers {
+                let old = self.cached.get(&peer.key());
+                let fresh = old.is_none();
+                let appearance_changed =
+                    old.is_none_or(|old| !std::ptr::eq(old.source.metadata(), peer.metadata()));
+                let state_changed =
+                    old.is_none_or(|old| !std::ptr::eq(old.source.state(), peer.state()));
+                let retry = version_changed && old.is_some_and(|old| old.retry_text);
+                if appearance_changed {
+                    let member = peer.metadata().member.as_ref();
+                    let name = member.map(|member| member.name.clone());
+                    let color = member.and_then(|member| member.color.clone());
+                    if fresh {
+                        self.layer.set_peer(PeerPresentation {
+                            key: peer.key().bytes(),
+                            public_name: name,
+                            color,
+                            selection: None,
+                        });
+                    } else {
+                        self.layer.set_appearance(peer.key().bytes(), name, color);
+                    }
+                }
+                let mut retry_text = old.is_some_and(|old| old.retry_text);
+                if state_changed || retry {
+                    let selection = match peer.state() {
+                        PresenceV1::Text { anchor, focus } => (|| {
+                            Some(RemoteSelection::Text(StableTextRange {
+                                anchor: doc
+                                    .resolve_decoded_text_position(
+                                        NodeId::from_uuid(anchor.node),
+                                        anchor.decode_cursor(),
+                                    )
+                                    .ok()?,
+                                focus: doc
+                                    .resolve_decoded_text_position(
+                                        NodeId::from_uuid(focus.node),
+                                        focus.decode_cursor(),
+                                    )
+                                    .ok()?,
+                            }))
+                        })(),
+                        PresenceV1::Blocks { nodes, focus } => Some(RemoteSelection::Blocks {
+                            nodes: nodes.iter().copied().map(NodeId::from_uuid).collect(),
+                            focus: focus.map(NodeId::from_uuid),
+                        }),
+                        PresenceV1::OnlineOnly | PresenceV1::SelectionUnavailable => None,
+                    };
+                    retry_text =
+                        selection.is_none() && matches!(peer.state(), PresenceV1::Text { .. });
+                    self.layer.set_selection(peer.key().bytes(), selection);
+                }
+                self.cached.insert(
+                    peer.key(),
+                    CachedPeer {
+                        source: peer.clone(),
+                        retry_text,
+                    },
+                );
+            }
+            self.version = body.synced_version.clone();
+            self.dirty = false;
+        }
+        self.layer.draw(scene, root, doc, body, view);
+    }
+}
+
+impl BuiltInDocument {
+    pub(super) fn refresh_owned_presence(&mut self, workspace: &Workspace) {
+        if !self.window_chrome {
+            return;
+        }
+        let disposition = if self.blockers() == koru_workspace_host::routing::Blockers::None {
+            ViewDisposition::AcceptedDocument
+        } else {
+            ViewDisposition::Unsupported
+        };
+        let Some(owner) = &mut self.presence.owner else {
+            return;
+        };
+        let doc = &workspace.ws;
+        let document = doc.own_document_id();
+        let _ = owner.reconcile(workspace, document);
+        let scope = document.and_then(|document| workspace.presence_scope_for_document(document));
+        self.presence.header = scope.is_some();
+        owner.focus(
+            0,
+            self.editor.body.root,
+            scope,
+            scope.map(|_| doc.peer_id()),
+            disposition,
+        );
+        if disposition == ViewDisposition::AcceptedDocument
+            && let Some(version) = &self.editor.body.synced_version
+        {
+            owner.capture(
+                0,
+                workspace,
+                doc,
+                disposition,
+                koru_editor::presence::local_selection(&self.editor.body),
+                version,
+            );
+        } else {
+            owner.clear_location();
+        }
+        let context = scope.and_then(|scope| Context::from_window(owner, scope));
+        self.presence.apply(context);
+    }
+    /// Used only by concrete container leaves. It installs no worker and can
+    /// never convert an unsupported/private view into a position publisher.
+    pub fn set_presence_context(&mut self, context: Option<Context>, shared_readable: bool) {
+        self.presence.header = shared_readable;
+        self.presence.apply(context);
+    }
+    pub fn draw_presence_header(
+        &mut self,
+        scene: &mut vello::Scene,
+        root: vello::kurbo::Affine,
+        bounds: Rect,
+    ) {
+        self.presence
+            .avatars
+            .draw(scene, root, &mut self.editor.view.engine, bounds);
+    }
+}

@@ -1811,6 +1811,21 @@ pub fn frame(
     f: Frame<'_>,
     chrome: impl FnOnce(&mut Scene, Affine, &Body, &mut ViewState),
 ) {
+    frame_with_content(scene, root, editor, images, f, |_, _, _, _| {}, chrome);
+}
+
+/// The same frame with a pure content-stage painter. Its root remains viewport
+/// space: the callback applies any content_x itself, just like the row painter.
+/// It runs within the content clip, before every floating surface/tooltip.
+pub fn frame_with_content(
+    scene: &mut Scene,
+    root: Affine,
+    editor: &mut dyn Editing,
+    images: &ImageCache,
+    f: Frame<'_>,
+    content: impl FnOnce(&mut Scene, Affine, &Body, &mut ViewState),
+    chrome: impl FnOnce(&mut Scene, Affine, &Body, &mut ViewState),
+) {
     let (vw, vh) = editor.view().viewport;
     // Advance the smooth scroll, if one is in flight. The frame the shell
     // asked for *is* the tick — `animating` is why it asked (ADR-26).
@@ -2045,6 +2060,7 @@ pub fn frame(
             Some(theme::p().text),
         );
     }
+    content(scene, root, body, view);
     scene.pop_layer();
     view.copy.draw_tooltip(
         scene,

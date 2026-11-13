@@ -33,6 +33,7 @@ use koru_editor::ViewState;
 /// the container's, and a second one would not even reach the window's edge.
 #[derive(PartialEq, Debug)]
 pub struct WindowChrome {
+    pub presence_slot: Option<koru_draw::geometry::Rect>,
     pub maximized: bool,
     pub pinned: bool,
     /// How far the ⋮ button has turned into an ✕: 0 a ⋮ button, 1 an ✕.
@@ -59,7 +60,7 @@ pub struct WindowChrome {
 /// Everything this view draws over its rows: its title bar, if it has one, and
 /// the selection bubble, if there is a selection.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_chrome(
+pub(crate) fn draw_chrome(
     scene: &mut Scene,
     root: Affine,
     body: &Body,
@@ -68,6 +69,7 @@ pub fn draw_chrome(
     chrome: Option<WindowChrome>,
     bubble_panel: Option<koru_draw::geometry::Rect>,
     tooltip: f32,
+    avatars: &mut crate::presence::AvatarStrip,
 ) {
     let vw = view.viewport.0;
     if let Some(state) = chrome {
@@ -99,6 +101,8 @@ pub fn draw_chrome(
             state.search.as_ref(),
             bar_bg,
             state.offline.as_ref().map(|(d, open)| (d.as_str(), *open)),
+            state.presence_slot,
+            avatars,
         );
     }
 

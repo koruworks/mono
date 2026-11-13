@@ -15,8 +15,49 @@ use std::{
     rc::Rc,
 };
 
+mod layer;
 #[cfg(test)]
 mod tests;
+pub use layer::{Layer, PeerPresentation};
+
+pub fn public_name(value: &str) -> String {
+    let clean: String = value
+        .chars()
+        .map(|c| match c {
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' => {
+                '\u{fffd}'
+            }
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect();
+    format!("\u{2068}{clean}\u{2069}")
+}
+
+/// Snapshot only bounded local selection intent. Provisional composition is
+/// not accepted document text and must never become a transmitted position.
+pub fn local_selection(body: &Body) -> koru_workspace::presence::LocalSelection {
+    use koru_workspace::presence::LocalSelection;
+    if body.composition().is_some() {
+        return LocalSelection::Unavailable;
+    }
+    if let Some(blocks) = body.presence_block_selection() {
+        return blocks;
+    }
+    let Some(row) = body.focused() else {
+        return LocalSelection::blocks([], None);
+    };
+    if row.composition.is_some() {
+        return LocalSelection::Unavailable;
+    }
+    if !text_visible(row) {
+        return LocalSelection::blocks([row.id], Some(row.id));
+    }
+    LocalSelection::Text {
+        anchor: (row.id, row.selection.anchor().index().min(row.text.len())),
+        focus: (row.id, row.selection.focus().index().min(row.text.len())),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentScope {
@@ -360,18 +401,7 @@ impl NamedCaret {
             .or(geometry.caret)
             .filter(|r| r.intersects(viewport));
         let result = anchor.map(|anchor| {
-            let name: String = appearance
-                .public_name
-                .chars()
-                .map(|c| match c {
-                    '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' => {
-                        '\u{fffd}'
-                    }
-                    c if c.is_control() => '\u{fffd}',
-                    c => c,
-                })
-                .collect();
-            let name = format!("\u{2068}{name}\u{2069}");
+            let name = public_name(appearance.public_name);
             let style = theme::role::hint();
             let font = theme::ui_font();
             if self

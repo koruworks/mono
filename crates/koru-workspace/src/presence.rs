@@ -3,7 +3,8 @@
 //! Receiver-local transient state. Only the authenticated carrier adapter may
 //! install a source; updates cannot manufacture an admission or identity.
 use koru_store_core::presence::PresenceId as Uuid;
-use koru_store_core::presence::{MAX_SESSIONS_PER_DOCUMENT, PresenceV1};
+pub use koru_store_core::presence::envelope::SourceMeta;
+pub use koru_store_core::presence::{MAX_SESSIONS_PER_DOCUMENT, PresenceV1};
 use loro::awareness::EphemeralStore;
 use std::{
     sync::Arc,

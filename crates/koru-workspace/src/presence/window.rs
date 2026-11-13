@@ -251,6 +251,13 @@ impl WindowPresence {
         }) {
             return;
         }
+        // Raw editor byte indices describe its prepared body, not an arbitrary
+        // newer replica. Validate only when the captured input changes; equal
+        // cached frames never decode vectors or walk text again.
+        if !actual.matches_version(prepared_version) {
+            self.clear_location();
+            return;
+        }
         let Some(location) =
             workspace.capture_presence_location(actual, disposition, selection.clone())
         else {
@@ -398,6 +405,9 @@ impl WindowPresence {
         scope: PresenceScope,
     ) -> Option<&koru_store_core::presence::envelope::SourceMeta> {
         Some(&self.rooms.get(&scope)?.ready.as_ref()?.metadata)
+    }
+    pub fn own_metadata_shared(&self, scope: PresenceScope) -> Option<Arc<super::SourceMeta>> {
+        Some(self.rooms.get(&scope)?.ready.as_ref()?.metadata.clone())
     }
 }
 impl Drop for WindowPresence {

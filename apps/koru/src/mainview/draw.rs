@@ -190,6 +190,7 @@ impl MainView {
                 )
             })
             .collect();
+        self.refresh_presence(workspace);
         if self.profile_wait_visible() {
             self.draw_profile_wait(scene, root);
         } else {
@@ -213,6 +214,14 @@ impl MainView {
                     },
                 );
                 let local = (pointer.0 - view_rect.x, pointer.1 - view_rect.y);
+
+                let presence_context = self.presence_context(workspace, &path);
+                let header = self.presence_headers.contains(&path);
+                if let Some(group) = self.panes.group_mut(&path)
+                    && let TabView::Leaf(leaf) = &mut group.active_mut().view
+                {
+                    leaf.set_presence_context(presence_context, header);
+                }
 
                 // A top-row lane is in the title bar — outside the content clip —
                 // and draws in the second pass, over the caption band.
@@ -285,7 +294,7 @@ impl MainView {
                                 view_rect.h as i32,
                             );
                         }
-                        View::draw(l, scene, ws, images, leaf_root, caret_on, local)
+                        View::draw(l, scene, ws, images, leaf_root, caret_on, local);
                     }
                 }
                 // The page's AI button lives in its title row, so it draws
@@ -298,6 +307,7 @@ impl MainView {
                 }
             }
         }
+        self.capture_focused_presence(workspace);
         // Active split preview: drawn over the target pane inside the content clip.
         if let Some(intent) = self.split_intent.as_ref() {
             if let Some(view_rect) = self.panes.view_rect_for(self.content(), &intent.target) {
@@ -783,6 +793,7 @@ impl MainView {
         };
         let hovered_new = over_header && self.hover == Some(Hit::NewTab);
         let scroll_drag_active = is_focused && self.tab_scroll_drag().is_some();
+        let presence_header = self.presence_header_rect(path);
         let Some(group) = self.panes.group_mut(path) else {
             return;
         };
@@ -802,6 +813,11 @@ impl MainView {
             &self.note_documents,
             ws,
         );
+        if let Some(bounds) = presence_header
+            && let TabView::Leaf(leaf) = &mut group.active_mut().view
+        {
+            leaf.draw_presence_header(scene, root, bounds);
+        }
     }
 
     /// The title bar's tint and closing hairline — the band a top-row pane's

@@ -822,6 +822,8 @@ pub enum Key {
     SharingProfileChanged,
     SharingReadonly,
     SharingClosed,
+    PresenceOnlineMembers,
+    PresenceNameUnavailable,
     InvitationRole,
     InvitationOneOff,
     InvitationOpen,
@@ -3323,7 +3325,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2347] = [
+    pub const ALL: [Key; 2349] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -3958,6 +3960,8 @@ impl Key {
         Key::SharingProfileChanged,
         Key::SharingReadonly,
         Key::SharingClosed,
+        Key::PresenceOnlineMembers,
+        Key::PresenceNameUnavailable,
         Key::InvitationRole,
         Key::InvitationOneOff,
         Key::InvitationOpen,
@@ -10652,6 +10656,8 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::SharingProfileChanged, en: "The workspace’s Profile or confirmed public identity changed. Close and review sharing before starting a new attempt.", es: "El perfil del espacio o la identidad pública confirmada cambió. Cierra y revisa el uso compartido antes de iniciar otro intento.", pt_br: "O perfil do espaço ou a identidade pública confirmada mudou. Feche e revise o compartilhamento antes de iniciar outra tentativa.", de: "Das Profil oder die bestätigte öffentliche Identität hat sich geändert. Schließe den Dialog und prüfe die Freigabe vor einem neuen Versuch.", fr: "Le profil ou l’identité publique confirmée a changé. Fermez et vérifiez le partage avant une nouvelle tentative.", ar: "تغيّر ملف مساحة العمل أو هويتها العامة المؤكدة. أغلق وراجع المشاركة قبل بدء محاولة جديدة.", zh_hans: "工作区的个人资料或已确认的公开身份已更改。请关闭并检查共享状态，然后开始新的尝试。", ja: "プロフィールまたは確認済みの公開情報が変更されました。閉じて共有を確認してから、新たにお試しください。" },
     Row { key: Key::SharingReadonly, en: "This shared document is read-only.", es: "Este documento compartido es de solo lectura.", pt_br: "Este documento compartilhado é somente leitura.", de: "Dieses geteilte Dokument ist schreibgeschützt.", fr: "Ce document partagé est en lecture seule.", ar: "هذا المستند المشترك للقراءة فقط.", zh_hans: "此共享文档为只读。", ja: "この共有文書は読み取り専用です。" },
     Row { key: Key::SharingClosed, en: "Unavailable in a shared workspace.", es: "No disponible en un espacio compartido.", pt_br: "Indisponível em um espaço compartilhado.", de: "In einem geteilten Arbeitsbereich nicht verfügbar.", fr: "Indisponible dans un espace partagé.", ar: "غير متاح في مساحة عمل مشتركة.", zh_hans: "在共享工作区中不可用。", ja: "共有ワークスペースでは利用できません。" },
+    Row { key: Key::PresenceOnlineMembers, en: "Online members", es: "Miembros en línea", pt_br: "Membros online", de: "Mitglieder online", fr: "Membres en ligne", ar: "الأعضاء المتصلون", zh_hans: "在线成员", ja: "オンラインのメンバー" },
+    Row { key: Key::PresenceNameUnavailable, en: "Public name unavailable", es: "Nombre público no disponible", pt_br: "Nome público indisponível", de: "Öffentlicher Name nicht verfügbar", fr: "Nom public indisponible", ar: "الاسم العام غير متاح", zh_hans: "公开姓名不可用", ja: "公開名を表示できません" },
     Row { key: Key::InvitationRole, en: "Invited role", es: "Rol de la invitación", pt_br: "Função do convite", de: "Eingeladene Rolle", fr: "Rôle proposé", ar: "الدور المدعو", zh_hans: "受邀角色", ja: "招待する役割" },
     Row { key: Key::InvitationOneOff, en: "One person · 24 hours", es: "Una persona · 24 horas", pt_br: "Uma pessoa · 24 horas", de: "Eine Person · 24 Stunden", fr: "Une personne · 24 heures", ar: "شخص واحد · 24 ساعة", zh_hans: "一人 · 24 小时", ja: "1人 · 24時間" },
     Row { key: Key::InvitationOpen, en: "Multiple people", es: "Varias personas", pt_br: "Várias pessoas", de: "Mehrere Personen", fr: "Plusieurs personnes", ar: "عدة أشخاص", zh_hans: "多人", ja: "複数人" },
