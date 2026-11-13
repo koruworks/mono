@@ -1188,6 +1188,21 @@ pub trait WorkspaceRepo {
     fn shared_activation(&self) -> Result<Option<crate::collaboration::ActivationReceipt>> {
         Ok(None)
     }
+    /// Reserve the existing workspace writer through synchronous response
+    /// queue publication, compare exact activation/governance position, then
+    /// roll back the read-only reservation. No callback may await or reenter
+    /// Store; lifecycle is rechecked after the writer is acquired.
+    fn publish_governance(
+        &mut self,
+        _genesis: crate::collaboration::FactId,
+        _governance: DocumentId,
+        _version: &[u8],
+        _admission: &crate::admission::Coordinator,
+        _recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        _publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
     fn resource_descriptor(
         &self,
         _id: DocumentId,
@@ -1219,6 +1234,19 @@ pub trait WorkspaceRepo {
         _expected: &loro::VersionVector,
     ) -> Result<u64> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    /// Issue/Cancel owns the same governance append/CAS with final custody,
+    /// designation and authority-clock checks after the writer is acquired.
+    fn commit_invitation_fact(
+        &mut self,
+        _batch: &UpdateBatch,
+        _expected: &loro::VersionVector,
+        _admission: &crate::admission::Coordinator,
+        _expires_at_ms: Option<i64>,
+        _now: &mut dyn FnMut() -> Result<i64>,
+        _recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<u64> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
     }
     /// A derived starting point for a shared document's open, **without
     /// pruning anything**: the journal keeps every row and its delivery

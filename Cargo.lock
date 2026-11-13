@@ -7184,11 +7184,13 @@ dependencies = [
  "koru-store-wire",
  "loro",
  "loro-protocol",
+ "rand_core 0.6.4",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tempfile",
  "tungstenite 0.30.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -7219,6 +7221,7 @@ dependencies = [
  "axum",
  "blake3",
  "chrono",
+ "iroh",
  "koru-account-core",
  "koru-api-client",
  "koru-api-discovery",
@@ -7237,10 +7240,12 @@ dependencies = [
  "koru-ipc",
  "koru-log",
  "koru-mcp-server",
+ "koru-network-bridge",
  "koru-network-edge",
  "koru-network-iroh",
  "koru-pairing",
  "koru-projection",
+ "koru-relay-test-support",
  "koru-replication",
  "koru-search",
  "koru-sqlite",
@@ -7255,6 +7260,7 @@ dependencies = [
  "koru-workspace",
  "loro",
  "loro-protocol",
+ "rand_core 0.6.4",
  "reqwest 0.12.28",
  "rfd",
  "rusqlite",
@@ -7269,6 +7275,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.59.0",
+ "zeroize",
  "zip",
 ]
 

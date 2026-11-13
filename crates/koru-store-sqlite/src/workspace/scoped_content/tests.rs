@@ -148,6 +148,240 @@ struct Fixture {
 fn at() -> Timestamp {
     Timestamp::from_millis(1000)
 }
+
+#[test]
+fn governance_publication_reserves_writer_and_refuses_an_independent_late_cut() {
+    let f = Fixture::format_three();
+    let mut repo = SqliteWorkspace::from_connection(connect(&f.uri)).unwrap();
+    let other = connect(&f.uri);
+    let governance = f.genesis.body.governance;
+    let genesis = f.genesis.id().unwrap();
+    let inactive = repo
+        .initialize_admission_fence_atomic(koru_store_core::admission::Target::Workspace(
+            f.genesis.body.basis.workspace,
+        ))
+        .unwrap();
+    let fence = repo
+        .change_admission_fence_atomic(&koru_store_core::admission::Change::Activate {
+            expected: inactive,
+            generation: 1,
+            transfer: koru_store_core::ids::AdmissionTransferId::new(),
+        })
+        .unwrap();
+    let version = repo.document(governance).unwrap().unwrap().version_vector;
+    let data_version: i64 = other
+        .query_row("PRAGMA data_version", [], |row| row.get(0))
+        .unwrap();
+    let published = Cell::new(0);
+    repo.publish_governance(
+        genesis,
+        governance,
+        &version,
+        &fence,
+        &mut || Ok(()),
+        &mut || {
+            let error = other
+                .execute(
+                    "UPDATE loro_documents SET version_vector=?1 WHERE id=?2",
+                    rusqlite::params![&version, governance.to_storage()],
+                )
+                .unwrap_err();
+            assert!(matches!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            ));
+            published.set(published.get() + 1);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(published.get(), 1);
+    assert_eq!(
+        other
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        data_version
+    );
+    // Simulate an independently committed position after capture, before the
+    // writer reservation. No callback and no queue publication may follow it.
+    let mut changed = version.clone();
+    changed.push(1);
+    other
+        .execute(
+            "UPDATE loro_documents SET version_vector=?1 WHERE id=?2",
+            rusqlite::params![changed, governance.to_storage()],
+        )
+        .unwrap();
+    assert_eq!(
+        repo.publish_governance(
+            genesis,
+            governance,
+            &version,
+            &fence,
+            &mut || Ok(()),
+            &mut || {
+                published.set(published.get() + 1);
+                Ok(())
+            }
+        )
+        .unwrap_err()
+        .code(),
+        Code::IdempotencyConflict
+    );
+    assert_eq!(published.get(), 1);
+    other
+        .execute(
+            "UPDATE loro_documents SET version_vector=?1 WHERE id=?2",
+            rusqlite::params![version.clone(), governance.to_storage()],
+        )
+        .unwrap();
+    assert!(
+        repo.publish_governance(
+            genesis,
+            governance,
+            &version,
+            &fence,
+            &mut || Err(Error::bare(Code::Forbidden)),
+            &mut || {
+                published.set(99);
+                Ok(())
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(published.get(), 1);
+}
+
+#[test]
+fn invitation_fact_rechecks_custody_and_expiry_after_acquiring_the_writer() {
+    let mut f = Fixture::format_three();
+    let mut repo = SqliteWorkspace::from_connection(connect(&f.uri)).unwrap();
+    let other = connect(&f.uri);
+    let target = koru_store_core::admission::Target::Workspace(f.genesis.body.basis.workspace);
+    let inactive = repo.initialize_admission_fence_atomic(target).unwrap();
+    let fence = repo
+        .change_admission_fence_atomic(&koru_store_core::admission::Change::Activate {
+            expected: inactive,
+            generation: 1,
+            transfer: koru_store_core::ids::AdmissionTransferId::new(),
+        })
+        .unwrap();
+    let (receipt, held) = f
+        .store
+        .read_shared_governance_unit(f.genesis.body.basis.workspace, &f.authority)
+        .unwrap();
+    let expected = held.version();
+    let body = FactBody {
+        workspace: f.genesis.body.basis.workspace,
+        governance: receipt.genesis.body.governance,
+        genesis: receipt.genesis_id,
+        actor: f.genesis.body.basis.actor.clone(),
+        issuer_generation: Generation::Initial,
+        dependencies: held.facts().unwrap().keys().copied().collect(),
+        action: Action::Issue(InvitationPolicy {
+            instance: koru_store_core::ids::AdmissionInvitationId::new(),
+            mode: koru_store_core::admission::Mode::OneOff,
+            role: Role::Viewer,
+            disclosure: Disclosure {
+                history: true,
+                trash: true,
+            },
+            expires_at_ms: 2000,
+            secret_digest: [7; 32],
+            redeemer: Designation {
+                generation: fence.generation,
+                transfer: fence.transfer.unwrap(),
+            },
+        }),
+    };
+    let fact = SignedFact {
+        signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
+        body,
+    };
+    let candidate = held.with_fact(&fact, &f.authority).unwrap();
+    let batch = UpdateBatch {
+        document: fact.body.governance,
+        updates: vec![candidate.updates_since(&expected).unwrap()],
+        version_vector: candidate.version().encode(),
+        frontiers: candidate.frontiers(),
+        received_at: at(),
+        origins: vec![UpdateOrigin::Store],
+    };
+    let version = repo
+        .document(batch.document)
+        .unwrap()
+        .unwrap()
+        .version_vector;
+    let now = Cell::new(1000);
+    let checked = Cell::new(false);
+    let result = repo.commit_invitation_fact(
+        &batch,
+        &expected,
+        &fence,
+        Some(2000),
+        &mut || Ok(now.get()),
+        &mut || {
+            // The callback is after BEGIN IMMEDIATE: another writer cannot enter.
+            let error = other
+                .execute(
+                    "UPDATE loro_documents SET version_vector=?1 WHERE id=?2",
+                    rusqlite::params![&version, batch.document.to_storage()],
+                )
+                .unwrap_err();
+            assert!(matches!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            ));
+            checked.set(true);
+            now.set(2000);
+            Ok(())
+        },
+    );
+    assert!(checked.get());
+    assert_eq!(result.unwrap_err().code(), Code::Forbidden);
+    assert_eq!(
+        repo.document(batch.document)
+            .unwrap()
+            .unwrap()
+            .version_vector,
+        version
+    );
+    now.set(1000);
+    assert!(
+        repo.commit_invitation_fact(
+            &batch,
+            &expected,
+            &fence,
+            Some(2000),
+            &mut || Ok(now.get()),
+            &mut || Err(Error::bare(Code::Forbidden))
+        )
+        .is_err()
+    );
+    assert_eq!(
+        repo.document(batch.document)
+            .unwrap()
+            .unwrap()
+            .version_vector,
+        version
+    );
+    repo.commit_invitation_fact(
+        &batch,
+        &expected,
+        &fence,
+        Some(2000),
+        &mut || Ok(now.get()),
+        &mut || Ok(()),
+    )
+    .unwrap();
+    assert_ne!(
+        repo.document(batch.document)
+            .unwrap()
+            .unwrap()
+            .version_vector,
+        version
+    );
+}
 /// The page has no attachments for the sealed cut to classify.
 struct NoReferences;
 impl koru_store_core::shared_blobs::ReferenceExtractor for NoReferences {

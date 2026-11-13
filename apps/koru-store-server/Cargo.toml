@@ -79,6 +79,8 @@ serde_json = { workspace = true }
 uuid = { workspace = true }
 # Stable authority id from the signed creation allocation's canonical domain.
 blake3 = { workspace = true }
+rand_core = { workspace = true }
+zeroize = { workspace = true }
 tokio = { workspace = true }
 url.workspace = true
 axum = { workspace = true }
@@ -113,6 +115,9 @@ windows-sys = { workspace = true, features = [
 koru-winres = { path = "../../crates/koru-winres" }
 
 [dev-dependencies]
+koru-network-bridge = { path = "../../crates/koru-network-bridge" }
+koru-relay-test-support = { path = "../../crates/koru-relay-test-support" }
+iroh = { workspace = true }
 # **`no-sink` under test.** These suites open a real events worker, and without
 # this the worker would construct the configured telemetry sink and post their
 # fixtures into the shared analytics project. `cfg(test)` cannot cover it: a

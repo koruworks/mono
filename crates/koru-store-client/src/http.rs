@@ -1280,6 +1280,47 @@ impl Client {
         ))
     }
 
+    pub fn prepare_invitation(
+        &self,
+        workspace: WorkspaceId,
+        request: &koru_store_wire::PrepareInvitation,
+    ) -> Result<koru_store_wire::PreparedInvitation> {
+        self.post(
+            &format!(
+                "/v1/workspaces/{}/invitations/prepare",
+                workspace.to_storage()
+            ),
+            request,
+        )
+    }
+
+    /// Retry exactly this attempt; bearer material remains owned by the caller.
+    pub fn commit_invitation(
+        &self,
+        workspace: WorkspaceId,
+        request: &koru_store_wire::CommitInvitation,
+    ) -> Result<koru_store_wire::WorkspaceInvitation> {
+        self.post(
+            &format!(
+                "/v1/workspaces/{}/invitations/commit",
+                workspace.to_storage()
+            ),
+            request,
+        )
+    }
+
+    pub fn invitation(
+        &self,
+        workspace: WorkspaceId,
+        instance: koru_store_core::ids::AdmissionInvitationId,
+    ) -> Result<koru_store_wire::WorkspaceInvitation> {
+        self.get(&format!(
+            "/v1/workspaces/{}/invitations/{}",
+            workspace.to_storage(),
+            instance.as_uuid()
+        ))
+    }
+
     /// Retain the complete attempt through uncertain responses.
     pub fn share_workspace(
         &self,

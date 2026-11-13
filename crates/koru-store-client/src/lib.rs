@@ -34,6 +34,8 @@
 pub mod catalog;
 pub mod debug;
 pub mod http;
+mod invitation;
+pub use invitation::InvitationDraft;
 pub mod sync;
 
 pub use catalog::CatalogWatch;
@@ -41,6 +43,7 @@ pub use http::{
     Client, Discovery, PublicError, PublicFailure, PublicResult, Renewal, RetryPolicy,
     StreamingBody, VersionSnapshot,
 };
+pub use koru_store_core::local_pending::states_authoritative_denial;
 /// The bodies these calls carry, re-exported so a caller names one crate.
 ///
 /// They are declared in `koru-store-wire`, which the store names too — that is
@@ -73,10 +76,12 @@ pub use koru_store_wire::{
     WorkspaceCreationContext,
 };
 pub use koru_store_wire::{
+    CommitInvitation, InvitationMode, PrepareInvitation, PreparedInvitation, WorkspaceInvitation,
+};
+pub use koru_store_wire::{
     MemberRole, ShareWorkspace, SharedStanding, SharingEligibility, WorkspaceMember, WorkspaceSharing,
 };
 pub use sync::{Ack, Connection, Event};
-pub use koru_store_core::local_pending::states_authoritative_denial;
 
 /// The features a shared workspace keeps closed, by name: search, tasks,
 /// attributes, history, blobs and file notes, export, import, transfer,

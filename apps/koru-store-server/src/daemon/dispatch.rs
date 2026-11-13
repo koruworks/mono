@@ -25,6 +25,38 @@ pub(crate) async fn serve(
     let trusted_router = koru_store_api::router_for_trusted_requests(Arc::clone(&state));
     while let Some(command) = requests.recv().await {
         match command {
+            WorkerCommand::InvitationRecovery {
+                command,
+                administrator,
+                workspace,
+                admission,
+                reply,
+            } => {
+                let _ = reply.send(super::invitations::claims::run_recovery(
+                    &state,
+                    admission.local_authority(),
+                    &admission,
+                    workspace,
+                    administrator,
+                    command,
+                ));
+            }
+            WorkerCommand::InvitationClaim {
+                command,
+                actor,
+                session,
+                admission,
+                reply,
+            } => {
+                let _ = reply.send(super::invitations::claims::run(
+                    &state,
+                    admission.local_authority(),
+                    &admission,
+                    session,
+                    command,
+                    actor,
+                ));
+            }
             WorkerCommand::FirstShare {
                 command,
                 local,

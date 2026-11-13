@@ -51,6 +51,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 pub mod creation;
+pub mod invitations;
 pub mod pins;
 pub(crate) mod profile_deletion;
 pub mod profile_identity;

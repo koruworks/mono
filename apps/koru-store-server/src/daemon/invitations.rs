@@ -1,0 +1,574 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Invitation mutations retain exact caller-owned attempts. Only digests cross
+//! this boundary; no code or secret is stored, regenerated, or logged here.
+use super::local_authority::LocalAuthority;
+use koru_device::collaboration::TrustedBindings;
+use koru_store_api::{
+    AppState,
+    routes::workspaces::invitations::{InvitationFuture, InvitationService},
+};
+use koru_store_core::admission::{Mode, Status, Target};
+use koru_store_core::collaboration::*;
+use koru_store_core::ids::AdmissionInvitationId;
+use koru_store_core::{Code, Error, ProfileId, Result, Timestamp, WorkspaceId};
+use koru_store_wire::{
+    CommitInvitation, InvitationMode, MemberRole, PrepareInvitation, PreparedInvitation,
+    WorkspaceInvitation,
+};
+use std::sync::{Arc, Weak};
+pub(in crate::daemon) mod authority;
+pub(in crate::daemon) mod channel;
+pub(in crate::daemon) mod claims;
+pub mod protocol;
+mod runtime;
+
+/// Daemon-owned listener. Install only after fallible startup succeeds; drain
+/// while the dispatcher still serves its administrative recovery commands.
+pub(super) struct Listener {
+    service: Arc<dyn InvitationService>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+impl Listener {
+    pub(super) fn start(state: &AppState) -> Option<Self> {
+        state.collaborator_port()?;
+        state.record_signer()?;
+        let service = state.invitation_service()?;
+        let task = service.start_listener()?;
+        Some(Self {
+            service,
+            task: Some(task),
+        })
+    }
+    pub(super) async fn stop(mut self) -> Result<()> {
+        self.service.stop_listener();
+        if let Some(task) = self.task.take() {
+            task.await
+                .map_err(|_| Error::new(Code::Internal, "invitation listener task failed"))?;
+        }
+        Ok(())
+    }
+}
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.service.stop_listener();
+    }
+}
+
+pub(super) struct Host {
+    state: Weak<AppState>,
+    local: Arc<LocalAuthority>,
+    client: crate::daemon::StoreWorkerClient,
+    admission: Arc<crate::daemon::first_share::LocalAdmission>,
+    listening: Arc<std::sync::atomic::AtomicBool>,
+    started: std::sync::atomic::AtomicBool,
+    retry: tokio::sync::watch::Sender<u64>,
+    stop: tokio::sync::watch::Sender<bool>,
+}
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.listening
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.stop.send_replace(true);
+    }
+}
+pub(super) fn install(
+    state: &Arc<AppState>,
+    client: crate::daemon::StoreWorkerClient,
+    local: Arc<LocalAuthority>,
+    admission: Arc<crate::daemon::first_share::LocalAdmission>,
+) {
+    assert!(state.set_invitation_service(Arc::new(Host {
+        state: Arc::downgrade(state),
+        local,
+        client,
+        admission,
+        listening: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        started: std::sync::atomic::AtomicBool::new(false),
+        retry: tokio::sync::watch::channel(0).0,
+        stop: tokio::sync::watch::channel(false).0,
+    })));
+}
+fn refused() -> Error {
+    Error::bare(Code::Forbidden)
+}
+fn conflict() -> Error {
+    Error::bare(Code::IdempotencyConflict)
+}
+
+struct Context {
+    receipt: ActivationReceipt,
+    held: Governance,
+    projection: GovernanceProjection,
+    actor: Actor,
+    designation: Option<Designation>,
+    redeemer_available: bool,
+}
+
+fn context(
+    state: &AppState,
+    local: &LocalAuthority,
+    workspace: WorkspaceId,
+    expected: Option<ProfileId>,
+    manage: bool,
+) -> Result<Context> {
+    let authority = state.collaboration_authority().ok_or_else(refused)?;
+    let host = state.workspace_admission().ok_or_else(refused)?;
+    let mut store = state.store.lock().map_err(|_| refused())?;
+    let actor = store.workspace_admission_custodian(workspace, &host)?;
+    if expected.is_some_and(|profile| profile != actor.profile) {
+        return Err(refused());
+    }
+    let (receipt, held) = store.read_shared_governance_unit(workspace, authority.as_ref())?;
+    let projection = held.project(authority.as_ref())?;
+    let role = projection.active_role(actor.profile).ok_or_else(refused)?;
+    if projection.pin(actor.profile) != Some(actor.binding)
+        || (manage && !can_manage_invitations(role))
+    {
+        return Err(refused());
+    }
+    local.with_current(workspace, &actor, &mut || {
+        local.check_current(workspace, &actor)
+    })?;
+    let resource = store.admission_fence(workspace)?;
+    let coordinator = store.admission_coordinator(Target::Workspace(workspace))?;
+    let designation = resource
+        .as_ref()
+        .filter(|fence| fence.status == Status::Active && coordinator.as_ref() == Some(*fence))
+        .and_then(|fence| {
+            fence.transfer.map(|transfer| Designation {
+                generation: fence.generation,
+                transfer,
+            })
+        });
+    // The initial redeemer is the pinned Owner endpoint. Remote Admin -> Owner
+    // routing requires later governance/endpoint propagation, not weaker roles.
+    let redeemer_available = designation.is_some() && projection.owner() == actor.profile;
+    Ok(Context {
+        receipt,
+        held,
+        projection,
+        actor,
+        designation,
+        redeemer_available,
+    })
+}
+fn instance(action: &Action) -> Result<AdmissionInvitationId> {
+    match action {
+        Action::Issue(policy) => Ok(policy.instance),
+        Action::Cancel { invitation } => Ok(*invitation),
+        _ => Err(refused()),
+    }
+}
+fn read(context: &Context, id: AdmissionInvitationId) -> Result<WorkspaceInvitation> {
+    let state = context
+        .projection
+        .invitations
+        .get(&id)
+        .ok_or_else(refused)?;
+    let facts = context.held.facts()?;
+    Ok(WorkspaceInvitation {
+        instance: id,
+        cancelled: state.cancelled,
+        conflicted: state.issued.len() > 1,
+        definitions: state
+            .issued
+            .iter()
+            .map(|issued| {
+                facts
+                    .get(&issued.fact)
+                    .map(|fact| fact.body.clone())
+                    .ok_or_else(refused)
+            })
+            .collect::<Result<_>>()?,
+    })
+}
+fn offered(role: MemberRole) -> Result<Role> {
+    match role {
+        MemberRole::Admin => Ok(Role::Admin),
+        MemberRole::Editor => Ok(Role::Editor),
+        MemberRole::Viewer => Ok(Role::Viewer),
+        _ => Err(refused()),
+    }
+}
+
+struct Offer {
+    summary: protocol::Summary,
+    issued: IssuedInvitation,
+    custodian: Actor,
+    endpoint: [u8; 32],
+    coordinator: koru_store_core::admission::Coordinator,
+    cancelled: bool,
+    eligible: bool,
+    publication: Option<Arc<koru_store_core::service::GovernancePublication>>,
+}
+/// Secret authentication precedes every display field. A retained cancelled
+/// or expired Issue can authenticate a terminal answer or exact-result retry;
+/// it never creates authority for a new Grant by itself.
+fn offer(
+    state: &AppState,
+    local: &LocalAuthority,
+    workspace: WorkspaceId,
+    instance: AdmissionInvitationId,
+    secret: &koru_store_core::admission::code::InvitationSecret,
+) -> Result<Offer> {
+    let context = context(state, local, workspace, None, true)?;
+    let invitation = context
+        .projection
+        .invitations
+        .get(&instance)
+        .ok_or_else(refused)?;
+    let [issued] = invitation.issued.as_slice() else {
+        return Err(refused());
+    };
+    if !secret.matches_digest(workspace, instance, &issued.policy.secret_digest) {
+        return Err(refused());
+    }
+    if !issued.policy.disclosure.history || !issued.policy.disclosure.trash {
+        return Err(Error::bare(Code::BundleFormatUnsupported));
+    }
+    if context.projection.owner() != context.actor.profile
+        || context.designation != Some(issued.policy.redeemer)
+    {
+        return Err(Error::bare(Code::StorageFailed));
+    }
+    let reference = local.member_reference(context.actor.profile)?;
+    let profile = context.projection.profiles.get(&issued.issuer.profile);
+    let eligible = context.projection.redeemable(instance).is_ok();
+    let summary = protocol::Summary {
+        workspace,
+        instance,
+        workspace_name: context.projection.appearance.name,
+        inviter: issued.issuer.profile,
+        inviter_name: profile.map(|profile| profile.name.clone()),
+        inviter_color: profile.and_then(|profile| profile.color.clone()),
+        role: issued.policy.role,
+        mode: issued.policy.mode,
+        disclosure: issued.policy.disclosure,
+        expires_at_ms: issued.policy.expires_at_ms,
+        policy: issued.fact,
+        policy_digest: issued.policy.digest()?,
+        genesis: context.receipt.genesis_id,
+    };
+    let coordinator = state
+        .store
+        .lock()
+        .map_err(|_| refused())?
+        .admission_coordinator(Target::Workspace(workspace))?
+        .ok_or_else(refused)?;
+    let publication = if eligible
+        && !invitation.cancelled
+        && Timestamp::now().millis() < issued.policy.expires_at_ms
+    {
+        let host = state.workspace_admission().ok_or_else(refused)?;
+        let authority = state.collaboration_authority().ok_or_else(refused)?;
+        Some(Arc::new(
+            state
+                .store
+                .lock()
+                .map_err(|_| refused())?
+                .prepare_invitation_preview_publication(
+                    workspace,
+                    instance,
+                    secret,
+                    &context.held.version(),
+                    &host,
+                    authority.as_ref(),
+                )?,
+        ))
+    } else {
+        None
+    };
+    Ok(Offer {
+        summary,
+        issued: issued.clone(),
+        custodian: context.actor,
+        endpoint: reference.actor().endpoint,
+        coordinator,
+        cancelled: invitation.cancelled,
+        eligible,
+        publication,
+    })
+}
+fn prepare(
+    state: &AppState,
+    local: &LocalAuthority,
+    workspace: WorkspaceId,
+    request: PrepareInvitation,
+) -> Result<PreparedInvitation> {
+    let expected = match &request {
+        PrepareInvitation::Issue {
+            expected_profile, ..
+        }
+        | PrepareInvitation::Cancel {
+            expected_profile, ..
+        } => *expected_profile,
+    };
+    let context = context(state, local, workspace, Some(expected), true)?;
+    let action = match request {
+        PrepareInvitation::Issue {
+            instance,
+            mode,
+            role,
+            history,
+            trash,
+            expires_at_ms,
+            secret_digest,
+            ..
+        } => {
+            if !history || !trash {
+                return Err(Error::bare(Code::BundleFormatUnsupported));
+            }
+            let role = offered(role)?;
+            if !can_offer_role(
+                context
+                    .projection
+                    .active_role(expected)
+                    .ok_or_else(refused)?,
+                role,
+            ) || expires_at_ms <= Timestamp::now().millis()
+                || secret_digest == [0; 32]
+                || instance.as_uuid().is_nil()
+            {
+                return Err(refused());
+            }
+            Action::Issue(InvitationPolicy {
+                instance,
+                mode: match mode {
+                    InvitationMode::OneOff => Mode::OneOff,
+                    InvitationMode::Open => Mode::Open,
+                },
+                role,
+                disclosure: Disclosure { history, trash },
+                expires_at_ms,
+                secret_digest,
+                redeemer: context.designation.ok_or_else(refused)?,
+            })
+        }
+        PrepareInvitation::Cancel { instance, .. } => {
+            if !context.projection.invitations.contains_key(&instance) {
+                return Err(refused());
+            }
+            Action::Cancel {
+                invitation: instance,
+            }
+        }
+    };
+    let id = instance(&action)?;
+    // Same-instance prepare never quietly replaces a held definition. A caller
+    // with the same immutable intent recovers its exact committed body.
+    let facts = context.held.facts()?;
+    if let Some(fact) = facts.values().find(|fact| {
+        instance(&fact.body.action).ok() == Some(id)
+            && std::mem::discriminant(&fact.body.action) == std::mem::discriminant(&action)
+    }) {
+        if fact.body.action != action || fact.body.actor != context.actor {
+            return Err(conflict());
+        }
+        return Ok(PreparedInvitation {
+            attempt: CommitInvitation {
+                expected_profile: expected,
+                body: fact.body.clone(),
+            },
+            redeemer_available: context.redeemer_available,
+            redeemer: None,
+        });
+    }
+    let body = FactBody {
+        workspace,
+        governance: context.receipt.genesis.body.governance,
+        genesis: context.receipt.genesis_id,
+        actor: context.actor.clone(),
+        issuer_generation: context.projection.members[&expected].0,
+        dependencies: facts.keys().copied().collect(),
+        action,
+    };
+    state
+        .store
+        .lock()
+        .map_err(|_| refused())?
+        .check_governance_candidate(
+            &body,
+            None,
+            state
+                .collaboration_authority()
+                .ok_or_else(refused)?
+                .as_ref(),
+        )?;
+    Ok(PreparedInvitation {
+        attempt: CommitInvitation {
+            expected_profile: expected,
+            body,
+        },
+        redeemer_available: context.redeemer_available,
+        redeemer: None,
+    })
+}
+
+impl Host {
+    fn state(&self) -> Result<Arc<AppState>> {
+        self.state.upgrade().ok_or_else(refused)
+    }
+}
+impl InvitationService for Host {
+    fn start_listener(&self) -> Option<tokio::task::JoinHandle<()>> {
+        if self.started.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return None;
+        }
+        Some(tokio::spawn(runtime::serve(
+            self.state.clone(),
+            self.local.clone(),
+            self.admission.clone(),
+            self.client.clone(),
+            self.listening.clone(),
+            self.retry.subscribe(),
+            self.stop.subscribe(),
+        )))
+    }
+    fn stop_listener(&self) {
+        self.listening
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.stop.send_replace(true);
+    }
+    fn prepare(
+        &self,
+        workspace: WorkspaceId,
+        request: PrepareInvitation,
+    ) -> InvitationFuture<'_, PreparedInvitation> {
+        Box::pin(async move {
+            let state = self.state()?;
+            let local = self.local.clone();
+            let check_state = state.clone();
+            let mut prepared = tokio::task::spawn_blocking(move || {
+                prepare(&check_state, &local, workspace, request)
+            })
+            .await
+            .map_err(|_| Error::bare(Code::Internal))??;
+            if !self.listening.load(std::sync::atomic::Ordering::Acquire) {
+                // Explicit managed local intent requests one coalesced bounded
+                // registration cycle; it never publishes authority/readiness.
+                self.retry
+                    .send_modify(|sequence| *sequence = sequence.wrapping_add(1));
+            }
+            if prepared.redeemer_available
+                && self.listening.load(std::sync::atomic::Ordering::Acquire)
+            {
+                if let Some(port) = state.collaborator_port() {
+                    if let Ok(address) = port.local_address().await {
+                        let reference = self
+                            .local
+                            .member_reference(prepared.attempt.expected_profile)?;
+                        if address.endpoint_id.as_bytes() == &reference.actor().endpoint
+                            && address.has_routes()
+                        {
+                            prepared.redeemer = Some(koru_store_wire::InvitationRedeemer {
+                                endpoint: reference.actor().endpoint,
+                                relay_url: address.relay_url,
+                                direct_addresses: address.direct_addresses,
+                            });
+                        }
+                    }
+                }
+            }
+            prepared.redeemer_available = prepared.redeemer.is_some();
+            Ok(prepared)
+        })
+    }
+    fn read(
+        &self,
+        workspace: WorkspaceId,
+        id: AdmissionInvitationId,
+    ) -> InvitationFuture<'_, WorkspaceInvitation> {
+        Box::pin(async move {
+            let state = self.state()?;
+            let local = self.local.clone();
+            tokio::task::spawn_blocking(move || {
+                read(&context(&state, &local, workspace, None, false)?, id)
+            })
+            .await
+            .map_err(|_| Error::bare(Code::Internal))?
+        })
+    }
+    fn commit(
+        &self,
+        workspace: WorkspaceId,
+        request: CommitInvitation,
+    ) -> InvitationFuture<'_, WorkspaceInvitation> {
+        Box::pin(async move {
+            let state = self.state()?;
+            let local = self.local.clone();
+            let attempt = request.clone();
+            let check_state = state.clone();
+            let held = tokio::task::spawn_blocking(move || {
+                let context = context(
+                    &check_state,
+                    &local,
+                    workspace,
+                    Some(attempt.expected_profile),
+                    true,
+                )?;
+                let body = &attempt.body;
+                let id = instance(&body.action)?;
+                if body.workspace != workspace
+                    || body.actor != context.actor
+                    || body.genesis != context.receipt.genesis_id
+                    || body.governance != context.receipt.genesis.body.governance
+                    || body.issuer_generation
+                        != context.projection.members[&context.actor.profile].0
+                {
+                    return Err(refused());
+                }
+                let facts = context.held.facts()?;
+                let fact_id = SignedFact {
+                    body: body.clone(),
+                    signature: Vec::new(),
+                }
+                .id()?;
+                if let Some(fact) = facts.get(&fact_id) {
+                    if fact.body != *body {
+                        return Err(conflict());
+                    }
+                    return Ok(Some(read(&context, id)?));
+                }
+                if body.dependencies != facts.keys().copied().collect() {
+                    return Err(conflict());
+                }
+                if let Action::Issue(policy) = &body.action {
+                    if context.designation != Some(policy.redeemer)
+                        || policy.expires_at_ms <= Timestamp::now().millis()
+                        || context.projection.invitations.contains_key(&id)
+                    {
+                        return Err(conflict());
+                    }
+                }
+                check_state
+                    .store
+                    .lock()
+                    .map_err(|_| refused())?
+                    .check_governance_candidate(
+                        body,
+                        None,
+                        check_state
+                            .collaboration_authority()
+                            .ok_or_else(refused)?
+                            .as_ref(),
+                    )?;
+                Ok(None)
+            })
+            .await
+            .map_err(|_| Error::bare(Code::Internal))??;
+            if let Some(held) = held {
+                return Ok(held);
+            }
+            let id = instance(&request.body.action)?;
+            state
+                .sign_and_commit_invitation(request.body, request.expected_profile)
+                .await
+                .map_err(|error| match error {
+                    koru_store_api::signer::SigningError::Store(error) => error,
+                    _ => Error::bare(Code::StorageFailed),
+                })?;
+            self.read(workspace, id).await
+        })
+    }
+}

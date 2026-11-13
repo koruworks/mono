@@ -41,6 +41,62 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
 
+/// Bridge3 is unreleased: kinds18/19 are the actual local-address query.
+/// Four caller slots, bounded replies, cancellation frees its own slot, and
+/// late replies never reach a later request. No route is diagnostic output.
+const ADDRESS_MAX_BYTES: usize = 4096;
+
+pub(super) async fn local_address(
+    core: &Arc<Core>,
+) -> Result<koru_network_edge::CollaboratorAddress, EdgeError> {
+    if core.side != Side::Gateway {
+        return Err(EdgeError::Closed);
+    }
+    let (answer, receiver) = oneshot::channel();
+    let id = {
+        let mut calls = core
+            .collaborator
+            .address_calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if core.closed.load(Ordering::Acquire) || calls.len() >= 4 {
+            return Err(EdgeError::Closed);
+        }
+        // Serialized by address_calls; exhausted ids are never reused.
+        let id = core.collaborator.address_next.load(Ordering::Relaxed);
+        let next = id.checked_add(1).ok_or(EdgeError::Closed)?;
+        core.collaborator
+            .address_next
+            .store(next, Ordering::Relaxed);
+        calls.insert(id, answer);
+        id
+    };
+    struct Pending<'a>(&'a Core, u64);
+    impl Drop for Pending<'_> {
+        fn drop(&mut self) {
+            self.0
+                .collaborator
+                .address_calls
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&self.1);
+        }
+    }
+    let _pending = Pending(core, id);
+    core.control
+        .try_send(WireFrame {
+            kind: Kind::CollaboratorAddressRequest,
+            session_id: id,
+            body: Vec::new(),
+        })
+        .map_err(|_| EdgeError::Closed)?;
+    tokio::time::timeout(std::time::Duration::from_secs(6), receiver)
+        .await
+        .map_err(|_| EdgeError::Closed)?
+        .map_err(|_| EdgeError::Closed)?
+        .ok_or(EdgeError::Closed)
+}
+
 /// Chunks of at most [`DATA_CHUNK`] one collaborator session may have in
 /// flight across the bridge in each direction.
 pub(super) const CREDIT_WINDOW: usize = 4;
@@ -106,6 +162,10 @@ pub(super) fn send_known(
 }
 
 pub(super) struct State {
+    address_next: AtomicU64,
+    address_calls:
+        Mutex<HashMap<u64, oneshot::Sender<Option<koru_network_edge::CollaboratorAddress>>>>,
+    address_places: Places,
     /// Gateway side: the next sequence to send, the highest answer, and the
     /// highest registration the Agent reported ended.
     next: Mutex<u64>,
@@ -130,6 +190,9 @@ pub(super) struct State {
 impl State {
     pub(super) fn new() -> Self {
         Self {
+            address_next: AtomicU64::new(1),
+            address_calls: Mutex::new(HashMap::new()),
+            address_places: Places::new(4),
             next: Mutex::new(1),
             answered: tokio::sync::watch::channel((0, false)).0,
             ended: tokio::sync::watch::channel(0).0,
@@ -317,6 +380,79 @@ pub(super) fn dispatch(
     frame: WireFrame,
 ) -> std::result::Result<(), &'static str> {
     match (core.side, frame.kind) {
+        (Side::Agent, Kind::CollaboratorAddressRequest) => {
+            if !frame.body.is_empty() {
+                return Err("invalid collaborator address request");
+            }
+            let Some(place) = core.collaborator.address_places.take() else {
+                // A canceled caller releases its gateway slot before a slow
+                // owner finishes. Exhaustion is ordinary unavailability, not
+                // corrupt traffic. Never grow a task or block the shared lane
+                // to send the refusal; a full lane leaves this query to time out.
+                let _ = core.control.try_send(WireFrame {
+                    kind: Kind::CollaboratorAddressReply,
+                    session_id: frame.session_id,
+                    body: b"null".to_vec(),
+                });
+                return Ok(());
+            };
+            let egress = egress.cloned();
+            let task_core = Arc::clone(core);
+            let task = core.runtime.spawn(async move {
+                let address = match egress {
+                    Some(egress) => tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        egress.collaborator_local_address(),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok),
+                    None => None,
+                }
+                .filter(|address| address.validate().is_ok());
+                let Ok(body) = serde_json::to_vec(&address) else {
+                    return;
+                };
+                if body.len() > ADDRESS_MAX_BYTES || task_core.closed.load(Ordering::Acquire) {
+                    return;
+                }
+                send_holding(
+                    &task_core,
+                    WireFrame {
+                        kind: Kind::CollaboratorAddressReply,
+                        session_id: frame.session_id,
+                        body,
+                    },
+                    place,
+                );
+            });
+            register_task(core, task.abort_handle());
+        }
+        (Side::Gateway, Kind::CollaboratorAddressReply) => {
+            if frame.body.len() > ADDRESS_MAX_BYTES {
+                return Err("collaborator address reply too large");
+            }
+            let address: Option<koru_network_edge::CollaboratorAddress> =
+                serde_json::from_slice(&frame.body)
+                    .map_err(|_| "invalid collaborator address reply")?;
+            if address
+                .as_ref()
+                .is_some_and(|address| address.validate().is_err())
+                || serde_json::to_vec(&address).map_err(|_| "invalid collaborator address reply")?
+                    != frame.body
+            {
+                return Err("noncanonical collaborator address reply");
+            }
+            if let Some(caller) = core
+                .collaborator
+                .address_calls
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&frame.session_id)
+            {
+                let _ = caller.send(address);
+            }
+        }
         (Side::Agent, Kind::CollaboratorListen) => {
             let body: ListenBody = serde_json::from_slice(&frame.body)
                 .map_err(|_| "invalid collaborator listen body")?;
@@ -581,6 +717,11 @@ pub(super) fn deliver_credited(
 /// Called after `closed` is set under the write guard, so no registration can
 /// follow it.
 pub(super) fn close(core: &Arc<Core>) {
+    core.collaborator
+        .address_calls
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clear();
     match core.side {
         Side::Agent => {
             if core.collaborator.registered.swap(false, Ordering::AcqRel)
