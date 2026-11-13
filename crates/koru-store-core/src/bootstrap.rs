@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Immutable bootstrap index and complete-resource integrity. These values are
+//! never membership authority. The host separately verifies the fresh scoped
+//! proof and fences every publication against current authority/resource state.
+//!
+//! Index entries carry semantic position/metadata digests, not a whole encoded
+//! version vector or snapshot. Large resources and large replica histories do
+//! not acquire an accidental one-frame metadata limit. A resource header binds
+//! its materialized exact payload; only complete verified resources are reusable.
+use crate::admission::Digest;
+use crate::collaboration::{FactId, ResourceDescriptor, ResourceKind};
+use crate::ids::{DocumentVersionId, HistoryEntryId};
+use crate::shared_blobs::SemanticVersion;
+use crate::{Code, DocumentId, Error, Result, WorkspaceId};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+mod capture;
+pub use capture::{CapturedCut, capture_repository_snapshot};
+mod resource;
+pub use resource::{PreparedResource, ResourceView, prepare_resource};
+mod installation;
+pub use installation::{VerifiedInstallation, verify_installation};
+mod name;
+pub use name::{PreparedNameCommit, check_name_candidate, prepare_name_body, prepare_name_commit};
+
+/// Cheap selected-resource checks under the same writer reservation as frame
+/// publication. Content VVs are intentionally absent: typing does not revoke
+/// an already captured immutable cut. Governance/member/grant changes do.
+pub enum ReadResource {
+    Current(ResourceDescriptor),
+    HistoryVersion {
+        descriptor: ResourceDescriptor,
+        version: DocumentVersionId,
+    },
+    HistoryMarker {
+        descriptor: ResourceDescriptor,
+        entry: HistoryEntryId,
+    },
+    Blob(crate::shared_blobs::BlobCheck),
+    Authority(FactId),
+}
+
+fn invalid() -> Error {
+    Error::bare(Code::InvalidRequest)
+}
+
+/// Distinct namespaces prevent a history UUID or blob hash becoming a current
+/// document identity. Blob objects have no unsigned filename/MIME/origin data.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Identity {
+    Current {
+        document: DocumentId,
+    },
+    HistoryVersion {
+        document: DocumentId,
+        version: DocumentVersionId,
+    },
+    HistoryMarker {
+        document: DocumentId,
+        entry: HistoryEntryId,
+    },
+    BlobAuthority,
+    Blob {
+        hash: String,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub identity: Identity,
+    /// Current descriptor for the owning eligible resource, including history
+    /// entries. Blob objects/initial signed blob-cut proof have no descriptor.
+    pub descriptor: Option<ResourceDescriptor>,
+    /// Application kind only for Content. The application auditor, not a wire
+    /// kind string, decides whether its actual retained contents are permitted.
+    pub application_kind: Option<String>,
+    /// Canonical semantic VV digest for current/history snapshots, canonical
+    /// marker metadata digest for history markers, signed initial blob-cut
+    /// commitment for BlobAuthority, and content address for a Blob object.
+    pub position: Digest,
+}
+impl Entry {
+    pub fn validate(&self, workspace: WorkspaceId, genesis: FactId) -> Result<()> {
+        if self.position.0 == [0; 32] {
+            return Err(invalid());
+        }
+        match &self.identity {
+            Identity::Current { document }
+            | Identity::HistoryVersion { document, .. }
+            | Identity::HistoryMarker { document, .. } => {
+                let descriptor = self.descriptor.as_ref().ok_or_else(invalid)?;
+                if descriptor.workspace != workspace
+                    || descriptor.genesis != genesis
+                    || descriptor.resource != *document
+                {
+                    return Err(invalid());
+                }
+                let format = match descriptor.kind {
+                    ResourceKind::Content => 1,
+                    ResourceKind::Manifest => crate::collaboration::SHARED_MANIFEST_FORMAT,
+                    ResourceKind::Governance => crate::collaboration::INVITATION_GOVERNANCE_FORMAT,
+                };
+                if descriptor.format != format {
+                    return Err(Error::bare(Code::SharedWorkspaceUnsupported));
+                }
+                match (&self.application_kind, descriptor.kind) {
+                    (Some(kind), ResourceKind::Content)
+                        if !kind.is_empty() && kind.len() <= 128 => {}
+                    (None, ResourceKind::Manifest | ResourceKind::Governance) => {}
+                    _ => return Err(invalid()),
+                }
+            }
+            Identity::BlobAuthority => {
+                if self.descriptor.is_some() || self.application_kind.is_some() {
+                    return Err(invalid());
+                }
+            }
+            Identity::Blob { hash } => {
+                let parsed = crate::shared_blobs::canonical_hash(hash)?;
+                if self.descriptor.is_some()
+                    || self.application_kind.is_some()
+                    || parsed.digest() != hex(&self.position.0)
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub fn semantic_position(version: &SemanticVersion) -> Result<Digest> {
+    let bytes =
+        crate::collaboration::canonical(b"koru:workspace-bootstrap-position:v1\0", version)?;
+    version.version()?;
+    Ok(Digest(*blake3::hash(&bytes).as_bytes()))
+}
+
+/// Decode one complete current resource after its exact stream/media digest
+/// was checked. No partial update, shallow state or latest-position substitute
+/// can stand in for the selected semantic cut.
+fn current_snapshot(bytes: &[u8], entry: &Entry, kind: ResourceKind) -> Result<loro::LoroDoc> {
+    let descriptor = entry.descriptor.as_ref().ok_or_else(invalid)?;
+    if !matches!(entry.identity,Identity::Current {document} if document==descriptor.resource)
+        || descriptor.kind != kind
+    {
+        return Err(invalid());
+    }
+    let doc = loro::LoroDoc::new();
+    let imported = doc
+        .import(bytes)
+        .map_err(|_| Error::bare(Code::CorruptState))?;
+    if imported.pending.is_some()
+        || doc.is_shallow()
+        || semantic_position(&SemanticVersion::of(&doc.oplog_vv()))? != entry.position
+    {
+        return Err(Error::bare(Code::VersionUnavailable));
+    }
+    Ok(doc)
+}
+
+pub fn verify_manifest_snapshot(
+    bytes: &[u8],
+    entry: &Entry,
+    receipt: &crate::collaboration::ActivationReceipt,
+) -> Result<crate::Manifest> {
+    entry.validate(receipt.genesis.body.basis.workspace, receipt.genesis_id)?;
+    if entry
+        .descriptor
+        .as_ref()
+        .is_none_or(|descriptor| descriptor.resource != receipt.genesis.body.manifest)
+    {
+        return Err(invalid());
+    }
+    crate::Manifest::from_bootstrap_doc(
+        current_snapshot(bytes, entry, ResourceKind::Manifest)?,
+        receipt,
+    )
+}
+
+/// The application auditor rejects Run/Schedule/Social/AI and unknown retained
+/// roots. Returned references still need the original signed grant proof;
+/// current snapshot bytes alone never establish blob disclosure authority.
+pub fn verify_content_snapshot(
+    bytes: &[u8],
+    entry: &Entry,
+    extractor: &dyn crate::shared_blobs::ReferenceExtractor,
+) -> Result<Vec<String>> {
+    let doc = current_snapshot(bytes, entry, ResourceKind::Content)?;
+    let mut hashes =
+        extractor.extract(entry.application_kind.as_deref().ok_or_else(invalid)?, doc)?;
+    for hash in &hashes {
+        crate::shared_blobs::canonical_hash(hash)?;
+    }
+    hashes.sort_unstable();
+    hashes.dedup();
+    Ok(hashes)
+}
+
+pub fn verify_governance_snapshot(
+    bytes: &[u8],
+    entry: &Entry,
+    receipt: &crate::collaboration::ActivationReceipt,
+    authority: &dyn crate::collaboration::Authority,
+) -> Result<crate::collaboration::Governance> {
+    entry.validate(receipt.genesis.body.basis.workspace, receipt.genesis_id)?;
+    if entry
+        .descriptor
+        .as_ref()
+        .is_none_or(|descriptor| descriptor.resource != receipt.genesis.body.governance)
+    {
+        return Err(invalid());
+    }
+    let held = crate::collaboration::Governance::from_snapshot(bytes, receipt, authority)?;
+    if !held.is_pinned()
+        || semantic_position(&SemanticVersion::of(&held.version()))? != entry.position
+    {
+        return Err(Error::bare(Code::VersionUnavailable));
+    }
+    Ok(held)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Index {
+    pub workspace: WorkspaceId,
+    pub genesis: FactId,
+    pub manifest: DocumentId,
+    pub governance: DocumentId,
+    /// Sorted by typed identity, unique. Wire adapters send bounded pages;
+    /// this has no workspace resource-count or whole-content byte cap.
+    pub entries: Vec<Entry>,
+}
+impl Index {
+    pub fn validate(&self) -> Result<()> {
+        if self.genesis.0 == [0; 32]
+            || self.manifest == self.governance
+            || self
+                .entries
+                .windows(2)
+                .any(|pair| pair[0].identity >= pair[1].identity)
+        {
+            return Err(invalid());
+        }
+        let mut current = BTreeMap::new();
+        let mut manifest = false;
+        let mut governance = false;
+        let mut blob_authority = false;
+        for entry in &self.entries {
+            entry.validate(self.workspace, self.genesis)?;
+            match &entry.identity {
+                Identity::Current { document } => {
+                    current.insert(*document, entry);
+                    let descriptor = entry.descriptor.as_ref().ok_or_else(invalid)?;
+                    match descriptor.kind {
+                        ResourceKind::Manifest if *document == self.manifest => manifest = true,
+                        ResourceKind::Governance if *document == self.governance => {
+                            governance = true
+                        }
+                        ResourceKind::Content
+                            if *document != self.manifest && *document != self.governance => {}
+                        _ => return Err(invalid()),
+                    }
+                }
+                Identity::BlobAuthority => blob_authority = true,
+                _ => {}
+            }
+        }
+        for entry in &self.entries {
+            if let Identity::HistoryVersion { document, .. }
+            | Identity::HistoryMarker { document, .. } = &entry.identity
+            {
+                let owner = current.get(document).ok_or_else(invalid)?;
+                if entry
+                    .descriptor
+                    .as_ref()
+                    .is_none_or(|d| d.kind != ResourceKind::Content)
+                    || entry.descriptor != owner.descriptor
+                    || entry.application_kind != owner.application_kind
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        if !manifest || !governance || !blob_authority {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+    pub fn digest(&self) -> Result<Digest> {
+        let bytes = self.canonical()?;
+        Ok(Digest(*blake3::hash(&bytes).as_bytes()))
+    }
+    pub fn canonical(&self) -> Result<Vec<u8>> {
+        self.validate()?;
+        crate::collaboration::canonical(b"koru:workspace-bootstrap-index:v1\0", self)
+    }
+    pub fn decode(bytes: &[u8]) -> Result<VerifiedIndex> {
+        let body = bytes
+            .strip_prefix(b"koru:workspace-bootstrap-index:v1\0")
+            .ok_or_else(invalid)?;
+        let index: Self = serde_json::from_slice(body).map_err(|_| invalid())?;
+        if index.canonical()? != bytes {
+            return Err(invalid());
+        }
+        index.verify()
+    }
+    pub fn verify(self) -> Result<VerifiedIndex> {
+        let digest = self.digest()?;
+        Ok(VerifiedIndex {
+            index: self,
+            digest,
+        })
+    }
+}
+
+/// Structural validation/cache only, not current membership/read permission.
+/// Private fields keep each header/frame check O(1) against this immutable cut.
+pub struct VerifiedIndex {
+    index: Index,
+    digest: Digest,
+}
+impl VerifiedIndex {
+    pub fn index(&self) -> &Index {
+        &self.index
+    }
+    pub fn digest(&self) -> Digest {
+        self.digest
+    }
+}
+
+/// The exact materialized bytes may be produced at captured frontiers after
+/// later typing. Snapshot decoding still checks its semantic position against
+/// the index. This header never permits changing that captured position.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceHeader {
+    pub cut: Digest,
+    pub ordinal: u64,
+    pub length: u64,
+    pub digest: Digest,
+}
+impl ResourceHeader {
+    pub fn check(&self, index: &VerifiedIndex) -> Result<()> {
+        if self.cut != index.digest || self.digest.0 == [0; 32] {
+            return Err(invalid());
+        }
+        let ordinal: usize = self.ordinal.try_into().map_err(|_| invalid())?;
+        let entry = index.index.entries.get(ordinal).ok_or_else(invalid)?;
+        if let Identity::Blob { .. } = entry.identity {
+            if self.length > crate::ports::BLOB_UPLOAD_BODY_LIMIT {
+                return Err(Error::bare(Code::PayloadTooLarge));
+            }
+            if self.digest != entry.position {
+                return Err(invalid());
+            }
+        } else if self.length == 0 {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+/// A streaming integrity check, with no allocation proportional to content.
+/// The sink is owned temporary storage. Receiving bytes is not a publication.
+pub struct Receiving {
+    header: ResourceHeader,
+    received: u64,
+    hasher: blake3::Hasher,
+    failed: bool,
+}
+/// Integrity only: the resource-kind/causality/grant verifier must additionally
+/// validate its owned bytes before durably recording reusable progress.
+pub struct CompleteResource {
+    header: ResourceHeader,
+}
+impl CompleteResource {
+    pub fn header(&self) -> &ResourceHeader {
+        &self.header
+    }
+}
+impl Receiving {
+    pub fn start(index: &VerifiedIndex, header: ResourceHeader) -> Result<Self> {
+        header.check(index)?;
+        Ok(Self {
+            header,
+            received: 0,
+            hasher: blake3::Hasher::new(),
+            failed: false,
+        })
+    }
+    /// All identity/range checks happen before the sink runs. A failed sink
+    /// advances no progress and cannot produce CompleteResource.
+    pub fn chunk(
+        &mut self,
+        cut: Digest,
+        ordinal: u64,
+        offset: u64,
+        bytes: &[u8],
+        max_chunk: usize,
+        sink: impl FnOnce(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        if self.failed
+            || cut != self.header.cut
+            || ordinal != self.header.ordinal
+            || offset != self.received
+            || bytes.is_empty()
+            || bytes.len() > max_chunk
+        {
+            return Err(invalid());
+        }
+        let end = offset
+            .checked_add(bytes.len().try_into().map_err(|_| invalid())?)
+            .ok_or_else(invalid)?;
+        if end > self.header.length {
+            return Err(invalid());
+        }
+        if let Err(error) = sink(bytes) {
+            self.failed = true;
+            return Err(error);
+        }
+        self.hasher.update(bytes);
+        self.received = end;
+        Ok(())
+    }
+    pub fn finish(self) -> Result<CompleteResource> {
+        if self.failed
+            || self.received != self.header.length
+            || self.hasher.finalize().as_bytes() != &self.header.digest.0
+        {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        Ok(CompleteResource {
+            header: self.header,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

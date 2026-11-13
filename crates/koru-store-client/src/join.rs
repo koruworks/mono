@@ -184,5 +184,58 @@ impl JoinDraft {
     }
 }
 
+/// Explicit restart recovery for an already verified local installation. This
+/// owner has no invitation code and cannot create an admission request.
+#[derive(Debug)]
+pub struct LocalJoinResume {
+    profile: ProfileId,
+    operation: WorkspaceAdoptionId,
+    workspace: WorkspaceId,
+    instance: AdmissionInvitationId,
+    request: AcceptWorkspaceJoin,
+}
+impl LocalJoinResume {
+    pub fn new(profile: ProfileId, status: &WorkspaceJoinStatus) -> Result<Self> {
+        if status.expected_profile != profile
+            || !status.may_resume_locally
+            || !matches!(
+                status.state,
+                WorkspaceJoinState::Pending { .. } | WorkspaceJoinState::RetryLocal { .. }
+            )
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            profile,
+            operation: status.operation,
+            workspace: status.target_workspace,
+            instance: status.invitation_instance,
+            request: AcceptWorkspaceJoin::ResumeLocal {
+                expected_profile: profile,
+            },
+        })
+    }
+    pub fn profile(&self) -> ProfileId {
+        self.profile
+    }
+    pub fn operation(&self) -> WorkspaceAdoptionId {
+        self.operation
+    }
+    pub fn accept_request(&self) -> &AcceptWorkspaceJoin {
+        &self.request
+    }
+    pub fn check_status(&self, status: &WorkspaceJoinStatus) -> Result<()> {
+        if status.expected_profile != self.profile
+            || status.operation != self.operation
+            || status.target_workspace != self.workspace
+            || status.invitation_instance != self.instance
+            || matches!(status.state, WorkspaceJoinState::Complete { workspace } if workspace != self.workspace)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests;

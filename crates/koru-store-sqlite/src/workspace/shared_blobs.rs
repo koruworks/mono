@@ -100,10 +100,29 @@ pub(super) fn install(
     sealed: &SealedCommit,
     receipt: &ActivationReceipt,
 ) -> Result<()> {
-    let cut = sealed.cut();
-    let commitment = sealed.commitment();
+    install_cut(
+        connection,
+        sealed.cut(),
+        sealed.canonical(),
+        sealed.commitment(),
+        receipt,
+    )
+}
+
+pub(super) fn install_cut(
+    connection: &Connection,
+    cut: &InitialCut,
+    canonical: &[u8],
+    commitment: &koru_store_core::shared_blobs::Commitment,
+    receipt: &ActivationReceipt,
+) -> Result<()> {
+    // Both callers own already verified immutable canonical input. Never
+    // rehash/re-encode the whole cut under activation's final Store fence.
+    if receipt.genesis.body.initial_attachments.as_ref() != Some(commitment) {
+        return Err(Error::bare(Code::InvalidRequest));
+    }
     connection.execute("INSERT INTO shared_attachment_seal(singleton,format,genesis,digest,canonical_cut,resource_count,hash_count) VALUES(1,1,?1,?2,?3,?4,?5)",
-        params![receipt.genesis_id.0.as_slice(),commitment.digest.0.as_slice(),sealed.canonical(),i64::try_from(commitment.resources).map_err(|_| Error::bare(Code::InvalidRequest))?,i64::try_from(commitment.hashes).map_err(|_| Error::bare(Code::InvalidRequest))?]).map_err(sql_failed)?;
+        params![receipt.genesis_id.0.as_slice(),commitment.digest.0.as_slice(),canonical,i64::try_from(commitment.resources).map_err(|_| Error::bare(Code::InvalidRequest))?,i64::try_from(commitment.hashes).map_err(|_| Error::bare(Code::InvalidRequest))?]).map_err(sql_failed)?;
     let mut statement = connection
         .prepare("INSERT INTO shared_attachment_grants(resource_id,hash) VALUES(?1,?2)")
         .map_err(sql_failed)?;
@@ -159,13 +178,7 @@ pub(super) fn validate_seal(
     };
     let (format, genesis, digest, bytes, resources, hashes) =
         row.ok_or_else(|| Error::bare(Code::CorruptState))?;
-    let prefix = b"koru:workspace-attachment-cut:current-state-with-trash:v1\0";
-    let cut: InitialCut = serde_json::from_slice(
-        bytes
-            .strip_prefix(prefix)
-            .ok_or_else(|| Error::bare(Code::CorruptState))?,
-    )
-    .map_err(|_| Error::bare(Code::CorruptState))?;
+    let cut = InitialCut::decode(&bytes)?;
     if format != 1
         || genesis != receipt.genesis_id.0
         || digest != commitment.digest.0
@@ -283,16 +296,22 @@ impl SqliteWorkspace {
             .map_err(sql_failed)?;
         #[cfg(test)]
         let capture_started = std::time::Instant::now();
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.connection,
-            if dirty_reads {
-                rusqlite::TransactionBehavior::Immediate
-            } else {
-                rusqlite::TransactionBehavior::Deferred
-            },
-        )
-        .map_err(sql_failed)?;
-        let cut = position(&tx, id)?;
+        let tx = self
+            .connection
+            .is_autocommit()
+            .then(|| {
+                rusqlite::Transaction::new_unchecked(
+                    &self.connection,
+                    if dirty_reads {
+                        rusqlite::TransactionBehavior::Immediate
+                    } else {
+                        rusqlite::TransactionBehavior::Deferred
+                    },
+                )
+            })
+            .transpose()
+            .map_err(sql_failed)?;
+        let cut = position(&self.connection, id)?;
         #[cfg(test)]
         DURING_CAPTURE.with(|slot| {
             let hook = slot.borrow_mut().take();
@@ -307,7 +326,9 @@ impl SqliteWorkspace {
             .transpose()?
             .flatten();
         let updates = self.updates_after(id, None)?;
-        tx.rollback().map_err(sql_failed)?;
+        if let Some(tx) = tx {
+            tx.rollback().map_err(sql_failed)?;
+        }
         #[cfg(test)]
         {
             MAX_CAPTURE_US.set(

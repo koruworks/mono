@@ -10,6 +10,60 @@ use koru_store_wire::{InvitationMode, WorkspaceJoinConsent};
 const CODE: &str = "koru-invite:v1:bxwtPkpbTG2OfwobLD1OX5qLfG1eT0o7nC0eDyo7TF1af6TJ7hM4XYKnzPEWO2CFqs_0GT5jiK3S9xxBZouw1epKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIsAAAAIvLbpw";
 
 #[test]
+fn local_resume_needs_explicit_server_eligibility_and_pins_every_reply_without_code() {
+    let profile = ProfileId::new();
+    let mut saved = WorkspaceJoinStatus {
+        expected_profile: profile,
+        operation: WorkspaceAdoptionId::new(),
+        target_workspace: WorkspaceId::new(),
+        invitation_instance: AdmissionInvitationId::new(),
+        may_resume_locally: false,
+        state: WorkspaceJoinState::RetryLocal {
+            step: koru_store_wire::WorkspaceJoinStep::Publishing,
+            reason: koru_store_wire::WorkspaceJoinProblem::StorageConflict,
+            progress: Default::default(),
+        },
+    };
+    assert!(LocalJoinResume::new(profile, &saved).is_err());
+    saved.may_resume_locally = true;
+    let mut older = serde_json::to_value(&saved).unwrap();
+    older.as_object_mut().unwrap().remove("may_resume_locally");
+    let older: WorkspaceJoinStatus = serde_json::from_value(older).unwrap();
+    assert!(!older.may_resume_locally);
+    assert!(LocalJoinResume::new(profile, &older).is_err());
+    assert!(LocalJoinResume::new(ProfileId::new(), &saved).is_err());
+    let local = LocalJoinResume::new(profile, &saved).unwrap();
+    assert!(
+        matches!(local.accept_request(), AcceptWorkspaceJoin::ResumeLocal { expected_profile } if *expected_profile == profile)
+    );
+    let json = serde_json::to_value(local.accept_request()).unwrap();
+    assert!(json.get("code").is_none());
+    local.check_status(&saved).unwrap();
+    let mut changed = saved.clone();
+    changed.operation = WorkspaceAdoptionId::new();
+    assert!(local.check_status(&changed).is_err());
+    changed = saved.clone();
+    changed.expected_profile = ProfileId::new();
+    assert!(local.check_status(&changed).is_err());
+    changed = saved.clone();
+    changed.target_workspace = WorkspaceId::new();
+    assert!(local.check_status(&changed).is_err());
+    changed = saved.clone();
+    changed.invitation_instance = AdmissionInvitationId::new();
+    assert!(local.check_status(&changed).is_err());
+    changed = saved.clone();
+    changed.state = WorkspaceJoinState::Complete {
+        workspace: WorkspaceId::new(),
+    };
+    assert!(local.check_status(&changed).is_err());
+    saved.state = WorkspaceJoinState::Complete {
+        workspace: saved.target_workspace,
+    };
+    assert!(LocalJoinResume::new(profile, &saved).is_err());
+    local.check_status(&saved).unwrap();
+}
+
+#[test]
 fn resume_saved_keeps_one_paste_inside_sdk_and_preserves_the_unsent_discovery_draft() {
     let profile = ProfileId::new();
     let original = JoinDraft::new(profile, CODE.into()).unwrap();
@@ -19,6 +73,7 @@ fn resume_saved_keeps_one_paste_inside_sdk_and_preserves_the_unsent_discovery_dr
         expected_profile: profile,
         target_workspace: code.workspace(),
         invitation_instance: code.instance(),
+        may_resume_locally: false,
         state: WorkspaceJoinState::NeedsCode {
             step: koru_store_wire::WorkspaceJoinStep::Bootstrap,
             progress: Default::default(),
@@ -145,6 +200,7 @@ fn restart_resumes_operation_without_a_new_request_or_latest_preview() {
         expected_profile: profile,
         target_workspace: draft.workspace,
         invitation_instance: draft.instance,
+        may_resume_locally: false,
         state: WorkspaceJoinState::Complete {
             workspace: draft.workspace,
         },

@@ -18,8 +18,10 @@ use koru_store_wire::{
 };
 use std::sync::{Arc, Weak};
 pub(in crate::daemon) mod authority;
+pub(in crate::daemon) mod bootstrap;
 pub(in crate::daemon) mod channel;
 pub(in crate::daemon) mod claims;
+pub(in crate::daemon) mod join;
 pub mod protocol;
 mod runtime;
 
@@ -64,6 +66,7 @@ pub(super) struct Host {
     started: std::sync::atomic::AtomicBool,
     retry: tokio::sync::watch::Sender<u64>,
     stop: tokio::sync::watch::Sender<bool>,
+    joins: join::Queue,
 }
 impl Drop for Host {
     fn drop(&mut self) {
@@ -78,7 +81,7 @@ pub(super) fn install(
     local: Arc<LocalAuthority>,
     admission: Arc<crate::daemon::first_share::LocalAdmission>,
 ) {
-    assert!(state.set_invitation_service(Arc::new(Host {
+    let host = Arc::new(Host {
         state: Arc::downgrade(state),
         local,
         client,
@@ -87,7 +90,10 @@ pub(super) fn install(
         started: std::sync::atomic::AtomicBool::new(false),
         retry: tokio::sync::watch::channel(0).0,
         stop: tokio::sync::watch::channel(false).0,
-    })));
+        joins: join::Queue::new(),
+    });
+    assert!(state.set_invitation_service(host.clone()));
+    assert!(state.set_join_service(host));
 }
 fn refused() -> Error {
     Error::bare(Code::Forbidden)
@@ -200,6 +206,7 @@ struct Offer {
     coordinator: koru_store_core::admission::Coordinator,
     cancelled: bool,
     eligible: bool,
+    availability: koru_store_core::service::InvitationPreviewAvailability,
     publication: Option<Arc<koru_store_core::service::GovernancePublication>>,
 }
 /// Secret authentication precedes every display field. A retained cancelled
@@ -256,28 +263,30 @@ fn offer(
         .map_err(|_| refused())?
         .admission_coordinator(Target::Workspace(workspace))?
         .ok_or_else(refused)?;
-    let publication = if eligible
+    let (publication, availability) = if eligible
         && !invitation.cancelled
         && Timestamp::now().millis() < issued.policy.expires_at_ms
     {
         let host = state.workspace_admission().ok_or_else(refused)?;
         let authority = state.collaboration_authority().ok_or_else(refused)?;
-        Some(Arc::new(
-            state
-                .store
-                .lock()
-                .map_err(|_| refused())?
-                .prepare_invitation_preview_publication(
-                    workspace,
-                    instance,
-                    secret,
-                    &context.held.version(),
-                    &host,
-                    authority.as_ref(),
-                )?,
-        ))
+        let (publication, availability) = state
+            .store
+            .lock()
+            .map_err(|_| refused())?
+            .prepare_invitation_preview_publication(
+                workspace,
+                instance,
+                secret,
+                &context.held.version(),
+                &host,
+                authority.as_ref(),
+            )?;
+        (Some(Arc::new(publication)), availability)
     } else {
-        None
+        (
+            None,
+            koru_store_core::service::InvitationPreviewAvailability::Available,
+        )
     };
     Ok(Offer {
         summary,
@@ -287,6 +296,7 @@ fn offer(
         coordinator,
         cancelled: invitation.cancelled,
         eligible,
+        availability,
         publication,
     })
 }
@@ -423,6 +433,7 @@ impl InvitationService for Host {
             self.listening.clone(),
             self.retry.subscribe(),
             self.stop.subscribe(),
+            self.joins.take()?,
         )))
     }
     fn stop_listener(&self) {

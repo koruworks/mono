@@ -224,6 +224,12 @@ impl Backend for SqliteBackend {
     ) -> Result<Box<dyn koru_store_core::adoption::OwnedPromotion>> {
         adoption::recover(self, job)
     }
+    fn prepare_adoption_retirement(
+        &self,
+        job: &koru_store_core::adoption::Job,
+    ) -> Result<Option<Box<dyn koru_store_core::adoption::OwnedPromotion>>> {
+        adoption::retirement(self, job)
+    }
 
     fn inspect_workspace_authority(&self, id: WorkspaceId) -> Result<bool> {
         SqliteWorkspace::inspect_authority_metadata(
@@ -374,6 +380,16 @@ impl Backend for SqliteBackend {
         if let Some(memory) = &self.memory {
             return memory.open(id);
         }
+        if self
+            .workspace_dir(id)
+            .join("adoption-owner.v1")
+            .try_exists()
+            .map_err(|_| koru_store_core::Error::bare(koru_store_core::Code::StorageFailed))?
+        {
+            return Err(koru_store_core::Error::bare(
+                koru_store_core::Code::CorruptState,
+            ));
+        }
         // `SqliteWorkspace::open` creates the directory and migrates, so
         // opening a workspace that has never existed is how one is made. There
         // is no separate "create" step to forget.
@@ -394,6 +410,15 @@ impl Backend for SqliteBackend {
         SqliteWorkspace::from_existing_creation_connection(
             self.prepare_existing_connection(id, true)?,
         )
+    }
+    fn prepare_bootstrap_source(&self, id: WorkspaceId) -> Result<Self::Workspace> {
+        SqliteWorkspace::reopen_adoption(self.prepare_existing_connection(id, false)?)
+    }
+    fn open_adopted_workspace(
+        &self,
+        job: &koru_store_core::adoption::Job,
+    ) -> Result<Self::Workspace> {
+        adoption::open_published(self, job)
     }
 
     fn open_issued_workspace(&self, id: WorkspaceId) -> Result<Self::Workspace> {

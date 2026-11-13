@@ -1630,6 +1630,21 @@ impl Catalog for SqliteCatalog {
     ) -> Result<()> {
         adoption::transition(&mut self.connection, expected, next, effect)
     }
+    fn publish_adoption(
+        &mut self,
+        expected: &koru_store_core::adoption::Job,
+        complete: &koru_store_core::adoption::Job,
+        publication: &koru_store_core::adoption::Publication,
+        recheck: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        adoption::publish(
+            &mut self.connection,
+            expected,
+            complete,
+            publication,
+            recheck,
+        )
+    }
 
     fn sync_document_digests(&self, workspace: WorkspaceId) -> Result<Vec<SyncDocumentDigest>> {
         let mut statement = self

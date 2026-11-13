@@ -113,6 +113,988 @@ async fn next(recv: &mut iroh::endpoint::RecvStream) -> Option<Message> {
     }
 }
 
+struct JoinNode {
+    fixture: Fixture,
+    runtime: RuntimeHandle,
+    ingress: Arc<Ingress>,
+    agent: Link,
+    gateway: Link,
+    pump: tokio::task::JoinHandle<()>,
+    listener: crate::daemon::invitations::Listener,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable native Join Ready/rename/Promoted local-only recovery matrix"]
+async fn join_native_ready_and_promoted_resume_offline_without_resigning_or_new_request() {
+    join_native_recovery_cases(&[
+        "collision",
+        "promoted",
+        "complete",
+        "superseded",
+        "name_journal",
+    ])
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable native staged-name/journal-failure exact retry gate"]
+async fn join_native_staged_name_journal_failure_reuses_the_committed_fact() {
+    join_native_recovery_cases(&["name_journal"]).await;
+}
+
+async fn join_native_recovery_cases(boundaries: &[&'static str]) {
+    use koru_store_core::adoption::Phase;
+    use koru_store_wire::{
+        AcceptWorkspaceJoin, PreviewWorkspaceJoin, WorkspaceJoinPreview, WorkspaceJoinState,
+    };
+    for &boundary in boundaries {
+        let root_a = tempfile::tempdir().unwrap();
+        let root_b = tempfile::tempdir().unwrap();
+        let a = JoinNode::start(root_a.path()).await;
+        let b = JoinNode::start(root_b.path()).await;
+        let af = &a.fixture;
+        let bf = &b.fixture;
+        af.share(ShareWorkspace::fresh(af.profile)).await.unwrap();
+        let invitations = af.state.invitation_service().unwrap();
+        let mut invitation = koru_store_client::InvitationDraft::new(
+            af.workspace,
+            af.profile,
+            koru_store_wire::InvitationMode::OneOff,
+            MemberRole::Viewer,
+            Timestamp::now().millis() + 86400000,
+        )
+        .unwrap();
+        invitation
+            .retain_preparation(
+                invitations
+                    .prepare(af.workspace, invitation.prepare_request().clone())
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+        let committed = invitations
+            .commit(af.workspace, invitation.commit_request().unwrap().clone())
+            .await
+            .unwrap();
+        let code = admission::code::InvitationCodeText::parse(invitation.code(&committed).unwrap())
+            .unwrap();
+        let joins = bf.state.join_service().unwrap();
+        let preview = joins
+            .preview(
+                bf.profile,
+                PreviewWorkspaceJoin {
+                    expected_profile: bf.profile,
+                    code: code.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        let WorkspaceJoinPreview::Ready {
+            consent,
+            member: Some(member),
+            blocker: None,
+            ..
+        } = preview
+        else {
+            panic!("ready consent required");
+        };
+        let target = root_b
+            .path()
+            .join("workspaces")
+            .join(af.workspace.to_storage());
+        let catalog = root_b.path().join("catalog.db");
+        let fail_target = target.clone();
+        let fail_catalog = catalog.clone();
+        *bf.signer.before_return.lock().unwrap() = Some(Box::new(move || {
+            if boundary == "collision" {
+                std::fs::create_dir(&fail_target).unwrap();
+                std::fs::write(
+                    fail_target.join("unknown-content"),
+                    b"preserved foreign destination",
+                )
+                .unwrap();
+            } else {
+                // Disposable test-only fault after the real owned effect or
+                // atomic root insertion, before its catalog commit. No
+                // authority row/value is fabricated to manufacture recovery.
+                let connection = rusqlite::Connection::open(fail_catalog).unwrap();
+                if boundary == "name_journal" {
+                    connection.execute_batch("CREATE TRIGGER w9_adoption_failure BEFORE INSERT ON store_state WHEN CASE WHEN NEW.key LIKE 'collaboration.adoption.job.%' THEN json_extract(NEW.value,'$.phase.phase')='ready' AND json_extract(NEW.value,'$.member_name.committed') IS NOT NULL ELSE 0 END BEGIN SELECT RAISE(ABORT,'isolated staged name journal fault'); END").unwrap();
+                    return;
+                }
+                let boundary = if boundary == "superseded" {
+                    "complete"
+                } else {
+                    boundary
+                };
+                connection.execute_batch(&format!(
+                    "CREATE TRIGGER w9_adoption_failure BEFORE INSERT ON store_state WHEN CASE WHEN NEW.key LIKE 'collaboration.adoption.job.%' THEN json_extract(NEW.value,'$.phase.phase')='{boundary}' ELSE 0 END BEGIN SELECT RAISE(ABORT,'isolated adoption catalog fault'); END"
+                )).unwrap();
+            }
+        }));
+        let operation = koru_store_core::ids::WorkspaceAdoptionId::new();
+        joins
+            .accept(
+                bf.profile,
+                operation,
+                AcceptWorkspaceJoin::Start {
+                    expected_profile: bf.profile,
+                    code: code.clone(),
+                    consent,
+                    confirmed_member: member,
+                },
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                match joins.status(bf.profile, operation).await.unwrap().state {
+                    WorkspaceJoinState::Pending { .. } => {
+                        tokio::time::sleep(Duration::from_millis(10)).await
+                    }
+                    WorkspaceJoinState::RetryLocal { .. } => break,
+                    other => {
+                        panic!("expected retained publication failure at {boundary}: {other:?}")
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let retained = bf
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .adoption_job(bf.profile, operation)
+            .unwrap()
+            .unwrap();
+        assert!(match boundary {
+            "complete" | "superseded" => matches!(retained.phase, Phase::Promoted { .. }),
+            _ => matches!(retained.phase, Phase::Ready { .. }),
+        });
+        if boundary == "name_journal" {
+            use koru_store_core::ports::WorkspaceRepo;
+            let name = retained.member_name.as_ref().unwrap();
+            assert!(name.committed.is_none() && name.acknowledged_cut.is_none());
+            let fact_id = name.fact_id().unwrap();
+            let original = name.body.clone();
+            assert_eq!(bf.signer.fact_calls.load(Ordering::SeqCst), 1);
+            let staged = {
+                let mut stage = bf
+                    .state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .allocate_adoption(&retained)
+                    .unwrap();
+                let receipt = stage.repository().shared_activation().unwrap().unwrap();
+                let (_, doc) = stage
+                    .repository()
+                    .capture_activation_document(receipt.genesis.body.governance)
+                    .unwrap()
+                    .decode()
+                    .unwrap();
+                let bytes = doc.export(loro::ExportMode::Snapshot).unwrap();
+                let authority = bf.state.collaboration_authority().unwrap();
+                let held = Governance::from_snapshot(&bytes, &receipt, authority.as_ref()).unwrap();
+                let fact = held.facts().unwrap().get(&fact_id).unwrap().clone();
+                assert_eq!(
+                    held.project(authority.as_ref())
+                        .unwrap()
+                        .outcomes
+                        .get(&fact_id),
+                    Some(&koru_store_core::collaboration::Outcome::Applied)
+                );
+                fact
+            };
+            assert_eq!(staged.body, original);
+            let authority = af.state.collaboration_authority().unwrap();
+            assert!(
+                !af.state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .read_shared_governance_unit(af.workspace, authority.as_ref())
+                    .unwrap()
+                    .1
+                    .facts()
+                    .unwrap()
+                    .contains_key(&fact_id),
+                "failed journal commit exposed a name fact to A"
+            );
+            assert!(
+                !joins
+                    .status(bf.profile, operation)
+                    .await
+                    .unwrap()
+                    .may_resume_locally
+            );
+            assert!(
+                joins
+                    .accept(
+                        bf.profile,
+                        operation,
+                        AcceptWorkspaceJoin::ResumeLocal {
+                            expected_profile: bf.profile
+                        }
+                    )
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                bf.state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .adoption_job(bf.profile, operation)
+                    .unwrap()
+                    .unwrap()
+                    .revision,
+                retained.revision
+            );
+            rusqlite::Connection::open(&catalog)
+                .unwrap()
+                .execute_batch("DROP TRIGGER w9_adoption_failure")
+                .unwrap();
+            {
+                use koru_store_core::ports::Catalog;
+                let mut durable = SqliteCatalog::open(&root_a.path().join("catalog.db")).unwrap();
+                let key = retained.intent.request.key();
+                assert!(matches!(key.slot, admission::Slot::OneOff));
+                let claim = durable.admission_read(&key).unwrap().unwrap();
+                assert_eq!(claim.request, retained.intent.request);
+                assert!(matches!(
+                    claim.outcome.as_ref().map(|outcome| outcome.terminal),
+                    Some(admission::Terminal::Completed)
+                ));
+                let mut other = claim.request.clone();
+                other.claimant = ProfileId::new();
+                assert_eq!(other.key(), key);
+                let origin = Actor {
+                    profile: other.claimant,
+                    device: [230; 16],
+                    binding: BindingEvidenceId([231; 32]),
+                };
+                let coordinator = durable
+                    .admission_coordinator(Target::Workspace(af.workspace))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    durable
+                        .admission_reserve(&other, &origin, &coordinator)
+                        .unwrap_err()
+                        .code(),
+                    Code::IdempotencyConflict
+                );
+                assert_eq!(durable.admission_read(&key).unwrap(), Some(claim));
+                eprintln!(
+                    "Name retry: durable completed one-off slot refuses a different claimant"
+                );
+            }
+            let after_consumption = joins
+                .preview(
+                    bf.profile,
+                    PreviewWorkspaceJoin {
+                        expected_profile: bf.profile,
+                        code: code.clone(),
+                    },
+                )
+                .await
+                .unwrap();
+            match &after_consumption {
+                WorkspaceJoinPreview::Ready { blocker, .. } => {
+                    eprintln!("Consumed-slot fresh Preview outcome: Ready, blocker {blocker:?}")
+                }
+                WorkspaceJoinPreview::Refused { reason } => {
+                    eprintln!("Consumed-slot fresh Preview outcome: Refused({reason:?})")
+                }
+            }
+            assert!(matches!(
+                after_consumption,
+                WorkspaceJoinPreview::Refused {
+                    reason: koru_store_wire::WorkspaceJoinProblem::Consumed
+                }
+            ));
+            joins
+                .accept(
+                    bf.profile,
+                    operation,
+                    AcceptWorkspaceJoin::Resume {
+                        expected_profile: bf.profile,
+                        code,
+                    },
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(BOUND, async {
+                loop {
+                    match joins.status(bf.profile, operation).await.unwrap().state {
+                        WorkspaceJoinState::Pending { .. } => {
+                            tokio::time::sleep(Duration::from_millis(10)).await
+                        }
+                        WorkspaceJoinState::Complete { .. } => break,
+                        other => panic!("same-cut durable staged name recovery failed: {other:?}"),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            let completed = bf
+                .state
+                .store
+                .lock()
+                .unwrap()
+                .adoption_job(bf.profile, operation)
+                .unwrap()
+                .unwrap();
+            assert_eq!(completed.intent, retained.intent);
+            assert_eq!(completed.result_bytes, retained.result_bytes);
+            assert_eq!(completed.phase.allocation(), retained.phase.allocation());
+            assert_eq!(completed.member_name.as_ref().unwrap().body, original);
+            assert_eq!(
+                completed.member_name.as_ref().unwrap().committed,
+                Some(fact_id)
+            );
+            assert_eq!(
+                bf.signer.fact_calls.load(Ordering::SeqCst),
+                1,
+                "durably committed name was signed again"
+            );
+            assert_eq!(
+                af.state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .read_shared_governance_unit(af.workspace, authority.as_ref())
+                    .unwrap()
+                    .1
+                    .facts()
+                    .unwrap()
+                    .get(&fact_id),
+                Some(&staged)
+            );
+            drop(authority);
+            drop(joins);
+            drop(invitations);
+            b.stop().await;
+            a.stop().await;
+            continue;
+        }
+        assert!(
+            retained
+                .member_name
+                .as_ref()
+                .unwrap()
+                .acknowledged_cut
+                .is_some()
+        );
+        assert!(
+            bf.state
+                .store
+                .lock()
+                .unwrap()
+                .workspaces()
+                .unwrap()
+                .iter()
+                .all(|workspace| workspace.id != af.workspace)
+        );
+        if boundary == "collision" {
+            assert_eq!(
+                std::fs::read(target.join("unknown-content")).unwrap(),
+                b"preserved foreign destination"
+            );
+            std::fs::rename(&target, root_b.path().join("collision-retained")).unwrap();
+        } else {
+            rusqlite::Connection::open(&catalog)
+                .unwrap()
+                .execute_batch("DROP TRIGGER w9_adoption_failure")
+                .unwrap();
+            assert!(
+                target.join("adoption-owner.v1").is_file(),
+                "owned rename did not happen before catalog fault"
+            );
+        }
+        let signer_calls = bf.signer.calls.load(Ordering::SeqCst);
+        let request = retained.intent.request_bytes.clone();
+        let result = retained.result_bytes.clone();
+        invitations.stop_listener();
+        a.runtime.clear();
+        eventually(|| a.runtime.endpoint_addr().is_none()).await;
+        let accepted_sessions = a.ingress.paths.lock().unwrap().len();
+        drop(code);
+        if boundary == "superseded" {
+            use koru_store_wire::SupersedeWorkspaceJoin;
+            let command = || SupersedeWorkspaceJoin {
+                expected_profile: bf.profile,
+            };
+            let owned = root_b.path().join("owned-canonical-retained");
+            std::fs::rename(&target, &owned).unwrap();
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(
+                target.join("unknown-content"),
+                b"foreign destination retained",
+            )
+            .unwrap();
+            assert!(
+                joins
+                    .supersede(bf.profile, operation, command())
+                    .await
+                    .is_err()
+            );
+            assert!(matches!(
+                bf.state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .adoption_job(bf.profile, operation)
+                    .unwrap()
+                    .unwrap()
+                    .phase,
+                Phase::Promoted { .. }
+            ));
+            assert_eq!(
+                std::fs::read(target.join("unknown-content")).unwrap(),
+                b"foreign destination retained"
+            );
+            std::fs::rename(&target, root_b.path().join("foreign-retained")).unwrap();
+            std::fs::rename(&owned, &target).unwrap();
+            let receipt_bytes = std::fs::read(target.join("adoption-owner.v1")).unwrap();
+            let index_bytes = std::fs::read(target.join("bootstrap-index.v1")).unwrap();
+            let database = std::fs::read(target.join("workspace.db")).unwrap();
+            rusqlite::Connection::open(&catalog).unwrap().execute_batch(
+                "CREATE TRIGGER w9_retirement_failure BEFORE INSERT ON store_state WHEN CASE WHEN NEW.key LIKE 'collaboration.adoption.job.%' THEN json_extract(NEW.value,'$.phase.phase')='superseded' ELSE 0 END BEGIN SELECT RAISE(ABORT,'isolated retirement catalog fault'); END"
+            ).unwrap();
+            assert!(
+                joins
+                    .supersede(bf.profile, operation, command())
+                    .await
+                    .is_err()
+            );
+            let retiring = bf
+                .state
+                .store
+                .lock()
+                .unwrap()
+                .adoption_job(bf.profile, operation)
+                .unwrap()
+                .unwrap();
+            assert!(matches!(retiring.phase, Phase::Retiring { .. }));
+            assert!(
+                !target.exists(),
+                "canonical storage not retired before failed terminal commit"
+            );
+            let allocation = retiring.phase.allocation().unwrap();
+            let nonce: String = allocation
+                .0
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let private = root_b
+                .path()
+                .join("workspaces")
+                .join(".adoption")
+                .join(format!("{}-{nonce}", operation.to_storage()));
+            assert_eq!(
+                std::fs::read(private.join("adoption-owner.v1")).unwrap(),
+                receipt_bytes
+            );
+            assert_eq!(
+                std::fs::read(private.join("bootstrap-index.v1")).unwrap(),
+                index_bytes
+            );
+            assert_eq!(
+                std::fs::read(private.join("workspace.db")).unwrap(),
+                database
+            );
+            // The first reverse move did not release the active slot. A
+            // retry must recover exactly that receipt, not repeat a guessed
+            // move or silently clear somebody else's current operation.
+            let status = joins.status(bf.profile, operation).await.unwrap();
+            assert!(
+                matches!(status.state, WorkspaceJoinState::NeedsSupersession { retained_operation, .. } if retained_operation == operation)
+            );
+            assert!(!status.may_resume_locally);
+            rusqlite::Connection::open(&catalog)
+                .unwrap()
+                .execute_batch("DROP TRIGGER w9_retirement_failure")
+                .unwrap();
+            let status = joins
+                .supersede(bf.profile, operation, command())
+                .await
+                .unwrap();
+            assert!(matches!(status.state, WorkspaceJoinState::Superseded));
+            let superseded = bf
+                .state
+                .store
+                .lock()
+                .unwrap()
+                .adoption_job(bf.profile, operation)
+                .unwrap()
+                .unwrap();
+            assert_eq!(superseded.result_bytes, retained.result_bytes);
+            assert_eq!(superseded.intent, retained.intent);
+            assert_eq!(superseded.phase.retained(), retained.phase.retained());
+            let replay = joins
+                .supersede(bf.profile, operation, command())
+                .await
+                .unwrap();
+            assert!(matches!(replay.state, WorkspaceJoinState::Superseded));
+            assert_eq!(
+                bf.state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .adoption_job(bf.profile, operation)
+                    .unwrap()
+                    .unwrap()
+                    .revision,
+                superseded.revision
+            );
+            assert!(
+                bf.state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .active_adoption(bf.profile, af.workspace)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(private.join("workspace.db").is_file());
+            assert_eq!(bf.signer.calls.load(Ordering::SeqCst), signer_calls);
+            assert_eq!(a.ingress.paths.lock().unwrap().len(), accepted_sessions);
+            drop(joins);
+            drop(invitations);
+            b.stop().await;
+            a.stop().await;
+            continue;
+        }
+        let saved = joins
+            .list(bf.profile, Default::default())
+            .await
+            .unwrap()
+            .joins
+            .into_iter()
+            .find(|status| status.operation == operation)
+            .unwrap();
+        assert!(saved.may_resume_locally);
+        let local = koru_store_client::LocalJoinResume::new(bf.profile, &saved).unwrap();
+        let resumed = joins
+            .accept(
+                local.profile(),
+                local.operation(),
+                local.accept_request().clone(),
+            )
+            .await
+            .unwrap();
+        local.check_status(&resumed).unwrap();
+        tokio::time::timeout(BOUND, async {
+            loop {
+                match joins.status(bf.profile, operation).await.unwrap().state {
+                    WorkspaceJoinState::Pending { .. } => {
+                        tokio::time::sleep(Duration::from_millis(10)).await
+                    }
+                    WorkspaceJoinState::Complete { workspace } => {
+                        assert_eq!(workspace, af.workspace);
+                        break;
+                    }
+                    other => panic!("offline local recovery failed at {boundary}: {other:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let complete = bf
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .adoption_job(bf.profile, operation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(complete.intent.request_bytes, request);
+        assert_eq!(complete.result_bytes, result);
+        assert_eq!(complete.phase.allocation(), retained.phase.allocation());
+        assert_eq!(bf.signer.calls.load(Ordering::SeqCst), signer_calls);
+        assert_eq!(a.ingress.paths.lock().unwrap().len(), accepted_sessions);
+        let replay = joins
+            .accept(
+                local.profile(),
+                local.operation(),
+                local.accept_request().clone(),
+            )
+            .await
+            .unwrap();
+        local.check_status(&replay).unwrap();
+        assert!(matches!(replay.state, WorkspaceJoinState::Complete { .. }));
+        assert_eq!(
+            bf.state
+                .store
+                .lock()
+                .unwrap()
+                .adoption_job(bf.profile, operation)
+                .unwrap()
+                .unwrap()
+                .revision,
+            complete.revision
+        );
+        drop(joins);
+        drop(invitations);
+        b.stop().await;
+        a.stop().await;
+    }
+}
+impl JoinNode {
+    async fn start(root: &std::path::Path) -> Self {
+        let ingress = Arc::new(Ingress::default());
+        let runtime = RuntimeHandle::spawn_with_opaque_ingress(
+            IrohNetworkConfig {
+                relay_provider: RelayProviderConfig::Disabled,
+                ..IrohNetworkConfig::isolated()
+            },
+            ingress.clone(),
+        );
+        runtime.set_collaborator_loopback(true);
+        let endpoint = koru_device::ReplicationEndpointSecret::generate();
+        runtime.provision_endpoint(endpoint.secret_bytes());
+        eventually(|| runtime.endpoint_addr().is_some()).await;
+        let (agent_stream, gateway_stream) = tokio::io::duplex(1024 * 1024);
+        let agent = Link::attach(
+            agent_stream,
+            Side::Agent,
+            Some(Arc::new(Egress(runtime.clone()))),
+        )
+        .unwrap();
+        *ingress.link.lock().unwrap() = Some(agent.clone());
+        let gateway = Link::attach(gateway_stream, Side::Gateway, None).unwrap();
+        let port = EdgeCollaboratorPort::new(Arc::new(gateway.clone()));
+        let receive_link = gateway.clone();
+        let delivery = port.clone();
+        let pump = tokio::spawn(async move {
+            while let Some(session) = receive_link.accepted().await {
+                delivery.deliver(session);
+            }
+        });
+        let store = Store::open(
+            SqliteCatalog::open(&root.join("catalog.db")).unwrap(),
+            SqliteBackend::new(root),
+        )
+        .unwrap();
+        let fixture = Fixture::with_store_endpoint(store, *endpoint.endpoint_id().as_bytes()).await;
+        assert!(fixture.state.set_collaborator_port(Arc::new(port)));
+        crate::daemon::invitations::install(
+            &fixture.state,
+            fixture.client.clone(),
+            fixture.local.clone(),
+            fixture.admission.clone(),
+        );
+        let listener = crate::daemon::invitations::Listener::start(&fixture.state).unwrap();
+        eventually(|| runtime.collaborators_listening()).await;
+        Self {
+            fixture,
+            runtime,
+            ingress,
+            agent,
+            gateway,
+            pump,
+            listener,
+        }
+    }
+    async fn stop(self) {
+        tokio::time::timeout(BOUND, self.listener.stop())
+            .await
+            .unwrap()
+            .unwrap();
+        self.agent.close();
+        self.gateway.close();
+        self.ingress.link.lock().unwrap().take();
+        self.pump.abort();
+        let _ = self.pump.await;
+        self.runtime.clear();
+        eventually(|| self.runtime.endpoint_addr().is_none()).await;
+        self.fixture.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Join/QUIC/bridge/staged-name/publication gate"]
+async fn join_two_native_stores_empty_workspace_commits_name_before_atomic_complete() {
+    use koru_store_wire::{
+        AcceptWorkspaceJoin, PreviewWorkspaceJoin, WorkspaceJoinPreview, WorkspaceJoinState,
+    };
+    let root_a = tempfile::tempdir().unwrap();
+    let root_b = tempfile::tempdir().unwrap();
+    let a = JoinNode::start(root_a.path()).await;
+    let b = JoinNode::start(root_b.path()).await;
+    let af = &a.fixture;
+    let bf = &b.fixture;
+    af.share(ShareWorkspace::fresh(af.profile)).await.unwrap();
+    let invitations = af.state.invitation_service().unwrap();
+    let mut draft = koru_store_client::InvitationDraft::new(
+        af.workspace,
+        af.profile,
+        koru_store_wire::InvitationMode::OneOff,
+        MemberRole::Viewer,
+        Timestamp::now().millis() + 86400000,
+    )
+    .unwrap();
+    draft
+        .retain_preparation(
+            invitations
+                .prepare(af.workspace, draft.prepare_request().clone())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    let committed = invitations
+        .commit(af.workspace, draft.commit_request().unwrap().clone())
+        .await
+        .unwrap();
+    let code = draft.code(&committed).unwrap();
+    let code = admission::code::InvitationCodeText::parse(code).unwrap();
+    let joins = bf.state.join_service().unwrap();
+    let preview = tokio::time::timeout(
+        BOUND,
+        joins.preview(
+            bf.profile,
+            PreviewWorkspaceJoin {
+                expected_profile: bf.profile,
+                code: code.clone(),
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let WorkspaceJoinPreview::Ready {
+        consent,
+        member: Some(member),
+        blocker: None,
+        ..
+    } = preview
+    else {
+        match preview {
+            WorkspaceJoinPreview::Refused { reason } => panic!("preview refused: {reason:?}"),
+            WorkspaceJoinPreview::Ready { blocker, .. } => panic!("preview blocked: {blocker:?}"),
+        }
+    };
+    assert_eq!(consent.workspace, af.workspace);
+    assert!(
+        bf.state
+            .store
+            .lock()
+            .unwrap()
+            .workspaces()
+            .unwrap()
+            .iter()
+            .all(|workspace| workspace.id != af.workspace)
+    );
+    let operation = koru_store_core::ids::WorkspaceAdoptionId::new();
+    let _started = joins
+        .accept(
+            bf.profile,
+            operation,
+            AcceptWorkspaceJoin::Start {
+                expected_profile: bf.profile,
+                code,
+                consent,
+                confirmed_member: member.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let status = joins.status(bf.profile, operation).await.unwrap();
+            match &status.state {
+                WorkspaceJoinState::Pending { .. } => {
+                    tokio::time::sleep(Duration::from_millis(10)).await
+                }
+                WorkspaceJoinState::Complete { .. } => break status,
+                other => panic!("Join stopped before publication: {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(status.state, WorkspaceJoinState::Complete { workspace } if workspace == af.workspace)
+    );
+    let authority = bf.state.collaboration_authority().unwrap();
+    let mut store = bf.state.store.lock().unwrap();
+    let projection = store
+        .shared_governance_projection(af.workspace, authority.as_ref())
+        .unwrap();
+    assert_eq!(projection.active_role(bf.profile), Some(Role::Viewer));
+    assert_eq!(projection.profiles.get(&bf.profile), Some(&member));
+    let sharing = store
+        .local_client()
+        .local_sharing(af.workspace)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sharing.role, Role::Viewer);
+    assert!(!sharing.may_write);
+    let manifest = af.receipt().genesis.body.manifest;
+    assert!(
+        !store
+            .local_client()
+            .snapshot(af.workspace, manifest)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .local_client()
+            .create_document(
+                af.workspace,
+                "Forbidden Viewer write",
+                koru_core::explore::KIND_DOCUMENT,
+                None,
+                None,
+                at()
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .workspaces()
+            .unwrap()
+            .iter()
+            .any(|workspace| workspace.id == af.workspace && workspace.owner == bf.profile)
+    );
+    drop(store);
+    drop(authority);
+    // The same real provider's closed name ingress accepts exact replay only
+    // under the original member scope; neither a mutated fact nor another
+    // claimant/generation nor a reset transport can borrow that authority.
+    let authority = af.state.collaboration_authority().unwrap();
+    let host = af.state.workspace_admission().unwrap();
+    let mut source = af.state.store.lock().unwrap();
+    let (_, held) = source
+        .read_shared_governance_unit(af.workspace, authority.as_ref())
+        .unwrap();
+    let current = held.project(authority.as_ref()).unwrap();
+    let generation = current.members[&bf.profile].0;
+    let fact = held
+        .facts()
+        .unwrap()
+        .into_values()
+        .find(|fact| {
+            fact.body.actor.profile == bf.profile
+                && matches!(fact.body.action, Action::SetMemberProfile(_))
+        })
+        .unwrap();
+    let claimant = fact.body.actor.clone();
+    let (reader, _, token) = source
+        .prepare_bootstrap_source(
+            af.workspace,
+            &claimant,
+            generation,
+            &host,
+            authority.as_ref(),
+        )
+        .unwrap();
+    let before = held.version();
+    let mut wrong_actor = claimant.clone();
+    wrong_actor.device[0] ^= 1;
+    assert!(
+        source
+            .commit_bootstrap_member_profile(
+                &token,
+                &wrong_actor,
+                generation,
+                &fact,
+                &host,
+                authority.as_ref(),
+                &mut || Ok(())
+            )
+            .is_err()
+    );
+    assert!(
+        source
+            .commit_bootstrap_member_profile(
+                &token,
+                &claimant,
+                Generation::Initial,
+                &fact,
+                &host,
+                authority.as_ref(),
+                &mut || Ok(())
+            )
+            .is_err()
+    );
+    let mut wrong_workspace = fact.clone();
+    wrong_workspace.body.workspace = WorkspaceId::new();
+    assert!(
+        source
+            .commit_bootstrap_member_profile(
+                &token,
+                &claimant,
+                generation,
+                &wrong_workspace,
+                &host,
+                authority.as_ref(),
+                &mut || Ok(())
+            )
+            .is_err()
+    );
+    let principal = |endpoint| koru_network_edge::NetworkPrincipal::Collaborator {
+        collaborator: koru_network_edge::CollaboratorPrincipal {
+            endpoint_id: koru_device::ReplicationEndpointId::from_bytes(endpoint),
+        },
+    };
+    let (reset, _peer) = TransportSession::pair(
+        principal(bf.identity.endpoint),
+        principal(af.identity.endpoint),
+        koru_network_edge::collaborator::collaborator_protocol(),
+        1,
+    );
+    let control = reset.control();
+    control.reset(91);
+    assert!(
+        source
+            .commit_bootstrap_member_profile(
+                &token,
+                &claimant,
+                generation,
+                &fact,
+                &host,
+                authority.as_ref(),
+                &mut || control
+                    .check_current()
+                    .map_err(|_| Error::bare(Code::Forbidden))
+            )
+            .is_err()
+    );
+    source
+        .commit_bootstrap_member_profile(
+            &token,
+            &claimant,
+            generation,
+            &fact,
+            &host,
+            authority.as_ref(),
+            &mut || Ok(()),
+        )
+        .unwrap();
+    assert_eq!(
+        source
+            .read_shared_governance_unit(af.workspace, authority.as_ref())
+            .unwrap()
+            .1
+            .version(),
+        before
+    );
+    drop(reader);
+    drop(source);
+    drop(host);
+    drop(authority);
+    drop(joins);
+    drop(invitations);
+    b.stop().await;
+    a.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit isolated two-endpoint QUIC/bridge direct and local relay gate"]
 async fn invitation_network_direct_and_relay_preview_then_accept_commits_one_verified_result() {

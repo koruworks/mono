@@ -150,6 +150,9 @@ pub(in crate::daemon) async fn handle(
     deadline: tokio::time::Instant,
     lifetime: Arc<authority::Lifetime>,
 ) -> Option<WorkspaceId> {
+    if lifetime.bind_control(transport.control()).is_err() {
+        return None;
+    }
     struct Lifetime(Arc<authority::Lifetime>);
     impl Drop for Lifetime {
         fn drop(&mut self) {
@@ -157,9 +160,51 @@ pub(in crate::daemon) async fn handle(
         }
     }
     let _lifetime = Lifetime(lifetime.clone());
+    enum First {
+        Invitation(Message),
+        Bootstrap(protocol::bootstrap::Frame),
+    }
+    let first = tokio::time::timeout_at(deadline, async {
+        let bytes = Zeroizing::new(
+            transport
+                .recv_frame()
+                .await
+                .map_err(|_| refused())?
+                .ok_or_else(refused)?,
+        );
+        if bytes.get(1) == Some(&10) {
+            Ok::<_, Error>(First::Bootstrap(protocol::bootstrap::Frame::decode_for(
+                &bytes,
+                protocol::bootstrap::Direction::ToProvider,
+            )?))
+        } else {
+            Ok(First::Invitation(Message::decode(&bytes)?))
+        }
+    })
+    .await;
+    let first = match first {
+        Ok(Ok(first)) => first,
+        _ => return None,
+    };
+    let first = match first {
+        First::Bootstrap(first) => {
+            let result =
+                super::bootstrap::handle(state, transport, first, deadline, lifetime.clone()).await;
+            #[cfg(test)]
+            if let Err(error) = &result {
+                eprintln!("Bootstrap provider failed: {:?}", error.code());
+            }
+            let _ = result;
+            lifetime.cancel();
+            let held = lifetime.clone();
+            let _ = tokio::task::spawn_blocking(move || held.drain()).await;
+            return None;
+        }
+        First::Invitation(first) => first,
+    };
     let mut authenticated = Cancellation(None);
     let result = tokio::time::timeout_at(deadline, async {
-        match receive(&mut transport).await? {
+        match first {
             Message::PreviewRequest {
                 workspace,
                 instance,
@@ -183,12 +228,24 @@ pub(in crate::daemon) async fn handle(
                         send(&transport, Message::Refused(Refusal::Unavailable)).await?
                     }
                     Ok(offer) => {
+                        use koru_store_core::service::InvitationPreviewAvailability;
+                        let message = match offer.availability {
+                            InvitationPreviewAvailability::Available => {
+                                Message::PreviewSummary(offer.summary)
+                            }
+                            InvitationPreviewAvailability::Pending => {
+                                Message::Refused(Refusal::Pending)
+                            }
+                            InvitationPreviewAvailability::Consumed => {
+                                Message::Refused(Refusal::Consumed)
+                            }
+                        };
                         send_authorized(
                             state.clone(),
                             None,
                             offer.publication.ok_or_else(refused)?,
                             &transport,
-                            Message::PreviewSummary(offer.summary),
+                            message,
                             lifetime.clone(),
                         )
                         .await?
@@ -287,19 +344,89 @@ pub(in crate::daemon) async fn handle(
                 .await
                 .map_err(|_| refused())??;
                 authenticated.0 = Some(session.clone());
+                session.bind_transport(transport.control())?;
                 let resolution = claims::resolve(
                     &state,
                     admission.clone(),
                     client.clone(),
                     session.clone(),
-                    custodian,
+                    custodian.clone(),
                     coordinator,
                 )
                 .await?;
                 if let crate::daemon::admission::Resolution::Recorded(claim) = resolution {
                     let outcome = claim.outcome.ok_or_else(refused)?;
                     if outcome.terminal == koru_store_core::admission::Terminal::Closed {
-                        send(&transport, Message::ClosedResult(outcome)).await?;
+                        let scoped = claims::Client {
+                            client: client.clone(),
+                            session: session.clone(),
+                            admission: admission.clone(),
+                        };
+                        let probe = match scoped
+                            .resource(
+                                crate::daemon::workspace_admission::Command::Probe(workspace),
+                                session.actor.clone(),
+                            )
+                            .await?
+                        {
+                            crate::daemon::workspace_admission::Reply::Probe(probe) => probe,
+                            _ => return Err(refused()),
+                        };
+                        let check_state = state.clone();
+                        let check_session = session.clone();
+                        let (bytes, publication, header) = tokio::task::spawn_blocking(move || {
+                            let observed = probe.observe(&outcome)?;
+                            let bytes = observed.result_bytes().to_vec();
+                            let result =
+                                protocol::verify_closed(&check_session.request, &outcome, &bytes)?;
+                            if bytes.len() > protocol::MAX_RESULT {
+                                return Err(refused());
+                            }
+                            let host = check_state.workspace_admission().ok_or_else(refused)?;
+                            let authority =
+                                check_state.collaboration_authority().ok_or_else(refused)?;
+                            let publication = check_state
+                                .store
+                                .lock()
+                                .map_err(|_| refused())?
+                                .prepare_closed_admission_publication(
+                                    workspace,
+                                    &check_session.actor,
+                                    &result,
+                                    &host,
+                                    authority.as_ref(),
+                                )?;
+                            let header = Message::ClosedResult {
+                                outcome,
+                                total: bytes.len() as u32,
+                                chunks: bytes.len().div_ceil(protocol::CHUNK_BYTES) as u32,
+                                digest: *blake3::hash(&bytes).as_bytes(),
+                            };
+                            Ok::<_, Error>((bytes, Arc::new(publication), header))
+                        })
+                        .await
+                        .map_err(|_| refused())??;
+                        send_member(
+                            state.clone(),
+                            session.clone(),
+                            publication.clone(),
+                            &transport,
+                            header,
+                        )
+                        .await?;
+                        for (index, bytes) in bytes.chunks(protocol::CHUNK_BYTES).enumerate() {
+                            send_member(
+                                state.clone(),
+                                session.clone(),
+                                publication.clone(),
+                                &transport,
+                                Message::AdmittedChunk {
+                                    index: index as u32,
+                                    bytes: bytes.to_vec(),
+                                },
+                            )
+                            .await?;
+                        }
                     } else {
                         transport.admit().await.map_err(|_| refused())?;
                         let scoped = claims::Client {
@@ -371,6 +498,10 @@ pub(in crate::daemon) async fn handle(
         Ok::<(), Error>(())
     })
     .await;
+    #[cfg(test)]
+    if let Ok(Err(error)) = &result {
+        eprintln!("Invitation finite channel failed: {:?}", error.code());
+    }
     lifetime.cancel();
     let workspace =
         authenticated

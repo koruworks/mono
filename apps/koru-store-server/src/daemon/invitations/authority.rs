@@ -17,18 +17,44 @@ pub(in crate::daemon) struct ClaimSession {
     pub(in crate::daemon) actor: Actor,
     pub(in crate::daemon) reference: BindingReference,
     lifetime: Arc<Lifetime>,
+    transport: std::sync::OnceLock<koru_network_edge::SessionControl>,
+    #[cfg(test)]
+    fixture_transport: std::sync::OnceLock<(
+        koru_network_edge::TransportSession,
+        koru_network_edge::TransportSession,
+    )>,
 }
 /// One fence per actual transport, shared before and after explicit Accept.
 pub(in crate::daemon) struct Lifetime {
     active: AtomicBool,
     barrier: RwLock<()>,
+    control: std::sync::OnceLock<koru_network_edge::SessionControl>,
 }
 impl Lifetime {
     pub(in crate::daemon) fn new() -> Arc<Self> {
         Arc::new(Self {
             active: AtomicBool::new(true),
             barrier: RwLock::new(()),
+            control: std::sync::OnceLock::new(),
         })
+    }
+    /// Cancellation propagation for this exact transport, never authority.
+    /// OnceLock publishes without holding a user lock during control callbacks.
+    pub(in crate::daemon) fn bind_control(
+        &self,
+        control: koru_network_edge::SessionControl,
+    ) -> Result<()> {
+        if let Err(control) = self.control.set(control) {
+            control.cancel();
+            return Err(Error::bare(Code::Forbidden));
+        }
+        // Covers cancellation before/during publication of the control. The
+        // cancel side checks the published slot after withdrawing active.
+        if !self.active.load(Ordering::Acquire) {
+            self.control.get().expect("just installed").cancel();
+            return Err(Error::bare(Code::Forbidden));
+        }
+        Ok(())
     }
     pub(in crate::daemon) fn check(&self) -> Result<()> {
         if self.active.load(Ordering::Acquire) {
@@ -50,12 +76,18 @@ impl Lifetime {
     }
     pub(in crate::daemon) fn cancel(&self) {
         self.active.store(false, Ordering::Release);
+        if let Some(control) = self.control.get() {
+            control.cancel();
+        }
     }
     /// Blocking drain only, outside Store. Never calls any effect/Store/waiter.
     pub(in crate::daemon) fn drain(&self) {
         drop(self.barrier.write());
     }
 }
+
+#[cfg(test)]
+mod tests;
 impl ClaimSession {
     pub(super) fn lifetime(&self) -> Arc<Lifetime> {
         self.lifetime.clone()
@@ -92,16 +124,51 @@ impl ClaimSession {
             actor,
             reference,
             lifetime,
+            transport: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            fixture_transport: std::sync::OnceLock::new(),
         }))
     }
     pub(in crate::daemon) fn check(&self) -> Result<()> {
-        self.lifetime.check()
+        self.lifetime.check()?;
+        self.transport
+            .get()
+            .ok_or_else(|| Error::bare(Code::Forbidden))?
+            .check_current()
+            .map_err(|_| Error::bare(Code::Forbidden))?;
+        Ok(())
+    }
+    pub(in crate::daemon) fn bind_transport(
+        &self,
+        transport: koru_network_edge::SessionControl,
+    ) -> Result<()> {
+        self.transport
+            .set(transport)
+            .map_err(|_| Error::bare(Code::Forbidden))
+    }
+    #[cfg(test)]
+    pub(super) fn retain_fixture_transport(
+        &self,
+        pair: (
+            koru_network_edge::TransportSession,
+            koru_network_edge::TransportSession,
+        ),
+    ) -> Result<()> {
+        let control = pair.0.control();
+        self.bind_transport(control.clone())?;
+        self.lifetime.bind_control(control)?;
+        self.fixture_transport
+            .set(pair)
+            .map_err(|_| Error::bare(Code::Forbidden))
     }
     pub(in crate::daemon) fn with_current(
         &self,
         effect: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
-        self.lifetime.with_current(effect)
+        self.lifetime.with_current(&mut || {
+            self.check()?;
+            effect()
+        })
     }
     /// Call outside every Store turn, on a blocking task. The write side never
     /// invokes Store, network, signer or any callback; it only drains effects.

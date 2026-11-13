@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+
+fn index() -> Index {
+    let workspace = WorkspaceId::new();
+    let genesis = FactId([1; 32]);
+    let manifest = DocumentId::new();
+    let governance = DocumentId::new();
+    let descriptor = |resource, kind, format| ResourceDescriptor {
+        workspace,
+        resource,
+        kind,
+        format,
+        genesis,
+    };
+    let mut entries = vec![
+        Entry {
+            identity: Identity::Current { document: manifest },
+            descriptor: Some(descriptor(manifest, ResourceKind::Manifest, 3)),
+            application_kind: None,
+            position: Digest([2; 32]),
+        },
+        Entry {
+            identity: Identity::Current {
+                document: governance,
+            },
+            descriptor: Some(descriptor(governance, ResourceKind::Governance, 3)),
+            application_kind: None,
+            position: Digest([3; 32]),
+        },
+        Entry {
+            identity: Identity::BlobAuthority,
+            descriptor: None,
+            application_kind: None,
+            position: Digest([4; 32]),
+        },
+    ];
+    entries.sort_by(|a, b| a.identity.cmp(&b.identity));
+    Index {
+        workspace,
+        genesis,
+        manifest,
+        governance,
+        entries,
+    }
+}
+fn header(index: &VerifiedIndex, bytes: &[u8]) -> ResourceHeader {
+    ResourceHeader {
+        cut: index.digest(),
+        ordinal: 0,
+        length: bytes.len() as u64,
+        digest: Digest(*blake3::hash(bytes).as_bytes()),
+    }
+}
+
+#[test]
+fn duplicate_cross_workspace_history_and_missing_authority_are_refused() {
+    let index = index();
+    index.validate().unwrap();
+    let mut changed = index.clone();
+    changed.entries.insert(0, changed.entries[0].clone());
+    assert!(changed.validate().is_err());
+    let mut changed = index.clone();
+    changed.entries[0].descriptor.as_mut().unwrap().workspace = WorkspaceId::new();
+    assert!(changed.validate().is_err());
+    let mut changed = index.clone();
+    changed
+        .entries
+        .retain(|entry| entry.identity != Identity::BlobAuthority);
+    assert!(changed.validate().is_err());
+    let mut changed = index.clone();
+    changed.entries.push(Entry {
+        identity: Identity::HistoryMarker {
+            document: index.manifest,
+            entry: HistoryEntryId::new(),
+        },
+        descriptor: changed
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.identity
+                    == Identity::Current {
+                        document: index.manifest,
+                    }
+            })
+            .unwrap()
+            .descriptor
+            .clone(),
+        application_kind: None,
+        position: Digest([5; 32]),
+    });
+    changed.entries.sort_by(|a, b| a.identity.cmp(&b.identity));
+    assert!(
+        changed.validate().is_err(),
+        "history cannot smuggle arbitrary metadata as a content resource"
+    );
+}
+
+#[test]
+fn ranges_are_cut_resource_and_offset_bound_before_sink_and_completion() {
+    let index = index().verify().unwrap();
+    let bytes = b"complete resource";
+    let header = header(&index, bytes);
+    let mut receiving = Receiving::start(&index, header.clone()).unwrap();
+    let mut held = Vec::new();
+    for (cut, ordinal, offset, input) in [
+        (Digest([9; 32]), 0, 0, &bytes[..4]),
+        (header.cut, 1, 0, &bytes[..4]),
+        (header.cut, 0, 1, &bytes[..4]),
+        (header.cut, 0, 0, &bytes[..5]),
+    ] {
+        assert!(
+            receiving
+                .chunk(cut, ordinal, offset, input, 4, |_| panic!(
+                    "invalid range must not reach storage"
+                ))
+                .is_err()
+        );
+    }
+    for (part, chunk) in bytes.chunks(4).enumerate() {
+        receiving
+            .chunk(header.cut, 0, (part * 4) as u64, chunk, 4, |chunk| {
+                held.extend_from_slice(chunk);
+                Ok(())
+            })
+            .unwrap();
+    }
+    let complete = receiving.finish().unwrap();
+    assert_eq!(complete.header(), &header);
+    assert_eq!(held, bytes);
+    let incomplete = Receiving::start(&index, header).unwrap();
+    assert!(incomplete.finish().is_err());
+}
+
+#[test]
+fn failed_media_write_poisoned_resource_and_hash_mismatch_cannot_complete() {
+    let index = index().verify().unwrap();
+    let bytes = b"abcd";
+    let header = header(&index, bytes);
+    let mut receiving = Receiving::start(&index, header.clone()).unwrap();
+    assert!(
+        receiving
+            .chunk(header.cut, 0, 0, bytes, 4, |_| Err(Error::bare(
+                Code::StorageFailed
+            )))
+            .is_err()
+    );
+    assert!(
+        receiving
+            .chunk(header.cut, 0, 0, bytes, 4, |_| panic!(
+                "poisoned sink must not be retried"
+            ))
+            .is_err()
+    );
+    assert!(receiving.finish().is_err());
+    let mut receiving = Receiving::start(&index, header.clone()).unwrap();
+    receiving
+        .chunk(header.cut, 0, 0, b"abce", 4, |_| Ok(()))
+        .unwrap();
+    assert!(receiving.finish().is_err());
+    let large = ResourceHeader {
+        length: crate::ports::BLOB_UPLOAD_BODY_LIMIT + 1,
+        ..header
+    };
+    large.check(&index).unwrap(); // The blob limit is not a whole-document cap.
+}

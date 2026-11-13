@@ -427,6 +427,17 @@ pub struct SessionControl {
 }
 
 impl SessionControl {
+    /// Read-only cancellation/reset observation for a bounded local final
+    /// effect. This is transport liveness, never member/binding authority.
+    pub fn check_current(&self) -> Result<(), EdgeError> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(EdgeError::Cancelled);
+        }
+        match self.terminal.lock().map_err(|_| EdgeError::Closed)?.clone() {
+            Some(error) => Err(edge_error(error)),
+            None => Ok(()),
+        }
+    }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
         *self.terminal.lock().expect("terminal state") = Some(TerminalError::Cancelled);

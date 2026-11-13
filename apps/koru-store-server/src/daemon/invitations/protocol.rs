@@ -5,8 +5,12 @@
 //! later governance/content protocols must allocate other tags.
 //!
 //! 1 PreviewRequest; 2 PreviewSummary; 3 BeginClaim; 4 Challenge;
-//! 5 ClaimProof; 6 Refusal; 7 AdmittedHeader; 8 AdmittedChunk; 9 ClosedResult.
+//! 5 ClaimProof; 6 Refusal; 7 AdmittedHeader; 8 ResultChunk;
+//! 9 ClosedResult header (u16 canonical Outcome length/body, u32 total/chunks,
+//! digest32), followed by tag8 chunks containing only exact WorkspaceResult.
 //! No governance/member list/reference map is sent before explicit Accept.
+//! Bootstrap uses10 Begin,11 Challenge,12 Proof,13 IndexPage,14 ResourceHeader,
+//! 15 ResourceChunk,16 Complete;17 is closed own-name Submit1/Committed2.
 use koru_store_core::admission::code::InvitationSecret;
 use koru_store_core::admission::{Digest, Outcome, Request};
 use koru_store_core::collaboration::{Disclosure, FactId, Role};
@@ -16,6 +20,7 @@ use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 pub(in crate::daemon) mod admitted;
+pub(in crate::daemon) mod bootstrap;
 
 pub const VERSION: u8 = 1;
 pub const MAX_FRAME: usize = koru_network_edge::collaborator::MAX_FRAME_BYTES;
@@ -45,6 +50,23 @@ pub struct Summary {
     pub genesis: FactId,
 }
 impl Summary {
+    pub(in crate::daemon) fn consent(&self) -> Result<koru_store_core::adoption::Consent> {
+        self.validate()?;
+        let consent = koru_store_core::adoption::Consent {
+            workspace: self.workspace,
+            genesis: self.genesis,
+            instance: self.instance,
+            policy: self.policy,
+            policy_digest: self.policy_digest,
+            inviter: self.inviter,
+            role: self.role,
+            mode: self.mode,
+            disclosure: self.disclosure,
+            expires_at_ms: self.expires_at_ms,
+        };
+        consent.validate()?;
+        Ok(consent)
+    }
     fn validate(&self) -> Result<()> {
         koru_store_core::collaboration::Appearance {
             name: self.workspace_name.clone(),
@@ -144,7 +166,12 @@ pub enum Message {
         index: u32,
         bytes: Vec<u8>,
     },
-    ClosedResult(Outcome),
+    ClosedResult {
+        outcome: Outcome,
+        total: u32,
+        chunks: u32,
+        digest: [u8; 32],
+    },
 }
 fn invalid() -> Error {
     Error::bare(Code::InvalidRequest)
@@ -224,13 +251,25 @@ impl Message {
                 out.extend_from_slice(&index.to_be_bytes());
                 out.extend(bytes);
             }
-            Self::ClosedResult(outcome) => {
+            Self::ClosedResult {
+                outcome,
+                total,
+                chunks,
+                digest,
+            } => {
                 outcome.validate()?;
+                validate_header(*total, *chunks)?;
                 if outcome.terminal != koru_store_core::admission::Terminal::Closed {
                     return Err(invalid());
                 }
                 out.push(9);
-                out.extend(serde_json::to_vec(outcome).map_err(|_| invalid())?);
+                let encoded = serde_json::to_vec(outcome).map_err(|_| invalid())?;
+                let length = u16::try_from(encoded.len()).map_err(|_| invalid())?;
+                out.extend_from_slice(&length.to_be_bytes());
+                out.extend(encoded);
+                out.extend_from_slice(&total.to_be_bytes());
+                out.extend_from_slice(&chunks.to_be_bytes());
+                out.extend_from_slice(digest);
             }
         }
         if out.len() > MAX_FRAME {
@@ -307,10 +346,19 @@ impl Message {
                 Self::AdmittedChunk { index, bytes }
             }
             9 => {
-                let outcome: Outcome = serde_json::from_slice(r.0).map_err(|_| invalid())?;
+                let length = u16::from_be_bytes(r.array()?) as usize;
+                let outcome: Outcome =
+                    serde_json::from_slice(r.take(length)?).map_err(|_| invalid())?;
                 outcome.validate()?;
-                r.0 = &[];
-                Self::ClosedResult(outcome)
+                let total = u32::from_be_bytes(r.array()?);
+                let chunks = u32::from_be_bytes(r.array()?);
+                validate_header(total, chunks)?;
+                Self::ClosedResult {
+                    outcome,
+                    total,
+                    chunks,
+                    digest: r.array()?,
+                }
             }
             _ => return Err(invalid()),
         };
@@ -328,6 +376,98 @@ fn validate_header(total: u32, chunks: u32) -> Result<()> {
         return Err(invalid());
     }
     Ok(())
+}
+
+/// Terminal labels are insufficient evidence for releasing an uncertain local
+/// operation. Only the exact canonical resource result for its retained Request
+/// may close it. The caller separately authenticates the provider connection.
+pub(in crate::daemon) fn verify_closed_bytes(
+    request: &Request,
+    bytes: &[u8],
+) -> Result<koru_store_core::admission::workspace::WorkspaceResult> {
+    if bytes.len() > MAX_RESULT {
+        return Err(invalid());
+    }
+    let result = koru_store_core::admission::workspace::WorkspaceResult::decode(bytes)?;
+    if result.request != *request
+        || result.terminal() != koru_store_core::admission::Terminal::Closed
+        || Digest(result.policy.0) != request.invitation.policy
+    {
+        return Err(invalid());
+    }
+    use koru_store_core::admission::workspace::{Closure, Decision};
+    match result.decision {
+        Decision::Closed {
+            reason: Closure::Expired,
+            membership: None,
+        } if result.decided_at_ms >= request.invitation.expires_at_ms => {}
+        Decision::Closed {
+            reason: Closure::Cancelled,
+            membership: None,
+        } => {}
+        Decision::Closed {
+            reason: Closure::AlreadyMember,
+            membership: Some(_),
+        } if result.decided_at_ms < request.invitation.expires_at_ms => {}
+        _ => return Err(invalid()),
+    }
+    Ok(result)
+}
+
+pub(in crate::daemon) fn verify_closed(
+    request: &Request,
+    outcome: &Outcome,
+    bytes: &[u8],
+) -> Result<koru_store_core::admission::workspace::WorkspaceResult> {
+    let result = verify_closed_bytes(request, bytes)?;
+    if result.outcome()? != *outcome {
+        return Err(invalid());
+    }
+    Ok(result)
+}
+
+/// Receiver for one authenticated provider's terminal response. Its header must
+/// bind the locally retained Request before any chunk is accepted. No caller
+/// receives closure evidence until the complete canonical payload agrees.
+pub(in crate::daemon) struct ClosedBuffer {
+    request: Request,
+    outcome: Outcome,
+    transfer: ResultBuffer,
+}
+impl ClosedBuffer {
+    pub(in crate::daemon) fn new(request: &Request, header: Message) -> Result<Self> {
+        let Message::ClosedResult {
+            outcome,
+            total,
+            chunks,
+            digest,
+        } = header
+        else {
+            return Err(invalid());
+        };
+        if outcome.request != *request
+            || outcome.terminal != koru_store_core::admission::Terminal::Closed
+            || outcome.result_digest.0 != digest
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            request: request.clone(),
+            outcome,
+            transfer: ResultBuffer::new(total, chunks, digest)?,
+        })
+    }
+    pub(in crate::daemon) fn push(&mut self, message: Message) -> Result<()> {
+        let Message::AdmittedChunk { index, bytes } = message else {
+            return Err(invalid());
+        };
+        self.transfer.push(index, &bytes)
+    }
+    pub(in crate::daemon) fn finish(self) -> Result<Vec<u8>> {
+        let bytes = self.transfer.finish()?;
+        verify_closed(&self.request, &self.outcome, &bytes)?;
+        Ok(bytes)
+    }
 }
 
 /// No partial result escapes: strictly ordered, exact lengths, one bounded

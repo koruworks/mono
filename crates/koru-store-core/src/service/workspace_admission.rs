@@ -15,6 +15,14 @@ use crate::admission::{self, Change, Coordinator, Digest, Outcome, Request, Stat
 use crate::collaboration::*;
 use crate::profile_units::binding::BindingReference;
 
+/// Secret-authorized one-off slot observation, never claimant metadata.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InvitationPreviewAvailability {
+    Available,
+    Pending,
+    Consumed,
+}
+
 /// **The check the network slice owes, and where it goes.** A claim that
 /// arrives over a network names the claimant's binding reference, and the
 /// device that admits the claimant pins it. Before
@@ -217,7 +225,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         expected: &loro::VersionVector,
         host: &Host,
         authority: &dyn Authority,
-    ) -> Result<super::GovernancePublication> {
+    ) -> Result<(super::GovernancePublication, InvitationPreviewAvailability)> {
         let custodian = self.workspace_admission_custodian(workspace, host)?;
         let (receipt, held) = self.read_shared_governance_unit(workspace, authority)?;
         if held.version() != *expected {
@@ -236,7 +244,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         {
             return Err(admission::refused());
         }
-        let token = self.governance_publication(
+        let mut token = self.governance_publication(
             workspace,
             &receipt,
             &held,
@@ -248,7 +256,37 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         {
             return Err(admission::refused());
         }
-        Ok(token)
+        let availability = if issued.policy.mode == admission::Mode::OneOff {
+            let key = admission::ClaimKey {
+                target: admission::Target::Workspace(workspace),
+                invitation: instance,
+                slot: admission::Slot::OneOff,
+            };
+            let observed = self.catalog.admission_read(&key)?;
+            let availability = if let Some(claim) = &observed {
+                if claim.origin.profile != claim.request.claimant
+                    || !request_matches(&claim.request, workspace, issued.fact, &issued.policy)?
+                {
+                    return Err(admission::refused());
+                }
+                if let Some(outcome) = &claim.outcome {
+                    outcome.validate()?;
+                    if outcome.request != claim.request {
+                        return Err(admission::refused());
+                    }
+                    InvitationPreviewAvailability::Consumed
+                } else {
+                    InvitationPreviewAvailability::Pending
+                }
+            } else {
+                InvitationPreviewAvailability::Available
+            };
+            token.preview_slot = Some((key, observed));
+            availability
+        } else {
+            InvitationPreviewAvailability::Available
+        };
+        Ok((token, availability))
     }
 
     /// Local Issue/Cancel fence, used before signing and again immediately

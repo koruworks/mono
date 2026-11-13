@@ -44,7 +44,7 @@ pub(in crate::daemon) fn encode(
 
 /// Constraints held by the local Join attempt, never caller-provided authority.
 pub(in crate::daemon) struct Expected<'a> {
-    pub accepted: &'a Summary,
+    pub accepted: &'a koru_store_core::adoption::Consent,
     pub request: &'a Request,
     pub actor: &'a Actor,
     pub claimant_endpoint: &'a [u8; 32],
@@ -83,6 +83,7 @@ pub(in crate::daemon) fn decode(
     expected: Expected<'_>,
     authority: &dyn Authority,
 ) -> Result<Verified> {
+    crate::daemon::invitations::join::require_internal_foreign_governance()?;
     expected.accepted.validate()?;
     if bytes.len() > MAX_RESULT {
         return Err(Error::bare(Code::PayloadTooLarge));

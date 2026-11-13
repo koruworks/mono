@@ -78,6 +78,7 @@ fn reserved() -> Job {
     let job = Job {
         format: 1,
         revision: 3,
+        member_name: None,
         intent: Intent {
             id: WorkspaceAdoptionId::new(),
             scope: UserScopeId::new(),
@@ -157,10 +158,9 @@ fn native_owned_stage_lease_restart_and_no_replace_promotion() {
     };
     ready.validate().unwrap();
     let mut promotion = stage.close().unwrap();
-    assert_eq!(
-        backend.allocate_adoption(&ready).err().unwrap().code(),
-        koru_store_core::Code::IdempotencyConflict,
-        "Ready storage cannot reopen for mutation"
+    assert!(
+        backend.allocate_adoption(&ready).is_err(),
+        "pending-name Ready recovery cannot overlap its held promotion lease"
     );
     let destination = backend.workspace_dir(receipt.workspace);
     std::fs::create_dir(&destination).unwrap();
