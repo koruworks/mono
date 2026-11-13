@@ -593,6 +593,29 @@ impl Fixture {
         version
     }
 
+    fn store_system(&self) -> Option<(DocumentId, koru_core::system::SystemDoc)> {
+        let id = self
+            .store_manifest(self.shared)
+            .entries()
+            .into_iter()
+            .find(|entry| entry.kind == koru_core::explore::KIND_SYSTEM)?
+            .id;
+        let acting = self.members.1.lock().unwrap().take();
+        let bytes = self
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(self.shared, id)
+            .unwrap();
+        *self.members.1.lock().unwrap() = acting;
+        Some((
+            id,
+            koru_core::system::SystemDoc::from_snapshot(&bytes).unwrap(),
+        ))
+    }
+
     fn manifest_id(&self, workspace: WorkspaceId) -> DocumentId {
         let acting = self.members.1.lock().unwrap().take();
         let id = self
@@ -1806,7 +1829,10 @@ fn a_viewer_cannot_change_the_workspace_system_document() {
     assert!(made.is_some());
     wait_for("the owner's list to settle", || {
         owner.tick();
-        owner.owed() == 0 && owner.lists_snapshot().len() == 1
+        owner.owed() == 0
+            && owner.lists_snapshot().len() == 1
+            && f.store_system()
+                .is_some_and(|(_, doc)| doc.lists().iter().any(|list| list.name == "Owner list"))
     });
     drop(owner);
     assert_no_outbox(&f.root(), f.shared);
@@ -1838,6 +1864,174 @@ fn a_viewer_cannot_change_the_workspace_system_document() {
 }
 
 // ------------------------------------------------- lenient reading (D)
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "isolated native System branch preservation and reopen proof"]
+fn a_native_system_branch_is_preserved_after_refusal_without_rebasing_on_regrant() {
+    let f = Fixture::new();
+    let mut owner = f.open_native(f.shared).unwrap();
+    assert!(owner.create_list("accepted list", None).is_some());
+    wait_for("the original System candidate seed to reach Store", || {
+        owner.tick();
+        f.store_system()
+            .is_some_and(|(_, doc)| doc.lists().iter().any(|list| list.name == "accepted list"))
+    });
+    let system_id = f.store_system().unwrap().0;
+    drop(owner);
+    let (editor, grant) = f.member(Role::Editor);
+    f.act_as(editor);
+    let mut window = f.open_native(f.shared).unwrap();
+    wait_for("the Editor's accepted System replica", || {
+        window.tick();
+        window
+            .lists_snapshot()
+            .iter()
+            .any(|list| list.name == "accepted list")
+    });
+    let removal = f.sign(
+        &[grant],
+        Action::Remove {
+            target: editor,
+            expected: Expected {
+                generation: Generation::Granted(grant),
+                predecessor: Some(grant),
+            },
+        },
+    );
+    let removed = removal.id().unwrap();
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .apply_governance_fact(&removal, f.keys.as_ref(), at())
+        .unwrap();
+    assert!(window.create_tag("refused System work").is_some());
+    window.save();
+    wait_for("durable refused System work", || {
+        window.tick();
+        window.save();
+        matches!(window.shared().unwrap().state, SharedState::Refused { .. })
+            && !window.is_preserving()
+            && window.unconfirmed().not_buffered.is_none()
+    });
+    let directory = koru_workspace::store::revisions::shared::document_dir(
+        Some(&f.root()),
+        f.shared,
+        system_id,
+    )
+    .unwrap();
+    let mut originals = Vec::new();
+    for branch in std::fs::read_dir(&directory).unwrap() {
+        let path = branch.unwrap().path();
+        if !path.is_dir() {
+            continue;
+        }
+        let found = koru_workspace::store::revisions::discover_records::<
+            koru_workspace::store::revisions::shared::Record,
+        >(&koru_workspace::store::revisions::DiskFs, &path)
+        .unwrap();
+        for revision in found.complete {
+            if !revision.record.registration.observed_held {
+                continue;
+            }
+            let payload = revision.dir.join(koru_workspace::store::revisions::UPDATES);
+            let bytes = std::fs::read(&payload).unwrap();
+            let doc = koru_core::system::SystemDoc::from_snapshot(&bytes).unwrap();
+            if doc
+                .tags()
+                .iter()
+                .any(|tag| tag.name == "refused System work")
+            {
+                assert_eq!(
+                    revision
+                        .record
+                        .registration
+                        .basis
+                        .as_ref()
+                        .unwrap()
+                        .membership
+                        .generation,
+                    Generation::Granted(grant)
+                );
+                originals.push((
+                    revision.record_path.clone(),
+                    std::fs::read(&revision.record_path).unwrap(),
+                ));
+                originals.push((payload, bytes));
+            }
+        }
+    }
+    assert!(
+        !originals.is_empty(),
+        "the exact refused System source was not retained"
+    );
+    let regrant = f.sign(
+        &[removed],
+        Action::Grant {
+            target: editor,
+            expected: Some(Expected {
+                generation: Generation::Granted(grant),
+                predecessor: Some(removed),
+            }),
+            role: Role::Editor,
+            pin: Some(reference(editor, [2; 16]).id().unwrap()),
+        },
+    );
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .apply_governance_grant(&regrant, &reference(editor, [2; 16]), f.keys.as_ref(), at())
+        .unwrap();
+    wait_for("a fresh accepted System replica after regrant", || {
+        window.tick();
+        window.shared().unwrap().state == SharedState::Writable
+            && window
+                .lists_snapshot()
+                .iter()
+                .any(|list| list.name == "accepted list")
+            && !window
+                .tags_snapshot()
+                .iter()
+                .any(|tag| tag.name == "refused System work")
+    });
+    assert!(window.create_tag("accepted after regrant").is_some());
+    wait_for("the new authorized System edit", || {
+        window.tick();
+        f.store_system().is_some_and(|(_, doc)| {
+            doc.tags()
+                .iter()
+                .any(|tag| tag.name == "accepted after regrant")
+        })
+    });
+    drop(window);
+    let mut reopened = f.open_native(f.shared).unwrap();
+    wait_for("the reopened accepted System document", || {
+        reopened.tick();
+        reopened
+            .tags_snapshot()
+            .iter()
+            .any(|tag| tag.name == "accepted after regrant")
+    });
+    assert!(
+        !reopened
+            .tags_snapshot()
+            .iter()
+            .any(|tag| tag.name == "refused System work")
+    );
+    assert!(
+        !f.store_system()
+            .unwrap()
+            .1
+            .tags()
+            .iter()
+            .any(|tag| tag.name == "refused System work")
+    );
+    for (path, bytes) in originals {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+}
 
 /// A newer Store stating a role or a statement this build cannot read does
 /// not make the manifest answer unreadable: the workspace reads as shared

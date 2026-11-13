@@ -114,6 +114,149 @@ fn finish(session: &mut SystemSession) {
     }
 }
 
+fn accepted_shared_system(workspace: koru_store_core::ids::WorkspaceId, name: &str) -> LiveSystem {
+    use koru_store_core::collaboration::{Actor, BindingEvidenceId, Expected, FactId, Generation};
+    use koru_store_core::local_pending::{
+        LocalPendingBranchState, LocalPendingStatus, LocalPublicationBasisV1,
+    };
+    let id = DocumentId::new();
+    let (mut session, link) =
+        store::StoreSession::for_system_test(workspace, explore::store_document(id));
+    let basis = LocalPublicationBasisV1 {
+        workspace,
+        genesis: FactId([7; 32]),
+        actor: Actor {
+            profile: koru_store_core::ProfileId::new(),
+            device: [3; 16],
+            binding: BindingEvidenceId([4; 32]),
+        },
+        membership: Expected {
+            generation: Generation::Initial,
+            predecessor: None,
+        },
+    };
+    session.configure_shared(Some(&basis), true);
+    session.inject_pending_handshake_reply(koru_api_client::LocalPendingProbeReply {
+        sharing: None,
+        refusal: None,
+        branches: vec![LocalPendingBranchState {
+            branch_id: session.pending_registration().unwrap().branch_id,
+            status: LocalPendingStatus::Pending,
+        }],
+    });
+    let mut doc = doc_with(name);
+    let batch = session.publish(&doc).unwrap().unwrap();
+    link.acks(batch, loro_protocol::UpdateStatusCode::Ok);
+    session.drain(&mut doc).unwrap();
+    assert!(session.accepted(&doc));
+    LiveSystem { id, doc, session }
+}
+
+fn finish_convergence(session: &mut SystemSession) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut changed = false;
+    while session.convergence.is_some() {
+        changed |= session.poll_convergence();
+        assert!(
+            Instant::now() < deadline,
+            "convergence worker did not finish"
+        );
+        std::thread::yield_now();
+    }
+    changed
+}
+
+#[test]
+fn a_hold_after_convergence_starts_prevents_its_result_from_rebasing_the_source() {
+    let mut session = SystemSession::with_store(Arc::new(FakeStore::new([])));
+    let workspace = koru_store_core::ids::WorkspaceId::new();
+    session.active = Some(accepted_shared_system(workspace, "canonical"));
+    session
+        .losers
+        .push(accepted_shared_system(workspace, "old branch"));
+    session.start_convergence();
+    assert!(session.convergence.is_some());
+    session.losers[0].session.observe_denied();
+    assert!(!finish_convergence(&mut session));
+    assert_eq!(names(&session), vec!["canonical"]);
+    assert_eq!(session.losers[0].doc.tags()[0].name, "old branch");
+}
+
+#[test]
+fn edits_during_convergence_are_retained_and_the_worker_retries_the_current_frontier() {
+    let mut session = SystemSession::with_store(Arc::new(FakeStore::new([])));
+    let workspace = koru_store_core::ids::WorkspaceId::new();
+    session.active = Some(accepted_shared_system(workspace, "canonical"));
+    session
+        .losers
+        .push(accepted_shared_system(workspace, "accepted source"));
+    session.start_convergence();
+    session
+        .active
+        .as_mut()
+        .unwrap()
+        .doc
+        .create_tag("while worker runs", None, 2)
+        .unwrap();
+    assert!(!finish_convergence(&mut session));
+    assert_eq!(names(&session), vec!["canonical", "while worker runs"]);
+    session.start_convergence();
+    assert!(finish_convergence(&mut session));
+    assert_eq!(
+        names(&session),
+        vec!["accepted source", "canonical", "while worker runs"]
+    );
+    assert_eq!(
+        session.losers.len(),
+        1,
+        "accepted source ownership was discarded"
+    );
+}
+
+#[test]
+fn an_unprovenanced_shared_loser_is_retained_without_canonical_absorption() {
+    struct SharedStore(Arc<FakeStore>);
+    impl SystemStore for SharedStore {
+        fn list(&self) -> Result<Vec<DocumentId>, String> {
+            self.0.list()
+        }
+        fn create(&self) -> Result<DocumentId, String> {
+            self.0.create()
+        }
+        fn join(&self, id: DocumentId) -> Result<(store::StoreSession, Vec<u8>), String> {
+            let (mut session, bytes) = self.0.join(id)?;
+            session.configure_shared(None, false);
+            Ok((session, bytes))
+        }
+    }
+    let mut ids = [DocumentId::new(), DocumentId::new()];
+    ids.sort_unstable();
+    let backing = Arc::new(FakeStore::new([
+        (ids[0], doc_with("accepted canonical")),
+        (ids[1], doc_with("held original branch")),
+    ]));
+    let mut session = SystemSession::with_store(Arc::new(SharedStore(backing.clone())));
+    session.reconcile(ids.to_vec(), false);
+    finish(&mut session);
+    assert_eq!(names(&session), vec!["accepted canonical"]);
+    assert_eq!(session.losers.len(), 1);
+    let loser = &mut session.losers[0];
+    // A Held source cannot be copied under the canonical document's branch.
+    loser.session.observe_denied();
+    let original = loser.session.pending_registration().unwrap();
+    assert!(original.observed_held);
+    session.tick();
+    assert!(session.convergence.is_none());
+    assert_eq!(names(&session), vec!["accepted canonical"]);
+    assert_eq!(session.losers[0].doc.tags()[0].name, "held original branch");
+    assert_eq!(
+        session.losers[0].session.pending_registration().unwrap(),
+        original
+    );
+    assert!(backing.link(ids[0]).sent().is_empty());
+    assert!(backing.link(ids[1]).sent().is_empty());
+}
+
 #[test]
 fn the_lowest_listed_id_is_canonical_and_losers_stay_live() {
     let mut ids: Vec<_> = (0..2).map(|_| DocumentId::new()).collect();
