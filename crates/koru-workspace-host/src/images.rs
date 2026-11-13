@@ -235,6 +235,14 @@ impl ImageLoader {
                 }
                 false
             }
+            // **Not a miss: a closed feature.** Blobs are closed in a shared
+            // workspace, and the Store answers that identically on every
+            // retry, so remembering the address would re-ask every few seconds
+            // for as long as the workspace stays open. The placeholder stays.
+            Err(error) if error.code() == Code::SharedWorkspaceUnsupported => {
+                self.retry.remove(&key);
+                false
+            }
             Err(error) => {
                 // The Store's hydration request can fail before a peer is
                 // connected. Remember this one address so a reconnect retries

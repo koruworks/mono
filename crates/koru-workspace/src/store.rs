@@ -234,6 +234,35 @@ pub struct StoreSession {
     /// Whether the replay said anything out loud, so the confirmation that
     /// follows it only speaks if there was something to confirm.
     replay_reported: bool,
+    /// What the Store stated about sharing when this manifest session joined
+    /// (`Client::manifest_ref`). `None` for a private workspace and for every
+    /// document session.
+    stated: Option<koru_api_client::SharedStanding>,
+    /// **This replica may not send.** Set by the workspace for a session of
+    /// a shared workspace whose member may not write there now: nothing is
+    /// published, nothing is buffered to disk, and no buffer is replayed into
+    /// it, so no work it cannot send is queued anywhere. Never set for a
+    /// private workspace's session.
+    read_only: bool,
+    /// Whether this replica held local work the Store had not confirmed at
+    /// the moment it was held ([`hold`](Self::hold)): work that will now not
+    /// be sent, which is what [`owes`](Self::owes) reports for a held session
+    /// until the workspace restores the Store's copy ([`release_stranded`]).
+    ///
+    /// [`release_stranded`]: Self::release_stranded
+    stranded: bool,
+    /// **Send nothing yet**: the workspace this room belongs to has not been
+    /// asked about (a document opened in place from another workspace), so
+    /// whether this member may write there is not known. The replica edits
+    /// and buffers as usual; publishing waits for the answer, which arrives
+    /// off the event loop in about one request's time.
+    deferred: bool,
+    /// The Store refused an update for want of permission (`PermissionDenied`:
+    /// not a member, no longer a member, not a writer, a document too new).
+    /// The session stops at once instead of resending. What follows is the
+    /// workspace's to decide: a private session keeps its work owed and
+    /// buffered, a shared one asks the Store what this member may do.
+    refused: Option<String>,
 }
 
 /// Where a session buffers, if it buffers at all.
@@ -355,6 +384,11 @@ impl StoreSession {
             replayed: Vec::new(),
             replayed_covered: None,
             replay_reported: false,
+            stated: None,
+            read_only: false,
+            stranded: false,
+            deferred: false,
+            refused: None,
         }
     }
 
@@ -415,17 +449,117 @@ impl StoreSession {
             Some(root) => Client::open_at(segment, root),
             None => Client::open(segment),
         }?;
-        let document = client.manifest(workspace)?;
+        // The route that names the manifest is also where the Store states
+        // whether the workspace is shared, and what this member may do there.
+        let reference = client.manifest_ref(workspace)?;
+        let document = reference.document;
         let snapshot = client.snapshot(workspace, document)?;
 
         let link = Arc::new(ThreadLink::open(segment, root)?);
         let room = manifest_room(workspace);
         link.join(&room, &loro::VersionVector::new())?;
 
-        Ok((
-            Self::over(link, client, workspace, document, room).buffering_into(root),
-            snapshot,
-        ))
+        let mut session = Self::over(link, client, workspace, document, room).buffering_into(root);
+        session.stated = reference.sharing;
+        Ok((session, snapshot))
+    }
+
+    /// What the Store stated about sharing when this manifest session joined:
+    /// the identity a replica of the shared manifest is to accept, and this
+    /// member's role and write permission. `None` for a private workspace.
+    pub fn stated_sharing(&self) -> Option<&koru_api_client::SharedStanding> {
+        self.stated.as_ref()
+    }
+
+    /// Hold a replica that has nothing of its own yet — a session joined in
+    /// a shared workspace this member may not write. Publish nothing, buffer
+    /// nothing, replay nothing.
+    pub fn set_read_only(&mut self) {
+        self.read_only = true;
+        self.inflight.clear();
+    }
+
+    /// Hold a replica that may already have local work: as
+    /// [`set_read_only`](Self::set_read_only), and remember whether the Store
+    /// had confirmed everything `doc` holds. Asked before holding, because a
+    /// held session owes nothing by the ordinary rule.
+    pub fn hold<T: Synced + ?Sized>(&mut self, doc: &T) {
+        if !self.read_only {
+            self.stranded = self.owes(doc);
+        }
+        self.read_only = true;
+        // Whatever is in flight is no longer resent; a room that refused it
+        // with a room error rather than an acknowledgement (the manifest room,
+        // for a removed member) would otherwise count it unconfirmed for ever.
+        self.inflight.clear();
+    }
+
+    /// Lift a hold, when the Store states this member may write again. The
+    /// next publish re-exports everything since the last confirmed version.
+    pub fn release(&mut self) {
+        self.read_only = false;
+        self.stranded = false;
+        self.sent = self.acked.clone();
+    }
+
+    /// The replica now equals the Store's copy again: nothing is stranded.
+    pub fn release_stranded(&mut self) {
+        self.stranded = false;
+    }
+
+    /// Whether this held replica has local work the Store never confirmed.
+    pub fn is_stranded(&self) -> bool {
+        self.read_only && self.stranded
+    }
+
+    /// Start a stopped session again: forget why it stopped and rejoin on the
+    /// next publish. For a shared workspace whose member the Store has just
+    /// confirmed; a session refused again stops again.
+    pub fn resume(&mut self) {
+        self.stopped = None;
+        self.refused = None;
+        self.refusals = 0;
+        self.rejoin = true;
+        self.sent = self.acked.clone();
+        self.inflight.clear();
+    }
+
+    /// Withhold sending until the workspace's standing is known, or allow it
+    /// again. See the field.
+    pub fn set_deferred(&mut self, deferred: bool) {
+        self.deferred = deferred;
+    }
+
+    /// Join the room again naming what `doc` holds, so the Store hands over
+    /// everything the replica is missing. For a replica just replaced by a
+    /// copy fetched a moment ago: whatever the old replica took in while the
+    /// copy was on its way is not in the copy, and later updates from the
+    /// same peer would depend on it.
+    pub fn rejoin_at<T: Synced + ?Sized>(
+        &mut self,
+        doc: &T,
+    ) -> Result<(), koru_store_core::errors::Error> {
+        self.link.join(&self.room, &doc.version())
+    }
+
+    /// Whether the workspace holds this session: it sends, buffers and
+    /// replays nothing. A refusal alone stops the session but does not hold
+    /// it — in a private workspace the refused work stays buffered on this
+    /// machine as it always was.
+    pub fn is_held(&self) -> bool {
+        self.read_only
+    }
+
+    /// Why the Store refused this session's updates for want of permission,
+    /// if it did. See the field.
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
+    /// The room this session is joined to: what the shared state keys a
+    /// stopped room by.
+    pub fn room(&self) -> &str {
+        &self.room
     }
 
     /// Hand the store everything written since the last call.
@@ -460,11 +594,29 @@ impl StoreSession {
         &mut self,
         doc: &T,
     ) -> Result<Option<BatchId>, koru_store_core::errors::Error> {
+        // A replica that may not send says so in the code a caller branches
+        // on, before anything is exported: nothing leaves, nothing is queued.
+        if let Some(why) = &self.refused {
+            return Err(koru_store_core::errors::Error::new(
+                koru_store_core::errors::Code::Forbidden,
+                why.clone(),
+            ));
+        }
+        if self.read_only {
+            return Err(koru_store_core::errors::Error::new(
+                koru_store_core::errors::Code::Forbidden,
+                "this member cannot write in this workspace",
+            ));
+        }
         if let Some(why) = &self.stopped {
             return Err(koru_store_core::errors::Error::new(
                 koru_store_core::errors::Code::StorageFailed,
                 why.clone(),
             ));
+        }
+        // Not refused, not sent: the answer that decides is on its way.
+        if self.deferred {
+            return Ok(None);
         }
         // **A rejoin happens here because this is the only place holding both
         // the flag and the document.** It has to name what this replica
@@ -652,6 +804,18 @@ impl StoreSession {
         // store has by definition; the surplus it also carries is idempotent.
         self.sent = self.acked.clone();
         self.inflight.clear();
+        // **A permission refusal is final.** Not a member, no longer one, a
+        // role that cannot write, a document too new: the Store answers each
+        // identically forever, so resending would only spend the three tries
+        // below re-exporting work it will never take. Stop now; a shared
+        // workspace then holds the replica so nothing is buffered or pushed
+        // later (`Workspace::tick_shared`).
+        if ack.status == loro_protocol::UpdateStatusCode::PermissionDenied {
+            let why = format!("the store refused this update ({:?})", ack.status);
+            self.refused = Some(why.clone());
+            self.stopped.get_or_insert(why);
+            return;
+        }
         // A rate limit is the store asking for patience, not refusing the
         // content — resending is exactly the right answer and it must not count
         // toward giving up.
@@ -676,6 +840,13 @@ impl StoreSession {
     /// most is at stake. This asks the question a person is actually asking:
     /// has everything I typed reached the store's disk.
     pub fn owes<T: Synced + ?Sized>(&self, doc: &T) -> bool {
+        // A held replica sends nothing, so what it owes is what it held when
+        // it was held and has not been put back to the Store's copy: nothing
+        // for a member who reads only, the refused work for one who lost
+        // write access. Closing loses that, and this is what says so.
+        if self.is_held() {
+            return self.stranded;
+        }
         !self
             .acked
             .clone()
@@ -729,6 +900,11 @@ impl StoreSession {
     /// closed would otherwise lose everything since the last acknowledgement
     /// before any exit path ran.
     pub fn buffer_now<T: Synced + ?Sized>(&mut self, doc: &T) {
+        // Nothing a held replica holds may reach a later session: a buffer
+        // is replayed and published on the next open.
+        if self.is_held() {
+            return;
+        }
         let Buffering::Under(root) = &self.outbox else {
             return;
         };
@@ -806,6 +982,11 @@ impl StoreSession {
         let _span =
             tracing::info_span!("doc", workspace = %self.workspace, document = %self.document)
                 .entered();
+        // A replica that cannot send must not take in work it would then hold
+        // diverged. The files stay where they are for a session that can.
+        if self.is_held() {
+            return Vec::new();
+        }
         let Buffering::Under(root) = &self.outbox else {
             return Vec::new();
         };

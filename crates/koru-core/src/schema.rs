@@ -998,6 +998,54 @@ impl WorkspaceDoc {
         Compatibility::of(self.schema_version())
     }
 
+    /// **Refuse every local edit at the source**, or allow them again.
+    ///
+    /// For a replica whose owner may not write it — a Viewer's copy of a
+    /// shared document. Mutations cannot change content; an operation that
+    /// already has nothing to do may still succeed. This is a content guard,
+    /// not an authorization check. No edit exists to withhold, revert or
+    /// explain later; imports still apply, so the replica keeps following
+    /// the document. A cheap, synchronous answer for a view that wants to
+    /// draw itself read-only is [`is_read_only`](Self::is_read_only).
+    ///
+    /// Built on Loro's detached state, which refuses to start a transaction:
+    /// the document is detached at its latest version, and each import
+    /// attaches it, applies, and detaches it again. Detaching is O(1); the
+    /// re-attach before an import is at the latest version already, so it
+    /// applies nothing.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        if read_only == self.doc.is_detached() {
+            return;
+        }
+        if read_only {
+            self.doc.commit();
+            self.doc.detach();
+        } else {
+            self.doc.checkout_to_latest();
+        }
+    }
+
+    /// Whether [`set_read_only`](Self::set_read_only) is refusing local edits.
+    pub fn is_read_only(&self) -> bool {
+        self.doc.is_detached()
+    }
+
+    /// Run an import with the document attached, so it reaches the state a
+    /// read-only replica shows, and put a read-only replica back afterwards
+    /// whatever the import answered.
+    fn importing<T>(&mut self, import: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let read_only = self.doc.is_detached();
+        if read_only {
+            self.doc.checkout_to_latest();
+        }
+        let out = import(self);
+        if read_only {
+            self.doc.commit();
+            self.doc.detach();
+        }
+        out
+    }
+
     pub fn doc(&self) -> &LoroDoc {
         &self.doc
     }
@@ -1196,8 +1244,10 @@ impl WorkspaceDoc {
     ///
     /// [`import_frames`]: Self::import_frames
     pub fn import(&mut self, bytes: &[u8]) -> Result<()> {
-        self.doc.import(bytes)?;
-        self.reindex()
+        self.importing(|this| {
+            this.doc.import(bytes)?;
+            this.reindex()
+        })
     }
 
     /// Merge many frames, reindexing **once** at the end.
@@ -1221,13 +1271,16 @@ impl WorkspaceDoc {
         // **That per-frame merge cost is an open bug**, not something this
         // function solves: see `plans/FREEZE_DEBUG.md`. What *is* solved here is
         // the reindex, below.
-        for frame in frames {
-            self.doc.import(frame)?;
-        }
-        // The saving that made this function worth having is here, not there:
-        // `import` reindexes, and reindexing is O(the whole document), so the
-        // loop this replaced cost one whole-document walk per frame.
-        self.reindex()
+        self.importing(|this| {
+            for frame in frames {
+                this.doc.import(frame)?;
+            }
+            // The saving that made this function worth having is here, not
+            // there: `import` reindexes, and reindexing is O(the whole
+            // document), so the loop this replaced cost one whole-document
+            // walk per frame.
+            this.reindex()
+        })
     }
 
     /// Whether this document already contains everything in `frame`, judged
@@ -2573,6 +2626,13 @@ impl WorkspaceDoc {
                 .unwrap_or(false)
         {
             return Err(ShapeError::NewlineInText.into());
+        }
+        // **Refused here, not by Loro.** A read-only replica is detached, and
+        // `LoroText::update` unwraps its own failed inserts (loro-internal
+        // 1.13.9, `text_update.rs`), so it would panic where every other edit
+        // answers an error. See `set_read_only`.
+        if self.doc.is_detached() {
+            return Err(loro::LoroError::EditWhenDetached.into());
         }
         let tid = self.tree_id(target)?;
         let meta = self.nodes().get_meta(tid)?;
@@ -5291,3 +5351,6 @@ mod schema_marker_tests {
         assert_eq!(shallow.read(line).unwrap().content.as_text(), Some("old"));
     }
 }
+
+#[cfg(test)]
+mod read_only_tests;

@@ -284,6 +284,11 @@ impl Workspace {
             .manifest
             .as_ref()
             .is_some_and(|m| m.contains_document(explore::store_document(document)));
+        // A member who may not write gets no genesis document to type into:
+        // the page's note does not exist yet, and making it is a write.
+        if !listed && !self.writable_in(explore::store_workspace(workspace)) {
+            return None;
+        }
         let entry = if listed {
             let mut entry =
                 PageEntry::new(page, workspace, document, generation, PagePhase::Loading);
@@ -401,12 +406,30 @@ impl Workspace {
         if let Some(waker) = &self.waker {
             session.set_waker(waker.clone());
         }
+        // The page's own workspace decides, asked off this thread if the
+        // window does not know it yet.
+        let Some(home) = self.pages.entries.get(&id).map(|entry| entry.workspace) else {
+            return false;
+        };
+        let client = session.client().clone();
+        let open_as = self.open_as(explore::store_workspace(home), &client);
+        // Apply the send guard before any branch can publish. A registration
+        // may finish after this workspace lost permission, including while
+        // its document is already open or parked in the registry.
+        if matches!(open_as, crate::shared::OpenAs::Deferred) {
+            session.set_deferred(true);
+        }
+        let held = matches!(open_as, crate::shared::OpenAs::Held);
         let Some(entry) = self.pages.entries.get_mut(&id) else {
             return false;
         };
         let workspace = entry.workspace;
         let mut changed = false;
         let imported: Result<(), String> = if self.active == Some(id) {
+            if held {
+                session.hold(&self.ws);
+                self.ws.set_read_only(true);
+            }
             let r = self.ws.import(&snapshot).map_err(|e| e.to_string());
             if r.is_ok() {
                 self.doc_sessions.insert(id, session);
@@ -415,6 +438,10 @@ impl Workspace {
             }
             r
         } else if let Some(doc) = self.others.get_mut(&id) {
+            if held {
+                session.hold(doc);
+                doc.set_read_only(true);
+            }
             let r = doc.import(&snapshot).map_err(|e| e.to_string());
             if r.is_ok() {
                 let _ = session.publish(doc);
@@ -422,6 +449,10 @@ impl Workspace {
             }
             r
         } else if let Some(doc) = entry.held.as_mut() {
+            if held {
+                session.hold(doc);
+                doc.set_read_only(true);
+            }
             let r = doc.import(&snapshot).map_err(|e| e.to_string());
             if r.is_ok() {
                 let _ = session.publish(doc);
@@ -433,11 +464,28 @@ impl Workspace {
             // of it, stamped and replayed as every open does.
             match WorkspaceDoc::from_snapshot(&snapshot) {
                 Ok(mut doc) => {
+                    // Opened for a member who may not write: held before the
+                    // replay, and refusing edits at the source. Not known
+                    // yet: sends nothing until the Store answers.
+                    let held = match open_as {
+                        crate::shared::OpenAs::Writable => false,
+                        crate::shared::OpenAs::Held => {
+                            session.set_read_only();
+                            true
+                        }
+                        crate::shared::OpenAs::Deferred => {
+                            session.set_deferred(true);
+                            false
+                        }
+                    };
                     self.replay_trouble
                         .extend(session.replay_buffered(&mut doc));
                     let _ = doc.stamp_workspace_id(workspace);
                     let _ = doc.stamp_document_id(id);
                     doc.enable_undo();
+                    if held {
+                        doc.set_read_only(true);
+                    }
                     entry.baseline = doc.version();
                     entry.replica = doc.peer_id();
                     if self.current == Some(workspace) {
@@ -490,6 +538,9 @@ impl Workspace {
         let Some(entry) = self.pages.entries.get(&id) else {
             return;
         };
+        if !self.writable_in(explore::store_workspace(entry.workspace)) {
+            return;
+        }
         if entry.phase == PagePhase::Empty {
             let moved = self
                 .page_doc(id)
@@ -617,6 +668,10 @@ impl Workspace {
             return;
         };
         if entry.phase == PagePhase::Loading || entry.revision_write.is_some() {
+            return;
+        }
+        // Nothing of a member who may not write is put on disk to send later.
+        if !self.writable_in(explore::store_workspace(entry.workspace)) {
             return;
         }
         let Some(doc) = self.page_doc(id) else {
@@ -765,6 +820,92 @@ impl Workspace {
         }
     }
 
+    // ------------------------------------------- shared standing, per page
+
+    /// The rooms of page documents the registry parks (not shown) for
+    /// `workspace`.
+    pub(crate) fn page_sessions(&self) -> impl Iterator<Item = &StoreSession> {
+        self.pages
+            .entries
+            .values()
+            .filter_map(|entry| entry.session.as_ref())
+    }
+
+    /// Hold every parked page document of `workspace`.
+    pub(crate) fn hold_pages_in(&mut self, workspace: koru_store_core::ids::WorkspaceId) {
+        for entry in self.pages.entries.values_mut() {
+            if explore::store_workspace(entry.workspace) != workspace {
+                continue;
+            }
+            if let Some(doc) = &mut entry.held {
+                if let Some(session) = &mut entry.session {
+                    session.hold(doc);
+                }
+                doc.set_read_only(true);
+            }
+        }
+    }
+
+    /// Let every parked page document of `workspace` write again. With
+    /// `discard`, one holding work the Store never confirmed is dropped from
+    /// the registry instead — its next showing opens it from the Store —
+    /// because that work was written without the right to write.
+    pub(crate) fn release_pages_in(
+        &mut self,
+        workspace: koru_store_core::ids::WorkspaceId,
+        discard: bool,
+    ) {
+        for entry in self.pages.entries.values_mut() {
+            if explore::store_workspace(entry.workspace) != workspace {
+                continue;
+            }
+            let stranded = entry
+                .session
+                .as_ref()
+                .is_some_and(|session| session.is_stranded());
+            if discard && stranded {
+                entry.session = None;
+                entry.held = None;
+                continue;
+            }
+            if let Some(session) = &mut entry.session {
+                session.release();
+                if let Some(standing) = self.standings.get_mut(&workspace) {
+                    standing.resume_session(session);
+                }
+            }
+            if let Some(doc) = &mut entry.held {
+                doc.set_read_only(false);
+            }
+        }
+    }
+
+    /// Let every deferred parked page room of `workspace` send.
+    pub(crate) fn undefer_pages_in(&mut self, workspace: koru_store_core::ids::WorkspaceId) {
+        for entry in self.pages.entries.values_mut() {
+            if explore::store_workspace(entry.workspace) == workspace
+                && let Some(session) = &mut entry.session
+            {
+                session.set_deferred(false);
+            }
+        }
+    }
+
+    /// A positive standing probe restarts stopped parked rooms too, even
+    /// when the workspace never stopped being writable.
+    pub(crate) fn resume_pages_in(&mut self, workspace: koru_store_core::ids::WorkspaceId) {
+        let Some(standing) = self.standings.get_mut(&workspace) else {
+            return;
+        };
+        for entry in self.pages.entries.values_mut() {
+            if explore::store_workspace(entry.workspace) == workspace
+                && let Some(session) = &mut entry.session
+            {
+                standing.resume_session(session);
+            }
+        }
+    }
+
     // ------------------------------------------------- start-up discovery
 
     /// Take up every pending revision on this machine's disk for the open
@@ -774,6 +915,11 @@ impl Workspace {
         let Some(workspace) = self.current else {
             return;
         };
+        // Revisions left on this disk register documents when taken up; a
+        // member who may not write leaves them where they are.
+        if !self.may_write() {
+            return;
+        }
         let root = self.store.as_ref().and_then(|(_, root)| root.clone());
         let base = match root.as_deref() {
             Some(root) => root.to_path_buf(),
@@ -905,7 +1051,8 @@ impl Workspace {
             .entries
             .iter()
             .filter(|(id, entry)| {
-                entry.revision_write.is_none()
+                self.writable_in(explore::store_workspace(entry.workspace))
+                    && entry.revision_write.is_none()
                     && self.page_doc(**id).is_some_and(|doc| {
                         doc.version() != entry.baseline
                             && entry.written.as_ref() != Some(&doc.version())
@@ -1324,6 +1471,9 @@ impl Workspace {
         changed
     }
 }
+
+#[cfg(test)]
+mod shared_tests;
 
 fn phase_token(phase: &PagePhase) -> &'static str {
     match phase {

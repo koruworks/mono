@@ -332,6 +332,13 @@ pub struct SystemSession {
     trouble: Vec<String>,
     open_failure: Option<String>,
     retry_after: Option<std::time::Instant>,
+    /// This member may not write the workspace's system document: every
+    /// write below refuses before it changes anything, nothing is created,
+    /// and every room is held so nothing is published or buffered.
+    read_only: bool,
+    /// Rooms already started again by [`release`](Self::release), so a room
+    /// that stops a second time stays stopped.
+    resumed: BTreeSet<String>,
 }
 
 impl SystemSession {
@@ -357,6 +364,8 @@ impl SystemSession {
             trouble: Vec::new(),
             open_failure: None,
             retry_after: None,
+            read_only: false,
+            resumed: BTreeSet::new(),
         }
     }
 
@@ -374,6 +383,8 @@ impl SystemSession {
             trouble: Vec::new(),
             open_failure: None,
             retry_after: None,
+            read_only: false,
+            resumed: BTreeSet::new(),
         }
     }
 
@@ -386,6 +397,9 @@ impl SystemSession {
     }
 
     fn create_tag(&mut self, name: &str) -> Option<TagId> {
+        if self.read_only {
+            return None;
+        }
         let doc = match &mut self.active {
             Some(live) => &mut live.doc,
             None => {
@@ -419,6 +433,9 @@ impl SystemSession {
     }
 
     fn create_list(&mut self, name: &str, color: Option<&str>) -> Option<ListId> {
+        if self.read_only {
+            return None;
+        }
         let doc = match &mut self.active {
             Some(live) => &mut live.doc,
             None => {
@@ -440,6 +457,9 @@ impl SystemSession {
     /// guard refusal writes nothing worth sending. No edit creates a system
     /// document: an id this workspace has never held has no table to edit.
     fn edit_list(&mut self, edit: impl FnOnce(&mut SystemDoc) -> bool) -> bool {
+        if self.read_only {
+            return false;
+        }
         let doc = match (&mut self.active, &mut self.local) {
             (Some(live), _) => &mut live.doc,
             (None, Some(local)) => local,
@@ -657,6 +677,9 @@ impl SystemSession {
     /// workspace has none yet — a bucket's page may be the first thing a
     /// workspace ever puts in its system document.
     pub(crate) fn add_page_generation(&mut self, page: PageKey, generation: u64) -> bool {
+        if self.read_only {
+            return false;
+        }
         let doc = match &mut self.active {
             Some(live) => &mut live.doc,
             None => {
@@ -688,6 +711,9 @@ impl SystemSession {
     /// Add one workspace-dictionary word — the `create_tag` shape: write to
     /// whichever document is live, publish so peers learn the word.
     fn add_dictionary_word(&mut self, language: &str, word: &str) -> bool {
+        if self.read_only {
+            return false;
+        }
         let doc = match &mut self.active {
             Some(live) => &mut live.doc,
             None => {
@@ -722,7 +748,8 @@ impl SystemSession {
         if self.pending.is_some() || (ids == self.reconciled_ids && !ids.is_empty()) {
             return;
         }
-        let create = create || (ids.is_empty() && self.local.is_some());
+        // A member who may not write never creates the system document.
+        let create = !self.read_only && (create || (ids.is_empty() && self.local.is_some()));
         if ids.is_empty() && !create {
             return;
         }
@@ -969,9 +996,11 @@ impl SystemSession {
             || self.open_failure.is_some()
             || self.retry_after.is_some()
             || self.sessions().any(|session| {
-                session.unacknowledged() > 0
-                    || !session.link_state().is_live()
-                    || session.stopped().is_some()
+                // A held room has nothing a clock could change.
+                !session.is_held()
+                    && (session.unacknowledged() > 0
+                        || !session.link_state().is_live()
+                        || session.stopped().is_some())
             })
     }
 
@@ -985,6 +1014,38 @@ impl SystemSession {
 
     pub(super) fn session_count(&self) -> usize {
         self.sessions().count()
+    }
+
+    /// Refuse every write and hold every open system room: publish, buffer
+    /// and replay nothing. For a shared workspace this member may not write
+    /// (`Workspace::shared`). Idempotent and cheap: it runs on each turn so a
+    /// room adopted in the meantime is held too.
+    pub(super) fn hold(&mut self) {
+        self.read_only = true;
+        if let Some(active) = &mut self.active
+            && !active.session.is_held()
+        {
+            active.session.hold(&active.doc);
+        }
+        for loser in &mut self.losers {
+            if !loser.session.is_held() {
+                loser.session.hold(&loser.doc);
+            }
+        }
+    }
+
+    /// Lift [`hold`](Self::hold): the Store states this member may write
+    /// again. A room that stopped is started once more, once.
+    pub(super) fn release(&mut self) {
+        self.read_only = false;
+        for live in self.active.iter_mut().chain(self.losers.iter_mut()) {
+            live.session.release();
+            if live.session.stopped().is_some()
+                && self.resumed.insert(live.session.room().to_owned())
+            {
+                live.session.resume();
+            }
+        }
     }
 
     pub(super) fn take_trouble(&mut self) -> Vec<String> {
@@ -1212,16 +1273,26 @@ impl Workspace {
     /// replay, or wait on the caller's thread.
     pub(crate) fn ensure_system(&mut self, create: bool) -> bool {
         let ids = self.system_ids();
+        // A member who may not write reads the system document and never
+        // creates one.
+        let writable = self.may_write();
+        let create = create && writable;
         if self.system.is_none() {
             if ids.is_empty() && !create {
                 return false;
             }
-            let Some(session) = self.new_system_session() else {
+            let Some(mut session) = self.new_system_session() else {
                 return false;
             };
+            if !writable {
+                session.hold();
+            }
             self.system = Some(session);
         }
         if let Some(system) = &mut self.system {
+            if !writable {
+                system.hold();
+            }
             system.reconcile(ids, create);
             if create && system.active.is_none() && system.local.is_none() {
                 system.local = SystemDoc::create().ok();

@@ -624,6 +624,15 @@ impl Manifest {
         Ok(())
     }
 
+    /// Whether a write would be accepted now: a manifest this build writes,
+    /// or a shared one whose accepted identity it still carries. The question
+    /// every mutation asks first, for a client that has to know before it
+    /// offers one — and that must stop writing when an imported update
+    /// changes the stamp under an accepted identity.
+    pub fn is_writable(&self) -> bool {
+        self.writable().is_ok()
+    }
+
     fn carries(&self, sharing: &Sharing) -> bool {
         self.schema_version() == Some(crate::collaboration::SHARED_MANIFEST_FORMAT)
             && self.meta_string("shared_governance").as_ref() == Some(&sharing.governance)

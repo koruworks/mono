@@ -30,7 +30,9 @@ use crate::collaboration::{
 };
 use crate::ports::UpdateOrigin;
 use crate::scoped_content::{Carrier, ContentOrigin, Delivery};
-use crate::shared_local::{LocalAccess, LocalCommit, LocalCommitted, NewDocument, Refused};
+use crate::shared_local::{
+    LocalAccess, LocalCommit, LocalCommitted, LocalSharing, NewDocument, Refused,
+};
 use std::sync::Arc;
 
 /// Per-workspace state for a shared workspace. Lives and dies with `Open`,
@@ -74,6 +76,8 @@ pub(super) enum Access {
 pub(super) struct Admitted {
     actor: Actor,
     generation: Generation,
+    /// The role admission found, which `local_sharing` states to the client.
+    role: Role,
     genesis: crate::collaboration::FactId,
     governance_version: loro::VersionVector,
     authority: Arc<dyn Authority + Send + Sync>,
@@ -169,6 +173,32 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return true;
         }
         self.admit_local(workspace, Access::Write).is_ok()
+    }
+
+    /// **What a local client is told about a workspace it may read**: `None`
+    /// for a private workspace, and for a shared one the identity its
+    /// activation receipt holds with the acting member's own standing.
+    ///
+    /// Admitted exactly as a read is, so a caller that may not read the
+    /// workspace — not a local client, no member installed, a non-member, a
+    /// removed member — gets that read's refusal and learns neither the
+    /// identity nor that the workspace is shared beyond what the refusal
+    /// already says. Costs what any shared read costs: the projection is
+    /// cached against the governance position.
+    pub fn local_sharing(&mut self, workspace: WorkspaceId) -> Result<Option<LocalSharing>> {
+        let Some(admitted) = self.ensure_member_open(workspace, Access::Read)? else {
+            return Ok(None);
+        };
+        let receipt = self.open[&workspace]
+            .shared
+            .as_ref()
+            .ok_or_else(no_local_member)?;
+        Ok(Some(LocalSharing {
+            governance: receipt.genesis.body.governance,
+            genesis: receipt.genesis_id,
+            role: admitted.role,
+            may_write: can_write_content(admitted.role),
+        }))
     }
 
     /// The feature refusal for `workspace`, if `error` is the old shared
@@ -312,12 +342,19 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .cut
             .as_ref()
             .expect("projected above");
-        let (generation, role, pin) = cut
-            .members
-            .get(&actor.profile)
-            .copied()
-            .ok_or_else(|| Error::new(Code::Forbidden, "not a member of this workspace"))?;
-        let role = role.ok_or_else(|| Error::new(Code::Forbidden, "no longer a member"))?;
+        let (generation, role, pin) =
+            cut.members.get(&actor.profile).copied().ok_or_else(|| {
+                crate::shared_local::no_standing(
+                    crate::shared_local::NOT_A_MEMBER,
+                    crate::shared_local::Standing::NOT_A_MEMBER,
+                )
+            })?;
+        let role = role.ok_or_else(|| {
+            crate::shared_local::no_standing(
+                crate::shared_local::NO_LONGER_A_MEMBER,
+                crate::shared_local::Standing::NO_LONGER_A_MEMBER,
+            )
+        })?;
         // Format 3: only the device the membership is pinned to acts as that
         // member. Another device of the same Profile, or this device after an
         // identity reset, is current for the Profile yet is not the pin.
@@ -333,6 +370,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(Admitted {
             actor,
             generation,
+            role,
             genesis,
             governance_version: cut.version.clone(),
             authority: local.authority,

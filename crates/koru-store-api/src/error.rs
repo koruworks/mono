@@ -106,6 +106,7 @@ impl IntoResponse for ApiError {
             message: self.0.message().to_string(),
             waiting_on: self.1,
             hold: self.0.hold().map(str::to_owned),
+            standing: self.0.standing().map(str::to_owned),
         };
         (status, Json(body)).into_response()
     }

@@ -5622,6 +5622,11 @@
             "description": "Untranslated developer text; **never shown** to a person. Render your\nown words, in your own language, from the code.",
             "type": "string"
           },
+          "standing": {
+            "description": "**A member's standing, stated**, when that is what refused this:\n`not_a_member` or `no_longer_a_member`, for a shared workspace the\nacting member has no standing in. A client branches on it, never on\n`message`, to tell a stated loss of standing from a refusal that can\npass. Absent on every other failure.",
+            "nullable": true,
+            "type": "string"
+          },
           "waiting_on": {
             "description": "Display names of the devices a parked blob hydration is waiting on.\nDisplay data for the client's own sentence — never part of `code`, and\nabsent on every failure that is not a parked hydration.",
             "items": {
@@ -7918,6 +7923,20 @@
         "properties": {
           "document": {
             "$ref": "#/components/schemas/DocumentId"
+          },
+          "sharing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SharedStanding"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Present only when the workspace is shared, and only for a local client\nthat is a member admitted to read it. A private workspace's answer has\nno such field at all, byte for byte what it was before this existed; a\ncaller that may not read a shared workspace is refused, not told.\n\n**Read leniently.** A statement this build cannot understand — a role\nadded later, a field that changed shape — still says the workspace is\nshared, so it reads as [`SharedStanding::unreadable`]: shared, an\nunknown role, no write permission and no identity a replica could\naccept. It never fails the manifest read itself."
           }
         },
         "required": [
@@ -7948,6 +7967,20 @@
       "MediaType": {
         "description": "A `type/subtype` media type, ASCII and lowercased, as the blob store\nrecords it. Not content: it prints in full.",
         "type": "string"
+      },
+      "MemberRole": {
+        "description": "A member's role in a shared workspace, as the wire spells it.\n\n**Read leniently**: a role this build has not heard of reads as\n[`MemberRole::Unknown`] rather than failing the answer it is part of. The\nStore never states `Unknown`; a client treats it as read-only.",
+        "oneOf": [
+          {
+            "enum": [
+              "owner",
+              "admin",
+              "editor",
+              "viewer"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Message": {
         "properties": {
@@ -14631,6 +14664,42 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "SharedStanding": {
+        "description": "What the Store states about a shared workspace to a member that may read\nit: the sharing identity its activation receipt holds, and the caller's\nown standing.\n\nThe identity is what a client gives `Manifest::accept_sharing` before its\nreplica of the shared manifest will write. It comes from the Store's\nreceipt, never from the manifest's own content.",
+        "properties": {
+          "genesis": {
+            "description": "The activation genesis fact id: 64 lowercase hexadecimal characters.",
+            "type": "string"
+          },
+          "governance": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DocumentId"
+              }
+            ],
+            "description": "The workspace's governance unit, as the activation receipt names it."
+          },
+          "may_write": {
+            "description": "Whether the caller may write: edit documents, and create, rename,\nmove, trash and purge them. The caller's effective standing — the\nmember's role, narrowed by the credential's own scopes — so `false`\nfor a Viewer, and for a credential without the edit scope whatever\nthe role.",
+            "type": "boolean"
+          },
+          "role": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MemberRole"
+              }
+            ],
+            "description": "The calling member's role."
+          }
+        },
+        "required": [
+          "governance",
+          "genesis",
+          "role",
+          "may_write"
+        ],
         "type": "object"
       },
       "SnapshotRequest": {
@@ -37093,7 +37162,7 @@
     },
     "/v1/workspaces/{id}/manifest": {
       "get": {
-        "description": "a document id",
+        "description": "a document id; for a shared workspace and a member that may read it, also the sharing identity and that member's role and write permission",
         "parameters": [
           {
             "in": "path",
@@ -37113,7 +37182,7 @@
                 }
               }
             },
-            "description": "a document id"
+            "description": "a document id; for a shared workspace and a member that may read it, also the sharing identity and that member's role and write permission"
           },
           "401": {
             "content": {

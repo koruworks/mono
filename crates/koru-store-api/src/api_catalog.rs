@@ -1145,7 +1145,7 @@ pub const ROUTES: &[Route] = &[
         response: Some(|g| g.subschema_for::<ManifestRef>()),
         scope: Some(Scope::ReadDocuments),
         summary: "The document id a client joins to see the workspace's contents",
-        returns: "a document id",
+        returns: "a document id; for a shared workspace and a member that may read it, also the sharing identity and that member's role and write permission",
     },
     Route {
         method: "GET",
