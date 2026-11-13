@@ -71,6 +71,7 @@
 pub mod action;
 pub mod controller;
 pub mod invitations;
+pub mod joins;
 pub mod links;
 mod pending;
 pub mod sharing;

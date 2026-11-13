@@ -1016,7 +1016,7 @@ fn a_long_switcher_caps_at_its_max_and_scrolls_only_its_list() {
     );
     let band = v.popover_list_band(a, VIEW).expect("a band");
     use workspace_menu_elements::MenuAction;
-    for action in [MenuAction::New, MenuAction::Import] {
+    for action in [MenuAction::New, MenuAction::Join, MenuAction::Import] {
         let row = PopoverRow::WorkspaceAction(action);
         assert_eq!(
             find(&before, row),
@@ -2267,7 +2267,7 @@ fn each_page_lists_its_head_list_and_footer_in_order() {
         ],
         "PROFILES, every Profile, Add new Profile, device control, Global sync"
     );
-    // The `…`'s page: the heading, the workspaces, New and Import — no
+    // The `…`'s page: the heading, the workspaces, New, Join and Import — no
     // sync control and no Trash.
     v.toggle_popover(PopoverKind::Summary);
     assert_eq!(
@@ -2277,6 +2277,7 @@ fn each_page_lists_its_head_list_and_footer_in_order() {
             PopoverRow::Workspace(0),
             PopoverRow::Workspace(1),
             PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::New),
+            PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Join),
             PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Import),
         ]
     );

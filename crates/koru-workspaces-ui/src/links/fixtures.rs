@@ -41,6 +41,41 @@ impl WorkspaceLinks {
 }
 
 impl WorkspaceFixture {
+    pub fn settle_join_status(&self, status: koru_api_client::WorkspaceJoinStatus) {
+        let command = self
+            .orders
+            .try_iter()
+            .find_map(|command| match command {
+                Command::Join(command) => Some(command),
+                _ => None,
+            })
+            .expect("a Join command");
+        assert!(publish_answer(
+            &self.answers,
+            &*self.wake,
+            Answer::Join(crate::joins::fixture_status(command, status))
+        ));
+    }
+    /// Host layout projection only; it performs no verification or transport.
+    pub fn settle_join_preview(
+        &self,
+        preview: koru_api_client::WorkspaceJoinPreview,
+        page: koru_api_client::WorkspaceJoinPage,
+    ) {
+        let command = self
+            .orders
+            .try_iter()
+            .find_map(|command| match command {
+                Command::Join(command) => Some(command),
+                _ => None,
+            })
+            .expect("a Join command");
+        assert!(publish_answer(
+            &self.answers,
+            &*self.wake,
+            Answer::Join(crate::joins::fixture_preview(command, preview, page))
+        ));
+    }
     /// A typed inbox projection for host layout/state tests, never bearer proof.
     pub fn settle_invitation(
         &self,

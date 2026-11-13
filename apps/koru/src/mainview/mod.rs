@@ -7988,6 +7988,10 @@ impl MainView {
             // last had open — each Profile keeps its own window settings.
             Outcome::SwitchProfile(id) => self.ask_pane(PaneRequest::SwitchProfile(id)),
             Outcome::NewWorkspace => self.prompt_new_workspace(),
+            Outcome::JoinWorkspace => {
+                self.start_workspace_join();
+                true
+            }
             Outcome::NewProfile => self.open_profile_creation(),
             Outcome::SubscribeCloud => {
                 self.ask_pane(PaneRequest::OpenWebsite(crate::website::page_url(
@@ -9269,6 +9273,7 @@ impl MainView {
                 WelcomeWant::NewDocument => {
                     self.new_tab();
                 }
+                WelcomeWant::JoinWorkspace => self.start_workspace_join(),
                 WelcomeWant::VoiceSettings => {
                     self.open_voice_settings_tab();
                 }
@@ -15175,6 +15180,7 @@ impl View for MainView {
             self.workspaces_poll_due = None;
         }
         self.arm_workspaces_poll_at(now);
+        self.maintain_join(now);
         // A deep-link caption follows a heading nobody here is editing, and
         // nothing announces that. Two seconds is the same tick the pane context
         // already runs on, and the work is one indexed query per linked

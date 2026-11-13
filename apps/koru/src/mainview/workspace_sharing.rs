@@ -12,6 +12,7 @@ use koru_workspaces_ui::sharing::ShareDraft;
 use winit::keyboard::NamedKey;
 
 mod invitations;
+mod joins;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +29,7 @@ enum Focus {
 }
 
 pub(super) struct SharePanel {
+    joining: Option<joins::JoinPanel>,
     instance: u64,
     workspace_name: String,
     input: TextInput,
@@ -160,6 +162,7 @@ impl SharePanel {
     fn new(engine: &mut TextEngine, workspace_name: String) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            joining: None,
             instance: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             workspace_name,
             input: TextInput::with_text(engine, theme::role::row(), ""),
@@ -522,6 +525,13 @@ impl MainView {
         if !self.sharing_is_top() {
             return false;
         }
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|p| p.joining.is_some())
+        {
+            return self.join_paste(text);
+        }
         if self.sharing_accepts_text() {
             let panel = self.workspace_share.as_mut().expect("checked");
             panel.touched = true;
@@ -577,6 +587,13 @@ impl MainView {
     ) -> Option<koru_workspace_host::accessibility::SemanticNode> {
         if !self.sharing_is_top() {
             return None;
+        }
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|p| p.joining.is_some())
+        {
+            return self.join_semantics(cx);
         }
         if self
             .workspace_share
@@ -663,6 +680,13 @@ impl MainView {
             return None;
         }
         let panel = self.workspace_share.as_ref()?;
+        if let Some(join) = &panel.joining {
+            return Some(cx.instance(
+                SURFACE,
+                panel.instance,
+                koru_workspace_host::accessibility::ControlPart::new(join.focus),
+            ));
+        }
         if panel.inviting {
             return self.invitation_focus(cx);
         }
@@ -679,6 +703,10 @@ impl MainView {
 
     pub(super) fn revise_sharing(&self, rev: &mut koru_workspace_host::accessibility::Revision) {
         if let Some(panel) = &self.workspace_share {
+            if panel.joining.is_some() {
+                self.revise_join(rev);
+                return;
+            }
             if panel.inviting {
                 self.revise_invitation(rev);
                 return;
@@ -713,6 +741,13 @@ impl MainView {
         use koru_workspace_host::accessibility::ControlPart;
         if !self.sharing_is_target(target) {
             return false;
+        }
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|p| p.joining.is_some())
+        {
+            return self.join_accessibility_action(target, action, data);
         }
         if self
             .workspace_share
@@ -797,6 +832,13 @@ impl MainView {
     }
 
     pub(super) fn sharing_accepts_text(&self) -> bool {
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|p| p.joining.is_some())
+        {
+            return self.join_accepts_text();
+        }
         self.sharing_is_top()
             && self
                 .workspace_share
@@ -830,7 +872,18 @@ impl MainView {
         }
         if let Some(grab) = panel.share_scroll_grab
             && let Some(offset) = panel.frame.as_ref().and_then(|frame| {
-                frame.drag_offset(el::Key::surface(SURFACE, "share-scroll"), y, grab)
+                frame.drag_offset(
+                    el::Key::surface(
+                        SURFACE,
+                        if panel.joining.is_some() {
+                            "join-scroll"
+                        } else {
+                            "share-scroll"
+                        },
+                    ),
+                    y,
+                    grab,
+                )
             })
         {
             panel.share_scroll = offset;
@@ -877,6 +930,14 @@ impl MainView {
         if self
             .workspace_share
             .as_ref()
+            .is_some_and(|p| p.joining.is_some())
+        {
+            self.join_scroll(delta);
+            return;
+        }
+        if self
+            .workspace_share
+            .as_ref()
             .is_some_and(|panel| panel.inviting)
         {
             self.invitation_scroll(delta);
@@ -897,6 +958,14 @@ impl MainView {
     }
 
     pub(super) fn draw_workspace_sharing(&mut self, canvas: &mut Scene, root: Affine) {
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|p| p.joining.is_some())
+        {
+            self.draw_join(canvas, root);
+            return;
+        }
         self.refresh_invitation_context();
         let draft = self.workspace_controller.borrow().sharing.active().cloned();
         let invite = self
@@ -931,6 +1000,7 @@ impl MainView {
 
     pub(super) fn close_workspace_sharing(&mut self) {
         self.workspace_share = None;
+        self.workspace_controller.borrow_mut().joins.close();
         self.workspace_controller.borrow_mut().sharing.close();
         self.workspace_controller.borrow_mut().invitations.close();
     }
@@ -979,6 +1049,14 @@ impl MainView {
     ) -> bool {
         if !self.sharing_is_top() {
             return false;
+        }
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|p| p.joining.is_some())
+        {
+            self.join_key(key, text, mods);
+            return true;
         }
         if matches!(key, Key::Named(NamedKey::PageUp | NamedKey::PageDown))
             && self
@@ -1060,6 +1138,14 @@ impl MainView {
     pub(super) fn sharing_mouse_down(&mut self, x: f32, y: f32) -> bool {
         if !self.sharing_is_top() {
             return false;
+        }
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|p| p.joining.is_some())
+        {
+            self.join_mouse_down(x, y);
+            return true;
         }
         let Some(panel) = self.workspace_share.as_mut() else {
             return false;

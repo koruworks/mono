@@ -78,6 +78,7 @@ pub(crate) enum Stage {
 pub struct WorkspacesController {
     pub sharing: crate::sharing::Sharing,
     pub invitations: crate::invitations::Invitations,
+    pub joins: crate::joins::Joins,
     lang: Lang,
     links: WorkspaceLinks,
     rows: Vec<Row>,
@@ -118,6 +119,36 @@ pub struct WorkspacesController {
 }
 
 impl WorkspacesController {
+    pub fn preview_join(&mut self) {
+        if let Some(command) = self.joins.command(crate::joins::Action::Preview) {
+            self.links.join(command);
+        }
+    }
+    pub fn discover_more_joins(&mut self) {
+        if let Some(command) = self.joins.command(crate::joins::Action::DiscoverMore) {
+            self.links.join(command);
+        }
+    }
+    pub fn accept_join(&mut self) {
+        if let Some(command) = self.joins.command(crate::joins::Action::Accept) {
+            self.links.join(command);
+        }
+    }
+    pub fn observe_join(&mut self) {
+        if let Some(command) = self.joins.command(crate::joins::Action::Observe) {
+            self.links.join(command);
+        }
+    }
+    pub fn confirm_join_name(&mut self, name: String) {
+        if let Some(command) = self.joins.command(crate::joins::Action::ConfirmName(name)) {
+            self.links.join(command);
+        }
+    }
+    pub fn supersede_join(&mut self) {
+        if let Some(command) = self.joins.command(crate::joins::Action::Supersede) {
+            self.links.join(command);
+        }
+    }
     pub fn open_invitation(&mut self) {
         if let Some(draft) = self.sharing.active()
             && draft.status.as_ref().is_some_and(|status| {
@@ -190,6 +221,7 @@ impl WorkspacesController {
         let controller = Self {
             sharing: crate::sharing::Sharing::default(),
             invitations: crate::invitations::Invitations::default(),
+            joins: crate::joins::Joins::default(),
             lang: Lang::En,
             links,
             rows: Vec::new(),
@@ -258,6 +290,7 @@ impl WorkspacesController {
 
     pub fn has_pending(&self) -> bool {
         self.sharing.busy()
+            || self.joins.busy()
             || self.invitations.busy()
             || !self.pending.is_empty()
             || self
@@ -716,6 +749,7 @@ impl WorkspacesController {
 
     pub(crate) fn receive(&mut self, answer: Answer) -> bool {
         match answer {
+            Answer::Join(reply) => self.joins.receive(reply),
             Answer::Invitation(reply) => self.invitations.receive(reply),
             Answer::Sharing(reply) => self.sharing.receive(reply),
             Answer::Settled(id, answer) => {
@@ -972,7 +1006,8 @@ impl WorkspacesController {
             // A command the worker never began is, for everything but a
             // creation, the same news: the link is down.
             Answer::Unavailable | Answer::NotStarted => {
-                let invitation_changed = self.invitations.disconnected();
+                let join_changed = self.joins.disconnected();
+                let invitation_changed = self.invitations.disconnected() || join_changed;
                 let sharing_changed = self.sharing.disconnected() || invitation_changed;
                 let moved = sharing_changed || self.availability != Availability::Down;
                 self.availability = Availability::Down;

@@ -64,6 +64,7 @@ pub const MANAGER_SCOPES: &[&str] = &[
 
 /// What the surface asks the worker to do.
 enum Command {
+    Join(crate::joins::Command),
     Invitation(crate::invitations::Command),
     Sharing(crate::sharing::Command),
     Keyed(crate::CommandId, Box<Command>),
@@ -165,6 +166,9 @@ fn mark(started: &Started, id: Option<crate::CommandId>) {
 }
 
 impl WorkspaceLinks {
+    pub(crate) fn join(&self, command: crate::joins::Command) {
+        self.send(Command::Join(command));
+    }
     pub(crate) fn invitation(&self, command: crate::invitations::Command) {
         self.send(Command::Invitation(command));
     }
@@ -625,6 +629,7 @@ fn connect(segment: &str, root: Option<&std::path::Path>) -> Option<Client> {
 
 fn run(client: &Client, command: Command) -> Answer {
     match command {
+        Command::Join(command) => Answer::Join(crate::joins::run(client, command)),
         Command::Invitation(command) => {
             Answer::Invitation(crate::invitations::run(client, command))
         }
