@@ -4,6 +4,7 @@
 //! the authenticated carrier, not these unsigned, transient locations.
 use loro::cursor::Cursor;
 use uuid::Uuid;
+pub mod envelope;
 /// UUID representation shared by carrier/model without another dependency.
 pub type PresenceId = Uuid;
 
