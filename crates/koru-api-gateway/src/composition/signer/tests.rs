@@ -543,8 +543,23 @@ async fn a_sealed_genesis_is_signed_by_the_agent_and_commits_under_the_productio
             color: None,
         }),
     };
-    let signed = within(joint.state.sign_fact(fact.clone())).await.unwrap();
+    let signed = within(joint.state.sign_and_commit_fact(fact.clone()))
+        .await
+        .unwrap();
     assert_eq!(joint.uses(), 2);
+    assert_eq!(
+        joint
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .shared_governance_projection(workspace, authority.as_ref())
+            .unwrap()
+            .appearance
+            .name,
+        "Renamed",
+        "return preceded durable apply"
+    );
     authority
         .verify_history(
             workspace,
@@ -961,10 +976,24 @@ async fn a_fact_the_store_would_not_apply_is_never_signed() {
         Default::default(),
         grant(viewer, Role::Viewer, viewer_reference.id().unwrap()),
     );
-    let signed = within(joint.state.sign_grant(admit, &viewer_reference))
+    let signed = within(joint.state.sign_and_commit_grant(admit, &viewer_reference))
         .await
         .unwrap();
     let grant_id = signed.id().unwrap();
+    assert_eq!(
+        joint
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .shared_governance_projection(workspace, authority.as_ref())
+            .unwrap()
+            .members
+            .get(&viewer)
+            .and_then(|member| member.2),
+        Some(Role::Viewer),
+        "Grant return preceded durable apply"
+    );
     joint
         .state
         .store
@@ -1073,8 +1102,8 @@ async fn a_fact_the_store_would_not_apply_is_never_signed() {
         ("a workspace that is not shared", not_shared, None),
     ] {
         let result = match reference {
-            Some(reference) => within(joint.state.sign_grant(body, reference)).await,
-            None => within(joint.state.sign_fact(body)).await,
+            Some(reference) => within(joint.state.sign_and_commit_grant(body, reference)).await,
+            None => within(joint.state.sign_and_commit_fact(body)).await,
         };
         assert!(
             matches!(result, Err(SigningError::Store(_))),
@@ -1093,7 +1122,7 @@ async fn a_fact_the_store_would_not_apply_is_never_signed() {
     );
 
     // The Owner's own rename applies, so it is signed and commits.
-    let signed = within(joint.state.sign_fact(rename([grant_id].into())))
+    let signed = within(joint.state.sign_and_commit_fact(rename([grant_id].into())))
         .await
         .unwrap();
     joint
@@ -1103,6 +1132,127 @@ async fn a_fact_the_store_would_not_apply_is_never_signed() {
         .unwrap()
         .apply_governance_fact(&signed, authority.as_ref(), at())
         .unwrap();
+}
+
+/// The Agent may finish signing after the Store removed the issuer. Neither
+/// an ordinary fact nor a Grant may escape as signed bytes in that window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_signature_is_released_only_after_its_commit() {
+    use koru_store_core::collaboration::{Expected, MemberProfile};
+    for grant in [false, true] {
+        let mut joint = Joint::new().await;
+        let owner = joint.profile("Owner");
+        let admin = joint.profile("Admin");
+        let third = ProfileId::new();
+        joint.bind(&[owner, admin]);
+        let owner_actor = joint.actor(owner);
+        let admin_actor = joint.actor(admin);
+        let workspace = joint.sealed_workspace(owner).await;
+        let (preparation, body) = joint.prepare(workspace, &owner_actor);
+        let genesis = within(joint.state.sign_genesis(body)).await.unwrap();
+        let receipt = joint.commit(preparation, genesis).unwrap();
+        let authority = joint.authority();
+        let admin_reference = joint.reference(admin);
+        let admit = FactBody {
+            workspace,
+            governance: receipt.genesis.body.governance,
+            genesis: receipt.genesis_id,
+            actor: owner_actor.clone(),
+            issuer_generation: Generation::Initial,
+            dependencies: Default::default(),
+            action: Action::Grant {
+                target: admin,
+                expected: None,
+                role: Role::Admin,
+                pin: Some(admin_reference.id().unwrap()),
+            },
+        };
+        let admitted = within(joint.state.sign_and_commit_grant(admit, &admin_reference))
+            .await
+            .unwrap();
+        let admitted_id = admitted.id().unwrap();
+        let third_reference = joint.reference(third);
+        let pending_body = FactBody {
+            workspace,
+            governance: receipt.genesis.body.governance,
+            genesis: receipt.genesis_id,
+            actor: admin_actor,
+            issuer_generation: Generation::Granted(admitted_id),
+            dependencies: [admitted_id].into(),
+            action: if grant {
+                Action::Grant {
+                    target: third,
+                    expected: None,
+                    role: Role::Editor,
+                    pin: Some(third_reference.id().unwrap()),
+                }
+            } else {
+                Action::SetMemberProfile(MemberProfile {
+                    name: "Admin".into(),
+                    color: None,
+                })
+            },
+        };
+        // Earlier decisions signal too; consume those before holding this one.
+        while joint.entered.try_recv().is_ok() {}
+        let held = joint.hold();
+        let state = joint.state.clone();
+        let pending = tokio::spawn(async move {
+            if grant {
+                state
+                    .sign_and_commit_grant(pending_body, &third_reference)
+                    .await
+            } else {
+                state.sign_and_commit_fact(pending_body).await
+            }
+        });
+        within(joint.entered.recv()).await.unwrap();
+        assert!(
+            joint.state.store.try_lock().is_ok(),
+            "Agent wait held Store mutex"
+        );
+        let removal = FactBody {
+            workspace,
+            governance: receipt.genesis.body.governance,
+            genesis: receipt.genesis_id,
+            actor: owner_actor,
+            issuer_generation: Generation::Initial,
+            dependencies: [admitted_id].into(),
+            action: Action::Remove {
+                target: admin,
+                expected: Expected {
+                    generation: Generation::Granted(admitted_id),
+                    predecessor: Some(admitted_id),
+                },
+            },
+        };
+        let removal =
+            koru_device::collaboration::sign_fact(removal, &joint.journal.key, authority.as_ref())
+                .unwrap();
+        joint
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .apply_governance_fact(&removal, authority.as_ref(), at())
+            .unwrap();
+        let uses = joint.uses();
+        drop(held);
+        assert!(
+            matches!(within(pending).await.unwrap(), Err(SigningError::Store(_))),
+            "a signature escaped despite its refused commit"
+        );
+        assert_eq!(joint.uses(), uses + 1, "the race must reach the real key");
+        let projection = joint
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .shared_governance_projection(workspace, authority.as_ref())
+            .unwrap();
+        assert!(!projection.members.contains_key(&third));
+        assert!(!projection.profiles.contains_key(&admin));
+    }
 }
 
 /// What reaches the Store when the Agent itself refuses: the typed refusal,
@@ -1168,7 +1318,7 @@ async fn a_store_without_a_signer_says_so() {
         }),
     };
     assert_eq!(
-        state.sign_fact(fact).await.unwrap_err(),
+        state.sign_and_commit_fact(fact).await.unwrap_err(),
         SigningError::NotInstalled
     );
 }
