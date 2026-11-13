@@ -296,6 +296,7 @@ impl Pending {
         doc: &T,
         fs_factory: super::revisions::RevisionFsFactory,
         waker: WorkerWaker,
+        notice: Option<(super::recovery::Sink, super::StoreSession)>,
     ) -> bool {
         if self.capture.is_some()
             || self.covers(doc)
@@ -328,6 +329,7 @@ impl Pending {
             self.blob_sources.clone(),
             fs_factory,
             waker,
+            notice,
         ) {
             Ok(capture) => {
                 self.next_revision += 1;

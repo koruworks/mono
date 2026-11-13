@@ -5,6 +5,14 @@ use super::*;
 mod captures;
 
 #[test]
+fn a_capture_starting_after_the_unsaved_snapshot_still_defers_close() {
+    assert_eq!(
+        work(&koru_workspace::Unconfirmed::default(), true),
+        Work::Preserving
+    );
+}
+
+#[test]
 fn a_canceled_close_does_not_resume_when_the_worker_finishes() {
     let window = Arc::new(());
     let mut pending = PendingCloses::default();

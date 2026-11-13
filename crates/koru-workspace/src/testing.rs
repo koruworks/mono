@@ -10,6 +10,20 @@ use koru_core::schema::WorkspaceDoc;
 
 use crate::{Workspace, explore, store};
 
+/// A real hub activity lease, with no Store, transport, or filesystem work.
+pub struct SharedImportActivity {
+    _activity: store::recovery::ImportActivity,
+}
+
+pub fn begin_shared_import_activity(
+    owner: &Workspace,
+    workspace: koru_store_core::WorkspaceId,
+) -> Result<SharedImportActivity, String> {
+    Ok(SharedImportActivity {
+        _activity: owner.recovery.sink().begin_import(workspace)?,
+    })
+}
+
 pub fn pending_capture_fixture(
     doc: WorkspaceDoc,
     virtual_root: &Path,

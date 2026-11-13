@@ -355,6 +355,7 @@ impl Workspace {
     /// A newly opened accepted replica has no local branch to rebase. Configure
     /// it before replay or publish; shared legacy files remain separate.
     pub(crate) fn configure_opened_session(&self, session: &mut store::StoreSession) {
+        session.set_recovery_sink(self.recovery.sink());
         if let Some(factory) = &self.revision_fs {
             session.set_revision_fs(factory.clone());
         }
@@ -421,14 +422,21 @@ impl Workspace {
     /// trying to write: the Store is asked again at the next spacing, as a
     /// refused write asks it.
     pub fn may_edit(&self, document: koru_core::DocumentId) -> bool {
-        let (workspace, held) = match self.doc_sessions.get(&document) {
+        let owner = self
+            .doc_sessions
+            .get(&document)
+            .or_else(|| self.pages.session(document));
+        let (workspace, held) = match owner {
             Some(session) => (Some(session.workspace()), session.is_held()),
             None => (self.document_workspace(document), false),
         };
         let Some(standing) = workspace.and_then(|ws| self.standings.get(&ws)) else {
             return !held;
         };
-        let may = !held && standing.writable();
+        let missing_page_owner = owner.is_none()
+            && self.pages.workspace_of(document).is_some()
+            && matches!(standing.known, Known::Shared(_));
+        let may = !held && !missing_page_owner && standing.writable();
         if !may {
             standing.edit_wanted.set(true);
         }

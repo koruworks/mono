@@ -18,10 +18,15 @@ pub(super) enum Work {
 
 /// The actual host close gate, evaluated after buffering the current frontier.
 pub(super) fn work(unconfirmed: &koru_workspace::Unconfirmed, preserving: bool) -> Work {
-    if unconfirmed.is_empty() { Work::Ready }
-    else if preserving { Work::Preserving }
-    else if unconfirmed.would_lose_work() { Work::AskLoss }
-    else { Work::AskUnsent }
+    if preserving {
+        Work::Preserving
+    } else if unconfirmed.is_empty() {
+        Work::Ready
+    } else if unconfirmed.would_lose_work() {
+        Work::AskLoss
+    } else {
+        Work::AskUnsent
+    }
 }
 
 pub(super) struct Intent<W> {
@@ -68,7 +73,10 @@ impl<K: Eq + Hash, W> PendingCloses<K, W> {
     pub fn take_all(&mut self) -> std::collections::hash_map::IntoIter<K, Intent<W>> {
         std::mem::take(&mut self.intents).into_iter()
     }
-    pub fn take_ready(&mut self, preserving: bool) -> Option<std::collections::hash_map::IntoIter<K, Intent<W>>> {
+    pub fn take_ready(
+        &mut self,
+        preserving: bool,
+    ) -> Option<std::collections::hash_map::IntoIter<K, Intent<W>>> {
         (!preserving).then(|| self.take_all())
     }
 }

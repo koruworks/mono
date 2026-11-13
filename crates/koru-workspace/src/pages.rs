@@ -231,6 +231,7 @@ impl PageEntry {
             || self.revision_failure.is_some()
     }
 
+    #[cfg(test)]
     fn set_owned_blobs(&mut self, sources: Vec<(String, PathBuf)>) {
         if self.owned_blobs != sources {
             self.owned_blobs = sources;

@@ -32,6 +32,7 @@ pub(super) struct Prepared {
     pub intent: Intent,
     pub bytes: Vec<u8>,
     pub version: loro::VersionVector,
+    pub owned: Vec<(String, PathBuf)>,
 }
 
 impl Intent {
@@ -91,6 +92,7 @@ impl Intent {
         fs: &(impl RevisionFs + ?Sized),
         branch: &Path,
         owner: Option<&CandidateSeed>,
+        check_payload: bool,
     ) -> Result<(Vec<u8>, loro::VersionVector, shared::Record), String> {
         if owner.is_some_and(|owner| {
             self.workspace != owner.workspace
@@ -133,6 +135,11 @@ impl Intent {
         let version = loro::VersionVector::decode(&self.version).map_err(|e| e.to_string())?;
         if loro::VersionVector::decode(&record.version).map_err(|e| e.to_string())? != version {
             return Err("the seed source record has a different frontier".into());
+        }
+        if !check_payload {
+            // Discovery validates identity metadata without loading every
+            // historical snapshot. Sending always takes the full path below.
+            return Ok((Vec::new(), version, record));
         }
         let bytes = fs
             .read_file(&branch.join(name.dir_name()).join(revisions::UPDATES))
@@ -219,14 +226,14 @@ pub(super) fn prepare(owner: &CandidateSeed, fs: &mut dyn RevisionFs) -> Result<
             );
         }
     };
-    let (bytes, version, source_record) = intent.source(fs, &branch, Some(owner))?;
+    let (bytes, version, source_record) = intent.source(fs, &branch, Some(owner), true)?;
     let name = intent.name()?;
     let source_directory = branch.join(name.dir_name());
     // A prior attempt may have failed a late flush. Re-establish durability
     // before any HTTP attempt, including when its intent already exists.
     fs.sync_file(&source_directory.join(revisions::UPDATES))
         .map_err(|e| e.to_string())?;
-    for hash in source_record.blobs {
+    for hash in &source_record.blobs {
         fs.sync_file(&source_directory.join(format!("{hash}.{}", revisions::BLOB_EXT)))
             .map_err(|e| e.to_string())?;
     }
@@ -269,6 +276,14 @@ pub(super) fn prepare(owner: &CandidateSeed, fs: &mut dyn RevisionFs) -> Result<
         intent,
         bytes,
         version,
+        owned: source_record
+            .blobs
+            .into_iter()
+            .map(|key| {
+                let path = source_directory.join(format!("{key}.{}", revisions::BLOB_EXT));
+                (key, path)
+            })
+            .collect(),
     })
 }
 
@@ -279,6 +294,7 @@ pub(crate) fn validate_anchor(fs: &(impl RevisionFs + ?Sized), path: &Path) -> R
         path.parent()
             .ok_or("the seed intent has no branch directory")?,
         None,
+        false,
     )?;
     Ok(())
 }

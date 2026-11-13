@@ -155,7 +155,7 @@ pub struct Preserved {
 }
 
 impl Capture {
-    pub fn start(
+    pub(crate) fn start(
         root: Option<PathBuf>,
         name: RevisionName,
         record: Record,
@@ -163,6 +163,7 @@ impl Capture {
         blob_sources: Vec<(String, PathBuf)>,
         fs_factory: super::RevisionFsFactory,
         waker: crate::store::link::WorkerWaker,
+        notice: Option<(crate::store::recovery::Sink, crate::store::StoreSession)>,
     ) -> Result<Self, String> {
         if record.blobs.iter().any(|key| !valid_blob_copy_key(key))
             || record
@@ -177,11 +178,33 @@ impl Capture {
         }
         let version = loro::VersionVector::decode(&record.version).map_err(|e| e.to_string())?;
         let expected = version.clone();
+        let signal = notice.as_ref().map(|(sink, _)| {
+            (
+                sink.clone(),
+                (record.workspace, record.registration.branch_id),
+                name,
+            )
+        });
+        if let Some((sink, key, name)) = &signal {
+            sink.capture_started(
+                *key,
+                *name,
+                crate::store::recovery::CaptureMeta {
+                    document: record.registration.document,
+                    manifest: record.registration.kind
+                        == koru_store_core::local_pending::LocalPendingResourceKind::Manifest,
+                    observed_held: record.registration.observed_held,
+                    version: version.clone(),
+                    sources: blob_sources.clone(),
+                },
+            )?;
+        }
+        let spawn_failure = signal.clone();
         let (send, answer) = mpsc::channel();
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("koru-shared-revision".into())
             .spawn(move || {
-                let result = (|| {
+                let result: Result<Preserved, String> = (|| {
                     let mut fs = fs_factory();
                     let directory = document_dir(
                         root.as_deref(),
@@ -229,18 +252,36 @@ impl Capture {
                         )
                         .run(fs.as_mut())
                         .map_err(|e| e.to_string())?;
-                    Ok(Preserved {
+                    let preserved = Preserved {
                         name,
                         record,
                         directory,
-                    })
+                    };
+                    if let Some((sink, template)) = notice {
+                        sink.offer(crate::store::recovery::Notice {
+                            template,
+                            preserved: preserved.clone(),
+                        });
+                    }
+                    Ok(preserved)
                 })();
+                if let Err(why) = &result
+                    && let Some((sink, key, name)) = signal
+                {
+                    sink.capture_failed(key, name, why.clone());
+                }
                 let _ = send.send(result);
                 if let Some(waker) = waker.get() {
                     waker.wake_worker();
                 }
-            })
-            .map_err(|e| e.to_string())?;
+            });
+        if let Err(error) = spawned {
+            let why = error.to_string();
+            if let Some((sink, key, name)) = spawn_failure {
+                sink.capture_failed(key, name, why.clone());
+            }
+            return Err(why);
+        }
         Ok(Self { version, answer })
     }
 

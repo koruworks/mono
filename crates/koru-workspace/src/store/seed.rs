@@ -78,6 +78,14 @@ impl CandidateSeed {
             return Err("an injected candidate cannot open a production connection".into());
         }
         let prepared = intent::prepare(self, (self.fs)().as_mut())?;
+        // The anchor can select S1 while the latest capture is S2. Verify
+        // S1's own dependencies, never substitute S2's coverage observation.
+        super::recovery::coverage::blobs(
+            &self.client,
+            self.workspace,
+            (self.fs)().as_ref(),
+            &prepared.owned,
+        )?;
         self.client
             .seed_document_with_candidate_and_publication(
                 self.workspace,

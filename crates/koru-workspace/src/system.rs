@@ -49,6 +49,9 @@ fn absorb_and_publish(canonical: &mut LiveSystem, source: &SystemDoc) -> Result<
 /// Blocking boundary used to prepare system documents. Production opens HTTP
 /// and socket sessions on a worker; tests inject a fake.
 pub(crate) trait SystemStore: Send + Sync {
+    fn shared_workspace(&self) -> Result<Option<koru_store_core::WorkspaceId>, String> {
+        Ok(None)
+    }
     fn list(&self) -> Result<Vec<DocumentId>, String>;
     fn create(&self) -> Result<DocumentId, String>;
     fn join(&self, id: DocumentId) -> Result<(store::StoreSession, Vec<u8>), String>;
@@ -59,9 +62,22 @@ struct StoreSystemStore {
     root: Option<std::path::PathBuf>,
     workspace: koru_store_core::ids::WorkspaceId,
     revision_fs: Option<store::revisions::RevisionFsFactory>,
+    recovery: Option<store::recovery::Sink>,
 }
 
 impl SystemStore for StoreSystemStore {
+    fn shared_workspace(&self) -> Result<Option<koru_store_core::WorkspaceId>, String> {
+        let client = match &self.root {
+            Some(root) => koru_api_client::Client::open_at(&self.segment, root),
+            None => koru_api_client::Client::open(&self.segment),
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(client
+            .manifest_ref(self.workspace)
+            .map_err(|e| e.to_string())?
+            .sharing
+            .map(|_| self.workspace))
+    }
     fn list(&self) -> Result<Vec<DocumentId>, String> {
         let client = match &self.root {
             Some(root) => koru_api_client::Client::open_at(&self.segment, root),
@@ -109,6 +125,9 @@ impl SystemStore for StoreSystemStore {
         if let Some(factory) = &self.revision_fs {
             session.set_revision_fs(factory.clone());
         }
+        if let Some(sink) = &self.recovery {
+            session.set_recovery_sink(sink.clone());
+        }
         // This method runs on the opener/import worker. Establish shared
         // publication provenance before prepare can replay or publish bytes.
         if let Some(sharing) = session
@@ -136,6 +155,62 @@ pub struct ImportSystemSession {
     store: Arc<dyn SystemStore>,
     active: Option<LiveSystem>,
     losers: Vec<LiveSystem>,
+    recovery: store::recovery::Recovery,
+}
+
+/// A window's retained-branch owner, transferable to an import worker without
+/// exposing its queue, document payloads, or publication authority.
+#[derive(Clone)]
+pub struct ImportRecovery(store::recovery::Sink);
+
+struct ImportStore {
+    inner: Arc<dyn SystemStore>,
+    recovery: store::recovery::Sink,
+    activity: std::sync::Mutex<Option<store::recovery::ImportActivity>>,
+}
+
+impl ImportStore {
+    fn ensure_activity(&self, workspace: koru_store_core::WorkspaceId) -> Result<(), String> {
+        let mut activity = self.activity.lock().unwrap();
+        if activity.is_none() {
+            *activity = Some(self.recovery.begin_import(workspace)?);
+        }
+        Ok(())
+    }
+}
+
+impl SystemStore for ImportStore {
+    fn shared_workspace(&self) -> Result<Option<koru_store_core::WorkspaceId>, String> {
+        let shared = self.inner.shared_workspace()?;
+        if let Some(workspace) = shared {
+            self.ensure_activity(workspace)?;
+        }
+        Ok(shared)
+    }
+    fn list(&self) -> Result<Vec<DocumentId>, String> {
+        self.shared_workspace()?;
+        self.inner.list()
+    }
+    fn create(&self) -> Result<DocumentId, String> {
+        self.shared_workspace()?;
+        self.inner.create()
+    }
+    fn join(&self, id: DocumentId) -> Result<(store::StoreSession, Vec<u8>), String> {
+        let (mut session, snapshot) = self.inner.join(id)?;
+        if session.pending_registration().is_some() {
+            self.ensure_activity(session.workspace())?;
+        }
+        // prepare may already merge or preserve this resource. Install the
+        // owner before returning any session to that reconciliation path.
+        session.set_recovery_sink(self.recovery.clone());
+        Ok((session, snapshot))
+    }
+}
+
+impl Workspace {
+    pub fn import_recovery(&self) -> ImportRecovery {
+        ImportRecovery(self.recovery.sink())
+    }
 }
 
 impl ImportSystemSession {
@@ -144,22 +219,59 @@ impl ImportSystemSession {
         root: Option<&std::path::Path>,
         workspace: koru_store_core::ids::WorkspaceId,
     ) -> Result<Self, String> {
+        Self::open_internal(segment, root, workspace, None)
+    }
+
+    pub fn open_with_recovery(
+        segment: &str,
+        root: Option<&std::path::Path>,
+        workspace: koru_store_core::ids::WorkspaceId,
+        recovery: ImportRecovery,
+    ) -> Result<Self, String> {
+        Self::open_internal(segment, root, workspace, Some(recovery))
+    }
+
+    fn open_internal(
+        segment: &str,
+        root: Option<&std::path::Path>,
+        workspace: koru_store_core::ids::WorkspaceId,
+        recovery: Option<ImportRecovery>,
+    ) -> Result<Self, String> {
         let store: Arc<dyn SystemStore> = Arc::new(StoreSystemStore {
             segment: segment.to_owned(),
             root: root.map(std::path::Path::to_path_buf),
             workspace,
             revision_fs: None,
+            recovery: None,
         });
-        Self::open_with_store(store)
+        Self::open_with_store_and_recovery(store, recovery)
     }
 
+    #[cfg(test)]
     fn open_with_store(store: Arc<dyn SystemStore>) -> Result<Self, String> {
+        Self::open_with_store_and_recovery(store, None)
+    }
+
+    fn open_with_store_and_recovery(
+        store: Arc<dyn SystemStore>,
+        external: Option<ImportRecovery>,
+    ) -> Result<Self, String> {
+        let recovery = store::recovery::Recovery::default();
+        let recovery_sink = external
+            .map(|owner| owner.0)
+            .unwrap_or_else(|| recovery.sink());
+        let store: Arc<dyn SystemStore> = Arc::new(ImportStore {
+            inner: store,
+            recovery: recovery_sink.clone(),
+            activity: std::sync::Mutex::new(None),
+        });
         let ids = store.list()?;
         if ids.is_empty() {
             return Ok(Self {
                 store,
                 active: None,
                 losers: Vec::new(),
+                recovery,
             });
         }
         let mut prepared = prepare(
@@ -179,6 +291,7 @@ impl ImportSystemSession {
             store,
             active: Some(active),
             losers: prepared.losers,
+            recovery,
         })
     }
 
@@ -194,6 +307,7 @@ impl ImportSystemSession {
     /// when a final Store listing still has none, closing the race between
     /// inspection and commit without deleting a concurrently-created loser.
     pub fn publish_staged(&mut self, snapshot: &[u8], register_system: bool) -> Result<(), String> {
+        let _ = self.recovery.poll();
         if self.active.is_none() {
             let mut ids = self.store.list()?;
             if ids.is_empty() {
@@ -218,7 +332,58 @@ impl ImportSystemSession {
             .active
             .as_mut()
             .ok_or_else(|| "canonical system document was not opened".to_owned())?;
+        if active.session.pending_registration().is_none()
+            && self.store.shared_workspace()?.is_some()
+        {
+            // An import opened while private cannot stamp already-existing
+            // bytes with newly observed shared authority.
+            active.session.configure_shared(None, false);
+        }
         active.doc.absorb(snapshot).map_err(|e| e.to_string())?;
+        if active.session.pending_registration().is_some() {
+            // This method belongs to the import worker. A deferred handshake
+            // or queued send is not a successful import contribution.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            let mut failure = None;
+            while std::time::Instant::now() < deadline {
+                if let Err(error) = active.session.publish(&active.doc) {
+                    failure = Some(error.to_string());
+                    break;
+                }
+                if let Err(error) = active.session.drain(&mut active.doc) {
+                    failure = Some(error.to_string());
+                    break;
+                }
+                if active.session.accepted(&active.doc) {
+                    return Ok(());
+                }
+                if active.session.is_held() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            active.session.buffer_now(&active.doc);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while active.session.is_preserving() && std::time::Instant::now() < deadline {
+                active.session.poll_pending(&active.doc);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            // Timeout retains this owner and the capture worker's frozen
+            // source. Neither timeout nor durable local retention is delivery.
+            return Err(if active.session.buffered_covers(&active.doc) {
+                "System changes are retained on this computer but were not accepted by the Store"
+                    .into()
+            } else {
+                format!(
+                    "System changes were not accepted; local preservation is unconfirmed: {}",
+                    active
+                        .session
+                        .buffer_failure()
+                        .or(failure.as_deref())
+                        .unwrap_or("capture is still pending")
+                )
+            });
+        }
         active
             .session
             .publish(&active.doc)
@@ -234,9 +399,9 @@ impl ImportSystemSession {
 
 impl Drop for ImportSystemSession {
     fn drop(&mut self) {
-        // The import never waits for acknowledgement. Persist anything still
-        // owed before the worker session leaves so a later ordinary open can
-        // replay it through the Phase 2 recovery path.
+        // Private imports retain their existing outbox path. Shared imports
+        // already report accepted versus locally retained explicitly; any late
+        // capture keeps its frozen source and notifies the common hub.
         if let Some(active) = &mut self.active {
             active.session.buffer_now(&active.doc);
             active.session.leave();
@@ -385,6 +550,7 @@ impl SystemSession {
         workspace: koru_store_core::ids::WorkspaceId,
         waker: Option<store::link::Waker>,
         revision_fs: Option<store::revisions::RevisionFsFactory>,
+        recovery: Option<store::recovery::Sink>,
         local_session: Option<store::StoreSession>,
     ) -> Self {
         Self {
@@ -393,6 +559,7 @@ impl SystemSession {
                 root: root.map(std::path::Path::to_path_buf),
                 workspace,
                 revision_fs,
+                recovery,
             }),
             active: None,
             local: None,
@@ -1635,6 +1802,7 @@ impl Workspace {
             explore::store_workspace(workspace),
             self.waker.clone(),
             self.revision_fs.clone(),
+            Some(self.recovery.sink()),
             local_session,
         ))
     }

@@ -189,6 +189,7 @@ pub struct Workspace {
     /// several stores can run at once.
     store: Option<(String, Option<std::path::PathBuf>)>,
     revision_fs: Option<store::revisions::RevisionFsFactory>,
+    recovery: store::recovery::Recovery,
     closing: Vec<store::closing::Closing>,
     /// One HTTP client for this workspace.
     ///
@@ -360,6 +361,7 @@ impl Workspace {
             doc_sessions: std::collections::HashMap::new(),
             store: None,
             revision_fs: None,
+            recovery: store::recovery::Recovery::default(),
             closing: Vec::new(),
             session: None,
             current: None,
@@ -409,6 +411,7 @@ impl Workspace {
             doc_sessions: std::collections::HashMap::new(),
             store: None,
             revision_fs: None,
+            recovery: store::recovery::Recovery::default(),
             closing: Vec::new(),
             session,
             current,
@@ -452,6 +455,7 @@ impl Workspace {
     ) -> Result<(), koru_store_core::errors::Error> {
         let (mut session, snapshot) =
             store::StoreSession::join_manifest(segment, root, explore::store_workspace(workspace))?;
+        session.set_recovery_sink(self.recovery.sink());
         if let Some(factory) = &self.revision_fs {
             session.set_revision_fs(factory.clone());
         }
@@ -532,6 +536,7 @@ impl Workspace {
         }
         let (mut session, snapshot) =
             store::StoreSession::join_manifest(segment, root, explore::store_workspace(workspace))?;
+        session.set_recovery_sink(self.recovery.sink());
         if let Some(factory) = &self.revision_fs {
             session.set_revision_fs(factory.clone());
         }
@@ -1737,6 +1742,7 @@ impl Workspace {
     /// that forgot the waker would be a document whose remote edits arrived only
     /// when something *else* happened to wake the window.
     pub fn set_store_waker(&mut self, waker: store::link::Waker) {
+        self.recovery.set_waker(waker.clone());
         for session in self
             .doc_sessions
             .values()
@@ -1794,11 +1800,19 @@ impl Workspace {
     /// has stopped outranks one that is retrying — because one document failing
     /// to save is the whole window failing to save as far as anybody cares.
     pub fn store_trouble(&self) -> Option<StoreTrouble> {
+        let (recovery_reason, recovery_active) = self.recovery.status();
         let mut fatal: Option<String> = None;
         // The *earliest* start, because a link that has been down longest is the
         // one worth naming — and the one the escalation threshold is measured
         // against.
         let mut since: Option<(std::time::Instant, String)> = None;
+        if let Some(message) = &recovery_reason {
+            if recovery_active {
+                since = Some((self.recovery.since, message.clone()));
+            } else {
+                fatal = Some(message.clone());
+            }
+        }
 
         for session in self
             .doc_sessions
@@ -2331,12 +2345,41 @@ impl Workspace {
     /// One turn of the sync loop. Returns true if a remote change arrived, in
     /// which case every view over this document has to rebuild.
     pub fn tick(&mut self) -> bool {
+        self.poll_recovery();
         self.poll_closing();
         let folder = match &mut self.session {
             Some(s) => s.tick(&mut self.ws),
             None => false,
         };
         folder | self.tick_store()
+    }
+
+    /// Only metadata crosses the window thread. Discovery, causal checks and
+    /// delivery retain their original branch in the background owner.
+    fn poll_recovery(&mut self) {
+        if self.shared().is_some()
+            && let Some(session) = &self.manifest_session
+        {
+            self.recovery.scan(session.recovery_template());
+        }
+        for request in self.pending_page_coverage_requests() {
+            let document = explore::koru_document(request.document);
+            if let Some(session) = self
+                .doc_sessions
+                .get(&document)
+                .or_else(|| self.pages.session(document))
+            {
+                self.recovery.submit(session.recovery_template(), request);
+            }
+        }
+        for coverage in self.recovery.poll() {
+            self.accept_page_coverage(
+                explore::koru_document(coverage.document),
+                coverage.branch,
+                &coverage.version,
+                &coverage.sources,
+            );
+        }
     }
 
     /// Whether the document manifest changed since the shell last asked.
@@ -2635,6 +2678,7 @@ impl Workspace {
     /// is the only thing that means anything; a window closing between the two
     /// would take that work with it.
     pub fn buffer_everything_owed(&mut self) {
+        self.poll_recovery();
         self.poll_closing();
         if let Some(active) = self.active
             && let Some(session) = self.doc_sessions.get_mut(&active)
@@ -2673,15 +2717,33 @@ impl Workspace {
                 .chain(self.system.iter().flat_map(|system| system.sessions()))
                 .any(store::StoreSession::is_preserving)
             || self.pages_preserving()
+            || self.recovery.preserving()
+    }
+
+    /// Called only after the last window's close has passed every veto and
+    /// prompt. New shared imports cannot race the final capture snapshot.
+    pub fn quiesce_shared_work_for_close(&self) -> bool {
+        self.recovery.try_quiesce()
     }
 
     /// Whether everything typed has reached the store's disk, and where it is
     /// if not. See [`Unconfirmed`].
     pub fn unconfirmed(&self) -> Unconfirmed {
         let mut out = Unconfirmed::default();
+        let recovery = self.recovery.current_summary();
         let mut why_not_buffered: Option<String> = None;
+        let mut counted = std::collections::BTreeSet::new();
 
         let mut owing = |session: &store::StoreSession, doc: &dyn store::Synced| {
+            if let Some(registration) = session.pending_registration()
+                && self.page_coverage_is_current(
+                    explore::koru_document(session.document()),
+                    registration.branch_id,
+                    &doc.version(),
+                )
+            {
+                return false;
+            }
             if !session.owes(doc) {
                 return false;
             }
@@ -2693,7 +2755,7 @@ impl Workspace {
                         .to_owned(),
                 );
             }
-            true
+            counted.insert(session.document())
         };
 
         if let Some(active) = self.active
@@ -2722,8 +2784,12 @@ impl Workspace {
         // Notes above Tasks pages the store does not hold yet. Their writing
         // is on this disk as pending revisions unless a write failed, which
         // is the one case that makes closing unsafe.
-        let (pages, pages_not_buffered) = self.pages_owed();
-        out.documents += pages;
+        let (pages, pages_not_buffered) = self.pages_owed_ids();
+        for document in pages {
+            if counted.insert(explore::store_document(document)) {
+                out.documents += 1;
+            }
+        }
         if why_not_buffered.is_none() {
             why_not_buffered = pages_not_buffered;
         }
@@ -2731,7 +2797,7 @@ impl Workspace {
         for closing in &self.closing {
             if closing.manifest {
                 out.document_list = true;
-            } else {
+            } else if counted.insert(closing.document()) {
                 out.documents += 1;
             }
             if why_not_buffered.is_none() {
@@ -2744,7 +2810,13 @@ impl Workspace {
             }
         }
 
-        out.not_buffered = why_not_buffered;
+        out.documents += recovery
+            .documents
+            .iter()
+            .filter(|id| !counted.contains(id))
+            .count();
+        out.document_list |= recovery.manifest;
+        out.not_buffered = why_not_buffered.or(recovery.not_buffered);
         out
     }
 
@@ -2835,6 +2907,7 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(system::SystemSession::busy)
             || self.pages_busy()
+            || self.recovery.busy()
     }
 
     /// Compact to a snapshot — on exit, and whenever the app goes quiet.

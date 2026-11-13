@@ -40,6 +40,9 @@ pub(crate) struct Closing {
 }
 
 impl Closing {
+    pub fn document(&self) -> koru_store_core::DocumentId {
+        self.session.document()
+    }
     pub fn retain<T: Synced + ?Sized>(mut session: StoreSession, doc: &T) -> Option<Self> {
         session.leave();
         if session.pending.is_none() || !session.owes(doc) || session.buffered_covers(doc) {

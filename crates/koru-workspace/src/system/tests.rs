@@ -10,6 +10,7 @@ use crate::store::link::fake::FakeLink;
 /// A system store in memory. `pub(crate)` so the page registry's tests can
 /// give a workspace a system document to record generations in.
 pub(crate) struct FakeStore {
+    shared: bool,
     workspace: koru_store_core::ids::WorkspaceId,
     snapshots: Mutex<HashMap<DocumentId, Vec<u8>>>,
     links: Mutex<HashMap<DocumentId, Arc<FakeLink>>>,
@@ -20,6 +21,7 @@ pub(crate) struct FakeStore {
 impl FakeStore {
     pub(crate) fn new(docs: impl IntoIterator<Item = (DocumentId, SystemDoc)>) -> Self {
         Self {
+            shared: false,
             workspace: koru_store_core::ids::WorkspaceId::new(),
             snapshots: Mutex::new(
                 docs.into_iter()
@@ -53,6 +55,9 @@ impl FakeStore {
 }
 
 impl SystemStore for FakeStore {
+    fn shared_workspace(&self) -> Result<Option<koru_store_core::WorkspaceId>, String> {
+        Ok(self.shared.then_some(self.workspace))
+    }
     fn list(&self) -> Result<Vec<DocumentId>, String> {
         Ok(self
             .snapshots
@@ -97,6 +102,81 @@ fn doc_with(name: &str) -> SystemDoc {
     let mut doc = SystemDoc::create().expect("system");
     doc.create_tag(name, None, 1).expect("tag");
     doc
+}
+
+#[test]
+fn a_late_import_capture_survives_the_import_worker_and_reaches_the_window_hub() {
+    let document = DocumentId::new();
+    let mut store = FakeStore::new([(document, doc_with("accepted"))]);
+    store.shared = true;
+    let store = Arc::new(store);
+    let ws =
+        koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "window").unwrap();
+    let mut window = Workspace::new(ws);
+    let (wake, woke) = std::sync::mpsc::channel();
+    window.set_store_waker(store::link::Waker::new(move || {
+        let _ = wake.send(());
+    }));
+    let mut import =
+        ImportSystemSession::open_with_store_and_recovery(store, Some(window.import_recovery()))
+            .unwrap();
+    assert!(
+        window.is_preserving(),
+        "the shared mutation interval has no activity owner"
+    );
+    assert!(!window.quiesce_shared_work_for_close());
+    let mut active = import.active.take().unwrap();
+    active.session.configure_shared(None, false);
+    active.session = active
+        .session
+        .buffering_into(Some(std::path::Path::new("virtual-import-root")));
+    let (entered, started) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let resume = Mutex::new(resume);
+    active.session.set_revision_fs(Arc::new(move || {
+        entered.send(()).unwrap();
+        resume.lock().unwrap().recv().unwrap();
+        Box::new(store::revisions::memory::MemFs::default())
+    }));
+    import.active = Some(active);
+    let (reply, answer) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = import.publish_staged(&doc_with("imported").export_snapshot().unwrap(), false);
+        reply.send(result).unwrap();
+        drop(import);
+    });
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(window.is_preserving());
+    assert_eq!(window.unconfirmed().documents, 1);
+    assert!(
+        window.unconfirmed().would_lose_work(),
+        "in-flight import capture falsely counted as saved"
+    );
+    let error = answer
+        .recv_timeout(Duration::from_secs(4))
+        .unwrap()
+        .unwrap_err();
+    assert!(error.contains("preservation is unconfirmed"), "{error}");
+    worker.join().unwrap();
+    assert!(
+        window.is_preserving(),
+        "worker drop lost ownership of its late capture"
+    );
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(2)).unwrap();
+    window.tick();
+    woke.recv_timeout(Duration::from_secs(2)).unwrap();
+    window.tick();
+    let unconfirmed = window.unconfirmed();
+    assert_eq!(unconfirmed.documents, 1);
+    assert!(
+        window
+            .store_trouble()
+            .unwrap()
+            .message
+            .contains("injected recovery")
+    );
 }
 
 fn names(session: &SystemSession) -> Vec<String> {

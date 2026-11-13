@@ -56,6 +56,7 @@ pub(crate) mod closing;
 pub mod link;
 pub mod outbox;
 mod pending;
+pub(crate) mod recovery;
 pub mod revisions;
 pub(crate) mod seed;
 use link::{Inbound, Link, ThreadLink};
@@ -288,6 +289,9 @@ pub struct StoreSession {
     retry_send_at: Option<std::time::Instant>,
     revision_fs: revisions::RevisionFsFactory,
     waker: link::WorkerWaker,
+    live: Arc<std::sync::atomic::AtomicBool>,
+    owns_live: bool,
+    recovery_sink: Option<recovery::Sink>,
 }
 
 /// Where a session buffers, if it buffers at all.
@@ -318,6 +322,19 @@ const BUFFER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 /// infinite resend without this. Three, because one is a blip and two is bad
 /// luck; the same judgement `Session::write_failed` makes about disk writes.
 const REFUSALS_BEFORE_STOPPING: u32 = 3;
+
+impl Drop for StoreSession {
+    fn drop(&mut self) {
+        // Templates observe an editor; only the real session retires it.
+        // This also covers an async capture completing after its owner drops.
+        if self.owns_live {
+            self.live.store(false, std::sync::atomic::Ordering::Release);
+            if let Some(sink) = &self.recovery_sink {
+                sink.changed();
+            }
+        }
+    }
+}
 
 impl StoreSession {
     /// Join a document, and return the snapshot to open it from.
@@ -422,6 +439,9 @@ impl StoreSession {
             retry_send_at: None,
             revision_fs: revisions::disk_fs_factory(),
             waker: Arc::new(std::sync::OnceLock::new()),
+            live: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            owns_live: true,
+            recovery_sink: None,
         }
     }
 
@@ -551,6 +571,17 @@ impl StoreSession {
     }
 
     fn advance_pending<T: Synced + ?Sized>(&mut self, doc: &T, preserve: bool) -> bool {
+        let notice = (preserve
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| !pending.is_preserving() && !pending.covers(doc)))
+        .then(|| {
+            self.recovery_sink
+                .clone()
+                .map(|sink| (sink, self.recovery_template()))
+        })
+        .flatten();
         let management_io = self.link.management_io();
         let waker = self.waker.clone();
         let root = match &self.outbox {
@@ -568,7 +599,14 @@ impl StoreSession {
             pending.handshake(&self.client, self.workspace, waker.clone());
         }
         if preserve && let Some(root) = root {
-            if pending.preserve(root, self.workspace, doc, self.revision_fs.clone(), waker) {
+            if pending.preserve(
+                root,
+                self.workspace,
+                doc,
+                self.revision_fs.clone(),
+                waker,
+                notice,
+            ) {
                 self.buffered_at = Some(std::time::Instant::now());
             }
         }
@@ -643,6 +681,29 @@ impl StoreSession {
         candidate
     }
 
+    pub(crate) fn recovery_template(&self) -> Self {
+        let mut template = Self::over(
+            Arc::new(link::Candidate {
+                management_io: self.link.management_io(),
+            }),
+            self.client.clone(),
+            self.workspace,
+            self.document,
+            self.room.clone(),
+        );
+        template.outbox = self.outbox.clone();
+        template.current_basis = self.current_basis.clone();
+        template.revision_fs = self.revision_fs.clone();
+        template.waker = self.waker.clone();
+        template.live = self.live.clone();
+        template.owns_live = false;
+        template
+    }
+
+    pub(crate) fn set_recovery_sink(&mut self, sink: recovery::Sink) {
+        self.recovery_sink = Some(sink);
+    }
+
     pub(crate) fn candidate_from_revision(
         &self,
         preserved: revisions::shared::Preserved,
@@ -650,8 +711,10 @@ impl StoreSession {
         let record = &preserved.record;
         if record.format != revisions::shared::FORMAT
             || record.workspace != self.workspace
-            || record.registration.kind
-                != koru_store_core::local_pending::LocalPendingResourceKind::Content
+            || (record.registration.kind
+                == koru_store_core::local_pending::LocalPendingResourceKind::Manifest
+                && (record.registration.document != self.document
+                    || self.room != manifest_room(self.workspace)))
             || record
                 .registration
                 .basis
@@ -661,7 +724,18 @@ impl StoreSession {
             return Err("the retained content branch does not belong to this workspace".into());
         }
         let mut candidate = self.candidate_for(record.registration.document, false);
+        candidate.live = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        candidate.recovery_sink = None;
         candidate.pending = Some(pending::Pending::recovered(preserved)?);
+        if candidate
+            .pending_registration()
+            .is_some_and(|registration| {
+                registration.kind
+                    == koru_store_core::local_pending::LocalPendingResourceKind::Manifest
+            })
+        {
+            candidate.room = manifest_room(self.workspace);
+        }
         candidate.configure_shared(self.current_basis.as_ref(), false);
         Ok(candidate)
     }
@@ -679,6 +753,7 @@ impl StoreSession {
         candidate.outbox = self.outbox.clone();
         candidate.revision_fs = self.revision_fs.clone();
         candidate.waker = self.waker.clone();
+        candidate.recovery_sink = self.recovery_sink.clone();
         candidate.configure_shared(self.current_basis.as_ref(), clean);
         candidate
     }
@@ -775,6 +850,11 @@ impl StoreSession {
     /// its terminal hold is acknowledged. The clean accepted copy gets a new
     /// editing session; the original branch metadata and files stay retained.
     pub(crate) fn accept_restored(&mut self) {
+        self.live.store(false, std::sync::atomic::Ordering::Release);
+        if let Some(sink) = &self.recovery_sink {
+            sink.changed();
+        }
+        self.live = Arc::new(std::sync::atomic::AtomicBool::new(true));
         if let Some(pending) = self.pending.take() {
             self.retained.push(pending);
         }
@@ -1517,6 +1597,10 @@ impl StoreSession {
     /// already stopped listening. A failure here means the socket is already
     /// gone, which is the outcome anyway.
     pub fn leave(&self) {
+        self.live.store(false, std::sync::atomic::Ordering::Release);
+        if let Some(sink) = &self.recovery_sink {
+            sink.changed();
+        }
         let _ = self.link.leave(&self.room);
     }
 

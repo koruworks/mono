@@ -809,6 +809,7 @@ struct StoreTagSink {
     segment: String,
     root: Option<PathBuf>,
     workspace: koru_store_core::ids::WorkspaceId,
+    recovery: koru_workspace::system::ImportRecovery,
     session: std::sync::Mutex<Option<koru_workspace::system::ImportSystemSession>>,
 }
 
@@ -817,11 +818,13 @@ impl StoreTagSink {
         segment: String,
         root: Option<PathBuf>,
         workspace: koru_store_core::ids::WorkspaceId,
+        recovery: koru_workspace::system::ImportRecovery,
     ) -> Self {
         Self {
             segment,
             root,
             workspace,
+            recovery,
             session: std::sync::Mutex::new(None),
         }
     }
@@ -835,10 +838,11 @@ impl koru_import::TagSink for StoreTagSink {
             .map_err(|_| koru_import::ImportError::new("the import tag session stopped"))?;
         if session.is_none() {
             *session = Some(
-                koru_workspace::system::ImportSystemSession::open(
+                koru_workspace::system::ImportSystemSession::open_with_recovery(
                     &self.segment,
                     self.root.as_deref(),
                     self.workspace,
+                    self.recovery.clone(),
                 )
                 .map_err(koru_import::ImportError::new)?,
             );
@@ -861,10 +865,11 @@ impl koru_import::TagSink for StoreTagSink {
             .map_err(|_| koru_import::ImportError::new("the import tag session stopped"))?;
         if session.is_none() {
             *session = Some(
-                koru_workspace::system::ImportSystemSession::open(
+                koru_workspace::system::ImportSystemSession::open_with_recovery(
                     &self.segment,
                     self.root.as_deref(),
                     self.workspace,
+                    self.recovery.clone(),
                 )
                 .map_err(koru_import::ImportError::new)?,
             );
@@ -10138,6 +10143,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .id()
             .map(|id| koru_store_core::ids::ProfileId::from_uuid(id.as_uuid()));
         let store_workspace = koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid());
+        let import_recovery = self.runtime.workspace.import_recovery();
         let composer_exact_file_name = self.pending_ai_import.is_some();
         if let Err(error) = std::thread::Builder::new()
             .name("koru-import-content".into())
@@ -10207,6 +10213,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         segment,
                         root.clone(),
                         store_workspace,
+                        import_recovery,
                     );
                     let context = koru_import::ImportContext {
                         target_profile: store_profile,
@@ -15008,6 +15015,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if !closing_auxiliary && documents == 1 && !self.may_close_with_unsent_work(id) {
             return;
         }
+        if !closing_auxiliary
+            && documents == 1
+            && !self.runtime.workspace.quiesce_shared_work_for_close()
+        {
+            if let Some(pane) = self.panes.get(&id) {
+                self.pending_closes
+                    .request(id, &pane.window, self.closing_for_update);
+            }
+            self.request_redraw(id);
+            return;
+        }
         self.close_pane_with_restore(event_loop, id);
     }
 
@@ -15100,7 +15118,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if self.pending_closes.is_empty() {
             return;
         }
-        let Some(ready) = self.pending_closes.take_ready(self.runtime.workspace.is_preserving()) else { return; };
+        let Some(ready) = self
+            .pending_closes
+            .take_ready(self.runtime.workspace.is_preserving())
+        else {
+            return;
+        };
         for (id, intent) in ready {
             if !self
                 .panes

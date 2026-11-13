@@ -1445,14 +1445,14 @@ impl Workspace {
 
     /// Pages whose writing the store does not hold yet, and why the last
     /// revision could not be written if it could not.
-    pub(crate) fn pages_owed(&self) -> (usize, Option<String>) {
-        let mut owed = 0;
+    pub(crate) fn pages_owed_ids(&self) -> (Vec<DocumentId>, Option<String>) {
+        let mut owed = Vec::new();
         let mut not_buffered = None;
         for (id, entry) in &self.pages.entries {
             if entry.shared {
                 let Some(doc) = self.page_doc(*id) else {
                     if entry.owes() {
-                        owed += 1;
+                        owed.push(*id);
                     }
                     continue;
                 };
@@ -1470,12 +1470,13 @@ impl Workspace {
                     || (!entry.owned_blobs.is_empty() && !entry.owned_blobs_covered)
                     || !entry.kept.is_empty();
                 if unconfirmed
-                    && !self
-                        .doc_sessions
-                        .get(id)
-                        .is_some_and(|session| session.owes(doc))
+                    && (covered
+                        || !self
+                            .doc_sessions
+                            .get(id)
+                            .is_some_and(|session| session.owes(doc)))
                 {
-                    owed += 1;
+                    owed.push(*id);
                 }
                 let covered = session.is_some_and(|session| session.buffered_covers(doc))
                     || entry
@@ -1497,7 +1498,7 @@ impl Workspace {
                 || !entry.pending.is_empty()
                 || !entry.kept.is_empty()
             {
-                owed += 1;
+                owed.push(*id);
             }
             if not_buffered.is_none() {
                 not_buffered = entry.revision_failure.clone();

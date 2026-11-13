@@ -425,6 +425,53 @@ fn detaching_a_ready_page_reclaims_its_edited_global_session() {
 }
 
 #[test]
+fn a_parked_page_and_its_hub_artifact_count_one_document_without_hiding_failure() {
+    let (mut ws, workspace, document, mut session, _) = recorded(SharedState::Writable);
+    session.configure_shared(None, false);
+    let mut doc = WorkspaceDoc::create(workspace, "parked").unwrap();
+    doc.insert(Parent::Root, Node::paragraph("unsent").unwrap())
+        .unwrap();
+    let mut page = entry(workspace, document, doc);
+    page.shared = true;
+    page.session = Some(session);
+    page.revision_failure = Some("original page preservation failed".into());
+    ws.pages.entries.insert(document, page);
+    let mut retained = ws.recovery.current_summary();
+    retained.documents.insert(explore::store_document(document));
+    ws.recovery.set_summary(retained);
+    let unconfirmed = ws.unconfirmed();
+    assert_eq!(unconfirmed.documents, 1);
+    assert_eq!(
+        unconfirmed.not_buffered.as_deref(),
+        Some("original page preservation failed")
+    );
+}
+
+#[test]
+fn coverage_of_the_current_page_never_hides_an_older_hub_artifact() {
+    let (mut ws, workspace, document, mut session, _) = recorded(SharedState::Writable);
+    session.configure_shared(None, false);
+    let branch = session.pending_registration().unwrap().branch_id;
+    let doc = WorkspaceDoc::create(workspace, "current").unwrap();
+    let version = doc.version();
+    let mut page = entry(workspace, document, doc);
+    page.shared = true;
+    ws.doc_sessions.insert(document, session);
+    ws.others.insert(document, page.held.take().unwrap());
+    ws.pages.entries.insert(document, page);
+    assert!(ws.accept_page_coverage(document, branch, &version, &[]));
+    assert_eq!(ws.unconfirmed().documents, 0);
+    let mut retained = ws.recovery.current_summary();
+    retained.documents.insert(explore::store_document(document));
+    ws.recovery.set_summary(retained);
+    assert_eq!(ws.unconfirmed().documents, 1);
+    assert!(
+        !ws.may_edit(document),
+        "coverage is not a grant or a clear of Held"
+    );
+}
+
+#[test]
 fn an_unpolled_capture_cannot_cover_a_replaced_dependency_path() {
     use crate::store::revisions::{RevisionFs, shared};
     let root = crate::pages::tests::memory::Root::new();

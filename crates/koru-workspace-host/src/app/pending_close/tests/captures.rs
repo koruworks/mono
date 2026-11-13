@@ -89,6 +89,56 @@ struct Fixture {
     wake: mpsc::Receiver<()>,
 }
 
+fn import_activity(
+    fixture: &Fixture,
+) -> Result<koru_workspace::testing::SharedImportActivity, String> {
+    let id = fixture.workspace.ws.id().unwrap();
+    koru_workspace::testing::begin_shared_import_activity(
+        &fixture.workspace,
+        koru_store_core::WorkspaceId::from_uuid(id.as_uuid()),
+    )
+}
+
+#[test]
+fn shared_import_started_after_observation_prevents_the_final_close_seal() {
+    let fixture = Fixture::new();
+    assert!(!fixture.workspace.is_preserving());
+    let _earlier = fixture.workspace.unconfirmed();
+    let activity = import_activity(&fixture).unwrap();
+    assert_eq!(fixture.decision(), Work::Preserving);
+    assert!(!fixture.workspace.quiesce_shared_work_for_close());
+    drop(activity);
+    assert!(!fixture.workspace.is_preserving());
+    assert!(fixture.workspace.quiesce_shared_work_for_close());
+    assert!(
+        import_activity(&fixture).is_err(),
+        "new shared mutation started after final close was sealed"
+    );
+}
+
+#[test]
+fn canceling_a_close_during_shared_import_does_not_seal_or_resurrect_it() {
+    let fixture = Fixture::new();
+    let window = Arc::new(());
+    let mut closes = PendingCloses::default();
+    let activity = import_activity(&fixture).unwrap();
+    assert_eq!(fixture.decision(), Work::Preserving);
+    closes.request(7u64, &window, false);
+    closes.cancel(&7);
+    drop(activity);
+    assert!(
+        closes
+            .take_ready(fixture.workspace.is_preserving())
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert!(
+        import_activity(&fixture).is_ok(),
+        "canceling a close sealed future shared work"
+    );
+}
+
 impl Fixture {
     fn new() -> Self {
         let memory = Arc::new(Mutex::new(MemFs::default()));
