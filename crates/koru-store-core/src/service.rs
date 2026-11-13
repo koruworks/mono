@@ -75,6 +75,7 @@ pub use availability::{
 mod admission;
 pub(crate) mod collaboration;
 mod creation;
+mod local_pending;
 mod members;
 mod pins;
 mod preparation;
@@ -591,6 +592,7 @@ pub struct Store<C: Catalog, B: Backend> {
     /// Every other caller — replication, Cloud, projections, backups — sees a
     /// shared workspace refused exactly as before, without having to check.
     local_caller: bool,
+    local_publication: Option<crate::local_pending::LocalPublicationV1>,
 }
 
 /// A document whose bytes have reached the disk.
@@ -973,6 +975,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             local_access: None,
             local_epoch: 0,
             local_caller: false,
+            local_publication: None,
         })
     }
 

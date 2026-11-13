@@ -2,6 +2,49 @@
 
 use super::*;
 
+#[test]
+fn schema_17_upgrades_without_changing_existing_documents_and_older_reader_refuses() {
+    let mut connection = crate::db::open_in_memory().unwrap();
+    let steps = &super::super::MIGRATIONS[..super::super::MIGRATIONS.len() - 1];
+    crate::db::migrate(&mut connection, "workspace.db", steps, 17).unwrap();
+    let mut old = SqliteWorkspace { connection };
+    let document = DocumentId::new();
+    let at = koru_store_core::model::Timestamp::from_millis(123);
+    old.create_document(document, koru_store_core::model::DocumentKind::Document, at)
+        .unwrap();
+    old.repair_missing_position(document, &[1, 2, 3], &[4, 5])
+        .unwrap();
+    let retained = vec![42, 17, 99];
+    old.commit_updates(&koru_store_core::ports::UpdateBatch {
+        document,
+        updates: vec![retained.clone()],
+        version_vector: vec![1, 2, 3],
+        frontiers: vec![4, 5],
+        received_at: at,
+        origins: vec![koru_store_core::ports::UpdateOrigin::Store],
+    })
+    .unwrap();
+    let before = old.document(document).unwrap().unwrap();
+    let mut upgraded = SqliteWorkspace::from_connection(old.connection).unwrap();
+    assert_eq!(upgraded.schema_version().unwrap(), 18);
+    let after = upgraded.document(document).unwrap().unwrap();
+    assert_eq!(after.version_vector, before.version_vector);
+    assert_eq!(after.frontiers, before.frontiers);
+    assert_eq!(after.updated_at, before.updated_at);
+    assert_eq!(
+        upgraded.updates_after(document, None).unwrap()[0].bytes,
+        retained
+    );
+    assert_eq!(
+        crate::db::migrate(&mut upgraded.connection, "workspace.db", steps, 17)
+            .unwrap_err()
+            .code(),
+        Code::SchemaTooNew
+    );
+    assert_eq!(upgraded.schema_version().unwrap(), 18);
+    assert!(upgraded.document(document).unwrap().is_some());
+}
+
 fn branch() -> LocalPendingBranch {
     let workspace = WorkspaceId::new();
     let actor = Actor {

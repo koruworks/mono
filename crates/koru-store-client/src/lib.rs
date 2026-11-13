@@ -76,6 +76,7 @@ pub use koru_store_wire::{
     MemberRole, ShareWorkspace, SharedStanding, SharingEligibility, WorkspaceMember, WorkspaceSharing,
 };
 pub use sync::{Ack, Connection, Event};
+pub use koru_store_core::local_pending::states_authoritative_denial;
 
 /// The features a shared workspace keeps closed, by name: search, tasks,
 /// attributes, history, blobs and file notes, export, import, transfer,

@@ -428,6 +428,9 @@ pub struct NewDocument {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SeedDocumentRequest {
+    /// Original local provenance for retained shared bytes. Never rebased.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<LocalPublicationV1>,
     pub title: String,
     pub kind: String,
     #[serde(default)]
@@ -446,6 +449,9 @@ pub struct SeedDocumentRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SeedDocumentWithCandidateRequest {
+    /// Original local provenance, bound to `candidate` at the final effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<LocalPublicationV1>,
     pub title: String,
     pub kind: String,
     pub candidate: DocumentId,

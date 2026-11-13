@@ -1013,12 +1013,15 @@ pub async fn seed_document(
     use axum::http::{HeaderName, HeaderValue, header};
     use axum::response::IntoResponse;
 
-    caller.require(Scope::EditDocuments)?;
     let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+    require_retained_write(&state, &caller, workspace, body.publication.as_ref())?;
     let creation = {
         let mut guard = lock(&state)?;
         // A local client's request: shared workspaces admit the local member.
-        let mut store = guard.local_client();
+        let mut store = match body.publication {
+            Some(publication) => guard.local_client_with_publication(publication),
+            None => guard.local_client(),
+        };
         store.create_seeded_document(
             workspace,
             &body.title,
@@ -1066,12 +1069,15 @@ pub async fn seed_document_with_candidate(
     use axum::http::{HeaderName, HeaderValue, header};
     use axum::response::IntoResponse;
 
-    caller.require(Scope::EditDocuments)?;
     let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+    require_retained_write(&state, &caller, workspace, body.publication.as_ref())?;
     let creation = {
         let mut guard = lock(&state)?;
         // A local client's request: shared workspaces admit the local member.
-        let mut store = guard.local_client();
+        let mut store = match body.publication {
+            Some(publication) => guard.local_client_with_publication(publication),
+            None => guard.local_client(),
+        };
         store.create_seeded_document(
             workspace,
             &body.title,
@@ -1106,6 +1112,55 @@ pub async fn seed_document_with_candidate(
         HeaderValue::from_static(if creation.replayed { "true" } else { "false" }),
     );
     Ok(response)
+}
+
+/// A narrower credential stops only the retained branch it presents. A
+/// failed persistence/ownership check is never reported as confirmed refusal.
+fn require_retained_write(
+    state: &Arc<AppState>,
+    caller: &Caller,
+    workspace: WorkspaceId,
+    publication: Option<&koru_store_wire::LocalPublicationV1>,
+) -> ApiResult<()> {
+    if !caller.allows(Scope::EditDocuments)
+        && let Some(publication) = publication
+    {
+        lock(state)?.local_client().hold_registered_publication(
+            workspace,
+            publication,
+            koru_store_wire::LocalPendingHoldReason::ScopeDenied,
+        )?;
+    }
+    caller.require(Scope::EditDocuments)
+}
+
+/// Registration and explicit standing observations are mutating POSTs.
+/// Read scope is passed to Store rather than checked first because an
+/// already-owned branch must still be stoppable after read scope is lost.
+pub async fn probe_local_pending(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(workspace): Path<String>,
+    Json(body): Json<koru_store_wire::LocalPendingProbeRequest>,
+) -> ApiResult<Json<koru_store_wire::LocalPendingProbeReply>> {
+    let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+    let (sharing, branches, refusal) = lock(&state)?.local_client().probe_local_pending(
+        workspace,
+        &body.branches,
+        caller.allows(Scope::ReadDocuments),
+        caller.allows(Scope::EditDocuments),
+    )?;
+    Ok(Json(koru_store_wire::LocalPendingProbeReply {
+        sharing: sharing.map(Into::into),
+        branches,
+        refusal: refusal.map(|error| crate::error::Failure {
+            code: error.code().as_str().to_owned(),
+            message: error.message().to_owned(),
+            waiting_on: Vec::new(),
+            hold: error.hold().map(str::to_owned),
+            standing: error.standing().map(str::to_owned),
+        }),
+    }))
 }
 
 pub async fn list_documents(

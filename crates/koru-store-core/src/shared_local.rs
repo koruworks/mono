@@ -209,6 +209,8 @@ impl Refused {
 /// it adds and the document row it plants, **all in one transaction**. Built
 /// by the Store after admission; never a deserializable DTO.
 pub struct LocalCommit<'a> {
+    /// Original retained branch. None only for a fresh Store semantic command.
+    pub publication: Option<&'a crate::local_pending::LocalPublicationV1>,
     /// `Content` or `Manifest`; the repository refuses anything else and
     /// checks it against the stored descriptor of `batch.document`.
     pub kind: crate::collaboration::ResourceKind,

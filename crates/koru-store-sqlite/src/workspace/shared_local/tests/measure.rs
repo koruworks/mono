@@ -76,14 +76,20 @@ fn type_through_store(
     client: &loro::LoroDoc,
     label: &'static str,
 ) -> Stats {
+    let publication = (workspace == f.workspace).then(|| f.publication(page).unwrap());
     let mut samples = Vec::with_capacity(KEYSTROKES);
     for n in 0..=KEYSTROKES {
         let frame = keystroke(client, n);
         let started = Instant::now();
-        f.store
-            .local_client()
-            .apply_update(workspace, page, frame, at(), UpdateOrigin::Store)
-            .unwrap();
+        {
+            let mut store = match &publication {
+                Some(publication) => f.store.local_client_with_publication(publication.clone()),
+                None => f.store.local_client(),
+            };
+            store
+                .apply_update(workspace, page, frame, at(), UpdateOrigin::Store)
+                .unwrap();
+        }
         f.store.local_client().flush(workspace, page, at()).unwrap();
         // The first keystroke loads the page; the rest are typing.
         if n > 0 {
@@ -140,8 +146,9 @@ fn typing_on_a_large_page_shared_against_private() {
 
     // Shared: the same rows written into the shared page by its Owner.
     let (workspace, page) = (f.workspace, f.page);
+    let publication = f.publication(page).unwrap();
     f.store
-        .local_client()
+        .local_client_with_publication(publication.clone())
         .apply_update(workspace, page, all.clone(), at(), UpdateOrigin::Store)
         .unwrap();
     f.store.local_client().flush(workspace, page, at()).unwrap();
@@ -171,7 +178,7 @@ fn typing_on_a_large_page_shared_against_private() {
     let frame = keystroke(&shared_client, 1);
     let started = Instant::now();
     f.store
-        .local_client()
+        .local_client_with_publication(publication)
         .apply_update(workspace, page, frame, at(), UpdateOrigin::Store)
         .unwrap();
     f.store.local_client().flush(workspace, page, at()).unwrap();
@@ -184,8 +191,9 @@ fn typing_on_a_large_page_shared_against_private() {
     // under its pins: still once per governance position, never per
     // keystroke, so typing costs what it does on the formats before it.
     let mut p = Fixture::format_three();
+    let pinned_publication = p.publication(p.page).unwrap();
     p.store
-        .local_client()
+        .local_client_with_publication(pinned_publication.clone())
         .apply_update(p.workspace, p.page, all.clone(), at(), UpdateOrigin::Store)
         .unwrap();
     p.store
@@ -206,7 +214,7 @@ fn typing_on_a_large_page_shared_against_private() {
     let frame = keystroke(&pinned_client, 1);
     let started = Instant::now();
     p.store
-        .local_client()
+        .local_client_with_publication(pinned_publication)
         .apply_update(
             pinned_workspace,
             pinned_page,
