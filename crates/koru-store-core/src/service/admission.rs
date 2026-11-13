@@ -32,6 +32,10 @@ fn verify(
 }
 
 impl<C: Catalog, B: Backend> Store<C, B> {
+    /// Trusted host recovery read; public callers need current member authority.
+    pub fn admission_coordinator(&self, target: Target) -> Result<Option<Coordinator>> {
+        self.catalog.admission_coordinator(target)
+    }
     /// Resource outbox/Pending reconciliation by an authenticated coordinator
     /// administrator, even when the original claimant is offline or revoked.
     /// This does not impersonate that claimant or return content access.

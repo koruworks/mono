@@ -362,9 +362,15 @@ async fn fixture() -> Fixture {
         batches: AtomicUsize::new(0),
     });
     let custodian = actor(ProfileId::new(), 7);
+    struct FixedCustodian(Actor);
+    impl koru_store_core::shared_local::LocalMember for FixedCustodian {
+        fn acting(&self, _: WorkspaceId, _: ProfileId) -> Result<Actor> {
+            Ok(self.0.clone())
+        }
+    }
     let host = Arc::new(Host {
         evidence: evidence.clone(),
-        custodian: custodian.clone(),
+        custodian: Arc::new(FixedCustodian(custodian.clone())),
     });
     let (state, client, worker) = serve(store, &journal, &host);
     let signer = Arc::new(Signer {

@@ -1,0 +1,644 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! First-share composition. Each worker turn is synchronous; extraction and
+//! Agent signing happen between turns, without the Store or authority guard.
+use super::local_authority::LocalAuthority;
+use super::{StoreWorkerClient, WorkerCommand, WorkerError, map_admission_error};
+use koru_device::collaboration::TrustedBindings;
+use koru_store_api::{
+    AppState,
+    routes::workspaces::sharing::{SharingFuture, SharingService},
+};
+use koru_store_core::admission::{self, Change, Coordinator, Outcome, Request, Status, Target};
+use koru_store_core::collaboration::*;
+use koru_store_core::profile_units::{PublicIdentityState, binding::BindingReference};
+use koru_store_core::shared_local::LocalMember;
+use koru_store_core::{Code, Error, Result, Timestamp, WorkspaceId};
+use koru_store_wire::{
+    MemberRole, ShareWorkspace, SharingEligibility as Eligibility, WorkspaceMember,
+    WorkspaceSharing,
+};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, Weak},
+};
+
+fn forbidden() -> Error {
+    Error::bare(Code::Forbidden)
+}
+fn worker(error: WorkerError) -> Error {
+    Error::new(Code::StorageFailed, error.to_string())
+}
+fn signing(error: koru_store_api::signer::SigningError) -> Error {
+    match error {
+        koru_store_api::signer::SigningError::Store(error) => error,
+        _ => Error::new(Code::StorageFailed, "collaboration signer unavailable"),
+    }
+}
+fn role(role: Role) -> MemberRole {
+    match role {
+        Role::Owner => MemberRole::Owner,
+        Role::Admin => MemberRole::Admin,
+        Role::Editor => MemberRole::Editor,
+        Role::Viewer => MemberRole::Viewer,
+    }
+}
+
+/// Only Store-verified immutable Owners may administer local custody. The
+/// transition permit is exact and exists only during its worker turn, with
+/// separate resource and coordinator slots. No verification method reenters
+/// the Store, waits on the worker, signs, or performs I/O.
+pub struct LocalAdmission {
+    local: Arc<LocalAuthority>,
+    owners: Mutex<BTreeMap<WorkspaceId, Actor>>,
+    transition: Mutex<Option<(Change, bool)>>,
+    #[cfg(test)]
+    interruption: std::sync::atomic::AtomicUsize,
+}
+impl LocalAdmission {
+    #[cfg(test)]
+    fn checkpoint(&self, point: usize) -> Result<()> {
+        if self.interruption.load(std::sync::atomic::Ordering::SeqCst) == point {
+            Err(Error::new(
+                Code::StorageFailed,
+                "first-share injected interruption",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+    fn with_owner<T>(
+        &self,
+        workspace: WorkspaceId,
+        actor: Actor,
+        effect: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        {
+            let mut owners = self.owners.lock().map_err(|_| forbidden())?;
+            if owners.contains_key(&workspace) {
+                return Err(forbidden());
+            }
+            owners.insert(workspace, actor);
+        }
+        struct Clear<'a>(&'a LocalAdmission, WorkspaceId);
+        impl Drop for Clear<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut owners) = self.0.owners.lock() {
+                    owners.remove(&self.1);
+                }
+            }
+        }
+        let _clear = Clear(self, workspace);
+        effect()
+    }
+    fn owner(&self, target: Target, actor: &Actor) -> Result<()> {
+        let Target::Workspace(workspace) = target else {
+            return Err(forbidden());
+        };
+        if self.owners.lock().map_err(|_| forbidden())?.get(&workspace) != Some(actor) {
+            return Err(forbidden());
+        }
+        self.local.check_current(workspace, actor)
+    }
+    fn transition(&self, change: &Change, resource: bool) -> Result<()> {
+        if self.transition.lock().map_err(|_| forbidden())?.as_ref()
+            == Some(&(change.clone(), resource))
+        {
+            Ok(())
+        } else {
+            Err(forbidden())
+        }
+    }
+    fn with_transition<T>(
+        &self,
+        change: Change,
+        resource: bool,
+        effect: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        {
+            let mut slot = self.transition.lock().map_err(|_| forbidden())?;
+            if slot.is_some() {
+                return Err(forbidden());
+            }
+            *slot = Some((change, resource));
+        }
+        struct Clear<'a>(&'a LocalAdmission);
+        impl Drop for Clear<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut slot) = self.0.transition.lock() {
+                    *slot = None;
+                }
+            }
+        }
+        let _clear = Clear(self);
+        effect()
+    }
+}
+impl admission::Authority for LocalAdmission {
+    // Foreign claims have no production ingress until W8 authenticates them.
+    fn verify_request(&self, _: &Request) -> Result<()> {
+        Err(forbidden())
+    }
+    fn verify_outcome(&self, _: &Outcome) -> Result<()> {
+        Err(forbidden())
+    }
+    fn verify_change(&self, change: &Change) -> Result<()> {
+        self.transition(change, false)
+    }
+    fn verify_resource_change(&self, change: &Change) -> Result<()> {
+        self.transition(change, true)
+    }
+    fn verify_recovery(&self, target: Target, actor: &Actor) -> Result<()> {
+        self.owner(target, actor)
+    }
+    fn with_current(
+        &self,
+        target: Target,
+        actor: &Actor,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let Target::Workspace(workspace) = target else {
+            return Err(forbidden());
+        };
+        self.owner(target, actor)?;
+        self.local.with_current(workspace, actor, &mut || {
+            self.owner(target, actor)?;
+            effect()
+        })
+    }
+}
+
+struct Host {
+    state: Weak<AppState>,
+    client: StoreWorkerClient,
+    local: Arc<LocalAuthority>,
+    admission: Arc<LocalAdmission>,
+}
+pub(super) enum Command {
+    Inspect(WorkspaceId),
+    Complete {
+        workspace: WorkspaceId,
+        attempt: ShareWorkspace,
+        actor: Actor,
+    },
+}
+pub(super) struct Inspection {
+    status: WorkspaceSharing,
+    actor: Option<Actor>,
+    reference: Option<BindingReference>,
+    receipt: Option<ActivationReceipt>,
+    name: Option<MemberProfile>,
+    basis: Option<ActivationBasis>,
+    dependencies: std::collections::BTreeSet<FactId>,
+}
+pub(super) enum Reply {
+    Inspection(Inspection),
+    Complete,
+}
+
+pub(super) fn install(
+    state: &Arc<AppState>,
+    client: StoreWorkerClient,
+    local: Arc<LocalAuthority>,
+) -> Arc<LocalAdmission> {
+    let admission = Arc::new(LocalAdmission {
+        local: local.clone(),
+        owners: Mutex::new(BTreeMap::new()),
+        transition: Mutex::new(None),
+        #[cfg(test)]
+        interruption: std::sync::atomic::AtomicUsize::new(0),
+    });
+    assert!(state.set_admission_authority(admission.clone()));
+    assert!(
+        state.set_workspace_admission(Arc::new(admission::workspace::Host {
+            evidence: local.clone(),
+            custodian: local.clone(),
+        }))
+    );
+    assert!(state.set_sharing_service(Arc::new(Host {
+        state: Arc::downgrade(state),
+        client,
+        local,
+        admission: admission.clone()
+    })));
+    admission
+}
+
+fn inspect(state: &AppState, local: &LocalAuthority, workspace: WorkspaceId) -> Result<Inspection> {
+    let authority = state.collaboration_authority().ok_or_else(forbidden)?;
+    let mut store = state
+        .store
+        .lock()
+        .map_err(|_| Error::bare(Code::Internal))?;
+    store.workspace(workspace)?;
+    let evidence = store.workspace_activation_evidence(workspace)?;
+    let shared = store.has_shared_authority(workspace)?;
+    let mut result = Inspection {
+        status: WorkspaceSharing {
+            eligibility: Eligibility::PendingAuthority,
+            shared,
+            local_profile: None,
+            local_role: None,
+            may_manage: false,
+            complete: false,
+            pending_attempt: None,
+            members: vec![],
+        },
+        actor: None,
+        reference: None,
+        receipt: None,
+        name: None,
+        basis: None,
+        dependencies: Default::default(),
+    };
+    if state.record_signer().is_none() {
+        return Ok(result);
+    }
+    let Some(placement) = evidence.placement else {
+        return Ok(result);
+    };
+    let reference = match local.member_reference(placement) {
+        Ok(value) => value,
+        Err(_) => return Ok(result),
+    };
+    let actor = local.acting(workspace, placement)?;
+    authority.check_current(workspace, &actor)?;
+    result.status.local_profile = Some(placement);
+    result.actor = Some(actor.clone());
+    result.reference = Some(reference);
+    result.name = match store.profile_public_identity(placement)? {
+        PublicIdentityState::Ready(identity) => Some(MemberProfile {
+            name: identity.display_name().to_owned(),
+            color: identity.color().map(str::to_owned),
+        }),
+        PublicIdentityState::NeedsName => None,
+    };
+    if shared {
+        let (receipt, projection) = store.read_shared_governance(workspace, authority.as_ref())?;
+        let member = projection
+            .members
+            .get(&actor.profile)
+            .and_then(|member| member.2);
+        if member.is_none()
+            || projection.pins.get(&actor.profile).map(|pin| pin.0) != Some(actor.binding)
+        {
+            result.status.eligibility = Eligibility::NotMember;
+            return Ok(result);
+        }
+        // Nothing carrying member metadata leaves without a current check.
+        authority.with_current(workspace, &actor, &mut || {
+            authority.check_current(workspace, &actor)
+        })?;
+        result.status.local_role = member.map(role);
+        result.status.may_manage = member.is_some_and(can_manage_invitations);
+        result.status.members = projection
+            .member_views()
+            .into_iter()
+            .map(|member| WorkspaceMember {
+                profile: member.profile,
+                role: role(member.role),
+                display_name: member.name,
+                color: member.color,
+            })
+            .collect();
+        let target = Target::Workspace(workspace);
+        let resource = store.admission_fence(workspace)?;
+        // Coordinator and resource must agree, not merely each be active.
+        let coordinator = store.admission_coordinator(target)?;
+        result.status.complete = resource.as_ref().is_some_and(|fence| {
+            fence.status == Status::Active && coordinator.as_ref() == Some(fence)
+        }) && projection.profiles.contains_key(&actor.profile);
+        result.status.eligibility = Eligibility::Shared;
+        let transfer = koru_store_core::ids::AdmissionTransferId::from_uuid(
+            uuid::Uuid::from_bytes(receipt.genesis.body.request_id),
+        );
+        let recoverable = [&resource, &coordinator].into_iter().all(|fence| {
+            fence.as_ref().is_none_or(|fence| {
+                (fence.status == Status::Inactive && fence.generation == 0)
+                    || (fence.status == Status::Active
+                        && fence.generation == 1
+                        && fence.transfer == Some(transfer))
+            })
+        });
+        if !result.status.complete && !recoverable {
+            result.status.eligibility = Eligibility::AdmissionRecoveryRequired;
+        }
+        if !result.status.complete
+            && recoverable
+            && member == Some(Role::Owner)
+            && receipt.genesis.body.basis.actor == actor
+        {
+            result.status.pending_attempt = Some(ShareWorkspace {
+                expected_profile: actor.profile,
+                request_id: uuid::Uuid::from_bytes(receipt.genesis.body.request_id),
+                governance: receipt.genesis.body.governance,
+            });
+        }
+        result.dependencies = projection.order.iter().copied().collect();
+        result.receipt = Some(receipt);
+        return Ok(result);
+    }
+    let Some(seal) = evidence.seal.as_ref() else {
+        result.status.eligibility = Eligibility::CreationSealMissing;
+        return Ok(result);
+    };
+    let basis = ActivationBasis {
+        workspace,
+        actor,
+        authority_id: *blake3::hash(&seal.allocation.canonical()?).as_bytes(),
+    };
+    if authority
+        .check_sealed_activation(&basis, &evidence)
+        .is_err()
+    {
+        result.status.eligibility = Eligibility::NotLocalOrigin;
+        return Ok(result);
+    }
+    let entries = store.documents(workspace)?;
+    if entries.iter().any(|entry| {
+        !matches!(
+            entry.kind.as_str(),
+            "page" | "file" | "note" | "canvas" | "task-list" | "koru-system"
+        )
+    }) {
+        result.status.eligibility = Eligibility::UnsupportedContent;
+        return Ok(result);
+    }
+    result.status.eligibility = if result.name.is_some() {
+        Eligibility::Ready
+    } else {
+        Eligibility::NeedsName
+    };
+    result.basis = Some(basis);
+    Ok(result)
+}
+
+pub(super) fn run(
+    state: &AppState,
+    local: &LocalAuthority,
+    admission: &LocalAdmission,
+    command: Command,
+) -> Result<Reply> {
+    match command {
+        Command::Inspect(workspace) => Ok(Reply::Inspection(inspect(state, local, workspace)?)),
+        Command::Complete {
+            workspace,
+            attempt,
+            actor,
+        } => {
+            let current = inspect(state, local, workspace)?;
+            let receipt = current.receipt.ok_or_else(forbidden)?;
+            if current.actor.as_ref() != Some(&actor)
+                || actor.profile != attempt.expected_profile
+                || current.status.local_role != Some(MemberRole::Owner)
+                || receipt.genesis.body.request_id != *attempt.request_id.as_bytes()
+                || receipt.genesis.body.governance != attempt.governance
+            {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
+            let authority = state.collaboration_authority().ok_or_else(forbidden)?;
+            let mut store = state
+                .store
+                .lock()
+                .map_err(|_| Error::bare(Code::Internal))?;
+            let evidence = store.workspace_activation_evidence(workspace)?;
+            if evidence.placement != Some(actor.profile)
+                || local.acting(workspace, actor.profile)? != actor
+                || store.workspace_admission_custodian(
+                    workspace,
+                    state.workspace_admission().ok_or_else(forbidden)?.as_ref(),
+                )? != actor
+            {
+                return Err(forbidden());
+            }
+            admission.with_owner(workspace, actor.clone(), || {
+                let target = Target::Workspace(workspace);
+                let coordinator = store.initialize_admission(target, &actor, admission)?;
+                #[cfg(test)]
+                admission.checkpoint(1)?;
+                let resource = store.initialize_workspace_admission(
+                    workspace,
+                    &actor,
+                    authority.as_ref(),
+                    admission,
+                )?;
+                #[cfg(test)]
+                admission.checkpoint(2)?;
+                // Fresh first-share only: restored/handoff authority cannot be
+                // resurrected by this path. An interrupted first activation uses
+                // its receipt's exact transfer id and generation one.
+                let transfer =
+                    koru_store_core::ids::AdmissionTransferId::from_uuid(attempt.request_id);
+                let activate = |expected: Coordinator| Change::Activate {
+                    expected,
+                    generation: 1,
+                    transfer,
+                };
+                if resource.status == Status::Inactive && resource.generation == 0 {
+                    let change = activate(resource.clone());
+                    admission.with_transition(change.clone(), true, || {
+                        store.change_workspace_admission(&change, &actor, admission)
+                    })?;
+                } else if resource.status != Status::Active
+                    || resource.generation != 1
+                    || resource.transfer != Some(transfer)
+                {
+                    return Err(forbidden());
+                }
+                #[cfg(test)]
+                admission.checkpoint(3)?;
+                if coordinator.status == Status::Inactive && coordinator.generation == 0 {
+                    let change = activate(coordinator);
+                    admission.with_transition(change.clone(), false, || {
+                        store.change_admission(&change, &actor, admission)
+                    })?;
+                } else if coordinator.status != Status::Active
+                    || coordinator.generation != 1
+                    || coordinator.transfer != Some(transfer)
+                {
+                    return Err(forbidden());
+                }
+                #[cfg(test)]
+                admission.checkpoint(4)?;
+                Ok(Reply::Complete)
+            })
+        }
+    }
+}
+
+impl Host {
+    async fn activate(&self, attempt: &ShareWorkspace, context: Inspection) -> Result<()> {
+        let mut preparation = self
+            .client
+            .prepare_sealed_activation(
+                context.basis.ok_or_else(forbidden)?,
+                *attempt.request_id.as_bytes(),
+                attempt.governance,
+                Timestamp::now(),
+            )
+            .await
+            .map_err(worker)??;
+        preparation.enable_invitations(context.reference.ok_or_else(forbidden)?)?;
+        let state = self.state.upgrade().ok_or_else(forbidden)?;
+        let genesis = state
+            .sign_genesis(preparation.signing_body()?)
+            .await
+            .map_err(signing)?;
+        let sealed = self
+            .client
+            .stage_sealed_activation(preparation, genesis, Timestamp::now())
+            .await
+            .map_err(worker)??;
+        self.client
+            .activate_sealed(sealed)
+            .await
+            .map_err(worker)??;
+        Ok(())
+    }
+    async fn command(&self, command: Command) -> Result<Reply> {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        self.client
+            .requests
+            .try_send(WorkerCommand::FirstShare {
+                command,
+                local: self.local.clone(),
+                admission: self.admission.clone(),
+                reply,
+            })
+            .map_err(map_admission_error)
+            .map_err(worker)?;
+        response
+            .await
+            .map_err(|_| Error::bare(Code::StorageFailed))?
+    }
+    async fn inspect(&self, workspace: WorkspaceId) -> Result<Inspection> {
+        match self.command(Command::Inspect(workspace)).await? {
+            Reply::Inspection(value) => Ok(value),
+            _ => Err(Error::bare(Code::Internal)),
+        }
+    }
+    async fn finish(
+        &self,
+        workspace: WorkspaceId,
+        attempt: ShareWorkspace,
+        context: Inspection,
+    ) -> Result<WorkspaceSharing> {
+        let receipt = context.receipt.ok_or_else(forbidden)?;
+        let actor = context.actor.ok_or_else(forbidden)?;
+        if context.status.local_role != Some(MemberRole::Owner)
+            || actor.profile != attempt.expected_profile
+            || receipt.genesis.body.basis.actor != actor
+            || receipt.genesis.body.request_id != *attempt.request_id.as_bytes()
+            || receipt.genesis.body.governance != attempt.governance
+        {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        // A completed activation attempt is immutable. Later Profile-name
+        // publication belongs to member management, never an exact retry.
+        if context.status.complete {
+            return Ok(context.status);
+        }
+        let state = self.state.upgrade().ok_or_else(forbidden)?;
+        if context
+            .status
+            .members
+            .iter()
+            .find(|member| member.profile == actor.profile)
+            .is_none_or(|member| member.display_name.is_none())
+        {
+            let name = context.name.ok_or_else(forbidden)?;
+            let signed = state
+                .sign_and_commit_fact(FactBody {
+                    workspace,
+                    governance: receipt.genesis.body.governance,
+                    genesis: receipt.genesis_id,
+                    actor: actor.clone(),
+                    issuer_generation: Generation::Initial,
+                    dependencies: context.dependencies,
+                    action: Action::SetMemberProfile(name.clone()),
+                })
+                .await;
+            if let Err(error) = signed {
+                // An exact duplicate may have committed this intended name
+                // between our inspection and candidate check. Accept only
+                // that durable effect under this same actor and receipt.
+                let matched = self.inspect(workspace).await.is_ok_and(|current| {
+                    current.actor.as_ref() == Some(&actor)
+                        && current.receipt.as_ref() == Some(&receipt)
+                        && current.status.local_role == Some(MemberRole::Owner)
+                        && current.status.members.iter().any(|member| {
+                            member.profile == actor.profile
+                                && member.display_name.as_ref() == Some(&name.name)
+                                && member.color == name.color
+                        })
+                });
+                if !matched {
+                    return Err(signing(error));
+                }
+            }
+        }
+        self.command(Command::Complete {
+            workspace,
+            attempt,
+            actor,
+        })
+        .await?;
+        let status = self.inspect(workspace).await?.status;
+        if !status.complete {
+            return Err(Error::new(
+                Code::StorageFailed,
+                "sharing initialization pending",
+            ));
+        }
+        state.notify_catalog_change();
+        Ok(status)
+    }
+}
+impl SharingService for Host {
+    fn status(&self, workspace: WorkspaceId) -> SharingFuture<'_> {
+        Box::pin(async move {
+            let context = self.inspect(workspace).await?;
+            Ok(context.status)
+        })
+    }
+    fn share(&self, workspace: WorkspaceId, attempt: ShareWorkspace) -> SharingFuture<'_> {
+        Box::pin(async move {
+            if attempt.request_id.get_version() != Some(uuid::Version::Random)
+                || attempt.request_id.get_variant() != uuid::Variant::RFC4122
+                || attempt.governance.as_uuid().get_version() != Some(uuid::Version::Random)
+                || attempt.governance.as_uuid().get_variant() != uuid::Variant::RFC4122
+            {
+                return Err(Error::bare(Code::InvalidRequest));
+            }
+            let context = self.inspect(workspace).await?;
+            if context
+                .actor
+                .as_ref()
+                .is_some_and(|actor| actor.profile != attempt.expected_profile)
+            {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
+            if context.status.shared {
+                return self.finish(workspace, attempt, context).await;
+            }
+            if context.status.eligibility != Eligibility::Ready {
+                return Ok(context.status);
+            }
+            if let Err(error) = self.activate(&attempt, context).await {
+                // Another accepted copy of this attempt may have committed
+                // while capture/signing was in flight. The durable receipt,
+                // never the partial preparation, decides the retry rights.
+                let current = self.inspect(workspace).await?;
+                if current.receipt.is_some() {
+                    return self.finish(workspace, attempt, current).await;
+                }
+                return Err(error);
+            }
+            self.finish(workspace, attempt, self.inspect(workspace).await?)
+                .await
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -72,7 +72,9 @@ pub use koru_store_wire::{
     WorkspaceAuthority, WorkspaceAuthorityState, WorkspaceAvailabilityIssue,
     WorkspaceCreationContext,
 };
-pub use koru_store_wire::{MemberRole, SharedStanding};
+pub use koru_store_wire::{
+    MemberRole, ShareWorkspace, SharedStanding, SharingEligibility, WorkspaceMember, WorkspaceSharing,
+};
 pub use sync::{Ack, Connection, Event};
 
 /// The features a shared workspace keeps closed, by name: search, tasks,
