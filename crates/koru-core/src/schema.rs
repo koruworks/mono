@@ -23,7 +23,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use loro::{
-    ExportMode, LoroDoc, LoroError, LoroMap, LoroValue, TreeID, TreeParentId, ValueOrContainer,
+    ContainerTrait, ExportMode, LoroDoc, LoroError, LoroMap, LoroValue, TreeID, TreeParentId,
+    ValueOrContainer,
 };
 use uuid::Uuid;
 
@@ -1113,6 +1114,14 @@ impl WorkspaceDoc {
                 loro::cursor::PosType::Unicode,
             )
             .ok_or(StoreError::Malformed("byte offset outside the text"))?;
+        if text.convert_pos(
+            unicode,
+            loro::cursor::PosType::Unicode,
+            loro::cursor::PosType::Bytes,
+        ) != Some(byte)
+        {
+            return Err(StoreError::Malformed("byte offset splits a Unicode scalar"));
+        }
         let cursor = text
             .get_cursor(unicode, side)
             .ok_or(StoreError::Malformed("cannot capture text position"))?;
@@ -1124,19 +1133,31 @@ impl WorkspaceDoc {
 
     /// Resolve a stable cursor back to the editor's UTF-8 byte coordinates.
     pub fn resolve_text_position(&self, position: &StableTextPosition) -> Result<usize> {
+        // Resolution must not create a missing text container. A peer-supplied
+        // cursor is meaningful only in the exact node text it claims.
+        let tid = self.tree_id(position.node)?;
+        let text = match self.nodes().get_meta(tid)?.get(K_TEXT) {
+            Some(ValueOrContainer::Container(container)) => container.into_text().ok(),
+            _ => None,
+        }
+        .ok_or(StoreError::Malformed("position node has no text"))?;
+        if text.id() != position.cursor.container {
+            return Err(StoreError::Malformed(
+                "position belongs to another text container",
+            ));
+        }
         let unicode = self
             .doc
             .get_cursor_pos(&position.cursor)
             .map_err(|_| StoreError::Malformed("cannot resolve text position"))?
             .current
             .pos;
-        self.text_handle(position.node)?
-            .convert_pos(
-                unicode,
-                loro::cursor::PosType::Unicode,
-                loro::cursor::PosType::Bytes,
-            )
-            .ok_or(StoreError::Malformed("resolved position outside the text"))
+        text.convert_pos(
+            unicode,
+            loro::cursor::PosType::Unicode,
+            loro::cursor::PosType::Bytes,
+        )
+        .ok_or(StoreError::Malformed("resolved position outside the text"))
     }
 
     pub fn capture_text_range(
@@ -5354,3 +5375,6 @@ mod schema_marker_tests {
 
 #[cfg(test)]
 mod read_only_tests;
+
+#[cfg(test)]
+mod stable_position_tests;

@@ -58,6 +58,7 @@ pub mod pillinfo;
 /// What typing may turn a row into: everything, or the AI chat composer's
 /// text-and-`@` subset.
 pub mod policy;
+pub mod presence;
 pub mod reminders;
 pub mod rowlayout;
 pub mod table;
