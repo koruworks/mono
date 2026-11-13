@@ -35,6 +35,7 @@ pub(super) struct Pending {
     refresh_standing: bool,
     page: Option<shared::Page>,
     blob_sources: Vec<(String, PathBuf)>,
+    pub recovered: bool,
 }
 
 impl Pending {
@@ -43,6 +44,7 @@ impl Pending {
         let version = loro::VersionVector::decode(&record.version).map_err(|e| e.to_string())?;
         let mut pending = Self::new(record.registration.document, record.registration.kind, None);
         pending.registration = record.registration.clone();
+        pending.recovered = true;
         pending.written = Some(version);
         pending.page = record.page.clone();
         pending.blob_sources = record
@@ -95,6 +97,7 @@ impl Pending {
             refresh_standing: false,
             page: None,
             blob_sources: Vec::new(),
+            recovered: false,
         }
     }
 

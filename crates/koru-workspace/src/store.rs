@@ -454,7 +454,7 @@ impl StoreSession {
     /// Separate from [`over`](Self::over) so a session over a fake link writes
     /// nothing by default: a test that has not asked for a disk must not get
     /// one, and `Off` is the honest state for a session with nowhere to write.
-    fn buffering_into(mut self, root: Option<&std::path::Path>) -> Self {
+    pub(crate) fn buffering_into(mut self, root: Option<&std::path::Path>) -> Self {
         self.outbox = Buffering::Under(root.map(|r| r.to_path_buf()));
         self
     }
@@ -717,6 +717,7 @@ impl StoreSession {
             kind.to_owned(),
             title.to_owned(),
             self.link.management_io(),
+            pending.recovered,
         ))
     }
 

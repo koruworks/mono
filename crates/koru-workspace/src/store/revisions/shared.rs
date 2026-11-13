@@ -16,6 +16,24 @@ use super::{RevisionName, RevisionRecord, WriteRevision};
 pub const FORMAT: u32 = 2;
 pub const DIRECTORY: &str = "outbox-v2";
 
+/// Copy identifiers are portable filename components, never Store hash URIs.
+pub(crate) fn valid_blob_copy_key(key: &str) -> bool {
+    if key.is_empty()
+        || matches!(key, "." | "..")
+        || key.ends_with([' ', '.'])
+        || key.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        })
+    {
+        return false;
+    }
+    let stem = key.split('.').next().unwrap_or("").to_ascii_uppercase();
+    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !(stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+}
+
 /// Page registration information is an adapter detail, not branch authority.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +62,14 @@ impl Record {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let record: Self = serde_json::from_slice(bytes).ok()?;
         (record.format == FORMAT
+            && record.blobs.iter().all(|key| valid_blob_copy_key(key))
+            && record
+                .blobs
+                .iter()
+                .map(|key| key.to_ascii_lowercase())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == record.blobs.len()
             && record
                 .registration
                 .basis
@@ -86,6 +112,13 @@ impl RevisionRecord for Record {
     }
     fn blobs(&self) -> &[String] {
         &self.blobs
+    }
+    fn auxiliary_metadata<F: super::RevisionFs + ?Sized>(
+        fs: &F,
+        path: &Path,
+    ) -> Option<Result<(), String>> {
+        (path.file_name().and_then(|name| name.to_str()) == Some(crate::store::seed::intent::NAME))
+            .then(|| crate::store::seed::intent::validate_anchor(fs, path))
     }
 }
 
@@ -131,6 +164,17 @@ impl Capture {
         fs_factory: super::RevisionFsFactory,
         waker: crate::store::link::WorkerWaker,
     ) -> Result<Self, String> {
+        if record.blobs.iter().any(|key| !valid_blob_copy_key(key))
+            || record
+                .blobs
+                .iter()
+                .map(|key| key.to_ascii_lowercase())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != record.blobs.len()
+        {
+            return Err("a pending blob copy has an unsafe filename component".into());
+        }
         let version = loro::VersionVector::decode(&record.version).map_err(|e| e.to_string())?;
         let expected = version.clone();
         let (send, answer) = mpsc::channel();

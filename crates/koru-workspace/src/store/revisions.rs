@@ -209,6 +209,12 @@ impl Record {
 pub trait RevisionRecord: Sized {
     fn decode_record(bytes: &[u8]) -> Option<Self>;
     fn blobs(&self) -> &[String];
+    fn auxiliary_metadata<F: RevisionFs + ?Sized>(
+        _fs: &F,
+        _path: &Path,
+    ) -> Option<Result<(), String>> {
+        None
+    }
 }
 
 impl RevisionRecord for Record {
@@ -517,6 +523,16 @@ pub fn discover_records<R: RevisionRecord>(
             continue;
         }
         let record_path = document_dir.join(&entry.name);
+        if let Some(result) = R::auxiliary_metadata(fs, &record_path) {
+            if let Err(why) = result {
+                out.damaged.push(Damaged {
+                    name: None,
+                    record_path,
+                    why,
+                });
+            }
+            continue;
+        }
         let name = RevisionName::parse(&entry.name);
         let damaged = |why: String| Damaged {
             name,

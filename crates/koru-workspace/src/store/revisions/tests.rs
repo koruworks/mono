@@ -108,6 +108,10 @@ fn not_found(what: &Path) -> io::Error {
 }
 
 impl MemFs {
+    pub(crate) fn fail_sync_at(&mut self, path: Option<PathBuf>) {
+        self.sync_failure = path;
+    }
+
     fn has_dir(&self, dir: &Path) -> bool {
         self.dirs.contains(dir)
     }
