@@ -374,3 +374,17 @@ therefore be captured on every subsequent idle tick. Its schedule now retains
 typed vectors, decoded at the commit boundary. Storage and API encodings, history
 intervals, and timestamps remain unchanged. The fixed byte-pair regression lives
 beside `StoreSource::automatic_history` in `apps/koru-store-server/src/projection.rs`.
+
+The pinned 1.13.9 vector codec is a postcard map from `u64` peer IDs to `i32`
+counters. Its serde map exposes the declared count before entries are decoded;
+a short malformed input can therefore trigger speculative allocation. A byte
+slice limit alone does not establish a heap bound. The internal Live1 boundary
+in `koru-store-core::collaborator_live::version` caps metadata at 65,535 bytes and
+preflights the count, varints and complete exhaustion without allocating before
+calling Loro. Its bounded encoder emits this pinned format without first making
+an oversized allocation. Compatibility tests use real Loro in both directions,
+including peer/counter varint boundaries. Revisit them when upgrading Loro.
+
+These limits apply to Live1 metadata, not stored vectors or general document
+imports. The decoded map can still exceed one MiB; this is not a portable heap
+ceiling or an audit of Loro snapshot decoding.
