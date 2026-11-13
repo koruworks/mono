@@ -221,6 +221,13 @@ pub struct PageRegistry {
 }
 
 impl PageRegistry {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn workspace_of(&self, document: DocumentId) -> Option<WorkspaceId> {
+        self.entries.get(&document).map(|entry| entry.workspace)
+    }
     /// Whether the registry still owns `id`'s fate — a document the
     /// workspace hands back rather than drops when a tab lets go of it.
     pub fn is_pending(&self, id: DocumentId) -> bool {

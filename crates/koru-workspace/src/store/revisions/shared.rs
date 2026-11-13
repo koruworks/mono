@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Shared pending revisions use the existing immutable writer, in a namespace
+//! legacy readers never inspect. The Store owns publication status; these
+//! records own the original branch identity and dependency-complete bytes.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+use koru_store_core::ids::WorkspaceId;
+use koru_store_core::local_pending::LocalPendingRegistration;
+use serde::{Deserialize, Serialize};
+
+use super::{RevisionName, RevisionRecord, WriteRevision};
+
+pub const FORMAT: u32 = 2;
+pub const DIRECTORY: &str = "outbox-v2";
+
+/// Page registration information is an adapter detail, not branch authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub key: String,
+    pub generation: u64,
+    pub state: String,
+    pub seen_listed: bool,
+}
+
+/// A record is published last, after all of its immutable bytes are present.
+/// `registration` is copied unchanged through every later send or recovery;
+/// neither an acknowledgement nor a new standing statement rebases its work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub format: u32,
+    pub workspace: WorkspaceId,
+    pub registration: LocalPendingRegistration,
+    pub version: Vec<u8>,
+    pub blobs: Vec<String>,
+    pub page: Option<Page>,
+}
+
+impl Record {
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let record: Self = serde_json::from_slice(bytes).ok()?;
+        (record.format == FORMAT
+            && record
+                .registration
+                .basis
+                .as_ref()
+                .is_none_or(|basis| basis.workspace == record.workspace))
+        .then_some(record)
+    }
+
+    pub fn writer(
+        &self,
+        directory: &Path,
+        name: RevisionName,
+        part_token: &str,
+        updates: Vec<u8>,
+        blobs: Vec<(String, Vec<u8>)>,
+    ) -> WriteRevision {
+        debug_assert_eq!(self.format, FORMAT);
+        debug_assert_eq!(
+            self.blobs,
+            blobs
+                .iter()
+                .map(|(hash, _)| hash.clone())
+                .collect::<Vec<_>>()
+        );
+        WriteRevision::with_record_bytes(
+            directory,
+            name,
+            part_token,
+            updates,
+            blobs,
+            serde_json::to_vec_pretty(self).expect("a shared revision is plain data"),
+            true,
+        )
+    }
+}
+
+impl RevisionRecord for Record {
+    fn decode_record(bytes: &[u8]) -> Option<Self> {
+        Self::decode(bytes)
+    }
+    fn blobs(&self) -> &[String] {
+        &self.blobs
+    }
+}
+
+/// A sibling of the legacy outbox, never nested beneath its document roots.
+pub fn document_dir(
+    root: Option<&Path>,
+    workspace: WorkspaceId,
+    document: koru_store_core::ids::DocumentId,
+) -> Option<PathBuf> {
+    let root = match root {
+        Some(root) => root.to_owned(),
+        None => koru_channel::store_root()?,
+    };
+    Some(
+        root.join(DIRECTORY)
+            .join(workspace.to_storage())
+            .join(document.to_storage()),
+    )
+}
+
+/// One exact frontier being preserved by a worker. Dropping the receiver does
+/// not cancel the immutable write; callers nevertheless keep this owner until
+/// completion so they can truthfully account for an unsaved frontier.
+pub struct Capture {
+    version: loro::VersionVector,
+    answer: Receiver<Result<Preserved, String>>,
+}
+
+pub struct Preserved {
+    pub name: RevisionName,
+    pub record: Record,
+    pub directory: PathBuf,
+}
+
+impl Capture {
+    pub fn start(
+        root: Option<PathBuf>,
+        name: RevisionName,
+        record: Record,
+        source: (loro::LoroDoc, loro::Frontiers),
+        blob_sources: Vec<(String, PathBuf)>,
+        fs_factory: super::RevisionFsFactory,
+        waker: crate::store::link::WorkerWaker,
+    ) -> Result<Self, String> {
+        let version = loro::VersionVector::decode(&record.version).map_err(|e| e.to_string())?;
+        let expected = version.clone();
+        let (send, answer) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("koru-shared-revision".into())
+            .spawn(move || {
+                let result = (|| {
+                    let mut fs = fs_factory();
+                    let directory = document_dir(
+                        root.as_deref(),
+                        record.workspace,
+                        record.registration.document,
+                    )
+                    .ok_or_else(|| "no local application-data directory".to_owned())?
+                    .join(record.registration.branch_id.to_storage());
+                    let frozen = source.0.fork_at(&source.1).map_err(|e| e.to_string())?;
+                    // The complete history is intentional: a retained branch
+                    // remains recoverable independently of an accepted base.
+                    let updates = frozen
+                        .export(loro::ExportMode::all_updates())
+                        .map_err(|e| e.to_string())?;
+                    if frozen.oplog_vv() != expected {
+                        return Err(
+                            "the frozen revision does not match its recorded frontier".into()
+                        );
+                    }
+                    if record.blobs
+                        != blob_sources
+                            .iter()
+                            .map(|(hash, _)| hash.clone())
+                            .collect::<Vec<_>>()
+                    {
+                        return Err(
+                            "every recorded blob requires its original immutable source".into()
+                        );
+                    }
+                    let blobs = blob_sources
+                        .into_iter()
+                        .map(|(hash, path)| {
+                            fs.read_file(&path)
+                                .map(|bytes| (hash, bytes))
+                                .map_err(|error| error.to_string())
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    record
+                        .writer(
+                            &directory,
+                            name,
+                            &koru_store_core::ids::DocumentId::new().to_storage(),
+                            updates,
+                            blobs,
+                        )
+                        .run(fs.as_mut())
+                        .map_err(|e| e.to_string())?;
+                    Ok(Preserved {
+                        name,
+                        record,
+                        directory,
+                    })
+                })();
+                let _ = send.send(result);
+                if let Some(waker) = waker.get() {
+                    waker.wake_worker();
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self { version, answer })
+    }
+
+    pub fn version(&self) -> &loro::VersionVector {
+        &self.version
+    }
+
+    /// `None` means still in flight. No filesystem work occurs on this thread.
+    pub fn poll(&self) -> Option<Result<Preserved, String>> {
+        match self.answer.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                Some(Err("the revision worker ended without answering".into()))
+            }
+        }
+    }
+}

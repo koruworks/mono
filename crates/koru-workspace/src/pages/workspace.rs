@@ -750,6 +750,16 @@ impl Workspace {
 
     /// Only acknowledged immutable revisions can enter the cleanup worker.
     fn release_page_revisions(&mut self, id: DocumentId) {
+        if self
+            .pages
+            .entries
+            .get(&id)
+            .is_some_and(|entry| self.shared_in(entry.workspace).is_some())
+        {
+            // Shared artifacts (including unprovenanced legacy records) stay
+            // retained in this prerequisite. W15 owns status-safe cleanup.
+            return;
+        }
         let Some(entry) = self.pages.entries.get_mut(&id) else {
             return;
         };
@@ -829,6 +839,27 @@ impl Workspace {
             .entries
             .values()
             .filter_map(|entry| entry.session.as_ref())
+    }
+
+    pub(crate) fn observe_page_branch_states(
+        &mut self,
+        states: &[koru_api_client::LocalPendingBranchState],
+    ) {
+        for entry in self.pages.entries.values_mut() {
+            if let Some(session) = &mut entry.session {
+                session.observe_branch_states(states);
+            }
+        }
+    }
+
+    pub(crate) fn defer_pages_in(&mut self, workspace: koru_store_core::WorkspaceId) {
+        for entry in self.pages.entries.values_mut() {
+            if explore::store_workspace(entry.workspace) == workspace
+                && let Some(session) = &mut entry.session
+            {
+                session.set_deferred(true);
+            }
+        }
     }
 
     /// Hold every parked page document of `workspace`.
@@ -1035,6 +1066,13 @@ impl Workspace {
             }
         }
         (owed, not_buffered)
+    }
+
+    pub(crate) fn pages_preserving(&self) -> bool {
+        self.pages
+            .entries
+            .values()
+            .any(|entry| entry.revision_write.is_some())
     }
 
     /// Write every pending page's revision now, whatever the clock says.

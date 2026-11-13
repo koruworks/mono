@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! One immutable publication identity per shared editing session. Network and
+//! preservation workers report back independently; neither a new statement nor
+//! a durable acknowledgement changes the identity attached to old work.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use koru_api_client::{Client, LocalPendingProbeReply, LocalPendingProbeRequest};
+use koru_store_core::ids::{DocumentId, WorkspaceId};
+use koru_store_core::local_pending::{
+    LocalPendingAuthV1, LocalPendingBranchId, LocalPendingRegistration, LocalPendingResourceKind,
+    LocalPendingStatus, LocalPublicationBasisV1, LocalPublicationV1,
+};
+
+use super::Synced;
+use super::link::WorkerWaker;
+use super::revisions::{RevisionName, shared};
+
+pub(super) struct Pending {
+    pub registration: LocalPendingRegistration,
+    pub status: Option<LocalPendingStatus>,
+    handshake: Option<Receiver<Result<LocalPendingProbeReply, String>>>,
+    capture: Option<shared::Capture>,
+    pub preserved: Vec<shared::Preserved>,
+    pub written: Option<loro::VersionVector>,
+    next_revision: u64,
+    retry_at: Option<Instant>,
+    retries: u32,
+    capture_retry_at: Option<Instant>,
+    pub preservation_failure: Option<String>,
+    pub handshake_failure: Option<String>,
+    refresh_standing: bool,
+}
+
+impl Pending {
+    pub fn new(
+        document: DocumentId,
+        kind: LocalPendingResourceKind,
+        basis: Option<LocalPublicationBasisV1>,
+    ) -> Self {
+        let unprovenanced = basis.is_none();
+        Self {
+            registration: LocalPendingRegistration {
+                branch_id: LocalPendingBranchId::new(),
+                document,
+                kind,
+                basis,
+                observed_held: unprovenanced,
+            },
+            status: None,
+            handshake: None,
+            capture: None,
+            preserved: Vec::new(),
+            written: None,
+            next_revision: 1,
+            retry_at: None,
+            retries: 0,
+            capture_retry_at: None,
+            preservation_failure: None,
+            handshake_failure: None,
+            refresh_standing: false,
+        }
+    }
+
+    pub fn observe_held(&mut self) {
+        if !self.registration.observed_held {
+            self.registration.observed_held = true;
+            // An in-flight permissive answer cannot erase this observation.
+            self.status = None;
+            self.written = None;
+            self.retry_at = None;
+        }
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.registration.observed_held || matches!(self.status, Some(LocalPendingStatus::Held(_)))
+    }
+
+    pub fn auth(&self) -> Option<Vec<u8>> {
+        if self.is_held() || self.status != Some(LocalPendingStatus::Pending) {
+            return None;
+        }
+        Some(
+            serde_json::to_vec(&LocalPendingAuthV1 {
+                version: koru_store_core::local_pending::AUTH_VERSION,
+                publication: LocalPublicationV1 {
+                    branch_id: self.registration.branch_id,
+                    basis: self.registration.basis.clone()?,
+                },
+            })
+            .expect("publication authority is plain data"),
+        )
+    }
+
+    pub fn observe_status(&mut self, status: LocalPendingStatus) {
+        match status {
+            LocalPendingStatus::Held(reason) => {
+                self.observe_held();
+                self.status = Some(LocalPendingStatus::Held(reason));
+                self.handshake_failure = None;
+                self.retries = 0;
+                self.retry_at = None;
+            }
+            LocalPendingStatus::Pending if !self.registration.observed_held => {
+                self.status = Some(LocalPendingStatus::Pending);
+                self.handshake_failure = None;
+                self.retries = 0;
+                self.retry_at = None;
+            }
+            // A stale positive reply cannot erase a later local observation
+            // or a terminal status learned through another probe.
+            LocalPendingStatus::Pending => {}
+        }
+    }
+
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(capture) = &self.capture
+            && let Some(result) = capture.poll()
+        {
+            self.capture = None;
+            match result {
+                Ok(preserved) => {
+                    // A capture begun before a denial still owns its original
+                    // bytes, but does not yet preserve the later observation.
+                    if preserved.record.registration.observed_held
+                        == self.registration.observed_held
+                    {
+                        self.written = loro::VersionVector::decode(&preserved.record.version).ok();
+                    }
+                    self.preserved.push(preserved);
+                    self.preservation_failure = None;
+                    self.capture_retry_at = None;
+                }
+                Err(why) => {
+                    self.preservation_failure = Some(why);
+                    self.capture_retry_at = Some(Instant::now() + Duration::from_secs(1));
+                }
+            }
+            changed = true;
+        }
+        let reply = self
+            .handshake
+            .as_ref()
+            .and_then(|answer| match answer.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
+                    Some(Err("the branch handshake ended without answering".into()))
+                }
+            });
+        if let Some(reply) = reply {
+            self.handshake = None;
+            match reply {
+                Ok(reply) => {
+                    let status = reply
+                        .branches
+                        .into_iter()
+                        .find(|state| state.branch_id == self.registration.branch_id)
+                        .map(|state| state.status);
+                    // This is a newly learned durable Store result, not the
+                    // local observed_held bit (unprovenanced work starts held).
+                    // Ask the workspace about current standing; an old branch
+                    // can be Held while the current member is still writable.
+                    if matches!(status, Some(LocalPendingStatus::Held(_)))
+                        && !matches!(self.status, Some(LocalPendingStatus::Held(_)))
+                    {
+                        self.refresh_standing = true;
+                    }
+                    match status {
+                        Some(status) => self.observe_status(status),
+                        None => {
+                            self.handshake_failed("the branch handshake omitted this branch".into())
+                        }
+                    }
+                }
+                Err(why) => self.handshake_failed(why),
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn handshake(&mut self, client: &Client, workspace: WorkspaceId, waker: WorkerWaker) {
+        if self.handshake.is_some()
+            || self.status.is_some()
+            || self.retry_at.is_some_and(|at| at > Instant::now())
+        {
+            return;
+        }
+        let client = client.clone();
+        let request = LocalPendingProbeRequest {
+            branches: vec![self.registration.clone()],
+        };
+        let (send, answer) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("koru-pending-branch".into())
+            .spawn(move || {
+                let result = (|| {
+                    let status = client.store().status().map_err(|error| error.to_string())?;
+                    if !status.capabilities.iter().any(|capability| capability == koru_store_core::local_pending::CAPABILITY) {
+                        return Err("the running Store cannot fence shared pending work; restart with a compatible Store".into());
+                    }
+                    client.store().probe_local_pending(workspace, &request).map_err(|error| error.to_string())
+                })();
+                let _ = send.send(result);
+                if let Some(waker) = waker.get() {
+                    waker.wake_worker();
+                }
+            }) {
+            Ok(_) => self.handshake = Some(answer),
+            Err(error) => self.handshake_failed(error.to_string()),
+        }
+    }
+
+    fn handshake_failed(&mut self, why: String) {
+        self.handshake_failure = Some(why);
+        self.retries = self.retries.saturating_add(1);
+        self.retry_at = Some(Instant::now() + Duration::from_secs(1 << self.retries.min(4)));
+    }
+
+    pub fn covers<T: Synced + ?Sized>(&self, doc: &T) -> bool {
+        self.written
+            .as_ref()
+            .is_some_and(|written| written.includes_vv(&doc.version()))
+    }
+
+    pub fn preserve<T: Synced + ?Sized>(
+        &mut self,
+        root: Option<PathBuf>,
+        workspace: WorkspaceId,
+        doc: &T,
+        fs_factory: super::revisions::RevisionFsFactory,
+        waker: WorkerWaker,
+    ) {
+        if self.capture.is_some()
+            || self.covers(doc)
+            || self.capture_retry_at.is_some_and(|at| at > Instant::now())
+        {
+            return;
+        }
+        let source = doc.pending_source();
+        let record = shared::Record {
+            format: shared::FORMAT,
+            workspace,
+            registration: self.registration.clone(),
+            version: doc.version().encode(),
+            blobs: Vec::new(),
+            page: None,
+        };
+        let name = RevisionName {
+            replica: doc.peer_id(),
+            rev: self.next_revision,
+        };
+        match shared::Capture::start(root, name, record, source, Vec::new(), fs_factory, waker) {
+            Ok(capture) => {
+                self.next_revision += 1;
+                self.capture = Some(capture);
+            }
+            Err(why) => {
+                self.preservation_failure = Some(why);
+                self.capture_retry_at = Some(Instant::now() + Duration::from_secs(1));
+            }
+        }
+    }
+
+    pub fn ready_to_restore<T: Synced + ?Sized>(&self, doc: &T) -> bool {
+        self.covers(doc) && matches!(self.status, Some(LocalPendingStatus::Held(_)))
+    }
+
+    pub fn is_preserving(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    pub fn take_standing_refresh(&mut self) -> bool {
+        std::mem::take(&mut self.refresh_standing)
+    }
+
+    #[cfg(test)]
+    pub(super) fn inject_handshake_reply(&mut self, reply: LocalPendingProbeReply) {
+        let (send, answer) = mpsc::channel();
+        self.handshake = Some(answer);
+        send.send(Ok(reply)).unwrap();
+    }
+
+    pub fn next_due(&self) -> Option<Instant> {
+        self.retry_at.into_iter().chain(self.capture_retry_at).min()
+    }
+}

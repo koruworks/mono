@@ -1012,6 +1012,21 @@ impl SystemSession {
             .chain(self.losers.iter().map(|loser| &loser.session))
     }
 
+    pub(super) fn observe_branch_states(
+        &mut self,
+        states: &[koru_api_client::LocalPendingBranchState],
+    ) {
+        for live in self.active.iter_mut().chain(self.losers.iter_mut()) {
+            live.session.observe_branch_states(states);
+        }
+    }
+
+    pub(super) fn set_deferred(&mut self, deferred: bool) {
+        for live in self.active.iter_mut().chain(self.losers.iter_mut()) {
+            live.session.set_deferred(deferred);
+        }
+    }
+
     pub(super) fn session_count(&self) -> usize {
         self.sessions().count()
     }

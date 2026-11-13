@@ -11,6 +11,7 @@ mod delegate_folder;
 mod inspector_window;
 mod key_release;
 mod modifiers;
+mod pending_close;
 mod profile_creation;
 mod profile_delivery;
 mod profile_removal;
@@ -2433,6 +2434,7 @@ struct App<H: Host> {
     /// happened. The unsaved-work question is untouched; that refusal is the
     /// one the design wants.
     closing_for_update: bool,
+    pending_closes: pending_close::PendingCloses<WindowId, Window>,
     reminder_startup_facts: Option<koru_window::ReminderStartupFacts>,
     reminder_startup_reply:
         Option<mpsc::Receiver<koru_api_client::PatchReply<koru_settings::GlobalSettings>>>,
@@ -6032,6 +6034,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             pending_report: Some(("cold start".into(), timing::started_at())),
             in_tray: false,
             closing_for_update: false,
+            pending_closes: pending_close::PendingCloses::default(),
             reminder_startup_facts: None,
             reminder_startup_reply: None,
             reminder_startup_queue: ReminderStartupQueue::default(),
@@ -14822,6 +14825,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn close_pane(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        self.pending_closes.cancel(&id);
         self.profile_waits.leave(id);
         if self
             .panes
@@ -14909,6 +14913,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// points (the ✕ the view drew, and the OS's `CloseRequested`) both come
     /// here, so the dialog is shown either way.
     fn initiate_close(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        self.pending_closes.cancel(&id);
+        if !self.panes.contains_key(&id) {
+            return;
+        }
         // Before the veto question, deliberately: whether the window survives
         // or not, nothing may commit into a document somebody is closing.
         if self.dictation_pane == Some(id) {
@@ -14997,7 +15005,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // the process — and every session with it — running, so nothing is at
         // stake and a dialog would be noise. Going to the tray is the same:
         // still running, still owed, still fine.
-        if !closing_auxiliary && documents == 1 && !self.may_close_with_unsent_work() {
+        if !closing_auxiliary && documents == 1 && !self.may_close_with_unsent_work(id) {
             return;
         }
         self.close_pane_with_restore(event_loop, id);
@@ -15014,11 +15022,19 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// Buffering runs *before* the question, so the answer is about what is
     /// still owed rather than what was owed a moment ago — and so that a person
     /// who quits without reading has already had their work written down.
-    fn may_close_with_unsent_work(&mut self) -> bool {
+    fn may_close_with_unsent_work(&mut self, id: WindowId) -> bool {
         self.runtime.workspace.buffer_everything_owed();
         let unconfirmed = self.runtime.workspace.unconfirmed();
-        if unconfirmed.is_empty() {
+        let work = pending_close::work(&unconfirmed, self.runtime.workspace.is_preserving());
+        if work == pending_close::Work::Ready {
             return true;
+        }
+        if work == pending_close::Work::Preserving {
+            if let Some(pane) = self.panes.get(&id) {
+                self.pending_closes
+                    .request(id, &pane.window, self.closing_for_update);
+            }
+            return false;
         }
         // **An update does not ask about work that is already safe.** Buffering
         // has just run, so the ordinary case here is work written to this
@@ -15055,8 +15071,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 .message_dialog()
                 .set_title("The Koru Store has not confirmed everything yet")
                 .set_description(format!(
-                    "{} the store has not confirmed.\n\nThey are saved on this computer and \
-                     will be sent when the store is running again.\n\nClose Koru?",
+                    "{} the store has not confirmed.\n\nThey remain saved on this computer.\n\nClose Koru?",
                     unconfirmed.describe(),
                 ))
                 .set_buttons(rfd::MessageButtons::YesNo)
@@ -15077,6 +15092,28 @@ Nothing was written. The store starts on demand, so this usually means it could 
             tracing::info!(target: "koru::update", close, "unsent-work prompt answered");
         }
         close
+    }
+
+    /// Recheck current work after capture completion, including edits made
+    /// since the original request. A veto/cancel consumes the intent normally.
+    fn retry_pending_closes(&mut self, event_loop: &ActiveEventLoop) {
+        if self.pending_closes.is_empty() {
+            return;
+        }
+        let Some(ready) = self.pending_closes.take_ready(self.runtime.workspace.is_preserving()) else { return; };
+        for (id, intent) in ready {
+            if !self
+                .panes
+                .get(&id)
+                .is_some_and(|pane| intent.matches(&pane.window))
+            {
+                continue;
+            }
+            let was_update = self.closing_for_update;
+            self.closing_for_update = intent.for_update;
+            self.initiate_close(event_loop, id);
+            self.closing_for_update = was_update;
+        }
     }
 
     /// Close a window, and if it was a popped-out document that asked to restore
@@ -19370,6 +19407,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 let _phase = timing::Watch::start("workspace.tick");
                 self.runtime.workspace.tick()
             };
+            self.retry_pending_closes(event_loop);
+            if self.panes.is_empty() {
+                return;
+            }
             let entries_changed = self.runtime.workspace.take_entries_changed();
             if changed {
                 self.images_dirty = true;
@@ -19471,6 +19512,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _s = timing::Watch::start("workspace.tick");
             self.runtime.workspace.tick()
         };
+        self.retry_pending_closes(event_loop);
+        if self.panes.is_empty() {
+            return;
+        }
         let entries_changed = self.runtime.workspace.take_entries_changed();
         self.report_write_failure();
         self.report_replay_trouble();

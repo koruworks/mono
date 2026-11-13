@@ -113,7 +113,7 @@ const FLUSH_ON_CLOSE: Duration = Duration::from_millis(250);
 const CLOSE_HANDSHAKE: Duration = Duration::from_millis(120);
 
 enum Command {
-    Join(String, loro::VersionVector),
+    Join(String, loro::VersionVector, Vec<u8>),
     Update(String, Vec<u8>, BatchId),
     Leave(String),
 }
@@ -259,7 +259,16 @@ impl ThreadLink {
 
 impl Link for ThreadLink {
     fn join(&self, room: &str, version: &loro::VersionVector) -> Result<()> {
-        self.queue(Command::Join(room.to_owned(), version.clone()))
+        self.join_with_auth(room, version, Vec::new())
+    }
+
+    fn join_with_auth(
+        &self,
+        room: &str,
+        version: &loro::VersionVector,
+        auth: Vec<u8>,
+    ) -> Result<()> {
+        self.queue(Command::Join(room.to_owned(), version.clone(), auth))
     }
 
     fn send_update(&self, room: &str, bytes: Vec<u8>) -> Result<BatchId> {
@@ -579,9 +588,9 @@ fn write_queued(
 ) -> Wrote {
     loop {
         match commands.try_recv() {
-            Ok(Command::Join(room, version)) => {
+            Ok(Command::Join(room, version, auth)) => {
                 *stale = false;
-                if let Err(e) = connection.join(&room, &version) {
+                if let Err(e) = connection.join_with_auth(&room, &version, auth) {
                     return Wrote::SocketDied(e.to_string());
                 }
             }
