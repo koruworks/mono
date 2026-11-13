@@ -55,6 +55,7 @@
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::WorkspaceId;
@@ -78,6 +79,7 @@ const _: () = assert!(MAX_CODE_CHARS < MAX_TEXT_BYTES);
 
 const PREFIX: &str = "koru-invite:v1:";
 const SECRET_BYTES: usize = 32;
+const SECRET_DIGEST_DOMAIN: &[u8] = b"koru:workspace-invitation-secret:v1\0";
 const CHECK_BYTES: usize = 4;
 const FIXED_BYTES: usize = 16 + 16 + SECRET_BYTES + 32;
 const TAG_V4: u8 = 4;
@@ -105,6 +107,30 @@ impl InvitationSecret {
     pub fn expose(&self) -> &[u8; SECRET_BYTES] {
         &self.0
     }
+
+    /// The scoped bearer-secret digest stored in `InvitationPolicy::secret_digest`.
+    /// Fixed v1 input: the NUL-terminated domain, workspace UUID bytes,
+    /// invitation-instance UUID bytes, then the 32 secret bytes. No text or
+    /// serde encoding participates; this computes only a digest and does no I/O.
+    pub fn digest(&self, workspace: WorkspaceId, instance: AdmissionInvitationId) -> [u8; 32] {
+        let mut hash = blake3::Hasher::new();
+        hash.update(SECRET_DIGEST_DOMAIN);
+        hash.update(workspace.as_uuid().as_bytes());
+        hash.update(instance.as_uuid().as_bytes());
+        hash.update(&self.0);
+        *hash.finalize().as_bytes()
+    }
+
+    /// Compare the scoped digest with the signed policy's stored digest,
+    /// using the same constant-time primitive as secret equality.
+    pub fn matches_digest(
+        &self,
+        workspace: WorkspaceId,
+        instance: AdmissionInvitationId,
+        expected: &[u8; 32],
+    ) -> bool {
+        self.digest(workspace, instance).ct_eq(expected).into()
+    }
 }
 
 impl Clone for InvitationSecret {
@@ -116,11 +142,7 @@ impl Clone for InvitationSecret {
 /// Constant-time, so comparing a received secret leaks no prefix length.
 impl PartialEq for InvitationSecret {
     fn eq(&self, other: &Self) -> bool {
-        let mut difference = 0u8;
-        for (left, right) in self.0.iter().zip(other.0.iter()) {
-            difference |= left ^ right;
-        }
-        difference == 0
+        self.0.ct_eq(&other.0).into()
     }
 }
 impl Eq for InvitationSecret {}
@@ -140,11 +162,27 @@ impl Drop for InvitationSecret {
 /// Where the device that answers the claim can be dialed. The codec checks
 /// shape only; whether to dial loopback, or a relay outside the configured
 /// list, is the network layer's decision.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct InviterAddress {
     endpoint_id: [u8; 32],
     relay_url: Option<String>,
     direct: Vec<SocketAddr>,
+}
+
+/// Routes locate a person's machine; only the endpoint prefix and route
+/// counts belong in diagnostics, as for the collaborator transport's address.
+impl fmt::Debug for InviterAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let prefix = self.endpoint_id[..4]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        f.debug_struct("InviterAddress")
+            .field("endpoint_id", &prefix)
+            .field("relay", &self.relay_url.is_some())
+            .field("direct_addresses", &self.direct.len())
+            .finish()
+    }
 }
 
 impl InviterAddress {

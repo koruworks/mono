@@ -806,7 +806,84 @@ fn debug_and_errors_never_show_the_secret() {
 #[test]
 fn the_secret_compares_by_value() {
     assert_eq!(secret(), secret());
-    let mut other = secret_bytes();
-    other[31] ^= 1;
-    assert_ne!(secret(), InvitationSecret::from_bytes(other).unwrap());
+    assert_eq!(secret(), secret().clone());
+    for position in 0..32 {
+        let mut other = secret_bytes();
+        other[position] ^= 1;
+        assert_ne!(secret(), InvitationSecret::from_bytes(other).unwrap());
+    }
+}
+
+/// Frozen by a standalone tool hashing an independently assembled 100-byte
+/// hex message through the existing BLAKE3 library, not this digest method.
+/// This pins the domain/framing, not an independent hash implementation.
+#[test]
+fn secret_digest_v1_is_frozen_and_scoped() {
+    let expected = [
+        0xbb, 0x69, 0x61, 0x43, 0x76, 0xe0, 0xbb, 0x63, 0x5e, 0x9c, 0x24, 0x15, 0x85, 0x06, 0xe3,
+        0xaf, 0x8f, 0x2f, 0xbc, 0x36, 0x27, 0x8b, 0x9b, 0xaa, 0x23, 0x5c, 0x1f, 0x3a, 0xe4, 0x84,
+        0x83, 0xe6,
+    ];
+    let secret = secret();
+    assert_eq!(secret.digest(workspace(), instance()), expected);
+    assert!(secret.matches_digest(workspace(), instance(), &expected));
+    let other_workspace =
+        WorkspaceId::from_uuid(uuid::Uuid::from_u128(workspace().as_uuid().as_u128() ^ 1));
+    let other_instance =
+        AdmissionInvitationId::from_uuid(uuid::Uuid::from_u128(instance().as_uuid().as_u128() ^ 1));
+    assert!(!secret.matches_digest(other_workspace, instance(), &expected));
+    assert!(!secret.matches_digest(workspace(), other_instance, &expected));
+    for position in 0..32 {
+        let mut other = secret_bytes();
+        other[position] ^= 1;
+        assert!(
+            !InvitationSecret::from_bytes(other).unwrap().matches_digest(
+                workspace(),
+                instance(),
+                &expected
+            )
+        );
+        let mut wrong_digest = expected;
+        wrong_digest[position] ^= 1;
+        assert!(!secret.matches_digest(workspace(), instance(), &wrong_digest));
+    }
+    let rendered = format!("{secret:?}");
+    assert!(rendered.contains("<redacted>"));
+    assert_no_secret(&rendered);
+}
+
+#[test]
+fn debug_keeps_endpoint_and_route_counts_without_route_details() {
+    let relay = "https://private-relay.example/route?credential=private-query#private-fragment";
+    let inviter = InviterAddress::new(endpoint(), Some(relay), &[v4(), v6()]).unwrap();
+    let code = InvitationCode::new(workspace(), instance(), secret(), inviter.clone()).unwrap();
+    let prefix = endpoint()[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    for rendered in [
+        format!("{inviter:?}"),
+        format!("{inviter:#?}"),
+        format!("{code:?}"),
+        format!("{code:#?}"),
+    ] {
+        assert!(rendered.contains(&prefix), "{rendered}");
+        assert!(rendered.contains("relay: true"), "{rendered}");
+        assert!(rendered.contains("direct_addresses: 2"), "{rendered}");
+        for route in [
+            "private-relay",
+            "private-query",
+            "private-fragment",
+            "credential",
+            "192.0.2.10",
+            "2001:db8",
+            "4433",
+        ] {
+            assert!(!rendered.contains(route), "{route:?} in {rendered}");
+        }
+        assert_no_secret(&rendered);
+    }
+    let no_routes = format!("{:?}", InviterAddress::new(endpoint(), None, &[]).unwrap());
+    assert!(no_routes.contains("relay: false"));
+    assert!(no_routes.contains("direct_addresses: 0"));
 }
