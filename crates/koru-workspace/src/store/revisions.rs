@@ -491,12 +491,12 @@ impl<R> Discovered<R> {
 /// Classify one document's directory. A record is the only way a revision
 /// is found; a directory is only ever looked at through one, or reported as
 /// incomplete.
-pub fn discover(fs: &impl RevisionFs, document_dir: &Path) -> io::Result<Discovered> {
+pub fn discover(fs: &(impl RevisionFs + ?Sized), document_dir: &Path) -> io::Result<Discovered> {
     discover_records(fs, document_dir)
 }
 
 pub fn discover_records<R: RevisionRecord>(
-    fs: &impl RevisionFs,
+    fs: &(impl RevisionFs + ?Sized),
     document_dir: &Path,
 ) -> io::Result<Discovered<R>> {
     let entries = fs.list(document_dir)?;
@@ -607,7 +607,7 @@ pub fn may_release(revision: &Complete, store: &impl Confirmation) -> bool {
 /// Otherwise it is kept.
 pub fn may_adopt(
     incomplete: &Incomplete,
-    fs: &impl RevisionFs,
+    fs: &(impl RevisionFs + ?Sized),
     writers: &impl WriterStatus,
     store: &impl Confirmation,
 ) -> io::Result<bool> {
@@ -663,11 +663,14 @@ enum ReleaseStage {
 }
 
 impl ReleaseRevision {
-    pub fn of_complete(fs: &impl RevisionFs, revision: &Complete) -> io::Result<Self> {
+    pub fn of_complete(fs: &(impl RevisionFs + ?Sized), revision: &Complete) -> io::Result<Self> {
         Self::new(fs, Some(revision.record_path.clone()), revision.dir.clone())
     }
 
-    pub fn of_incomplete(fs: &impl RevisionFs, incomplete: &Incomplete) -> io::Result<Self> {
+    pub fn of_incomplete(
+        fs: &(impl RevisionFs + ?Sized),
+        incomplete: &Incomplete,
+    ) -> io::Result<Self> {
         Self::new(fs, None, incomplete.dir.clone())
     }
 
@@ -675,7 +678,7 @@ impl ReleaseRevision {
     /// from a discovery — the record and directory of `name` under
     /// `document_dir`.
     pub fn of_name(
-        fs: &impl RevisionFs,
+        fs: &(impl RevisionFs + ?Sized),
         document_dir: &Path,
         name: RevisionName,
     ) -> io::Result<Self> {
@@ -686,7 +689,11 @@ impl ReleaseRevision {
         )
     }
 
-    fn new(fs: &impl RevisionFs, record: Option<PathBuf>, dir: PathBuf) -> io::Result<Self> {
+    fn new(
+        fs: &(impl RevisionFs + ?Sized),
+        record: Option<PathBuf>,
+        dir: PathBuf,
+    ) -> io::Result<Self> {
         let files = fs
             .list(&dir)?
             .into_iter()
@@ -706,7 +713,7 @@ impl ReleaseRevision {
     }
 
     /// One filesystem operation. Returns whether the revision is gone.
-    pub fn step(&mut self, fs: &mut impl RevisionFs) -> io::Result<bool> {
+    pub fn step(&mut self, fs: &mut (impl RevisionFs + ?Sized)) -> io::Result<bool> {
         self.stage = match self.stage {
             ReleaseStage::RemoveRecord => {
                 if let Some(record) = &self.record {
@@ -727,7 +734,7 @@ impl ReleaseRevision {
         Ok(self.stage == ReleaseStage::Done)
     }
 
-    pub fn run(&mut self, fs: &mut impl RevisionFs) -> io::Result<()> {
+    pub fn run(&mut self, fs: &mut (impl RevisionFs + ?Sized)) -> io::Result<()> {
         while !self.step(fs)? {}
         Ok(())
     }

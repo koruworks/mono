@@ -119,7 +119,17 @@ impl CandidateSeed {
         let factory = std::sync::Arc::new(move || {
             // The retained owning client renews discovery/credentials on an
             // unreachable Store; this runs only on the transport worker.
-            client.store().status()?;
+            let status = client.store().status()?;
+            if !status
+                .capabilities
+                .iter()
+                .any(|cap| cap == koru_store_core::local_pending::CAPABILITY)
+            {
+                return Err(koru_store_core::errors::Error::new(
+                    koru_store_core::errors::Code::SharedWorkspaceUnsupported,
+                    "the running Store cannot fence the retained publication",
+                ));
+            }
             Ok(client.clone())
         });
         let link = super::link::ThreadLink::open_with_client_factory(factory)
