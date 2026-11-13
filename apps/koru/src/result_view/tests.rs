@@ -60,6 +60,20 @@ fn a_result_tab_with_no_worker_holds_nothing_and_reaches_nothing() {
 }
 
 #[test]
+fn result_tab_forwards_its_document_frame_wake() {
+    let mut result = reading();
+    View::set_viewport(&mut result, 1200., 120.);
+    let document = result.document.as_mut().unwrap();
+    assert!(document.key(
+        &winit::keyboard::Key::Named(winit::keyboard::NamedKey::PageDown),
+        None,
+        winit::keyboard::ModifiersState::empty()
+    ));
+    assert!(View::animating(&result));
+    assert!(crate::mainview::tab::TabView::Result(result).is_animating());
+}
+
+#[test]
 fn opening_a_result_names_the_version_and_still_reaches_nothing() {
     let mut view = ResultView::new();
     view.open(a_result(0x90));

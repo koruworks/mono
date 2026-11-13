@@ -38,6 +38,7 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
 use crate::http::Discovery;
+pub mod presence;
 
 /// Leave room for the protocol header, room id and varints beneath Loro's
 /// 256 KiB encoded-message ceiling. The update itself is split; the WebSocket
@@ -155,6 +156,17 @@ impl Connection {
     /// and Loro parks such an update as pending — `import` returns `Ok` and
     /// nothing changes, with no error to notice.
     pub fn join(&mut self, room: &str, version: &loro::VersionVector) -> Result<()> {
+        self.join_with_auth(room, version, Vec::new())
+    }
+
+    /// Join under the original local publication identity retained with work.
+    /// The bytes are a versioned application payload, not a refreshed token.
+    pub fn join_with_auth(
+        &mut self,
+        room: &str,
+        version: &loro::VersionVector,
+        auth: Vec<u8>,
+    ) -> Result<()> {
         let encoded = if version.is_empty() {
             Vec::new()
         } else {
@@ -163,7 +175,7 @@ impl Connection {
         self.send(ProtocolMessage::JoinRequest {
             crdt: CrdtType::Loro,
             room_id: room.to_string(),
-            auth: Vec::new(),
+            auth,
             version: encoded,
         })
     }

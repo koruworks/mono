@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#![cfg_attr(not(test), allow(dead_code))]
+
 //! A link with no socket, for testing what a session does when the answer is
 //! not "fine".
 //!
@@ -24,6 +26,7 @@ use super::{Inbound, Link, LinkState, Waker};
 
 struct Recorded {
     joined: Vec<(String, loro::VersionVector)>,
+    join_auth: Vec<Vec<u8>>,
     sent: Vec<(String, Vec<u8>)>,
     left: Vec<String>,
     /// Waiting to be handed to the next `take`.
@@ -37,6 +40,7 @@ impl Default for Recorded {
     fn default() -> Self {
         Self {
             joined: Vec::new(),
+            join_auth: Vec::new(),
             sent: Vec::new(),
             left: Vec::new(),
             queued: Vec::new(),
@@ -131,14 +135,32 @@ impl FakeLink {
         self.lock().joined.iter().map(|(_, v)| v.clone()).collect()
     }
 
+    pub(crate) fn join_auth(&self) -> Vec<Vec<u8>> {
+        self.lock().join_auth.clone()
+    }
+
     pub(crate) fn left(&self) -> Vec<String> {
         self.lock().left.clone()
     }
 }
 
 impl Link for FakeLink {
+    fn management_io(&self) -> bool {
+        false
+    }
     fn join(&self, room: &str, version: &loro::VersionVector) -> Result<()> {
-        self.lock().joined.push((room.to_owned(), version.clone()));
+        self.join_with_auth(room, version, Vec::new())
+    }
+
+    fn join_with_auth(
+        &self,
+        room: &str,
+        version: &loro::VersionVector,
+        auth: Vec<u8>,
+    ) -> Result<()> {
+        let mut inner = self.lock();
+        inner.joined.push((room.to_owned(), version.clone()));
+        inner.join_auth.push(auth);
         Ok(())
     }
 

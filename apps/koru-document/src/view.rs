@@ -397,7 +397,8 @@ impl View for BuiltInDocument {
             return true;
         }
         let now = Instant::now();
-        Editing::is_scroll_animating(self)
+        self.editor.layout_needs_frame()
+            || Editing::is_scroll_animating(self)
             || koru_editor::pending_image::animating(
                 &self.editor.view.pending_images,
                 self.editor.view.reduced_motion,
@@ -433,6 +434,18 @@ impl View for BuiltInDocument {
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
+        // Embedded tabs receive the container's already sampled environment.
+        // A standalone window has no container: use its existing maintenance
+        // cadence, only while reminder flow needs calendar-dependent widths.
+        let calendar = if self.window_chrome && !self.editor.view.reminder_chips.is_empty() {
+            let zone = koru_editor::utils::zone::SystemZone::detect();
+            self.editor.set_calendar_context(
+                chrono::Local::now().date_naive(),
+                koru_core::time::ZoneRules::zone(&zone),
+            )
+        } else {
+            false
+        };
         let search = self.editor.maintain_search_flash(now);
         let table = self.editor.maintain_table_controls(now);
         let copy = self.editor.maintain_copy_affordance(now);
@@ -450,7 +463,16 @@ impl View for BuiltInDocument {
         // Suggestions that just landed belong in the open context menu's
         // placeholder, not behind a reopen.
         let filled = self.fill_context_suggestions();
-        search || table || copy || warning || local || viewer || spelling || diagrams || filled
+        calendar
+            || search
+            || table
+            || copy
+            || warning
+            || local
+            || viewer
+            || spelling
+            || diagrams
+            || filled
     }
 
     fn adopt(&mut self, ws: &WorkspaceDoc) {
@@ -824,20 +846,12 @@ impl View for BuiltInDocument {
         // a change in System Settings is honoured by the next paste.
         self.editor.view.reduced_motion =
             koru_workspace_host::environment::reduced_motion().unwrap_or(false);
-        let active = self.editor.view.active;
-        koru_editor::pending_image::begin(
-            &mut self.editor.view.pending_images,
-            ws,
-            &self.editor.body,
-            active,
-            ticket.0,
-            place,
-            Instant::now(),
-        );
+        self.editor
+            .begin_image_placeholder(ws, ticket.0, place, Instant::now());
     }
 
     fn size_image_import(&mut self, ticket: ImageTicket, sizes: &[(u32, u32)]) {
-        koru_editor::pending_image::size(&mut self.editor.view.pending_images, ticket.0, sizes);
+        self.editor.size_image_placeholder(ticket.0, sizes);
     }
 
     /// Land the images, taking the caret only if it is where it was when the
@@ -850,8 +864,7 @@ impl View for BuiltInDocument {
         place: ImagePlace,
         images: &[PastedImage],
     ) {
-        let pending =
-            koru_editor::pending_image::end(&mut self.editor.view.pending_images, ticket.0);
+        let pending = self.editor.end_image_placeholder(ticket.0);
         let caret_kept = pending.is_none_or(|pending| {
             pending.caret
                 == koru_editor::pending_image::CaretMark::of(
@@ -890,7 +903,7 @@ impl View for BuiltInDocument {
     }
 
     fn end_image_import(&mut self, ticket: ImageTicket) -> bool {
-        koru_editor::pending_image::end(&mut self.editor.view.pending_images, ticket.0).is_some()
+        self.editor.end_image_placeholder(ticket.0).is_some()
     }
 
     fn image_mip_side(&self) -> Option<ImageMipSide> {

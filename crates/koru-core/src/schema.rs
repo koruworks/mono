@@ -23,7 +23,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use loro::{
-    ExportMode, LoroDoc, LoroError, LoroMap, LoroValue, TreeID, TreeParentId, ValueOrContainer,
+    ContainerTrait, ExportMode, LoroDoc, LoroError, LoroMap, LoroValue, TreeID, TreeParentId,
+    ValueOrContainer,
 };
 use uuid::Uuid;
 
@@ -400,6 +401,11 @@ pub struct StableTextPosition {
 impl StableTextPosition {
     pub fn node(&self) -> NodeId {
         self.node
+    }
+
+    /// Pinned Loro cursor bytes; the carrier supplies its own bounded framing.
+    pub fn encoded_cursor(&self) -> Vec<u8> {
+        self.cursor.encode()
     }
 }
 
@@ -1099,6 +1105,17 @@ impl WorkspaceDoc {
         self.capture_text_position_with_side(target, byte, loro::cursor::Side::Middle)
     }
 
+    /// Capture an existing accepted replica without repairing or creating its
+    /// text container. Presence and other read-only projections use this path.
+    pub fn capture_existing_text_position(
+        &self,
+        target: NodeId,
+        byte: usize,
+    ) -> Result<StableTextPosition> {
+        let text = self.existing_text_handle(target)?;
+        Self::capture_in_text(target, &text, byte, loro::cursor::Side::Middle)
+    }
+
     fn capture_text_position_with_side(
         &self,
         target: NodeId,
@@ -1106,6 +1123,15 @@ impl WorkspaceDoc {
         side: loro::cursor::Side,
     ) -> Result<StableTextPosition> {
         let text = self.text_handle(target)?;
+        Self::capture_in_text(target, &text, byte, side)
+    }
+
+    fn capture_in_text(
+        target: NodeId,
+        text: &loro::LoroText,
+        byte: usize,
+        side: loro::cursor::Side,
+    ) -> Result<StableTextPosition> {
         let unicode = text
             .convert_pos(
                 byte,
@@ -1113,6 +1139,14 @@ impl WorkspaceDoc {
                 loro::cursor::PosType::Unicode,
             )
             .ok_or(StoreError::Malformed("byte offset outside the text"))?;
+        if text.convert_pos(
+            unicode,
+            loro::cursor::PosType::Unicode,
+            loro::cursor::PosType::Bytes,
+        ) != Some(byte)
+        {
+            return Err(StoreError::Malformed("byte offset splits a Unicode scalar"));
+        }
         let cursor = text
             .get_cursor(unicode, side)
             .ok_or(StoreError::Malformed("cannot capture text position"))?;
@@ -1124,19 +1158,38 @@ impl WorkspaceDoc {
 
     /// Resolve a stable cursor back to the editor's UTF-8 byte coordinates.
     pub fn resolve_text_position(&self, position: &StableTextPosition) -> Result<usize> {
+        // Resolution must not create a missing text container. A peer-supplied
+        // cursor is meaningful only in the exact node text it claims.
+        let text = self.existing_text_handle(position.node)?;
+        if text.id() != position.cursor.container {
+            return Err(StoreError::Malformed(
+                "position belongs to another text container",
+            ));
+        }
         let unicode = self
             .doc
             .get_cursor_pos(&position.cursor)
             .map_err(|_| StoreError::Malformed("cannot resolve text position"))?
             .current
             .pos;
-        self.text_handle(position.node)?
-            .convert_pos(
-                unicode,
-                loro::cursor::PosType::Unicode,
-                loro::cursor::PosType::Bytes,
-            )
-            .ok_or(StoreError::Malformed("resolved position outside the text"))
+        text.convert_pos(
+            unicode,
+            loro::cursor::PosType::Unicode,
+            loro::cursor::PosType::Bytes,
+        )
+        .ok_or(StoreError::Malformed("resolved position outside the text"))
+    }
+
+    /// Validate an already bounded/decoded carrier cursor in the claimed
+    /// node's actual text container. This never creates a text container.
+    pub fn resolve_decoded_text_position(
+        &self,
+        node: NodeId,
+        cursor: loro::cursor::Cursor,
+    ) -> Result<StableTextPosition> {
+        let position = StableTextPosition { node, cursor };
+        self.resolve_text_position(&position)?;
+        Ok(position)
     }
 
     pub fn capture_text_range(
@@ -1232,6 +1285,12 @@ impl WorkspaceDoc {
 
     pub fn version(&self) -> loro::VersionVector {
         self.doc.oplog_vv()
+    }
+
+    /// Compare a cached encoded vector semantically. Loro's peer-map encoding
+    /// is not canonical; equal vectors need not have identical bytes.
+    pub fn matches_version(&self, encoded: &[u8]) -> bool {
+        encoded_version_matches(encoded, &self.version())
     }
 
     /// Merge another replica's changes. Idempotent — Loro's version vectors
@@ -3908,6 +3967,15 @@ impl WorkspaceDoc {
         Ok(self.nodes().get_meta(tid)?.ensure_mergeable_text(K_TEXT)?)
     }
 
+    fn existing_text_handle(&self, target: NodeId) -> Result<loro::LoroText> {
+        let tid = self.tree_id(target)?;
+        match self.nodes().get_meta(tid)?.get(K_TEXT) {
+            Some(ValueOrContainer::Container(container)) => container.into_text().ok(),
+            _ => None,
+        }
+        .ok_or(StoreError::Malformed("position node has no text"))
+    }
+
     // ------------------------------------------------------------ attributes
 
     /// Attach an attribute — a due date, an assignee, a link. This is what a
@@ -5354,3 +5422,10 @@ mod schema_marker_tests {
 
 #[cfg(test)]
 mod read_only_tests;
+
+#[cfg(test)]
+mod stable_position_tests;
+
+fn encoded_version_matches(encoded: &[u8], expected: &loro::VersionVector) -> bool {
+    loro::VersionVector::decode(encoded).is_ok_and(|version| &version == expected)
+}

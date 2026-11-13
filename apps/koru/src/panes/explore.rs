@@ -3699,6 +3699,7 @@ impl ExploreView {
                 out.extend(shown.into_iter().map(PopoverRow::Workspace));
                 out.extend([
                     PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::New),
+                    PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Join),
                     PopoverRow::WorkspaceAction(workspace_menu_elements::MenuAction::Import),
                 ]);
                 if self.workspace_waiting.is_some() || self.workspace_notice.is_some() {

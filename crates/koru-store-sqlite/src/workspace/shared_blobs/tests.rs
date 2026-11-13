@@ -494,6 +494,193 @@ fn scoped_publication_success_and_callback_error_leave_no_revisions_or_locks() {
     );
 }
 
+struct LocalActor(Actor);
+impl koru_store_core::shared_local::LocalMember for LocalActor {
+    fn acting(&self, _: WorkspaceId, placement: koru_store_core::ProfileId) -> Result<Actor> {
+        if placement != self.0.profile {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        Ok(self.0.clone())
+    }
+}
+struct LocalAuthority(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl Authority for LocalAuthority {
+    fn verify_history(&self, w: WorkspaceId, a: &Actor, b: &[u8], s: &[u8]) -> Result<()> {
+        Evidence.verify_history(w, a, b, s)
+    }
+    fn check_current(&self, _: WorkspaceId, _: &Actor) -> Result<()> {
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(Error::bare(Code::Forbidden))
+        }
+    }
+    fn check_activation(&self, b: &ActivationBasis) -> Result<()> {
+        Evidence.check_activation(b)
+    }
+    fn with_current(
+        &self,
+        w: WorkspaceId,
+        a: &Actor,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.check_current(w, a)?;
+        effect()
+    }
+}
+struct Objects(bool);
+impl ObjectReader for Objects {
+    fn has(&self, _: &BlobHash) -> Result<bool> {
+        if self.0 {
+            Ok(true)
+        } else {
+            Err(Error::new(
+                Code::StorageFailed,
+                "fixture private object error",
+            ))
+        }
+    }
+    fn read_range(&self, _: &BlobHash, _: u64, length: usize) -> Result<Vec<u8>> {
+        Ok(b"range"[..length.min(5)].to_vec())
+    }
+}
+fn local_fixture() -> (Fixture, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let mut f = fixture();
+    let activation = prepare(&mut f);
+    f.store
+        .commit_sealed_activation(&activation, &Evidence)
+        .unwrap();
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    f.store
+        .set_local_access(koru_store_core::shared_local::LocalAccess {
+            authority: std::sync::Arc::new(LocalAuthority(active.clone())),
+            member: std::sync::Arc::new(LocalActor(f.basis.actor.clone())),
+        });
+    (f, active)
+}
+fn local_read(f: &mut Fixture, request: BlobRequest) -> PreparedLocalBlobRead {
+    f.store
+        .local_client()
+        .prepare_local_shared_blob(
+            f.basis.workspace,
+            f.document,
+            BlobHash::parse(&format!("b3:{}", "ab".repeat(32))).unwrap(),
+            request,
+        )
+        .unwrap()
+}
+
+#[test]
+fn local_scoped_blob_read_requires_exact_grant_and_original_binding_at_publication() {
+    let (mut f, active) = local_fixture();
+    let hash = BlobHash::parse(&format!("b3:{}", "ab".repeat(32))).unwrap();
+    assert!(
+        f.store
+            .prepare_local_shared_blob(
+                f.basis.workspace,
+                f.document,
+                hash.clone(),
+                BlobRequest::Presence
+            )
+            .is_err()
+    );
+    assert!(
+        f.store
+            .local_client()
+            .prepare_local_shared_blob(
+                f.basis.workspace,
+                f.document,
+                BlobHash::parse(&format!("b3:{}", "cd".repeat(32))).unwrap(),
+                BlobRequest::Presence
+            )
+            .is_err()
+    );
+    let read = local_read(
+        &mut f,
+        BlobRequest::Range {
+            offset: 0,
+            length: 8,
+        },
+    )
+    .read(&Objects(true));
+    // Ordinary local activity is not new scope or fresh admission.
+    f.store
+        .touch(f.basis.workspace, Timestamp::from_millis(2000));
+    let value = f
+        .store
+        .publish_local_shared_blob(read, |value| value)
+        .unwrap();
+    assert_eq!(
+        value,
+        BlobValue::Range {
+            hash: hash.clone(),
+            offset: 0,
+            bytes: Some(b"range".to_vec())
+        }
+    );
+    let read = local_read(&mut f, BlobRequest::Presence).read(&Objects(true));
+    active.store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut called = false;
+    assert!(
+        f.store
+            .publish_local_shared_blob(read, |_| {
+                called = true;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(!called);
+}
+
+#[test]
+fn local_scoped_blob_error_fills_only_an_authorized_ready_slot_and_catalog_change_blocks_it() {
+    let (mut f, _) = local_fixture();
+    let read = local_read(&mut f, BlobRequest::Presence).read(&Objects(false));
+    // Cosmetic identity text is unrelated catalog DML, not a new placement,
+    // binding or lifecycle. The ORIGINAL permit remains usable after refresh.
+    f.store
+        .rename_profile(f.basis.actor.profile, "Cosmetic display name")
+        .unwrap();
+    let mut source_error = None;
+    f.store
+        .publish_local_shared_blob(read, |value| {
+            source_error = Some(value.unwrap_err().code());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(source_error, Some(Code::StorageFailed));
+    let read = local_read(&mut f, BlobRequest::Presence).read(&Objects(false));
+    let mut calls = 0;
+    let error = f
+        .store
+        .publish_local_shared_blob(read, |value| {
+            calls += 1;
+            assert!(value.is_err());
+            Err::<(), _>(Error::bare(Code::Internal))
+        })
+        .unwrap_err();
+    assert_eq!(calls, 1);
+    assert_eq!(error.code(), Code::Internal); // Slot failure is not the object error.
+    let read = local_read(&mut f, BlobRequest::Presence).read(&Objects(false));
+    let account = koru_store_core::ProfileAccountBinding::parse_identity_id(
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .unwrap();
+    f.store
+        .bind_profile_account(f.basis.actor.profile, None, account)
+        .unwrap();
+    let mut called = false;
+    assert!(
+        f.store
+            .publish_local_shared_blob(read, |_| {
+                called = true;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(!called);
+}
+
 #[test]
 fn workspace_fourteen_upgrades_empty_grants_and_older_or_future_readers_refuse() {
     let mut connection = db::open_in_memory().unwrap();

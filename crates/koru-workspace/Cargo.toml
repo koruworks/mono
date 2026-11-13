@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Explicit dependency-level fixtures; never enabled by a product dependency.
+test-support = []
+
 [dependencies]
 koru-env = { path = "../koru-env" }
 # The `doc` span around store-link imports: loro-internal's own warnings name
@@ -34,3 +38,9 @@ serde_json = { workspace = true }
 # The outbox writes files, and its tests must not write them where a person's
 # would go. Every path it is given in a test is a temp directory.
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

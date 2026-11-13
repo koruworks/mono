@@ -110,6 +110,43 @@ turns them into `TextRun`s and nothing downstream parses anything.
   and clears only that.
 - **Loro counts unicode scalars by default; parley counts UTF-8 bytes.** Always
   the `_utf8` variants. `Utf8Pos` exists so the two cannot be mixed silently.
+- **A successful byte-to-scalar conversion does not prove a UTF-8 boundary.**
+  With pinned 1.13.9, `convert_pos` can resolve an interior byte of a multibyte
+  scalar. Stable-position capture checks that converting the result back to
+  bytes returns the original offset. The adjacent `stable_position_tests`
+  cover emoji, combining marks, CJK and backward ranges through remote inserts.
+- **Resolving a remote cursor must not create its target text.** Read the
+  existing node's text container and require its ID to equal `cursor.container`
+  before resolving. Koru's ordinary `text_handle` can create missing text, so
+  it is not a read-only validation helper. Wrong-node, missing-text and deleted
+  targets refuse without changing the document version.
+- **Presence capture must also avoid the editing text helper.**
+  `WorkspaceDoc::capture_text_position` uses `ensure_mergeable_text`, which can
+  create or repair a missing/wrong-type text field even through `&self`.
+  Read-only consumers use `capture_existing_text_position`; it shares the
+  existing-container lookup with resolution and the Unicode boundary checks
+  with editing capture. Tests verify unchanged metadata, operation count and
+  version for absent/wrong-type text, as well as successful Unicode capture.
+- **The pinned Cursor codec encodes `origin_pos`.** Its upstream field comment
+  says otherwise, but the serde/postcard implementation includes it. Presence
+  uses the actual codec and frozen byte vectors, not a parallel interpretation.
+  StoreCore's `presence::TextEndpoint` validates the single 512-byte wire limit
+  and canonical round trip before decoding for the frontend. Koru core then
+  checks the decoded cursor against the claimed node's actual container; it
+  does not duplicate the wire limit or depend on StoreCore. The pinned postcard
+  string decoder checks remaining input before allocating a root-container
+  name, so a bounded cursor also bounds that string. Both a valid 512-byte
+  cursor and refusal at 513 bytes are tested.
+- **A bounded loro-protocol frame does not bound its declared update count.**
+  Pinned `loro-protocol` 0.3.0 reads DocUpdate's ULEB128 count and calls
+  `Vec::with_capacity(count)` before reading the updates. Its room-string
+  length check also follows string allocation. The dedicated presence path
+  must preflight the header with the existing allocation-free `BytesReader`:
+  require `%EPH`, bound the room slice, allow only that direction's message
+  types, and require the original u64 update count to equal one before generic
+  decoding. A finite WebSocket/frame limit is still necessary; neither that
+  limit nor later typed-payload validation replaces the count check. Canonical
+  re-encoding can reject trailing bytes and aliases after bounded decoding.
 - **`LoroText` has no embed API.** A pill needs a real anchor character
   (ADR-9).
 
@@ -364,3 +401,17 @@ therefore be captured on every subsequent idle tick. Its schedule now retains
 typed vectors, decoded at the commit boundary. Storage and API encodings, history
 intervals, and timestamps remain unchanged. The fixed byte-pair regression lives
 beside `StoreSource::automatic_history` in `apps/koru-store-server/src/projection.rs`.
+
+The pinned 1.13.9 vector codec is a postcard map from `u64` peer IDs to `i32`
+counters. Its serde map exposes the declared count before entries are decoded;
+a short malformed input can therefore trigger speculative allocation. A byte
+slice limit alone does not establish a heap bound. The internal Live1 boundary
+in `koru-store-core::collaborator_live::version` caps metadata at 65,535 bytes and
+preflights the count, varints and complete exhaustion without allocating before
+calling Loro. Its bounded encoder emits this pinned format without first making
+an oversized allocation. Compatibility tests use real Loro in both directions,
+including peer/counter varint boundaries. Revisit them when upgrading Loro.
+
+These limits apply to Live1 metadata, not stored vectors or general document
+imports. The decoded map can still exceed one MiB; this is not a portable heap
+ceiling or an audit of Loro snapshot decoding.

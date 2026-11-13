@@ -1,0 +1,573 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Independent per-window `%EPH` inbox over the existing local connection.
+//! No durable acknowledgements, fragmented content or content-session state.
+use super::{Connection, Discovery};
+use koru_store_core::presence::envelope::{
+    JoinAuth, MAX_OBSERVATION_BYTES, OwnChange, OwnRequest, ServerObservation, SourceAllocation,
+};
+use koru_store_core::presence::{MAX_SOURCES_PER_CONNECTION, PresenceId, PresenceV1};
+use koru_store_core::{Code, DocumentId, Error, Result, WorkspaceId};
+use loro_protocol::protocol::{
+    BatchId, CrdtType, JoinErrorCode, MessageType, Permission, ProtocolMessage, RoomErrorCode,
+};
+use loro_protocol::{bytes::BytesReader, encoding};
+use std::{
+    collections::HashMap,
+    net::{Shutdown, TcpStream},
+    time::Duration,
+};
+use tungstenite::Message;
+
+#[cfg(test)]
+mod tests;
+
+// DocUpdate: magic4 + room-length ULEB2 + room128 + tag1 + count1 +
+// update-length ULEB3 + typed observation + batch8. Join allocations are smaller.
+// This config is installed before the first WebSocket read. Ordinary content
+// connection limits and decoding remain unchanged.
+pub const MAX_FRAME_BYTES: usize = MAX_OBSERVATION_BYTES + 4 + 2 + 128 + 1 + 1 + 3 + 8;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Joined {
+        document: DocumentId,
+        permission: Permission,
+        allocation: SourceAllocation,
+        source: PublicationSource,
+    },
+    Observation {
+        document: DocumentId,
+        observation: ServerObservation,
+    },
+    JoinRefused {
+        document: DocumentId,
+        code: JoinErrorCode,
+        app_code: Option<String>,
+    },
+    /// This unscoped control retires the entire presence connection. The
+    /// consumer clears its room models and replaces the connection, without
+    /// treating this as a content-membership denial.
+    RoomProblem {
+        document: DocumentId,
+        code: RoomErrorCode,
+    },
+}
+
+/// Sequence is assigned only at publication, after the caller's final
+/// captured-privacy/accepted-installation check. No queued packet is relabeled.
+enum Publication {
+    Selection { privacy: u64, state: PresenceV1 },
+    Clear { privacy: u64 },
+    Retire { privacy: u64 },
+}
+
+/// Opaque correlation captured from a successfully validated Join, not read
+/// authority. A queued candidate cannot replace this with newer raw IDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublicationSource {
+    connection: PresenceId,
+    workspace: WorkspaceId,
+    document: DocumentId,
+    window: PresenceId,
+    owner: PresenceId,
+    subscription: PresenceId,
+}
+pub struct PublicationCandidate {
+    source: PublicationSource,
+    publication: Publication,
+}
+impl PublicationSource {
+    pub fn selection(self, privacy: u64, state: PresenceV1) -> PublicationCandidate {
+        PublicationCandidate {
+            source: self,
+            publication: Publication::Selection { privacy, state },
+        }
+    }
+    pub fn clear(self, privacy: u64) -> PublicationCandidate {
+        PublicationCandidate {
+            source: self,
+            publication: Publication::Clear { privacy },
+        }
+    }
+    pub fn retire(self, privacy: u64) -> PublicationCandidate {
+        PublicationCandidate {
+            source: self,
+            publication: Publication::Retire { privacy },
+        }
+    }
+}
+
+struct Room {
+    workspace: WorkspaceId,
+    document: DocumentId,
+    pending: bool,
+    cancelled: bool,
+    joined: bool,
+    allocation: Option<SourceAllocation>,
+    writable: bool,
+    retired: bool,
+    sequence: u64,
+    privacy: u64,
+}
+struct State {
+    connection: PresenceId,
+    window: PresenceId,
+    rooms: HashMap<String, Room>,
+    exhausted: bool,
+    retired: bool,
+}
+
+fn invalid() -> Error {
+    Error::new(Code::CorruptState, "invalid presence protocol frame")
+}
+fn stale() -> Error {
+    Error::new(Code::InvalidRequest, "presence source is no longer current")
+}
+fn room_name(document: DocumentId) -> String {
+    format!("document:{}", document.to_storage())
+}
+
+impl State {
+    fn new(window: PresenceId) -> Result<Self> {
+        JoinAuth { window }.encode().map_err(|_| stale())?;
+        Ok(Self {
+            connection: PresenceId::new_v4(),
+            window,
+            rooms: HashMap::new(),
+            exhausted: false,
+            retired: false,
+        })
+    }
+    fn join(&mut self, workspace: WorkspaceId, document: DocumentId) -> Result<ProtocolMessage> {
+        if self.retired {
+            return Err(stale());
+        }
+        if workspace.as_uuid().is_nil() || document.as_uuid().is_nil() {
+            return Err(stale());
+        }
+        let room = room_name(document);
+        if self.rooms.contains_key(&room) {
+            return Err(stale());
+        }
+        if self.rooms.len() >= MAX_SOURCES_PER_CONNECTION {
+            return Err(Error::new(
+                Code::PayloadTooLarge,
+                "presence room capacity reached",
+            ));
+        }
+        self.rooms.insert(
+            room.clone(),
+            Room {
+                workspace,
+                document,
+                pending: true,
+                cancelled: false,
+                joined: false,
+                allocation: None,
+                writable: false,
+                retired: false,
+                sequence: 0,
+                privacy: 0,
+            },
+        );
+        Ok(ProtocolMessage::JoinRequest {
+            crdt: CrdtType::LoroEphemeralStore,
+            room_id: room,
+            auth: JoinAuth {
+                window: self.window,
+            }
+            .encode()
+            .map_err(|_| stale())?,
+            version: vec![],
+        })
+    }
+    fn leave(&mut self, document: DocumentId) -> ProtocolMessage {
+        let room = room_name(document);
+        if let Some(state) = self.rooms.get_mut(&room) {
+            if state.pending {
+                // Keep this disposition until its reply. Without a request ID,
+                // a new same-room Join cannot replace an unanswered old Join.
+                state.cancelled = true;
+                state.joined = false;
+                state.allocation = None;
+            } else {
+                self.rooms.remove(&room);
+            }
+        }
+        ProtocolMessage::Leave {
+            crdt: CrdtType::LoroEphemeralStore,
+            room_id: room,
+        }
+    }
+    fn receive(&mut self, message: ProtocolMessage) -> Result<Option<Event>> {
+        if self.retired {
+            return Err(stale());
+        }
+        match message {
+            ProtocolMessage::JoinResponseOk {
+                crdt: CrdtType::LoroEphemeralStore,
+                room_id,
+                permission,
+                version,
+                extra,
+            } => {
+                let room = self.rooms.get_mut(&room_id).ok_or_else(invalid)?;
+                if !room.pending || !version.is_empty() {
+                    return Err(invalid());
+                }
+                let allocation = SourceAllocation::decode(extra.as_deref().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
+                if allocation.metadata.workspace != room.workspace
+                    || allocation.metadata.document != room.document
+                    || allocation.metadata.window != self.window
+                {
+                    return Err(invalid());
+                }
+                if room.cancelled {
+                    self.rooms.remove(&room_id);
+                    return Ok(None);
+                }
+                room.pending = false;
+                room.joined = true;
+                room.writable = permission == Permission::Write;
+                room.allocation = Some(allocation.clone());
+                let source = PublicationSource {
+                    connection: self.connection,
+                    workspace: room.workspace,
+                    document: room.document,
+                    window: self.window,
+                    owner: allocation.receive_owner,
+                    subscription: allocation.subscription,
+                };
+                Ok(Some(Event::Joined {
+                    document: room.document,
+                    permission,
+                    allocation,
+                    source,
+                }))
+            }
+            ProtocolMessage::JoinError {
+                crdt: CrdtType::LoroEphemeralStore,
+                room_id,
+                code,
+                app_code,
+                ..
+            } => {
+                let room = self.rooms.remove(&room_id).ok_or_else(invalid)?;
+                if !room.pending {
+                    return Err(invalid());
+                }
+                if room.cancelled {
+                    return Ok(None);
+                }
+                Ok(Some(Event::JoinRefused {
+                    document: room.document,
+                    code,
+                    app_code,
+                }))
+            }
+            ProtocolMessage::DocUpdate {
+                crdt: CrdtType::LoroEphemeralStore,
+                room_id,
+                updates,
+                ..
+            } => {
+                if updates.len() != 1 {
+                    return Err(invalid());
+                }
+                let Some(room) = self.rooms.get(&room_id).filter(|room| room.joined) else {
+                    return Ok(None); // old in-flight room data after Leave
+                };
+                let observation = ServerObservation::decode(&updates[0]).map_err(|_| invalid())?;
+                if let ServerObservation::Admitted { metadata, .. } = &observation {
+                    if metadata.workspace != room.workspace || metadata.document != room.document {
+                        return Err(invalid());
+                    }
+                }
+                Ok(Some(Event::Observation {
+                    document: room.document,
+                    observation,
+                }))
+            }
+            ProtocolMessage::RoomError {
+                crdt: CrdtType::LoroEphemeralStore,
+                room_id,
+                code,
+                ..
+            } => {
+                let Some(room) = self.rooms.remove(&room_id) else {
+                    return Ok(None);
+                };
+                // No subscription ID exists on RoomError. Old control after
+                // Leave/rejoin retires this whole independent connection;
+                // it is never interpreted as authority over the new source.
+                self.retire_connection();
+                Ok(Some(Event::RoomProblem {
+                    document: room.document,
+                    code,
+                }))
+            }
+            _ => Err(invalid()),
+        }
+    }
+    fn retire_connection(&mut self) {
+        self.rooms.clear();
+        self.retired = true;
+    }
+    fn publication_with(
+        &mut self,
+        candidate: PublicationCandidate,
+        mut still_current: impl FnMut() -> bool,
+        emit: impl FnOnce(Vec<u8>) -> Result<()>,
+    ) -> Result<ProtocolMessage> {
+        let PublicationCandidate {
+            source,
+            publication,
+        } = candidate;
+        if source.connection != self.connection || source.window != self.window {
+            return Err(stale());
+        }
+        let document = source.document;
+        let room = self.rooms.get_mut(&room_name(document)).ok_or_else(stale)?;
+        if !room.joined || room.pending || room.cancelled || !room.writable || room.retired {
+            return Err(stale());
+        }
+        let allocation = room.allocation.as_ref().ok_or_else(stale)?;
+        if source.workspace != room.workspace
+            || source.document != room.document
+            || source.owner != allocation.receive_owner
+            || source.subscription != allocation.subscription
+        {
+            return Err(stale());
+        }
+        let subscription = source.subscription;
+        let privacy = match &publication {
+            Publication::Selection { privacy, .. }
+            | Publication::Clear { privacy }
+            | Publication::Retire { privacy } => *privacy,
+        };
+        let clear = matches!(publication, Publication::Clear { .. });
+        if privacy == u64::MAX || room.sequence >= u64::MAX - 1 {
+            self.exhausted = true;
+            return Err(stale());
+        }
+        if (clear && privacy <= room.privacy) || (!clear && privacy != room.privacy) {
+            return Err(stale());
+        }
+        // Executed at actual publication, not when the worker command is queued.
+        // The closure must recheck BOTH captured privacy and replica lease.
+        if !still_current() {
+            return Err(stale());
+        }
+        let sequence = room.sequence + 1;
+        let retire = matches!(publication, Publication::Retire { .. });
+        let change = match publication {
+            Publication::Selection { privacy, state } => OwnChange::Update {
+                sequence,
+                privacy,
+                state,
+            },
+            Publication::Clear { privacy } => OwnChange::Clear { sequence, privacy },
+            Publication::Retire { privacy } => OwnChange::Retire { sequence, privacy },
+        };
+        let bytes = OwnRequest {
+            subscription,
+            change,
+        }
+        .encode()
+        .map_err(|_| stale())?;
+        let message = ProtocolMessage::DocUpdate {
+            crdt: CrdtType::LoroEphemeralStore,
+            room_id: room_name(document),
+            updates: vec![bytes],
+            batch_id: BatchId([0; 8]),
+        };
+        let frame = encoding::encode(&message).map_err(|_| invalid())?;
+        // No command queue intervenes between this final check and emission.
+        // Failed checks consume neither sequence nor a Clear generation.
+        if !still_current() {
+            return Err(stale());
+        }
+        emit(frame)?;
+        room.sequence = sequence;
+        room.privacy = privacy;
+        room.retired = retire;
+        Ok(message)
+    }
+
+    #[cfg(test)]
+    fn publication(
+        &mut self,
+        document: DocumentId,
+        publication: Publication,
+        still_current: impl FnMut() -> bool,
+    ) -> Result<ProtocolMessage> {
+        let source = self.source(document).ok_or_else(stale)?;
+        self.publication_with(
+            PublicationCandidate {
+                source,
+                publication,
+            },
+            still_current,
+            |_| Ok(()),
+        )
+    }
+
+    #[cfg(test)]
+    fn source(&self, document: DocumentId) -> Option<PublicationSource> {
+        let room = self.rooms.get(&room_name(document))?;
+        let allocation = room.allocation.as_ref()?;
+        Some(PublicationSource {
+            connection: self.connection,
+            workspace: room.workspace,
+            document: room.document,
+            window: self.window,
+            owner: allocation.receive_owner,
+            subscription: allocation.subscription,
+        })
+    }
+}
+
+/// Preflight the pinned decoder's speculative DocUpdate Vec::with_capacity.
+/// A short hostile count cannot allocate before the exact-one-update check.
+fn decode(bytes: &[u8]) -> Result<ProtocolMessage> {
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err(invalid());
+    }
+    let mut read = BytesReader::new(bytes);
+    if read.read_bytes(4).map_err(|_| invalid())? != CrdtType::LoroEphemeralStore.magic_bytes() {
+        return Err(invalid());
+    }
+    if read.read_var_bytes().map_err(|_| invalid())?.len() > 128 {
+        return Err(invalid());
+    }
+    match read.read_byte().map_err(|_| invalid())? {
+        tag if tag == MessageType::DocUpdate as u8 => {
+            if read.read_uleb128().map_err(|_| invalid())? != 1 {
+                return Err(invalid());
+            }
+        }
+        tag if [
+            MessageType::JoinResponseOk as u8,
+            MessageType::JoinError as u8,
+            MessageType::RoomError as u8,
+        ]
+        .contains(&tag) => {}
+        _ => return Err(invalid()),
+    }
+    let message = encoding::decode(bytes).map_err(|_| invalid())?;
+    if encoding::encode(&message).map_err(|_| invalid())? != bytes {
+        return Err(invalid());
+    }
+    Ok(message)
+}
+
+pub struct PresenceConnection {
+    inner: Connection,
+    state: State,
+}
+
+impl PresenceConnection {
+    pub fn open(discovery: &Discovery, window: PresenceId) -> Result<Self> {
+        let state = State::new(window)?;
+        let mut inner = Connection::open(discovery)?;
+        inner.socket.set_config(|config| {
+            config.max_message_size = Some(MAX_FRAME_BYTES);
+            config.max_frame_size = Some(MAX_FRAME_BYTES);
+        });
+        Ok(Self { inner, state })
+    }
+    pub fn set_read_timeout(&mut self, timeout: Option<Duration>) -> Result<()> {
+        self.inner.set_read_timeout(timeout)
+    }
+    pub fn abort_handle(&self) -> Option<TcpStream> {
+        self.inner.abort_handle()
+    }
+    pub fn join(&mut self, workspace: WorkspaceId, document: DocumentId) -> Result<()> {
+        let message = self.state.join(workspace, document)?;
+        self.send(message)
+    }
+    pub fn leave(&mut self, document: DocumentId) -> Result<()> {
+        if self.state.retired {
+            return Err(stale());
+        }
+        let message = self.state.leave(document);
+        self.send(message)
+    }
+    pub fn publish_if_current(
+        &mut self,
+        candidate: PublicationCandidate,
+        still_current: impl FnMut() -> bool,
+    ) -> Result<()> {
+        let mut attempted_send = false;
+        let inner = &mut self.inner;
+        let result = self
+            .state
+            .publication_with(candidate, still_current, |frame| {
+                attempted_send = true;
+                inner.send_frame(frame)
+            });
+        if result.is_err() && (attempted_send || self.state.exhausted) {
+            self.invalidate();
+        }
+        result.map(|_| ())
+    }
+    pub fn next_event(&mut self) -> Result<Option<Event>> {
+        if self.state.retired {
+            return Err(stale());
+        }
+        let result = self.read_event();
+        if result.is_err() || matches!(&result, Ok(Some(Event::RoomProblem { .. }))) {
+            self.invalidate();
+        }
+        result
+    }
+    fn read_event(&mut self) -> Result<Option<Event>> {
+        loop {
+            let message = match self.inner.socket.read() {
+                Ok(message) => message,
+                Err(tungstenite::Error::Io(error))
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(_) => return Err(Error::new(Code::StorageFailed, "presence connection ended")),
+            };
+            match message {
+                Message::Binary(bytes) => {
+                    if let Some(event) = self.state.receive(decode(&bytes)?)? {
+                        return Ok(Some(event));
+                    }
+                }
+                Message::Close(_) => {
+                    return Err(Error::new(
+                        Code::StorageFailed,
+                        "presence connection closed",
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    fn send(&mut self, message: ProtocolMessage) -> Result<()> {
+        let result = self.inner.send(message);
+        if result.is_err() {
+            self.invalidate();
+        }
+        result
+    }
+    fn invalidate(&mut self) {
+        self.state.retire_connection();
+        if let Some(handle) = self.inner.abort_handle() {
+            let _ = handle.shutdown(Shutdown::Both);
+        }
+    }
+    pub fn close(&mut self, budget: Duration) -> bool {
+        self.state.retire_connection();
+        self.inner.close(budget)
+    }
+}

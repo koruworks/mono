@@ -85,6 +85,7 @@ impl MainView {
     /// spelling): the cache belongs to the view that was replaced, and a view
     /// never told a viewport draws nothing.
     pub(super) fn open_tasks_tab(&mut self, target: RailTarget, new_tab: bool) -> bool {
+        let target_workspace = self.current_workspace();
         // **The one door a Tasks or Reminders tab opens by**, so the product
         // flags are answered here once rather than at every press, chord,
         // restore and reveal that reaches it (koru-features).
@@ -101,7 +102,11 @@ impl MainView {
         let existing = (!new_tab).then(|| {
             self.tabs()
                 .iter()
-                .position(|t| t.is_pinned() && tasks_target_of(t) == Some(target))
+                .position(|t| {
+                    t.is_pinned()
+                        && t.home_workspace() == target_workspace
+                        && tasks_target_of(t) == Some(target)
+                })
                 .or_else(|| {
                     repointable(self.tabs().active_tab())
                         .then(|| self.tabs().active())
@@ -124,6 +129,7 @@ impl MainView {
                 // Same variant keeps the view — and its scroll, its chooser,
                 // its page state — exactly as re-pointing a queue always did.
                 let tab = self.tabs_mut().get_mut(i).expect("found above");
+                tab.home = target_workspace;
                 let swapped = match (target, &mut tab.view) {
                     (RailTarget::Reminders, TabView::Reminders(_)) => false,
                     (RailTarget::Reminders, view) => {
@@ -153,7 +159,9 @@ impl MainView {
                 // meaning is *without leaving where I am*, and the library rows
                 // beside this one answer the modifier the same way.
                 if new_tab && self.tabs().len() > 0 {
-                    let i = self.tabs_mut().insert_inactive(Tab::tasks(target));
+                    let mut tab = Tab::tasks(target);
+                    tab.home = target_workspace;
+                    let i = self.tabs_mut().insert_inactive(tab);
                     self.slides_mut().clear();
                     self.relayout();
                     self.mark_tab_widths_stale();
@@ -163,7 +171,9 @@ impl MainView {
                     let _ = i;
                     return true;
                 }
-                self.tabs_mut().push(Tab::tasks(target));
+                let mut tab = Tab::tasks(target);
+                tab.home = target_workspace;
+                self.tabs_mut().push(tab);
                 self.slides_mut().clear();
                 self.relayout();
             }

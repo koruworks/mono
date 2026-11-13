@@ -41,6 +41,109 @@ impl WorkspaceLinks {
 }
 
 impl WorkspaceFixture {
+    pub fn settle_join_status(&self, status: koru_api_client::WorkspaceJoinStatus) {
+        let command = self
+            .orders
+            .try_iter()
+            .find_map(|command| match command {
+                Command::Join(command) => Some(command),
+                _ => None,
+            })
+            .expect("a Join command");
+        assert!(publish_answer(
+            &self.answers,
+            &*self.wake,
+            Answer::Join(crate::joins::fixture_status(command, status))
+        ));
+    }
+    /// Host layout projection only; it performs no verification or transport.
+    pub fn settle_join_preview(
+        &self,
+        preview: koru_api_client::WorkspaceJoinPreview,
+        page: koru_api_client::WorkspaceJoinPage,
+    ) {
+        let command = self
+            .orders
+            .try_iter()
+            .find_map(|command| match command {
+                Command::Join(command) => Some(command),
+                _ => None,
+            })
+            .expect("a Join command");
+        assert!(publish_answer(
+            &self.answers,
+            &*self.wake,
+            Answer::Join(crate::joins::fixture_preview(command, preview, page))
+        ));
+    }
+    /// A typed inbox projection for host layout/state tests, never bearer proof.
+    pub fn settle_invitation(
+        &self,
+        result: koru_store_core::Result<crate::invitations::Phase>,
+        cloud_enabled: Option<bool>,
+    ) {
+        let command = self
+            .orders
+            .try_iter()
+            .find_map(|command| match command {
+                Command::Invitation(command) => Some(command),
+                _ => None,
+            })
+            .expect("an invitation command");
+        assert!(publish_answer(
+            &self.answers,
+            &*self.wake,
+            Answer::Invitation(crate::invitations::fixture_reply(
+                command,
+                result,
+                cloud_enabled
+            ))
+        ));
+    }
+    /// Feed the real first-share inbox without a Store or network.
+    pub fn settle_sharing(
+        &self,
+        result: koru_store_core::Result<koru_api_client::WorkspaceSharing>,
+        name: Option<String>,
+        color: Option<String>,
+        capable: bool,
+    ) -> Option<koru_api_client::ShareWorkspace> {
+        let command = self
+            .orders
+            .try_iter()
+            .find_map(|command| match command {
+                Command::Sharing(command) => Some(command),
+                _ => None,
+            })
+            .expect("a sharing command");
+        let (ticket, workspace, attempt) = match command {
+            crate::sharing::Command::Read {
+                ticket, workspace, ..
+            } => (ticket, workspace, None),
+            crate::sharing::Command::Publish {
+                ticket,
+                workspace,
+                attempt,
+                ..
+            } => (ticket, workspace, Some(attempt)),
+        };
+        let result = result.map(|status| crate::sharing::Observation {
+            status,
+            name,
+            color,
+            capable,
+        });
+        assert!(publish_answer(
+            &self.answers,
+            &*self.wake,
+            Answer::Sharing(crate::sharing::Reply {
+                ticket,
+                workspace,
+                result
+            })
+        ));
+        attempt
+    }
     pub fn settle_availability(
         &self,
         result: koru_store_core::errors::Result<koru_api_client::EnsuredWorkspace>,

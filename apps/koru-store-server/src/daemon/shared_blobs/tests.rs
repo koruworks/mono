@@ -15,6 +15,7 @@ use std::sync::{
     Mutex, RwLock,
     atomic::{AtomicUsize, Ordering},
 };
+mod local_consumer;
 
 #[derive(Default)]
 struct MemoryBlobStore {
@@ -22,6 +23,7 @@ struct MemoryBlobStore {
     calls: AtomicUsize,
     ranges: Mutex<Vec<(u64, usize)>>,
     failure: AtomicUsize,
+    after_observation: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl MemoryBlobStore {
     fn insert(&self, bytes: &[u8]) -> BlobHash {
@@ -42,10 +44,15 @@ impl BlobStore for MemoryBlobStore {
     }
     fn has(&self, hash: &BlobHash) -> Result<bool> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.failure.load(Ordering::SeqCst) == 1 {
-            return Err(Error::bare(Code::StorageFailed));
+        let result = if self.failure.load(Ordering::SeqCst) == 1 {
+            Err(Error::bare(Code::StorageFailed))
+        } else {
+            Ok(self.bytes.lock().unwrap().contains_key(hash.as_str()))
+        };
+        if let Some(after) = self.after_observation.lock().unwrap().take() {
+            after();
         }
-        Ok(self.bytes.lock().unwrap().contains_key(hash.as_str()))
+        result
     }
     fn read_range(&self, hash: &BlobHash, offset: u64, length: usize) -> Result<Vec<u8>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -1385,6 +1392,16 @@ async fn role_change_and_leave_after_preparation_stop_publication() {
                 .is_err()
         );
         assert_eq!(called.load(Ordering::SeqCst), 0);
+        if !leaving {
+            // Policy-only trusted scoped context: Viewer may read after a
+            // fresh admission. This does NOT stand in for a local receiver's
+            // actual Viewer Profile placement/LocalMember producer.
+            assert!(
+                read(&f, member_context(), f.hash.clone(), BlobRequest::Presence)
+                    .await
+                    .is_ok()
+            );
+        }
     }
     assert!(
         read(&f, member_context(), f.hash.clone(), BlobRequest::Presence)

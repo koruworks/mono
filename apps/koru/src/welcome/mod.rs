@@ -148,6 +148,7 @@ fn progress(done: usize, of: usize) -> String {
 /// performs — each of these is an existing command the container already has.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WelcomeWant {
+    JoinWorkspace,
     /// *Make your first document* — what Ctrl+T does: a new tab with a page
     /// to type on, no name asked first.
     NewDocument,
@@ -447,6 +448,7 @@ impl WelcomeView {
                 }
                 // Not ticked here: a write that fails must leave it unticked.
                 RowId::AppMenu => self.wants.push(WelcomeWant::AddToAppMenu),
+                RowId::Join => self.wants.push(WelcomeWant::JoinWorkspace),
                 RowId::Phone | RowId::Computer => {
                     self.wants.push(WelcomeWant::LinkDevice);
                     self.tick(row);

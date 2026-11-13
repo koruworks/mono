@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Closed member bootstrap possession proof (collaboration adoption ADR).
+//! Closed member read possession proof, with distinct bootstrap/live scopes.
 //! The Agent parses the complete context and builds these bytes; an arbitrary
 //! digest or fabricated admission Request is never a signing input.
 use crate::{DevicePublicKey, SignatureBytes};
@@ -14,6 +14,7 @@ pub const MESSAGE_LEN: usize = DOMAIN.len() + CONTEXT_LEN;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Scope {
     Bootstrap,
+    Live,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -64,6 +65,7 @@ impl Context {
         bytes.extend_from_slice(&self.provider_endpoint);
         bytes.push(match self.scope {
             Scope::Bootstrap => 1,
+            Scope::Live => 2,
         });
         bytes.extend_from_slice(&self.nonce);
         Ok(bytes)
@@ -91,6 +93,7 @@ impl Context {
         let provider_endpoint = read.array()?;
         let scope = match read.array::<1>()?[0] {
             1 => Scope::Bootstrap,
+            2 => Scope::Live,
             _ => return Err(invalid()),
         };
         let context = Self {

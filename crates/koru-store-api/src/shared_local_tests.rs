@@ -25,6 +25,7 @@ use crate::auth::Caller;
 use crate::protocol;
 use crate::rooms::Room;
 use crate::state::{AppState, KoruStore};
+pub(crate) mod room_publication;
 
 fn at() -> Timestamp {
     Timestamp::from_millis(1_770_000_000_000)

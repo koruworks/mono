@@ -48,8 +48,10 @@ use tokio::sync::mpsc;
 
 use crate::auth::Caller;
 use crate::protocol;
-use crate::rooms::Room;
+use crate::rooms::{QueuedFrame, Room};
 use crate::state::AppState;
+mod publication;
+pub(crate) use publication::write_frame;
 
 const FRAGMENT_BYTES: usize = loro_protocol::protocol::MAX_MESSAGE_SIZE - 4 * 1024;
 const MAX_FRAGMENTED_UPDATE_BYTES: usize = 16 * 1024 * 1024;
@@ -77,21 +79,20 @@ pub async fn upgrade(
 
 async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
     let (mut sink, mut stream) = socket.split();
-    let (outgoing, mut to_send) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (outgoing, mut to_send) = mpsc::unbounded_channel::<QueuedFrame>();
     let (close, mut close_requested) = mpsc::unbounded_channel::<()>();
     let who = state.rooms.next_connection();
     state.rooms.register(who, close);
     tracing::debug!(connection = who.0, "sync connection opened");
 
     // The single writer.
+    let writer_state = state.clone();
     let writer = tokio::spawn(async move {
         loop {
             tokio::select! {
                 frame = to_send.recv() => {
                     let Some(frame) = frame else { break };
-                    if sink.send(Message::Binary(frame.into())).await.is_err() {
-                        break;
-                    }
+                    if write_frame(&mut sink, &writer_state, frame).await.is_err() { break; }
                 },
                 _ = close_requested.recv() => {
                     let _ = sink.send(Message::Close(None)).await;
@@ -239,12 +240,10 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
             let room_id = room_id.clone();
 
             if outcome.joined.is_some() {
-                // A catch-up belongs to the joiner alone — it is the state they
-                // were missing, not news for the room.
-                if send(&outgoing, &message).is_err() {
-                    break;
-                }
-                continue;
+                // The atomic Join path must have consumed and stamped every
+                // catch-up frame. Never fall back to an unstamped control send.
+                tracing::error!(connection = who.0, "unstamped join catch-up");
+                break;
             }
 
             let Some(room) = Room::parse(&room_id) else {
@@ -312,7 +311,7 @@ pub(crate) fn handle_and_register(
     caller: &Caller,
     message: ProtocolMessage,
     who: crate::rooms::ConnectionId,
-    outgoing: &mpsc::UnboundedSender<Vec<u8>>,
+    outgoing: &mpsc::UnboundedSender<QueuedFrame>,
     publications: &mut HashMap<Room, LocalPublicationV1>,
 ) -> Result<protocol::Outcome, ()> {
     let mut store = state.store.lock().map_err(|_| {
@@ -443,6 +442,46 @@ pub(crate) fn handle_and_register(
     {
         publications.remove(&room);
     }
+    let read_permit = if let ProtocolMessage::JoinRequest { crdt, room_id, .. } = &message {
+        if caller.allows(Scope::ReadDocuments) {
+            if let Some(room) = Room::parse(room_id) {
+                let prepared = (|| {
+                    let target =
+                        protocol::resolve(&mut store.local_client(), &room)?.ok_or_else(|| {
+                            koru_store_core::Error::bare(koru_store_core::Code::DocumentNotFound)
+                        })?;
+                    store
+                        .local_client()
+                        .prepare_local_read_publication(target.workspace, target.document)
+                })();
+                match prepared {
+                    Ok(permit) => Some(permit),
+                    Err(error) => {
+                        return Ok(protocol::Outcome {
+                            reply: Some(ProtocolMessage::JoinError {
+                                crdt: *crdt,
+                                room_id: room_id.clone(),
+                                code: loro_protocol::protocol::JoinErrorCode::AppError,
+                                message: error.message().to_owned(),
+                                receiver_version: None,
+                                app_code: Some(error.code().as_str().to_owned()),
+                            }),
+                            broadcast: None,
+                            joined: None,
+                            left: None,
+                            durable_change: false,
+                        });
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut outcome = match publication.clone() {
         Some(publication) => protocol::handle(
             &mut store.local_client_with_publication(publication),
@@ -471,7 +510,7 @@ pub(crate) fn handle_and_register(
         }
         if !state
             .rooms
-            .join_with_frames(room, who, outgoing.clone(), frames)
+            .join_with_read(room, who, outgoing.clone(), frames, read_permit)
         {
             tracing::error!(connection = who.0, "sync room registration failed");
             return Err(());
@@ -700,12 +739,20 @@ fn encode_frames(message: &ProtocolMessage) -> Result<Vec<Vec<u8>>, ()> {
 /// working socket because one reply was oversized — is worse than the reply
 /// going missing. Anything load-bearing enough to matter is a `DocUpdate`,
 /// which is handled above.
-fn send(to: &mpsc::UnboundedSender<Vec<u8>>, message: &ProtocolMessage) -> Result<(), ()> {
+fn send(to: &mpsc::UnboundedSender<QueuedFrame>, message: &ProtocolMessage) -> Result<(), ()> {
+    if !matches!(
+        message,
+        ProtocolMessage::Ack { .. }
+            | ProtocolMessage::JoinError { .. }
+            | ProtocolMessage::RoomError { .. }
+    ) {
+        return Err(());
+    }
     let Ok(frames) = encode_frames(message) else {
         return Ok(());
     };
     for frame in frames {
-        to.send(frame).map_err(|_| ())?;
+        to.send(QueuedFrame::control(frame)).map_err(|_| ())?;
     }
     Ok(())
 }

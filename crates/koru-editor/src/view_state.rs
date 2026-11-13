@@ -745,6 +745,8 @@ pub struct ViewState {
     /// because a counter the shipping build does not have is a counter that
     /// stops being true.
     pub reflows: u64,
+    pub(crate) prepared_layout: Option<crate::layout_readiness::Inputs>,
+    pub(crate) calendar_context: Option<(chrono::NaiveDate, koru_core::time::TimeZoneName)>,
     pub hover: Option<Hover>,
     /// When [`hover`](Self::hover) last became what it is.
     ///
@@ -1233,6 +1235,8 @@ impl Default for ViewState {
             scroll_anim: None,
             content_h: 0.0,
             reflows: 0,
+            prepared_layout: None,
+            calendar_context: None,
             hover: None,
             hover_since: Instant::now(),
             pointer: (0.0, 0.0),

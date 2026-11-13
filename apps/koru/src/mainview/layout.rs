@@ -417,6 +417,7 @@ impl MainView {
 
     /// Lay every visible group's active tab out at its view rect.
     pub(super) fn size_visible_groups(&mut self) {
+        self.refresh_document_calendar();
         let content = self.content();
         let rects = self.panes.leaf_rects(content);
         for (path, rect) in rects {
@@ -439,6 +440,7 @@ impl MainView {
     /// O(tabs) — `reflow` is parley over every row, and a live resize drag would
     /// otherwise pay it once per tab per frame.
     pub(super) fn relayout(&mut self) {
+        self.refresh_document_calendar();
         #[cfg(test)]
         {
             self.relayouts += 1;

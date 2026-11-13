@@ -22,6 +22,7 @@ pub(in crate::daemon) mod bootstrap;
 pub(in crate::daemon) mod channel;
 pub(in crate::daemon) mod claims;
 pub(in crate::daemon) mod join;
+pub(in crate::daemon) mod live;
 pub mod protocol;
 mod runtime;
 

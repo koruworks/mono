@@ -737,8 +737,8 @@ impl TabView {
             // The run views animate nothing: they draw what a run is, and a
             // run changes when the worker says so, not on a timer.
             | Self::Run(_)
-            | Self::Result(_)
             | Self::Diff(_) => false,
+            Self::Result(result) => View::animating(result),
             Self::AiChat(a) => View::animating(a),
             Self::Socials(a) => View::animating(a),
             Self::Session(s) => View::animating(s),

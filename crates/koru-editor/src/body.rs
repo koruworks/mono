@@ -55,6 +55,8 @@ fn note_unfinished_children(ws: &WorkspaceDoc, row: &mut Paragraph) {
 /// `TaskOutline`. It does not own the document.
 #[derive(Default)]
 pub struct Body {
+    pub(crate) layout_clock: crate::layout_readiness::Clock,
+    pub(crate) layout_band_settled: bool,
     pub rows: Vec<Paragraph>,
     /// Whether this body's text follows the person's document size.
     ///
@@ -289,7 +291,7 @@ impl Body {
         for row in &mut self.rows {
             if row.metrics != metrics {
                 row.metrics = metrics;
-                row.dirty = true;
+                row.invalidate_layout();
             }
         }
     }
@@ -349,14 +351,23 @@ impl Body {
     /// [`rebuild`]: Self::rebuild
     /// [`catch_up`]: Self::catch_up
     fn rebuild_reusing(&mut self, ws: &WorkspaceDoc, changed: Option<&HashSet<NodeId>>) {
+        self.layout_clock.invalidate();
         // Everything is read from the document as it stands now, so this is the
         // version the rows are settled against (see `defer_pending`).
         self.synced_version = Some(ws.version().encode());
         let _watch = koru_core::timing::Watch::start("body.rebuild");
         let span = koru_core::timing::Span::start("body rebuild");
         let focused = self.focused_id();
-        let mut previous: HashMap<NodeId, Paragraph> =
-            self.rows.drain(..).map(|r| (r.id, r)).collect();
+        let mut previous: HashMap<NodeId, Paragraph> = self
+            .rows
+            .drain(..)
+            .map(|mut row| {
+                // Rebind before adopt can invalidate: even a row moved into
+                // this Body must never notify its previous owner's clock.
+                row.bind_layout_clock(&self.layout_clock);
+                (row.id, row)
+            })
+            .collect();
         self.callout_boxes.clear();
         self.list_blocks.clear();
         let mut reread = 0usize;
@@ -392,6 +403,7 @@ impl Body {
             row.is_title = true;
             row.wear_title_chips();
             note_unfinished_children(ws, &mut row);
+            row.bind_layout_clock(&self.layout_clock);
             self.rows.push(row);
         }
 
@@ -566,13 +578,14 @@ impl Body {
             // Box membership is part of "unmoved": a row that left or joined a
             // callout box changes its inset and its backdrop without a byte
             // of its own text changing.
-            if let Some(row) = row.take_if(|row| {
+            if let Some(mut row) = row.take_if(|row| {
                 changed.is_some_and(|c| !c.contains(&id))
                     && row.depth == depth
                     && row.list_style == list_style
                     && row.list_index == list_index
                     && row.callout == callout
             }) {
+                row.bind_layout_clock(&self.layout_clock);
                 self.rows.push(row);
                 continue;
             }
@@ -586,6 +599,7 @@ impl Body {
             };
             row.callout = callout;
             note_unfinished_children(ws, &mut row);
+            row.bind_layout_clock(&self.layout_clock);
             self.rows.push(row);
         }
         // A box the walk ended inside closes at the last row.
@@ -1870,6 +1884,7 @@ impl Body {
 
     /// Force every row to re-shape — a resize, a DPI change, a theme flip.
     pub fn invalidate(&mut self) {
+        self.layout_clock.invalidate();
         for row in &mut self.rows {
             row.dirty = true;
         }

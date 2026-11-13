@@ -221,7 +221,7 @@ impl MainView {
             Layer::Snapshot => self.snapshot_prompt.is_some(),
             Layer::LinkDevice => self.link_device.is_some(),
             Layer::Appearance => self.workspace_icon.is_some(),
-            Layer::Rename => self.workspace_rename.is_some(),
+            Layer::Rename => self.workspace_share.is_some() || self.workspace_rename.is_some(),
             Layer::NewList => self.new_list.is_some(),
             Layer::Delegate => self.delegation_open(),
             Layer::Recording => self.recording_modal.is_some(),
@@ -276,6 +276,12 @@ impl MainView {
     pub(crate) fn editable_target(&self) -> EditableTarget {
         let blockers = self.blockers();
         if blockers.is_blocking() {
+            if self.workspace_share.is_some()
+                && blockers == Blockers::Prompt(PromptKind::Rename)
+                && !self.sharing_accepts_text()
+            {
+                return EditableTarget::None;
+            }
             return blockers.editable();
         }
         if self.profile_wait_visible() {
@@ -509,10 +515,13 @@ impl MainView {
                 self.move_to.as_mut()?.dictation_field(),
                 &mut self.engine,
             )),
-            FieldId::Rename => Some(ComposeInto::Input(
-                self.workspace_rename.as_mut()?.dictation_field(),
-                &mut self.engine,
-            )),
+            FieldId::Rename => {
+                let input = match self.workspace_share.as_mut() {
+                    Some(panel) => panel.dictation_field(),
+                    None => self.workspace_rename.as_mut()?.dictation_field(),
+                };
+                Some(ComposeInto::Input(input, &mut self.engine))
+            }
             FieldId::Snapshot => Some(ComposeInto::Field(
                 self.snapshot_prompt.as_mut()?.dictation_field(),
                 &mut self.engine,

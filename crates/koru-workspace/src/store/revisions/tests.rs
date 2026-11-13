@@ -11,130 +11,87 @@
 //! everything and a cleaner lives, nothing is left behind. Repeated clean-up
 //! is a no-op, and a dead writer's `.part` is ignored.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 use super::*;
 
-// ----------------------------------------------------------- a filesystem
+#[test]
+fn shared_records_publish_original_identity_last_outside_legacy_discovery() {
+    use koru_store_core::ids::{DocumentId, WorkspaceId};
+    use koru_store_core::local_pending::{
+        LocalPendingBranchId, LocalPendingRegistration, LocalPendingResourceKind,
+    };
+    let workspace = WorkspaceId::new();
+    let document = DocumentId::new();
+    let record = shared::Record {
+        format: shared::FORMAT,
+        workspace,
+        registration: LocalPendingRegistration {
+            branch_id: LocalPendingBranchId::new(),
+            document,
+            kind: LocalPendingResourceKind::Content,
+            basis: None,
+            observed_held: true,
+        },
+        version: vec![7, 8],
+        blobs: Vec::new(),
+        page: None,
+    };
+    let root = Path::new("isolated-root");
+    let dir = shared::document_dir(Some(root), workspace, document).unwrap();
+    let old_dir = super::super::outbox::dir(Some(root), workspace, document).unwrap();
+    assert!(!dir.starts_with(&old_dir));
+    let name = RevisionName { replica: 3, rev: 1 };
+    let bytes = vec![1, 2, 3, 4];
+    let mut writer = record.writer(&dir, name, "original", bytes.clone(), Vec::new());
+    let mut fs = MemFs::default();
+    while !writer.is_done() {
+        let before = discover_records::<shared::Record>(&fs, &dir).unwrap();
+        assert!(before.complete.is_empty(), "the record is published last");
+        if writer.step(&mut fs).unwrap() {
+            break;
+        }
+        // The record rename makes the complete immutable object discoverable;
+        // the following bookkeeping-only step need not hide it again.
+        if fs.read_file(&dir.join(name.record_name())).is_ok() {
+            break;
+        }
+    }
+    let found = discover_records::<shared::Record>(&fs, &dir).unwrap();
+    assert_eq!(found.complete.len(), 1);
+    assert_eq!(found.complete[0].record, record);
+    assert_eq!(
+        fs.read_file(&found.complete[0].dir.join(UPDATES)).unwrap(),
+        bytes
+    );
+    assert!(discover(&fs, &old_dir).unwrap().is_empty());
+    // Visibility is not the completion claim: a final publication flush may
+    // still fail. The source stays owned and must not be reported saved.
+    fs.sync_failure = Some(dir.join(name.record_name()));
+    assert!(writer.step(&mut fs).is_err());
+    assert!(!writer.is_done());
+    assert_eq!(
+        fs.read_file(&found.complete[0].dir.join(UPDATES)).unwrap(),
+        bytes
+    );
+    fs.sync_failure = None;
+    writer.run(&mut fs).unwrap();
+    assert!(writer.is_done());
 
-/// A filesystem as a map, with the semantics the disk machines rely on: a
-/// parent must exist to write into, a directory must be empty to remove, a
-/// rename moves a whole subtree atomically.
-#[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
-struct MemFs {
-    dirs: BTreeSet<PathBuf>,
-    files: BTreeMap<PathBuf, Vec<u8>>,
+    let mut collision = record.writer(&dir, name, "collision", vec![99], Vec::new());
+    assert!(collision.run(&mut fs).is_err());
+    assert_eq!(
+        fs.read_file(&found.complete[0].dir.join(UPDATES)).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        fs.read_file(&dir.join(".collision.part").join(UPDATES))
+            .unwrap(),
+        vec![99]
+    );
 }
 
-fn not_found(what: &Path) -> io::Error {
-    io::Error::new(io::ErrorKind::NotFound, what.display().to_string())
-}
-
-impl MemFs {
-    fn has_dir(&self, dir: &Path) -> bool {
-        self.dirs.contains(dir)
-    }
-
-    fn dir_is_empty(&self, dir: &Path) -> bool {
-        !self.files.keys().any(|f| f.starts_with(dir) && f != dir)
-            && !self.dirs.iter().any(|d| d.starts_with(dir) && d != dir)
-    }
-}
-
-impl RevisionFs for MemFs {
-    fn create_dir(&mut self, dir: &Path) -> io::Result<()> {
-        for ancestor in dir.ancestors() {
-            if ancestor.as_os_str().is_empty() {
-                break;
-            }
-            self.dirs.insert(ancestor.to_path_buf());
-        }
-        Ok(())
-    }
-
-    fn write_file(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let parent = path.parent().unwrap_or(Path::new(""));
-        if !parent.as_os_str().is_empty() && !self.has_dir(parent) {
-            return Err(not_found(parent));
-        }
-        self.files.insert(path.to_path_buf(), bytes.to_vec());
-        Ok(())
-    }
-
-    fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
-        if let Some(bytes) = self.files.remove(from) {
-            self.files.insert(to.to_path_buf(), bytes);
-            return Ok(());
-        }
-        if !self.dirs.remove(from) {
-            return Err(not_found(from));
-        }
-        self.dirs.insert(to.to_path_buf());
-        let moved: Vec<PathBuf> = self
-            .dirs
-            .iter()
-            .filter(|d| d.starts_with(from))
-            .cloned()
-            .collect();
-        for dir in moved {
-            self.dirs.remove(&dir);
-            self.dirs.insert(to.join(dir.strip_prefix(from).unwrap()));
-        }
-        let files: Vec<(PathBuf, Vec<u8>)> = self
-            .files
-            .iter()
-            .filter(|(f, _)| f.starts_with(from))
-            .map(|(f, b)| (f.clone(), b.clone()))
-            .collect();
-        for (file, bytes) in files {
-            self.files.remove(&file);
-            self.files
-                .insert(to.join(file.strip_prefix(from).unwrap()), bytes);
-        }
-        Ok(())
-    }
-
-    fn remove_file(&mut self, path: &Path) -> io::Result<()> {
-        self.files
-            .remove(path)
-            .map(|_| ())
-            .ok_or_else(|| not_found(path))
-    }
-
-    fn remove_dir(&mut self, dir: &Path) -> io::Result<()> {
-        if !self.has_dir(dir) {
-            return Err(not_found(dir));
-        }
-        assert!(self.dir_is_empty(dir), "remove_dir on a non-empty {dir:?}");
-        self.dirs.remove(dir);
-        Ok(())
-    }
-
-    fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.files.get(path).cloned().ok_or_else(|| not_found(path))
-    }
-
-    fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
-        let mut out = Vec::new();
-        for d in &self.dirs {
-            if d.parent() == Some(dir) {
-                out.push(Entry {
-                    name: d.file_name().unwrap().to_string_lossy().into_owned(),
-                    is_dir: true,
-                });
-            }
-        }
-        for f in self.files.keys() {
-            if f.parent() == Some(dir) {
-                out.push(Entry {
-                    name: f.file_name().unwrap().to_string_lossy().into_owned(),
-                    is_dir: false,
-                });
-            }
-        }
-        Ok(out)
-    }
-}
+pub(crate) use super::memory::MemFs;
 
 // ------------------------------------------------------------- fixtures
 
@@ -372,7 +329,8 @@ fn a_release_takes_the_record_first_and_repeating_it_is_a_no_op() {
                 doc_dir()
             ]
             .into(),
-            files: Default::default()
+            files: Default::default(),
+            sync_failure: None,
         }
     );
 

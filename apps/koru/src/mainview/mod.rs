@@ -89,6 +89,7 @@ mod import_dialog;
 mod keys;
 mod launcher;
 pub(crate) mod layout;
+mod layout_readiness;
 mod link_device;
 pub(crate) mod linked_devices;
 mod move_to;
@@ -128,6 +129,7 @@ mod workspace_controller;
 mod workspace_icon;
 mod workspace_menu;
 mod workspace_rename;
+mod workspace_sharing;
 mod zoomlabel;
 
 use std::path::PathBuf;
@@ -316,6 +318,7 @@ fn reminder_system_week_start() -> koru_editor::utils::when::WeekStart {
 
 #[derive(Clone)]
 struct ReminderEnvironment {
+    local_day: chrono::NaiveDate,
     resolution: koru_editor::utils::when::ResolutionContext,
     locale: koru_i18n::time::LocaleFormat,
     display_rules: koru_editor::utils::zone::IanaZoneRules,
@@ -346,6 +349,7 @@ fn reminder_environment() -> ReminderEnvironment {
         week_start_override: None,
     };
     ReminderEnvironment {
+        local_day: chrono::Local::now().date_naive(),
         resolution,
         locale,
         display_rules,
@@ -923,6 +927,7 @@ pub struct MainView {
     /// not a dialog**. The field is still open and the caret is still in it, so
     /// a modal would take the text away in order to complain about it.
     workspace_rename: Option<WorkspaceRename>,
+    workspace_share: Option<workspace_sharing::SharePanel>,
     /// A resize of the explore pane in flight: the gap between the pointer and
     /// the pane's edge when it was grabbed, so the edge does not jump to the
     /// pointer on the first move.
@@ -965,6 +970,12 @@ pub struct MainView {
     /// Fallback only while a keyed workspace command is pending. Worker
     /// answers and catalog events wake the window without an idle timer.
     workspaces_poll_due: Option<Instant>,
+    shared_workspace_current: bool,
+    shared_document_current: bool,
+    shared_read_only_current: bool,
+    shared_workspaces: std::collections::BTreeSet<WorkspaceId>,
+    shared_documents: std::collections::BTreeSet<koru_core::DocumentId>,
+    known_documents: std::collections::BTreeSet<koru_core::DocumentId>,
     /// One workspace controller for this window, also borrowed by Manage.
     workspace_controller: crate::manage::SharedWorkspaces,
     profile_wait: profile_wait::WaitPane,
@@ -1939,6 +1950,7 @@ impl MainView {
             welcome_progress: welcome_progress::WelcomeProgress::default(),
             app_menu_changes: Vec::new(),
             workspace_rename: None,
+            workspace_share: None,
             sidebar_drag: None,
             ai_drag: None,
             divider_drag: None,
@@ -1952,6 +1964,12 @@ impl MainView {
             window_request: None,
             pane_requests: std::collections::VecDeque::new(),
             workspaces_poll_due: None,
+            shared_workspace_current: false,
+            shared_document_current: false,
+            shared_read_only_current: false,
+            shared_workspaces: std::collections::BTreeSet::new(),
+            shared_documents: std::collections::BTreeSet::new(),
+            known_documents: std::collections::BTreeSet::new(),
             profile_wait: profile_wait::WaitPane::default(),
             workspace_controller: std::rc::Rc::new(std::cell::RefCell::new(
                 koru_workspaces_ui::WorkspacesController::with_links(workspace_links),
@@ -2551,6 +2569,12 @@ impl MainView {
     }
 
     fn open_search(&mut self) -> bool {
+        if self.shared_workspace_current {
+            self.show_notice(
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::SharingClosed).to_owned(),
+            );
+            return true;
+        }
         // `--no-search`: no surface, and so no store session opened for one.
         if !self.search_enabled || self.search.is_some() {
             return false;
@@ -3549,6 +3573,12 @@ impl MainView {
     /// prompt into a rename (see [`snapshot_prompt`]). A tab that is not a
     /// document has no history to snapshot, and the chord does nothing.
     fn prompt_save_snapshot(&mut self) -> bool {
+        if self.shared_document_current {
+            self.show_notice(
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::SharingClosed).to_owned(),
+            );
+            return true;
+        }
         // `TabView::Leaf` is *not* the gate. A draft and the What's New tab are
         // both leaves over a private in-memory workspace, and `Tab::document`
         // is `None` for both — while `active_document` keeps naming the last
@@ -4250,6 +4280,12 @@ impl MainView {
     /// another window, a workspace archived in the other one — never offers
     /// something it cannot do.
     fn enabled_items(&self, menu: &ContextMenu) -> Vec<bool> {
+        *menu.sharing_context.borrow_mut() = menu
+            .items()
+            .iter()
+            .copied()
+            .filter(|action| self.shared_action_closed(&menu.subject, *action))
+            .collect();
         menu.items()
             .iter()
             .map(|a| self.item_is_enabled(menu, *a))
@@ -4257,6 +4293,9 @@ impl MainView {
     }
 
     fn item_is_enabled(&self, menu: &ContextMenu, action: MenuAction) -> bool {
+        if self.shared_action_closed(&menu.subject, action) {
+            return false;
+        }
         match &menu.subject {
             MenuSubject::RailOverflow => matches!(action, MenuAction::RailView { mode, .. }
                 if self.explore.view_projection(self.rail_area().h).folded.contains(&mode)),
@@ -4658,6 +4697,12 @@ impl MainView {
     }
 
     fn run_menu_action(&mut self, subject: MenuSubject, action: MenuAction) -> bool {
+        if self.shared_action_closed(&subject, action) {
+            self.show_notice(
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::SharingClosed).to_owned(),
+            );
+            return true;
+        }
         // A row this build hides is never built ([`context_menu::shown`]);
         // this is the same answer at the one place a choice takes effect, so
         // a stale index or a test cannot reach one either (koru-features).
@@ -7946,6 +7991,10 @@ impl MainView {
             // last had open — each Profile keeps its own window settings.
             Outcome::SwitchProfile(id) => self.ask_pane(PaneRequest::SwitchProfile(id)),
             Outcome::NewWorkspace => self.prompt_new_workspace(),
+            Outcome::JoinWorkspace => {
+                self.start_workspace_join();
+                true
+            }
             Outcome::NewProfile => self.open_profile_creation(),
             Outcome::SubscribeCloud => {
                 self.ask_pane(PaneRequest::OpenWebsite(crate::website::page_url(
@@ -9227,6 +9276,7 @@ impl MainView {
                 WelcomeWant::NewDocument => {
                     self.new_tab();
                 }
+                WelcomeWant::JoinWorkspace => self.start_workspace_join(),
                 WelcomeWant::VoiceSettings => {
                     self.open_voice_settings_tab();
                 }
@@ -10014,6 +10064,9 @@ impl MainView {
             dialog.mouse_down(&mut self.engine, self.viewport, x, y);
             return true;
         }
+        if self.sharing_mouse_down(x, y) {
+            return true;
+        }
         if let Some(dialog) = self.link_device.as_mut() {
             let outcome = dialog.mouse_down(&mut self.engine, self.viewport, x, y);
             return self.settle_link_device(outcome);
@@ -10421,6 +10474,9 @@ impl MainView {
         handled || opened || toasted || asked || binned || entity_changed || microphones
     }
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if self.sharing_mouse_up() {
+            return true;
+        }
         // A chat's lifted picture viewer takes the release of its own press.
         match self.lifted_viewer() {
             Some(LiftedViewer::AiPane) => return self.ai_chat.mouse_up(),
@@ -11372,6 +11428,9 @@ impl View for MainView {
             dialog.double_click(&mut self.engine, self.viewport, x, y);
             return true;
         }
+        if self.sharing_double_click(x, y) {
+            return true;
+        }
         if self.ai_visible() && self.ai_rect().contains(x, y) {
             self.ai_focused = true;
             return self.ai_chat.mouse_double_click(x, y);
@@ -11415,6 +11474,10 @@ impl View for MainView {
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        if self.sharing_is_top() {
+            self.sharing_scroll(delta);
+            return;
+        }
         if let Some(preview) = self.file_preview.as_mut() {
             preview.scroll_by(delta, self.viewport);
             return;
@@ -12089,7 +12152,7 @@ impl View for MainView {
             || crate::taskbar::new_document_pending()
             || crate::taskbar::open_pending()
             || crate::taskbar::open_document_pending()
-            || self.tabs().active_tab().view.is_animating()
+            || self.shown_tabs_animating()
     }
 
     fn invalidate(&mut self) {
@@ -12216,6 +12279,7 @@ impl View for MainView {
         caret_on: bool,
         pointer: (f32, f32),
     ) {
+        self.refresh_document_calendar();
         if self.fab_only {
             let viewport = self.viewport;
             if let Some(fab) = self.fab.as_mut() {
@@ -13095,14 +13159,23 @@ impl View for MainView {
         // and nothing pushes this again in between. A draft needs no arm of its
         // own: `Draft` holds the private *workspace* its leaf edits, and the
         // leaf itself is the tab's ordinary view.
-        for tab in self.tabs_mut().iter_mut() {
-            let leaf = match &mut tab.view {
-                TabView::Leaf(l) => Some(l),
-                TabView::Tasks(t) => t.body_leaf_mut(),
-                _ => None,
-            };
-            if let Some(l) = leaf {
-                l.set_images_offline(offline);
+        let shared_documents = &self.shared_documents;
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                let document = tab.document;
+                let leaf = match &mut tab.view {
+                    TabView::Leaf(l) => Some((l, document)),
+                    TabView::Tasks(t) => {
+                        let document = t.page_document();
+                        t.body_leaf_mut().map(|leaf| (leaf, document))
+                    }
+                    _ => None,
+                };
+                if let Some((l, document)) = leaf {
+                    l.set_images_offline(
+                        offline || document.is_some_and(|id| shared_documents.contains(&id)),
+                    );
+                }
             }
         }
 
@@ -14613,6 +14686,15 @@ impl View for MainView {
         target: Option<koru_workspace_host::PasteTarget>,
         images: &[koru_workspace_host::PastedImage],
     ) {
+        if self.workspace_share.is_some() {
+            return;
+        }
+        if self.shared_document_current {
+            self.show_notice(
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::SharingClosed).to_owned(),
+            );
+            return;
+        }
         if self.canvas_insert_images(ws, images) {
             return;
         }
@@ -14641,6 +14723,9 @@ impl View for MainView {
     }
 
     fn paste_text(&mut self, ws: &mut WorkspaceDoc, text: &str) {
+        if self.sharing_paste_text(text) {
+            return;
+        }
         match self.active_view() {
             TabView::Leaf(l) => View::paste_text(l, ws, text),
             TabView::Tasks(t) => {
@@ -14788,6 +14873,9 @@ impl View for MainView {
         target: Option<koru_workspace_host::PasteTarget>,
         blocks: &[koru_workspace_host::RichBlock],
     ) {
+        if self.workspace_share.is_some() {
+            return;
+        }
         let landed = match self.active_view() {
             TabView::Leaf(l) => {
                 View::paste_rich(l, ws, target, blocks);
@@ -15096,6 +15184,7 @@ impl View for MainView {
             self.workspaces_poll_due = None;
         }
         self.arm_workspaces_poll_at(now);
+        self.maintain_join(now);
         // A deep-link caption follows a heading nobody here is editing, and
         // nothing announces that. Two seconds is the same tick the pane context
         // already runs on, and the work is one indexed query per linked
@@ -15131,15 +15220,24 @@ impl View for MainView {
             self.poll_entity_picker() || headings
         };
         let entity_changed = entity_changed || faces_changed;
-        let history_target = self.history_target();
-        let history_visible =
-            self.context.is_open() && self.context_view.section() == Section::History;
+        let history_target = (!self.shared_document_current)
+            .then(|| self.history_target())
+            .flatten();
+        let history_visible = !self.shared_document_current
+            && self.context.is_open()
+            && self.context_view.section() == Section::History;
         let history_changed = self
             .document_history
             .maintain(history_target, history_visible, now);
         if history_changed {
             self.context_view
                 .set_history(self.document_history.rows(), self.document_history.status());
+        }
+        if self.shared_document_current {
+            self.context_view.set_history(
+                Vec::new(),
+                Some(koru_i18n::t(crate::format::lang(), koru_i18n::Key::SharingClosed).to_owned()),
+            );
         }
         // **The Cloud tab, on the same terms as History**: one target, visible
         // only while its own section is showing, and a push into chrome only
@@ -15163,12 +15261,16 @@ impl View for MainView {
         // `windows_now()` and every bucket edge with it. A tab in the background
         // is invalidated by the visibility change when it comes forward, which
         // is what `TaskListPanel::maintain` has always done.
-        let rolled = self.day_rolled(chrono::Local::now().date_naive());
+        let rolled = self.day_rolled(self.reminder_environment.local_day);
+        let calendar_changed = self.refresh_document_calendar();
         // The rail's numbers. Visible means *the tasks mode is on screen*: a
         // sidebar showing documents, or shut, makes no task traffic at all.
-        let rail_visible = self.sidebar.is_open() && self.explore.showing_tasks();
+        let rail_visible = !self.shared_workspace_current
+            && self.sidebar.is_open()
+            && self.explore.showing_tasks();
         let appearances_changed = self.document_appearances.maintain(
-            self.sidebar.is_open()
+            !self.shared_workspace_current
+                && self.sidebar.is_open()
                 && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Documents,
             now,
         );
@@ -15201,11 +15303,20 @@ impl View for MainView {
         for (path, group) in self.panes.iter_groups_mut() {
             let group_active = group.active();
             for (i, tab) in group.tabs_mut().iter_mut().enumerate() {
+                let home = tab.home_workspace();
                 if let TabView::Tasks(t) = &mut tab.view {
+                    let target_workspace = home.or(t.panel().workspace()).or(workspace);
+                    if target_workspace.is_some_and(|id| self.shared_workspaces.contains(&id)) {
+                        if t.panel_mut().close_for_shared(crate::format::lang()) {
+                            t.mark_stale();
+                            page_changed = true;
+                        }
+                        continue;
+                    }
                     let target = t.target();
                     let in_front = showing && path == active_path && i == group_active;
                     if t.panel_mut()
-                        .maintain(workspace, Some(target), in_front, now)
+                        .maintain(target_workspace, Some(target), in_front, now)
                     {
                         t.mark_stale();
                         page_changed = true;
@@ -15462,6 +15573,7 @@ impl View for MainView {
         let manage_asked = matches!(self.tabs().active_tab().view, TabView::Manage(_))
             && self.drain_manage_requests();
         view_changed
+            || calendar_changed
             || manage_asked
             || session_changed
             || runs_changed
@@ -15612,6 +15724,9 @@ impl MainView {
             // A rename field owns the keyboard while it is open — including Esc
             // and Enter, which the popover under it would otherwise take.
             Blockers::Prompt(PromptKind::Rename) => {
+                if self.sharing_key(key, text, mods) {
+                    return true;
+                }
                 if let Some(field) = self.workspace_rename.as_mut() {
                     let taken = self
                         .pane_context
@@ -17933,6 +18048,9 @@ impl MainView {
         }
         if let Some(dialog) = self.snapshot_prompt.as_mut() {
             return dialog.mouse_move(&mut self.engine, self.viewport, x);
+        }
+        if self.sharing_mouse_move(x, y) {
+            return true;
         }
         if let Some(dialog) = self.link_device.as_mut() {
             return dialog.mouse_move(&mut self.engine, self.viewport, x, y);

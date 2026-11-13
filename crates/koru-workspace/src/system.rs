@@ -28,6 +28,14 @@ struct LiveSystem {
     session: store::StoreSession,
 }
 
+struct Convergence {
+    target: DocumentId,
+    source: DocumentId,
+    base: loro::VersionVector,
+    source_version: loro::VersionVector,
+    answer: mpsc::Receiver<Result<SystemDoc, String>>,
+}
+
 fn absorb_and_publish(canonical: &mut LiveSystem, source: &SystemDoc) -> Result<(), String> {
     let snapshot = source.export_snapshot().map_err(|e| e.to_string())?;
     canonical.doc.absorb(&snapshot).map_err(|e| e.to_string())?;
@@ -41,6 +49,9 @@ fn absorb_and_publish(canonical: &mut LiveSystem, source: &SystemDoc) -> Result<
 /// Blocking boundary used to prepare system documents. Production opens HTTP
 /// and socket sessions on a worker; tests inject a fake.
 pub(crate) trait SystemStore: Send + Sync {
+    fn shared_workspace(&self) -> Result<Option<koru_store_core::WorkspaceId>, String> {
+        Ok(None)
+    }
     fn list(&self) -> Result<Vec<DocumentId>, String>;
     fn create(&self) -> Result<DocumentId, String>;
     fn join(&self, id: DocumentId) -> Result<(store::StoreSession, Vec<u8>), String>;
@@ -50,9 +61,23 @@ struct StoreSystemStore {
     segment: String,
     root: Option<std::path::PathBuf>,
     workspace: koru_store_core::ids::WorkspaceId,
+    revision_fs: Option<store::revisions::RevisionFsFactory>,
+    recovery: Option<store::recovery::Sink>,
 }
 
 impl SystemStore for StoreSystemStore {
+    fn shared_workspace(&self) -> Result<Option<koru_store_core::WorkspaceId>, String> {
+        let client = match &self.root {
+            Some(root) => koru_api_client::Client::open_at(&self.segment, root),
+            None => koru_api_client::Client::open(&self.segment),
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(client
+            .manifest_ref(self.workspace)
+            .map_err(|e| e.to_string())?
+            .sharing
+            .map(|_| self.workspace))
+    }
     fn list(&self) -> Result<Vec<DocumentId>, String> {
         let client = match &self.root {
             Some(root) => koru_api_client::Client::open_at(&self.segment, root),
@@ -90,13 +115,33 @@ impl SystemStore for StoreSystemStore {
     }
 
     fn join(&self, id: DocumentId) -> Result<(store::StoreSession, Vec<u8>), String> {
-        store::StoreSession::join(
+        let (mut session, snapshot) = store::StoreSession::join(
             &self.segment,
             self.root.as_deref(),
             self.workspace,
             explore::store_document(id),
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        if let Some(factory) = &self.revision_fs {
+            session.set_revision_fs(factory.clone());
+        }
+        if let Some(sink) = &self.recovery {
+            session.set_recovery_sink(sink.clone());
+        }
+        // This method runs on the opener/import worker. Establish shared
+        // publication provenance before prepare can replay or publish bytes.
+        if let Some(sharing) = session
+            .client()
+            .manifest_ref(self.workspace)
+            .map_err(|e| e.to_string())?
+            .sharing
+        {
+            session.configure_shared(sharing.publication_basis.as_ref(), true);
+            if !sharing.may_write {
+                session.set_read_only();
+            }
+        }
+        Ok((session, snapshot))
     }
 }
 
@@ -110,6 +155,62 @@ pub struct ImportSystemSession {
     store: Arc<dyn SystemStore>,
     active: Option<LiveSystem>,
     losers: Vec<LiveSystem>,
+    recovery: store::recovery::Recovery,
+}
+
+/// A window's retained-branch owner, transferable to an import worker without
+/// exposing its queue, document payloads, or publication authority.
+#[derive(Clone)]
+pub struct ImportRecovery(store::recovery::Sink);
+
+struct ImportStore {
+    inner: Arc<dyn SystemStore>,
+    recovery: store::recovery::Sink,
+    activity: std::sync::Mutex<Option<store::recovery::ImportActivity>>,
+}
+
+impl ImportStore {
+    fn ensure_activity(&self, workspace: koru_store_core::WorkspaceId) -> Result<(), String> {
+        let mut activity = self.activity.lock().unwrap();
+        if activity.is_none() {
+            *activity = Some(self.recovery.begin_import(workspace)?);
+        }
+        Ok(())
+    }
+}
+
+impl SystemStore for ImportStore {
+    fn shared_workspace(&self) -> Result<Option<koru_store_core::WorkspaceId>, String> {
+        let shared = self.inner.shared_workspace()?;
+        if let Some(workspace) = shared {
+            self.ensure_activity(workspace)?;
+        }
+        Ok(shared)
+    }
+    fn list(&self) -> Result<Vec<DocumentId>, String> {
+        self.shared_workspace()?;
+        self.inner.list()
+    }
+    fn create(&self) -> Result<DocumentId, String> {
+        self.shared_workspace()?;
+        self.inner.create()
+    }
+    fn join(&self, id: DocumentId) -> Result<(store::StoreSession, Vec<u8>), String> {
+        let (mut session, snapshot) = self.inner.join(id)?;
+        if session.pending_registration().is_some() {
+            self.ensure_activity(session.workspace())?;
+        }
+        // prepare may already merge or preserve this resource. Install the
+        // owner before returning any session to that reconciliation path.
+        session.set_recovery_sink(self.recovery.clone());
+        Ok((session, snapshot))
+    }
+}
+
+impl Workspace {
+    pub fn import_recovery(&self) -> ImportRecovery {
+        ImportRecovery(self.recovery.sink())
+    }
 }
 
 impl ImportSystemSession {
@@ -118,21 +219,59 @@ impl ImportSystemSession {
         root: Option<&std::path::Path>,
         workspace: koru_store_core::ids::WorkspaceId,
     ) -> Result<Self, String> {
+        Self::open_internal(segment, root, workspace, None)
+    }
+
+    pub fn open_with_recovery(
+        segment: &str,
+        root: Option<&std::path::Path>,
+        workspace: koru_store_core::ids::WorkspaceId,
+        recovery: ImportRecovery,
+    ) -> Result<Self, String> {
+        Self::open_internal(segment, root, workspace, Some(recovery))
+    }
+
+    fn open_internal(
+        segment: &str,
+        root: Option<&std::path::Path>,
+        workspace: koru_store_core::ids::WorkspaceId,
+        recovery: Option<ImportRecovery>,
+    ) -> Result<Self, String> {
         let store: Arc<dyn SystemStore> = Arc::new(StoreSystemStore {
             segment: segment.to_owned(),
             root: root.map(std::path::Path::to_path_buf),
             workspace,
+            revision_fs: None,
+            recovery: None,
         });
-        Self::open_with_store(store)
+        Self::open_with_store_and_recovery(store, recovery)
     }
 
+    #[cfg(test)]
     fn open_with_store(store: Arc<dyn SystemStore>) -> Result<Self, String> {
+        Self::open_with_store_and_recovery(store, None)
+    }
+
+    fn open_with_store_and_recovery(
+        store: Arc<dyn SystemStore>,
+        external: Option<ImportRecovery>,
+    ) -> Result<Self, String> {
+        let recovery = store::recovery::Recovery::default();
+        let recovery_sink = external
+            .map(|owner| owner.0)
+            .unwrap_or_else(|| recovery.sink());
+        let store: Arc<dyn SystemStore> = Arc::new(ImportStore {
+            inner: store,
+            recovery: recovery_sink.clone(),
+            activity: std::sync::Mutex::new(None),
+        });
         let ids = store.list()?;
         if ids.is_empty() {
             return Ok(Self {
                 store,
                 active: None,
                 losers: Vec::new(),
+                recovery,
             });
         }
         let mut prepared = prepare(
@@ -152,6 +291,7 @@ impl ImportSystemSession {
             store,
             active: Some(active),
             losers: prepared.losers,
+            recovery,
         })
     }
 
@@ -167,6 +307,7 @@ impl ImportSystemSession {
     /// when a final Store listing still has none, closing the race between
     /// inspection and commit without deleting a concurrently-created loser.
     pub fn publish_staged(&mut self, snapshot: &[u8], register_system: bool) -> Result<(), String> {
+        let _ = self.recovery.poll();
         if self.active.is_none() {
             let mut ids = self.store.list()?;
             if ids.is_empty() {
@@ -191,7 +332,58 @@ impl ImportSystemSession {
             .active
             .as_mut()
             .ok_or_else(|| "canonical system document was not opened".to_owned())?;
+        if active.session.pending_registration().is_none()
+            && self.store.shared_workspace()?.is_some()
+        {
+            // An import opened while private cannot stamp already-existing
+            // bytes with newly observed shared authority.
+            active.session.configure_shared(None, false);
+        }
         active.doc.absorb(snapshot).map_err(|e| e.to_string())?;
+        if active.session.pending_registration().is_some() {
+            // This method belongs to the import worker. A deferred handshake
+            // or queued send is not a successful import contribution.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            let mut failure = None;
+            while std::time::Instant::now() < deadline {
+                if let Err(error) = active.session.publish(&active.doc) {
+                    failure = Some(error.to_string());
+                    break;
+                }
+                if let Err(error) = active.session.drain(&mut active.doc) {
+                    failure = Some(error.to_string());
+                    break;
+                }
+                if active.session.accepted(&active.doc) {
+                    return Ok(());
+                }
+                if active.session.is_held() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            active.session.buffer_now(&active.doc);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while active.session.is_preserving() && std::time::Instant::now() < deadline {
+                active.session.poll_pending(&active.doc);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            // Timeout retains this owner and the capture worker's frozen
+            // source. Neither timeout nor durable local retention is delivery.
+            return Err(if active.session.buffered_covers(&active.doc) {
+                "System changes are retained on this computer but were not accepted by the Store"
+                    .into()
+            } else {
+                format!(
+                    "System changes were not accepted; local preservation is unconfirmed: {}",
+                    active
+                        .session
+                        .buffer_failure()
+                        .or(failure.as_deref())
+                        .unwrap_or("capture is still pending")
+                )
+            });
+        }
         active
             .session
             .publish(&active.doc)
@@ -207,9 +399,9 @@ impl ImportSystemSession {
 
 impl Drop for ImportSystemSession {
     fn drop(&mut self) {
-        // The import never waits for acknowledgement. Persist anything still
-        // owed before the worker session leaves so a later ordinary open can
-        // replay it through the Phase 2 recovery path.
+        // Private imports retain their existing outbox path. Shared imports
+        // already report accepted versus locally retained explicitly; any late
+        // capture keeps its frozen source and notifies the common hub.
         if let Some(active) = &mut self.active {
             active.session.buffer_now(&active.doc);
             active.session.leave();
@@ -288,10 +480,15 @@ fn prepare(
         .iter()
         .position(|opened| opened.id == canonical)
         .map(|at| opened.remove(at));
-    let losers_absorbed = active.is_some();
+    let losers_absorbed = active.is_some()
+        && opened
+            .iter()
+            .all(|live| live.session.pending_registration().is_none());
     if let Some(canonical_doc) = &mut active {
         for loser in &opened {
-            absorb_and_publish(canonical_doc, &loser.doc)?;
+            if loser.session.pending_registration().is_none() {
+                absorb_and_publish(canonical_doc, &loser.doc)?;
+            }
         }
     }
 
@@ -313,6 +510,11 @@ pub struct SystemSession {
     active: Option<LiveSystem>,
     /// Local edits made while the first open/create is in flight.
     local: Option<SystemDoc>,
+    /// Reserved before any shared local mutation, even before a catalog row.
+    local_session: Option<store::StoreSession>,
+    seed: Option<store::seed::CandidateSeed>,
+    seed_answer: Option<mpsc::Receiver<Result<store::seed::SeededCandidate, String>>>,
+    convergence: Option<Convergence>,
     losers: Vec<LiveSystem>,
     pending: Option<mpsc::Receiver<Result<Prepared, String>>>,
     reconciled_ids: BTreeSet<DocumentId>,
@@ -347,15 +549,24 @@ impl SystemSession {
         root: Option<&std::path::Path>,
         workspace: koru_store_core::ids::WorkspaceId,
         waker: Option<store::link::Waker>,
+        revision_fs: Option<store::revisions::RevisionFsFactory>,
+        recovery: Option<store::recovery::Sink>,
+        local_session: Option<store::StoreSession>,
     ) -> Self {
         Self {
             store: Arc::new(StoreSystemStore {
                 segment: segment.to_owned(),
                 root: root.map(std::path::Path::to_path_buf),
                 workspace,
+                revision_fs,
+                recovery,
             }),
             active: None,
             local: None,
+            local_session,
+            seed: None,
+            seed_answer: None,
+            convergence: None,
             losers: Vec::new(),
             pending: None,
             reconciled_ids: BTreeSet::new(),
@@ -375,6 +586,10 @@ impl SystemSession {
             store,
             active: None,
             local: None,
+            local_session: None,
+            seed: None,
+            seed_answer: None,
+            convergence: None,
             losers: Vec::new(),
             pending: None,
             reconciled_ids: BTreeSet::new(),
@@ -738,6 +953,11 @@ impl SystemSession {
         // that adopts the open here and reports nothing is a tag table that
         // stays empty.
         self.adopted |= self.poll_ready();
+        if ids.is_empty() && self.local_session.is_some() {
+            // The shared candidate is seeded by its retained original branch,
+            // never by the legacy Store-minted create path.
+            return;
+        }
         let ids: BTreeSet<_> = ids.into_iter().collect();
         if self
             .retry_after
@@ -784,6 +1004,16 @@ impl SystemSession {
 
     /// Take a completed background open and swap it in without Store I/O.
     fn poll_ready(&mut self) -> bool {
+        if self.local_session.is_some() && self.local.is_some() {
+            return false;
+        }
+        if self.active.as_ref().is_some_and(|live| {
+            live.session.pending_registration().is_some()
+                && !live.session.is_held()
+                && !live.session.accepted(&live.doc)
+        }) {
+            return false;
+        }
         let result = match self.pending.as_ref().map(mpsc::Receiver::try_recv) {
             Some(Ok(result)) => result,
             Some(Err(mpsc::TryRecvError::Empty)) | None => return false,
@@ -839,6 +1069,9 @@ impl SystemSession {
 
         if !prepared.losers_absorbed {
             for loser in &prepared.losers {
+                if loser.session.pending_registration().is_some() {
+                    continue;
+                }
                 if let Err(why) = absorb_and_publish(&mut canonical, &loser.doc) {
                     self.open_failure = Some(format!(
                         "could not absorb system document {} into {}: {why}",
@@ -851,7 +1084,9 @@ impl SystemSession {
         if let Some(old) = old {
             // Merge the final live replica before retaining its room as a loser.
             if old.id != canonical.id {
-                if let Err(why) = absorb_and_publish(&mut canonical, &old.doc) {
+                if old.session.pending_registration().is_none()
+                    && let Err(why) = absorb_and_publish(&mut canonical, &old.doc)
+                {
                     self.open_failure = Some(format!(
                         "could not adopt system document {} into {}: {why}",
                         old.id, canonical.id
@@ -892,8 +1127,12 @@ impl SystemSession {
 
     fn keep_loser(&mut self, loser: LiveSystem) {
         if let Some(at) = self.losers.iter().position(|live| live.id == loser.id) {
-            let previous = self.losers.swap_remove(at);
-            previous.session.leave();
+            if self.losers[at].session.pending_registration().is_none()
+                && loser.session.pending_registration().is_none()
+            {
+                let previous = self.losers.swap_remove(at);
+                previous.session.leave();
+            }
         }
         self.losers.push(loser);
     }
@@ -901,9 +1140,13 @@ impl SystemSession {
     /// Service every room. A late loser update is forwarded into C immediately;
     /// an acknowledgement only prunes its outbox.
     pub(super) fn tick(&mut self) -> bool {
-        let mut changed = self.poll_ready();
+        let mut changed = self.poll_local_seed();
+        changed |= self.poll_convergence();
+        changed |= self.poll_ready();
         changed |= std::mem::take(&mut self.adopted);
-        if let (Some(active), Some(local)) = (&mut self.active, self.local.as_ref()) {
+        if self.local_session.is_none()
+            && let (Some(active), Some(local)) = (&mut self.active, self.local.as_ref())
+        {
             match absorb_and_publish(active, local) {
                 Ok(()) => {
                     self.local = None;
@@ -927,6 +1170,7 @@ impl SystemSession {
         for loser in &mut self.losers {
             let _ = loser.session.publish(&loser.doc);
             if loser.session.drain(&mut loser.doc).unwrap_or(false)
+                && loser.session.pending_registration().is_none()
                 && let Ok(snapshot) = loser.doc.export_snapshot()
             {
                 recovered.push(snapshot);
@@ -940,7 +1184,191 @@ impl SystemSession {
                 }
             }
         }
+        self.start_convergence();
         changed
+    }
+
+    fn poll_convergence(&mut self) -> bool {
+        let Some(pending) = &self.convergence else {
+            return false;
+        };
+        let result = match pending.answer.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("System convergence ended without an answer".into())
+            }
+        };
+        let pending = self
+            .convergence
+            .take()
+            .expect("the completed convergence is owned");
+        let still_accepted = self.losers.iter().any(|source| {
+            source.id == pending.source
+                && source.doc.version() == pending.source_version
+                && source.session.accepted(&source.doc)
+        });
+        let Some(target) = &mut self.active else {
+            return false;
+        };
+        if !still_accepted
+            || target.id != pending.target
+            || target.doc.version() != pending.base
+            || target.session.is_held()
+        {
+            return false;
+        }
+        match result {
+            Ok(merged) => {
+                target.doc = merged;
+                let _ = target.session.publish(&target.doc);
+                self.open_failure = None;
+                true
+            }
+            Err(why) => {
+                self.open_failure = Some(why);
+                false
+            }
+        }
+    }
+
+    fn start_convergence(&mut self) {
+        if self.convergence.is_some() || self.read_only {
+            return;
+        }
+        let Some(target) = &self.active else {
+            return;
+        };
+        if target.session.pending_registration().is_none() || target.session.is_held() {
+            return;
+        }
+        let base = target.doc.version();
+        let Some(source) = self.losers.iter().find(|source| {
+            source.session.accepted(&source.doc) && !base.includes_vv(&source.doc.version())
+        }) else {
+            return;
+        };
+        let target_source = target.doc.pending_source();
+        let source_source = source.doc.pending_source();
+        let source_version = source.doc.version();
+        let waker = self.waker.clone();
+        let (send, answer) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("koru-system-converge".into())
+            .spawn(move || {
+                let result = (|| {
+                    let target = target_source
+                        .0
+                        .fork_at(&target_source.1)
+                        .map_err(|e| e.to_string())?;
+                    let source = source_source
+                        .0
+                        .fork_at(&source_source.1)
+                        .map_err(|e| e.to_string())?;
+                    let bytes = source
+                        .export(loro::ExportMode::all_updates())
+                        .map_err(|e| e.to_string())?;
+                    SystemDoc::from_snapshot_on(target, &bytes).map_err(|e| e.to_string())
+                })();
+                let _ = send.send(result);
+                if let Some(waker) = waker {
+                    waker.wake_worker();
+                }
+            }) {
+            Ok(_) => {
+                self.convergence = Some(Convergence {
+                    target: target.id,
+                    source: source.id,
+                    base,
+                    source_version,
+                    answer,
+                })
+            }
+            Err(why) => self.open_failure = Some(why.to_string()),
+        }
+    }
+
+    fn poll_local_seed(&mut self) -> bool {
+        if let Some(answer) = &self.seed_answer {
+            match answer.try_recv() {
+                Ok(Ok(version)) => {
+                    self.seed_answer = None;
+                    self.seed = None;
+                    let mut session = self
+                        .local_session
+                        .take()
+                        .expect("the seed owns its session");
+                    session.seed_accepted(version);
+                    let doc = self
+                        .local
+                        .take()
+                        .expect("the seed retains its live document");
+                    let live = LiveSystem {
+                        id: explore::koru_document(session.document()),
+                        doc,
+                        session,
+                    };
+                    if let Some(previous) = self.active.replace(live) {
+                        self.keep_loser(previous);
+                    }
+                    self.open_failure = None;
+                    return true;
+                }
+                Ok(Err(why)) => {
+                    self.seed_answer = None;
+                    self.open_failure = Some(why);
+                    self.retry_after =
+                        Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.seed_answer = None;
+                    self.open_failure =
+                        Some("the System candidate seed ended without an answer".into());
+                    self.retry_after =
+                        Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let (Some(session), Some(doc)) = (&mut self.local_session, &self.local) else {
+            return false;
+        };
+        session.poll_pending(doc);
+        session.buffer_if_due(doc);
+        if self.read_only
+            || session.is_held()
+            || self.seed_answer.is_some()
+            || self
+                .retry_after
+                .is_some_and(|at| at > std::time::Instant::now())
+        {
+            return false;
+        }
+        if self.seed.is_none() {
+            self.seed = session.candidate_seed(koru_core::explore::KIND_SYSTEM, "");
+        }
+        let Some(seed) = self.seed.clone() else {
+            return false;
+        };
+        let waker = self.waker.clone();
+        let (send, receive) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("koru-system-seed".into())
+            .spawn(move || {
+                let result = seed.publish();
+                let _ = send.send(result);
+                if let Some(waker) = waker {
+                    waker.wake_worker();
+                }
+            }) {
+            Ok(_) => self.seed_answer = Some(receive),
+            Err(why) => {
+                self.open_failure = Some(why.to_string());
+                self.retry_after =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+            }
+        }
+        false
     }
 
     pub(super) fn set_waker(&mut self, waker: store::link::Waker) {
@@ -950,16 +1378,10 @@ impl SystemSession {
         for loser in &self.losers {
             loser.session.set_waker(waker.clone());
         }
+        if let Some(session) = &self.local_session {
+            session.set_waker(waker.clone());
+        }
         self.waker = Some(waker);
-    }
-
-    pub(super) fn leave(&self) {
-        if let Some(active) = &self.active {
-            active.session.leave();
-        }
-        for loser in &self.losers {
-            loser.session.leave();
-        }
     }
 
     pub(super) fn buffer_if_due(&mut self) {
@@ -976,6 +1398,9 @@ impl SystemSession {
     }
 
     pub(super) fn buffer_now(&mut self) {
+        if let (Some(session), Some(doc)) = (&mut self.local_session, &self.local) {
+            session.buffer_now(doc);
+        }
         if let Some(active) = &mut self.active {
             active.session.buffer_now(&active.doc);
         }
@@ -1010,6 +1435,105 @@ impl SystemSession {
             .map(|active| &active.session)
             .into_iter()
             .chain(self.losers.iter().map(|loser| &loser.session))
+            .chain(self.local_session.iter().filter(|_| self.local.is_some()))
+    }
+
+    pub(super) fn pending_sources(
+        &self,
+    ) -> impl Iterator<Item = (&store::StoreSession, &dyn store::Synced)> {
+        self.active
+            .iter()
+            .chain(self.losers.iter())
+            .map(|live| (&live.session, &live.doc as &dyn store::Synced))
+            .chain(
+                self.local_session
+                    .iter()
+                    .zip(self.local.iter())
+                    .map(|(session, doc)| (session, doc as &dyn store::Synced)),
+            )
+    }
+
+    pub(super) fn into_closing(mut self) -> Vec<store::closing::Closing> {
+        let mut closing = Vec::new();
+        for live in self.active.take().into_iter().chain(self.losers.drain(..)) {
+            if let Some(owner) = store::closing::Closing::retain(live.session, &live.doc) {
+                closing.push(owner);
+            }
+        }
+        if let (Some(session), Some(doc)) = (self.local_session.take(), self.local.take()) {
+            if let Some(owner) = store::closing::Closing::retain(session, &doc) {
+                closing.push(owner);
+            }
+        }
+        closing
+    }
+
+    pub(super) fn configure_shared(
+        &mut self,
+        basis: Option<&koru_store_core::local_pending::LocalPublicationBasisV1>,
+        denied: bool,
+        candidate: Option<store::StoreSession>,
+    ) {
+        if self.local_session.is_none() && self.local.is_some() {
+            self.local_session = candidate;
+        }
+        for live in self.active.iter_mut().chain(self.losers.iter_mut()) {
+            live.session.configure_shared(basis, false);
+            if denied {
+                live.session.observe_denied();
+            }
+        }
+        if let Some(session) = &mut self.local_session {
+            session.configure_shared(basis, false);
+            if denied {
+                session.observe_denied();
+            }
+        }
+    }
+
+    pub(super) fn needs_local_identity(&self) -> bool {
+        self.local.is_some() && self.local_session.is_none()
+    }
+
+    pub(super) fn needs_clean_restore(&self) -> bool {
+        self.sessions()
+            .any(store::StoreSession::needs_clean_restore)
+    }
+
+    pub(super) fn ready_to_restore(&mut self) -> bool {
+        let mut ready = true;
+        for live in self.active.iter_mut().chain(self.losers.iter_mut()) {
+            if live.session.needs_clean_restore() {
+                ready &= live.session.ready_to_restore(&live.doc);
+            }
+        }
+        if let (Some(session), Some(doc)) = (&mut self.local_session, &self.local) {
+            if session.needs_clean_restore() {
+                ready &= session.ready_to_restore(doc);
+            }
+        }
+        ready
+    }
+
+    pub(super) fn observe_branch_states(
+        &mut self,
+        states: &[koru_api_client::LocalPendingBranchState],
+    ) {
+        for live in self.active.iter_mut().chain(self.losers.iter_mut()) {
+            live.session.observe_branch_states(states);
+        }
+        if let Some(session) = &mut self.local_session {
+            session.observe_branch_states(states);
+        }
+    }
+
+    pub(super) fn set_deferred(&mut self, deferred: bool) {
+        for live in self.active.iter_mut().chain(self.losers.iter_mut()) {
+            live.session.set_deferred(deferred);
+        }
+        if let Some(session) = &mut self.local_session {
+            session.set_deferred(deferred);
+        }
     }
 
     pub(super) fn session_count(&self) -> usize {
@@ -1022,6 +1546,9 @@ impl SystemSession {
     /// room adopted in the meantime is held too.
     pub(super) fn hold(&mut self) {
         self.read_only = true;
+        if let (Some(session), Some(doc)) = (&mut self.local_session, &self.local) {
+            session.hold(doc);
+        }
         if let Some(active) = &mut self.active
             && !active.session.is_held()
         {
@@ -1038,6 +1565,9 @@ impl SystemSession {
     /// again. A room that stopped is started once more, once.
     pub(super) fn release(&mut self) {
         self.read_only = false;
+        if let Some(session) = &mut self.local_session {
+            session.release();
+        }
         for live in self.active.iter_mut().chain(self.losers.iter_mut()) {
             live.session.release();
             if live.session.stopped().is_some()
@@ -1261,11 +1791,19 @@ impl Workspace {
         }
         let (segment, root) = self.store.clone()?;
         let workspace = self.current?;
+        let local_session = self.shared().and_then(|_| {
+            self.manifest_session
+                .as_ref()
+                .map(|manifest| manifest.candidate(koru_store_core::ids::DocumentId::new()))
+        });
         Some(SystemSession::connected(
             &segment,
             root.as_deref(),
             explore::store_workspace(workspace),
             self.waker.clone(),
+            self.revision_fs.clone(),
+            Some(self.recovery.sink()),
+            local_session,
         ))
     }
 

@@ -103,7 +103,7 @@ fn member_read_parser_is_closed_and_initial_payload_is_zero() {
     changed[148] = 1;
     assert!(Context::decode(&changed).is_err());
     changed = bytes.clone();
-    changed[245] = 2;
+    changed[245] = 3;
     assert!(Context::decode(&changed).is_err());
     changed = bytes.clone();
     changed[246..278].fill(0);
@@ -112,4 +112,30 @@ fn member_read_parser_is_closed_and_initial_payload_is_zero() {
     changed[0] ^= 1;
     assert!(Context::decode(&changed).is_err());
     assert!(crate::collaboration::claim_proof::decode(&bytes).is_err());
+}
+
+#[test]
+fn live_scope_changes_only_its_frozen_byte_and_cannot_replay_bootstrap_proof() {
+    let bootstrap = context();
+    let mut live = bootstrap.clone();
+    live.scope = Scope::Live;
+    let mut expected = bootstrap.message().unwrap();
+    expected[245] = 2;
+    assert_eq!(live.message().unwrap(), expected);
+    assert!(Context::decode(&expected).unwrap() == live);
+    let key = DeviceSigningKey::from_secret_bytes([7; 32]);
+    let bootstrap_signature = key.sign_message(&bootstrap.message().unwrap());
+    let live_signature = key.sign_message(&live.message().unwrap());
+    live.verify(&key.public_key(), live_signature.as_bytes())
+        .unwrap();
+    assert!(
+        live.verify(&key.public_key(), bootstrap_signature.as_bytes())
+            .is_err()
+    );
+    assert!(
+        bootstrap
+            .verify(&key.public_key(), live_signature.as_bytes())
+            .is_err()
+    );
+    assert_ne!(bootstrap_signature.as_bytes(), live_signature.as_bytes());
 }

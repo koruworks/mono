@@ -95,11 +95,38 @@ pub struct Placement {
 pub struct SurfaceHost {
     window: Arc<Window>,
     proxy: EventLoopProxy<Wake>,
+    presence_window: PresenceWindowId,
+}
+
+/// Correlation for one actual window lifetime, never an authority credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PresenceWindowId(uuid::Uuid);
+
+impl PresenceWindowId {
+    pub(crate) fn new() -> Self {
+        Self(uuid::Uuid::new_v4())
+    }
+
+    pub fn as_uuid(self) -> uuid::Uuid {
+        self.0
+    }
 }
 
 impl SurfaceHost {
-    pub(crate) fn new(window: Arc<Window>, proxy: EventLoopProxy<Wake>) -> Self {
-        Self { window, proxy }
+    pub(crate) fn new(
+        window: Arc<Window>,
+        proxy: EventLoopProxy<Wake>,
+        presence_window: PresenceWindowId,
+    ) -> Self {
+        Self {
+            window,
+            proxy,
+            presence_window,
+        }
+    }
+
+    pub fn presence_window(&self) -> PresenceWindowId {
+        self.presence_window
     }
 
     /// The parent window. A surface created as its child must be dropped

@@ -543,7 +543,7 @@ impl MainView {
             // width, kind, heading and depth all reach the layout through a
             // reshape, so one number covers every one of them.
             rev.u64(row.shaped_at());
-            rev.bool(row.dirty);
+            rev.bool(row.is_layout_dirty());
             rev.f32(row.y).f32(row.height);
             // What the row says about itself as a diagram — an answer that
             // landed, a text that opened or closed — which moves no glyph and

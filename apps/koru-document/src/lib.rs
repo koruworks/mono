@@ -64,6 +64,8 @@ use koru_workspace_host::routing::{Blockers, EditableTarget, FieldId, ModalKind,
 
 pub struct BuiltInDocument {
     pub editor: Editor,
+    intrinsic_read_only: bool,
+    shared_read_only: bool,
     /// Whether this document *is* the window, and so draws its own title bar.
     ///
     /// False inside a container tab, where the caption above belongs to the
@@ -369,6 +371,21 @@ impl Editing for BuiltInDocument {
 }
 
 impl BuiltInDocument {
+    /// A tab/schema cause survives shared permission changes.
+    pub fn set_read_only(&mut self, on: bool) {
+        self.intrinsic_read_only = on;
+        self.editor.view_mut().read_only = on || self.shared_read_only;
+    }
+
+    /// Presentation only; WorkspaceDoc/Store remain the write authority.
+    pub fn set_shared_read_only(&mut self, on: bool) {
+        if !self.shared_read_only {
+            self.intrinsic_read_only |= self.editor.view().read_only;
+        }
+        self.shared_read_only = on;
+        self.editor.view_mut().read_only = self.intrinsic_read_only || on;
+    }
+
     /// Reopen on the first document in `ws`'s library, or on nothing.
     ///
     /// What a **workspace switch** leaves this view able to do. The node it was
@@ -405,6 +422,8 @@ impl BuiltInDocument {
                 Self {
                     editor,
                     window_chrome: false,
+                    intrinsic_read_only: false,
+                    shared_read_only: false,
                     body_placeholder: None,
                     maximized: false,
                     pinned: false,
@@ -485,6 +504,8 @@ impl BuiltInDocument {
         Self {
             editor,
             window_chrome: false,
+            intrinsic_read_only: false,
+            shared_read_only: false,
             body_placeholder: None,
             maximized: false,
             pinned: false,
@@ -534,6 +555,8 @@ impl BuiltInDocument {
         Self {
             editor,
             window_chrome: false,
+            intrinsic_read_only: false,
+            shared_read_only: false,
             body_placeholder: None,
             maximized: false,
             pinned: false,

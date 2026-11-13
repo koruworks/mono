@@ -441,6 +441,7 @@ impl MainView {
 
     /// Everything the window publishes **except** the document body.
     fn revise_chrome(&self, rev: &mut Revision) {
+        self.revise_sharing(rev);
         // A focus-only F6/arrow move still needs a native focus update. The
         // host publishes only after this fingerprint changes.
         use super::chrome_focus::{ChromeStop, LaneControl};
@@ -557,6 +558,9 @@ impl MainView {
         let blocking = self.blockers().is_blocking();
         if blocking && !menus::is_blocker_target(self, target) {
             return false;
+        }
+        if self.sharing_accessibility_action(target, action, data) {
+            return true;
         }
         if self.profile_wait_action(target, action) {
             return true;

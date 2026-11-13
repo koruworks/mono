@@ -38,9 +38,7 @@ use koru_core::ids::{DocumentId, PageKey, WorkspaceId, page_document_id};
 use koru_core::schema::WorkspaceDoc;
 
 use crate::explore;
-use crate::store::revisions::{
-    DiskFs, Record, ReleaseRevision, RevisionName, WriteRevision, discover,
-};
+use crate::store::revisions::{Record, ReleaseRevision, RevisionName, WriteRevision, discover};
 use crate::store::{StoreSession, outbox};
 use crate::{Pending, Workspace};
 
@@ -103,7 +101,12 @@ pub(crate) struct Registration {
     snapshot: Vec<u8>,
 }
 
-type Outcome = Result<Registration, String>;
+enum Completed {
+    Opened(Registration),
+    Seeded(crate::store::seed::SeededCandidate),
+}
+
+type Outcome = Result<Completed, String>;
 
 /// One page document the registry is responsible for.
 pub(crate) struct PageEntry {
@@ -124,6 +127,16 @@ pub(crate) struct PageEntry {
     /// Whether the next request seeds the candidate (a document this
     /// process started) or only joins (one the store already lists).
     seed: bool,
+    /// A shared candidate keeps its one pre-edit owner and exact raw request.
+    shared: bool,
+    seed_attempt: Option<crate::store::seed::CandidateSeed>,
+    seen_listed: bool,
+    /// Immutable copies owned by this pending source. Store objects and
+    /// System attachment references are not copied again by a page record.
+    owned_blobs: Vec<(String, PathBuf)>,
+    owned_blobs_covered: bool,
+    covered_version: Option<loro::VersionVector>,
+    covered_branch: Option<koru_store_core::local_pending::LocalPendingBranchId>,
     /// The semantic title the seed carries into the manifest: a list's name
     /// or a bucket's token, never a localized label.
     title: String,
@@ -168,6 +181,13 @@ impl PageEntry {
             baseline: loro::VersionVector::new(),
             request: None,
             seed: true,
+            shared: false,
+            seed_attempt: None,
+            seen_listed: false,
+            owned_blobs: Vec::new(),
+            owned_blobs_covered: true,
+            covered_version: None,
+            covered_branch: None,
             title: String::new(),
             replica: 0,
             next_rev: 1,
@@ -198,17 +218,36 @@ impl PageEntry {
     /// await, or writing the store has not confirmed.
     fn owes(&self) -> bool {
         self.phase != PagePhase::Ready
+            || (!self.owned_blobs.is_empty() && !self.owned_blobs_covered)
+            || self
+                .session
+                .as_ref()
+                .zip(self.held.as_ref())
+                .is_some_and(|(session, doc)| session.owes(doc) || session.is_preserving())
             || !self.pending.is_empty()
             || !self.kept.is_empty()
             || self.revision_write.is_some()
             || self.revision_release.is_some()
             || self.revision_failure.is_some()
     }
+
+    #[cfg(test)]
+    fn set_owned_blobs(&mut self, sources: Vec<(String, PathBuf)>) {
+        if self.owned_blobs != sources {
+            self.owned_blobs = sources;
+            self.owned_blobs_covered = self.owned_blobs.is_empty();
+            self.covered_version = None;
+            self.covered_branch = None;
+        }
+    }
 }
 
 /// Every page document this process is responsible for, by id.
 #[derive(Default)]
 pub struct PageRegistry {
+    #[cfg(test)]
+    registration_for_tests:
+        Option<std::sync::Arc<dyn Fn() -> Result<Registration, String> + Send + Sync>>,
     last_deletion_scan: Option<(
         Option<WorkspaceId>,
         Option<loro::VersionVector>,
@@ -221,6 +260,19 @@ pub struct PageRegistry {
 }
 
 impl PageRegistry {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn workspace_of(&self, document: DocumentId) -> Option<WorkspaceId> {
+        self.entries.get(&document).map(|entry| entry.workspace)
+    }
+
+    pub(crate) fn session(&self, document: DocumentId) -> Option<&StoreSession> {
+        self.entries
+            .get(&document)
+            .and_then(|entry| entry.session.as_ref())
+    }
     /// Whether the registry still owns `id`'s fate — a document the
     /// workspace hands back rather than drops when a tab lets go of it.
     pub fn is_pending(&self, id: DocumentId) -> bool {
@@ -268,7 +320,7 @@ fn register(
     document: DocumentId,
     title: &str,
     seed: Option<Vec<u8>>,
-) -> Outcome {
+) -> Result<Registration, String> {
     let store_workspace = explore::store_workspace(workspace);
     let store_document = explore::store_document(document);
     if let Some(initial_update) = seed {
@@ -297,7 +349,18 @@ fn register(
     Ok(Registration { session, snapshot })
 }
 
+pub(crate) mod recovery;
 mod workspace;
+pub(crate) use recovery::classify_shared_revision;
+
+/// Off-thread coverage input; no content export or publication authority.
+pub(crate) struct PageCoverageRequest {
+    pub workspace: koru_store_core::WorkspaceId,
+    pub document: koru_store_core::DocumentId,
+    pub branch_id: koru_store_core::local_pending::LocalPendingBranchId,
+    pub version: loro::VersionVector,
+    pub owned: Vec<(String, PathBuf)>,
+}
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

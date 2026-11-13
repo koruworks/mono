@@ -262,7 +262,9 @@ impl Workspace {
                 if let Some(doc) = entry.held.take() {
                     self.others.insert(document, doc);
                 }
-                if let Some(session) = entry.session.take() {
+                if entry.phase == PagePhase::Ready
+                    && let Some(session) = entry.session.take()
+                {
                     self.doc_sessions.insert(document, session);
                 }
             }
@@ -294,6 +296,7 @@ impl Workspace {
                 PageEntry::new(page, workspace, document, generation, PagePhase::Loading);
             entry.title = title;
             entry.seed = false;
+            entry.seen_listed = true;
             entry
         } else {
             let mut doc = WorkspaceDoc::page_genesis(workspace, document).ok()?;
@@ -303,11 +306,20 @@ impl Workspace {
             doc.enable_undo();
             let baseline = doc.version();
             let replica = doc.peer_id();
-            self.others.insert(document, doc);
             let mut entry = PageEntry::new(page, workspace, document, generation, PagePhase::Empty);
             entry.title = title;
             entry.baseline = baseline;
             entry.replica = replica;
+            if self.shared_in(workspace).is_some() {
+                let carrier = self
+                    .manifest_session
+                    .as_ref()
+                    .filter(|session| session.workspace() == explore::store_workspace(workspace))?;
+                entry.session = Some(carrier.candidate(explore::store_document(document)));
+                entry.shared = true;
+            }
+            // The shared identity exists before this document can be edited.
+            self.others.insert(document, doc);
             entry
         };
         let state = entry.state();
@@ -323,6 +335,10 @@ impl Workspace {
         };
         if let Some(entry) = self.pages.entries.get_mut(&document)
             && matches!(entry.phase, PagePhase::Failed { .. })
+            && !entry
+                .session
+                .as_ref()
+                .is_some_and(StoreSession::needs_clean_restore)
         {
             entry.phase = if entry.seed {
                 PagePhase::Registering
@@ -351,12 +367,14 @@ impl Workspace {
         let mut changed = self.tick_page_purges();
         let ids: Vec<DocumentId> = self.pages.entries.keys().copied().collect();
         for id in ids {
+            self.prepare_page_publication(id);
             changed |= self.poll_page(id);
             self.write_page_revision(id, false);
             self.advance_page(id);
             self.release_page_revisions(id);
             if let Some(entry) = self.pages.entries.get(&id)
                 && !entry.owes()
+                && !entry.shared
                 && entry.held.is_none()
                 && entry.request.is_none()
             {
@@ -364,6 +382,59 @@ impl Workspace {
             }
         }
         changed
+    }
+
+    /// A private/unknown source is never stamped with a later shared basis.
+    /// Only a still-clean page requested here can reserve fresh authority.
+    fn prepare_page_publication(&mut self, id: DocumentId) {
+        let Some(entry) = self.pages.entries.get(&id) else {
+            return;
+        };
+        if !entry.shared && self.shared_in(entry.workspace).is_none() {
+            return;
+        }
+        let workspace = explore::store_workspace(entry.workspace);
+        let clean = entry.phase == PagePhase::Empty
+            && entry.pending.is_empty()
+            && entry.revision_write.is_none()
+            && self.current == Some(entry.workspace)
+            && self
+                .page_doc(id)
+                .is_some_and(|doc| doc.version() == entry.baseline);
+        let needs_owner =
+            entry.seed && entry.session.is_none() && !self.doc_sessions.contains_key(&id);
+        let owner = if needs_owner {
+            let carrier = self
+                .manifest_session
+                .as_ref()
+                .filter(|session| session.workspace() == workspace)
+                .or_else(|| {
+                    self.doc_sessions
+                        .values()
+                        .find(|session| session.workspace() == workspace)
+                })
+                .or(self.manifest_session.as_ref())
+                .or_else(|| self.doc_sessions.values().next());
+            carrier.map(|carrier| {
+                if clean && carrier.workspace() == workspace {
+                    carrier.candidate(explore::store_document(id))
+                } else {
+                    carrier.unprovenanced_candidate_in(workspace, explore::store_document(id))
+                }
+            })
+        } else {
+            None
+        };
+        let entry = self.pages.entries.get_mut(&id).expect("still present");
+        entry.shared = true;
+        if let Some(owner) = owner {
+            entry.session = Some(owner);
+        }
+        if let Some(session) = self.doc_sessions.get_mut(&id).or(entry.session.as_mut())
+            && session.pending_registration().is_none()
+        {
+            session.configure_shared(None, false);
+        }
     }
 
     /// Take a registration's answer, if one arrived.
@@ -383,7 +454,8 @@ impl Workspace {
         };
         entry.request = None;
         match outcome {
-            Ok(registration) => self.page_registered(id, registration),
+            Ok(Completed::Opened(registration)) => self.page_registered(id, registration),
+            Ok(Completed::Seeded(seeded)) => self.page_seeded(id, seeded),
             Err(why) => {
                 if let Some(entry) = self.pages.entries.get_mut(&id) {
                     entry.phase = PagePhase::Failed {
@@ -396,6 +468,44 @@ impl Workspace {
         }
     }
 
+    fn page_seeded(&mut self, id: DocumentId, seeded: crate::store::seed::SeededCandidate) -> bool {
+        let Some(workspace) = self.pages.entries.get(&id).map(|entry| entry.workspace) else {
+            return false;
+        };
+        let writable = self.writable_in(explore::store_workspace(workspace));
+        let Some(entry) = self.pages.entries.get_mut(&id) else {
+            return false;
+        };
+        let Some(mut session) = entry.session.take() else {
+            return false;
+        };
+        session.seed_accepted(seeded);
+        if !writable || session.needs_clean_restore() {
+            let doc = if self.active == Some(id) {
+                Some(&mut self.ws)
+            } else {
+                self.others.get_mut(&id).or(entry.held.as_mut())
+            };
+            if let Some(doc) = doc {
+                session.hold(doc);
+                doc.set_read_only(true);
+            }
+        }
+        entry.seed_attempt = None;
+        entry.seed = false;
+        entry.seen_listed = true;
+        entry.phase = PagePhase::Ready;
+        // Keep exactly the owner reserved before the first edit. Later edits
+        // are not included in the seed acknowledgement and remain owed.
+        if self.active == Some(id) || self.others.contains_key(&id) {
+            self.doc_sessions.insert(id, session);
+        } else {
+            entry.session = Some(session);
+        }
+        self.entries_changed = true;
+        true
+    }
+
     /// The store holds the document: fold its state into ours, keep the room,
     /// and list the page in Explore until the manifest echo arrives.
     fn page_registered(&mut self, id: DocumentId, registration: Registration) -> bool {
@@ -403,6 +513,26 @@ impl Workspace {
             mut session,
             snapshot,
         } = registration;
+        let old_shared_work = self.pages.entries.get(&id).is_some_and(|entry| {
+            entry.shared
+                && (entry.seed
+                    || entry
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.pending_registration().is_some()))
+        });
+        if old_shared_work {
+            // An old private registration may finish after activation. Its
+            // fresh room cannot become authority for the existing raw source.
+            session.leave();
+            let entry = self.pages.entries.get_mut(&id).expect("checked");
+            entry.phase = PagePhase::Failed {
+                why: koru_store_core::Error::bare(koru_store_core::Code::ReadOnly).to_string(),
+                opening: false,
+            };
+            return false;
+        }
+        self.configure_opened_session(&mut session);
         if let Some(waker) = &self.waker {
             session.set_waker(waker.clone());
         }
@@ -506,6 +636,7 @@ impl Workspace {
         match imported {
             Ok(()) => {
                 entry.phase = PagePhase::Ready;
+                entry.seen_listed = true;
                 let listed = self
                     .manifest
                     .as_ref()
@@ -572,6 +703,10 @@ impl Workspace {
         {
             return;
         }
+        if entry.shared && entry.seed {
+            self.advance_shared_page(id);
+            return;
+        }
         let Some((segment, root)) = self.store.clone() else {
             if let Some(entry) = self.pages.entries.get_mut(&id) {
                 entry.phase = PagePhase::Failed {
@@ -591,11 +726,17 @@ impl Workspace {
         };
         let (workspace, title) = (entry.workspace, entry.title.clone());
         let waker = self.waker.clone();
+        #[cfg(test)]
+        let registration_for_tests = self.pages.registration_for_tests.clone();
         let (send, receive) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("koru-page-register".into())
             .spawn(move || {
                 let outcome = (|| {
+                    #[cfg(test)]
+                    if let Some(registration) = registration_for_tests {
+                        return registration().map(Completed::Opened);
+                    }
                     let seed = seed
                         .map(|(doc, frontier)| {
                             doc.fork_at(&frontier)
@@ -605,6 +746,7 @@ impl Workspace {
                         })
                         .transpose()?;
                     register(&segment, root.as_deref(), workspace, id, &title, seed)
+                        .map(Completed::Opened)
                 })();
                 let _ = send.send(outcome);
                 if let Some(waker) = waker {
@@ -619,6 +761,45 @@ impl Workspace {
                         why: format!("spawn: {e}"),
                         opening: !entry.seed,
                     }
+                }
+            }
+        }
+    }
+
+    fn advance_shared_page(&mut self, id: DocumentId) {
+        let Some(entry) = self.pages.entries.get_mut(&id) else {
+            return;
+        };
+        if entry.request.is_some() {
+            return;
+        }
+        if entry.session.as_ref().is_none_or(StoreSession::is_held) {
+            return;
+        }
+        if entry.seed_attempt.is_none() {
+            entry.seed_attempt = entry.session.as_ref().and_then(|session| {
+                session.candidate_seed(koru_core::explore::KIND_DOCUMENT, &entry.title)
+            });
+        }
+        let Some(attempt) = entry.seed_attempt.clone() else {
+            return;
+        };
+        let waker = self.waker.clone();
+        let (send, receive) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("koru-page-seed".into())
+            .spawn(move || {
+                let result = attempt.publish().map(Completed::Seeded);
+                let _ = send.send(result);
+                if let Some(waker) = waker {
+                    waker.wake_worker();
+                }
+            }) {
+            Ok(_) => entry.request = Some(receive),
+            Err(error) => {
+                entry.phase = PagePhase::Failed {
+                    why: error.to_string(),
+                    opening: false,
                 }
             }
         }
@@ -663,6 +844,17 @@ impl Workspace {
     }
 
     fn write_page_revision(&mut self, id: DocumentId, force: bool) {
+        self.prepare_page_publication(id);
+        if self
+            .pages
+            .entries
+            .get(&id)
+            .is_some_and(|entry| entry.shared)
+        {
+            self.poll_page_revision(id, false);
+            self.write_shared_page_revision(id, force);
+            return;
+        }
         self.poll_page_revision(id, force);
         let Some(entry) = self.pages.entries.get(&id) else {
             return;
@@ -714,6 +906,10 @@ impl Workspace {
         };
         let waker = self.waker.clone();
         let (send, receive) = mpsc::channel();
+        let fs_factory = self
+            .revision_fs
+            .clone()
+            .unwrap_or_else(crate::store::revisions::disk_fs_factory);
         let spawned = std::thread::Builder::new()
             .name("koru-page-revision".into())
             .spawn(move || {
@@ -725,7 +921,7 @@ impl Workspace {
                         .export(loro::ExportMode::all_updates())
                         .map_err(|e| e.to_string())?;
                     WriteRevision::new(&dir, name, &part_token(), updates, Vec::new(), &record)
-                        .run(&mut DiskFs)
+                        .run(fs_factory().as_mut())
                         .map_err(|e| e.to_string())?;
                     Ok((name, version))
                 })();
@@ -748,8 +944,72 @@ impl Workspace {
         }
     }
 
+    fn write_shared_page_revision(&mut self, id: DocumentId, force: bool) {
+        let Some(entry) = self.pages.entries.get_mut(&id) else {
+            return;
+        };
+        let doc = if self.active == Some(id) {
+            Some(&mut self.ws)
+        } else {
+            self.others.get_mut(&id).or(entry.held.as_mut())
+        };
+        let Some(doc) = doc else {
+            return;
+        };
+        if doc.version() == entry.baseline && entry.phase == PagePhase::Empty {
+            return;
+        }
+        let Some(session) = self.doc_sessions.get_mut(&id).or(entry.session.as_mut()) else {
+            return;
+        };
+        let listed = entry.seen_listed
+            || self.manifest.as_ref().is_some_and(|manifest| {
+                manifest.workspace_id() == Some(explore::store_workspace(entry.workspace))
+                    && manifest.contains_document(explore::store_document(id))
+            });
+        session.page_capture(
+            crate::store::revisions::shared::Page {
+                key: entry.page.to_storage(),
+                generation: entry.generation,
+                state: phase_token(&entry.phase).to_owned(),
+                seen_listed: listed,
+            },
+            entry.owned_blobs.clone(),
+        );
+        session.poll_pending(doc);
+        if session.needs_clean_restore() {
+            doc.set_read_only(true);
+        }
+        // Even a held source must retain its bytes. No synchronous export or
+        // disk wait is allowed on force/close either.
+        if force
+            || entry
+                .written_at
+                .is_none_or(|at| at.elapsed() >= REVISION_INTERVAL)
+        {
+            session.buffer_now(doc);
+            entry.written_at = Some(Instant::now());
+        }
+        if session.buffered_covers(doc) {
+            entry.written = Some(doc.version());
+            entry.revision_failure = None;
+        } else {
+            entry.revision_failure = session.buffer_failure().map(str::to_owned);
+        }
+    }
+
     /// Only acknowledged immutable revisions can enter the cleanup worker.
     fn release_page_revisions(&mut self, id: DocumentId) {
+        if self
+            .pages
+            .entries
+            .get(&id)
+            .is_some_and(|entry| entry.shared || self.shared_in(entry.workspace).is_some())
+        {
+            // Shared artifacts (including unprovenanced legacy records) stay
+            // retained in this prerequisite. W15 owns status-safe cleanup.
+            return;
+        }
         let Some(entry) = self.pages.entries.get_mut(&id) else {
             return;
         };
@@ -796,14 +1056,19 @@ impl Workspace {
         let root = self.store.as_ref().and_then(|(_, root)| root.clone());
         let waker = self.waker.clone();
         let (send, receive) = mpsc::channel();
+        let fs_factory = self
+            .revision_fs
+            .clone()
+            .unwrap_or_else(crate::store::revisions::disk_fs_factory);
         match std::thread::Builder::new()
             .name("koru-page-release".into())
             .spawn(move || {
                 let mut released = Vec::new();
+                let mut fs = fs_factory();
                 if let Some(dir) = document_dir(root.as_deref(), workspace, id) {
                     for name in covered {
-                        if ReleaseRevision::of_name(&DiskFs, &dir, name)
-                            .and_then(|mut release| release.run(&mut DiskFs))
+                        if ReleaseRevision::of_name(fs.as_ref(), &dir, name)
+                            .and_then(|mut release| release.run(fs.as_mut()))
                             .is_ok()
                         {
                             released.push(name);
@@ -831,14 +1096,140 @@ impl Workspace {
             .filter_map(|entry| entry.session.as_ref())
     }
 
+    pub(crate) fn observe_page_branch_states(
+        &mut self,
+        states: &[koru_api_client::LocalPendingBranchState],
+    ) {
+        for entry in self.pages.entries.values_mut() {
+            if let Some(session) = &mut entry.session {
+                session.observe_branch_states(states);
+            }
+        }
+    }
+
+    /// A common recovery worker proved actual Store bytes/association, not
+    /// merely file names. Keep the capture dependencies and original files.
+    pub(crate) fn accept_page_coverage(
+        &mut self,
+        document: DocumentId,
+        branch: koru_store_core::local_pending::LocalPendingBranchId,
+        accepted: &loro::VersionVector,
+        covered_sources: &[(String, PathBuf)],
+    ) -> bool {
+        let Some(doc) = self.page_doc(document) else {
+            return false;
+        };
+        if !accepted.includes_vv(&doc.version()) {
+            return false;
+        }
+        let Some(entry) = self.pages.entries.get_mut(&document) else {
+            return false;
+        };
+        let owner = self.doc_sessions.get(&document).or(entry.session.as_ref());
+        if owner
+            .and_then(StoreSession::pending_registration)
+            .is_none_or(|registration| registration.branch_id != branch)
+            || entry.owned_blobs != covered_sources
+        {
+            return false;
+        }
+        entry.owned_blobs_covered = true;
+        entry.covered_version = Some(accepted.clone());
+        entry.covered_branch = Some(branch);
+        true
+    }
+
+    pub(crate) fn page_coverage_is_current(
+        &self,
+        document: DocumentId,
+        branch: koru_store_core::local_pending::LocalPendingBranchId,
+        current: &loro::VersionVector,
+    ) -> bool {
+        self.pages.entries.get(&document).is_some_and(|entry| {
+            entry.covered_branch == Some(branch)
+                && entry.owned_blobs_covered
+                && entry
+                    .covered_version
+                    .as_ref()
+                    .is_some_and(|accepted| accepted.includes_vv(current))
+                && self
+                    .doc_sessions
+                    .get(&document)
+                    .or(entry.session.as_ref())
+                    .and_then(StoreSession::pending_registration)
+                    .is_some_and(|registration| registration.branch_id == branch)
+        })
+    }
+
+    pub(crate) fn pending_page_coverage_requests(&self) -> Vec<PageCoverageRequest> {
+        self.pages
+            .entries
+            .iter()
+            .filter_map(|(document, entry)| {
+                if !entry.shared || entry.owned_blobs.is_empty() {
+                    return None;
+                }
+                let doc = self.page_doc(*document)?;
+                let registration = self
+                    .doc_sessions
+                    .get(document)
+                    .or(entry.session.as_ref())?
+                    .pending_registration()?;
+                if self.page_coverage_is_current(*document, registration.branch_id, &doc.version())
+                {
+                    return None;
+                }
+                Some(PageCoverageRequest {
+                    workspace: explore::store_workspace(entry.workspace),
+                    document: explore::store_document(*document),
+                    branch_id: registration.branch_id,
+                    version: doc.version(),
+                    owned: entry.owned_blobs.clone(),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn defer_pages_in(&mut self, workspace: koru_store_core::WorkspaceId) {
+        for entry in self.pages.entries.values_mut() {
+            if explore::store_workspace(entry.workspace) == workspace
+                && let Some(session) = &mut entry.session
+            {
+                session.set_deferred(true);
+            }
+        }
+    }
+
     /// Hold every parked page document of `workspace`.
     pub(crate) fn hold_pages_in(&mut self, workspace: koru_store_core::ids::WorkspaceId) {
-        for entry in self.pages.entries.values_mut() {
+        let shared = self
+            .shared_in(WorkspaceId::from_uuid(workspace.as_uuid()))
+            .is_some();
+        let explicit = self
+            .shared_in(WorkspaceId::from_uuid(workspace.as_uuid()))
+            .is_some_and(|shared| {
+                matches!(
+                    shared.state,
+                    crate::shared::SharedState::ReadOnly
+                        | crate::shared::SharedState::Refused { .. }
+                        | crate::shared::SharedState::IdentityMismatch
+                )
+            });
+        for (id, entry) in self.pages.entries.iter_mut() {
             if explore::store_workspace(entry.workspace) != workspace {
                 continue;
             }
-            if let Some(doc) = &mut entry.held {
+            entry.shared |= shared;
+            let doc = if self.active == Some(*id) {
+                Some(&mut self.ws)
+            } else {
+                self.others.get_mut(id).or(entry.held.as_mut())
+            };
+            if let Some(doc) = doc {
                 if let Some(session) = &mut entry.session {
+                    if explicit {
+                        session.observe_denied();
+                    }
                     session.hold(doc);
                 }
                 doc.set_read_only(true);
@@ -846,10 +1237,9 @@ impl Workspace {
         }
     }
 
-    /// Let every parked page document of `workspace` write again. With
-    /// `discard`, one holding work the Store never confirmed is dropped from
-    /// the registry instead — its next showing opens it from the Store —
-    /// because that work was written without the right to write.
+    /// Release temporary holds only when an original owner can resume safely.
+    /// Shared refused and ownerless legacy work remains preserved and read-only;
+    /// `discard` retains its old behavior only for private rooms.
     pub(crate) fn release_pages_in(
         &mut self,
         workspace: koru_store_core::ids::WorkspaceId,
@@ -859,16 +1249,38 @@ impl Workspace {
             if explore::store_workspace(entry.workspace) != workspace {
                 continue;
             }
+            if entry.shared && entry.session.is_none() {
+                if let Some(doc) = &mut entry.held {
+                    doc.set_read_only(true);
+                }
+                continue;
+            }
             let stranded = entry
                 .session
                 .as_ref()
                 .is_some_and(|session| session.is_stranded());
             if discard && stranded {
+                if entry.shared {
+                    if let Some(session) = &mut entry.session {
+                        session.observe_denied();
+                        if let Some(doc) = &mut entry.held {
+                            session.hold(doc);
+                            doc.set_read_only(true);
+                        }
+                    }
+                    continue;
+                }
                 entry.session = None;
                 entry.held = None;
                 continue;
             }
             if let Some(session) = &mut entry.session {
+                if session.needs_clean_restore() {
+                    if let Some(doc) = &mut entry.held {
+                        doc.set_read_only(true);
+                    }
+                    continue;
+                }
                 session.release();
                 if let Some(standing) = self.standings.get_mut(&workspace) {
                     standing.resume_session(session);
@@ -931,18 +1343,25 @@ impl Workspace {
         let workspace_dir = base
             .join("outbox")
             .join(explore::store_workspace(workspace).to_storage());
-        let Ok(entries) = std::fs::read_dir(&workspace_dir) else {
+        let fs = self
+            .revision_fs
+            .clone()
+            .unwrap_or_else(crate::store::revisions::disk_fs_factory)();
+        let Ok(entries) = fs.list(&workspace_dir) else {
             return;
         };
-        for entry in entries.flatten() {
-            let Some(document) = entry.file_name().to_str().and_then(DocumentId::parse) else {
+        for entry in entries {
+            if !entry.is_dir {
+                continue;
+            }
+            let Some(document) = DocumentId::parse(&entry.name) else {
                 continue;
             };
             if self.pages.entries.contains_key(&document) {
                 continue;
             }
-            let dir = entry.path();
-            let Ok(found) = discover(&DiskFs, &dir) else {
+            let dir = workspace_dir.join(&entry.name);
+            let Ok(found) = discover(fs.as_ref(), &dir) else {
                 continue;
             };
             let mut kept: Vec<String> = found
@@ -981,7 +1400,7 @@ impl Workspace {
             let mut pending = Vec::new();
             for revision in &found.complete {
                 let Ok(updates) =
-                    std::fs::read(revision.dir.join(crate::store::revisions::UPDATES))
+                    fs.read_file(&revision.dir.join(crate::store::revisions::UPDATES))
                 else {
                     continue;
                 };
@@ -1005,6 +1424,16 @@ impl Workspace {
             );
             e.title = title;
             e.replica = replica;
+            if self.shared_in(workspace).is_some() {
+                // Legacy bytes carry no original publication basis. They
+                // remain visible and preserved, never adopted by a new grant.
+                e.shared = true;
+                e.phase = PagePhase::Failed {
+                    why: "ReadOnly".into(),
+                    opening: false,
+                };
+                doc.set_read_only(true);
+            }
             e.held = Some(doc);
             e.pending = pending;
             e.kept = kept;
@@ -1016,10 +1445,51 @@ impl Workspace {
 
     /// Pages whose writing the store does not hold yet, and why the last
     /// revision could not be written if it could not.
-    pub(crate) fn pages_owed(&self) -> (usize, Option<String>) {
-        let mut owed = 0;
+    pub(crate) fn pages_owed_ids(&self) -> (Vec<DocumentId>, Option<String>) {
+        let mut owed = Vec::new();
         let mut not_buffered = None;
         for (id, entry) in &self.pages.entries {
+            if entry.shared {
+                let Some(doc) = self.page_doc(*id) else {
+                    if entry.owes() {
+                        owed.push(*id);
+                    }
+                    continue;
+                };
+                let moved = doc.version() != entry.baseline;
+                if !moved && entry.phase == PagePhase::Empty {
+                    continue;
+                }
+                let session = self.doc_sessions.get(id).or(entry.session.as_ref());
+                let covered = session
+                    .and_then(StoreSession::pending_registration)
+                    .is_some_and(|registration| {
+                        self.page_coverage_is_current(*id, registration.branch_id, &doc.version())
+                    });
+                let unconfirmed = (!covered && session.is_none_or(|session| session.owes(doc)))
+                    || (!entry.owned_blobs.is_empty() && !entry.owned_blobs_covered)
+                    || !entry.kept.is_empty();
+                if unconfirmed
+                    && (covered
+                        || !self
+                            .doc_sessions
+                            .get(id)
+                            .is_some_and(|session| session.owes(doc)))
+                {
+                    owed.push(*id);
+                }
+                let covered = session.is_some_and(|session| session.buffered_covers(doc))
+                    || entry
+                        .written
+                        .as_ref()
+                        .is_some_and(|written| written.includes_vv(&doc.version()));
+                if unconfirmed && !covered && not_buffered.is_none() {
+                    not_buffered = entry.revision_failure.clone().or_else(|| {
+                        Some("Changes have not yet been saved on this computer".into())
+                    });
+                }
+                continue;
+            }
             let moved = self
                 .page_doc(*id)
                 .is_some_and(|doc| doc.version() != entry.baseline);
@@ -1028,13 +1498,23 @@ impl Workspace {
                 || !entry.pending.is_empty()
                 || !entry.kept.is_empty()
             {
-                owed += 1;
+                owed.push(*id);
             }
             if not_buffered.is_none() {
                 not_buffered = entry.revision_failure.clone();
             }
         }
         (owed, not_buffered)
+    }
+
+    pub(crate) fn pages_preserving(&self) -> bool {
+        self.pages.entries.values().any(|entry| {
+            entry.revision_write.is_some()
+                || entry
+                    .session
+                    .as_ref()
+                    .is_some_and(StoreSession::is_preserving)
+        })
     }
 
     /// Write every pending page's revision now, whatever the clock says.
@@ -1051,7 +1531,10 @@ impl Workspace {
             .entries
             .iter()
             .filter(|(id, entry)| {
-                self.writable_in(explore::store_workspace(entry.workspace))
+                (entry.shared || self.writable_in(explore::store_workspace(entry.workspace)))
+                    && (!entry.shared
+                        || self.doc_sessions.contains_key(id)
+                        || entry.session.is_some())
                     && entry.revision_write.is_none()
                     && self.page_doc(**id).is_some_and(|doc| {
                         doc.version() != entry.baseline
@@ -1070,14 +1553,30 @@ impl Workspace {
     /// Whether any page still has a request or unconfirmed writing — part of
     /// what keeps the store watchdog awake.
     pub(crate) fn pages_busy(&self) -> bool {
-        !self.pages.pending_purges.is_empty() || self.pages.entries.values().any(PageEntry::owes)
+        !self.pages.pending_purges.is_empty()
+            || self.pages.entries.values().any(|entry| {
+                entry.request.is_some()
+                    || entry.revision_write.is_some()
+                    || entry.revision_release.is_some()
+                    || entry.session.as_ref().is_some_and(|session| {
+                        !session.is_held()
+                            && (session.unacknowledged() > 0
+                                || (!entry.seed && !session.link_state().is_live()))
+                    })
+            })
     }
 
     /// A tab let go of `id`: when the registry still owes something for it,
     /// take the document and its room back rather than dropping them.
     /// Answers whether it did.
     pub(crate) fn take_page_back(&mut self, id: DocumentId) -> bool {
-        if !self.pages.is_pending(id) || self.active == Some(id) {
+        let session_owes = self.pages.entries.contains_key(&id)
+            && self
+                .doc_sessions
+                .get(&id)
+                .zip(self.page_doc(id))
+                .is_some_and(|(session, doc)| session.owes(doc) || session.is_preserving());
+        if (!self.pages.is_pending(id) && !session_owes) || self.active == Some(id) {
             return false;
         }
         let Some(entry) = self.pages.entries.get_mut(&id) else {
@@ -1098,7 +1597,12 @@ impl Workspace {
     pub(crate) fn detach_pages(&mut self) {
         let ids: Vec<DocumentId> = self.pages.entries.keys().copied().collect();
         for id in ids {
-            if !self.pages.is_pending(id) {
+            let session_owes = self
+                .doc_sessions
+                .get(&id)
+                .zip(self.page_doc(id))
+                .is_some_and(|(session, doc)| session.owes(doc) || session.is_preserving());
+            if !self.pages.is_pending(id) && !session_owes {
                 continue;
             }
             if self.active == Some(id) {

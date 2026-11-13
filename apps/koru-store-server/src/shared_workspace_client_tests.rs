@@ -27,6 +27,8 @@ use koru_workspace::Workspace;
 use koru_workspace::shared::{SharedState, adopt};
 use tower::ServiceExt;
 
+mod pending_memory;
+
 fn at() -> Timestamp {
     Timestamp::from_millis(1_770_000_000_000)
 }
@@ -133,6 +135,21 @@ struct Server {
     block_manifest: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "test-support")]
     manifest_blocked: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(feature = "test-support")]
+    observed: Arc<Mutex<RequestLog>>,
+    #[cfg(feature = "test-support")]
+    refuse_seed: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(feature = "test-support")]
+    lose_seed_reply: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(feature = "test-support")]
+    seed_committed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Default)]
+struct RequestLog {
+    paths: Vec<String>,
+    branches: BTreeSet<koru_store_core::local_pending::LocalPendingBranchId>,
+    seeds: Vec<Vec<u8>>,
 }
 
 impl Server {
@@ -143,6 +160,14 @@ impl Server {
         let manifest_gate = block_manifest.clone();
         let manifest_blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let entered_manifest_gate = manifest_blocked.clone();
+        let observed = Arc::new(Mutex::new(RequestLog::default()));
+        let request_log = observed.clone();
+        let refuse_seed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seed_refusal = refuse_seed.clone();
+        let lose_seed_reply = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seed_reply_gate = lose_seed_reply.clone();
+        let seed_committed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let committed = seed_committed.clone();
         let root = root.to_path_buf();
         let thread = std::thread::Builder::new()
             .name("shared-client-test-store".into())
@@ -186,26 +211,114 @@ impl Server {
                     });
                     let gateway = tokio::spawn(rendezvous.serve(policy));
                     ready_tx.send(()).unwrap();
-                    let router = koru_store_api::router(state).layer(axum::middleware::from_fn(
-                        move |request: axum::extract::Request, next: axum::middleware::Next| {
-                            let gate = manifest_gate.clone();
-                            let entered = entered_manifest_gate.clone();
-                            async move {
-                                if gate.load(std::sync::atomic::Ordering::SeqCst)
-                                    && request.uri().path().ends_with("/manifest")
-                                {
-                                    entered.store(true, std::sync::atomic::Ordering::SeqCst);
-                                    while gate.load(std::sync::atomic::Ordering::SeqCst) {
-                                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    // Rewrite before the inner real Store router selects its
+                    // route; a layer on that router would run after routing.
+                    let router = axum::Router::new()
+                        .fallback_service(koru_store_api::router(state))
+                        .layer(axum::middleware::from_fn(
+                            move |mut request: axum::extract::Request,
+                                  next: axum::middleware::Next| {
+                                let gate = manifest_gate.clone();
+                                let entered = entered_manifest_gate.clone();
+                                let log = request_log.clone();
+                                let refuse = seed_refusal.clone();
+                                let lose_reply = seed_reply_gate.clone();
+                                let committed = committed.clone();
+                                async move {
+                                    log.lock()
+                                        .unwrap()
+                                        .paths
+                                        .push(request.uri().path().to_owned());
+                                    let seed = request
+                                        .uri()
+                                        .path()
+                                        .starts_with("/v2/internal/workspaces/")
+                                        && request.uri().path().ends_with("/documents/seeded");
+                                    let probe =
+                                        request.uri().path().ends_with("/local-pending/probe");
+                                    if probe || seed {
+                                        let (parts, body) = request.into_parts();
+                                        let bytes = axum::body::to_bytes(body, 64 * 1024 * 1024)
+                                            .await
+                                            .unwrap();
+                                        if probe {
+                                            let probe: koru_api_client::LocalPendingProbeRequest =
+                                                serde_json::from_slice(&bytes).unwrap();
+                                            log.lock().unwrap().branches.extend(
+                                                probe
+                                                    .branches
+                                                    .into_iter()
+                                                    .map(|branch| branch.branch_id),
+                                            );
+                                        } else {
+                                            log.lock().unwrap().seeds.push(bytes.to_vec());
+                                        }
+                                        request = axum::extract::Request::from_parts(
+                                            parts,
+                                            axum::body::Body::from(bytes),
+                                        );
                                     }
-                                    return axum::response::IntoResponse::into_response(
-                                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                                    );
+                                    if seed && refuse.load(std::sync::atomic::Ordering::SeqCst) {
+                                        return axum::response::IntoResponse::into_response(
+                                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                        );
+                                    }
+                                    // The fixture emulates gateway rendezvous over
+                                    // the real Store router. Negotiate its actual
+                                    // Q48 handlers without advertising production
+                                    // readiness before the combined proof passes.
+                                    let status_alias = request.uri().path() == "/v1/store/status";
+                                    if status_alias {
+                                        *request.uri_mut() = "/v1/status".parse().unwrap();
+                                    }
+                                    if gate.load(std::sync::atomic::Ordering::SeqCst)
+                                        && (request.uri().path().ends_with("/manifest")
+                                            || request
+                                                .uri()
+                                                .path()
+                                                .ends_with("/local-pending/probe"))
+                                    {
+                                        entered.store(true, std::sync::atomic::Ordering::SeqCst);
+                                        while gate.load(std::sync::atomic::Ordering::SeqCst) {
+                                            tokio::time::sleep(Duration::from_millis(10)).await;
+                                        }
+                                        return axum::response::IntoResponse::into_response(
+                                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                        );
+                                    }
+                                    let response = next.run(request).await;
+                                    if seed
+                                        && response.status().is_success()
+                                        && lose_reply.load(std::sync::atomic::Ordering::SeqCst)
+                                    {
+                                        committed.store(true, std::sync::atomic::Ordering::SeqCst);
+                                        // The real handler has committed. Keep its reply out
+                                        // of the client until the original Workspace drops.
+                                        while lose_reply.load(std::sync::atomic::Ordering::SeqCst) {
+                                            tokio::time::sleep(Duration::from_millis(5)).await;
+                                        }
+                                        return axum::response::IntoResponse::into_response(
+                                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                        );
+                                    }
+                                    if status_alias && response.status().is_success() {
+                                        let bytes =
+                                            axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                                                .await
+                                                .unwrap();
+                                        let mut status: koru_store_wire::Status =
+                                            serde_json::from_slice(&bytes).unwrap();
+                                        status.capabilities.push(
+                                            koru_store_core::local_pending::CAPABILITY.into(),
+                                        );
+                                        return axum::response::IntoResponse::into_response(
+                                            axum::Json(status),
+                                        );
+                                    }
+                                    response
                                 }
-                                next.run(request).await
-                            }
-                        },
-                    ));
+                            },
+                        ));
                     let served = axum::serve(listener, router);
                     tokio::select! {
                         _ = served => {}
@@ -226,6 +339,14 @@ impl Server {
             block_manifest,
             #[cfg(feature = "test-support")]
             manifest_blocked,
+            #[cfg(feature = "test-support")]
+            observed,
+            #[cfg(feature = "test-support")]
+            refuse_seed,
+            #[cfg(feature = "test-support")]
+            lose_seed_reply,
+            #[cfg(feature = "test-support")]
+            seed_committed,
         }
     }
 }
@@ -242,6 +363,7 @@ impl Drop for Server {
 }
 
 struct Fixture {
+    pending_memory: Arc<Mutex<pending_memory::Memory>>,
     dir: tempfile::TempDir,
     server: Option<Server>,
     state: Arc<AppState>,
@@ -328,6 +450,7 @@ impl Fixture {
         Self::install_ports(&state, &derived);
         let server = Server::start(state.clone(), &dir.path().join("root"));
         Self {
+            pending_memory: Arc::new(Mutex::new(pending_memory::Memory::default())),
             dir,
             server: Some(server),
             state,
@@ -408,8 +531,24 @@ impl Fixture {
 
     /// A window's workspace, opened the way the app opens one.
     fn open(&self, workspace: WorkspaceId) -> std::result::Result<Workspace, Error> {
+        self.open_with_pending_storage(workspace, false)
+    }
+
+    #[cfg(feature = "test-support")]
+    fn open_native(&self, workspace: WorkspaceId) -> std::result::Result<Workspace, Error> {
+        self.open_with_pending_storage(workspace, true)
+    }
+
+    fn open_with_pending_storage(
+        &self,
+        workspace: WorkspaceId,
+        native: bool,
+    ) -> std::result::Result<Workspace, Error> {
         let mut window =
             Workspace::new(WorkspaceDoc::create(koru_core::WorkspaceId::new(), "").unwrap());
+        if !native {
+            window.set_revision_fs_factory(pending_memory::factory(self.pending_memory.clone()))?;
+        }
         window.open_from_store(
             koru_channel::segment(),
             Some(&self.root()),
@@ -539,6 +678,29 @@ impl Fixture {
             .unwrap();
         *self.members.1.lock().unwrap() = acting;
         version
+    }
+
+    fn store_system(&self) -> Option<(DocumentId, koru_core::system::SystemDoc)> {
+        let id = self
+            .store_manifest(self.shared)
+            .entries()
+            .into_iter()
+            .find(|entry| entry.kind == koru_core::explore::KIND_SYSTEM)?
+            .id;
+        let acting = self.members.1.lock().unwrap().take();
+        let bytes = self
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(self.shared, id)
+            .unwrap();
+        *self.members.1.lock().unwrap() = acting;
+        Some((
+            id,
+            koru_core::system::SystemDoc::from_snapshot(&bytes).unwrap(),
+        ))
     }
 
     fn manifest_id(&self, workspace: WorkspaceId) -> DocumentId {
@@ -1140,6 +1302,10 @@ fn the_sharing_identity_comes_only_from_the_stores_statement() {
     let client = f.client();
     let reference = client.manifest_ref(f.shared).unwrap();
     let stated = reference.sharing.clone().expect("the Owner is told");
+    assert!(
+        stated.publication_basis.is_some(),
+        "a writable Owner receives the original publication basis"
+    );
     assert_eq!(
         stated,
         SharedStanding {
@@ -1534,6 +1700,12 @@ fn seed_shared_page(f: &Fixture) {
         .ws
         .insert(Parent::Node(root), Node::paragraph("for everyone").unwrap())
         .unwrap();
+    // Registration may still be pending while the socket batch queue is empty.
+    // Establish accepted content before changing the fixture's authority.
+    assert!(
+        reaches_store(f, &mut owner, f.shared, f.page, "for everyone"),
+        "the Owner's initial content never reached Store"
+    );
     settle(&mut owner);
     drop(owner);
     assert_no_outbox(&f.root(), f.shared);
@@ -1745,7 +1917,10 @@ fn a_viewer_cannot_change_the_workspace_system_document() {
     assert!(made.is_some());
     wait_for("the owner's list to settle", || {
         owner.tick();
-        owner.owed() == 0 && owner.lists_snapshot().len() == 1
+        owner.owed() == 0
+            && owner.lists_snapshot().len() == 1
+            && f.store_system()
+                .is_some_and(|(_, doc)| doc.lists().iter().any(|list| list.name == "Owner list"))
     });
     drop(owner);
     assert_no_outbox(&f.root(), f.shared);
@@ -1776,7 +1951,883 @@ fn a_viewer_cannot_change_the_workspace_system_document() {
     assert_no_outbox(&f.root(), f.shared);
 }
 
+// ------------------------------------------------- retained startup coverage
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "native isolated retained-artifact startup coverage proof"]
+fn an_already_covered_native_branch_is_observed_without_registration_or_redelivery() {
+    use koru_store_core::local_pending::{
+        LocalPendingBranchId, LocalPendingRegistration, LocalPendingResourceKind,
+    };
+    use koru_workspace::store::revisions::{self, shared};
+    let f = Fixture::new();
+    seed_shared_page(&f);
+    let bytes = f.client().snapshot(f.shared, f.page).unwrap();
+    let doc = loro::LoroDoc::new();
+    doc.import(&bytes).unwrap();
+    let basis = f
+        .client()
+        .manifest_ref(f.shared)
+        .unwrap()
+        .sharing
+        .unwrap()
+        .publication_basis
+        .unwrap();
+    let branch = LocalPendingBranchId::new();
+    let record = shared::Record {
+        format: shared::FORMAT,
+        workspace: f.shared,
+        registration: LocalPendingRegistration {
+            branch_id: branch,
+            document: f.page,
+            kind: LocalPendingResourceKind::Content,
+            basis: Some(basis),
+            observed_held: false,
+        },
+        version: doc.oplog_vv().encode(),
+        blobs: Vec::new(),
+        page: None,
+    };
+    let directory = shared::document_dir(Some(&f.root()), f.shared, f.page)
+        .unwrap()
+        .join(branch.to_storage());
+    let name = revisions::RevisionName {
+        replica: doc.peer_id(),
+        rev: 1,
+    };
+    record
+        .writer(
+            &directory,
+            name,
+            "coverage-proof",
+            bytes.clone(),
+            Vec::new(),
+        )
+        .run(&mut revisions::DiskFs)
+        .unwrap();
+    let record_bytes = std::fs::read(directory.join(name.record_name())).unwrap();
+    let log = &f.server.as_ref().unwrap().observed;
+    log.lock().unwrap().paths.clear();
+    let mut window = f.open_native(f.shared).unwrap();
+    let path = format!(
+        "/v1/workspaces/{}/snapshot/{}",
+        f.shared.to_storage(),
+        f.page.to_storage()
+    );
+    wait_for(
+        "the retained branch's read-only coverage observation to finish",
+        || {
+            window.tick();
+            log.lock().unwrap().paths.contains(&path) && window.next_due().is_none()
+        },
+    );
+    assert_eq!(window.unconfirmed().documents, 0);
+    assert!(
+        !log.lock().unwrap().branches.contains(&branch),
+        "covered work was registered instead of observed read-only"
+    );
+    assert_eq!(
+        std::fs::read(directory.join(name.record_name())).unwrap(),
+        record_bytes
+    );
+    assert_eq!(
+        std::fs::read(directory.join(name.dir_name()).join(revisions::UPDATES)).unwrap(),
+        bytes
+    );
+}
+
 // ------------------------------------------------- lenient reading (D)
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "native isolated held Manifest rename, restore and reopen proof"]
+fn a_native_manifest_retains_a_refused_rename_without_replaying_it_on_reopen() {
+    use koru_workspace::store::revisions::{self, shared};
+    let f = Fixture::new();
+    seed_shared_page(&f);
+    let (editor, grant) = f.member(Role::Editor);
+    f.act_as(editor);
+    let mut window = f.open_native(f.shared).unwrap();
+    window
+        .rename_document(koru(f.page), "accepted manifest name")
+        .unwrap();
+    wait_for("the accepted manifest baseline", || {
+        window.tick();
+        f.client()
+            .documents(f.shared)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.id == f.page && entry.title == "accepted manifest name")
+    });
+    let removed = remove_editor(&f, editor, grant);
+    window
+        .rename_document(koru(f.page), "refused manifest name")
+        .unwrap();
+    window.save();
+    wait_for("durable held manifest source", || {
+        window.tick();
+        window.save();
+        matches!(window.shared().unwrap().state, SharedState::Refused { .. })
+            && !window.is_preserving()
+            && window.unconfirmed().not_buffered.is_none()
+    });
+    let manifest = f.manifest_id(f.shared);
+    let directory = shared::document_dir(Some(&f.root()), f.shared, manifest).unwrap();
+    let mut held = false;
+    for branch in std::fs::read_dir(&directory).unwrap() {
+        let path = branch.unwrap().path();
+        if !path.is_dir() {
+            continue;
+        }
+        for source in revisions::discover_records::<shared::Record>(&revisions::DiskFs, &path)
+            .unwrap()
+            .complete
+        {
+            if !source.record.registration.observed_held {
+                continue;
+            }
+            assert_eq!(
+                source.record.registration.kind,
+                koru_store_core::local_pending::LocalPendingResourceKind::Manifest
+            );
+            let bytes = std::fs::read(source.dir.join(revisions::UPDATES)).unwrap();
+            held |= Manifest::from_snapshot(&bytes)
+                .unwrap()
+                .entries()
+                .iter()
+                .any(|entry| entry.id == f.page && entry.title == "refused manifest name");
+        }
+    }
+    assert!(
+        held,
+        "the refused manifest revision was not retained exactly"
+    );
+    let originals = native_pending_files(&directory);
+    regrant_editor(&f, editor, grant, removed);
+    wait_for("accepted manifest restore before new writes", || {
+        window.tick();
+        window.may_write()
+            && window
+                .entries()
+                .iter()
+                .any(|entry| entry.id == koru(f.page) && entry.title == "accepted manifest name")
+    });
+    assert!(
+        !window
+            .entries()
+            .iter()
+            .any(|entry| entry.title == "refused manifest name")
+    );
+    window
+        .rename_document(koru(f.page), "authorized manifest name")
+        .unwrap();
+    wait_for("the new manifest write to reach Store", || {
+        window.tick();
+        f.client()
+            .documents(f.shared)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.id == f.page && entry.title == "authorized manifest name")
+    });
+    drop(window);
+    let mut reopened = f.open_native(f.shared).unwrap();
+    wait_for("reopened manifest retained-branch observations", || {
+        reopened.tick();
+        !reopened.is_preserving() && reopened.next_due().is_none()
+    });
+    assert!(
+        reopened
+            .entries()
+            .iter()
+            .any(|entry| entry.id == koru(f.page) && entry.title == "authorized manifest name")
+    );
+    assert!(
+        !f.store_manifest(f.shared)
+            .entries()
+            .iter()
+            .any(|entry| entry.title == "refused manifest name")
+    );
+    for (path, bytes) in originals {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn native_pending_files(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(native_pending_files(&path));
+        } else if !path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with(".part")
+        {
+            files.push((path.clone(), std::fs::read(path).unwrap()));
+        }
+    }
+    files
+}
+
+#[cfg(feature = "test-support")]
+fn remove_editor(f: &Fixture, editor: ProfileId, grant: FactId) -> FactId {
+    let fact = f.sign(
+        &[grant],
+        Action::Remove {
+            target: editor,
+            expected: Expected {
+                generation: Generation::Granted(grant),
+                predecessor: Some(grant),
+            },
+        },
+    );
+    let id = fact.id().unwrap();
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .apply_governance_fact(&fact, f.keys.as_ref(), at())
+        .unwrap();
+    id
+}
+
+#[cfg(feature = "test-support")]
+fn regrant_editor(f: &Fixture, editor: ProfileId, grant: FactId, removed: FactId) {
+    let fact = f.sign(
+        &[removed],
+        Action::Grant {
+            target: editor,
+            expected: Some(Expected {
+                generation: Generation::Granted(grant),
+                predecessor: Some(removed),
+            }),
+            role: Role::Editor,
+            pin: Some(reference(editor, [2; 16]).id().unwrap()),
+        },
+    );
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .apply_governance_grant(&fact, &reference(editor, [2; 16]), f.keys.as_ref(), at())
+        .unwrap();
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "native isolated page seed S1 retry, S2 recovery and refused reopen proof"]
+fn a_native_page_retries_exact_s1_after_s2_and_keeps_refused_work_out_of_reopen() {
+    use koru_workspace::pages::PagePhase;
+    use koru_workspace::store::revisions::{self, shared};
+    let f = Fixture::new();
+    let mut owner = f.open_native(f.shared).unwrap();
+    let list = owner.create_list("first page title", None).unwrap();
+    wait_for("accepted page list", || {
+        owner.tick();
+        f.store_system()
+            .is_some_and(|(_, doc)| doc.lists().iter().any(|row| row.id == list))
+    });
+    drop(owner);
+    let (editor, grant) = f.member(Role::Editor);
+    f.act_as(editor);
+    let mut window = f.open_native(f.shared).unwrap();
+    let page = koru_core::ids::PageKey::List(list);
+    let mut state = None;
+    wait_for("the Editor's pre-edit page owner", || {
+        window.tick();
+        state = window.ensure_page(page);
+        state.is_some()
+    });
+    let document = state.unwrap().document;
+    let stored = koru_store_core::DocumentId::from_uuid(document.as_uuid());
+    let server = f.server.as_ref().unwrap();
+    server.observed.lock().unwrap().seeds.clear();
+    server
+        .refuse_seed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    window.open_document(document).unwrap();
+    window
+        .ws
+        .set_text(
+            koru_core::schema::genesis_seed_id(document),
+            "first S1 page text",
+        )
+        .unwrap();
+    window.save();
+    wait_for(
+        "the first HTTP seed attempt to fail after durable S1 selection",
+        || {
+            window.tick();
+            !server.observed.lock().unwrap().seeds.is_empty()
+                && window
+                    .ensure_page(page)
+                    .is_some_and(|state| matches!(state.phase, PagePhase::Failed { .. }))
+        },
+    );
+    let first = server.observed.lock().unwrap().seeds[0].clone();
+    let request: koru_store_wire::SeedDocumentWithCandidateRequest =
+        serde_json::from_slice(&first).unwrap();
+    assert_eq!(request.candidate, stored);
+    assert_eq!(
+        request
+            .publication
+            .as_ref()
+            .unwrap()
+            .basis
+            .membership
+            .generation,
+        Generation::Granted(grant)
+    );
+    window
+        .ws
+        .set_text(
+            koru_core::schema::genesis_seed_id(document),
+            "second S2 page text",
+        )
+        .unwrap();
+    assert!(window.rename_list(list, "renamed after S1"));
+    window.save();
+    let directory = shared::document_dir(Some(&f.root()), f.shared, stored).unwrap();
+    wait_for("a distinct durable S2 page capture", || {
+        window.tick();
+        window.save();
+        if window.is_preserving() {
+            return false;
+        }
+        let Ok(branches) = std::fs::read_dir(&directory) else {
+            return false;
+        };
+        branches
+            .filter_map(|branch| branch.ok())
+            .filter(|entry| entry.path().is_dir())
+            .any(|branch| {
+                revisions::discover_records::<shared::Record>(&revisions::DiskFs, &branch.path())
+                    .unwrap()
+                    .complete
+                    .len()
+                    >= 2
+            })
+    });
+    let mut originals = native_pending_files(&directory);
+    assert!(!originals.is_empty());
+    drop(window);
+    server
+        .refuse_seed
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    server
+        .lose_seed_reply
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut uncertain = f.open_native(f.shared).unwrap();
+    wait_for(
+        "the exact S1 retry to commit before its reply is delivered",
+        || {
+            uncertain.tick();
+            server
+                .seed_committed
+                .load(std::sync::atomic::Ordering::SeqCst)
+                && f.client()
+                    .snapshot(f.shared, stored)
+                    .ok()
+                    .and_then(|bytes| WorkspaceDoc::from_snapshot(&bytes).ok())
+                    .is_some_and(|doc| texts(&doc).iter().any(|text| text == "first S1 page text"))
+        },
+    );
+    let creation_attempts = server.observed.lock().unwrap().seeds.len();
+    drop(uncertain);
+    server
+        .lose_seed_reply
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut window = f.open_native(f.shared).unwrap();
+    wait_for(
+        "original branch S1 seed and later S2 delivery after reopen",
+        || {
+            window.tick();
+            f.client()
+                .snapshot(f.shared, stored)
+                .ok()
+                .and_then(|bytes| WorkspaceDoc::from_snapshot(&bytes).ok())
+                .is_some_and(|doc| texts(&doc).iter().any(|text| text == "second S2 page text"))
+        },
+    );
+    let retries = server.observed.lock().unwrap().seeds.clone();
+    assert_eq!(
+        retries.len(),
+        creation_attempts,
+        "a listed candidate was reseeded instead of reconnecting its original branch"
+    );
+    assert!(
+        retries.len() >= 2,
+        "the restarted queue never retried the original raw request"
+    );
+    for retry in retries {
+        assert_eq!(
+            retry, first,
+            "S2 or the renamed list replaced the immutable S1 request"
+        );
+    }
+    wait_for("listed page attachment to its independent owner", || {
+        window.tick();
+        window
+            .ensure_page(page)
+            .is_some_and(|state| state.phase == PagePhase::Ready)
+    });
+    window.open_document(document).unwrap();
+    let removed = remove_editor(&f, editor, grant);
+    window
+        .ws
+        .set_text(
+            koru_core::schema::genesis_seed_id(document),
+            "refused page work",
+        )
+        .unwrap();
+    window.save();
+    wait_for("durable refused page source", || {
+        window.tick();
+        window.save();
+        matches!(window.shared().unwrap().state, SharedState::Refused { .. })
+            && !window.is_preserving()
+            && window.unconfirmed().not_buffered.is_none()
+    });
+    let mut saw_refused = false;
+    for branch in std::fs::read_dir(&directory).unwrap() {
+        let branch = branch.unwrap().path();
+        if !branch.is_dir() {
+            continue;
+        }
+        for source in revisions::discover_records::<shared::Record>(&revisions::DiskFs, &branch)
+            .unwrap()
+            .complete
+        {
+            if !source.record.registration.observed_held {
+                continue;
+            }
+            let bytes = std::fs::read(source.dir.join(revisions::UPDATES)).unwrap();
+            if texts(&WorkspaceDoc::from_snapshot(&bytes).unwrap())
+                .iter()
+                .any(|text| text == "refused page work")
+            {
+                saw_refused = true;
+            }
+        }
+    }
+    assert!(saw_refused, "no exact held page source was retained");
+    originals.extend(native_pending_files(&directory));
+    regrant_editor(&f, editor, grant, removed);
+    wait_for("accepted page restore after regrant", || {
+        window.tick();
+        window.may_edit(document)
+            && texts(&window.ws)
+                .iter()
+                .any(|text| text == "second S2 page text")
+    });
+    assert!(
+        !texts(&window.ws)
+            .iter()
+            .any(|text| text == "refused page work")
+    );
+    window
+        .ws
+        .set_text(
+            koru_core::schema::genesis_seed_id(document),
+            "authorized page after regrant",
+        )
+        .unwrap();
+    assert!(reaches_store(
+        &f,
+        &mut window,
+        f.shared,
+        stored,
+        "authorized page after regrant"
+    ));
+    drop(window);
+    let mut reopened = f.open_native(f.shared).unwrap();
+    reopened.open_document(document).unwrap();
+    wait_for("reopened page retained-branch observations", || {
+        reopened.tick();
+        !reopened.is_preserving() && reopened.next_due().is_none()
+    });
+    assert!(
+        !texts(&reopened.ws)
+            .iter()
+            .any(|text| text == "refused page work")
+    );
+    let accepted =
+        WorkspaceDoc::from_snapshot(&f.client().snapshot(f.shared, stored).unwrap()).unwrap();
+    assert!(
+        !texts(&accepted)
+            .iter()
+            .any(|text| text == "refused page work")
+    );
+    for (path, bytes) in originals {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "native isolated unavailable shared blob read and safe retention proof"]
+fn native_unavailable_shared_blob_reads_preserve_owned_copies_without_refusal_or_upload() {
+    use koru_store_core::local_pending::{
+        LocalPendingBranchId, LocalPendingRegistration, LocalPendingResourceKind,
+    };
+    use koru_workspace::store::revisions::{self, shared};
+    let f = Fixture::new();
+    seed_shared_page(&f);
+    let bytes = f.client().snapshot(f.shared, f.page).unwrap();
+    let doc = loro::LoroDoc::new();
+    doc.import(&bytes).unwrap();
+    let basis = f
+        .client()
+        .manifest_ref(f.shared)
+        .unwrap()
+        .sharing
+        .unwrap()
+        .publication_basis
+        .unwrap();
+    let branch = LocalPendingBranchId::new();
+    let copy = b"exact original owned-copy bytes".to_vec();
+    // These arbitrary bytes are not a sealed attachment of the source page.
+    // A private copy grants no shared-resource access; the legacy shared blob
+    // read API remains deliberately closed in this prerequisite.
+    f.client()
+        .put_blob(f.private, copy.clone(), "application/octet-stream", None)
+        .unwrap();
+    let record = shared::Record {
+        format: shared::FORMAT,
+        workspace: f.shared,
+        registration: LocalPendingRegistration {
+            branch_id: branch,
+            document: f.page,
+            kind: LocalPendingResourceKind::Content,
+            basis: Some(basis),
+            observed_held: false,
+        },
+        version: doc.oplog_vv().encode(),
+        blobs: vec!["owned-copy".into()],
+        page: None,
+    };
+    let directory = shared::document_dir(Some(&f.root()), f.shared, f.page)
+        .unwrap()
+        .join(branch.to_storage());
+    let name = revisions::RevisionName {
+        replica: doc.peer_id(),
+        rev: 1,
+    };
+    record
+        .writer(
+            &directory,
+            name,
+            "owned-copy-proof",
+            bytes.clone(),
+            vec![("owned-copy".into(), copy.clone())],
+        )
+        .run(&mut revisions::DiskFs)
+        .unwrap();
+    let record_path = directory.join(name.record_name());
+    let record_bytes = std::fs::read(&record_path).unwrap();
+    let mut window = f.open_native(f.shared).unwrap();
+    wait_for("unconfirmed original workspace blob coverage", || {
+        window.tick();
+        window
+            .store_trouble()
+            .is_some_and(|trouble| trouble.message.contains("retained blob owned-copy"))
+            && !window.unconfirmed().document_list
+    });
+    assert_eq!(window.unconfirmed().documents, 1);
+    eprintln!(
+        "Q48-OWNED not_buffered={:?} trouble={:?}",
+        window.unconfirmed().not_buffered,
+        window.store_trouble().map(|trouble| trouble.message)
+    );
+    assert!(window.unconfirmed().not_buffered.is_none());
+    assert!(
+        !f.server
+            .as_ref()
+            .unwrap()
+            .observed
+            .lock()
+            .unwrap()
+            .branches
+            .contains(&branch)
+    );
+    assert!(
+        !shared::Record::decode(&std::fs::read(&record_path).unwrap())
+            .unwrap()
+            .registration
+            .observed_held,
+        "missing coverage is not membership denial"
+    );
+    assert!(
+        window
+            .store_trouble()
+            .unwrap()
+            .message
+            .contains("shared_workspace_unsupported: blobs")
+    );
+    drop(window);
+    let mut reopened = f.open_native(f.shared).unwrap();
+    wait_for(
+        "safe unavailable coverage after reopen and initial Manifest acknowledgement",
+        || {
+            reopened.tick();
+            !reopened.unconfirmed().document_list
+                && reopened.store_trouble().is_some_and(|trouble| {
+                    trouble
+                        .message
+                        .contains("shared_workspace_unsupported: blobs")
+                })
+        },
+    );
+    assert_eq!(reopened.unconfirmed().documents, 1);
+    assert!(reopened.unconfirmed().not_buffered.is_none());
+    let upload = format!("/v1/workspaces/{}/blobs", f.shared.to_storage());
+    assert!(
+        !f.server
+            .as_ref()
+            .unwrap()
+            .observed
+            .lock()
+            .unwrap()
+            .paths
+            .contains(&upload),
+        "recovery tried an implicit blob upload"
+    );
+    assert!(
+        !f.server
+            .as_ref()
+            .unwrap()
+            .observed
+            .lock()
+            .unwrap()
+            .branches
+            .contains(&branch)
+    );
+    assert_eq!(std::fs::read(&record_path).unwrap(), record_bytes);
+    assert_eq!(
+        std::fs::read(directory.join(name.dir_name()).join(revisions::UPDATES)).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        std::fs::read(directory.join(name.dir_name()).join("owned-copy.blob")).unwrap(),
+        copy
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "isolated native System branch preservation and reopen proof"]
+fn a_native_system_branch_is_preserved_after_refusal_without_rebasing_on_regrant() {
+    let f = Fixture::new();
+    let mut owner = f.open_native(f.shared).unwrap();
+    assert!(owner.create_list("accepted list", None).is_some());
+    wait_for("the original System candidate seed to reach Store", || {
+        owner.tick();
+        f.store_system()
+            .is_some_and(|(_, doc)| doc.lists().iter().any(|list| list.name == "accepted list"))
+    });
+    let system_id = f.store_system().unwrap().0;
+    let mut accepted_import = koru_workspace::system::ImportSystemSession::open_with_recovery(
+        koru_channel::segment(),
+        Some(&f.root()),
+        f.shared,
+        owner.import_recovery(),
+    )
+    .unwrap();
+    let mut imported =
+        koru_core::system::SystemDoc::from_snapshot(&accepted_import.snapshot().unwrap().unwrap())
+            .unwrap();
+    imported.create_tag("accepted import", None, 1).unwrap();
+    accepted_import
+        .publish_staged(&imported.export_snapshot().unwrap(), false)
+        .expect("shared import success requires actual accepted VV");
+    assert!(
+        f.store_system()
+            .unwrap()
+            .1
+            .tags()
+            .iter()
+            .any(|tag| tag.name == "accepted import")
+    );
+    drop(accepted_import);
+    drop(owner);
+    let (editor, grant) = f.member(Role::Editor);
+    f.act_as(editor);
+    let mut window = f.open_native(f.shared).unwrap();
+    wait_for("the Editor's accepted System replica", || {
+        window.tick();
+        window
+            .lists_snapshot()
+            .iter()
+            .any(|list| list.name == "accepted list")
+    });
+    let mut refused_import = koru_workspace::system::ImportSystemSession::open_with_recovery(
+        koru_channel::segment(),
+        Some(&f.root()),
+        f.shared,
+        window.import_recovery(),
+    )
+    .unwrap();
+    let mut staged_import =
+        koru_core::system::SystemDoc::from_snapshot(&refused_import.snapshot().unwrap().unwrap())
+            .unwrap();
+    staged_import.create_tag("refused import", None, 2).unwrap();
+    let removal = f.sign(
+        &[grant],
+        Action::Remove {
+            target: editor,
+            expected: Expected {
+                generation: Generation::Granted(grant),
+                predecessor: Some(grant),
+            },
+        },
+    );
+    let removed = removal.id().unwrap();
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .apply_governance_fact(&removal, f.keys.as_ref(), at())
+        .unwrap();
+    let refusal = refused_import
+        .publish_staged(&staged_import.export_snapshot().unwrap(), false)
+        .unwrap_err();
+    assert!(refusal.contains("retained on this computer"), "{refusal}");
+    drop(refused_import);
+    assert!(window.create_tag("refused System work").is_some());
+    window.save();
+    wait_for("durable refused System work", || {
+        window.tick();
+        window.save();
+        matches!(window.shared().unwrap().state, SharedState::Refused { .. })
+            && !window.is_preserving()
+            && window.unconfirmed().not_buffered.is_none()
+    });
+    let directory = koru_workspace::store::revisions::shared::document_dir(
+        Some(&f.root()),
+        f.shared,
+        system_id,
+    )
+    .unwrap();
+    let mut originals = Vec::new();
+    let mut retained_import = false;
+    for branch in std::fs::read_dir(&directory).unwrap() {
+        let path = branch.unwrap().path();
+        if !path.is_dir() {
+            continue;
+        }
+        let found = koru_workspace::store::revisions::discover_records::<
+            koru_workspace::store::revisions::shared::Record,
+        >(&koru_workspace::store::revisions::DiskFs, &path)
+        .unwrap();
+        for revision in found.complete {
+            if !revision.record.registration.observed_held {
+                continue;
+            }
+            let payload = revision.dir.join(koru_workspace::store::revisions::UPDATES);
+            let bytes = std::fs::read(&payload).unwrap();
+            let doc = koru_core::system::SystemDoc::from_snapshot(&bytes).unwrap();
+            retained_import |= doc.tags().iter().any(|tag| tag.name == "refused import");
+            if doc
+                .tags()
+                .iter()
+                .any(|tag| tag.name == "refused System work" || tag.name == "refused import")
+            {
+                assert_eq!(
+                    revision
+                        .record
+                        .registration
+                        .basis
+                        .as_ref()
+                        .unwrap()
+                        .membership
+                        .generation,
+                    Generation::Granted(grant)
+                );
+                originals.push((
+                    revision.record_path.clone(),
+                    std::fs::read(&revision.record_path).unwrap(),
+                ));
+                originals.push((payload, bytes));
+            }
+        }
+    }
+    assert!(
+        !originals.is_empty(),
+        "the exact refused System source was not retained"
+    );
+    assert!(
+        retained_import,
+        "the refused import has no exact retained original source"
+    );
+    let regrant = f.sign(
+        &[removed],
+        Action::Grant {
+            target: editor,
+            expected: Some(Expected {
+                generation: Generation::Granted(grant),
+                predecessor: Some(removed),
+            }),
+            role: Role::Editor,
+            pin: Some(reference(editor, [2; 16]).id().unwrap()),
+        },
+    );
+    f.state
+        .store
+        .lock()
+        .unwrap()
+        .apply_governance_grant(&regrant, &reference(editor, [2; 16]), f.keys.as_ref(), at())
+        .unwrap();
+    wait_for("a fresh accepted System replica after regrant", || {
+        window.tick();
+        window.shared().unwrap().state == SharedState::Writable
+            && window
+                .lists_snapshot()
+                .iter()
+                .any(|list| list.name == "accepted list")
+            && !window
+                .tags_snapshot()
+                .iter()
+                .any(|tag| tag.name == "refused System work")
+    });
+    assert!(window.create_tag("accepted after regrant").is_some());
+    wait_for("the new authorized System edit", || {
+        window.tick();
+        f.store_system().is_some_and(|(_, doc)| {
+            doc.tags()
+                .iter()
+                .any(|tag| tag.name == "accepted after regrant")
+        })
+    });
+    drop(window);
+    let mut reopened = f.open_native(f.shared).unwrap();
+    wait_for("the reopened accepted System document", || {
+        reopened.tick();
+        reopened
+            .tags_snapshot()
+            .iter()
+            .any(|tag| tag.name == "accepted after regrant")
+    });
+    assert!(
+        !reopened
+            .tags_snapshot()
+            .iter()
+            .any(|tag| tag.name == "refused System work" || tag.name == "refused import")
+    );
+    assert!(
+        !f.store_system()
+            .unwrap()
+            .1
+            .tags()
+            .iter()
+            .any(|tag| tag.name == "refused System work" || tag.name == "refused import")
+    );
+    for (path, bytes) in originals {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+}
 
 /// A newer Store stating a role or a statement this build cannot read does
 /// not make the manifest answer unreadable: the workspace reads as shared
@@ -2330,16 +3381,47 @@ fn a_restored_copy_is_complete_and_keeps_following_the_document() {
     assert!(!shown.iter().any(|r| r == "after demotion"));
 }
 
-/// Work typed after the Store removed this member is discarded, not sent,
-/// when standing returns in the same open: the replica is put back to the
-/// Store's copy before it writes again.
+/// The accepted replica replaces work typed after removal without sending it;
+/// the native variant separately verifies that the refused branch is retained.
+/// When standing returns in the same open, the replica uses Store's accepted
+/// copy before it writes again.
 #[test]
 fn work_typed_after_removal_is_discarded_when_standing_returns() {
+    discarded_work_stays_discarded(false);
+}
+
+/// Explicit disk lane: preserve a real pre-refusal outbox across a restore
+/// and reopen. Ordinary test invocations do not add this native fixture.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "native disk-backed refusal/reopen proof"]
+fn buffered_work_refused_after_removal_does_not_replay_after_restoration_and_reopen() {
+    discarded_work_stays_discarded(true);
+}
+
+fn discarded_work_stays_discarded(buffer_before_refusal: bool) {
     let f = Fixture::new();
+    if buffer_before_refusal {
+        let status = f.client().store().status();
+        eprintln!("Q48-NATIVE actual_store_status={status:?}");
+        assert!(
+            status.is_ok(),
+            "the native fixture must negotiate the actual Store status alias"
+        );
+        assert!(
+            status
+                .unwrap()
+                .capabilities
+                .iter()
+                .any(|capability| capability == koru_store_core::local_pending::CAPABILITY)
+        );
+    }
     seed_shared_page(&f);
     let (editor, grant) = f.member(Role::Editor);
     f.act_as(editor);
-    let mut window = f.open(f.shared).unwrap();
+    let mut window = f
+        .open_with_pending_storage(f.shared, buffer_before_refusal)
+        .unwrap();
     window.open_document(koru(f.page)).unwrap();
     settle(&mut window);
     let remove = f.sign(
@@ -2367,10 +3449,94 @@ fn work_typed_after_removal_is_discarded_when_standing_returns() {
             Node::paragraph("typed after removal").unwrap(),
         )
         .unwrap();
+    // A save can race ahead of the room refusal. A later restore must not
+    // leave these rejected bytes in the ordinary replay path on reopen.
+    if buffer_before_refusal {
+        // Model a format1 file left by a previous client. The new shared
+        // writer must neither create another mutable outbox nor adopt this
+        // unprovenanced payload after standing returns.
+        koru_workspace::store::outbox::write(
+            Some(&f.root()),
+            f.shared,
+            f.page,
+            window.ws.peer_id(),
+            &loro::VersionVector::default(),
+            &window.ws.export_all_updates().unwrap(),
+        )
+        .unwrap();
+        window.save();
+    }
+    let mut buffered_originals: Vec<Vec<u8>> = if buffer_before_refusal {
+        let (buffers, errors) =
+            koru_workspace::store::outbox::read_all(Some(&f.root()), f.shared, f.page);
+        assert!(errors.is_empty());
+        assert!(
+            !buffers.is_empty(),
+            "the native fixture did not create an outbox"
+        );
+        buffers
+            .into_iter()
+            .map(|buffer| std::fs::read(buffer.path).unwrap())
+            .collect()
+    } else {
+        Vec::new()
+    };
     wait_for("Refused", || {
         window.tick();
         matches!(window.shared().unwrap().state, SharedState::Refused { .. })
     });
+    if buffer_before_refusal {
+        wait_for(
+            "the original refused frontier to be durably preserved",
+            || {
+                window.tick();
+                window
+                    .durability()
+                    .documents
+                    .iter()
+                    .any(|(id, durability)| *id == koru(f.page) && durability.buffered)
+                    && !window.is_preserving()
+            },
+        );
+        let dir = koru_workspace::store::revisions::shared::document_dir(
+            Some(&f.root()),
+            f.shared,
+            f.page,
+        )
+        .unwrap();
+        let mut observed_original_hold = false;
+        for branch in std::fs::read_dir(dir).unwrap() {
+            let branch = branch.unwrap().path();
+            if !branch.is_dir() {
+                continue;
+            }
+            let found = koru_workspace::store::revisions::discover_records::<
+                koru_workspace::store::revisions::shared::Record,
+            >(&koru_workspace::store::revisions::DiskFs, &branch)
+            .unwrap();
+            for revision in found.complete {
+                observed_original_hold |= revision.record.registration.observed_held
+                    && revision
+                        .record
+                        .registration
+                        .basis
+                        .as_ref()
+                        .is_some_and(|basis| {
+                            basis.actor.profile == editor
+                                && basis.membership.generation == Generation::Granted(grant)
+                        });
+                buffered_originals.push(std::fs::read(&revision.record_path).unwrap());
+                buffered_originals.push(
+                    std::fs::read(revision.dir.join(koru_workspace::store::revisions::UPDATES))
+                        .unwrap(),
+                );
+            }
+        }
+        assert!(
+            observed_original_hold,
+            "the exact original writer basis and terminal observation were not preserved"
+        );
+    }
     // Granted again, after the removal it builds on.
     let regrant = f.sign(
         &[removed],
@@ -2428,6 +3594,56 @@ fn work_typed_after_removal_is_discarded_when_standing_returns() {
         f.page,
         "typed after re-admission"
     ));
+    if !buffer_before_refusal {
+        return;
+    }
+    drop(window);
+    let mut reopened = f.open_with_pending_storage(f.shared, true).unwrap();
+    reopened.open_document(koru(f.page)).unwrap();
+    settle(&mut reopened);
+    let mut candidates = vec![f.root().join("outbox"), f.root().join("outbox-v2")];
+    let mut retained = Vec::new();
+    while let Some(candidate) = candidates.pop() {
+        if candidate.is_dir() {
+            candidates.extend(
+                std::fs::read_dir(candidate)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        } else if let Ok(bytes) = std::fs::read(candidate) {
+            retained.push(bytes);
+        }
+    }
+    eprintln!(
+        "W5A-NATIVE rejected_in_replica={} rejected_in_store={} exact_original_retained={}",
+        texts(&reopened.ws)
+            .iter()
+            .any(|row| row == "typed after removal"),
+        f.store_texts(f.shared, f.page)
+            .iter()
+            .any(|row| row == "typed after removal"),
+        buffered_originals
+            .iter()
+            .all(|original| retained.contains(original))
+    );
+    assert!(
+        buffered_originals
+            .iter()
+            .all(|original| retained.contains(original)),
+        "the original rejected bytes were deleted instead of preserved for explicit recovery"
+    );
+    assert!(
+        !texts(&reopened.ws)
+            .iter()
+            .any(|row| row == "typed after removal"),
+        "the old rejected outbox branch replayed after restoration and reopen"
+    );
+    assert!(
+        !f.store_texts(f.shared, f.page)
+            .iter()
+            .any(|row| row == "typed after removal"),
+        "reopening published the rejected outbox branch"
+    );
 }
 
 /// A document of a workspace the window does not know opens at once, its
@@ -2494,7 +3710,7 @@ fn a_document_of_an_unknown_workspace_opens_at_once_and_a_viewers_early_edit_is_
     ));
 }
 
-/// Keep the manifest route unanswered until the foreign open returns. A
+/// Keep the standing routes unanswered until the foreign open returns. A
 /// synchronous standing read can only finish after the watchdog releases it,
 /// and fails this test even if the subsequent 503 was swallowed correctly.
 #[cfg(feature = "test-support")]
@@ -2503,7 +3719,7 @@ fn a_document_of_an_unknown_workspace_opens_at_once_and_a_viewers_early_edit_is_
 fn a_private_foreign_open_does_not_wait_for_or_fail_with_the_standing_probe() {
     let f = Fixture::new();
     seed_private_page(&f);
-    let mut window = f.open(f.shared).unwrap();
+    let mut window = f.open_native(f.shared).unwrap();
     let gate = f.server.as_ref().unwrap().block_manifest.clone();
     gate.store(true, std::sync::atomic::Ordering::SeqCst);
     let (returned, wait_for_return) = std::sync::mpsc::channel();

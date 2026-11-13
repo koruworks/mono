@@ -43,6 +43,7 @@ fn standing(governance: DocumentId, genesis: FactId, may_write: bool) -> SharedS
             MemberRole::Viewer
         },
         may_write,
+        publication_basis: None,
     }
 }
 
@@ -143,6 +144,108 @@ fn an_unknown_role_reads_as_read_only() {
         .unwrap();
 }
 
+#[test]
+fn a_handshake_hold_before_any_socket_send_refreshes_standing_once() {
+    use koru_store_core::collaboration::{Actor, BindingEvidenceId, Expected, Generation};
+    use koru_store_core::local_pending::{
+        LocalPendingBranchState, LocalPendingHoldReason, LocalPendingStatus,
+        LocalPublicationBasisV1,
+    };
+    for unprovenanced in [false, true] {
+        let workspace = WorkspaceId::new();
+        let document = DocumentId::new();
+        let id = koru_core::DocumentId::from_uuid(document.as_uuid());
+        let home = koru_core::WorkspaceId::from_uuid(workspace.as_uuid());
+        let (mut session, socket) = store::StoreSession::for_system_test(workspace, document);
+        let client = session.client().clone();
+        let basis = LocalPublicationBasisV1 {
+            workspace,
+            genesis: FactId([7; 32]),
+            actor: Actor {
+                profile: koru_store_core::ProfileId::new(),
+                device: [2; 16],
+                binding: BindingEvidenceId([3; 32]),
+            },
+            membership: Expected {
+                generation: Generation::Initial,
+                predecessor: None,
+            },
+        };
+        session.configure_shared((!unprovenanced).then_some(&basis), !unprovenanced);
+        let original = session.pending_registration().unwrap();
+        let refusal = koru_api_client::Failure {
+            code: Code::Forbidden.as_str().into(),
+            message: "membership removed".into(),
+            waiting_on: Vec::new(),
+            hold: None,
+            standing: Some("no_longer_a_member".into()),
+        };
+        let reply = LocalPendingProbeReply {
+            sharing: None,
+            branches: vec![LocalPendingBranchState {
+                branch_id: original.branch_id,
+                status: LocalPendingStatus::Held(if unprovenanced {
+                    LocalPendingHoldReason::Unprovenanced
+                } else {
+                    LocalPendingHoldReason::ObservedDenied
+                }),
+            }],
+            refusal: Some(refusal),
+        };
+        session.inject_pending_handshake_reply(reply.clone());
+        let mut window = Workspace::new(WorkspaceDoc::create(home, "local work").unwrap());
+        window.current = Some(home);
+        window.active = Some(id);
+        window.doc_sessions.insert(id, session);
+        let stated = SharedStanding {
+            governance: DocumentId::new(),
+            genesis: basis.genesis.key(),
+            role: MemberRole::Editor,
+            may_write: true,
+            publication_basis: Some(basis),
+        };
+        window.record_standing(
+            workspace,
+            Some(Shared {
+                role: stated.role,
+                state: SharedState::Writable,
+            }),
+            Some(&stated),
+            &client,
+        );
+        // Inject the workspace probe's result seam: no HTTP or disk is used.
+        let (send, answer) = mpsc::channel();
+        window.standings.get_mut(&workspace).unwrap().probe = Some(answer);
+        window.reconcile_publications();
+        window.notice_stopped_rooms();
+        assert!(socket.sent().is_empty());
+        assert!(window.doc_sessions[&id].stopped().is_none());
+        assert!(
+            window.standings[&workspace].refreshing,
+            "the handshake result never reached the workspace observer"
+        );
+        window.standings.get_mut(&workspace).unwrap().refreshing = false;
+        window.reconcile_publications();
+        window.notice_stopped_rooms();
+        assert!(
+            !window.standings[&workspace].refreshing,
+            "capture bookkeeping repeated the standing hint"
+        );
+        window.standings.get_mut(&workspace).unwrap().refreshing = true;
+        send.send(Ok(reply)).unwrap();
+        window.tick_standing(workspace);
+        assert!(matches!(
+            window.standings[&workspace].shared().unwrap().state,
+            SharedState::Refused { .. }
+        ));
+        assert!(window.ws.is_read_only());
+        let retained = window.doc_sessions[&id].pending_registration().unwrap();
+        assert_eq!(retained.branch_id, original.branch_id);
+        assert_eq!(retained.basis, original.basis);
+        assert!(socket.sent().is_empty());
+    }
+}
+
 /// A stopped document is evidence about its room, not about membership.
 /// Keep the standing reply pending to prove another document can still edit
 /// and publish before the Store confirms the member's unchanged standing.
@@ -221,9 +324,10 @@ fn a_stopped_room_only_probes_and_does_not_freeze_other_documents() {
             == Some("still writes"))
     );
     reply
-        .send(Ok(ManifestRef {
-            document: DocumentId::new(),
+        .send(Ok(LocalPendingProbeReply {
             sharing: Some(stated),
+            branches: Vec::new(),
+            refusal: None,
         }))
         .unwrap();
     window.tick_standing(workspace);
@@ -309,9 +413,10 @@ fn a_late_room_refusal_rediscovers_sharing_after_a_private_or_failed_probe() {
         let (reply, answer) = mpsc::channel();
         window.standings.get_mut(&workspace).unwrap().probe = Some(answer);
         reply
-            .send(Ok(ManifestRef {
-                document: DocumentId::new(),
+            .send(Ok(LocalPendingProbeReply {
                 sharing: Some(standing(DocumentId::new(), FactId([7; 32]), true)),
+                branches: Vec::new(),
+                refusal: None,
             }))
             .unwrap();
         window.tick_standing(workspace);
@@ -392,6 +497,7 @@ fn an_initial_explicit_denial_survives_transient_answers_until_restore() {
             workspace,
             release: true,
             answer,
+            copy: None,
         });
         window.apply_answer(
             workspace,
@@ -496,6 +602,7 @@ fn a_restated_standing_reconciles_kept_tabs_in_both_directions() {
         workspace,
         release: true,
         answer,
+        copy: None,
     });
     window.record_standing(
         workspace,

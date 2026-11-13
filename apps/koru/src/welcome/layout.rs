@@ -202,6 +202,13 @@ fn copy(row: RowId, workspace: &str) -> RowCopy {
         ),
         RowId::Phone => (PHONE_TITLE, plain(PHONE_HINT)),
         RowId::Computer => (COMPUTER_TITLE, plain(COMPUTER_HINT)),
+        RowId::Join => (
+            koru_i18n::t(crate::format::lang(), koru_i18n::Key::JoinWorkspace),
+            plain(koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::JoinCode,
+            )),
+        ),
         RowId::Watch => (WATCH_TITLE, plain(WATCH_HINT)),
         RowId::Ai => (AI_TITLE, plain(AI_HINT)),
         RowId::Mcp => (MCP_TITLE, plain(MCP_HINT)),
@@ -221,6 +228,7 @@ pub(super) fn row_is_target(row: RowId) -> bool {
             | RowId::Reminder
             | RowId::Phone
             | RowId::Computer
+            | RowId::Join
             | RowId::Ai
             | RowId::TerminalAgent
     )

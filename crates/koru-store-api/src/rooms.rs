@@ -32,6 +32,10 @@ use std::sync::{Arc, Mutex};
 
 use koru_store_core::ids::{DocumentId, WorkspaceId};
 use tokio::sync::mpsc;
+mod queued;
+pub use queued::QueuedFrame;
+use queued::Subscriber;
+pub(crate) use queued::Subscription;
 
 /// What a room is about.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -82,7 +86,7 @@ pub struct Rooms {
 
 #[derive(Default)]
 struct RoomState {
-    members: HashMap<Room, HashMap<ConnectionId, mpsc::UnboundedSender<Frame>>>,
+    members: HashMap<Room, HashMap<ConnectionId, Subscriber>>,
     closers: HashMap<ConnectionId, mpsc::UnboundedSender<()>>,
     blocked: HashSet<Room>,
 }
@@ -143,7 +147,7 @@ impl Rooms {
         &self,
         room: Room,
         who: ConnectionId,
-        sender: mpsc::UnboundedSender<Frame>,
+        sender: mpsc::UnboundedSender<QueuedFrame>,
     ) -> bool {
         self.join_with_frames(room, who, sender, Vec::new())
     }
@@ -155,8 +159,19 @@ impl Rooms {
         &self,
         room: Room,
         who: ConnectionId,
-        sender: mpsc::UnboundedSender<Frame>,
+        sender: mpsc::UnboundedSender<QueuedFrame>,
         frames: Vec<Frame>,
+    ) -> bool {
+        self.join_with_read(room, who, sender, frames, None)
+    }
+
+    pub(crate) fn join_with_read(
+        &self,
+        room: Room,
+        who: ConnectionId,
+        sender: mpsc::UnboundedSender<QueuedFrame>,
+        frames: Vec<Frame>,
+        permit: Option<koru_store_core::service::LocalReadPublication>,
     ) -> bool {
         let Ok(mut inner) = self.inner.lock() else {
             return false;
@@ -164,8 +179,13 @@ impl Rooms {
         if inner.blocked.contains(&room) {
             return false;
         }
+        let subscription = Subscription::new(room.clone(), permit);
         for frame in frames {
-            if sender.send(frame).is_err() {
+            if sender
+                .send(QueuedFrame::subscribed(frame, &subscription))
+                .is_err()
+            {
+                subscription.retire();
                 if let Some(members) = inner.members.get_mut(&room) {
                     members.remove(&who);
                 }
@@ -173,7 +193,13 @@ impl Rooms {
                 return false;
             }
         }
-        inner.members.entry(room).or_default().insert(who, sender);
+        inner.members.entry(room).or_default().insert(
+            who,
+            Subscriber {
+                sender,
+                subscription,
+            },
+        );
         true
     }
 
@@ -268,14 +294,19 @@ impl Rooms {
         };
         let mut gone = Vec::new();
         let mut reached = 0;
-        for (who, sender) in members.iter() {
+        for (who, subscriber) in members.iter() {
             if *who == except {
                 continue;
             }
-            if frames
-                .iter()
-                .all(|frame| sender.send(frame.clone()).is_ok())
-            {
+            if frames.iter().all(|frame| {
+                subscriber
+                    .sender
+                    .send(QueuedFrame::subscribed(
+                        frame.clone(),
+                        &subscriber.subscription,
+                    ))
+                    .is_ok()
+            }) {
                 reached += 1;
             } else {
                 gone.push(*who);
