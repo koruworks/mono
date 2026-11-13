@@ -163,6 +163,7 @@ pub const BUNDLE_FORMAT_VERSION: u32 = 2;
 /// this store do X" rather than deducing it from a number. Adding a capability
 /// is additive and needs no version bump; removing one does.
 pub const CAPABILITIES: &[&str] = &[
+    crate::local_pending::CAPABILITY,
     "loro-protocol",
     "workspace-export",
     "workspace-import",
