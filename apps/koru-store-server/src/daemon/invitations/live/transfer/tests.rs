@@ -92,3 +92,99 @@ fn governance_tiny_chunks_cannot_exhaust_an_unbounded_frame_budget() {
     assert!(transfer.bytes.is_empty());
     assert!(transfer.push(chunk(&payload, 0, &payload)).is_err());
 }
+
+fn content(
+    doc: &loro::LoroDoc,
+    updates: Vec<Vec<u8>>,
+) -> koru_store_core::collaborator_live::content::Content {
+    use koru_store_core::collaboration::FactId;
+    koru_store_core::collaborator_live::content::Content {
+        mode: koru_store_core::collaborator_live::content::ExportMode::Updates,
+        workspace: koru_store_core::WorkspaceId::new(),
+        genesis: FactId([4; 32]),
+        resource: DocumentId::new(),
+        governance_cut: GovernanceCut::from_bytes([5; 32]).unwrap(),
+        source_version: doc.oplog_vv(),
+        reported_author: None,
+        updates,
+    }
+}
+
+fn transport(
+    value: koru_store_core::collaborator_live::content::Content,
+) -> (usize, loro::LoroDoc) {
+    use koru_store_core::collaborator_live::content::Content;
+    let payload = value.encode().unwrap();
+    let frames = payload.len().div_ceil(CHUNK_BYTES);
+    let header = Frame::ResourceHeader {
+        transfer: TransferId::of_payload(&payload),
+        cut: value.governance_cut,
+        document: value.resource,
+        total: payload.len() as u32,
+        frames: frames as u16,
+    };
+    let header = Frame::decode(&header.encode().unwrap()).unwrap();
+    let mut incoming = Transfer::from_header(&header).unwrap();
+    let mut complete = None;
+    for (index, bytes) in payload.chunks(CHUNK_BYTES).enumerate() {
+        let frame = chunk(&payload, (index * CHUNK_BYTES) as u32, bytes);
+        let frame = Frame::decode(&frame.encode().unwrap()).unwrap();
+        complete = incoming.push(frame).unwrap();
+        assert_eq!(complete.is_some(), index + 1 == frames);
+    }
+    let decoded = Content::decode(&complete.unwrap()).unwrap();
+    assert_eq!(decoded.updates, value.updates);
+    assert_eq!(decoded.source_version, value.source_version);
+    let replica = loro::LoroDoc::new();
+    for update in decoded.updates {
+        replica.import(&update).unwrap();
+    }
+    assert!(replica.oplog_vv().includes_vv(&value.source_version));
+    (frames, replica)
+}
+
+#[test]
+fn one_real_snapshot_spans_multiple_transport_chunks() {
+    let doc = loro::LoroDoc::new();
+    doc.set_peer_id(71).unwrap();
+    let mut state = 0x1234_5678_9abc_def0u64;
+    let text: String = (0..CHUNK_BYTES * 4)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            char::from(b'!' + (state % 94) as u8)
+        })
+        .collect();
+    doc.get_text("text").insert(0, &text).unwrap();
+    doc.commit();
+    let snapshot = doc.export(loro::ExportMode::Snapshot).unwrap();
+    assert!(
+        snapshot.len() > CHUNK_BYTES,
+        "fixture must contain one genuinely large raw update"
+    );
+    let mut value = content(&doc, vec![snapshot]);
+    value.mode = koru_store_core::collaborator_live::content::ExportMode::Snapshot;
+    assert_eq!(value.updates.len(), 1);
+    let (frames, replica) = transport(value);
+    assert!(frames > 1);
+    assert_eq!(replica.get_text("text").to_string(), text);
+}
+
+#[test]
+fn multiple_real_updates_fit_one_transport_chunk() {
+    let doc = loro::LoroDoc::new();
+    doc.set_peer_id(72).unwrap();
+    doc.get_text("text").insert(0, "first").unwrap();
+    doc.commit();
+    let first = doc.export(loro::ExportMode::all_updates()).unwrap();
+    let base = doc.oplog_vv();
+    doc.get_text("text").insert(5, " second").unwrap();
+    doc.commit();
+    let second = doc.export(loro::ExportMode::updates(&base)).unwrap();
+    let value = content(&doc, vec![first, second]);
+    assert_eq!(value.updates.len(), 2);
+    let (frames, replica) = transport(value);
+    assert_eq!(frames, 1);
+    assert_eq!(replica.get_text("text").to_string(), "first second");
+}
