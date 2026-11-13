@@ -55,6 +55,7 @@ pub mod errors;
 pub mod fixtures;
 pub mod ids;
 pub mod lifecycle;
+pub mod local_pending;
 pub mod manifest;
 pub mod model;
 pub mod personal_attributes;

@@ -1154,6 +1154,9 @@ pub async fn get_manifest(
     let sharing = store.local_sharing(workspace)?.map(|sharing| {
         let mut stated = koru_store_wire::SharedStanding::from(sharing);
         stated.may_write &= caller.allows(Scope::EditDocuments);
+        if !stated.may_write {
+            stated.publication_basis = None;
+        }
         stated
     });
     Ok(Json(ManifestRef { document, sharing }))

@@ -62,7 +62,15 @@ struct GovernanceCut {
     /// membership is pinned to. Pins and the reference map are part of the
     /// governance document, so any change to them moves its stored position
     /// and replaces this cut; verification depends on the unit's bytes alone.
-    members: BTreeMap<ProfileId, (Generation, Option<Role>, Option<BindingEvidenceId>)>,
+    members: BTreeMap<
+        ProfileId,
+        (
+            Generation,
+            Option<crate::collaboration::FactId>,
+            Option<Role>,
+            Option<BindingEvidenceId>,
+        ),
+    >,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,6 +84,7 @@ pub(super) enum Access {
 pub(super) struct Admitted {
     actor: Actor,
     generation: Generation,
+    predecessor: Option<crate::collaboration::FactId>,
     /// The role admission found, which `local_sharing` states to the client.
     role: Role,
     genesis: crate::collaboration::FactId,
@@ -194,6 +203,17 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .as_ref()
             .ok_or_else(no_local_member)?;
         Ok(Some(LocalSharing {
+            publication_basis: can_write_content(admitted.role).then(|| {
+                crate::local_pending::LocalPublicationBasisV1 {
+                    workspace,
+                    genesis: admitted.genesis,
+                    actor: admitted.actor.clone(),
+                    membership: crate::collaboration::Expected {
+                        generation: admitted.generation,
+                        predecessor: admitted.predecessor,
+                    },
+                }
+            }),
             governance: receipt.genesis.body.governance,
             genesis: receipt.genesis_id,
             role: admitted.role,
@@ -323,10 +343,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             let members = projection
                 .members
                 .iter()
-                .map(|(profile, (generation, _, role))| {
+                .map(|(profile, (generation, predecessor, role))| {
                     (
                         *profile,
-                        (*generation, *role, pins.get(profile).map(|(pin, _)| *pin)),
+                        (
+                            *generation,
+                            *predecessor,
+                            *role,
+                            pins.get(profile).map(|(pin, _)| *pin),
+                        ),
                     )
                 })
                 .collect();
@@ -342,7 +367,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .cut
             .as_ref()
             .expect("projected above");
-        let (generation, role, pin) =
+        let (generation, predecessor, role, pin) =
             cut.members.get(&actor.profile).copied().ok_or_else(|| {
                 crate::shared_local::no_standing(
                     crate::shared_local::NOT_A_MEMBER,
@@ -370,6 +395,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(Admitted {
             actor,
             generation,
+            predecessor,
             role,
             genesis,
             governance_version: cut.version.clone(),

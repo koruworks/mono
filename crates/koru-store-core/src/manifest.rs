@@ -286,6 +286,12 @@ impl Manifest {
 
     // ------------------------------------------------------------ transport
 
+    /// Cheap shared handle and exact frontier for an off-thread pending capture.
+    /// The caller forks/exports on its worker, never while answering UI input.
+    pub fn pending_source(&self) -> (loro::LoroDoc, loro::Frontiers) {
+        (self.doc.clone(), self.doc.oplog_frontiers())
+    }
+
     pub fn export_snapshot(&self) -> Result<Vec<u8>> {
         self.doc
             .export(ExportMode::snapshot())

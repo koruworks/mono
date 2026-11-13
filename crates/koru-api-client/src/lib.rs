@@ -127,6 +127,11 @@ pub use koru_store_client::{
     ClosedFeature, MemberRole, SharedStanding, SharedWorkspaceUnsupported, accept_stated_sharing,
     shared_workspace_unsupported,
 };
+pub use koru_store_client::{
+    LocalPendingAuthV1, LocalPendingBranchId, LocalPendingBranchState, LocalPendingHoldReason,
+    LocalPendingProbeReply, LocalPendingProbeRequest, LocalPendingRegistration,
+    LocalPendingResourceKind, LocalPendingStatus, LocalPublicationBasisV1, LocalPublicationV1,
+};
 pub use koru_store_client::{debug, store_session_debug, sync, sync_debug};
 
 #[derive(Clone)]

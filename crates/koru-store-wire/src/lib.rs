@@ -50,6 +50,8 @@
 //! a required field quiet.
 
 pub mod attributes;
+pub mod local_pending;
+pub use local_pending::*;
 mod availability;
 pub use availability::*;
 mod replacement;
@@ -556,6 +558,9 @@ where
 /// receipt, never from the manifest's own content.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SharedStanding {
+    /// Exact local writer basis; absent means no retained shared publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication_basis: Option<LocalPublicationBasisV1>,
     /// The workspace's governance unit, as the activation receipt names it.
     pub governance: DocumentId,
     /// The activation genesis fact id: 64 lowercase hexadecimal characters.
@@ -577,6 +582,7 @@ impl SharedStanding {
     /// client treats the workspace as read-only.
     pub fn unreadable() -> Self {
         Self {
+            publication_basis: None,
             governance: DocumentId::new(),
             genesis: String::new(),
             role: MemberRole::Unknown,
@@ -608,6 +614,7 @@ impl From<koru_store_core::shared_local::LocalSharing> for SharedStanding {
     fn from(sharing: koru_store_core::shared_local::LocalSharing) -> Self {
         use koru_store_core::collaboration::Role;
         Self {
+            publication_basis: sharing.publication_basis,
             governance: sharing.governance,
             genesis: sharing.genesis.key(),
             role: match sharing.role {

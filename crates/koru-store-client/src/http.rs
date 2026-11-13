@@ -824,6 +824,19 @@ impl Client {
         self.decode(response)
     }
 
+    /// Register original local branch identities and durably record any
+    /// explicit denial before returning the current standing observation.
+    pub fn probe_local_pending(
+        &self,
+        workspace: WorkspaceId,
+        request: &koru_store_wire::LocalPendingProbeRequest,
+    ) -> Result<koru_store_wire::LocalPendingProbeReply> {
+        self.post(
+            &format!("/v1/workspaces/{workspace}/local-pending/probe"),
+            request,
+        )
+    }
+
     /// Own-Profile confirmed person name; this grants no collaboration authority.
     pub fn profile_collaboration_display_name(
         &self,

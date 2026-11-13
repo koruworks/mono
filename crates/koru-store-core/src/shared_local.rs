@@ -110,6 +110,7 @@ pub fn states_no_standing(error: &Error) -> bool {
 /// refused as any read is, and learns neither.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalSharing {
+    pub publication_basis: Option<crate::local_pending::LocalPublicationBasisV1>,
     /// The governance unit's document id, as the receipt holds it.
     pub governance: crate::DocumentId,
     /// The activation genesis fact, as the receipt holds it.

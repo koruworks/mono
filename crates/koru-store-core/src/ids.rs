@@ -274,6 +274,11 @@ macro_rules! strict_v4_id_type {
 }
 
 strict_v4_id_type!(
+    /// One local editing session's retained pending branch; never rotated by an ack.
+    LocalPendingBranchId,
+    "lpb"
+);
+strict_v4_id_type!(
     /// One reminder rule identity.
     ReminderId,
     "rem"
