@@ -423,7 +423,7 @@ fn update(
     }
 }
 
-fn ack(
+pub(crate) fn ack(
     crdt: CrdtType,
     room_id: String,
     ref_id: BatchId,
@@ -457,14 +457,18 @@ fn room_error(
 /// *update*, and Koru's codes are about the store. Anything the client could
 /// have done differently is `InvalidUpdate`; anything it could not is
 /// `Unknown`, which is honest rather than blaming the sender.
-fn status_for(error: &Error) -> UpdateStatusCode {
+pub(crate) fn status_for(error: &Error) -> UpdateStatusCode {
     match error.code() {
         Code::CrdtRejected => UpdateStatusCode::InvalidUpdate,
         Code::PayloadTooLarge => UpdateStatusCode::PayloadTooLarge,
-        Code::Forbidden
-        | Code::ReadOnly
-        | Code::SharedWorkspaceUnsupported
-        | Code::SchemaTooNew => UpdateStatusCode::PermissionDenied,
+        Code::Forbidden | Code::ReadOnly => {
+            if koru_store_core::local_pending::states_authoritative_denial(error) {
+                UpdateStatusCode::PermissionDenied
+            } else {
+                UpdateStatusCode::Unknown
+            }
+        }
+        Code::SharedWorkspaceUnsupported | Code::SchemaTooNew => UpdateStatusCode::PermissionDenied,
         _ => UpdateStatusCode::Unknown,
     }
 }

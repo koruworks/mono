@@ -12,6 +12,21 @@ pub const CAPABILITY: &str = "local_publication_fence:1";
 pub const AUTH_VERSION: u32 = 1;
 pub const MAX_PROBE_BRANCHES: usize = 128;
 
+/// A trusted provider has positive evidence of current authority rejection.
+/// Missing/unpublished identity and reconnect gaps must never use this token.
+pub const AUTHORITATIVE_DENIAL: &str = "local_publication_authority_denied";
+
+pub fn authoritative_denial(detail: impl Into<String>) -> crate::Error {
+    crate::Error::new(crate::Code::Forbidden, detail)
+        .with_standing(Some(AUTHORITATIVE_DENIAL.to_owned()))
+}
+
+pub fn states_authoritative_denial(error: &crate::Error) -> bool {
+    crate::shared_local::states_no_standing(error)
+        || (error.code() == crate::Code::Forbidden
+            && error.standing() == Some(AUTHORITATIVE_DENIAL))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

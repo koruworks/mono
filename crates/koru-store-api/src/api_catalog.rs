@@ -1170,6 +1170,17 @@ pub const ROUTES: &[Route] = &[
         returns: "a document id; for a shared workspace and a member that may read it, also the sharing identity and that member's role and write permission",
     },
     Route {
+        method: "POST",
+        audience: Audience::Public,
+        path: "/v1/workspaces/{id}/local-pending/probe",
+        handler: || post(routes::workspaces::probe_local_pending),
+        request: Some(|g| g.subschema_for::<koru_store_wire::LocalPendingProbeRequest>()),
+        response: Some(|g| g.subschema_for::<koru_store_wire::LocalPendingProbeReply>()),
+        scope: None,
+        summary: "Register or durably hold local pending branches and observe current standing",
+        returns: "scoped durable branch states; denial is data only after persistence",
+    },
+    Route {
         method: "GET",
         audience: Audience::Public,
         path: "/v1/sync",

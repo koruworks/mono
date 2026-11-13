@@ -39,6 +39,7 @@ use std::sync::Arc;
 /// so a reopened workspace starts clean.
 #[derive(Default)]
 pub(super) struct LocalState {
+    publications: BTreeMap<DocumentId, crate::local_pending::LocalPublicationV1>,
     cut: Option<GovernanceCut>,
     /// Resources added by manifest updates that are imported and queued but
     /// not yet flushed. The flush that makes the entries durable appends
@@ -98,6 +99,7 @@ pub(super) struct Admitted {
 pub struct LocalClient<'a, C: Catalog, B: Backend> {
     store: &'a mut Store<C, B>,
     previous: bool,
+    previous_publication: Option<crate::local_pending::LocalPublicationV1>,
 }
 
 impl<C: Catalog, B: Backend> std::ops::Deref for LocalClient<'_, C, B> {
@@ -116,6 +118,7 @@ impl<C: Catalog, B: Backend> std::ops::DerefMut for LocalClient<'_, C, B> {
 impl<C: Catalog, B: Backend> Drop for LocalClient<'_, C, B> {
     fn drop(&mut self) {
         self.store.local_caller = self.previous;
+        self.store.local_publication = self.previous_publication.take();
     }
 }
 
@@ -132,7 +135,7 @@ fn no_local_member() -> Error {
 }
 
 fn not_a_writer() -> Error {
-    Error::new(Code::Forbidden, "this member cannot write here")
+    crate::local_pending::authoritative_denial("this member cannot write here")
 }
 
 impl<C: Catalog, B: Backend> Store<C, B> {
@@ -154,9 +157,25 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     ///   included, until AI grant ceilings exist.
     pub fn local_client(&mut self) -> LocalClient<'_, C, B> {
         let previous = std::mem::replace(&mut self.local_caller, true);
+        let previous_publication = self.local_publication.take();
         LocalClient {
             store: self,
             previous,
+            previous_publication,
+        }
+    }
+
+    /// A retained payload keeps its original branch/basis through this borrow.
+    pub fn local_client_with_publication(
+        &mut self,
+        publication: crate::local_pending::LocalPublicationV1,
+    ) -> LocalClient<'_, C, B> {
+        let previous = std::mem::replace(&mut self.local_caller, true);
+        let previous_publication = self.local_publication.replace(publication);
+        LocalClient {
+            store: self,
+            previous,
+            previous_publication,
         }
     }
 
@@ -181,7 +200,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         {
             return true;
         }
-        self.admit_local(workspace, Access::Write).is_ok()
+        self.local_publication.is_some() && self.admit_local(workspace, Access::Write).is_ok()
     }
 
     /// **What a local client is told about a workspace it may read**: `None`
@@ -304,8 +323,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .profile(placement)?
             .is_some_and(|profile| !profile.is_holder())
         {
-            return Err(Error::new(
-                Code::Forbidden,
+            return Err(crate::local_pending::authoritative_denial(
                 "the workspace is not placed under a live Profile of this device",
             ));
         }
@@ -384,8 +402,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         // member. Another device of the same Profile, or this device after an
         // identity reset, is current for the Profile yet is not the pin.
         if pin.is_some_and(|pin| pin != actor.binding) {
-            return Err(Error::new(
-                Code::Forbidden,
+            return Err(crate::local_pending::authoritative_denial(
                 "this device is not the one the membership is pinned to",
             ));
         }
@@ -413,7 +430,19 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.open_workspace_state(workspace, false)?;
         let open = &self.open[&workspace];
         if open.shared.is_some() {
-            return self.admit_local(workspace, access).map(Some);
+            let result = self.admit_local(workspace, access);
+            if access == Access::Write
+                && let Err(error) = &result
+                && crate::local_pending::states_authoritative_denial(error)
+                && let Some(publication) = self.local_publication.clone()
+            {
+                self.hold_registered_publication(
+                    workspace,
+                    &publication,
+                    crate::local_pending::LocalPendingHoldReason::ObservedDenied,
+                )?;
+            }
+            return result.map(Some);
         }
         if open.repo.shared_activation()?.is_some() {
             // Activated behind this cached repository: refuse until reopened.
@@ -436,6 +465,27 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     ) -> Result<()> {
         let origin = local_origin(&admitted, &origin)?;
         let is_manifest = self.open[&workspace].is_manifest(document);
+        let publication = self.require_local_publication(
+            workspace,
+            document,
+            if is_manifest {
+                crate::local_pending::LocalPendingResourceKind::Manifest
+            } else {
+                crate::local_pending::LocalPendingResourceKind::Content
+            },
+        )?;
+        if self.open[&workspace]
+            .windows
+            .get(&document)
+            .is_some_and(|window| !window.is_empty())
+            && self.open[&workspace]
+                .local
+                .publications
+                .get(&document)
+                .is_some_and(|held| held != &publication)
+        {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
         if is_manifest {
             if self.open[&workspace].manifest.frame_is_known(&bytes) {
                 return Ok(());
@@ -473,6 +523,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         let epoch = self.local_epoch;
         let open = self.open.get_mut(&workspace).expect("opened");
+        open.local.publications.insert(document, publication);
         open.windows
             .entry(document)
             .or_insert_with(|| CommitWindow::new(document))
@@ -596,6 +647,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 return Err(error);
             }
         };
+        self.open
+            .get_mut(&workspace)
+            .expect("opened")
+            .local
+            .publications
+            .remove(&document);
         if is_manifest {
             let open = self.open.get_mut(&workspace).expect("opened");
             open.local.pending.clear();
@@ -616,7 +673,27 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         document: DocumentId,
         at: Timestamp,
     ) -> Result<Option<crate::lifecycle::CommittedWindow>> {
-        let admitted = self.admit_local(workspace, Access::Write)?;
+        let publication = self.open[&workspace]
+            .local
+            .publications
+            .get(&document)
+            .cloned();
+        let previous = self.local_publication.clone();
+        self.local_publication = publication.clone();
+        let checked = (|| {
+            self.require_local_publication(
+                workspace,
+                document,
+                if self.open[&workspace].is_manifest(document) {
+                    crate::local_pending::LocalPendingResourceKind::Manifest
+                } else {
+                    crate::local_pending::LocalPendingResourceKind::Content
+                },
+            )?;
+            self.admit_local(workspace, Access::Write)
+        })();
+        self.local_publication = previous;
+        let admitted = checked?;
         self.commit_window(workspace, document, at, &admitted)
     }
 
@@ -647,6 +724,17 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             ResourceKind::Content
         };
         let receipt = open.shared.as_ref().ok_or_else(no_local_member)?;
+        let publication = open
+            .local
+            .publications
+            .get(&document)
+            .cloned()
+            .ok_or_else(|| {
+                Error::new(
+                    Code::Forbidden,
+                    "raw shared window has no local publication provenance",
+                )
+            })?;
         let window = open.windows.get_mut(&document).expect("checked above");
         let repo = &mut open.repo;
         window.commit(version_vector, frontiers, at, |batch| {
@@ -657,6 +745,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 return Err(not_a_writer());
             }
             let commit = LocalCommit {
+                publication: Some(&publication),
                 kind,
                 receipt,
                 governance_version: admitted.governance_version.clone(),
@@ -797,6 +886,17 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return Err(Error::bare(Code::Internal));
         }
         let origin = local_origin(&admitted, &UpdateOrigin::Store)?;
+        let publication = if let Some(new) = &create
+            && new.initial.is_some()
+        {
+            Some(self.require_local_publication(
+                workspace,
+                new.id,
+                crate::local_pending::LocalPendingResourceKind::Content,
+            )?)
+        } else {
+            None
+        };
         let batch = crate::ports::UpdateBatch {
             document: manifest_id,
             updates: vec![delta.clone()],
@@ -808,6 +908,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let catalog = &self.catalog;
         let open = self.open.get_mut(&workspace).expect("opened");
         let commit = LocalCommit {
+            publication: publication.as_ref(),
             kind: ResourceKind::Manifest,
             receipt: open.shared.as_ref().ok_or_else(no_local_member)?,
             governance_version: admitted.governance_version.clone(),
@@ -851,6 +952,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         attribution: Option<&str>,
         at: Timestamp,
     ) -> Result<SeededCreation> {
+        self.require_local_publication(
+            workspace,
+            document,
+            crate::local_pending::LocalPendingResourceKind::Content,
+        )?;
         if LiveDocument::empty(document).import_reporting_pending(&initial_update)? {
             return Err(Error::new(
                 Code::CrdtRejected,
@@ -858,6 +964,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             ));
         }
         if recover_candidate && self.open[&workspace].repo.document(document)?.is_some() {
+            if first_update(&self.open[&workspace].repo, document)? != initial_update {
+                return Err(Error::new(
+                    Code::IdempotencyConflict,
+                    "retained seed differs from the original durable content",
+                ));
+            }
             // A retry of a creation that already landed: content and entry
             // were committed together, so the entry is there too.
             return self.replay_local_seed(workspace, document, kind);
@@ -946,16 +1058,59 @@ fn commit_admitted<W: WorkspaceRepo>(
     commit: &LocalCommit<'_>,
     recheck_owners: &mut dyn FnMut() -> Result<()>,
 ) -> Result<LocalCommitted> {
+    if let Some(publication) = commit.publication
+        && (publication.basis.workspace != workspace
+            || publication.basis.genesis != admitted.genesis
+            || publication.basis.actor != admitted.actor
+            || publication.basis.membership
+                != (crate::collaboration::Expected {
+                    generation: admitted.generation,
+                    predecessor: admitted.predecessor,
+                }))
+    {
+        repo.hold_local_pending(
+            publication.branch_id,
+            crate::local_pending::LocalPendingHoldReason::BasisChanged,
+        )?;
+        return Err(crate::local_pending::authoritative_denial(
+            "local publication basis changed",
+        ));
+    }
     let mut done = None;
-    admitted
+    let mut authorized = false;
+    let mut lifecycle_denied = false;
+    let result = admitted
         .authority
         .with_current(workspace, &admitted.actor, &mut || {
             admitted
                 .authority
                 .check_current(workspace, &admitted.actor)?;
-            done = Some(repo.commit_shared_local(commit, recheck_owners)?);
+            authorized = true;
+            let mut recheck = || {
+                let result = recheck_owners();
+                lifecycle_denied |= result
+                    .as_ref()
+                    .is_err_and(|error| matches!(error.code(), Code::Forbidden | Code::ReadOnly));
+                result
+            };
+            done = Some(repo.commit_shared_local(commit, &mut recheck)?);
             Ok(())
-        })?;
+        });
+    if let Err(error) = result {
+        if (lifecycle_denied
+            || (!authorized && crate::local_pending::states_authoritative_denial(&error)))
+            && let Some(publication) = commit.publication
+        {
+            // The content transaction did not commit and its writer has
+            // unwound. Persist terminal Hold in a separate transaction before
+            // an explicit authority/lifecycle denial escapes.
+            repo.hold_local_pending(
+                publication.branch_id,
+                crate::local_pending::LocalPendingHoldReason::ObservedDenied,
+            )?;
+        }
+        return Err(error);
+    }
     done.ok_or_else(|| Error::bare(Code::Internal))
 }
 
@@ -969,13 +1124,24 @@ fn owned_elsewhere<C: Catalog>(
     workspace: WorkspaceId,
     resources: &[DocumentId],
 ) -> Result<()> {
+    let row = catalog
+        .workspace(workspace)?
+        .filter(|row| row.deleted_at.is_none())
+        .ok_or_else(|| crate::local_pending::authoritative_denial("workspace is no longer live"))?;
+    if !catalog
+        .profile(row.owner)?
+        .is_some_and(|profile| !profile.is_holder())
+    {
+        return Err(crate::local_pending::authoritative_denial(
+            "placement Profile is no longer live",
+        ));
+    }
     for resource in resources {
         if catalog
             .locate(*resource)?
             .is_some_and(|owner| owner != workspace)
         {
-            return Err(Error::new(
-                Code::Forbidden,
+            return Err(crate::local_pending::authoritative_denial(
                 "that resource belongs to another workspace",
             ));
         }

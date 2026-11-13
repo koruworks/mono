@@ -30,6 +30,7 @@
 //! Everything this connection joined is left when it closes, however it closes.
 //! A room holding senders for a dead socket would grow forever.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -37,6 +38,10 @@ use axum::extract::{Extension, State};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use koru_store_core::model::Timestamp;
+use koru_store_core::{
+    Scope,
+    local_pending::{AUTH_VERSION, LocalPendingAuthV1, LocalPendingHoldReason, LocalPublicationV1},
+};
 use loro_protocol::encoding;
 use loro_protocol::protocol::{BatchId, CrdtType, ProtocolMessage, RoomErrorCode};
 use tokio::sync::mpsc;
@@ -97,6 +102,7 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
     });
 
     let mut joined: Vec<Room> = Vec::new();
+    let mut publications: HashMap<Room, LocalPublicationV1> = HashMap::new();
     let mut fragments: Option<IncomingFragments> = None;
 
     // What a connection did before it ended, so a reset can be read against
@@ -188,7 +194,14 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
         };
         seen.note(frame_kind(&decoded));
 
-        let outcome = match handle_and_register(&state, &caller, decoded, who, &outgoing) {
+        let outcome = match handle_and_register(
+            &state,
+            &caller,
+            decoded,
+            who,
+            &outgoing,
+            &mut publications,
+        ) {
             Ok(outcome) => outcome,
             Err(()) => break,
         };
@@ -294,19 +307,155 @@ thread_local! {
 /// One Store serialization turn includes a successful join's registration
 /// and initial publication. Activation cannot invalidate between snapshot
 /// capture and subscription, and the room queue preserves response order.
-fn handle_and_register(
+pub(crate) fn handle_and_register(
     state: &AppState,
     caller: &Caller,
     message: ProtocolMessage,
     who: crate::rooms::ConnectionId,
     outgoing: &mpsc::UnboundedSender<Vec<u8>>,
+    publications: &mut HashMap<Room, LocalPublicationV1>,
 ) -> Result<protocol::Outcome, ()> {
     let mut store = state.store.lock().map_err(|_| {
         tracing::error!(connection = who.0, "Store lock was poisoned during sync");
     })?;
-    let mut outcome =
-        protocol::handle(&mut store.local_client(), caller, message, Timestamp::now());
+    let mut publication = None;
+    if let ProtocolMessage::JoinRequest {
+        crdt,
+        room_id,
+        auth,
+        ..
+    } = &message
+    {
+        let room = Room::parse(room_id);
+        if let Some(room) = &room {
+            publications.remove(room);
+            // Re-admission replaces the subscription as well as its write
+            // context. A failed rejoin must not retain an old read grant.
+            state.rooms.leave(room, who);
+        }
+        if !auth.is_empty() {
+            let checked = (|| {
+                if auth.len() > 4096 {
+                    return Err(koru_store_core::errors::Error::bare(
+                        koru_store_core::errors::Code::InvalidRequest,
+                    ));
+                }
+                let auth: LocalPendingAuthV1 = serde_json::from_slice(auth).map_err(|_| {
+                    koru_store_core::errors::Error::bare(
+                        koru_store_core::errors::Code::InvalidRequest,
+                    )
+                })?;
+                if auth.version != AUTH_VERSION {
+                    return Err(koru_store_core::errors::Error::bare(
+                        koru_store_core::errors::Code::InvalidRequest,
+                    ));
+                }
+                let document = match &room {
+                    Some(Room::Manifest(workspace))
+                        if *workspace == auth.publication.basis.workspace =>
+                    {
+                        None
+                    }
+                    Some(Room::Document(document)) => Some(*document),
+                    _ => {
+                        return Err(koru_store_core::errors::Error::bare(
+                            koru_store_core::errors::Code::InvalidRequest,
+                        ));
+                    }
+                };
+                store.local_client().admit_local_pending_room(
+                    &auth.publication,
+                    document,
+                    caller.allows(Scope::ReadDocuments),
+                    caller.allows(Scope::EditDocuments),
+                )?;
+                Ok(auth.publication)
+            })();
+            match checked {
+                Ok(value) => publication = Some(value),
+                Err(error) => {
+                    return Ok(protocol::Outcome {
+                        reply: Some(ProtocolMessage::JoinError {
+                            crdt: *crdt,
+                            room_id: room_id.clone(),
+                            code: loro_protocol::protocol::JoinErrorCode::AppError,
+                            message: error.message().to_owned(),
+                            receiver_version: None,
+                            app_code: Some(error.code().as_str().to_owned()),
+                        }),
+                        broadcast: None,
+                        joined: None,
+                        left: None,
+                        durable_change: false,
+                    });
+                }
+            }
+        }
+    } else if let ProtocolMessage::DocUpdate {
+        crdt,
+        room_id,
+        batch_id,
+        ..
+    } = &message
+    {
+        publication = Room::parse(room_id).and_then(|room| publications.get(&room).cloned());
+        if !caller.allows(Scope::EditDocuments)
+            && let Some(publication) = &publication
+        {
+            // Persist refusal before the generic protocol's scope denial.
+            if store
+                .local_client()
+                .hold_registered_publication(
+                    publication.basis.workspace,
+                    publication,
+                    LocalPendingHoldReason::ScopeDenied,
+                )
+                .is_err()
+            {
+                return Err(());
+            }
+        }
+        if let Some(publication) = &publication {
+            let document = match Room::parse(room_id) {
+                Some(Room::Document(document)) => Some(document),
+                _ => None,
+            };
+            if let Err(error) = store
+                .local_client_with_publication(publication.clone())
+                .check_local_pending_room(publication.basis.workspace, document)
+            {
+                return Ok(protocol::Outcome {
+                    reply: Some(protocol::ack(
+                        *crdt,
+                        room_id.clone(),
+                        batch_id.clone(),
+                        protocol::status_for(&error),
+                    )),
+                    broadcast: None,
+                    joined: None,
+                    left: None,
+                    durable_change: false,
+                });
+            }
+        }
+    } else if let ProtocolMessage::Leave { room_id, .. } = &message
+        && let Some(room) = Room::parse(room_id)
+    {
+        publications.remove(&room);
+    }
+    let mut outcome = match publication.clone() {
+        Some(publication) => protocol::handle(
+            &mut store.local_client_with_publication(publication),
+            caller,
+            message,
+            Timestamp::now(),
+        ),
+        None => protocol::handle(&mut store.local_client(), caller, message, Timestamp::now()),
+    };
     if let Some(room) = outcome.joined.clone() {
+        if let Some(publication) = publication {
+            publications.insert(room.clone(), publication);
+        }
         #[cfg(test)]
         JOIN_SNAPSHOT_HOOK.with(|hook| {
             if let Some(hook) = hook.borrow_mut().take() {

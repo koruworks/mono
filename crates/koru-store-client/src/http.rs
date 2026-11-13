@@ -1598,6 +1598,7 @@ impl Client {
         initial_update: Vec<u8>,
     ) -> Result<SeededCreate> {
         let request = SeedDocumentRequest {
+            publication: None,
             title: title.to_owned(),
             kind: kind.to_owned(),
             parent,
@@ -1634,7 +1635,37 @@ impl Client {
         request_hash: &str,
         initial_update: Vec<u8>,
     ) -> Result<SeededCreate> {
+        self.seed_document_with_candidate_and_publication(
+            workspace,
+            title,
+            kind,
+            parent,
+            index,
+            candidate,
+            idempotency_key,
+            request_hash,
+            initial_update,
+            None,
+        )
+    }
+
+    /// Retained shared content keeps its original branch and basis on retry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn seed_document_with_candidate_and_publication(
+        &self,
+        workspace: WorkspaceId,
+        title: &str,
+        kind: &str,
+        parent: Option<DocumentId>,
+        index: Option<usize>,
+        candidate: DocumentId,
+        idempotency_key: &str,
+        request_hash: &str,
+        initial_update: Vec<u8>,
+        publication: Option<koru_store_wire::LocalPublicationV1>,
+    ) -> Result<SeededCreate> {
         let request = SeedDocumentWithCandidateRequest {
+            publication,
             title: title.to_owned(),
             kind: kind.to_owned(),
             candidate,

@@ -428,6 +428,9 @@ pub struct NewDocument {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SeedDocumentRequest {
+    /// Original local provenance for retained shared bytes. Never rebased.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<LocalPublicationV1>,
     pub title: String,
     pub kind: String,
     #[serde(default)]
@@ -446,6 +449,9 @@ pub struct SeedDocumentRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SeedDocumentWithCandidateRequest {
+    /// Original local provenance, bound to `candidate` at the final effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<LocalPublicationV1>,
     pub title: String,
     pub kind: String,
     pub candidate: DocumentId,
@@ -627,36 +633,6 @@ impl From<koru_store_core::shared_local::LocalSharing> for SharedStanding {
             },
             may_write: sharing.may_write,
         }
-    }
-}
-
-/// A member's role in a shared workspace, as the wire spells it.
-///
-/// **Read leniently**: a role this build has not heard of reads as
-/// [`MemberRole::Unknown`] rather than failing the answer it is part of. The
-/// Store never states `Unknown`; a client treats it as read-only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum MemberRole {
-    Owner,
-    Admin,
-    Editor,
-    Viewer,
-    /// A role a later Store states and this build does not know.
-    #[schemars(skip)]
-    Unknown,
-}
-
-impl<'de> Deserialize<'de> for MemberRole {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let token = String::deserialize(deserializer)?;
-        Ok(match token.as_str() {
-            "owner" => Self::Owner,
-            "admin" => Self::Admin,
-            "editor" => Self::Editor,
-            "viewer" => Self::Viewer,
-            _ => Self::Unknown,
-        })
     }
 }
 

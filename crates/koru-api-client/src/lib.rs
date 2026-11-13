@@ -136,6 +136,7 @@ pub use koru_store_client::{
     ShareWorkspace, SharingEligibility, WorkspaceMember, WorkspaceSharing,
 };
 pub use koru_store_client::{debug, store_session_debug, sync, sync_debug};
+pub use koru_store_client::states_authoritative_denial;
 
 #[derive(Clone)]
 pub struct Client {

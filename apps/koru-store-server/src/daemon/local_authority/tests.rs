@@ -1601,6 +1601,35 @@ fn published() -> Arc<Control> {
     control
 }
 
+#[test]
+fn pending_publication_distinguishes_bridge_gaps_from_positive_binding_mismatch() {
+    use koru_store_core::local_pending::states_authoritative_denial;
+    let control = published();
+    let actor = actor_on(ProfileId::new(), control.device);
+    let local = control.local.as_ref();
+    let absent = local.classify_current(&actor).unwrap_err();
+    assert!(!states_authoritative_denial(&absent));
+    control.bind_origins(&[actor.profile]);
+    local.classify_current(&actor).unwrap();
+    let mut stale = actor.clone();
+    stale.binding = koru_store_core::collaboration::BindingEvidenceId([99; 32]);
+    assert!(states_authoritative_denial(
+        &local.classify_current(&stale).unwrap_err()
+    ));
+    let mut called = false;
+    let denied = TrustedBindings::with_current(local, WorkspaceId::new(), &stale, &mut || {
+        called = true;
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(states_authoritative_denial(&denied));
+    assert!(!called);
+    control.open(); // A new bridge epoch has not published identity/bindings yet.
+    assert!(!states_authoritative_denial(
+        &local.classify_current(&actor).unwrap_err()
+    ));
+}
+
 /// The account's well-formed statement for `device` (signed with the test
 /// key; no verifier is configured anywhere in the Store).
 fn statement(profile: ProfileId, device: DeviceIdentity) -> DeviceVouchV1 {
