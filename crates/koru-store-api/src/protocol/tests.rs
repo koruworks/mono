@@ -36,23 +36,20 @@ fn caller(scopes: &[Scope]) -> Caller {
 }
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     store: KoruStore,
     workspace: WorkspaceId,
     manifest_room: String,
 }
 
 fn fixture() -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
-    let catalog = SqliteCatalog::open(&dir.path().join("catalog.db")).unwrap();
-    let mut store: KoruStore = Store::open(catalog, SqliteBackend::new(dir.path())).unwrap();
+    let catalog = SqliteCatalog::in_memory().unwrap();
+    let mut store: KoruStore = Store::open(catalog, SqliteBackend::in_memory()).unwrap();
     let profile = store
         .create_profile("Owner", None, None, Locale::parse("en").unwrap(), at())
         .unwrap();
     let workspace = store.create_workspace(profile.id, "W", at()).unwrap().id;
     let manifest_room = Room::Manifest(workspace).to_id();
     Fixture {
-        _dir: dir,
         store,
         workspace,
         manifest_room,
