@@ -46,6 +46,7 @@ pub mod blob_sync;
 pub mod cloud_driver;
 pub mod cloud_sync;
 mod dispatch;
+pub mod first_share;
 pub mod local_authority;
 pub mod workspace_admission;
 
@@ -419,6 +420,12 @@ pub struct StoreWorkerInfo {
 }
 
 enum WorkerCommand {
+    FirstShare {
+        command: first_share::Command,
+        local: Arc<local_authority::LocalAuthority>,
+        admission: Arc<first_share::LocalAdmission>,
+        reply: tokio::sync::oneshot::Sender<Result<first_share::Reply>>,
+    },
     SharedBlobs {
         command: shared_blobs::Command,
         reply: tokio::sync::oneshot::Sender<Result<shared_blobs::Reply>>,
@@ -1136,6 +1143,7 @@ async fn run(
         started_at,
         session_ttl,
         creation,
+        store_client.clone(),
     );
     let _ = state.set_backup_service(Arc::new(crate::store_backup::LiveBackup::new(&root)));
     // **Before anything is served**, so the first request's mutation already
@@ -1544,12 +1552,16 @@ fn compose_state(
     started_at: i64,
     session_ttl: SessionTtl,
     creation: koru_store_api::creation::Composition,
+    client: StoreWorkerClient,
 ) -> (Arc<AppState>, Option<Arc<local_authority::LocalAuthority>>) {
     let state = Arc::new(
         AppState::with_session_ttl(store, root, channel, started_at, session_ttl)
             .with_creation(creation),
     );
     let local = local_authority::install(&state);
+    if let Some(local) = &local {
+        first_share::install(&state, client, local.clone());
+    }
     (state, local)
 }
 

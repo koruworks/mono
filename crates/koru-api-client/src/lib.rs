@@ -132,6 +132,9 @@ pub use koru_store_client::{
     LocalPendingProbeReply, LocalPendingProbeRequest, LocalPendingRegistration,
     LocalPendingResourceKind, LocalPendingStatus, LocalPublicationBasisV1, LocalPublicationV1,
 };
+pub use koru_store_client::{
+    ShareWorkspace, SharingEligibility, WorkspaceMember, WorkspaceSharing,
+};
 pub use koru_store_client::{debug, store_session_debug, sync, sync_debug};
 
 #[derive(Clone)]

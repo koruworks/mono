@@ -77,6 +77,8 @@ rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
+# Stable authority id from the signed creation allocation's canonical domain.
+blake3 = { workspace = true }
 tokio = { workspace = true }
 url.workspace = true
 axum = { workspace = true }
@@ -130,9 +132,6 @@ koru-api-client = { path = "../../crates/koru-api-client" }
 koru-workspace = { path = "../../crates/koru-workspace" }
 # `attribute_query.rs` builds calendar-date attribute values.
 chrono = { workspace = true }
-# The fixture for §6's peer points names a blob by its own address; hashing
-# belongs to the blob store, so a test that seeds one does it itself.
-blake3 = { workspace = true }
 tempfile = { workspace = true }
 # The suite asks which channel it is rather than hardcoding one, so that a
 # `cargo test --release` moves the test and the store it spawns together.

@@ -25,6 +25,14 @@ pub(crate) async fn serve(
     let trusted_router = koru_store_api::router_for_trusted_requests(Arc::clone(&state));
     while let Some(command) = requests.recv().await {
         match command {
+            WorkerCommand::FirstShare {
+                command,
+                local,
+                admission,
+                reply,
+            } => {
+                let _ = reply.send(super::first_share::run(&state, &local, &admission, command));
+            }
             WorkerCommand::SharedBlobs { command, reply } => {
                 let result = super::shared_blobs::run(&state, command);
                 let _ = reply.send(result);

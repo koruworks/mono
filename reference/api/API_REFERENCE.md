@@ -20,6 +20,18 @@ Read the Store's own fine-grained capability list through the public gateway.
 
 Returns: The Store status response.
 
+## GET `/v1/workspaces/{id}/sharing`
+
+Read local sharing eligibility and current authorized members
+
+Returns: typed eligibility, local role, completion state and members; an incomplete Owner operation supplies its exact pending attempt for an authorized management retry
+
+## POST `/v1/workspaces/{id}/sharing`
+
+Share a creation-sealed workspace as its current local Owner
+
+Returns: completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies; also requires read_documents
+
 ## GET `/v1/status`
 
 What this store is and what it can do

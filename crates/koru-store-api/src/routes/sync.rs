@@ -188,23 +188,9 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
         };
         seen.note(frame_kind(&decoded));
 
-        let outcome = {
-            // The lock is held for exactly one message — which includes its
-            // commit, and therefore its fsync. That is the store's
-            // serialisation point.
-            let Ok(mut store) = state.store.lock() else {
-                tracing::error!(connection = who.0, "Store lock was poisoned during sync");
-                break;
-            };
-            // Every room client is a local client of this device: the one
-            // adapter (with the document routes) that may read and write a
-            // shared workspace as its local member.
-            protocol::handle(
-                &mut store.local_client(),
-                &caller,
-                decoded,
-                Timestamp::now(),
-            )
+        let outcome = match handle_and_register(&state, &caller, decoded, who, &outgoing) {
+            Ok(outcome) => outcome,
+            Err(()) => break,
         };
 
         // The Store commit is the wake boundary, not successful WebSocket
@@ -217,14 +203,6 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
         }
 
         if let Some(room) = outcome.joined.clone() {
-            if !state.rooms.join(room.clone(), who, outgoing.clone()) {
-                tracing::error!(
-                    connection = who.0,
-                    room = %room.to_id(),
-                    "sync room registration failed"
-                );
-                break;
-            }
             tracing::debug!(connection = who.0, room = %room.to_id(), "sync room joined");
             joined.push(room);
         }
@@ -307,6 +285,54 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
         "sync connection closed"
     );
 }
+
+#[cfg(test)]
+thread_local! {
+    static JOIN_SNAPSHOT_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// One Store serialization turn includes a successful join's registration
+/// and initial publication. Activation cannot invalidate between snapshot
+/// capture and subscription, and the room queue preserves response order.
+fn handle_and_register(
+    state: &AppState,
+    caller: &Caller,
+    message: ProtocolMessage,
+    who: crate::rooms::ConnectionId,
+    outgoing: &mpsc::UnboundedSender<Vec<u8>>,
+) -> Result<protocol::Outcome, ()> {
+    let mut store = state.store.lock().map_err(|_| {
+        tracing::error!(connection = who.0, "Store lock was poisoned during sync");
+    })?;
+    let mut outcome =
+        protocol::handle(&mut store.local_client(), caller, message, Timestamp::now());
+    if let Some(room) = outcome.joined.clone() {
+        #[cfg(test)]
+        JOIN_SNAPSHOT_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
+        let mut frames = Vec::new();
+        if let Some(reply) = outcome.reply.take() {
+            frames.extend(encode_frames(&reply)?);
+        }
+        if let Some(catchup) = outcome.broadcast.take() {
+            frames.extend(encode_frames(&catchup)?);
+        }
+        if !state
+            .rooms
+            .join_with_frames(room, who, outgoing.clone(), frames)
+        {
+            tracing::error!(connection = who.0, "sync room registration failed");
+            return Err(());
+        }
+    }
+    Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests;
 
 /// What a connection has sent: how many frames, the kind of the last, when,
 /// and whether it said goodbye.

@@ -56,6 +56,7 @@ pub(crate) mod profile_deletion;
 pub mod profile_identity;
 pub(crate) mod profile_removal;
 mod replacement;
+pub mod sharing;
 pub use replacement::{archive_replacing, delete_replacing, move_replacing};
 
 /// What the API needs from the derived node projection to measure live files.

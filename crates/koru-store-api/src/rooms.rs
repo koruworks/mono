@@ -145,11 +145,33 @@ impl Rooms {
         who: ConnectionId,
         sender: mpsc::UnboundedSender<Frame>,
     ) -> bool {
+        self.join_with_frames(room, who, sender, Vec::new())
+    }
+
+    /// Publish the initial reply/catchup before exposing the subscription.
+    /// All queue sends are synchronous; no socket or Store callback runs
+    /// while the room lock is held. Broadcasts cannot overtake these frames.
+    pub fn join_with_frames(
+        &self,
+        room: Room,
+        who: ConnectionId,
+        sender: mpsc::UnboundedSender<Frame>,
+        frames: Vec<Frame>,
+    ) -> bool {
         let Ok(mut inner) = self.inner.lock() else {
             return false;
         };
         if inner.blocked.contains(&room) {
             return false;
+        }
+        for frame in frames {
+            if sender.send(frame).is_err() {
+                if let Some(members) = inner.members.get_mut(&room) {
+                    members.remove(&who);
+                }
+                inner.members.retain(|_, members| !members.is_empty());
+                return false;
+            }
         }
         inner.members.entry(room).or_default().insert(who, sender);
         true
