@@ -25,6 +25,7 @@ pub(crate) struct CandidateSeed {
 }
 
 pub(crate) struct SeededCandidate {
+    pub(super) accepted_source: Option<super::presence::AcceptedFrontier>,
     pub(super) version: Option<loro::VersionVector>,
     pub(super) link: std::sync::Arc<dyn super::link::Link>,
 }
@@ -36,6 +37,7 @@ impl SeededCandidate {
         accepted: Option<loro::VersionVector>,
     ) -> Self {
         Self {
+            accepted_source: None,
             version: accepted,
             link,
         }
@@ -100,7 +102,7 @@ impl CandidateSeed {
                 Some(self.publication.clone()),
             )
             .map_err(|e| e.to_string())?;
-        self.connect(Some(prepared.version))
+        self.connect(Some(prepared.version.clone()), Some(prepared.version))
     }
 
     /// Worker-only recovery of an already-listed resource. The retained
@@ -110,13 +112,19 @@ impl CandidateSeed {
         if !self.management_io {
             return Err("an injected candidate cannot open a production connection".into());
         }
-        self.client
+        let snapshot = self
+            .client
             .snapshot(self.workspace, self.document)
             .map_err(|e| e.to_string())?;
-        self.connect(None)
+        let source = super::presence::snapshot_frontier(self.workspace, self.document, &snapshot);
+        self.connect(None, source.map(|source| source.version))
     }
 
-    fn connect(&self, version: Option<loro::VersionVector>) -> Result<SeededCandidate, String> {
+    fn connect(
+        &self,
+        version: Option<loro::VersionVector>,
+        source: Option<loro::VersionVector>,
+    ) -> Result<SeededCandidate, String> {
         let client = self.client.clone();
         let factory = std::sync::Arc::new(move || {
             // The retained owning client renews discovery/credentials on an
@@ -137,6 +145,11 @@ impl CandidateSeed {
         let link = super::link::ThreadLink::open_with_client_factory(factory)
             .map_err(|e| e.to_string())?;
         Ok(SeededCandidate {
+            accepted_source: source.map(|version| super::presence::AcceptedFrontier {
+                workspace: self.workspace,
+                document: self.document,
+                version,
+            }),
             version,
             link: std::sync::Arc::new(link),
         })

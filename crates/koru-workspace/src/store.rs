@@ -56,6 +56,7 @@ pub(crate) mod closing;
 pub mod link;
 pub mod outbox;
 mod pending;
+pub(crate) mod presence;
 pub(crate) mod recovery;
 pub mod revisions;
 pub(crate) mod seed;
@@ -285,6 +286,8 @@ pub struct StoreSession {
     /// Metadata owners of preserved terminal branches after a clean restore.
     retained: Vec<pending::Pending>,
     current_basis: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
+    accepted_source: Option<loro::VersionVector>,
+    source_replica: Option<u64>,
     standing_hint: std::cell::Cell<bool>,
     retry_send_at: Option<std::time::Instant>,
     revision_fs: revisions::RevisionFsFactory,
@@ -368,10 +371,9 @@ impl StoreSession {
         // way to be handed a delta that applies to nothing.
         link.join(&room, &loro::VersionVector::new())?;
 
-        Ok((
-            Self::over(link, client, workspace, document, room).buffering_into(root),
-            snapshot,
-        ))
+        let mut session = Self::over(link, client, workspace, document, room).buffering_into(root);
+        session.accept_source_frame(&snapshot);
+        Ok((session, snapshot))
     }
 
     /// Join through an explicitly supplied product-client boundary.
@@ -389,10 +391,9 @@ impl StoreSession {
         let link = Arc::new(ThreadLink::open_with_client_factory(factory)?);
         let room = document_room(document);
         link.join(&room, &loro::VersionVector::new())?;
-        Ok((
-            Self::over(link, client, workspace, document, room),
-            snapshot,
-        ))
+        let mut session = Self::over(link, client, workspace, document, room);
+        session.accept_source_frame(&snapshot);
+        Ok((session, snapshot))
     }
 
     /// A session over any link, which is what makes the failure paths testable.
@@ -435,6 +436,8 @@ impl StoreSession {
             pending: None,
             retained: Vec::new(),
             current_basis: None,
+            accepted_source: None,
+            source_replica: None,
             standing_hint: std::cell::Cell::new(false),
             retry_send_at: None,
             revision_fs: revisions::disk_fs_factory(),
@@ -571,6 +574,7 @@ impl StoreSession {
     }
 
     fn advance_pending<T: Synced + ?Sized>(&mut self, doc: &T, preserve: bool) -> bool {
+        self.bind_source_replica(doc);
         let notice = (preserve
             && self
                 .pending
@@ -809,6 +813,9 @@ impl StoreSession {
     }
 
     pub(crate) fn seed_accepted(&mut self, seeded: seed::SeededCandidate) {
+        if let Some(source) = seeded.accepted_source {
+            self.accept_source_frontier(source);
+        }
         self.link = seeded.link;
         if let Some(waker) = self.waker.get() {
             self.link.set_waker(waker.clone());
@@ -850,6 +857,8 @@ impl StoreSession {
     /// its terminal hold is acknowledged. The clean accepted copy gets a new
     /// editing session; the original branch metadata and files stay retained.
     pub(crate) fn accept_restored(&mut self) {
+        self.accepted_source = None;
+        self.source_replica = None;
         self.live.store(false, std::sync::atomic::Ordering::Release);
         if let Some(sink) = &self.recovery_sink {
             sink.changed();
@@ -1140,7 +1149,7 @@ impl StoreSession {
                 }
             };
             match event {
-                Event::Updates { updates, .. } => {
+                Event::Updates { room, updates } => {
                     if !updates.is_empty() {
                         crate::syncstats::imported(updates.len());
                         doc.import_frames(&updates).map_err(|e| {
@@ -1149,6 +1158,13 @@ impl StoreSession {
                                 format!("import: {e}"),
                             )
                         })?;
+                        // Provenance is narrower than successful import: only
+                        // this exact Store room may establish accepted source.
+                        if room == self.room {
+                            for update in &updates {
+                                self.accept_source_frame(update);
+                            }
+                        }
                         changed = true;
                     }
                 }
@@ -1225,6 +1241,13 @@ impl StoreSession {
                 }
             }
             self.durable.insert(ack.batch);
+            if let Some(version) = self.acked.clone() {
+                self.accept_source_frontier(presence::AcceptedFrontier {
+                    workspace: self.workspace,
+                    document: self.document,
+                    version,
+                });
+            }
             self.refusals = 0;
             self.retry_send_at = None;
             // The store confirmed it, so the copy on this machine has done its
@@ -1437,6 +1460,9 @@ impl StoreSession {
     /// lines of nothing per document. Reported now: operations actually
     /// recovered, and anything that could not be applied.
     pub fn replay_buffered<T: Synced + ?Sized>(&mut self, doc: &mut T) -> Vec<String> {
+        // The parsed snapshot belongs to this owner before any retained bytes
+        // can be imported. A later same-resource fork cannot claim this owner.
+        self.bind_source_replica(doc);
         if self.pending.is_some() {
             // Legacy bytes have no original publication basis. Keep them in
             // their original location; never import or delete them as shared

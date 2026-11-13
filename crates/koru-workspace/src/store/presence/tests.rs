@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::store::{link::fake::FakeLink, seed::SeededCandidate};
+use koru_core::{DocumentId, Node, Parent, WorkspaceId};
+use loro_protocol::UpdateStatusCode;
+
+fn fixture() -> (StoreSession, Arc<FakeLink>, WorkspaceDoc, koru_core::NodeId) {
+    let workspace = WorkspaceId::new();
+    let document = DocumentId::new();
+    let mut doc = WorkspaceDoc::create(workspace, "accepted positions").unwrap();
+    doc.stamp_document_id(document).unwrap();
+    let node = doc
+        .insert(Parent::Root, Node::paragraph("accepted").unwrap())
+        .unwrap();
+    let (session, link) = StoreSession::for_system_test(
+        StoreWorkspaceId::from_uuid(workspace.as_uuid()),
+        StoreDocumentId::from_uuid(document.as_uuid()),
+    );
+    (session, link, doc, node)
+}
+
+fn install_snapshot(session: &mut StoreSession, doc: &WorkspaceDoc) {
+    session.accept_source_frame(&doc.export_snapshot().unwrap());
+    session.bind_source_replica(doc);
+}
+
+#[test]
+fn clean_startup_viewer_has_accepted_positions_without_a_write_basis_or_durable_ack() {
+    let (mut session, _, doc, _) = fixture();
+    install_snapshot(&mut session, &doc);
+    session.configure_shared(None, true);
+    session.hold(&doc);
+    assert!(session.needs_clean_restore());
+    assert!(session.acked().is_none());
+    assert!(
+        !session.accepted(&doc),
+        "durability is deliberately unchanged"
+    );
+    let source = session
+        .accepted_replica(&doc)
+        .expect("trusted readable snapshot");
+    assert_eq!(source.document().version(), doc.version());
+    assert!(
+        source
+            .lease()
+            .is_current_for(session.workspace, session.document)
+    );
+}
+
+#[test]
+fn unacknowledged_writer_positions_wait_for_a_real_recognized_durable_ack() {
+    let (mut session, _, mut doc, node) = fixture();
+    install_snapshot(&mut session, &doc);
+    doc.insert_text(node, 0, "local ").unwrap();
+    assert!(session.accepted_replica(&doc).is_none());
+    let batch = session.publish(&doc).unwrap().unwrap();
+    session.record(koru_api_client::Ack {
+        batch: loro_protocol::BatchId(999u64.to_le_bytes()),
+        durable: true,
+        status: UpdateStatusCode::Ok,
+    });
+    assert!(
+        session.accepted_replica(&doc).is_none(),
+        "foreign/late batch does not accept content"
+    );
+    session.record(koru_api_client::Ack {
+        batch,
+        durable: true,
+        status: UpdateStatusCode::Ok,
+    });
+    assert!(session.accepted_replica(&doc).is_some());
+    assert!(session.acked().unwrap().includes_vv(&doc.version()));
+}
+
+#[test]
+fn accepted_seed_is_bound_to_its_actual_resource() {
+    let (mut session, link, doc, _) = fixture();
+    session.bind_source_replica(&doc);
+    let mut seed = SeededCandidate::for_test(link.clone(), Some(doc.version()));
+    seed.accepted_source = Some(AcceptedFrontier {
+        workspace: session.workspace,
+        document: StoreDocumentId::new(),
+        version: doc.version(),
+    });
+    session.seed_accepted(seed);
+    assert!(
+        session.accepted_replica(&doc).is_none(),
+        "foreign page seed is not source evidence"
+    );
+    let mut seed = SeededCandidate::for_test(link, Some(doc.version()));
+    seed.accepted_source = Some(AcceptedFrontier {
+        workspace: session.workspace,
+        document: session.document,
+        version: doc.version(),
+    });
+    session.seed_accepted(seed);
+    assert!(session.accepted_replica(&doc).is_some());
+}
+
+#[test]
+fn held_original_extras_remain_ineligible_even_if_release_clears_stranded() {
+    let (mut session, _, mut doc, node) = fixture();
+    install_snapshot(&mut session, &doc);
+    doc.insert_text(node, 0, "refused ").unwrap();
+    session.configure_shared(None, false);
+    session.observe_denied();
+    session.hold(&doc);
+    assert!(session.is_stranded());
+    assert!(session.accepted_replica(&doc).is_none());
+    session.release();
+    assert!(!session.is_stranded());
+    assert!(
+        session.accepted_replica(&doc).is_none(),
+        "a boolean cannot grant accepted provenance"
+    );
+}
+
+#[test]
+fn accepted_incoming_frames_never_accept_the_whole_mixed_local_replica() {
+    let (mut session, link, mut doc, node) = fixture();
+    let snapshot = doc.export_snapshot().unwrap();
+    session.accept_source_frame(&snapshot);
+    session.bind_source_replica(&doc);
+    let mut peer = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
+    doc.insert_text(node, 0, "private local ").unwrap();
+    peer.insert_text(node, 0, "accepted peer ").unwrap();
+    link.push(koru_api_client::Event::Updates {
+        room: session.room.clone(),
+        updates: vec![peer.export_all_updates().unwrap()],
+    });
+    assert!(session.drain(&mut doc).unwrap());
+    assert!(
+        session
+            .accepted_source
+            .as_ref()
+            .unwrap()
+            .includes_vv(&peer.version())
+    );
+    assert!(
+        !session
+            .accepted_source
+            .as_ref()
+            .unwrap()
+            .includes_vv(&doc.version())
+    );
+    assert!(session.accepted_replica(&doc).is_none());
+    assert!(
+        session.acked().is_none(),
+        "read provenance is not a durable batch acknowledgement"
+    );
+}
+
+#[test]
+fn clean_restore_is_eligible_before_join_and_retires_the_old_owner_lease() {
+    let (mut session, _, mut doc, node) = fixture();
+    let snapshot = doc.export_snapshot().unwrap();
+    session.accept_source_frame(&snapshot);
+    session.bind_source_replica(&doc);
+    let old = session.accepted_replica(&doc).unwrap().lease();
+    doc.insert_text(node, 0, "held ").unwrap();
+    session.configure_shared(None, false);
+    session.observe_denied();
+    session.hold(&doc);
+    assert!(session.accepted_replica(&doc).is_none());
+    let clean = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
+    session.accept_restored_snapshot(&clean);
+    assert!(session.acked().is_none());
+    assert!(
+        session.needs_clean_restore(),
+        "Viewer branch state is not a position permission"
+    );
+    assert!(!old.is_current_for(session.workspace, session.document));
+    let current = session.accepted_replica(&clean).unwrap().lease();
+    assert!(current.is_current_for(session.workspace, session.document));
+    assert!(!current.is_current_for(session.workspace, StoreDocumentId::new()));
+    drop(session);
+    assert!(!current.live.load(Ordering::Acquire));
+}
+
+#[test]
+fn reconnecting_retained_work_is_not_a_seed_ack_or_a_rebase_of_its_extras() {
+    let (mut session, link, mut doc, node) = fixture();
+    let accepted = doc.version();
+    doc.insert_text(node, 0, "retained original ").unwrap();
+    session.configure_shared(None, false);
+    let mut attachment = SeededCandidate::for_test(link, None);
+    attachment.accepted_source = Some(AcceptedFrontier {
+        workspace: session.workspace,
+        document: session.document,
+        version: accepted,
+    });
+    session.seed_accepted(attachment);
+    assert!(session.acked().is_none());
+    assert!(session.accepted_replica(&doc).is_none());
+    assert!(session.needs_clean_restore());
+}
+
+#[test]
+fn wrong_document_identity_and_malformed_source_never_establish_position_provenance() {
+    let (mut session, _, doc, _) = fixture();
+    session.accept_source_frame(&[255, 0, 255]);
+    assert!(session.accepted_replica(&doc).is_none());
+    install_snapshot(&mut session, &doc);
+    let mut foreign = WorkspaceDoc::from_snapshot(&doc.export_snapshot().unwrap()).unwrap();
+    foreign.stamp_document_id(DocumentId::new()).unwrap();
+    // Even identical or covered causal state would not bypass resource identity.
+    session.accepted_source = Some(foreign.version());
+    assert!(session.accepted_replica(&foreign).is_none());
+}
+
+#[test]
+fn another_room_cannot_establish_source_coverage_even_if_content_import_succeeds() {
+    let (mut session, link, mut doc, node) = fixture();
+    let snapshot = doc.export_snapshot().unwrap();
+    session.accept_source_frame(&snapshot);
+    let mut peer = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
+    peer.insert_text(node, 0, "other resource envelope ")
+        .unwrap();
+    link.push(koru_api_client::Event::Updates {
+        room: super::super::document_room(StoreDocumentId::new()),
+        updates: vec![peer.export_all_updates().unwrap()],
+    });
+    session.drain(&mut doc).unwrap();
+    assert!(session.accepted_replica(&doc).is_none());
+}
+
+#[test]
+fn same_resource_and_version_in_a_separate_replica_never_receive_this_owners_lease() {
+    let (mut session, _, doc, _) = fixture();
+    install_snapshot(&mut session, &doc);
+    let private_copy = WorkspaceDoc::from_snapshot(&doc.export_snapshot().unwrap()).unwrap();
+    assert_eq!(doc.id(), private_copy.id());
+    assert_eq!(doc.own_document_id(), private_copy.own_document_id());
+    assert_eq!(doc.version(), private_copy.version());
+    assert_ne!(doc.peer_id(), private_copy.peer_id());
+    assert!(session.accepted_replica(&doc).is_some());
+    assert!(session.accepted_replica(&private_copy).is_none());
+    assert_eq!(
+        session.source_replica,
+        Some(doc.peer_id()),
+        "query cannot rebind ownership"
+    );
+}
+
+#[test]
+fn resumed_original_requires_pending_and_actual_acceptance_but_terminal_hold_stays_private() {
+    use koru_store_core::collaboration::{Actor, BindingEvidenceId, Expected, FactId, Generation};
+    use koru_store_core::local_pending::{LocalPendingStatus, LocalPublicationBasisV1};
+    let (mut session, _, mut doc, node) = fixture();
+    install_snapshot(&mut session, &doc);
+    let basis = LocalPublicationBasisV1 {
+        workspace: session.workspace,
+        genesis: FactId([7; 32]),
+        actor: Actor {
+            profile: koru_store_core::ProfileId::new(),
+            device: [3; 16],
+            binding: BindingEvidenceId([4; 32]),
+        },
+        membership: Expected {
+            generation: Generation::Initial,
+            predecessor: None,
+        },
+    };
+    session.configure_shared(Some(&basis), true);
+    session.pending.as_mut().unwrap().recovered = true;
+    assert!(
+        session.accepted_replica(&doc).is_none(),
+        "unconfirmed recovered original is not a clean snapshot owner"
+    );
+    doc.insert_text(node, 0, "resumed original ").unwrap();
+    session
+        .pending
+        .as_mut()
+        .unwrap()
+        .observe_status(LocalPendingStatus::Pending);
+    assert!(
+        session.accepted_replica(&doc).is_none(),
+        "handshake is not content acceptance"
+    );
+    let batch = session.publish(&doc).unwrap().unwrap();
+    session.record(koru_api_client::Ack {
+        batch,
+        durable: true,
+        status: UpdateStatusCode::Ok,
+    });
+    assert!(
+        session.accepted_replica(&doc).is_some(),
+        "a legitimately accepted resumed original works"
+    );
+    session.observe_denied();
+    session.hold(&doc);
+    session.release();
+    assert!(
+        session.accepted_replica(&doc).is_none(),
+        "terminal original does not revive through a boolean release"
+    );
+}
+
+#[test]
+fn fresh_page_seed_persists_both_identities_before_the_viewer_installs_its_snapshot() {
+    let workspace = WorkspaceId::new();
+    let document = DocumentId::new();
+    // The production page seed path uses this pinned genesis before capture.
+    let seed = WorkspaceDoc::page_genesis(workspace, document).unwrap();
+    let snapshot = seed.export_snapshot().unwrap();
+    let mut loaded = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
+    assert_eq!(loaded.id(), Some(workspace));
+    assert_eq!(loaded.own_document_id(), Some(document));
+    let (mut session, _) = StoreSession::for_system_test(
+        StoreWorkspaceId::from_uuid(workspace.as_uuid()),
+        StoreDocumentId::from_uuid(document.as_uuid()),
+    );
+    session.accept_source_frame(&snapshot);
+    session.set_read_only();
+    session.replay_buffered(&mut loaded);
+    session.configure_shared(None, true);
+    assert!(session.acked().is_none());
+    assert!(session.accepted_replica(&loaded).is_some());
+}
+
+#[test]
+fn unstamped_legacy_snapshot_does_not_bless_local_identity_overlay_ops() {
+    let (mut session, _, _, _) = fixture();
+    let workspace = WorkspaceId::from_uuid(session.workspace.as_uuid());
+    let document = DocumentId::from_uuid(session.document.as_uuid());
+    let mut legacy = WorkspaceDoc::create(workspace, "legacy").unwrap();
+    legacy
+        .insert(Parent::Root, Node::paragraph("old accepted text").unwrap())
+        .unwrap();
+    session.accept_source_frame(&legacy.export_snapshot().unwrap());
+    session.set_read_only();
+    session.replay_buffered(&mut legacy);
+    assert!(session.accepted_replica(&legacy).is_none());
+    legacy.stamp_document_id(document).unwrap();
+    assert!(
+        session.accepted_replica(&legacy).is_none(),
+        "synthetic local identity ops were not accepted"
+    );
+    assert!(session.acked().is_none());
+}
