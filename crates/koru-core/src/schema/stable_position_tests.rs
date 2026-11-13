@@ -21,6 +21,25 @@ fn document() -> (WorkspaceDoc, NodeId, NodeId) {
 }
 
 #[test]
+fn remote_cursor_adapter_preserves_unicode_direction_and_checks_actual_container() {
+    let (doc, a, b) = document();
+    let anchor = doc.capture_text_position(a, 11).unwrap();
+    let focus = doc.capture_text_position(a, 1).unwrap();
+    let before = doc.version();
+    for position in [&anchor, &focus] {
+        let decoded = doc
+            .resolve_decoded_text_position(a, position.cursor.clone())
+            .unwrap();
+        assert_eq!(&decoded, position);
+        assert!(
+            doc.resolve_decoded_text_position(b, position.cursor.clone())
+                .is_err()
+        );
+    }
+    assert_eq!(doc.version(), before);
+}
+
+#[test]
 fn a_cursor_cannot_resolve_in_a_different_claimed_node_or_create_missing_text() {
     let (doc, a, b) = document();
     let position = doc.capture_text_position(a, 5).unwrap();
