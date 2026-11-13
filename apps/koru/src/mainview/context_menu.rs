@@ -392,6 +392,7 @@ pub enum MenuAction {
     OpenDocumentInNewWindow,
     Rename,
     ChangeIconAndColor,
+    ShareWorkspace,
     Pin,
     Unpin,
     Export,
@@ -622,11 +623,31 @@ pub enum MenuAction {
 }
 
 thread_local! {
+    static SHARED_CONTEXT: RefCell<Vec<MenuAction>> = const { RefCell::new(Vec::new()) };
     /// The look the session tab whose menu is open has, `(theme, font)` tokens,
     /// so its flyouts can mark the current choice: snapshotted as the menu
     /// opens, for the reason [`SESSION_PROJECT_NAMES`] is.
     static TERMINAL_LOOK: RefCell<(Option<String>, Option<String>)> =
         const { RefCell::new((None, None)) };
+}
+
+pub fn closed_shared_feature(action: MenuAction, workspace: bool, document: bool) -> bool {
+    (workspace
+        && matches!(
+            action,
+            MenuAction::ImportAs
+                | MenuAction::ImportFiles
+                | MenuAction::ImportFormat(_)
+                | MenuAction::NewTaskIn(_)
+        ))
+        || (document
+            && matches!(
+                action,
+                MenuAction::ExportAs
+                    | MenuAction::ExportFormat(_)
+                    | MenuAction::AddNote
+                    | MenuAction::OpenNote
+            ))
 }
 
 /// Record the look the menu about to open belongs to.
@@ -1299,6 +1320,9 @@ impl MenuAction {
                 ));
             }
             MenuAction::ChangeIconAndColor => "Change Icon & Color…",
+            MenuAction::ShareWorkspace => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::SharingShare)
+            }
             MenuAction::Pin => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
@@ -1736,6 +1760,12 @@ impl koru_ui::MenuItem for MenuAction {
     /// reads beside whichever program the probe found missing — the same
     /// *Not installed* treatment Koru Terminal's launch menus give it.
     fn disabled_reason(&self) -> Option<Cow<'static, str>> {
+        if SHARED_CONTEXT.with(|state| state.borrow().contains(self)) {
+            return Some(Cow::Borrowed(koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::SharingClosed,
+            )));
+        }
         // A workspace row's reason is the one its menu worked out as it
         // opened: the controller's, or the window's own.
         if let Some(reason) = workspace_menu_refusal(*self) {
@@ -2456,6 +2486,7 @@ pub fn workspace_items(pinned: bool, archived: bool, deleted: bool) -> Vec<MenuA
         MenuAction::Divider,
         MenuAction::Rename,
         MenuAction::ChangeIconAndColor,
+        MenuAction::ShareWorkspace,
         if pinned {
             MenuAction::Unpin
         } else {
@@ -2763,6 +2794,9 @@ pub fn shown(items: Vec<MenuAction>) -> Vec<MenuAction> {
 /// wrapper's own.
 #[derive(Clone)]
 pub struct ContextMenu {
+    /// Exact closed actions for this subject, refreshed with its enabled rows.
+    /// The widget's context-free reason adapter borrows these only while drawing.
+    pub sharing_context: RefCell<Vec<MenuAction>>,
     /// What the menu acts on — whatever was under the cursor when it opened.
     pub subject: MenuSubject,
     /// **This opening of this menu**, numbered once and never reused.
@@ -2827,6 +2861,15 @@ impl ContextMenu {
         enabled: &[bool],
         owner_row: Option<u64>,
     ) {
+        struct Restore(Vec<MenuAction>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                SHARED_CONTEXT.with(|state| *state.borrow_mut() = std::mem::take(&mut self.0));
+            }
+        }
+        let _restore = Restore(
+            SHARED_CONTEXT.with(|state| state.replace(self.sharing_context.borrow().clone())),
+        );
         let row_occurrence = |i| Some(self.row_instance(i));
         self.inner.draw_with_inspection(
             scene,
@@ -2867,6 +2910,7 @@ impl ContextMenu {
             subject,
             instance: mint_menu_instance(items.len() + controls_total(&items)),
             inner: koru_ui::Menu::aligned(engine, anchor, items, align),
+            sharing_context: RefCell::new(Vec::new()),
         }
     }
 
@@ -2902,6 +2946,7 @@ impl ContextMenu {
             subject,
             instance: mint_menu_instance(items.len() + controls_total(&items)),
             inner: koru_ui::Menu::as_submenu(engine, parent, items, viewport),
+            sharing_context: RefCell::new(Vec::new()),
         }
     }
 
@@ -2920,6 +2965,7 @@ impl ContextMenu {
             subject,
             instance: mint_menu_instance(items.len() + controls_total(&items)),
             inner: koru_ui::Menu::at_width(anchor, items, align, width),
+            sharing_context: RefCell::new(Vec::new()),
         }
     }
 

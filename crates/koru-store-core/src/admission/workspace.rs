@@ -415,13 +415,26 @@ pub struct OutcomeProbe {
 /// A verified, one-operation local observation of a durable resource result.
 /// Private constructor, not Clone or serializable: not caller proof, an allow
 /// cache, a signature or a boolean.
-#[derive(Debug)]
 pub struct Observation {
     outcome: Outcome,
     payload: Digest,
+    bytes: Vec<u8>,
+}
+impl std::fmt::Debug for Observation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Observation")
+            .field("outcome", &self.outcome)
+            .field("payload", &self.payload)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Observation {
+    /// Exact immutable bytes authenticated by this detached committed read.
+    /// Observation remains sealed; this view cannot authorize a fabricated result.
+    pub fn result_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
     pub fn outcome(&self) -> &Outcome {
         &self.outcome
     }
@@ -452,6 +465,7 @@ impl OutcomeProbe {
         Ok(Observation {
             payload: observed.result_digest,
             outcome: observed,
+            bytes,
         })
     }
 }

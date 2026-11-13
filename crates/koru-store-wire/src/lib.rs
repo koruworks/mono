@@ -69,9 +69,13 @@ pub use creation::{
     CreatedProfile, CreationAttempt, FirstWorkspace, WorkspaceCreationContext,
 };
 pub mod internal;
+mod invitations;
+mod joins;
 pub mod profile_lifecycle;
 pub mod search;
 mod sharing;
+pub use invitations::*;
+pub use joins::*;
 pub mod tasks;
 pub use sharing::*;
 

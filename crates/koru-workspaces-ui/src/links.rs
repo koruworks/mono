@@ -64,6 +64,8 @@ pub const MANAGER_SCOPES: &[&str] = &[
 
 /// What the surface asks the worker to do.
 enum Command {
+    Invitation(crate::invitations::Command),
+    Sharing(crate::sharing::Command),
     Keyed(crate::CommandId, Box<Command>),
     /// Read the including-deleted catalog.
     Catalog,
@@ -163,6 +165,12 @@ fn mark(started: &Started, id: Option<crate::CommandId>) {
 }
 
 impl WorkspaceLinks {
+    pub(crate) fn invitation(&self, command: crate::invitations::Command) {
+        self.send(Command::Invitation(command));
+    }
+    pub(crate) fn sharing(&self, command: crate::sharing::Command) {
+        self.send(Command::Sharing(command));
+    }
     /// No link. The host feeds every row and nothing dials anything.
     pub fn disabled() -> Self {
         Self { live: None }
@@ -617,6 +625,10 @@ fn connect(segment: &str, root: Option<&std::path::Path>) -> Option<Client> {
 
 fn run(client: &Client, command: Command) -> Answer {
     match command {
+        Command::Invitation(command) => {
+            Answer::Invitation(crate::invitations::run(client, command))
+        }
+        Command::Sharing(command) => Answer::Sharing(crate::sharing::run(client, command)),
         Command::Create(request) => Answer::Created(request.execute(client)),
         Command::Keyed(id, command) => Answer::Settled(id, Box::new(run(client, *command))),
         Command::Pin(workspace, pinned) => {

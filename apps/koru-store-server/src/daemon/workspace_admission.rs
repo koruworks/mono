@@ -206,6 +206,8 @@ pub trait AdmissionSigner: Send + Sync {
 pub struct WorkspaceOwner {
     client: StoreWorkerClient,
     signer: Arc<dyn AdmissionSigner>,
+    claim: Option<super::invitations::claims::Client>,
+    recovery: Option<super::invitations::claims::RecoveryClient>,
 }
 
 /// Stale governance cuts retry preparation this many times, then the claim
@@ -230,14 +232,61 @@ fn run_probe(probe: OutcomeProbe, outcome: &Outcome) -> Result<Observation> {
 
 impl WorkspaceOwner {
     pub fn new(client: StoreWorkerClient, signer: Arc<dyn AdmissionSigner>) -> Self {
-        Self { client, signer }
+        Self {
+            client,
+            signer,
+            claim: None,
+            recovery: None,
+        }
+    }
+
+    pub(in crate::daemon) fn for_claim(
+        claim: super::invitations::claims::Client,
+        signer: Arc<dyn AdmissionSigner>,
+    ) -> Self {
+        Self {
+            client: claim.client.clone(),
+            signer,
+            claim: Some(claim),
+            recovery: None,
+        }
+    }
+
+    pub(in crate::daemon) fn for_recovery(
+        recovery: super::invitations::claims::RecoveryClient,
+        signer: Arc<dyn AdmissionSigner>,
+    ) -> Self {
+        Self {
+            client: recovery.client.clone(),
+            signer,
+            claim: None,
+            recovery: Some(recovery),
+        }
     }
 
     async fn turn(&self, command: Command, actor: &Actor) -> Result<Reply> {
+        if let Some(claim) = &self.claim {
+            return claim.resource(command, actor.clone()).await;
+        }
+        if let Some(recovery) = &self.recovery {
+            return recovery.resource(command, actor.clone()).await;
+        }
         self.client
             .workspace_admission(command, actor.clone())
             .await
             .map_err(worker)?
+    }
+
+    async fn journal(&self, command: JournalCommand, actor: Actor) -> Result<JournalReply> {
+        use super::admission::JournalPort;
+        match &self.recovery {
+            Some(recovery) => recovery.journal(command, actor).await.map_err(worker)?,
+            None => self
+                .client
+                .admission(command, actor)
+                .await
+                .map_err(worker)?,
+        }
     }
 
     /// Before any reservation: an exact claimant already active returns its
@@ -321,9 +370,8 @@ impl WorkspaceOwner {
             for outcome in page {
                 after = Some(outcome.result_id);
                 let recovered = match self.observation(&outcome).await {
-                    Ok(observation) => self
-                        .client
-                        .admission(
+                    Ok(observation) => {
+                        self.journal(
                             JournalCommand::Recover {
                                 outcome: outcome.clone(),
                                 expected: expected.clone(),
@@ -332,7 +380,7 @@ impl WorkspaceOwner {
                             administrator.clone(),
                         )
                         .await
-                        .map_err(worker)?,
+                    }
                     Err(error) => Err(error),
                 };
                 match recovered {

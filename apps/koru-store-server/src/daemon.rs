@@ -47,6 +47,7 @@ pub mod cloud_driver;
 pub mod cloud_sync;
 mod dispatch;
 pub mod first_share;
+pub mod invitations;
 pub mod local_authority;
 pub mod workspace_admission;
 
@@ -420,6 +421,20 @@ pub struct StoreWorkerInfo {
 }
 
 enum WorkerCommand {
+    InvitationRecovery {
+        command: invitations::claims::Command,
+        administrator: koru_store_core::collaboration::Actor,
+        workspace: koru_store_core::WorkspaceId,
+        admission: Arc<first_share::LocalAdmission>,
+        reply: tokio::sync::oneshot::Sender<Result<invitations::claims::Reply>>,
+    },
+    InvitationClaim {
+        command: invitations::claims::Command,
+        actor: koru_store_core::collaboration::Actor,
+        session: Arc<invitations::authority::ClaimSession>,
+        admission: Arc<first_share::LocalAdmission>,
+        reply: tokio::sync::oneshot::Sender<Result<invitations::claims::Reply>>,
+    },
     FirstShare {
         command: first_share::Command,
         local: Arc<local_authority::LocalAuthority>,
@@ -1239,16 +1254,15 @@ async fn run(
         // The channel to devices of other people, composed before the first
         // bridged session like the Cloud owner. Composing it registers
         // nothing: the Agent offers the collaborator protocol only while a
-        // listener from this port is alive, and no production code opens one
-        // yet.
+        // listener from this port is alive. The owned invitation listener is
+        // started after fallible startup and readiness succeed below.
         let collaborators = koru_network_edge::collaborator::EdgeCollaboratorPort::new(Arc::clone(
             &network_edge.egress,
         ));
         replication.set_collaborator_acceptor(collaborators.acceptor());
         let _ = state.set_collaborator_port(Arc::new(collaborators));
         // Beside it, this device's membership-record signer over the same
-        // bridge. Installing it signs nothing: no production code asks yet,
-        // and the Agent decides what it signs.
+        // bridge. Installing it signs nothing; the Agent decides what it signs.
         if let Some(signer) = network_edge.signer.clone() {
             let _ = state.set_record_signer(signer);
         }
@@ -1501,6 +1515,10 @@ async fn run(
             .map_err(|_| Error::new(Code::Internal, "worker readiness receiver disappeared"))?;
     }
 
+    // Port, signer, session pumps and dispatcher exist; all fallible startup
+    // above has completed. An unavailable supervised signer leaves this off.
+    let invitations = invitations::Listener::start(&state);
+
     // 5. The icon, last — a store that is not yet answering must not offer a
     //    menu whose every item needs it to be. Never fatal: no icon resource,
     //    no shell, another process holding the notification area — the daemon
@@ -1526,13 +1544,19 @@ async fn run(
     if let Some(gateway) = standalone_gateway {
         gateway.abort();
     }
+    let invitation_exit = match invitations {
+        Some(listener) => listener.stop().await,
+        None => Ok(()),
+    };
     if let Some(dispatcher) = dispatcher {
         dispatcher.abort();
+        let _ = dispatcher.await;
     }
     if let Some(replication) = replication {
         replication.clear();
     }
     served?;
+    invitation_exit?;
 
     // Free when `KORU_STORE_STATS` is unset, which is almost always.
     koru_store_core::stats::report("koru-store-server, where the time went");
@@ -1560,7 +1584,8 @@ fn compose_state(
     );
     let local = local_authority::install(&state);
     if let Some(local) = &local {
-        first_share::install(&state, client, local.clone());
+        let admission = first_share::install(&state, client.clone(), local.clone());
+        invitations::install(&state, client, local.clone(), admission);
     }
     (state, local)
 }

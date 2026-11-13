@@ -1,6 +1,251 @@
 {
   "components": {
     "schemas": {
+      "AcceptWorkspaceJoin": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "enum": [
+                  "start"
+                ],
+                "type": "string"
+              },
+              "code": {
+                "$ref": "#/components/schemas/InvitationCodeText"
+              },
+              "confirmed_member": {
+                "$ref": "#/components/schemas/MemberProfile"
+              },
+              "consent": {
+                "$ref": "#/components/schemas/WorkspaceJoinConsent"
+              },
+              "expected_profile": {
+                "$ref": "#/components/schemas/ProfileId"
+              }
+            },
+            "required": [
+              "action",
+              "expected_profile",
+              "code",
+              "consent",
+              "confirmed_member"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Load the exact existing Request/consent/name intent after restart; the\nnew connection challenge is fresh and no secret is read from storage.",
+            "properties": {
+              "action": {
+                "enum": [
+                  "resume"
+                ],
+                "type": "string"
+              },
+              "code": {
+                "$ref": "#/components/schemas/InvitationCodeText"
+              },
+              "expected_profile": {
+                "$ref": "#/components/schemas/ProfileId"
+              }
+            },
+            "required": [
+              "action",
+              "expected_profile",
+              "code"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Action": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "`pin` is the admitted member's binding evidence id, the device whose\nsignatures count for this membership generation: required in\ngovernance format 3, refused in formats 1 and 2, whose Grant bytes are\nunchanged because an absent pin is not encoded.",
+            "properties": {
+              "Grant": {
+                "properties": {
+                  "expected": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Expected"
+                      },
+                      {
+                        "enum": [
+                          null
+                        ],
+                        "nullable": true
+                      }
+                    ]
+                  },
+                  "pin": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/BindingEvidenceId"
+                      },
+                      {
+                        "enum": [
+                          null
+                        ],
+                        "nullable": true
+                      }
+                    ]
+                  },
+                  "role": {
+                    "$ref": "#/components/schemas/Role"
+                  },
+                  "target": {
+                    "$ref": "#/components/schemas/ProfileId"
+                  }
+                },
+                "required": [
+                  "target",
+                  "role"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Grant"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "SetRole": {
+                "properties": {
+                  "expected": {
+                    "$ref": "#/components/schemas/Expected"
+                  },
+                  "role": {
+                    "$ref": "#/components/schemas/Role"
+                  },
+                  "target": {
+                    "$ref": "#/components/schemas/ProfileId"
+                  }
+                },
+                "required": [
+                  "target",
+                  "expected",
+                  "role"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "SetRole"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "Remove": {
+                "properties": {
+                  "expected": {
+                    "$ref": "#/components/schemas/Expected"
+                  },
+                  "target": {
+                    "$ref": "#/components/schemas/ProfileId"
+                  }
+                },
+                "required": [
+                  "target",
+                  "expected"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Remove"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "Leave": {
+                "properties": {
+                  "expected": {
+                    "$ref": "#/components/schemas/Expected"
+                  }
+                },
+                "required": [
+                  "expected"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Leave"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "SetAppearance": {
+                "$ref": "#/components/schemas/Appearance"
+              }
+            },
+            "required": [
+              "SetAppearance"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Invitation policy by an Owner or Admin; invitation-capable governance\nonly. Never a membership change, never a predecessor or generation step.",
+            "properties": {
+              "Issue": {
+                "$ref": "#/components/schemas/InvitationPolicy"
+              }
+            },
+            "required": [
+              "Issue"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Owner or Admin; terminal for the instance; invitation-capable only.",
+            "properties": {
+              "Cancel": {
+                "properties": {
+                  "invitation": {
+                    "$ref": "#/components/schemas/AdmissionInvitationId"
+                  }
+                },
+                "required": [
+                  "invitation"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Cancel"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A member's own public name and color, for the other members. Never a\nmembership change: the membership model never sees it. It names no\ntarget, so it can only ever be about its signer. Format 3 only.",
+            "properties": {
+              "SetMemberProfile": {
+                "$ref": "#/components/schemas/MemberProfile"
+              }
+            },
+            "required": [
+              "SetMemberProfile"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ActionId": {
         "format": "uuid",
         "type": "string"
@@ -257,6 +502,16 @@
           "workspace_ids"
         ],
         "type": "object"
+      },
+      "AdmissionInvitationId": {
+        "description": "AdmissionInvitationId — a client-minted v4 UUID, hyphenated and lowercase. Immutable, and never derived from a name or a path.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "AdmissionTransferId": {
+        "description": "AdmissionTransferId — a client-minted v4 UUID, hyphenated and lowercase. Immutable, and never derived from a name or a path.",
+        "format": "uuid",
+        "type": "string"
       },
       "AdvanceGenerationRequest": {
         "additionalProperties": false,
@@ -1165,6 +1420,26 @@
         "format": "uint32",
         "minimum": 0,
         "type": "integer"
+      },
+      "Appearance": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "nullable": true,
+            "type": "string"
+          },
+          "icon": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
       },
       "AppendReceipt": {
         "description": "What `POST /v1/events` answers. Duplicates are success — that is what\nmakes retrying under the same `event_id` idempotent.",
@@ -2492,6 +2767,18 @@
         ],
         "type": "object"
       },
+      "BindingEvidenceId": {
+        "description": "The blake3 hash of a binding reference's canonical bytes\n(`profile_units::binding`). In governance format 3 the reference itself\ntravels in the unit's reference map under this id, and each membership\npins one. Never a local trust revision, new participant identity, or a\nclaim that workspace custody proves Profile trust.",
+        "items": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxItems": 32,
+        "minItems": 32,
+        "type": "array"
+      },
       "Blob": {
         "description": "What the CRDT references, and what the catalog records.\n\nThe bytes are never in Loro; this is.",
         "properties": {
@@ -3526,6 +3813,27 @@
         ],
         "type": "object"
       },
+      "CommitInvitation": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FactBody"
+              }
+            ],
+            "description": "Exact body returned by prepare, retained through uncertain replies."
+          },
+          "expected_profile": {
+            "$ref": "#/components/schemas/ProfileId"
+          }
+        },
+        "required": [
+          "expected_profile",
+          "body"
+        ],
+        "type": "object"
+      },
       "CompleteProfileRemoval": {
         "properties": {
           "attempt": {
@@ -3626,7 +3934,7 @@
             ]
           },
           "mode": {
-            "$ref": "#/components/schemas/Mode"
+            "$ref": "#/components/schemas/Mode2"
           }
         },
         "required": [
@@ -4479,6 +4787,24 @@
         ],
         "type": "string"
       },
+      "Designation": {
+        "additionalProperties": false,
+        "description": "The resource authority an invitation designates as its redeemer: the\nworkspace admission fence's activated generation and transfer. A new write\nneeds that exact fence; it is neither a participant nor a claim slot.",
+        "properties": {
+          "generation": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "transfer": {
+            "$ref": "#/components/schemas/AdmissionTransferId"
+          }
+        },
+        "required": [
+          "generation",
+          "transfer"
+        ],
+        "type": "object"
+      },
       "DetachSessionRequest": {
         "properties": {
           "controller_lease": {
@@ -4581,6 +4907,34 @@
           "high_accuracy"
         ],
         "type": "string"
+      },
+      "Digest": {
+        "items": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxItems": 32,
+        "minItems": 32,
+        "type": "array"
+      },
+      "Disclosure": {
+        "additionalProperties": false,
+        "description": "The exact history and Trash disclosure a claimant explicitly accepts.",
+        "properties": {
+          "history": {
+            "type": "boolean"
+          },
+          "trash": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "history",
+          "trash"
+        ],
+        "type": "object"
       },
       "DiscoverAgentCommandsRequest": {
         "additionalProperties": false,
@@ -5563,6 +5917,30 @@
           }
         ]
       },
+      "Expected": {
+        "properties": {
+          "generation": {
+            "$ref": "#/components/schemas/Generation"
+          },
+          "predecessor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "required": [
+          "generation"
+        ],
+        "type": "object"
+      },
       "ExportChatRequest": {
         "additionalProperties": false,
         "properties": {
@@ -5605,6 +5983,57 @@
           "failed"
         ],
         "type": "string"
+      },
+      "FactBody": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/Action"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/FactId"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "genesis": {
+            "$ref": "#/components/schemas/FactId"
+          },
+          "governance": {
+            "$ref": "#/components/schemas/DocumentId"
+          },
+          "issuer_generation": {
+            "$ref": "#/components/schemas/Generation"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "workspace",
+          "governance",
+          "genesis",
+          "actor",
+          "issuer_generation",
+          "dependencies",
+          "action"
+        ],
+        "type": "object"
+      },
+      "FactId": {
+        "items": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxItems": 32,
+        "minItems": 32,
+        "type": "array"
       },
       "Failure": {
         "description": "The body of every failed request.\n\n`code` is a stable machine-readable token a client branches on. `message` is\n**untranslated developer text** that a client must never show to a person —\nit is for logs and bug reports. A client renders its own words, in its own\nlanguage, from the code.",
@@ -6272,6 +6701,28 @@
           "ai"
         ],
         "type": "object"
+      },
+      "Generation": {
+        "oneOf": [
+          {
+            "enum": [
+              "Initial"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "Granted": {
+                "$ref": "#/components/schemas/FactId"
+              }
+            },
+            "required": [
+              "Granted"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "GlobalPatch": {
         "additionalProperties": false,
@@ -7533,6 +7984,96 @@
         ],
         "type": "object"
       },
+      "InvitationCodeText": {
+        "description": "Bearer invitation code; redacted and zeroized by its owner.",
+        "maxLength": 2048,
+        "type": "string",
+        "writeOnly": true
+      },
+      "InvitationMode": {
+        "enum": [
+          "OneOff",
+          "Open"
+        ],
+        "type": "string"
+      },
+      "InvitationPolicy": {
+        "additionalProperties": false,
+        "description": "One immutable signed invitation definition. The issuer Actor and its\nmembership generation are the fact's own signed fields; the workspace,\ngovernance and genesis are bound by the fact body. Its policy basis is the\nfact's causal dependencies. No bearer secret, only its digest.",
+        "properties": {
+          "disclosure": {
+            "$ref": "#/components/schemas/Disclosure"
+          },
+          "expires_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "instance": {
+            "$ref": "#/components/schemas/AdmissionInvitationId"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Mode"
+          },
+          "redeemer": {
+            "$ref": "#/components/schemas/Designation"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "secret_digest": {
+            "items": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 32,
+            "minItems": 32,
+            "type": "array"
+          }
+        },
+        "required": [
+          "instance",
+          "mode",
+          "role",
+          "disclosure",
+          "expires_at_ms",
+          "secret_digest",
+          "redeemer"
+        ],
+        "type": "object"
+      },
+      "InvitationRedeemer": {
+        "additionalProperties": false,
+        "properties": {
+          "direct_addresses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "endpoint": {
+            "items": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 32,
+            "minItems": 32,
+            "type": "array"
+          },
+          "relay_url": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint",
+          "direct_addresses"
+        ],
+        "type": "object"
+      },
       "IssueAuthorityRequest": {
         "additionalProperties": false,
         "description": "`POST /v1/artifacts/authorities`. The run's own workspace, the attempt\nthis token is for, the grant set as the person left it in the modal\n(D28), and the working scope whose `.artifacts/<RunId>/` the tools\naccept paths from.",
@@ -7881,6 +8422,171 @@
           }
         ]
       },
+      "LocalPendingBranchId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "LocalPendingBranchState": {
+        "properties": {
+          "branch_id": {
+            "$ref": "#/components/schemas/LocalPendingBranchId"
+          },
+          "status": {
+            "$ref": "#/components/schemas/LocalPendingStatus"
+          }
+        },
+        "required": [
+          "branch_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "LocalPendingHoldReason": {
+        "enum": [
+          "unprovenanced",
+          "observed_denied",
+          "basis_changed",
+          "scope_denied"
+        ],
+        "type": "string"
+      },
+      "LocalPendingProbeReply": {
+        "description": "Denial is returned as data only after the affected branches are durably\nHeld; persistence/identity failures instead fail the whole request.",
+        "properties": {
+          "branches": {
+            "items": {
+              "$ref": "#/components/schemas/LocalPendingBranchState"
+            },
+            "type": "array"
+          },
+          "refusal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Failure"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "sharing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SharedStanding"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "required": [
+          "branches"
+        ],
+        "type": "object"
+      },
+      "LocalPendingProbeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "branches": {
+            "items": {
+              "$ref": "#/components/schemas/LocalPendingRegistration"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "branches"
+        ],
+        "type": "object"
+      },
+      "LocalPendingRegistration": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalPublicationBasisV1"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Absent only for retained unprovenanced work, which is always Held."
+          },
+          "branch_id": {
+            "$ref": "#/components/schemas/LocalPendingBranchId"
+          },
+          "document": {
+            "$ref": "#/components/schemas/DocumentId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LocalPendingResourceKind"
+          },
+          "observed_held": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "branch_id",
+          "document",
+          "kind",
+          "observed_held"
+        ],
+        "type": "object"
+      },
+      "LocalPendingResourceKind": {
+        "enum": [
+          "content",
+          "manifest"
+        ],
+        "type": "string"
+      },
+      "LocalPendingStatus": {
+        "oneOf": [
+          {
+            "properties": {
+              "status": {
+                "enum": [
+                  "pending"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/LocalPendingHoldReason"
+              },
+              "status": {
+                "enum": [
+                  "held"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "LocalProfileRemoval": {
         "description": "`DELETE /v1/profiles/{id}/local`.\n\nBoth outcomes mean the catalog marker is durable: retries do not turn an\nacknowledged write into a not-found error. Settings cleanup is outside this\nStore response, while clients can still distinguish the first marker write.",
         "enum": [
@@ -7896,6 +8602,30 @@
           "already_active"
         ],
         "type": "string"
+      },
+      "LocalPublicationBasisV1": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "genesis": {
+            "$ref": "#/components/schemas/FactId"
+          },
+          "membership": {
+            "$ref": "#/components/schemas/Expected"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "workspace",
+          "genesis",
+          "actor",
+          "membership"
+        ],
+        "type": "object"
       },
       "LocalTime": {
         "description": "Canonical `HH:MM:SS` wall time. It carries no date and no zone.",
@@ -7967,6 +8697,23 @@
       "MediaType": {
         "description": "A `type/subtype` media type, ASCII and lowercased, as the blob store\nrecords it. Not content: it prints in full.",
         "type": "string"
+      },
+      "MemberProfile": {
+        "additionalProperties": false,
+        "description": "What a member states about themselves to the other members: the confirmed\nperson name and the Profile's color token, exactly what\n`Store::profile_public_identity` projects, and nothing else of the Profile\n(no picture, no organizational label). Governance format 3 only.",
+        "properties": {
+          "color": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
       },
       "MemberRole": {
         "description": "A member's role in a shared workspace, as the wire spells it.\n\n**Read leniently**: a role this build has not heard of reads as\n[`MemberRole::Unknown`] rather than failing the answer it is part of. The\nStore never states `Unknown`; a client treats it as read-only.",
@@ -8191,6 +8938,13 @@
         "type": "object"
       },
       "Mode": {
+        "enum": [
+          "OneOff",
+          "Open"
+        ],
+        "type": "string"
+      },
+      "Mode2": {
         "enum": [
           "LegacyUnsealed",
           "RequiredIssuer"
@@ -9384,6 +10138,135 @@
           "restore"
         ],
         "type": "string"
+      },
+      "PrepareInvitation": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "enum": [
+                  "Issue"
+                ],
+                "type": "string"
+              },
+              "expected_profile": {
+                "$ref": "#/components/schemas/ProfileId"
+              },
+              "expires_at_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "history": {
+                "type": "boolean"
+              },
+              "instance": {
+                "$ref": "#/components/schemas/AdmissionInvitationId"
+              },
+              "mode": {
+                "$ref": "#/components/schemas/InvitationMode"
+              },
+              "role": {
+                "$ref": "#/components/schemas/MemberRole"
+              },
+              "secret_digest": {
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 32,
+                "minItems": 32,
+                "type": "array"
+              },
+              "trash": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "action",
+              "expected_profile",
+              "instance",
+              "mode",
+              "role",
+              "history",
+              "trash",
+              "expires_at_ms",
+              "secret_digest"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "enum": [
+                  "Cancel"
+                ],
+                "type": "string"
+              },
+              "expected_profile": {
+                "$ref": "#/components/schemas/ProfileId"
+              },
+              "instance": {
+                "$ref": "#/components/schemas/AdmissionInvitationId"
+              }
+            },
+            "required": [
+              "action",
+              "expected_profile",
+              "instance"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PreparedInvitation": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "$ref": "#/components/schemas/CommitInvitation"
+          },
+          "redeemer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InvitationRedeemer"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "redeemer_available": {
+            "description": "No code can be delivered until the designated endpoint is available.\nThis never changes which roles may issue invitations.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "attempt",
+          "redeemer_available"
+        ],
+        "type": "object"
+      },
+      "PreviewWorkspaceJoin": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/InvitationCodeText"
+          },
+          "expected_profile": {
+            "$ref": "#/components/schemas/ProfileId"
+          }
+        },
+        "required": [
+          "expected_profile",
+          "code"
+        ],
+        "type": "object"
       },
       "PriorAttempt": {
         "description": "What recovery could prove about the attempt a restart interrupted (§7.6).",
@@ -11780,6 +12663,16 @@
       },
       "RgbColor": {
         "pattern": "^#[0-9A-Fa-f]{6}$",
+        "type": "string"
+      },
+      "Role": {
+        "description": "Serialized by name. Declaration order is not authority order (that lives\nin `koru_collab_governance::Role`); Admin is appended so no existing\nencoding moves. Admin exists only in governance format 3.",
+        "enum": [
+          "Viewer",
+          "Editor",
+          "Owner",
+          "Admin"
+        ],
         "type": "string"
       },
       "RowRange": {
@@ -14666,42 +15559,6 @@
         },
         "type": "object"
       },
-      "SharedStanding": {
-        "description": "What the Store states about a shared workspace to a member that may read\nit: the sharing identity its activation receipt holds, and the caller's\nown standing.\n\nThe identity is what a client gives `Manifest::accept_sharing` before its\nreplica of the shared manifest will write. It comes from the Store's\nreceipt, never from the manifest's own content.",
-        "properties": {
-          "genesis": {
-            "description": "The activation genesis fact id: 64 lowercase hexadecimal characters.",
-            "type": "string"
-          },
-          "governance": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/DocumentId"
-              }
-            ],
-            "description": "The workspace's governance unit, as the activation receipt names it."
-          },
-          "may_write": {
-            "description": "Whether the caller may write: edit documents, and create, rename,\nmove, trash and purge them. The caller's effective standing — the\nmember's role, narrowed by the credential's own scopes — so `false`\nfor a Viewer, and for a credential without the edit scope whatever\nthe role.",
-            "type": "boolean"
-          },
-          "role": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/MemberRole"
-              }
-            ],
-            "description": "The calling member's role."
-          }
-        },
-        "required": [
-          "governance",
-          "genesis",
-          "role",
-          "may_write"
-        ],
-        "type": "object"
-      },
       "ShareWorkspace": {
         "additionalProperties": false,
         "properties": {
@@ -14724,6 +15581,56 @@
           "expected_profile",
           "request_id",
           "governance"
+        ],
+        "type": "object"
+      },
+      "SharedStanding": {
+        "description": "What the Store states about a shared workspace to a member that may read\nit: the sharing identity its activation receipt holds, and the caller's\nown standing.\n\nThe identity is what a client gives `Manifest::accept_sharing` before its\nreplica of the shared manifest will write. It comes from the Store's\nreceipt, never from the manifest's own content.",
+        "properties": {
+          "genesis": {
+            "description": "The activation genesis fact id: 64 lowercase hexadecimal characters.",
+            "type": "string"
+          },
+          "governance": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DocumentId"
+              }
+            ],
+            "description": "The workspace's governance unit, as the activation receipt names it."
+          },
+          "may_write": {
+            "description": "Whether the caller may write: edit documents, and create, rename,\nmove, trash and purge them. The caller's effective standing — the\nmember's role, narrowed by the credential's own scopes — so `false`\nfor a Viewer, and for a credential without the edit scope whatever\nthe role.",
+            "type": "boolean"
+          },
+          "publication_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalPublicationBasisV1"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Exact local writer basis; absent means no retained shared publication."
+          },
+          "role": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MemberRole"
+              }
+            ],
+            "description": "The calling member's role."
+          }
+        },
+        "required": [
+          "governance",
+          "genesis",
+          "role",
+          "may_write"
         ],
         "type": "object"
       },
@@ -15514,6 +16421,18 @@
             "description": "Last raw-output sequence the caller consumed."
           }
         },
+        "type": "object"
+      },
+      "SupersedeWorkspaceJoin": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_profile": {
+            "$ref": "#/components/schemas/ProfileId"
+          }
+        },
+        "required": [
+          "expected_profile"
+        ],
         "type": "object"
       },
       "TargetState": {
@@ -18142,6 +19061,10 @@
         ],
         "type": "object"
       },
+      "WorkspaceAdoptionId": {
+        "format": "uuid",
+        "type": "string"
+      },
       "WorkspaceAppearance": {
         "description": "`PATCH /v1/workspaces/{id}/appearance`.\n\n**All four, every time.** They are edited together and the caller knows all\nof them, so sending them whole sidesteps the *absent versus null* question a\npartial update has to answer in JSON — and which nobody answers the same way\ntwice.",
         "properties": {
@@ -18353,6 +19276,451 @@
       },
       "WorkspaceId": {
         "format": "uuid",
+        "type": "string"
+      },
+      "WorkspaceInvitation": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "conflicted": {
+            "type": "boolean"
+          },
+          "definitions": {
+            "description": "Exact retained definitions, visible only to a current workspace member.",
+            "items": {
+              "$ref": "#/components/schemas/FactBody"
+            },
+            "type": "array"
+          },
+          "instance": {
+            "$ref": "#/components/schemas/AdmissionInvitationId"
+          }
+        },
+        "required": [
+          "instance",
+          "cancelled",
+          "conflicted",
+          "definitions"
+        ],
+        "type": "object"
+      },
+      "WorkspaceJoinConsent": {
+        "additionalProperties": false,
+        "description": "Exact semantic preview consent retained through uncertain Accept replies.",
+        "properties": {
+          "expires_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "genesis": {
+            "$ref": "#/components/schemas/FactId"
+          },
+          "history": {
+            "type": "boolean"
+          },
+          "instance": {
+            "$ref": "#/components/schemas/AdmissionInvitationId"
+          },
+          "inviter": {
+            "$ref": "#/components/schemas/ProfileId"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/InvitationMode"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/FactId"
+          },
+          "policy_digest": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "role": {
+            "$ref": "#/components/schemas/MemberRole"
+          },
+          "trash": {
+            "type": "boolean"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "workspace",
+          "genesis",
+          "instance",
+          "policy",
+          "policy_digest",
+          "inviter",
+          "role",
+          "mode",
+          "history",
+          "trash",
+          "expires_at_ms"
+        ],
+        "type": "object"
+      },
+      "WorkspaceJoinPage": {
+        "additionalProperties": false,
+        "properties": {
+          "joins": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceJoinStatus"
+            },
+            "type": "array"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceAdoptionId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "required": [
+          "joins"
+        ],
+        "type": "object"
+      },
+      "WorkspaceJoinPreview": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "blocker": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WorkspaceJoinProblem"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "consent": {
+                "$ref": "#/components/schemas/WorkspaceJoinConsent"
+              },
+              "inviter_color": {
+                "nullable": true,
+                "type": "string"
+              },
+              "inviter_name": {
+                "nullable": true,
+                "type": "string"
+              },
+              "member": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MemberProfile"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "This device's already confirmed public identity, local-only until\nAccept. Initialize it through the existing public identity API."
+              },
+              "state": {
+                "enum": [
+                  "ready"
+                ],
+                "type": "string"
+              },
+              "workspace_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "consent",
+              "workspace_name"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/WorkspaceJoinProblem"
+              },
+              "state": {
+                "enum": [
+                  "refused"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "WorkspaceJoinProblem": {
+        "enum": [
+          "invalid_code",
+          "expired",
+          "cancelled",
+          "consumed",
+          "unsupported_policy",
+          "unsupported_build",
+          "name_required",
+          "local_unavailable",
+          "redeemer_unavailable",
+          "membership_changed",
+          "resource_unavailable",
+          "storage_conflict"
+        ],
+        "type": "string"
+      },
+      "WorkspaceJoinProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "complete_resources": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_resources": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "complete_resources"
+        ],
+        "type": "object"
+      },
+      "WorkspaceJoinState": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "progress": {
+                "$ref": "#/components/schemas/WorkspaceJoinProgress"
+              },
+              "state": {
+                "enum": [
+                  "pending"
+                ],
+                "type": "string"
+              },
+              "step": {
+                "$ref": "#/components/schemas/WorkspaceJoinStep"
+              }
+            },
+            "required": [
+              "state",
+              "step",
+              "progress"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "progress": {
+                "$ref": "#/components/schemas/WorkspaceJoinProgress"
+              },
+              "state": {
+                "enum": [
+                  "needs_code"
+                ],
+                "type": "string"
+              },
+              "step": {
+                "$ref": "#/components/schemas/WorkspaceJoinStep"
+              }
+            },
+            "required": [
+              "state",
+              "step",
+              "progress"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "progress": {
+                "$ref": "#/components/schemas/WorkspaceJoinProgress"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/WorkspaceJoinProblem"
+              },
+              "state": {
+                "enum": [
+                  "retry_local"
+                ],
+                "type": "string"
+              },
+              "step": {
+                "$ref": "#/components/schemas/WorkspaceJoinStep"
+              }
+            },
+            "required": [
+              "state",
+              "step",
+              "reason",
+              "progress"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/WorkspaceJoinProblem"
+              },
+              "retained_operation": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WorkspaceAdoptionId"
+                  }
+                ],
+                "description": "Authorized retained work for this same Profile/target. The caller's\nouter operation identity stays unchanged; supersede this ID only\nafter the user explicitly confirms the separate local action."
+              },
+              "state": {
+                "enum": [
+                  "needs_supersession"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "reason",
+              "retained_operation"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/WorkspaceJoinProblem"
+              },
+              "state": {
+                "enum": [
+                  "refused"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "state": {
+                "enum": [
+                  "cancelled"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "state": {
+                "enum": [
+                  "superseded"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Never returned before atomic catalog publication and member-name ack.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "complete"
+                ],
+                "type": "string"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "state",
+              "workspace"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "WorkspaceJoinStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_profile": {
+            "$ref": "#/components/schemas/ProfileId"
+          },
+          "invitation_instance": {
+            "$ref": "#/components/schemas/AdmissionInvitationId"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/WorkspaceAdoptionId"
+          },
+          "state": {
+            "$ref": "#/components/schemas/WorkspaceJoinState"
+          },
+          "target_workspace": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            ],
+            "description": "Retained intent identifiers for code-first recovery after restart.\nThey do not claim that a Workspace has been adopted or published."
+          }
+        },
+        "required": [
+          "operation",
+          "expected_profile",
+          "target_workspace",
+          "invitation_instance",
+          "state"
+        ],
+        "type": "object"
+      },
+      "WorkspaceJoinStep": {
+        "enum": [
+          "admission",
+          "bootstrap",
+          "verifying",
+          "publishing",
+          "member_name"
+        ],
         "type": "string"
       },
       "WorkspaceLifecycleAction": {
@@ -30072,6 +31440,353 @@
         "summary": "Resolve verified live content or prepare a workspace after confirming none is available"
       }
     },
+    "/v1/profiles/{profile}/workspace-joins": {
+      "get": {
+        "description": "bounded status-only page under current actual Profile actor; no mutation, code, result or route hints",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive retained-operation UUID cursor",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional bounded page size",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceJoinPage"
+                }
+              }
+            },
+            "description": "bounded status-only page under current actual Profile actor; no mutation, code, result or route hints"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "read_documents"
+            ]
+          }
+        ],
+        "summary": "Discover authorized retained local Joins after restart"
+      }
+    },
+    "/v1/profiles/{profile}/workspace-joins/preview": {
+      "post": {
+        "description": "secret-authorized summary only; also requires read_documents and the current local Profile actor; no admission or durable Join job",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewWorkspaceJoin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceJoinPreview"
+                }
+              }
+            },
+            "description": "secret-authorized summary only; also requires read_documents and the current local Profile actor; no admission or durable Join job"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Preview a workspace invitation before explicit Accept"
+      }
+    },
+    "/v1/profiles/{profile}/workspace-joins/{operation}": {
+      "get": {
+        "description": "current actor-authorized status only; no raw Request/result, bearer code or route hints",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceJoinStatus"
+                }
+              }
+            },
+            "description": "current actor-authorized status only; no raw Request/result, bearer code or route hints"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "read_documents"
+            ]
+          }
+        ],
+        "summary": "Observe one authorized retained local Join without resuming it"
+      }
+    },
+    "/v1/profiles/{profile}/workspace-joins/{operation}/accept": {
+      "post": {
+        "description": "typed retained progress or final result; also requires read_documents and current pinned local actor; no adopted workspace before atomic publication",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptWorkspaceJoin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceJoinStatus"
+                }
+              }
+            },
+            "description": "typed retained progress or final result; also requires read_documents and current pinned local actor; no adopted workspace before atomic publication"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Accept or resume one exact retained workspace Join"
+      }
+    },
+    "/v1/profiles/{profile}/workspace-joins/{operation}/supersede": {
+      "post": {
+        "description": "also requires read_documents/current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupersedeWorkspaceJoin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceJoinStatus"
+                }
+              }
+            },
+            "description": "also requires read_documents/current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Retain and supersede an unfinished admitted local Join"
+      }
+    },
     "/v1/runs": {
       "get": {
         "description": "Every run registered in the workspace, oldest first, as its header — objective, agent, scope, status, executing device, results, economics, rating.",
@@ -37165,6 +38880,199 @@
         "summary": "The checksum-verified CRDT snapshot named by a history marker"
       }
     },
+    "/v1/workspaces/{id}/invitations/commit": {
+      "post": {
+        "description": "durable invitation state, never bearer text; also requires read_documents and current invitation-management rights",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommitInvitation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceInvitation"
+                }
+              }
+            },
+            "description": "durable invitation state, never bearer text; also requires read_documents and current invitation-management rights"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Commit or replay the exact prepared Issue or Cancel"
+      }
+    },
+    "/v1/workspaces/{id}/invitations/prepare": {
+      "post": {
+        "description": "caller-retained exact attempt and redeemer availability; also requires read_documents and current invitation-management rights",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrepareInvitation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreparedInvitation"
+                }
+              }
+            },
+            "description": "caller-retained exact attempt and redeemer availability; also requires read_documents and current invitation-management rights"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Prepare an exact local Issue or Cancel without signing"
+      }
+    },
+    "/v1/workspaces/{id}/invitations/{instance}": {
+      "get": {
+        "description": "exact definitions and cancellation/conflict status; no secret or recoverable code",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceInvitation"
+                }
+              }
+            },
+            "description": "exact definitions and cancellation/conflict status; no secret or recoverable code"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "read_documents"
+            ]
+          }
+        ],
+        "summary": "Read retained invitation definitions as a current workspace member"
+      }
+    },
     "/v1/workspaces/{id}/lifecycle": {
       "post": {
         "description": "What the operation did: the sessions it closed, whether they all closed, and whether the catalog mutation committed. A refusal carrying workspace_lifecycle_incomplete with sessions_closed: true and mutation_applied: false is a partial failure — the terminals are gone and the catalog is unchanged — and the same request again is the retry, which needs a fresh confirmation because the first one was spent. Asking for a state the workspace is already in succeeds and closes nothing.",
@@ -37293,6 +39201,69 @@
           }
         ],
         "summary": "Compute what an action would close, and issue the token that proves it was shown"
+      }
+    },
+    "/v1/workspaces/{id}/local-pending/probe": {
+      "post": {
+        "description": "scoped durable branch states; denial is data only after persistence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocalPendingProbeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalPendingProbeReply"
+                }
+              }
+            },
+            "description": "scoped durable branch states; denial is data only after persistence"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Register or durably hold local pending branches and observe current standing"
       }
     },
     "/v1/workspaces/{id}/manifest": {

@@ -44,6 +44,10 @@ fn role(role: Role) -> MemberRole {
     }
 }
 
+thread_local! {
+    // One synchronous worker turn; final SQL clock callbacks cannot lock.
+    static CLAIM_CLOCK: std::cell::RefCell<Option<Arc<super::invitations::authority::ClaimSession>>> = const { std::cell::RefCell::new(None) };
+}
 /// Only Store-verified immutable Owners may administer local custody. The
 /// transition permit is exact and exists only during its worker turn, with
 /// separate resource and coordinator slots. No verification method reenters
@@ -52,10 +56,65 @@ pub struct LocalAdmission {
     local: Arc<LocalAuthority>,
     owners: Mutex<BTreeMap<WorkspaceId, Actor>>,
     transition: Mutex<Option<(Change, bool)>>,
+    claim: Mutex<Option<Arc<super::invitations::authority::Permit>>>,
     #[cfg(test)]
     interruption: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    clock: std::sync::atomic::AtomicI64,
+    #[cfg(test)]
+    before_admission_effect: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 impl LocalAdmission {
+    pub(in crate::daemon) fn local_authority(&self) -> &LocalAuthority {
+        &self.local
+    }
+    pub(in crate::daemon) fn with_claim<T>(
+        &self,
+        permit: Arc<super::invitations::authority::Permit>,
+        effect: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        if CLAIM_CLOCK.with(|clock| clock.borrow().is_some()) {
+            return Err(forbidden());
+        }
+        let clock_session = permit.session.clone();
+        {
+            let mut held = self.claim.lock().map_err(|_| forbidden())?;
+            if held.is_some() {
+                return Err(forbidden());
+            }
+            *held = Some(permit);
+        }
+        struct Clear<'a>(&'a LocalAdmission);
+        impl Drop for Clear<'_> {
+            fn drop(&mut self) {
+                CLAIM_CLOCK.with(|clock| *clock.borrow_mut() = None);
+                if let Ok(mut held) = self.0.claim.lock() {
+                    *held = None;
+                }
+            }
+        }
+        let _clear = Clear(self);
+        CLAIM_CLOCK.with(|clock| *clock.borrow_mut() = Some(clock_session));
+        effect()
+    }
+    fn claim(&self) -> Result<Option<Arc<super::invitations::authority::Permit>>> {
+        let permit = self
+            .claim
+            .lock()
+            .map(|held| held.clone())
+            .map_err(|_| forbidden())?;
+        if let Some(permit) = &permit {
+            if !CLAIM_CLOCK.with(|clock| {
+                clock
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|held| Arc::ptr_eq(held, &permit.session))
+            }) {
+                return Err(forbidden());
+            }
+        }
+        Ok(permit)
+    }
     #[cfg(test)]
     fn checkpoint(&self, point: usize) -> Result<()> {
         if self.interruption.load(std::sync::atomic::Ordering::SeqCst) == point {
@@ -67,7 +126,7 @@ impl LocalAdmission {
             Ok(())
         }
     }
-    fn with_owner<T>(
+    pub(in crate::daemon) fn with_owner<T>(
         &self,
         workspace: WorkspaceId,
         actor: Actor,
@@ -136,11 +195,45 @@ impl LocalAdmission {
 }
 impl admission::Authority for LocalAdmission {
     // Foreign claims have no production ingress until W8 authenticates them.
-    fn verify_request(&self, _: &Request) -> Result<()> {
-        Err(forbidden())
+    fn verify_request(&self, request: &Request) -> Result<()> {
+        let permit = self.claim()?.ok_or_else(forbidden)?;
+        permit.session.check()?;
+        if permit.session.request == *request {
+            Ok(())
+        } else {
+            Err(forbidden())
+        }
     }
     fn verify_outcome(&self, _: &Outcome) -> Result<()> {
         Err(forbidden())
+    }
+    fn verify_observation(
+        &self,
+        outcome: &Outcome,
+        observation: &admission::workspace::Observation,
+    ) -> Result<()> {
+        #[cfg(test)]
+        self.checkpoint(5)?;
+        if !observation.matches(outcome) {
+            return Err(forbidden());
+        }
+        if let Some(permit) = self.claim()? {
+            if permit.session.request != outcome.request {
+                return Err(forbidden());
+            }
+            return permit.session.check();
+        }
+        let Target::Workspace(workspace) = outcome.request.invitation.target else {
+            return Err(forbidden());
+        };
+        let owner = self
+            .owners
+            .lock()
+            .map_err(|_| forbidden())?
+            .get(&workspace)
+            .cloned()
+            .ok_or_else(forbidden)?;
+        self.owner(outcome.request.invitation.target, &owner)
     }
     fn verify_change(&self, change: &Change) -> Result<()> {
         self.transition(change, false)
@@ -160,11 +253,97 @@ impl admission::Authority for LocalAdmission {
         let Target::Workspace(workspace) = target else {
             return Err(forbidden());
         };
+        if let Some(permit) = self.claim()? {
+            if permit.session.request.invitation.target != target || permit.session.actor != *actor
+            {
+                return Err(forbidden());
+            }
+            return permit.session.with_current(&mut || {
+                self.local
+                    .with_current(workspace, &permit.custodian, effect)
+            });
+        }
         self.owner(target, actor)?;
         self.local.with_current(workspace, actor, &mut || {
             self.owner(target, actor)?;
             effect()
         })
+    }
+}
+
+impl admission::workspace::CurrentEvidence for LocalAdmission {
+    fn with_batch(
+        &self,
+        target: Target,
+        actors: &[(admission::workspace::Standing, &Actor)],
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        use admission::workspace::Standing;
+        let Some(permit) = self.claim()? else {
+            return admission::workspace::CurrentEvidence::with_batch(
+                self.local.as_ref(),
+                target,
+                actors,
+                effect,
+            );
+        };
+        if target != permit.session.request.invitation.target || actors.is_empty() {
+            return Err(forbidden());
+        }
+        let mut locals = Vec::new();
+        for (standing, actor) in actors {
+            match standing {
+                Standing::Claimant if **actor == permit.session.actor => {}
+                Standing::Issuer if **actor == permit.issuer => {}
+                Standing::Signer | Standing::Custodian if **actor == permit.custodian => {
+                    locals.push((*standing, *actor));
+                }
+                _ => return Err(forbidden()),
+            }
+        }
+        // Read/replay fences can list only the claimant. Still fence the local
+        // designated custodian, exactly once, alongside that live session.
+        if locals.is_empty() {
+            locals.push((Standing::Custodian, &permit.custodian));
+        }
+        permit.session.with_current(&mut || {
+            admission::workspace::CurrentEvidence::with_batch(
+                self.local.as_ref(),
+                target,
+                &locals,
+                &mut || {
+                    #[cfg(test)]
+                    if actors
+                        .iter()
+                        .any(|(standing, _)| *standing == Standing::Signer)
+                    {
+                        let signal = self
+                            .before_admission_effect
+                            .lock()
+                            .map_err(|_| forbidden())?
+                            .take();
+                        if let Some(signal) = signal {
+                            let _ = signal.send(());
+                        }
+                    }
+                    effect()
+                },
+            )
+        })
+    }
+    fn now_ms(&self) -> Result<i64> {
+        CLAIM_CLOCK.with(|clock| match clock.borrow().as_ref() {
+            Some(session) => session.check(),
+            None => Ok(()),
+        })?;
+        #[cfg(test)]
+        {
+            let now = self.clock.load(std::sync::atomic::Ordering::SeqCst);
+            if now != 0 {
+                return Ok(now);
+            }
+        }
+        admission::workspace::CurrentEvidence::now_ms(self.local.as_ref())
     }
 }
 
@@ -205,13 +384,18 @@ pub(super) fn install(
         local: local.clone(),
         owners: Mutex::new(BTreeMap::new()),
         transition: Mutex::new(None),
+        claim: Mutex::new(None),
         #[cfg(test)]
         interruption: std::sync::atomic::AtomicUsize::new(0),
+        #[cfg(test)]
+        clock: std::sync::atomic::AtomicI64::new(0),
+        #[cfg(test)]
+        before_admission_effect: Mutex::new(None),
     });
     assert!(state.set_admission_authority(admission.clone()));
     assert!(
         state.set_workspace_admission(Arc::new(admission::workspace::Host {
-            evidence: local.clone(),
+            evidence: admission.clone(),
             custodian: local.clone(),
         }))
     );

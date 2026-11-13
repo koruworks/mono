@@ -33,9 +33,10 @@ use crate::{
 /// place: the collaborator principal and target arms in open frames, and the
 /// listen request/reply kinds 11 and 12 ([`collaborator`]).
 ///
-/// Also in place: the signer request/reply kinds 16 and 17 ([`signer`]),
-/// through which the Store obtains membership-record signatures from the
-/// Agent's identity key.
+/// Also in place: signer request/reply kinds16/17 ([`signer`]) obtain
+/// membership-record signatures from the Agent's identity key; bounded
+/// invitation self-route request/reply kinds18/19 ([`collaborator`]) read
+/// actual transport metadata. None changes public Agent46.
 pub const WIRE_VERSION: u8 = 3;
 mod collaborator;
 pub mod creation;
@@ -112,6 +113,8 @@ enum Kind {
     CollaboratorKnown = 15,
     SignerRequest = 16,
     SignerReply = 17,
+    CollaboratorAddressRequest = 18,
+    CollaboratorAddressReply = 19,
 }
 
 impl Kind {
@@ -134,6 +137,8 @@ impl Kind {
             15 => Ok(Self::CollaboratorKnown),
             16 => Ok(Self::SignerRequest),
             17 => Ok(Self::SignerReply),
+            18 => Ok(Self::CollaboratorAddressRequest),
+            19 => Ok(Self::CollaboratorAddressReply),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "unknown bridge frame kind",
@@ -421,6 +426,18 @@ impl Drop for PendingOpen<'_> {
 }
 
 impl NetworkEgress for Link {
+    fn collaborator_local_address(
+        &self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<koru_network_edge::CollaboratorAddress, EdgeError>,
+                > + Send
+                + '_,
+        >,
+    > {
+        Box::pin(collaborator::local_address(&self.core))
+    }
     fn open(
         &self,
         target: NetworkTarget,
@@ -641,6 +658,8 @@ async fn dispatch(
         | Kind::CollaboratorListenReply
         | Kind::CollaboratorCredit
         | Kind::CollaboratorEnded
+        | Kind::CollaboratorAddressRequest
+        | Kind::CollaboratorAddressReply
         | Kind::CollaboratorKnown => {
             collaborator::dispatch(core, egress, frame)?;
         }

@@ -47,6 +47,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::db::{self, Migration, sql_failed};
 
 mod admission;
+mod adoption;
 mod creation;
 mod profile_removal;
 mod root_catalog;
@@ -1604,6 +1605,30 @@ impl Catalog for SqliteCatalog {
             )
             .map_err(sql_failed)?;
         Ok(())
+    }
+
+    fn adoption_job(
+        &self,
+        profile: ProfileId,
+        id: koru_store_core::ids::WorkspaceAdoptionId,
+    ) -> Result<Option<koru_store_core::adoption::Job>> {
+        adoption::read(&self.connection, profile, id)
+    }
+    fn adoption_jobs(
+        &self,
+        profile: ProfileId,
+        after: Option<koru_store_core::ids::WorkspaceAdoptionId>,
+        limit: u16,
+    ) -> Result<Vec<koru_store_core::adoption::Job>> {
+        adoption::list(&self.connection, profile, after, limit)
+    }
+    fn transition_adoption(
+        &mut self,
+        expected: Option<&koru_store_core::adoption::Job>,
+        next: &koru_store_core::adoption::Job,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        adoption::transition(&mut self.connection, expected, next, effect)
     }
 
     fn sync_document_digests(&self, workspace: WorkspaceId) -> Result<Vec<SyncDocumentDigest>> {

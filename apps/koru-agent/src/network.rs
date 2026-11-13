@@ -261,6 +261,31 @@ impl NetworkIngress for CurrentBridge {
 struct IrohEgress(koru_network_iroh::RuntimeHandle);
 
 impl NetworkEgress for IrohEgress {
+    fn collaborator_local_address(
+        &self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<koru_network_edge::CollaboratorAddress, EdgeError>,
+                > + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            let address = self.0.endpoint_addr().ok_or(EdgeError::Closed)?;
+            let result = koru_network_edge::CollaboratorAddress {
+                endpoint_id: koru_device::ReplicationEndpointId::from_bytes(*address.id.as_bytes()),
+                relay_url: address.relay_urls().next().map(ToString::to_string),
+                direct_addresses: address
+                    .ip_addrs()
+                    .take(koru_network_edge::collaborator::MAX_DIRECT_ADDRESSES)
+                    .copied()
+                    .collect(),
+            };
+            result.validate().map_err(|_| EdgeError::Closed)?;
+            Ok(result)
+        })
+    }
     fn open(
         &self,
         target: NetworkTarget,

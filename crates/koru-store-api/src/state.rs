@@ -233,6 +233,9 @@ pub trait ReminderProjectionService: Send + Sync {
 
 /// Everything a request can reach.
 pub struct AppState {
+    join_service: std::sync::OnceLock<Arc<dyn crate::routes::workspaces::joins::JoinService>>,
+    invitation_service:
+        std::sync::OnceLock<Arc<dyn crate::routes::workspaces::invitations::InvitationService>>,
     sharing_service:
         std::sync::OnceLock<Arc<dyn crate::routes::workspaces::sharing::SharingService>>,
     /// Fixed by the host before serving. Required mode never degrades when
@@ -409,6 +412,8 @@ impl AppState {
         Self {
             creation: crate::creation::Composition::legacy_unsealed(),
             sharing_service: std::sync::OnceLock::new(),
+            invitation_service: std::sync::OnceLock::new(),
+            join_service: std::sync::OnceLock::new(),
             shared_blob_objects: std::sync::OnceLock::new(),
             collaboration_authority: std::sync::OnceLock::new(),
             local_member: std::sync::OnceLock::new(),
@@ -479,6 +484,27 @@ impl AppState {
         &self,
     ) -> Option<Arc<dyn crate::routes::workspaces::sharing::SharingService>> {
         self.sharing_service.get().cloned()
+    }
+
+    pub fn set_invitation_service(
+        &self,
+        service: Arc<dyn crate::routes::workspaces::invitations::InvitationService>,
+    ) -> bool {
+        self.invitation_service.set(service).is_ok()
+    }
+    pub fn set_join_service(
+        &self,
+        service: Arc<dyn crate::routes::workspaces::joins::JoinService>,
+    ) -> bool {
+        self.join_service.set(service).is_ok()
+    }
+    pub fn join_service(&self) -> Option<Arc<dyn crate::routes::workspaces::joins::JoinService>> {
+        self.join_service.get().cloned()
+    }
+    pub fn invitation_service(
+        &self,
+    ) -> Option<Arc<dyn crate::routes::workspaces::invitations::InvitationService>> {
+        self.invitation_service.get().cloned()
     }
 
     /// **The local-actor seam, as a host installs it.** Once both this and

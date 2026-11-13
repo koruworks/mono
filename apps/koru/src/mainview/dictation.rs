@@ -361,7 +361,9 @@ impl MainView {
             EditableTarget::Field(FieldId::Appearance) => {
                 self.workspace_icon.as_ref().map(|m| m.panel(self.viewport))
             }
-            EditableTarget::Field(FieldId::Rename) => self.workspace_rename_row(),
+            EditableTarget::Field(FieldId::Rename) => self
+                .sharing_input_rect()
+                .or_else(|| self.workspace_rename_row()),
             EditableTarget::Field(FieldId::Ai) => Some(self.ai_chat.dictation_anchor()),
             EditableTarget::Field(FieldId::ReminderCreation) => {
                 Some(self.reminder_creation.dictation_anchor())

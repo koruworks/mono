@@ -136,88 +136,118 @@ impl StoreWorkerClient {
         expected: Coordinator,
         owner: &dyn ResourceOwner,
     ) -> std::result::Result<Result<Resolution>, WorkerError> {
-        // Resource-owned refusals that must reserve nothing at all.
-        if let Err(error) = owner.before_reserve(&request, &actor).await {
-            return Ok(Err(error));
+        resolve_via(self, request, actor, claimant_reference, expected, owner).await
+    }
+}
+
+/// The same coordinator orchestration over a host-private authenticated turn
+/// port. A session capability changes authority plumbing, never claim rules.
+pub(super) trait JournalPort: Send + Sync {
+    fn journal(
+        &self,
+        command: Command,
+        actor: Actor,
+    ) -> Pin<Box<dyn Future<Output = std::result::Result<Result<Reply>, WorkerError>> + Send + '_>>;
+}
+impl JournalPort for StoreWorkerClient {
+    fn journal(
+        &self,
+        command: Command,
+        actor: Actor,
+    ) -> Pin<Box<dyn Future<Output = std::result::Result<Result<Reply>, WorkerError>> + Send + '_>>
+    {
+        Box::pin(self.admission(command, actor))
+    }
+}
+pub(super) async fn resolve_via(
+    port: &dyn JournalPort,
+    request: Request,
+    actor: Actor,
+    claimant_reference: BindingReference,
+    expected: Coordinator,
+    owner: &dyn ResourceOwner,
+) -> std::result::Result<Result<Resolution>, WorkerError> {
+    // Resource-owned refusals that must reserve nothing at all.
+    if let Err(error) = owner.before_reserve(&request, &actor).await {
+        return Ok(Err(error));
+    }
+    let reserved = match port
+        .journal(
+            Command::Reserve {
+                request: request.clone(),
+                expected: expected.clone(),
+            },
+            actor.clone(),
+        )
+        .await?
+    {
+        Ok(Reply::Claim(Some(claim))) => claim,
+        Ok(_) => return Ok(Err(Error::bare(Code::Internal))),
+        Err(error) => return Ok(Err(error)),
+    };
+    if reserved.outcome.is_some() {
+        return Ok(Ok(Resolution::Recorded(reserved)));
+    }
+    let outcome = match owner
+        .admit_or_replay(&request, &actor, &claimant_reference, &expected)
+        .await
+    {
+        Ok(ResourceReply::Unknown) => {
+            // Recheck the caller after the await; another reconciliation
+            // may also have recorded the terminal outcome in the meantime.
+            return Ok(match port.journal(Command::Read(request), actor).await? {
+                Ok(Reply::Claim(Some(claim))) if claim.outcome.is_some() => {
+                    Ok(Resolution::Recorded(claim))
+                }
+                Ok(Reply::Claim(Some(claim))) => Ok(Resolution::Pending(claim)),
+                Ok(_) => Err(Error::bare(Code::Internal)),
+                Err(error) => Err(error),
+            });
         }
-        let reserved = match self
-            .admission(
-                Command::Reserve {
-                    request: request.clone(),
-                    expected: expected.clone(),
+        Ok(ResourceReply::Deferred(reason)) => {
+            // Typed and non-terminal: the claim stays Pending.
+            return Ok(match port.journal(Command::Read(request), actor).await? {
+                Ok(Reply::Claim(Some(claim))) if claim.outcome.is_some() => {
+                    Ok(Resolution::Recorded(claim))
+                }
+                Ok(Reply::Claim(Some(claim))) => Ok(Resolution::Deferred { claim, reason }),
+                Ok(_) => Err(Error::bare(Code::Internal)),
+                Err(error) => Err(error),
+            });
+        }
+        Ok(ResourceReply::Outcome(outcome)) => outcome,
+        Err(error) => return Ok(Err(error)),
+    };
+    if outcome.request != request {
+        return Ok(Err(Error::bare(Code::Forbidden)));
+    }
+    // The resource's committed-read probe runs here: after its worker/SQL
+    // turn ended and before the coordinator's finish turn begins.
+    let observation = match owner.observe(&outcome).await {
+        Ok(observation) => observation,
+        Err(error) => return Ok(Err(error)),
+    };
+    Ok(
+        match port
+            .journal(
+                Command::Finish {
+                    outcome: outcome.clone(),
+                    expected,
+                    observation,
                 },
-                actor.clone(),
+                actor,
             )
             .await?
         {
-            Ok(Reply::Claim(Some(claim))) => claim,
-            Ok(_) => return Ok(Err(Error::bare(Code::Internal))),
-            Err(error) => return Ok(Err(error)),
-        };
-        if reserved.outcome.is_some() {
-            return Ok(Ok(Resolution::Recorded(reserved)));
-        }
-        let outcome = match owner
-            .admit_or_replay(&request, &actor, &claimant_reference, &expected)
-            .await
-        {
-            Ok(ResourceReply::Unknown) => {
-                // Recheck the caller after the await; another reconciliation
-                // may also have recorded the terminal outcome in the meantime.
-                return Ok(match self.admission(Command::Read(request), actor).await? {
-                    Ok(Reply::Claim(Some(claim))) if claim.outcome.is_some() => {
-                        Ok(Resolution::Recorded(claim))
-                    }
-                    Ok(Reply::Claim(Some(claim))) => Ok(Resolution::Pending(claim)),
-                    Ok(_) => Err(Error::bare(Code::Internal)),
-                    Err(error) => Err(error),
-                });
+            Ok(Reply::Claim(Some(claim))) => {
+                // Both durable owners now agree; delivery is bookkeeping.
+                owner.delivered(&outcome).await;
+                Ok(Resolution::Recorded(claim))
             }
-            Ok(ResourceReply::Deferred(reason)) => {
-                // Typed and non-terminal: the claim stays Pending.
-                return Ok(match self.admission(Command::Read(request), actor).await? {
-                    Ok(Reply::Claim(Some(claim))) if claim.outcome.is_some() => {
-                        Ok(Resolution::Recorded(claim))
-                    }
-                    Ok(Reply::Claim(Some(claim))) => Ok(Resolution::Deferred { claim, reason }),
-                    Ok(_) => Err(Error::bare(Code::Internal)),
-                    Err(error) => Err(error),
-                });
-            }
-            Ok(ResourceReply::Outcome(outcome)) => outcome,
-            Err(error) => return Ok(Err(error)),
-        };
-        if outcome.request != request {
-            return Ok(Err(Error::bare(Code::Forbidden)));
-        }
-        // The resource's committed-read probe runs here: after its worker/SQL
-        // turn ended and before the coordinator's finish turn begins.
-        let observation = match owner.observe(&outcome).await {
-            Ok(observation) => observation,
-            Err(error) => return Ok(Err(error)),
-        };
-        Ok(
-            match self
-                .admission(
-                    Command::Finish {
-                        outcome: outcome.clone(),
-                        expected,
-                        observation,
-                    },
-                    actor,
-                )
-                .await?
-            {
-                Ok(Reply::Claim(Some(claim))) => {
-                    // Both durable owners now agree; delivery is bookkeeping.
-                    owner.delivered(&outcome).await;
-                    Ok(Resolution::Recorded(claim))
-                }
-                Ok(_) => Err(Error::bare(Code::Internal)),
-                Err(error) => Err(error),
-            },
-        )
-    }
+            Ok(_) => Err(Error::bare(Code::Internal)),
+            Err(error) => Err(error),
+        },
+    )
 }
 
 #[derive(Debug)]

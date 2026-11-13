@@ -339,6 +339,29 @@ pub struct SqliteWorkspace {
 mod inspection;
 
 impl SqliteWorkspace {
+    /// Existing owned stage only: no schema creation or migration on reopen.
+    pub(crate) fn reopen_adoption(connection: Connection) -> Result<Self> {
+        if db::user_version(&connection)? != WORKSPACE_SCHEMA_VERSION {
+            return Err(Error::bare(Code::SharedWorkspaceUnsupported));
+        }
+        Ok(Self { connection })
+    }
+
+    pub(crate) fn close_adoption(self) -> Result<()> {
+        let (busy, _, _): (i64, i64, i64) = self
+            .connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(sql_failed)?;
+        if busy != 0 {
+            return Err(Error::bare(Code::StorageFailed));
+        }
+        self.connection
+            .close()
+            .map_err(|(_, error)| sql_failed(error))
+    }
+
     pub fn open(path: &std::path::Path) -> Result<Self> {
         Self::from_connection(db::open(path)?)
     }
@@ -490,6 +513,43 @@ impl WorkspaceRepo for SqliteWorkspace {
     ) -> Result<Option<koru_store_core::collaboration::ActivationReceipt>> {
         collaboration::activation(&self.connection)
     }
+    fn publish_governance(
+        &mut self,
+        genesis: koru_store_core::collaboration::FactId,
+        governance: DocumentId,
+        version: &[u8],
+        expected_admission: &koru_store_core::admission::Coordinator,
+        recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_failed)?;
+        let receipt =
+            collaboration::activation(&tx)?.ok_or_else(|| Error::bare(Code::Forbidden))?;
+        if receipt.genesis_id != genesis || receipt.genesis.body.governance != governance {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        if admission::fence(&tx)?.as_ref() != Some(&(expected_admission.clone(), genesis)) {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        let current: Vec<u8> = tx
+            .query_row(
+                "SELECT version_vector FROM loro_documents WHERE id=?1",
+                [governance.to_storage()],
+                |row| row.get(0),
+            )
+            .map_err(sql_failed)?;
+        if current != version {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        recheck_lifecycle()?;
+        publish()?;
+        // Empty COMMIT changes shared-cache data_version. This is a read-only
+        // writer reservation, so rollback preserves genuine read semantics.
+        tx.rollback().map_err(sql_failed)
+    }
     fn resource_descriptor(
         &self,
         id: DocumentId,
@@ -514,6 +574,24 @@ impl WorkspaceRepo for SqliteWorkspace {
         expected: &loro::VersionVector,
     ) -> Result<u64> {
         self.commit_governance_atomic(batch, expected)
+    }
+    fn commit_invitation_fact(
+        &mut self,
+        batch: &UpdateBatch,
+        expected: &loro::VersionVector,
+        admission: &koru_store_core::admission::Coordinator,
+        expires_at_ms: Option<i64>,
+        now: &mut dyn FnMut() -> Result<i64>,
+        recheck_lifecycle: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<u64> {
+        self.commit_invitation_fact_atomic(
+            batch,
+            expected,
+            admission,
+            expires_at_ms,
+            now,
+            recheck_lifecycle,
+        )
     }
     fn commit_shared_checkpoint(&mut self, id: DocumentId, checkpoint: &Checkpoint) -> Result<()> {
         self.checkpoint_local(id, checkpoint)

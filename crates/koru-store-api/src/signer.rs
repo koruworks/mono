@@ -55,6 +55,7 @@ pub enum SigningPurpose {
     Genesis,
     Fact,
     ClaimProof,
+    MemberReadProof,
 }
 
 /// Why the device did not sign. Mirrors the bridge's closed tokens.
@@ -198,6 +199,58 @@ impl AppState {
         self.sign_and_commit_checked_fact(body, None).await
     }
 
+    /// Local invitation administration pins current placement, exact prepared
+    /// cut and designation across the Agent wait. Redemption Grants use the
+    /// admission transaction instead, never this Issue/Cancel-only operation.
+    pub async fn sign_and_commit_invitation(
+        &self,
+        body: FactBody,
+        expected_profile: koru_store_core::ProfileId,
+    ) -> Result<SignedFact, SigningError> {
+        let prepared = self.signing_inputs()?;
+        let host = self
+            .workspace_admission()
+            .ok_or_else(|| SigningError::Store(Error::bare(Code::Forbidden)))?;
+        if let Some(fact) = self.locked_store()?.check_local_invitation_candidate(
+            &body,
+            expected_profile,
+            &host,
+            prepared.authority.as_ref(),
+            Timestamp::from_millis(host.evidence.now_ms()?),
+        )? {
+            return Ok(fact);
+        }
+        let message = SignedFact::signing_bytes(&body)?;
+        let signature = Self::obtain(
+            &prepared,
+            SigningPurpose::Fact,
+            body.workspace,
+            &body.actor,
+            message.clone(),
+            &message,
+        )
+        .await?;
+        let fact = SignedFact { body, signature };
+        let mut store = self.locked_store()?;
+        if let Some(held) = store.check_local_invitation_candidate(
+            &fact.body,
+            expected_profile,
+            &host,
+            prepared.authority.as_ref(),
+            Timestamp::from_millis(host.evidence.now_ms()?),
+        )? {
+            return Ok(held);
+        }
+        store.commit_local_invitation(
+            &fact,
+            expected_profile,
+            &host,
+            prepared.authority.as_ref(),
+            Timestamp::from_millis(host.evidence.now_ms()?),
+        )?;
+        Ok(fact)
+    }
+
     /// [`Self::sign_and_commit_fact`] for a governance format 3 Grant: `reference` is
     /// the admitted member's binding reference, the one the Grant's `pin`
     /// names, which the Store checks with the candidate (a zero-edge origin
@@ -288,6 +341,32 @@ impl AppState {
         .await?;
         prepared.authority.check_current(workspace, actor)?;
         Ok(proof)
+    }
+
+    /// Bootstrap possession proof has no governance mutation. The caller pins
+    /// selected Profile and current local binding before/after this wait.
+    pub async fn sign_member_read_proof(
+        &self,
+        context: &koru_device::collaboration::member_read_proof::Context,
+    ) -> Result<Vec<u8>, SigningError> {
+        let message = context.message()?;
+        let prepared = self.signing_inputs()?;
+        prepared
+            .authority
+            .check_current(context.workspace, &context.actor)?;
+        let signature = Self::obtain(
+            &prepared,
+            SigningPurpose::MemberReadProof,
+            context.workspace,
+            &context.actor,
+            message.clone(),
+            &message,
+        )
+        .await?;
+        prepared
+            .authority
+            .check_current(context.workspace, &context.actor)?;
+        Ok(signature)
     }
 
     /// The wait, holding no lock, then the historical check of exactly the

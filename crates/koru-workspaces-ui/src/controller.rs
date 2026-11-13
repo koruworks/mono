@@ -76,6 +76,8 @@ pub(crate) enum Stage {
 
 /// **The workspace-management state machine**, with no drawing in it.
 pub struct WorkspacesController {
+    pub sharing: crate::sharing::Sharing,
+    pub invitations: crate::invitations::Invitations,
     lang: Lang,
     links: WorkspaceLinks,
     rows: Vec<Row>,
@@ -116,6 +118,67 @@ pub struct WorkspacesController {
 }
 
 impl WorkspacesController {
+    pub fn open_invitation(&mut self) {
+        if let Some(draft) = self.sharing.active()
+            && draft.status.as_ref().is_some_and(|status| {
+                status.shared
+                    && status.complete
+                    && status.members.iter().any(|member| {
+                        member.profile == draft.profile
+                            && matches!(
+                                member.role,
+                                koru_api_client::MemberRole::Owner
+                                    | koru_api_client::MemberRole::Admin
+                            )
+                    })
+            })
+        {
+            self.invitations.open(draft.workspace, draft.profile);
+            if let Some(command) = self.invitations.inspect() {
+                self.links.invitation(command);
+            }
+        }
+    }
+    pub fn issue_invitation(&mut self) {
+        if let Some(command) = self.invitations.issue() {
+            self.links.invitation(command);
+        }
+    }
+    pub fn cancel_invitation(&mut self) {
+        if let Some(command) = self.invitations.cancel() {
+            self.links.invitation(command);
+        }
+    }
+    pub fn retry_invitation(&mut self) {
+        if self
+            .invitations
+            .active()
+            .is_some_and(|draft| draft.cancelling())
+        {
+            self.cancel_invitation();
+        } else {
+            self.issue_invitation();
+        }
+    }
+    pub fn open_sharing(&mut self, workspace: WorkspaceId, profile: ProfileId) {
+        if let Some(command) = self.sharing.open(workspace, profile) {
+            self.links.sharing(command);
+        }
+    }
+
+    pub fn accept_sharing(&mut self, name: &str) {
+        if let Some(command) = self.sharing.accept(name) {
+            self.links.sharing(command);
+        }
+    }
+
+    pub fn refresh_sharing(&mut self) {
+        if let Some(draft) = self.sharing.active() {
+            let (workspace, profile) = (draft.workspace, draft.profile);
+            self.open_sharing(workspace, profile);
+        }
+    }
+
     /// **A controller with no link.** It dials nothing and the host feeds its
     /// rows — which is what every test constructs.
     pub fn new() -> Self {
@@ -125,6 +188,8 @@ impl WorkspacesController {
     /// A controller that reads and acts through its own link.
     pub fn with_links(links: WorkspaceLinks) -> Self {
         let controller = Self {
+            sharing: crate::sharing::Sharing::default(),
+            invitations: crate::invitations::Invitations::default(),
             lang: Lang::En,
             links,
             rows: Vec::new(),
@@ -192,7 +257,9 @@ impl WorkspacesController {
     }
 
     pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+        self.sharing.busy()
+            || self.invitations.busy()
+            || !self.pending.is_empty()
             || self
                 .pin_repairs
                 .values()
@@ -649,6 +716,8 @@ impl WorkspacesController {
 
     pub(crate) fn receive(&mut self, answer: Answer) -> bool {
         match answer {
+            Answer::Invitation(reply) => self.invitations.receive(reply),
+            Answer::Sharing(reply) => self.sharing.receive(reply),
             Answer::Settled(id, answer) => {
                 let Some(pending) = self.pending.remove(&id) else {
                     return false;
@@ -903,7 +972,9 @@ impl WorkspacesController {
             // A command the worker never began is, for everything but a
             // creation, the same news: the link is down.
             Answer::Unavailable | Answer::NotStarted => {
-                let moved = self.availability != Availability::Down;
+                let invitation_changed = self.invitations.disconnected();
+                let sharing_changed = self.sharing.disconnected() || invitation_changed;
+                let moved = sharing_changed || self.availability != Availability::Down;
                 self.availability = Availability::Down;
                 self.stage = None;
                 moved

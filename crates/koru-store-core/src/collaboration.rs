@@ -42,6 +42,7 @@ impl FactId {
 /// in `koru_collab_governance::Role`); Admin is appended so no existing
 /// encoding moves. Admin exists only in governance format 3.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Role {
     Viewer,
     Editor,
@@ -65,6 +66,7 @@ pub struct Expected {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Appearance {
     pub name: String,
     pub icon: Option<String>,
@@ -90,6 +92,7 @@ impl Appearance {
 /// The exact history and Trash disclosure a claimant explicitly accepts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Disclosure {
     pub history: bool,
     pub trash: bool,
@@ -100,6 +103,7 @@ pub struct Disclosure {
 /// needs that exact fence; it is neither a participant nor a claim slot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Designation {
     pub generation: i64,
     pub transfer: AdmissionTransferId,
@@ -111,6 +115,7 @@ pub struct Designation {
 /// fact's causal dependencies. No bearer secret, only its digest.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct InvitationPolicy {
     pub instance: AdmissionInvitationId,
     pub mode: crate::admission::Mode,
@@ -193,6 +198,7 @@ pub fn effect_digest(role: Role, disclosure: Disclosure) -> Result<crate::admiss
 /// (no picture, no organizational label). Governance format 3 only.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct MemberProfile {
     pub name: String,
     pub color: Option<String>,
@@ -224,6 +230,7 @@ impl MemberProfile {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Action {
     /// `pin` is the admitted member's binding evidence id, the device whose
     /// signatures count for this membership generation: required in
@@ -316,6 +323,7 @@ pub struct BindingEvidenceId(pub [u8; 32]);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FactBody {
     pub workspace: WorkspaceId,
     pub governance: DocumentId,

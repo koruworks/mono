@@ -25,6 +25,8 @@ bytes = { workspace = true }
 tungstenite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+rand_core = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 koru-channel = { path = "../koru-channel" }

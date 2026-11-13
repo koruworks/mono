@@ -2,6 +2,14 @@
 
 Generated from the route catalog. Do not edit.
 
+- GET `/v1/profiles/{profile}/workspace-joins` — Discover authorized retained local Joins after restart (Public)
+- POST `/v1/profiles/{profile}/workspace-joins/{operation}/supersede` — Retain and supersede an unfinished admitted local Join (Public)
+- POST `/v1/profiles/{profile}/workspace-joins/preview` — Preview a workspace invitation before explicit Accept (Public)
+- POST `/v1/profiles/{profile}/workspace-joins/{operation}/accept` — Accept or resume one exact retained workspace Join (Public)
+- GET `/v1/profiles/{profile}/workspace-joins/{operation}` — Observe one authorized retained local Join without resuming it (Public)
+- POST `/v1/workspaces/{id}/invitations/prepare` — Prepare an exact local Issue or Cancel without signing (Public)
+- POST `/v1/workspaces/{id}/invitations/commit` — Commit or replay the exact prepared Issue or Cancel (Public)
+- GET `/v1/workspaces/{id}/invitations/{instance}` — Read retained invitation definitions as a current workspace member (Public)
 - GET `/v1/workspaces/{id}/sharing` — Read local sharing eligibility and current authorized members (Public)
 - POST `/v1/workspaces/{id}/sharing` — Share a creation-sealed workspace as its current local Owner (Public)
 - GET `/v1/status` — What this store is and what it can do (Public)
@@ -89,6 +97,7 @@ Generated from the route catalog. Do not edit.
 - POST `/v1/internal/workspaces/{id}/documents/seeded` — Plant opaque document content before publishing its manifest entry (Internal)
 - POST `/v2/internal/workspaces/{id}/documents/seeded` — Plant opaque document content at a caller-minted document identity (Internal)
 - GET `/v1/workspaces/{id}/manifest` — The document id a client joins to see the workspace's contents (Public)
+- POST `/v1/workspaces/{id}/local-pending/probe` — Register or durably hold local pending branches and observe current standing (Public)
 - GET `/v1/sync` — WebSocket carrying the standard Loro Protocol (Public)
 - POST `/v1/workspaces/{id}/snapshot/{document}` — A document's whole state, for a client that has none (Public)
 - GET `/v1/workspaces/{id}/documents/{document}/history` — A document's durable history markers, newest first (Public)

@@ -71,6 +71,7 @@ impl MainView {
         caret_on: bool,
         pointer: (f32, f32),
     ) {
+        self.refresh_shared_read_only(workspace);
         // Clone only the already-discovered client. No Store request occurs on
         // the frame thread; both reminder controllers dispatch work later.
         self.reminder_preferences
@@ -642,6 +643,7 @@ impl MainView {
 
     /// The Ctrl+S snapshot prompt, the same modal footing as the name prompt.
     fn draw_snapshot_prompt(&mut self, scene: &mut Scene, root: Affine) {
+        self.draw_workspace_sharing(scene, root);
         if let Some(dialog) = self.snapshot_prompt.as_mut() {
             dialog.draw(scene, root, &mut self.engine, self.viewport);
         }

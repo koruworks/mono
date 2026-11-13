@@ -30,6 +30,22 @@ fn document() -> (WorkspaceDoc, BuiltInDocument) {
 }
 
 #[test]
+fn shared_read_only_cannot_clear_an_existing_document_restriction() {
+    let (_, mut view) = document();
+    view.set_read_only(true);
+    view.set_shared_read_only(true);
+    view.set_shared_read_only(false);
+    assert!(view.editor.view().read_only);
+    view.set_read_only(false);
+    assert!(!view.editor.view().read_only);
+    view.set_shared_read_only(true);
+    view.set_read_only(false);
+    assert!(view.editor.view().read_only);
+    view.set_shared_read_only(false);
+    assert!(!view.editor.view().read_only);
+}
+
+#[test]
 fn document_tabs_do_not_reserve_a_status_bar() {
     let (ws, view) = document();
     assert_eq!(view.editor.view.status_h, 0.0);

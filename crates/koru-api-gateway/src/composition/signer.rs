@@ -20,6 +20,7 @@ impl RecordSigner for BridgeSigner {
                 SigningPurpose::Genesis => Purpose::Genesis,
                 SigningPurpose::Fact => Purpose::Fact,
                 SigningPurpose::ClaimProof => Purpose::ClaimProof,
+                SigningPurpose::MemberReadProof => Purpose::MemberReadProof,
             };
             self.0
                 .sign_record(purpose, &actor, &input)

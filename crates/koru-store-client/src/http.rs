@@ -1280,6 +1280,121 @@ impl Client {
         ))
     }
 
+    pub fn prepare_invitation(
+        &self,
+        workspace: WorkspaceId,
+        request: &koru_store_wire::PrepareInvitation,
+    ) -> Result<koru_store_wire::PreparedInvitation> {
+        self.post(
+            &format!(
+                "/v1/workspaces/{}/invitations/prepare",
+                workspace.to_storage()
+            ),
+            request,
+        )
+    }
+
+    pub fn preview_workspace_join(
+        &self,
+        profile: ProfileId,
+        request: &koru_store_wire::PreviewWorkspaceJoin,
+    ) -> Result<koru_store_wire::WorkspaceJoinPreview> {
+        self.post(
+            &format!(
+                "/v1/profiles/{}/workspace-joins/preview",
+                profile.to_storage()
+            ),
+            request,
+        )
+    }
+    pub fn workspace_joins(
+        &self,
+        profile: ProfileId,
+        query: &koru_store_wire::WorkspaceJoinQuery,
+    ) -> Result<koru_store_wire::WorkspaceJoinPage> {
+        let mut path = format!("/v1/profiles/{}/workspace-joins", profile.to_storage());
+        let mut values = Vec::new();
+        if let Some(after) = query.after {
+            values.push(format!("after={}", after.to_storage()));
+        }
+        if let Some(limit) = query.limit {
+            values.push(format!("limit={limit}"));
+        }
+        if !values.is_empty() {
+            path.push('?');
+            path.push_str(&values.join("&"));
+        }
+        self.get(&path)
+    }
+    pub fn supersede_workspace_join(
+        &self,
+        profile: ProfileId,
+        operation: koru_store_core::ids::WorkspaceAdoptionId,
+        request: &koru_store_wire::SupersedeWorkspaceJoin,
+    ) -> Result<koru_store_wire::WorkspaceJoinStatus> {
+        self.post(
+            &format!(
+                "/v1/profiles/{}/workspace-joins/{}/supersede",
+                profile.to_storage(),
+                operation.to_storage()
+            ),
+            request,
+        )
+    }
+    pub fn accept_workspace_join(
+        &self,
+        profile: ProfileId,
+        operation: koru_store_core::ids::WorkspaceAdoptionId,
+        request: &koru_store_wire::AcceptWorkspaceJoin,
+    ) -> Result<koru_store_wire::WorkspaceJoinStatus> {
+        self.post(
+            &format!(
+                "/v1/profiles/{}/workspace-joins/{}/accept",
+                profile.to_storage(),
+                operation.to_storage()
+            ),
+            request,
+        )
+    }
+    pub fn workspace_join_status(
+        &self,
+        profile: ProfileId,
+        operation: koru_store_core::ids::WorkspaceAdoptionId,
+    ) -> Result<koru_store_wire::WorkspaceJoinStatus> {
+        self.get(&format!(
+            "/v1/profiles/{}/workspace-joins/{}",
+            profile.to_storage(),
+            operation.to_storage()
+        ))
+    }
+
+    /// Retry exactly this attempt; bearer material remains owned by the caller.
+    pub fn commit_invitation(
+        &self,
+        workspace: WorkspaceId,
+        request: &koru_store_wire::CommitInvitation,
+    ) -> Result<koru_store_wire::WorkspaceInvitation> {
+        self.post(
+            &format!(
+                "/v1/workspaces/{}/invitations/commit",
+                workspace.to_storage()
+            ),
+            request,
+        )
+    }
+
+    pub fn invitation(
+        &self,
+        workspace: WorkspaceId,
+        instance: koru_store_core::ids::AdmissionInvitationId,
+    ) -> Result<koru_store_wire::WorkspaceInvitation> {
+        self.get(&format!(
+            "/v1/workspaces/{}/invitations/{}",
+            workspace.to_storage(),
+            instance.as_uuid()
+        ))
+    }
+
     /// Retain the complete attempt through uncertain responses.
     pub fn share_workspace(
         &self,

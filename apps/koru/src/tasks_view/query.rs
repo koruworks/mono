@@ -985,6 +985,24 @@ pub struct TaskListPanel {
 }
 
 impl TaskListPanel {
+    /// A known feature boundary has no refresh deadline or fake empty result.
+    pub fn close_for_shared(&mut self, lang: koru_i18n::Lang) -> bool {
+        let notice = koru_i18n::t(lang, koru_i18n::Key::SharingClosed);
+        if self.notice.as_deref() == Some(notice) && !self.visible {
+            return false;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.workspace = None;
+        self.target = None;
+        self.visible = false;
+        self.receiver = None;
+        self.next_refresh = None;
+        self.rows.clear();
+        self.known = true;
+        self.updating = false;
+        self.notice = Some(notice.to_owned());
+        true
+    }
     /// Cache the store client supplied during drawing. **No request is made
     /// here** — a view with no client (every unit test) makes none at all.
     pub fn set_client(&mut self, client: Option<koru_api_client::Client>) {

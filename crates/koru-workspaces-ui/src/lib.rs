@@ -70,8 +70,10 @@
 
 pub mod action;
 pub mod controller;
+pub mod invitations;
 pub mod links;
 mod pending;
+pub mod sharing;
 pub mod state;
 
 #[cfg(test)]

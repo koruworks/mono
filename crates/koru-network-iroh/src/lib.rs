@@ -818,7 +818,9 @@ impl RootSyncPass {
 pub struct RuntimeHandle {
     commands: mpsc::UnboundedSender<Command>,
     status: Arc<RwLock<NetworkStatus>>,
-    endpoint_addr: Arc<RwLock<Option<EndpointAddr>>>,
+    // Private clone of the currently bound endpoint, cleared with its owner.
+    // Route snapshots must be sampled live: a bind-time addr has no later relay.
+    endpoint_addr: Arc<RwLock<Option<Endpoint>>>,
     pairing: Arc<PairingHub>,
     enrollment: Arc<EnrollmentHub>,
     blob_hydrations: BlobHydrationCoordinator,
@@ -1411,10 +1413,12 @@ impl RuntimeHandle {
     }
 
     pub fn endpoint_addr(&self) -> Option<EndpointAddr> {
-        self.endpoint_addr
+        let endpoint = self
+            .endpoint_addr
             .read()
             .unwrap_or_else(|error| error.into_inner())
-            .clone()
+            .clone()?;
+        Some(endpoint.addr())
     }
 
     /// Open one opaque product stream on the authenticated live connection.
@@ -2714,7 +2718,7 @@ struct RuntimeState {
     authorization_fences: Arc<RwLock<BTreeMap<DeviceId, protocol::AuthorizationFence>>>,
     connections: Arc<RwLock<BTreeMap<DeviceId, LiveConnection>>>,
     status: Arc<RwLock<NetworkStatus>>,
-    endpoint_addr: Arc<RwLock<Option<EndpointAddr>>>,
+    endpoint_addr: Arc<RwLock<Option<Endpoint>>>,
     pairing: Arc<PairingHub>,
     enrollment: Arc<EnrollmentHub>,
     store: Option<Arc<dyn protocol::ReplicationStore>>,
@@ -2817,7 +2821,7 @@ async fn run(
     mut commands: mpsc::UnboundedReceiver<Command>,
     command_sender: mpsc::UnboundedSender<Command>,
     status: Arc<RwLock<NetworkStatus>>,
-    endpoint_addr: Arc<RwLock<Option<EndpointAddr>>>,
+    endpoint_addr: Arc<RwLock<Option<Endpoint>>>,
     pairing: Arc<PairingHub>,
     enrollment: Arc<EnrollmentHub>,
     blob_hydrations: BlobHydrationCoordinator,
@@ -3310,6 +3314,11 @@ impl RuntimeState {
     /// Shared by provisioning and the live relay switch; the caller supplies
     /// the key, so identity is whatever was provisioned.
     async fn rebind_endpoint(&mut self, key: SecretKey, close_reason: &'static [u8]) {
+        // Withdraw the public snapshot before any await closes the old owner.
+        *self
+            .endpoint_addr
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         // The old endpoint's relay watch dies with it; a fresh one is spawned
         // below once the replacement is bound.
         if let Some(task) = self.relay_status_task.take() {
@@ -3331,10 +3340,6 @@ impl RuntimeState {
             &self.status,
             relay_provider_baseline(&self.config.relay_provider),
         );
-        *self
-            .endpoint_addr
-            .write()
-            .unwrap_or_else(|error| error.into_inner()) = None;
         let mut builder = match self.config.address_lookup {
             AddressLookupConfig::DefaultNetwork => Endpoint::builder(presets::N0),
             AddressLookupConfig::Disabled => Endpoint::builder(presets::Minimal),
@@ -3373,7 +3378,7 @@ impl RuntimeState {
                 *self
                     .endpoint_addr
                     .write()
-                    .unwrap_or_else(|error| error.into_inner()) = Some(endpoint.addr());
+                    .unwrap_or_else(|error| error.into_inner()) = Some(endpoint.clone());
                 spawn_accept_loop(
                     endpoint.clone(),
                     Arc::clone(&self.authorization),
@@ -4896,6 +4901,10 @@ impl RuntimeState {
     }
 
     async fn clear(&mut self) {
+        *self
+            .endpoint_addr
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         self.release_epoch = self.release_epoch.wrapping_add(1);
         self.announcement_generation = self.announcement_generation.saturating_add(1);
         if let Some(task) = self.announcement_task.take() {
@@ -4955,10 +4964,6 @@ impl RuntimeState {
             &self.status,
             relay_provider_baseline(&self.config.relay_provider),
         );
-        *self
-            .endpoint_addr
-            .write()
-            .unwrap_or_else(|error| error.into_inner()) = None;
     }
 
     fn close_connections(&mut self, reason: &'static [u8]) {

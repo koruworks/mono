@@ -431,7 +431,7 @@ pub struct CollaboratorSession {
     remote: ReplicationEndpointId,
     outbound: bool,
     connection_id: u64,
-    send: Mutex<Option<ByteSender>>,
+    send: Arc<Mutex<Option<ByteSender>>>,
     receive: ByteReceiver,
     control: SessionControl,
     decoder: FrameDecoder,
@@ -472,7 +472,7 @@ impl CollaboratorSession {
             remote,
             outbound,
             connection_id,
-            send: Mutex::new(Some(send)),
+            send: Arc::new(Mutex::new(Some(send))),
             receive,
             control,
             decoder: FrameDecoder::new(),
@@ -509,6 +509,20 @@ impl CollaboratorSession {
     pub async fn send_frame(&self, body: &[u8]) -> Result<(), CollaboratorError> {
         let framed = encode_frame(body)?;
         self.sender()?.send(framed).await.map_err(Into::into)
+    }
+
+    /// Preencode one bounded frame and reserve its existing queue slot, with
+    /// no authority guards held. After a fresh authority check the caller
+    /// publishes synchronously: queue publication is the linearization point.
+    /// Published frames cannot be retracted; each later frame needs a new check.
+    pub async fn reserve_frame(&self, body: &[u8]) -> Result<FramePublication, CollaboratorError> {
+        let framed = encode_frame(body)?;
+        let publication = self.sender()?.reserve_publication().await?;
+        Ok(FramePublication {
+            slot: self.send.clone(),
+            publication,
+            framed,
+        })
     }
 
     /// Tell the transport owner the Store has authenticated the other side
@@ -579,11 +593,27 @@ impl CollaboratorSession {
     }
 }
 
+/// A single-use reserved frame. No network wait occurs in `publish`.
+pub struct FramePublication {
+    slot: Arc<Mutex<Option<ByteSender>>>,
+    publication: crate::BytePublication,
+    framed: Vec<u8>,
+}
+impl FramePublication {
+    pub fn publish(self) -> Result<(), CollaboratorError> {
+        let slot = self.slot.lock().map_err(|_| CollaboratorError::Closed)?;
+        if slot.is_none() {
+            return Err(CollaboratorError::Closed);
+        }
+        self.publication.publish(self.framed).map_err(Into::into)
+    }
+}
+
 impl Drop for CollaboratorSession {
     fn drop(&mut self) {
         let sending = self
             .send
-            .get_mut()
+            .lock()
             .unwrap_or_else(|error| error.into_inner())
             .is_some();
         if sending || !self.received_end {
@@ -596,6 +626,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The Store's way onto the collaborator channel.
 pub trait CollaboratorPort: Send + Sync + 'static {
+    fn local_address(&self) -> BoxFuture<'_, Result<CollaboratorAddress, CollaboratorError>> {
+        Box::pin(std::future::ready(Err(CollaboratorError::Unavailable)))
+    }
     /// Ask the transport owner to accept collaborator sessions and deliver
     /// them here. Sessions arrive only while the returned listener is alive;
     /// dropping it withdraws the registration and the owner ends every
@@ -773,6 +806,18 @@ impl EdgeCollaboratorPort {
 }
 
 impl CollaboratorPort for EdgeCollaboratorPort {
+    fn local_address(&self) -> BoxFuture<'_, Result<CollaboratorAddress, CollaboratorError>> {
+        Box::pin(async move {
+            let address = tokio::time::timeout(
+                LISTEN_TIMEOUT,
+                self.shared.egress.collaborator_local_address(),
+            )
+            .await
+            .map_err(|_| CollaboratorError::Unavailable)??;
+            address.validate()?;
+            Ok(address)
+        })
+    }
     fn listen(&self) -> BoxFuture<'_, Result<CollaboratorListener, CollaboratorError>> {
         Box::pin(async move {
             let (sender, incoming) = mpsc::channel(INCOMING_QUEUE);

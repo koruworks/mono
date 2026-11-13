@@ -22,8 +22,903 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 const BOUND: Duration = Duration::from_secs(15);
+mod invitation_admin;
+mod invitation_network;
+mod invitation_runtime;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit isolated on-disk WAL writer-wait/cancellation fixture"]
+async fn invitation_native_wal_cancel_after_admission_fence_refuses_after_writer_wait() {
+    use crate::daemon::invitations::{authority::Lifetime, claims};
+    use koru_store_core::admission::{Invitation, Mode, Request, code::InvitationSecret};
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(
+        SqliteCatalog::open(&directory.path().join("catalog.db")).unwrap(),
+        SqliteBackend::new(directory.path()),
+    )
+    .unwrap();
+    let f = Fixture::with_store(store).await;
+    f.share(ShareWorkspace::fresh(f.profile)).await.unwrap();
+    crate::daemon::invitations::install(
+        &f.state,
+        f.client.clone(),
+        f.local.clone(),
+        f.admission.clone(),
+    );
+    let service = f.state.invitation_service().unwrap();
+    let instance = koru_store_core::ids::AdmissionInvitationId::new();
+    let secret = InvitationSecret::from_bytes([110; 32]).unwrap();
+    let prepared = service
+        .prepare(
+            f.workspace,
+            koru_store_wire::PrepareInvitation::Issue {
+                expected_profile: f.profile,
+                instance,
+                mode: koru_store_wire::InvitationMode::OneOff,
+                role: MemberRole::Viewer,
+                history: true,
+                trash: true,
+                expires_at_ms: Timestamp::now().millis() + 86400000,
+                secret_digest: secret.digest(f.workspace, instance),
+            },
+        )
+        .await
+        .unwrap();
+    let body = prepared.attempt.body.clone();
+    service.commit(f.workspace, prepared.attempt).await.unwrap();
+    let Action::Issue(policy) = &body.action else {
+        panic!("Issue");
+    };
+    let policy_id = SignedFact {
+        body: body.clone(),
+        signature: Vec::new(),
+    }
+    .id()
+    .unwrap();
+    let claimant = ProfileId::new();
+    let remote_key = DeviceSigningKey::from_secret_bytes([111; 32]);
+    let identity = DeviceIdentity {
+        device: [112; 16],
+        public_key: *remote_key.public_key().as_bytes(),
+        endpoint: [113; 32],
+    };
+    let reference = BindingReference::device_chain(claimant, identity, identity, vec![]).unwrap();
+    let actor = Actor {
+        profile: claimant,
+        device: identity.device,
+        binding: reference.id().unwrap(),
+    };
+    let request = Request {
+        invitation: Invitation {
+            target: Target::Workspace(f.workspace),
+            instance,
+            mode: Mode::OneOff,
+            policy: admission::Digest(policy_id.0),
+            digest: policy.digest().unwrap(),
+            expires_at_ms: policy.expires_at_ms,
+        },
+        claimant,
+        effect: policy.effect().unwrap(),
+    };
+    let nonce = [114; 32];
+    let proof = remote_key.sign_message(
+        &koru_device::collaboration::claim_proof::message(
+            &request,
+            &actor,
+            &f.identity.endpoint,
+            &nonce,
+        )
+        .unwrap(),
+    );
+    let lifetime = Lifetime::new();
+    let (session, custodian, coordinator) = claims::authenticate(
+        &f.state,
+        &f.local,
+        request,
+        reference,
+        &secret,
+        identity.endpoint,
+        nonce,
+        proof.as_bytes(),
+        lifetime.clone(),
+    )
+    .unwrap();
+    let path = directory
+        .path()
+        .join("workspaces")
+        .join(f.workspace.to_storage())
+        .join("workspace.db");
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    let mode: String = writer
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode.to_ascii_lowercase(), "wal");
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (signal, waiting) = tokio::sync::oneshot::channel();
+    *f.admission.before_admission_effect.lock().unwrap() = Some(signal);
+    let before = f.signer.calls.load(Ordering::SeqCst);
+    let state = f.state.clone();
+    let admission = f.admission.clone();
+    let client = f.client.clone();
+    let operation = tokio::spawn(async move {
+        claims::resolve(&state, admission, client, session, custodian, coordinator).await
+    });
+    tokio::time::timeout(BOUND, waiting).await.unwrap().unwrap();
+    assert!(!operation.is_finished());
+    lifetime.cancel(); // immediate even while a blocking-pool drain is delayed
+    writer.execute_batch("ROLLBACK").unwrap();
+    let error = tokio::time::timeout(BOUND, operation)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error.code(),
+        Code::Forbidden,
+        "the test must reach the post-writer cancellation check, not just SQLITE_BUSY"
+    );
+    lifetime.drain();
+    assert_eq!(f.signer.calls.load(Ordering::SeqCst), before + 1);
+    let (_, projection) = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .read_shared_governance(
+            f.workspace,
+            f.state.collaboration_authority().unwrap().as_ref(),
+        )
+        .unwrap();
+    assert_eq!(projection.active_role(claimant), None);
+    assert_eq!(
+        writer
+            .query_row("SELECT COUNT(*) FROM admission_results", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        writer
+            .query_row("SELECT COUNT(*) FROM admission_outbox", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    drop(writer);
+    drop(service);
+    f.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invitation_issue_cancel_are_exact_replays_without_secret_storage() {
+    use koru_store_wire::{InvitationMode, PrepareInvitation};
+    let f = Fixture::new().await;
+    f.share(ShareWorkspace::fresh(f.profile)).await.unwrap();
+    crate::daemon::invitations::install(
+        &f.state,
+        f.client.clone(),
+        f.local.clone(),
+        f.admission.clone(),
+    );
+    let service = f.state.invitation_service().unwrap();
+    let instance = koru_store_core::ids::AdmissionInvitationId::new();
+    let request = PrepareInvitation::Issue {
+        expected_profile: f.profile,
+        instance,
+        mode: InvitationMode::OneOff,
+        role: MemberRole::Editor,
+        history: true,
+        trash: true,
+        expires_at_ms: Timestamp::now().millis() + 86400000,
+        secret_digest: [61; 32],
+    };
+    let before = f.signer.calls.load(Ordering::SeqCst);
+    let prepared = service.prepare(f.workspace, request.clone()).await.unwrap();
+    assert!(
+        !prepared.redeemer_available,
+        "no network owner is installed in this memory fixture"
+    );
+    assert_eq!(f.signer.calls.load(Ordering::SeqCst), before);
+    let body = prepared.attempt.body.clone();
+    let committed = service
+        .commit(f.workspace, prepared.attempt.clone())
+        .await
+        .unwrap();
+    assert_eq!(committed.definitions, vec![body.clone()]);
+    assert!(!committed.cancelled);
+    let signed = f.signer.calls.load(Ordering::SeqCst);
+    assert_eq!(signed, before + 1);
+    service
+        .commit(f.workspace, prepared.attempt.clone())
+        .await
+        .unwrap();
+    assert_eq!(f.signer.calls.load(Ordering::SeqCst), signed);
+    assert_eq!(
+        service
+            .prepare(f.workspace, request)
+            .await
+            .unwrap()
+            .attempt
+            .body,
+        body
+    );
+    let mut changed = prepared.attempt.clone();
+    if let Action::Issue(policy) = &mut changed.body.action {
+        policy.role = Role::Viewer;
+    }
+    assert!(service.commit(f.workspace, changed).await.is_err());
+    let mut wrong = prepared.attempt;
+    wrong.expected_profile = ProfileId::new();
+    assert!(service.commit(f.workspace, wrong).await.is_err());
+    assert_eq!(f.signer.calls.load(Ordering::SeqCst), signed);
+    let cancel = service
+        .prepare(
+            f.workspace,
+            PrepareInvitation::Cancel {
+                expected_profile: f.profile,
+                instance,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        service
+            .commit(f.workspace, cancel.attempt.clone())
+            .await
+            .unwrap()
+            .cancelled
+    );
+    let after_cancel = f.signer.calls.load(Ordering::SeqCst);
+    service.commit(f.workspace, cancel.attempt).await.unwrap();
+    assert_eq!(f.signer.calls.load(Ordering::SeqCst), after_cancel);
+    assert!(service.read(f.workspace, instance).await.unwrap().cancelled);
+    drop(service);
+    f.stop().await;
+}
 fn at() -> Timestamp {
     Timestamp::from_millis(1000)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invitation_issue_drops_signed_candidate_if_placement_designation_or_expiry_changes_during_signing()
+ {
+    use koru_store_core::ports::Catalog;
+    use koru_store_wire::{InvitationMode, PrepareInvitation};
+    for boundary in 0..3 {
+        let catalog_name = koru_sqlite::MemoryName::fresh("invitation-signing-fence");
+        let store = Store::open(
+            SqliteCatalog::in_named_memory(&catalog_name).unwrap(),
+            SqliteBackend::in_memory(),
+        )
+        .unwrap();
+        let f = Fixture::with_store(store).await;
+        f.share(ShareWorkspace::fresh(f.profile)).await.unwrap();
+        crate::daemon::invitations::install(
+            &f.state,
+            f.client.clone(),
+            f.local.clone(),
+            f.admission.clone(),
+        );
+        let service = f.state.invitation_service().unwrap();
+        let instance = koru_store_core::ids::AdmissionInvitationId::new();
+        let now = Timestamp::now().millis();
+        let expiry = now + 86400000;
+        f.admission.clock.store(now, Ordering::SeqCst);
+        let prepared = service
+            .prepare(
+                f.workspace,
+                PrepareInvitation::Issue {
+                    expected_profile: f.profile,
+                    instance,
+                    mode: InvitationMode::OneOff,
+                    role: MemberRole::Editor,
+                    history: true,
+                    trash: true,
+                    expires_at_ms: expiry,
+                    secret_digest: [91; 32],
+                },
+            )
+            .await
+            .unwrap();
+        let other = f
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .create_profile("Other", None, None, Locale::default(), at())
+            .unwrap()
+            .id;
+        let weak = Arc::downgrade(&f.state);
+        let admission = f.admission.clone();
+        let workspace = f.workspace;
+        let actor = prepared.attempt.body.actor.clone();
+        let changed_catalog = catalog_name.clone();
+        *f.signer.before_return.lock().unwrap() = Some(Box::new(move || match boundary {
+            0 => {
+                let mut catalog = SqliteCatalog::in_named_memory(&changed_catalog).unwrap();
+                let mut row = catalog.workspace(workspace).unwrap().unwrap();
+                row.owner = other;
+                catalog.put_workspace(&row).unwrap();
+            }
+            1 => {
+                let state = weak.upgrade().unwrap();
+                let mut store = state.store.lock().unwrap();
+                let expected = store.admission_fence(workspace).unwrap().unwrap();
+                let change = Change::Fence {
+                    expected,
+                    transfer: koru_store_core::ids::AdmissionTransferId::new(),
+                };
+                admission
+                    .with_owner(workspace, actor.clone(), || {
+                        admission.with_transition(change.clone(), true, || {
+                            store.change_workspace_admission(&change, &actor, admission.as_ref())
+                        })
+                    })
+                    .unwrap();
+            }
+            _ => admission.clock.store(expiry, Ordering::SeqCst),
+        }));
+        let before = f.signer.calls.load(Ordering::SeqCst);
+        assert!(
+            service.commit(f.workspace, prepared.attempt).await.is_err(),
+            "boundary{boundary} released a signed candidate"
+        );
+        assert_eq!(
+            f.signer.calls.load(Ordering::SeqCst),
+            before + 1,
+            "test did not cross the signing wait"
+        );
+        if boundary == 0 {
+            let mut catalog = SqliteCatalog::in_named_memory(&catalog_name).unwrap();
+            let mut row = catalog.workspace(f.workspace).unwrap().unwrap();
+            row.owner = f.profile;
+            catalog.put_workspace(&row).unwrap();
+        }
+        let (_, projection) = f
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .read_shared_governance(
+                f.workspace,
+                f.state.collaboration_authority().unwrap().as_ref(),
+            )
+            .unwrap();
+        assert!(!projection.invitations.contains_key(&instance));
+        drop(service);
+        f.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invitation_claim_uses_authenticated_providers_and_one_atomic_result_then_replays_after_cancel()
+ {
+    use crate::daemon::{admission::Resolution, invitations::claims};
+    use koru_store_core::admission::{Invitation, Mode, Request, Target, code::InvitationSecret};
+    use koru_store_core::ports::Catalog;
+    use koru_store_wire::{InvitationMode, PrepareInvitation};
+    let name = koru_sqlite::MemoryName::fresh("invitation-result-recovery");
+    // A named memory database survives only while a connection remains open.
+    let keeper = SqliteCatalog::in_named_memory(&name).unwrap();
+    let store = Store::open(
+        SqliteCatalog::in_named_memory(&name).unwrap(),
+        SqliteBackend::in_memory(),
+    )
+    .unwrap();
+    let f = Fixture::with_store(store).await;
+    f.share(ShareWorkspace::fresh(f.profile)).await.unwrap();
+    crate::daemon::invitations::install(
+        &f.state,
+        f.client.clone(),
+        f.local.clone(),
+        f.admission.clone(),
+    );
+    let service = f.state.invitation_service().unwrap();
+    let instance = koru_store_core::ids::AdmissionInvitationId::new();
+    let secret = InvitationSecret::from_bytes([81; 32]).unwrap();
+    let prepared = service
+        .prepare(
+            f.workspace,
+            PrepareInvitation::Issue {
+                expected_profile: f.profile,
+                instance,
+                mode: InvitationMode::OneOff,
+                role: MemberRole::Editor,
+                history: true,
+                trash: true,
+                expires_at_ms: Timestamp::now().millis() + 86400000,
+                secret_digest: secret.digest(f.workspace, instance),
+            },
+        )
+        .await
+        .unwrap();
+    let body = prepared.attempt.body.clone();
+    service.commit(f.workspace, prepared.attempt).await.unwrap();
+    let Action::Issue(policy) = &body.action else {
+        panic!("expected Issue");
+    };
+    let policy_id = SignedFact {
+        body: body.clone(),
+        signature: Vec::new(),
+    }
+    .id()
+    .unwrap();
+    let claimant = ProfileId::new();
+    let remote_key = DeviceSigningKey::from_secret_bytes([82; 32]);
+    let remote_identity = DeviceIdentity {
+        device: [83; 16],
+        public_key: *remote_key.public_key().as_bytes(),
+        endpoint: [84; 32],
+    };
+    let reference =
+        BindingReference::device_chain(claimant, remote_identity, remote_identity, vec![]).unwrap();
+    let actor = Actor {
+        profile: claimant,
+        device: remote_identity.device,
+        binding: reference.id().unwrap(),
+    };
+    let request = Request {
+        invitation: Invitation {
+            target: Target::Workspace(f.workspace),
+            instance,
+            mode: Mode::OneOff,
+            policy: admission::Digest(policy_id.0),
+            digest: policy.digest().unwrap(),
+            expires_at_ms: policy.expires_at_ms,
+        },
+        claimant,
+        effect: policy.effect().unwrap(),
+    };
+    let nonce = [85; 32];
+    let proof = remote_key.sign_message(
+        &koru_device::collaboration::claim_proof::message(
+            &request,
+            &actor,
+            &f.identity.endpoint,
+            &nonce,
+        )
+        .unwrap(),
+    );
+    let calls = f.signer.calls.load(Ordering::SeqCst);
+    for (provided_secret, endpoint, signature) in [
+        (&secret, [86; 32], proof.as_bytes().as_slice()),
+        (&secret, remote_identity.endpoint, &[0; 64][..]),
+    ] {
+        assert!(
+            claims::accept(
+                &f.state,
+                &f.local,
+                f.admission.clone(),
+                f.client.clone(),
+                request.clone(),
+                reference.clone(),
+                provided_secret,
+                endpoint,
+                nonce,
+                signature
+            )
+            .await
+            .is_err()
+        );
+    }
+    let wrong_secret = InvitationSecret::from_bytes([87; 32]).unwrap();
+    assert!(
+        claims::accept(
+            &f.state,
+            &f.local,
+            f.admission.clone(),
+            f.client.clone(),
+            request.clone(),
+            reference.clone(),
+            &wrong_secret,
+            remote_identity.endpoint,
+            nonce,
+            proof.as_bytes()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(f.signer.calls.load(Ordering::SeqCst), calls);
+    assert!(
+        claims::accept(
+            &f.state,
+            &f.local,
+            f.admission.clone(),
+            f.client.clone(),
+            request.clone(),
+            reference.clone(),
+            &secret,
+            remote_identity.endpoint,
+            [86; 32],
+            proof.as_bytes()
+        )
+        .await
+        .is_err(),
+        "a proof from another challenge was replayed"
+    );
+    assert!(
+        SqliteCatalog::in_named_memory(&name)
+            .unwrap()
+            .admission_read(&request.key())
+            .unwrap()
+            .is_none()
+    );
+    // Resource Grant/result/outbox commits, then coordinator observation is
+    // interrupted. Reopen every Store/backend/provider before admin recovery.
+    f.admission.interruption.store(5, Ordering::SeqCst);
+    assert!(
+        claims::accept(
+            &f.state,
+            &f.local,
+            f.admission.clone(),
+            f.client.clone(),
+            request.clone(),
+            reference.clone(),
+            &secret,
+            remote_identity.endpoint,
+            nonce,
+            proof.as_bytes()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(f.signer.calls.load(Ordering::SeqCst), calls + 1);
+    let (device, identity, profile, workspace) = (f.device, f.identity, f.profile, f.workspace);
+    let coordinator_before = keeper
+        .admission_coordinator(Target::Workspace(workspace))
+        .unwrap();
+    drop(service);
+    let backend = f.stop().await.into_backend();
+    assert!(keeper.workspace(workspace).unwrap().is_some());
+    assert_eq!(
+        keeper
+            .admission_coordinator(Target::Workspace(workspace))
+            .unwrap(),
+        coordinator_before
+    );
+    let store = Store::open(SqliteCatalog::in_named_memory(&name).unwrap(), backend).unwrap();
+    let f = Fixture::start(store, device, identity, profile, workspace).await;
+    crate::daemon::invitations::install(
+        &f.state,
+        f.client.clone(),
+        f.local.clone(),
+        f.admission.clone(),
+    );
+    let service = f.state.invitation_service().unwrap();
+    let recovered = claims::recover_workspace(
+        &f.state,
+        &f.local,
+        f.admission.clone(),
+        f.client.clone(),
+        f.workspace,
+    )
+    .await
+    .unwrap();
+    assert_eq!(recovered.delivered, 1);
+    assert_eq!(recovered.retained, 0);
+    assert_eq!(
+        f.signer.calls.load(Ordering::SeqCst),
+        0,
+        "restart recovery required a claimant or key"
+    );
+    assert_eq!(
+        claims::recover_workspace(
+            &f.state,
+            &f.local,
+            f.admission.clone(),
+            f.client.clone(),
+            f.workspace
+        )
+        .await
+        .unwrap()
+        .delivered,
+        0
+    );
+    let nonce = [89; 32];
+    let proof = remote_key.sign_message(
+        &koru_device::collaboration::claim_proof::message(
+            &request,
+            &actor,
+            &f.identity.endpoint,
+            &nonce,
+        )
+        .unwrap(),
+    );
+    let (resolution, session) = claims::accept(
+        &f.state,
+        &f.local,
+        f.admission.clone(),
+        f.client.clone(),
+        request.clone(),
+        reference.clone(),
+        &secret,
+        remote_identity.endpoint,
+        nonce,
+        proof.as_bytes(),
+    )
+    .await
+    .unwrap();
+    let Resolution::Recorded(claim) = resolution else {
+        panic!("claim not durably recorded");
+    };
+    let outcome = claim.outcome.unwrap();
+    assert_eq!(outcome.terminal, admission::Terminal::Completed);
+    assert_eq!(f.signer.calls.load(Ordering::SeqCst), 0);
+    let authority = f.state.collaboration_authority().unwrap();
+    let (_, projection) = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .read_shared_governance(f.workspace, authority.as_ref())
+        .unwrap();
+    assert_eq!(projection.active_role(claimant), Some(Role::Editor));
+    assert_eq!(projection.pin(claimant), Some(actor.binding));
+    let probe = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .prepare_admission_probe(f.workspace)
+        .unwrap();
+    let observed = probe.observe(&outcome).unwrap();
+    assert!(observed.matches(&outcome));
+    // W9 consumes the exact W8 package, not an unsigned Outcome assertion.
+    {
+        use crate::daemon::invitations::protocol::admitted;
+        let (receipt, held) = f
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .read_shared_governance_unit(f.workspace, authority.as_ref())
+            .unwrap();
+        let governance_bytes = held.snapshot().unwrap();
+        let accepted = crate::daemon::invitations::protocol::Summary {
+            workspace: f.workspace,
+            instance,
+            workspace_name: projection.appearance.name.clone(),
+            inviter: body.actor.profile,
+            inviter_name: None,
+            inviter_color: None,
+            role: policy.role,
+            mode: policy.mode,
+            disclosure: policy.disclosure,
+            expires_at_ms: policy.expires_at_ms,
+            policy: policy_id,
+            policy_digest: policy.digest().unwrap(),
+            genesis: receipt.genesis_id,
+        };
+        let bytes = admitted::encode(
+            &admitted::AdmittedMetadata {
+                outcome: outcome.clone(),
+                receipt,
+            },
+            observed.result_bytes(),
+            &governance_bytes,
+        )
+        .unwrap();
+        let expected = || admitted::Expected {
+            accepted: &accepted,
+            request: &request,
+            actor: &actor,
+            claimant_endpoint: &remote_identity.endpoint,
+            provider_endpoint: &f.identity.endpoint,
+        };
+        let verified = admitted::decode(&bytes, expected(), authority.as_ref()).unwrap();
+        assert_eq!(verified.metadata().outcome, outcome);
+        assert_eq!(verified.result().request, request);
+        assert_eq!(verified.result_bytes(), observed.result_bytes());
+        assert_eq!(verified.governance().version(), held.version());
+        assert_eq!(verified.governance_bytes(), governance_bytes);
+        for field in 0..8 {
+            let mut changed = accepted.clone();
+            match field {
+                0 => changed.genesis.0[0] ^= 1,
+                1 => changed.policy.0[0] ^= 1,
+                2 => changed.role = Role::Viewer,
+                3 => changed.disclosure.history = false,
+                4 => changed.expires_at_ms += 1,
+                5 => changed.workspace = WorkspaceId::new(),
+                6 => changed.inviter = ProfileId::new(),
+                _ => changed.mode = Mode::Open,
+            }
+            assert!(
+                admitted::decode(
+                    &bytes,
+                    admitted::Expected {
+                        accepted: &changed,
+                        ..expected()
+                    },
+                    authority.as_ref()
+                )
+                .is_err()
+            );
+        }
+        for end in [0, 3, 4, bytes.len() - 1] {
+            assert!(admitted::decode(&bytes[..end], expected(), authority.as_ref()).is_err());
+        }
+        let mut wrong_request = request.clone();
+        wrong_request.claimant = ProfileId::new();
+        assert!(
+            admitted::decode(
+                &bytes,
+                admitted::Expected {
+                    request: &wrong_request,
+                    ..expected()
+                },
+                authority.as_ref()
+            )
+            .is_err()
+        );
+        assert!(
+            admitted::decode(
+                &bytes,
+                admitted::Expected {
+                    provider_endpoint: &[0; 32],
+                    ..expected()
+                },
+                authority.as_ref()
+            )
+            .is_err()
+        );
+        assert!(
+            admitted::decode(
+                &bytes,
+                admitted::Expected {
+                    claimant_endpoint: &[0; 32],
+                    ..expected()
+                },
+                authority.as_ref()
+            )
+            .is_err()
+        );
+        let mut wrong_actor = actor.clone();
+        wrong_actor.binding.0[0] ^= 1;
+        assert!(
+            admitted::decode(
+                &bytes,
+                admitted::Expected {
+                    actor: &wrong_actor,
+                    ..expected()
+                },
+                authority.as_ref()
+            )
+            .is_err()
+        );
+        let mut changed = bytes.clone();
+        changed[3] ^= 1;
+        assert!(admitted::decode(&changed, expected(), authority.as_ref()).is_err());
+    }
+    // Capture authorization, then backpressure the response before queue
+    // publication. Removal must refuse the pending frame after capacity frees.
+    let host = f.state.workspace_admission().unwrap();
+    let (_, _, publication) = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .prepare_governance_publication(f.workspace, &actor, &host, authority.as_ref())
+        .unwrap();
+    let principal = |endpoint| koru_network_edge::NetworkPrincipal::Collaborator {
+        collaborator: koru_network_edge::CollaboratorPrincipal {
+            endpoint_id: koru_device::ReplicationEndpointId::from_bytes(endpoint),
+        },
+    };
+    let (server, client) = koru_network_edge::TransportSession::pair(
+        principal(remote_identity.endpoint),
+        principal(f.identity.endpoint),
+        koru_network_edge::collaborator::collaborator_protocol(),
+        1,
+    );
+    let server =
+        koru_network_edge::collaborator::CollaboratorSession::from_transport(server).unwrap();
+    let mut receiver =
+        koru_network_edge::collaborator::CollaboratorSession::from_transport(client).unwrap();
+    server.send_frame(b"already published").await.unwrap();
+    let mut blocked = Box::pin(crate::daemon::invitations::channel::send_member(
+        f.state.clone(),
+        session.clone(),
+        Arc::new(publication),
+        &server,
+        crate::daemon::invitations::protocol::Message::AdmittedChunk {
+            index: 0,
+            bytes: vec![1, 2, 3],
+        },
+    ));
+    use std::future::Future as _;
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(blocked.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    let (_, held) = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .read_shared_governance_unit(f.workspace, authority.as_ref())
+        .unwrap();
+    let member = projection.members[&claimant];
+    let removal = FactBody {
+        workspace: f.workspace,
+        governance: body.governance,
+        genesis: body.genesis,
+        actor: body.actor.clone(),
+        issuer_generation: body.issuer_generation,
+        dependencies: held.facts().unwrap().keys().copied().collect(),
+        action: Action::Remove {
+            target: claimant,
+            expected: Expected {
+                generation: member.0,
+                predecessor: member.1,
+            },
+        },
+    };
+    f.state.sign_and_commit_fact(removal).await.unwrap();
+    assert_eq!(
+        receiver.recv_frame().await.unwrap(),
+        Some(b"already published".to_vec())
+    );
+    assert!(
+        blocked.await.is_err(),
+        "late frame escaped the current-cut fence"
+    );
+    server.finish();
+    assert_eq!(receiver.recv_frame().await.unwrap(), None);
+    assert!(
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .prepare_governance_publication(f.workspace, &actor, &host, authority.as_ref())
+            .is_err(),
+        "old outcome replay authorized a fresh snapshot after removal"
+    );
+    drop(host);
+    drop(session);
+    let cancel = service
+        .prepare(
+            f.workspace,
+            PrepareInvitation::Cancel {
+                expected_profile: f.profile,
+                instance,
+            },
+        )
+        .await
+        .unwrap();
+    service.commit(f.workspace, cancel.attempt).await.unwrap();
+    let calls = f.signer.calls.load(Ordering::SeqCst);
+    let nonce = [88; 32];
+    let proof = remote_key.sign_message(
+        &koru_device::collaboration::claim_proof::message(
+            &request,
+            &actor,
+            &f.identity.endpoint,
+            &nonce,
+        )
+        .unwrap(),
+    );
+    let (resolution, session) = claims::accept(
+        &f.state,
+        &f.local,
+        f.admission.clone(),
+        f.client.clone(),
+        request,
+        reference,
+        &secret,
+        remote_identity.endpoint,
+        nonce,
+        proof.as_bytes(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(resolution, Resolution::Recorded(claim) if claim.outcome == Some(outcome)));
+    assert_eq!(f.signer.calls.load(Ordering::SeqCst), calls);
+    drop(session);
+    drop(service);
+    drop(authority);
+    f.stop().await;
 }
 fn key() -> DeviceSigningKey {
     DeviceSigningKey::from_secret_bytes([71; 32])
@@ -42,6 +937,7 @@ struct Signer {
     state: Weak<AppState>,
     calls: AtomicUsize,
     fail_at: AtomicUsize,
+    before_return: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl RecordSigner for Signer {
     fn sign(&self, _: SigningPurpose, _: Actor, input: Vec<u8>) -> SignerFuture<'_> {
@@ -54,7 +950,12 @@ impl RecordSigner for Signer {
             if call == self.fail_at.load(Ordering::SeqCst) {
                 return Err(SigningError::Closed);
             }
-            Ok(*key().sign_message(&input).as_bytes())
+            let signature = *key().sign_message(&input).as_bytes();
+            let effect = self.before_return.lock().unwrap().take();
+            if let Some(effect) = effect {
+                effect();
+            }
+            Ok(signature)
         })
     }
 }
@@ -126,12 +1027,15 @@ impl Fixture {
         .unwrap();
         Self::with_store(store).await
     }
-    async fn with_store(mut store: crate::WorkerStore) -> Self {
+    async fn with_store(store: crate::WorkerStore) -> Self {
+        Self::with_store_endpoint(store, [72; 32]).await
+    }
+    async fn with_store_endpoint(mut store: crate::WorkerStore, endpoint: [u8; 32]) -> Self {
         let device = DeviceId::new();
         let identity = DeviceIdentity {
             device: *device.as_uuid().as_bytes(),
             public_key: *key().public_key().as_bytes(),
-            endpoint: [72; 32],
+            endpoint,
         };
         let profile = store
             .create_profile("Work", None, None, Locale::default(), at())
@@ -189,6 +1093,7 @@ impl Fixture {
             state: Arc::downgrade(&state),
             calls: AtomicUsize::new(0),
             fail_at: AtomicUsize::new(0),
+            before_return: Mutex::new(None),
         });
         assert!(state.set_record_signer(signer.clone()));
         let (requests, receiver) =

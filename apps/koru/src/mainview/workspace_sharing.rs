@@ -1,0 +1,1194 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Window-owned first-share confirmation, composed from existing controls.
+use super::*;
+use koru_draw::el::{self, El, Frame, FrameCx, Role, TextCache, boxed, col, row, text};
+use koru_draw::scene;
+use koru_draw::theme::{Space, metrics, roles};
+use koru_i18n::{Key as Words, t};
+use koru_ui::button::{ActionButton, ActionStyle};
+use koru_ui::text_input::{InputStyle, TextInput};
+use koru_workspaces_ui::sharing::ShareDraft;
+use winit::keyboard::NamedKey;
+
+mod invitations;
+#[cfg(test)]
+mod tests;
+
+const SURFACE: &str = "Workspace sharing";
+const INPUT: &str = "Public name input";
+const CLOSE: &str = "Cancel sharing";
+const ACCEPT: &str = "Confirm sharing";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Focus {
+    Name,
+    Accept,
+    Close,
+}
+
+pub(super) struct SharePanel {
+    instance: u64,
+    workspace_name: String,
+    input: TextInput,
+    touched: bool,
+    prefilled: bool,
+    focus: Focus,
+    cache: TextCache,
+    frame: Option<Frame>,
+    share_scroll: f32,
+    share_scroll_grab: Option<f32>,
+    pub(super) inviting: bool,
+    invite_focus: &'static str,
+    invite_copied: bool,
+    invite_scroll: f32,
+    invite_retained: usize,
+    invite_scroll_grab: Option<f32>,
+}
+
+fn words(key: Words) -> &'static str {
+    t(crate::format::lang(), key)
+}
+fn public_text(value: &str) -> String {
+    let clean: String = value
+        .chars()
+        .map(|c| match c {
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' => {
+                '\u{fffd}'
+            }
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect();
+    format!("\u{2068}{clean}\u{2069}")
+}
+
+fn may_publish(draft: &ShareDraft) -> bool {
+    use koru_api_client::SharingEligibility as E;
+    draft.capable
+        && !draft.busy
+        && draft.status.as_ref().is_some_and(|status| {
+            matches!(status.eligibility, E::Ready | E::NeedsName)
+                || (status.shared
+                    && !status.complete
+                    && status.may_manage
+                    && draft.attempt.is_some())
+        })
+}
+
+fn status_key(draft: &ShareDraft) -> Words {
+    use koru_api_client::SharingEligibility as E;
+    if draft.busy {
+        return if draft.attempt.is_some() {
+            Words::SharingWorking
+        } else {
+            Words::SharingChecking
+        };
+    }
+    if matches!(
+        draft.status.as_ref().map(|status| status.eligibility),
+        Some(E::AdmissionRecoveryRequired)
+    ) {
+        return Words::SharingRecovery;
+    }
+    if let Some(error) = draft.error {
+        use koru_store_core::Code;
+        return match error {
+            Code::InvalidRequest => Words::SharingNameNeeded,
+            Code::IdempotencyConflict | Code::ProfileIdentityConflict => {
+                Words::SharingProfileChanged
+            }
+            Code::Forbidden | Code::ReadOnly | Code::CreationUnavailable => {
+                Words::SharingAuthorityPending
+            }
+            Code::SharedWorkspaceUnsupported | Code::SchemaTooNew => Words::SharingUpdateNeeded,
+            _ => Words::SharingFailed,
+        };
+    }
+    if !draft.capable {
+        return Words::SharingUpdateNeeded;
+    }
+    match draft.status.as_ref().map(|status| status.eligibility) {
+        Some(E::Ready) => Words::SharingIdentity,
+        Some(E::Shared) => {
+            if draft.status.as_ref().is_some_and(|status| status.complete) {
+                Words::SharingShared
+            } else {
+                Words::SharingResume
+            }
+        }
+        Some(E::NeedsName) => Words::SharingNameNeeded,
+        Some(E::PendingAuthority) => Words::SharingAuthorityPending,
+        Some(E::CreationSealMissing | E::NotLocalOrigin) => Words::SharingSealMissing,
+        Some(E::UnsupportedContent) => Words::SharingUnsupported,
+        Some(E::NotMember) => Words::SharingNotMember,
+        Some(E::AdmissionRecoveryRequired) => Words::SharingRecovery,
+        None => Words::SharingChecking,
+    }
+}
+
+fn role(role: koru_api_client::MemberRole) -> Option<Words> {
+    use koru_api_client::MemberRole::*;
+    match role {
+        Owner => Some(Words::SharingOwner),
+        Admin => Some(Words::SharingAdmin),
+        Editor => Some(Words::SharingEditor),
+        Viewer => Some(Words::SharingViewer),
+        Unknown => None,
+    }
+}
+
+impl SharePanel {
+    fn reveal_focus(&mut self) {
+        let part = match self.focus {
+            Focus::Name => "name",
+            Focus::Accept => "accept",
+            Focus::Close => "close",
+        };
+        if let Some((_, offset)) = self
+            .frame
+            .as_ref()
+            .and_then(|frame| frame.reveal(el::Key::surface(SURFACE, part)))
+        {
+            self.share_scroll = offset;
+        }
+    }
+    pub(super) fn dictation_field(&mut self) -> &mut TextInput {
+        self.touched = true;
+        &mut self.input
+    }
+    fn new(engine: &mut TextEngine, workspace_name: String) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            instance: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            workspace_name,
+            input: TextInput::with_text(engine, theme::role::row(), ""),
+            touched: false,
+            prefilled: false,
+            focus: Focus::Close,
+            cache: TextCache::default(),
+            frame: None,
+            share_scroll: 0.,
+            share_scroll_grab: None,
+            inviting: false,
+            invite_focus: "invite-back",
+            invite_copied: false,
+            invite_scroll: 0.,
+            invite_retained: 0,
+            invite_scroll_grab: None,
+        }
+    }
+
+    fn needs_name(draft: &ShareDraft) -> bool {
+        draft.needs_public_name()
+    }
+
+    fn primary(draft: &ShareDraft) -> Words {
+        if invitations::may_invite(draft) {
+            Words::InvitePeople
+        } else if draft.busy {
+            Words::SharingWorking
+        } else if draft.attempt.is_some() {
+            Words::SharingResume
+        } else if may_publish(draft) {
+            Words::SharingShare
+        } else {
+            Words::CreationRetry
+        }
+    }
+
+    fn tree(&self, draft: &ShareDraft, body_height: f32) -> El {
+        let key = |part| el::Key::surface(SURFACE, part);
+        let mut tree = col("Sharing content")
+            .gap(Space::S3)
+            .child(
+                text(format!(
+                    "{} — {}",
+                    words(Words::SharingTitle),
+                    public_text(&self.workspace_name)
+                ))
+                .role(roles::UI)
+                .wrap(),
+            )
+            .child(text(words(Words::SharingIdentity)).role(roles::HINT).wrap());
+        let preview = draft
+            .display_name
+            .clone()
+            .unwrap_or_else(|| self.input.value());
+        if !draft.status.as_ref().is_some_and(|status| status.shared) {
+            tree = tree.child(person(
+                &preview,
+                Some(Words::SharingPublicName),
+                key("identity"),
+                key("preview-avatar"),
+            ));
+        }
+        if Self::needs_name(draft) {
+            tree = tree
+                .child(text(words(Words::SharingPublicName)).role(roles::HINT))
+                .child(
+                    boxed(INPUT)
+                        .h(metrics::BUTTON_MIN)
+                        .id(key("name"))
+                        .semantics(Role::Group)
+                        .name(Words::SharingPublicName)
+                        .hit()
+                        .focusable()
+                        .action(el::Action::Focus)
+                        .disabled(draft.busy),
+                );
+        }
+        tree = tree
+            .child(
+                text(words(Words::SharingDisclosure))
+                    .role(roles::HINT)
+                    .wrap(),
+            )
+            .child(text(words(status_key(draft))).role(roles::HINT).wrap());
+        if let Some(status) = &draft.status {
+            for member in &status.members {
+                tree = tree.child(person(
+                    member.display_name.as_deref().unwrap_or(""),
+                    role(member.role),
+                    el::Key::model(member.profile.as_uuid().as_u128(), "member"),
+                    el::Key::model(member.profile.as_uuid().as_u128(), "member-avatar"),
+                ));
+            }
+        }
+        let action = |name, part, label, disabled| {
+            boxed(name)
+                .fill()
+                .h(metrics::BUTTON_MIN)
+                .id(key(part))
+                .semantics(Role::Button)
+                .name(label)
+                .hit()
+                .focusable()
+                .action(el::Action::Click)
+                .disabled(disabled)
+        };
+        col(SURFACE)
+            .id(key("dialog"))
+            .semantics(Role::Group)
+            .name(Words::SharingTitle)
+            .pad(Space::S4)
+            .gap(Space::S3)
+            .child(
+                el::scroll_y("Sharing details")
+                    .id(key("share-scroll"))
+                    .max_h(el::Length::Runtime(
+                        body_height,
+                        "available sharing body height",
+                    ))
+                    .offset(self.share_scroll)
+                    .scrollbar()
+                    .child(tree),
+            )
+            .child(
+                row("Sharing actions")
+                    .gap(Space::S2)
+                    .child(action(CLOSE, "close", Words::WorkspacesCancel, false))
+                    .child(action(
+                        ACCEPT,
+                        "accept",
+                        Self::primary(draft),
+                        draft.busy
+                            || draft
+                                .status
+                                .as_ref()
+                                .is_some_and(|status| status.shared && status.complete)
+                                && !invitations::may_invite(draft),
+                    )),
+            )
+    }
+
+    fn draw(
+        &mut self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        viewport: (f32, f32),
+        draft: &ShareDraft,
+    ) {
+        if !self.prefilled
+            && !self.touched
+            && let Some(name) = &draft.display_name
+        {
+            self.input.set_text(engine, name);
+            self.prefilled = true;
+        }
+        let pad = Space::S4.px(theme::Profile::Desktop);
+        let footer = metrics::BUTTON_MIN.value + Space::S3.px(theme::Profile::Desktop) + pad * 2.;
+        let body_height = (viewport.1 - pad * 2. - footer).max(1.);
+        let tree = self.tree(draft, body_height);
+        let preview = draft
+            .display_name
+            .clone()
+            .unwrap_or_else(|| self.input.value());
+        let w = koru_ui::prompt::KoruPrompt::<()>::WIDTH.min((viewport.0 - pad * 2.0).max(1.0));
+        let provisional = tree.layout(
+            engine,
+            &mut self.cache,
+            Rect::new(0.0, 0.0, w, viewport.1),
+            FrameCx::root(),
+        );
+        let height = provisional
+            .nodes
+            .iter()
+            .filter(|node| node.parent == Some(0))
+            .map(|node| node.rect.y + node.rect.h)
+            .fold(0.0_f32, f32::max)
+            + pad;
+        let panel = Rect::new(
+            (viewport.0 - w) * 0.5,
+            ((viewport.1 - height) * 0.5).max(Space::S2.px(theme::Profile::Desktop)),
+            w,
+            height.min((viewport.1 - pad).max(1.0)),
+        );
+        let frame = tree.layout(engine, &mut self.cache, panel, FrameCx::root());
+        let max_scroll = frame
+            .scrollbar(el::Key::surface(SURFACE, "share-scroll"))
+            .map_or(0., |bar| bar.max_scroll);
+        self.share_scroll = self.share_scroll.clamp(0., max_scroll);
+        let _panel = scene::floating_panel_scope(
+            canvas,
+            root,
+            panel.x,
+            panel.y,
+            panel.w,
+            panel.h,
+            &scene::Panel::popover(koru_ui::prompt::KoruPrompt::<()>::RADIUS),
+        );
+        frame.paint(&tree, canvas, root, engine);
+        frame.paint_host(&tree, canvas, root, |node, canvas, root| match node.name {
+            INPUT => self.input.draw(
+                canvas,
+                root,
+                engine,
+                node.rect,
+                InputStyle::form(self.focus == Focus::Name && !draft.busy),
+                Some(words(Words::SharingPublicName)),
+                self.focus == Focus::Name && !draft.busy,
+            ),
+            CLOSE | ACCEPT => {
+                let button = ActionButton::new(
+                    if node.name == CLOSE {
+                        words(Words::WorkspacesCancel)
+                    } else {
+                        words(Self::primary(draft))
+                    },
+                    if node.name == CLOSE {
+                        ActionStyle::Secondary
+                    } else {
+                        ActionStyle::Primary
+                    },
+                    None,
+                );
+                if node.disabled {
+                    button.draw_disabled(canvas, root, engine, node.rect);
+                } else {
+                    button.draw_focused(
+                        canvas,
+                        root,
+                        engine,
+                        node.rect,
+                        false,
+                        (node.name == CLOSE && self.focus == Focus::Close)
+                            || (node.name == ACCEPT && self.focus == Focus::Accept),
+                    );
+                }
+            }
+            "Public avatar" if node.key.is_some_and(|key| key.part == "preview-avatar") => {
+                draw_person(
+                    canvas,
+                    root,
+                    engine,
+                    node.rect,
+                    &preview,
+                    draft.color.as_deref(),
+                    words(Words::SharingPublicName),
+                );
+            }
+            "Public avatar" => {
+                if let Some(member) = draft.status.as_ref().and_then(|status| {
+                    status.members.iter().find(|member| {
+                        node.key
+                            == Some(el::Key::model(
+                                member.profile.as_uuid().as_u128(),
+                                "member-avatar",
+                            ))
+                    })
+                }) {
+                    draw_person(
+                        canvas,
+                        root,
+                        engine,
+                        node.rect,
+                        member.display_name.as_deref().unwrap_or(""),
+                        member.color.as_deref(),
+                        role(member.role).map(words).unwrap_or(""),
+                    );
+                }
+            }
+            _ => {}
+        });
+        self.frame = Some(frame);
+    }
+}
+
+fn draw_person(
+    canvas: &mut Scene,
+    root: Affine,
+    engine: &mut TextEngine,
+    rect: Rect,
+    name: &str,
+    color: Option<&str>,
+    detail: &str,
+) {
+    let _ = detail;
+    let clean = public_text(name);
+    let clean = clean.trim_matches(['\u{2068}', '\u{2069}']);
+    let initials = koru_ui::profile_picker::initials(clean);
+    koru_draw::tile::Tile {
+        icon: Some(&initials),
+        color,
+        name: clean,
+    }
+    .draw(canvas, root, engine, rect);
+}
+
+fn person(name: &str, detail: Option<Words>, id: el::Key, avatar: el::Key) -> El {
+    row("Public identity")
+        .id(id)
+        .semantics(Role::Group)
+        .name_text(public_text(name))
+        .gap(Space::S2)
+        .min_h(metrics::PROFILE_ROW_MIN)
+        .child(
+            boxed("Public avatar")
+                .id(avatar)
+                .w(metrics::WORKSPACE_TILE)
+                .h(metrics::WORKSPACE_TILE),
+        )
+        .child(
+            col("Public identity text")
+                .fill()
+                .child(text(public_text(name)).role(roles::ROW).truncate())
+                .children(
+                    detail
+                        .into_iter()
+                        .map(|key| text(words(key)).role(roles::HINT)),
+                ),
+        )
+}
+
+impl MainView {
+    pub(super) fn shared_action_closed(&self, subject: &MenuSubject, action: MenuAction) -> bool {
+        if let MenuSubject::Workspace(workspace) = subject {
+            return self.shared_workspaces.contains(workspace)
+                && matches!(
+                    action,
+                    MenuAction::Rename
+                        | MenuAction::ChangeIconAndColor
+                        | MenuAction::Export
+                        | MenuAction::MoveToProfile
+                        | MenuAction::MoveWorkspaceTo(_)
+                );
+        }
+        let document = match subject {
+            MenuSubject::Tab(index) => self.tabs().get(*index).and_then(|tab| tab.document),
+            MenuSubject::Document { document, .. }
+            | MenuSubject::Task { document, .. }
+            | MenuSubject::RunPill { document } => Some(*document),
+            _ => None,
+        };
+        let shared_document = if matches!(
+            subject,
+            MenuSubject::Tab(_)
+                | MenuSubject::Document { .. }
+                | MenuSubject::Task { .. }
+                | MenuSubject::RunPill { .. }
+        ) {
+            document.is_some_and(|id| {
+                self.shared_documents.contains(&id)
+                    || (!self.known_documents.contains(&id) && self.shared_workspace_current)
+            })
+        } else {
+            self.shared_document_current
+        };
+        context_menu::closed_shared_feature(action, self.shared_workspace_current, shared_document)
+    }
+    pub(super) fn sharing_paste_text(&mut self, text: &str) -> bool {
+        if !self.sharing_is_top() {
+            return false;
+        }
+        if self.sharing_accepts_text() {
+            let panel = self.workspace_share.as_mut().expect("checked");
+            panel.touched = true;
+            panel.input.begin_composition(&mut self.engine);
+            panel.input.commit_composition(&mut self.engine, text);
+        }
+        true
+    }
+    pub(super) fn sharing_is_top(&self) -> bool {
+        self.workspace_share.is_some() && self.blockers() == Blockers::Prompt(PromptKind::Rename)
+    }
+    pub(super) fn sharing_input_rect(&self) -> Option<Rect> {
+        if self.workspace_share.as_ref()?.inviting {
+            return None;
+        }
+        self.workspace_share
+            .as_ref()?
+            .frame
+            .as_ref()?
+            .rect_of(INPUT)
+    }
+
+    pub(super) fn sharing_double_click(&mut self, x: f32, y: f32) -> bool {
+        if !self.sharing_is_top() {
+            return false;
+        }
+        let Some(panel) = self.workspace_share.as_mut() else {
+            return false;
+        };
+        if let Some(rect) = panel.frame.as_ref().and_then(|frame| frame.rect_of(INPUT)) {
+            panel.input.double_click(&mut self.engine, rect, x, y);
+        }
+        true
+    }
+
+    pub(super) fn sharing_is_target(
+        &self,
+        target: koru_workspace_host::accessibility::Occurrence,
+    ) -> bool {
+        if !self.sharing_is_top() {
+            return false;
+        }
+        super::accessibility::instance_of(target, SURFACE).is_some_and(|id| {
+            self.workspace_share
+                .as_ref()
+                .is_some_and(|panel| panel.instance == id)
+        })
+    }
+
+    pub(super) fn sharing_semantics(
+        &self,
+        cx: &super::accessibility::Shell,
+    ) -> Option<koru_workspace_host::accessibility::SemanticNode> {
+        if !self.sharing_is_top() {
+            return None;
+        }
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|panel| panel.inviting)
+        {
+            return self.invitation_semantics(cx);
+        }
+        use koru_workspace_host::accessibility::{ControlPart, SemanticNode};
+        let panel = self.workspace_share.as_ref()?;
+        let draft = self.workspace_controller.borrow().sharing.active()?.clone();
+        let occurrence = |part| cx.instance(SURFACE, panel.instance, ControlPart::new(part));
+        let mut children = Vec::new();
+        if let Some(frame) = &panel.frame {
+            for (part, label, name) in [
+                ("close", Words::WorkspacesCancel, CLOSE),
+                ("accept", SharePanel::primary(&draft), ACCEPT),
+            ] {
+                if let Some(bounds) = frame.rect_of(name) {
+                    children.push(
+                        SemanticNode::new(occurrence(part), accesskit::Role::Button)
+                            .with_label(words(label))
+                            .with_bounds(bounds)
+                            .with_actions([accesskit::Action::Click, accesskit::Action::Focus])
+                            .disabled(
+                                part == "accept"
+                                    && (draft.busy
+                                        || draft.status.as_ref().is_some_and(|status| {
+                                            status.shared && status.complete
+                                        }) && !invitations::may_invite(&draft)),
+                            ),
+                    );
+                }
+            }
+            if SharePanel::needs_name(&draft)
+                && let Some(bounds) = frame.rect_of(INPUT)
+            {
+                children.push(
+                    SemanticNode::new(occurrence("name"), accesskit::Role::TextInput)
+                        .with_label(words(Words::SharingPublicName))
+                        .with_value(panel.input.value())
+                        .with_bounds(bounds)
+                        .with_actions([accesskit::Action::Focus, accesskit::Action::SetValue])
+                        .disabled(draft.busy),
+                );
+            }
+        }
+        let mut label = format!(
+            "{} — {}. {} {}",
+            words(Words::SharingTitle),
+            public_text(&panel.workspace_name),
+            words(Words::SharingDisclosure),
+            words(status_key(&draft))
+        );
+        if let Some(status) = &draft.status {
+            for member in &status.members {
+                label.push_str(&format!(
+                    " {} — {}.",
+                    public_text(member.display_name.as_deref().unwrap_or("")),
+                    role(member.role).map(words).unwrap_or("")
+                ));
+            }
+        }
+        Some(
+            SemanticNode::new(occurrence("dialog"), accesskit::Role::Dialog)
+                .with_label(label)
+                .with_bounds(
+                    panel
+                        .frame
+                        .as_ref()
+                        .and_then(|frame| frame.rect_of(SURFACE))
+                        .unwrap_or(Rect::new(0.0, 0.0, cx.viewport.0, cx.viewport.1)),
+                )
+                .with_children(children)
+                .modal(),
+        )
+    }
+
+    pub(super) fn sharing_focus(
+        &self,
+        cx: &super::accessibility::Shell,
+    ) -> Option<koru_workspace_host::accessibility::Occurrence> {
+        if !self.sharing_is_top() {
+            return None;
+        }
+        let panel = self.workspace_share.as_ref()?;
+        if panel.inviting {
+            return self.invitation_focus(cx);
+        }
+        Some(cx.instance(
+            SURFACE,
+            panel.instance,
+            koru_workspace_host::accessibility::ControlPart::new(match panel.focus {
+                Focus::Name => "name",
+                Focus::Accept => "accept",
+                Focus::Close => "close",
+            }),
+        ))
+    }
+
+    pub(super) fn revise_sharing(&self, rev: &mut koru_workspace_host::accessibility::Revision) {
+        if let Some(panel) = &self.workspace_share {
+            if panel.inviting {
+                self.revise_invitation(rev);
+                return;
+            }
+            rev.u64(panel.instance)
+                .f32(panel.share_scroll)
+                .u64(panel.focus as u64)
+                .str(&panel.input.value())
+                .u64(
+                    panel
+                        .frame
+                        .as_ref()
+                        .map_or(0, |frame| frame.nodes.len() as u64),
+                );
+            if let Some(draft) = self.workspace_controller.borrow().sharing.active() {
+                rev.bool(draft.busy).str(words(status_key(draft)));
+                if let Some(status) = &draft.status {
+                    for member in &status.members {
+                        rev.str(member.display_name.as_deref().unwrap_or(""));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn sharing_accessibility_action(
+        &mut self,
+        target: koru_workspace_host::accessibility::Occurrence,
+        action: accesskit::Action,
+        data: Option<&accesskit::ActionData>,
+    ) -> bool {
+        use koru_workspace_host::accessibility::ControlPart;
+        if !self.sharing_is_target(target) {
+            return false;
+        }
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|panel| panel.inviting)
+        {
+            return self.invitation_accessibility_action(target, action);
+        }
+        let focus = if target.part == ControlPart::new("close") {
+            Focus::Close
+        } else if target.part == ControlPart::new("accept") {
+            Focus::Accept
+        } else if target.part == ControlPart::new("name") {
+            Focus::Name
+        } else {
+            return false;
+        };
+        let busy = self
+            .workspace_controller
+            .borrow()
+            .sharing
+            .active()
+            .is_some_and(|draft| draft.busy);
+        if focus != Focus::Close && busy {
+            return false;
+        }
+        if focus == Focus::Name
+            && !self
+                .workspace_controller
+                .borrow()
+                .sharing
+                .active()
+                .is_some_and(SharePanel::needs_name)
+        {
+            return false;
+        }
+        if focus == Focus::Accept
+            && self
+                .workspace_controller
+                .borrow()
+                .sharing
+                .active()
+                .is_some_and(|draft| {
+                    draft
+                        .status
+                        .as_ref()
+                        .is_some_and(|status| status.shared && status.complete)
+                })
+            && !self
+                .workspace_controller
+                .borrow()
+                .sharing
+                .active()
+                .is_some_and(invitations::may_invite)
+        {
+            return false;
+        }
+        if action == accesskit::Action::Focus {
+            let panel = self.workspace_share.as_mut().expect("target checked");
+            panel.focus = focus;
+            panel.reveal_focus();
+            return true;
+        }
+        if action == accesskit::Action::SetValue
+            && focus == Focus::Name
+            && let Some(accesskit::ActionData::Value(value)) = data
+        {
+            let panel = self.workspace_share.as_mut().expect("target checked");
+            panel.touched = true;
+            panel.input.set_text(&mut self.engine, value);
+            return true;
+        }
+        if action == accesskit::Action::Click {
+            match focus {
+                Focus::Close => self.close_workspace_sharing(),
+                Focus::Accept => self.share_primary(),
+                Focus::Name => return false,
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn sharing_accepts_text(&self) -> bool {
+        self.sharing_is_top()
+            && self
+                .workspace_share
+                .as_ref()
+                .is_some_and(|panel| !panel.inviting && panel.focus == Focus::Name)
+            && self
+                .workspace_controller
+                .borrow()
+                .sharing
+                .active()
+                .is_some_and(|draft| !draft.busy && SharePanel::needs_name(draft))
+    }
+
+    pub(super) fn sharing_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if !self.sharing_is_top() {
+            return false;
+        }
+        let accepts_text = self.sharing_accepts_text();
+        let Some(panel) = self.workspace_share.as_mut() else {
+            return false;
+        };
+        if panel.inviting {
+            if let Some(grab) = panel.invite_scroll_grab
+                && let Some(offset) = panel.frame.as_ref().and_then(|frame| {
+                    frame.drag_offset(el::Key::surface(SURFACE, "invite-scroll"), y, grab)
+                })
+            {
+                panel.invite_scroll = offset;
+            }
+            return true;
+        }
+        if let Some(grab) = panel.share_scroll_grab
+            && let Some(offset) = panel.frame.as_ref().and_then(|frame| {
+                frame.drag_offset(el::Key::surface(SURFACE, "share-scroll"), y, grab)
+            })
+        {
+            panel.share_scroll = offset;
+            return true;
+        }
+        if accepts_text
+            && let Some(rect) = panel.frame.as_ref().and_then(|frame| frame.rect_of(INPUT))
+        {
+            panel.input.drag(&mut self.engine, rect, x);
+        }
+        true
+    }
+
+    pub(super) fn sharing_mouse_up(&mut self) -> bool {
+        if !self.sharing_is_top() {
+            return false;
+        }
+        let Some(panel) = self.workspace_share.as_mut() else {
+            return false;
+        };
+        panel.input.release();
+        panel.invite_scroll_grab = None;
+        panel.share_scroll_grab = None;
+        true
+    }
+
+    pub(super) fn start_workspace_sharing(&mut self, id: WorkspaceId) -> bool {
+        let Some(facts) = self.workspace_facts(id) else {
+            return false;
+        };
+        let Some(profile) = facts.owner else {
+            return false;
+        };
+        self.workspace_controller.borrow_mut().open_sharing(
+            crate::manage::workspaces::catalog_workspace(id),
+            crate::manage::workspaces::catalog_profile(profile),
+        );
+        self.workspace_share = Some(SharePanel::new(&mut self.engine, facts.name));
+        self.arm_workspaces_poll();
+        true
+    }
+
+    pub(super) fn sharing_scroll(&mut self, delta: MouseScrollDelta) {
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|panel| panel.inviting)
+        {
+            self.invitation_scroll(delta);
+            return;
+        }
+        let pixels = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y * metrics::BUTTON_MIN.value,
+            MouseScrollDelta::PixelDelta(point) => point.y as f32,
+        };
+        if let Some(panel) = self.workspace_share.as_mut() {
+            let max = panel
+                .frame
+                .as_ref()
+                .and_then(|frame| frame.scrollbar(el::Key::surface(SURFACE, "share-scroll")))
+                .map_or(0., |bar| bar.max_scroll);
+            panel.share_scroll = (panel.share_scroll - pixels).clamp(0., max);
+        }
+    }
+
+    pub(super) fn draw_workspace_sharing(&mut self, canvas: &mut Scene, root: Affine) {
+        self.refresh_invitation_context();
+        let draft = self.workspace_controller.borrow().sharing.active().cloned();
+        let invite = self
+            .workspace_controller
+            .borrow()
+            .invitations
+            .active()
+            .cloned();
+        let retained = self
+            .workspace_controller
+            .borrow()
+            .invitations
+            .retained_count();
+        if let (Some(panel), Some(draft)) = (self.workspace_share.as_mut(), draft) {
+            if panel.inviting {
+                panel.invite_retained = retained;
+                if let Some(invite) = invite {
+                    panel.draw_invitation(
+                        canvas,
+                        root,
+                        &mut self.engine,
+                        self.viewport,
+                        &invite,
+                        &draft,
+                    );
+                }
+            } else {
+                panel.draw(canvas, root, &mut self.engine, self.viewport, &draft);
+            }
+        }
+    }
+
+    pub(super) fn close_workspace_sharing(&mut self) {
+        self.workspace_share = None;
+        self.workspace_controller.borrow_mut().sharing.close();
+        self.workspace_controller.borrow_mut().invitations.close();
+    }
+
+    fn share_primary(&mut self) {
+        if self
+            .workspace_controller
+            .borrow()
+            .sharing
+            .active()
+            .is_some_and(invitations::may_invite)
+        {
+            self.workspace_controller.borrow_mut().open_invitation();
+            if let Some(panel) = self.workspace_share.as_mut() {
+                panel.inviting = true;
+                panel.invite_focus = "invite-back";
+                panel.invite_scroll = 0.;
+                panel.invite_copied = false;
+            }
+            self.arm_workspaces_poll();
+            return;
+        }
+        let Some(panel) = &self.workspace_share else {
+            return;
+        };
+        let name = panel.input.value();
+        let publish = self
+            .workspace_controller
+            .borrow()
+            .sharing
+            .active()
+            .is_some_and(may_publish);
+        if publish {
+            self.workspace_controller.borrow_mut().accept_sharing(&name);
+        } else {
+            self.workspace_controller.borrow_mut().refresh_sharing();
+        }
+        self.arm_workspaces_poll();
+    }
+
+    pub(super) fn sharing_key(
+        &mut self,
+        key: &Key,
+        text: Option<&str>,
+        mods: ModifiersState,
+    ) -> bool {
+        if !self.sharing_is_top() {
+            return false;
+        }
+        if matches!(key, Key::Named(NamedKey::PageUp | NamedKey::PageDown))
+            && self
+                .workspace_share
+                .as_ref()
+                .is_some_and(|panel| panel.inviting || panel.focus != Focus::Name)
+        {
+            let panel = self.workspace_share.as_ref().unwrap();
+            let height = panel
+                .frame
+                .as_ref()
+                .and_then(|frame| {
+                    frame.rect_of(if panel.inviting {
+                        "Invitation details"
+                    } else {
+                        "Sharing details"
+                    })
+                })
+                .map_or(metrics::BUTTON_MIN.value, |rect| rect.h);
+            let direction = if *key == Key::Named(NamedKey::PageDown) {
+                -1.
+            } else {
+                1.
+            };
+            self.sharing_scroll(MouseScrollDelta::PixelDelta(
+                winit::dpi::PhysicalPosition::new(0., f64::from(direction * height)),
+            ));
+            return true;
+        }
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|panel| panel.inviting)
+        {
+            self.invitation_key(key, mods);
+            return true;
+        }
+        let Some(panel) = self.workspace_share.as_mut() else {
+            return false;
+        };
+        match key {
+            Key::Named(NamedKey::Escape) => self.close_workspace_sharing(),
+            Key::Named(NamedKey::Tab) => {
+                let needs_name = self
+                    .workspace_controller
+                    .borrow()
+                    .sharing
+                    .active()
+                    .is_some_and(SharePanel::needs_name);
+                panel.focus = match (panel.focus, mods.shift_key()) {
+                    (Focus::Close, false) | (Focus::Accept, true) if needs_name => Focus::Name,
+                    (Focus::Close, false) | (Focus::Name, false) => Focus::Accept,
+                    (Focus::Accept, false) | (Focus::Name, true) => Focus::Close,
+                    (Focus::Close, true) => Focus::Accept,
+                    (Focus::Accept, true) => Focus::Close,
+                };
+                panel.reveal_focus();
+            }
+            Key::Named(NamedKey::Enter) if panel.focus == Focus::Close => {
+                self.close_workspace_sharing()
+            }
+            Key::Named(NamedKey::Enter) if panel.focus == Focus::Accept => self.share_primary(),
+            _ if panel.focus == Focus::Name
+                && !self
+                    .workspace_controller
+                    .borrow()
+                    .sharing
+                    .active()
+                    .is_some_and(|draft| draft.busy) =>
+            {
+                panel.touched = true;
+                panel.input.key(&mut self.engine, key, text, mods);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    pub(super) fn sharing_mouse_down(&mut self, x: f32, y: f32) -> bool {
+        if !self.sharing_is_top() {
+            return false;
+        }
+        let Some(panel) = self.workspace_share.as_mut() else {
+            return false;
+        };
+        panel.share_scroll_grab = None;
+        panel.invite_scroll_grab = None;
+        let hit = panel.frame.as_ref().and_then(|frame| frame.hit_at(x, y));
+        if panel.inviting {
+            if let Some(hit) = hit
+                && hit.part == "invite-scroll"
+            {
+                if let Some(bar) = panel
+                    .frame
+                    .as_ref()
+                    .and_then(|frame| frame.scrollbar(el::Key::surface(SURFACE, "invite-scroll")))
+                {
+                    let grab = bar.grab_at(x, y);
+                    panel.invite_scroll_grab = Some(grab);
+                    panel.invite_scroll = bar.scroll_for_pointer(y, grab);
+                }
+            } else if let Some(hit) = hit {
+                self.invitation_action(hit.part);
+            }
+            return true;
+        }
+        match hit.map(|key| key.part) {
+            Some("share-scroll") => {
+                if let Some(bar) = panel
+                    .frame
+                    .as_ref()
+                    .and_then(|frame| frame.scrollbar(el::Key::surface(SURFACE, "share-scroll")))
+                {
+                    let grab = bar.grab_at(x, y);
+                    panel.input.release();
+                    panel.share_scroll_grab = Some(grab);
+                    panel.share_scroll = bar.scroll_for_pointer(y, grab);
+                }
+            }
+            Some("close") => self.close_workspace_sharing(),
+            Some("accept") => {
+                panel.focus = Focus::Accept;
+                self.share_primary();
+            }
+            Some("name") => {
+                panel.focus = Focus::Name;
+                if let Some(rect) = panel.frame.as_ref().and_then(|frame| frame.rect_of(INPUT)) {
+                    panel.input.click(&mut self.engine, rect, x, y);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    pub(super) fn refresh_shared_read_only(&mut self, workspace: &Workspace) {
+        self.shared_workspace_current = workspace.shared().is_some();
+        if self.shared_workspace_current
+            && let Some(id) = workspace.active_workspace()
+        {
+            self.shared_workspaces.insert(id);
+        }
+        if let Some((_, _, entries, _)) = &self.pane_context {
+            for entry in entries {
+                if workspace.shared_in(entry.id).is_some() {
+                    self.shared_workspaces.insert(entry.id);
+                }
+            }
+        }
+        self.shared_document_current = {
+            let tab = self.tabs_mut().active_mut();
+            let document = tab.document;
+            let (_, owner) = tab.workspace(workspace);
+            document.map_or_else(
+                || owner.shared().is_some(),
+                |id| owner.shared_for_document(id).is_some(),
+            )
+        };
+        let read_only = {
+            let tab = self.tabs_mut().active_mut();
+            let document = tab.document;
+            let (_, owner) = tab.workspace(workspace);
+            document
+                .is_some_and(|id| owner.shared_for_document(id).is_some() && !owner.may_edit(id))
+        };
+        if read_only && !self.shared_read_only_current {
+            self.show_notice(words(Words::SharingReadonly).to_owned());
+        }
+        self.shared_read_only_current = read_only;
+        self.shared_documents.clear();
+        self.known_documents.clear();
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                let document = tab.document;
+                let (view, owner) = tab.workspace(workspace);
+                if let Some(id) = document {
+                    self.known_documents.insert(id);
+                }
+                if let Some(id) = document
+                    && owner.shared_for_document(id).is_some()
+                {
+                    self.shared_documents.insert(id);
+                }
+                match (document, view) {
+                    (Some(document), TabView::Leaf(leaf)) => {
+                        leaf.set_shared_read_only(!owner.may_edit(document));
+                        leaf.set_images_offline(
+                            owner.shared_for_document(document).is_some()
+                                || owner.store_trouble().is_some(),
+                        );
+                    }
+                    (_, TabView::Tasks(tasks)) => {
+                        let document = tasks.page_document();
+                        if let Some(id) = document {
+                            self.known_documents.insert(id);
+                            if owner.shared_for_document(id).is_some() {
+                                self.shared_documents.insert(id);
+                            }
+                        }
+                        if let (Some(document), Some(leaf)) = (document, tasks.body_leaf_mut()) {
+                            leaf.set_shared_read_only(!owner.may_edit(document));
+                            leaf.set_images_offline(
+                                owner.shared_for_document(document).is_some()
+                                    || owner.store_trouble().is_some(),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
