@@ -1105,6 +1105,17 @@ impl WorkspaceDoc {
         self.capture_text_position_with_side(target, byte, loro::cursor::Side::Middle)
     }
 
+    /// Capture an existing accepted replica without repairing or creating its
+    /// text container. Presence and other read-only projections use this path.
+    pub fn capture_existing_text_position(
+        &self,
+        target: NodeId,
+        byte: usize,
+    ) -> Result<StableTextPosition> {
+        let text = self.existing_text_handle(target)?;
+        Self::capture_in_text(target, &text, byte, loro::cursor::Side::Middle)
+    }
+
     fn capture_text_position_with_side(
         &self,
         target: NodeId,
@@ -1112,6 +1123,15 @@ impl WorkspaceDoc {
         side: loro::cursor::Side,
     ) -> Result<StableTextPosition> {
         let text = self.text_handle(target)?;
+        Self::capture_in_text(target, &text, byte, side)
+    }
+
+    fn capture_in_text(
+        target: NodeId,
+        text: &loro::LoroText,
+        byte: usize,
+        side: loro::cursor::Side,
+    ) -> Result<StableTextPosition> {
         let unicode = text
             .convert_pos(
                 byte,
@@ -1140,12 +1160,7 @@ impl WorkspaceDoc {
     pub fn resolve_text_position(&self, position: &StableTextPosition) -> Result<usize> {
         // Resolution must not create a missing text container. A peer-supplied
         // cursor is meaningful only in the exact node text it claims.
-        let tid = self.tree_id(position.node)?;
-        let text = match self.nodes().get_meta(tid)?.get(K_TEXT) {
-            Some(ValueOrContainer::Container(container)) => container.into_text().ok(),
-            _ => None,
-        }
-        .ok_or(StoreError::Malformed("position node has no text"))?;
+        let text = self.existing_text_handle(position.node)?;
         if text.id() != position.cursor.container {
             return Err(StoreError::Malformed(
                 "position belongs to another text container",
@@ -3950,6 +3965,15 @@ impl WorkspaceDoc {
     fn text_handle(&self, target: NodeId) -> Result<loro::LoroText> {
         let tid = self.tree_id(target)?;
         Ok(self.nodes().get_meta(tid)?.ensure_mergeable_text(K_TEXT)?)
+    }
+
+    fn existing_text_handle(&self, target: NodeId) -> Result<loro::LoroText> {
+        let tid = self.tree_id(target)?;
+        match self.nodes().get_meta(tid)?.get(K_TEXT) {
+            Some(ValueOrContainer::Container(container)) => container.into_text().ok(),
+            _ => None,
+        }
+        .ok_or(StoreError::Malformed("position node has no text"))
     }
 
     // ------------------------------------------------------------ attributes
