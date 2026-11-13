@@ -79,6 +79,8 @@ pub(crate) mod collaboration;
 pub use collaboration::GovernancePublication;
 pub use workspace_admission::InvitationPreviewAvailability;
 mod collaborator_content;
+mod collaborator_session;
+pub use collaborator_session::{CollaboratorIdentity, CollaboratorRead};
 mod creation;
 mod local_pending;
 mod members;
