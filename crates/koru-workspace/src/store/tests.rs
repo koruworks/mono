@@ -118,6 +118,53 @@ fn a_recovered_candidate_keeps_the_original_registration_and_terminal_observatio
     assert_eq!(recovered.pending_registration().unwrap(), original);
 }
 
+#[test]
+fn shared_capture_completion_does_not_bypass_the_interval_but_forced_close_does() {
+    let (mut session, _link, mut doc) = session();
+    session.outbox = Buffering::Under(Some(std::path::PathBuf::from("memory-only-capture")));
+    session.set_revision_fs(Arc::new(|| Box::new(revisions::tests::MemFs::default())));
+    session.configure_shared(None, false);
+    write(&mut doc, "first frontier");
+    session.buffer_now(&doc);
+    assert!(
+        session.buffered_at.is_some(),
+        "shared capture never armed its throttle"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while session.is_preserving() {
+        session.poll_pending(&doc);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "memory capture did not finish"
+        );
+        std::thread::yield_now();
+    }
+    assert!(session.buffered_covers(&doc));
+    // Keep this interleaving independent of a busy test machine's wall clock.
+    session.buffered_at = Some(std::time::Instant::now());
+    write(&mut doc, "frontier changed after capture");
+    session.buffer_if_due(&doc);
+    assert!(
+        !session.is_preserving(),
+        "completion restarted an unthrottled full export"
+    );
+    assert!(!session.buffered_covers(&doc));
+    session.buffer_now(&doc);
+    assert!(
+        session.is_preserving(),
+        "forced close did not capture the new frontier"
+    );
+    while session.is_preserving() {
+        session.poll_pending(&doc);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "forced memory capture did not finish"
+        );
+        std::thread::yield_now();
+    }
+    assert!(session.buffered_covers(&doc));
+}
+
 /// Everything the link was handed, replayed into a replica that never saw the
 /// original. What comes out is what the store would hold.
 fn replica_of(link: &FakeLink) -> WorkspaceDoc {

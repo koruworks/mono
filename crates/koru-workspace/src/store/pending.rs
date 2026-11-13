@@ -288,12 +288,12 @@ impl Pending {
         doc: &T,
         fs_factory: super::revisions::RevisionFsFactory,
         waker: WorkerWaker,
-    ) {
+    ) -> bool {
         if self.capture.is_some()
             || self.covers(doc)
             || self.capture_retry_at.is_some_and(|at| at > Instant::now())
         {
-            return;
+            return false;
         }
         let source = doc.pending_source();
         let record = shared::Record {
@@ -324,10 +324,12 @@ impl Pending {
             Ok(capture) => {
                 self.next_revision += 1;
                 self.capture = Some(capture);
+                true
             }
             Err(why) => {
                 self.preservation_failure = Some(why);
                 self.capture_retry_at = Some(Instant::now() + Duration::from_secs(1));
+                false
             }
         }
     }

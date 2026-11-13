@@ -568,7 +568,9 @@ impl StoreSession {
             pending.handshake(&self.client, self.workspace, waker.clone());
         }
         if preserve && let Some(root) = root {
-            pending.preserve(root, self.workspace, doc, self.revision_fs.clone(), waker);
+            if pending.preserve(root, self.workspace, doc, self.revision_fs.clone(), waker) {
+                self.buffered_at = Some(std::time::Instant::now());
+            }
         }
         changed
     }
@@ -578,6 +580,11 @@ impl StoreSession {
         self.pending
             .as_ref()
             .is_none_or(|pending| pending.ready_to_restore(doc))
+    }
+
+    /// Collect management/capture results without scheduling another export.
+    pub(crate) fn poll_pending<T: Synced + ?Sized>(&mut self, doc: &T) -> bool {
+        self.advance_pending(doc, false)
     }
 
     pub(crate) fn next_pending_due(&self) -> Option<std::time::Instant> {
@@ -609,15 +616,31 @@ impl StoreSession {
             .map(|pending| pending.registration.clone())
     }
 
-    /// Reserve an unlisted content identity on the existing owning transport.
-    /// No room is joined and no bytes are exported until the seed worker has
-    /// registered this original branch and durably retained its payload.
+    /// Reserve an unlisted identity with a detached inbox. The existing client
+    /// owns discovery; a worker opens this candidate's independent transport
+    /// after registering the original branch and retaining its seed payload.
     pub(crate) fn candidate(&self, document: StoreDocumentId) -> Self {
         self.candidate_for(document, true)
     }
 
     pub(crate) fn unprovenanced_candidate(&self, document: StoreDocumentId) -> Self {
         self.candidate_for(document, false)
+    }
+
+    pub(crate) fn unprovenanced_candidate_in(
+        &self,
+        workspace: StoreWorkspaceId,
+        document: StoreDocumentId,
+    ) -> Self {
+        let mut candidate = self.candidate_for(document, false);
+        candidate.workspace = workspace;
+        candidate.current_basis = None;
+        candidate.pending = Some(pending::Pending::new(
+            document,
+            koru_store_core::local_pending::LocalPendingResourceKind::Content,
+            None,
+        ));
+        candidate
     }
 
     pub(crate) fn candidate_from_revision(
