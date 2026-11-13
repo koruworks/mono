@@ -610,9 +610,9 @@ Returns: a blob. The caller does not choose the hash: the store hashes what it r
 
 ## GET `/v1/workspaces/{id}/blobs/{hash}`
 
-The local or on-demand hydrated bytes behind a hash
+Private blob bytes or exact sealed shared-resource presence/range
 
-Returns: application/octet-stream, fetched from an authorized connected peer when absent locally, then verified and persisted against the address
+Returns: Without resource: unchanged private application/octet-stream read, including authorized hydration; shared workspaces refuse. With resource+mode: local sealed eligible Content resource only, never generic fallback/hydration. Presence returns SharedBlobPresence JSON; range returns at most requested bytes as application/octet-stream. Scoped success requires X-Koru-Scoped-Blob: 1, exact X-Koru-Blob-Resource UUID and X-Koru-Blob-Hash echo. Eligible absent range is blob_not_found; presence is available:false. Authority, absence and object errors share the original final read-publication fence. No MIME, filename, origin or total size metadata.
 
 ## POST `/v1/workspaces/{id}/blobs/{hash}`
 

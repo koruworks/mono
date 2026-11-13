@@ -15584,6 +15584,22 @@
         ],
         "type": "object"
       },
+      "SharedBlobPresence": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "hash": {
+            "$ref": "#/components/schemas/BlobHash"
+          }
+        },
+        "required": [
+          "hash",
+          "available"
+        ],
+        "type": "object"
+      },
       "SharedStanding": {
         "description": "What the Store states about a shared workspace to a member that may read\nit: the sharing identity its activation receipt holds, and the caller's\nown standing.\n\nThe identity is what a client gives `Manifest::accept_sharing` before its\nreplica of the shared manifest will write. It comes from the Store's\nreceipt, never from the manifest's own content.",
         "properties": {
@@ -38195,7 +38211,7 @@
     },
     "/v1/workspaces/{id}/blobs/{hash}": {
       "get": {
-        "description": "application/octet-stream, fetched from an authorized connected peer when absent locally, then verified and persisted against the address",
+        "description": "Without resource: unchanged private application/octet-stream read, including authorized hydration; shared workspaces refuse. With resource+mode: local sealed eligible Content resource only, never generic fallback/hydration. Presence returns SharedBlobPresence JSON; range returns at most requested bytes as application/octet-stream. Scoped success requires X-Koru-Scoped-Blob: 1, exact X-Koru-Blob-Resource UUID and X-Koru-Blob-Hash echo. Eligible absent range is blob_not_found; presence is available:false. Authority, absence and object errors share the original final read-publication fence. No MIME, filename, origin or total size metadata.",
         "parameters": [
           {
             "in": "path",
@@ -38212,11 +38228,60 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Exact Content resource UUID selects scoped sealed shared-blob read; requires mode. Absent preserves legacy private read and shared refusal.",
+            "in": "query",
+            "name": "resource",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "With resource, exactly presence or range. Presence accepts neither offset nor length; range requires both.",
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Range-only u64 byte offset; offset+length must not overflow.",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Range-only length 1..1048576 bytes; no hydration or total-size disclosure.",
+            "in": "query",
+            "name": "length",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "application/octet-stream, fetched from an authorized connected peer when absent locally, then verified and persisted against the address"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedBlobPresence"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Without resource: unchanged private application/octet-stream read, including authorized hydration; shared workspaces refuse. With resource+mode: local sealed eligible Content resource only, never generic fallback/hydration. Presence returns SharedBlobPresence JSON; range returns at most requested bytes as application/octet-stream. Scoped success requires X-Koru-Scoped-Blob: 1, exact X-Koru-Blob-Resource UUID and X-Koru-Blob-Hash echo. Eligible absent range is blob_not_found; presence is available:false. Authority, absence and object errors share the original final read-publication fence. No MIME, filename, origin or total size metadata."
           },
           "401": {
             "content": {
@@ -38246,7 +38311,7 @@
             ]
           }
         ],
-        "summary": "The local or on-demand hydrated bytes behind a hash"
+        "summary": "Private blob bytes or exact sealed shared-resource presence/range"
       },
       "post": {
         "description": "the target workspace's durable blob record. No bytes are copied: one object serves every associated workspace, and the record is written before the caller publishes a CRDT reference to it",
