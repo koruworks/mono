@@ -407,6 +407,7 @@ pub(crate) fn land(
     }
     entry.shown_hash = text_hash;
     entry.requested = None;
+    view.prepared_layout = None;
     true
 }
 

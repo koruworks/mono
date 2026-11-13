@@ -1821,13 +1821,9 @@ pub fn frame(
     // Without this, `body_tone_press` arms on down and is cleared on up as a
     // short click — the strip never opens.
     editor.tick_overlay_press();
-    // The body must be laid out before it is drawn. Most frames arrive with
-    // the rows already reflowed (a key ran `settle`, or `adopt` reflowed after
-    // a remote change), in which case this is a cheap scan of clean rows. But a
-    // structural edit whose rebuild landed between the last `settle` and this
-    // frame — a `/divider` commit, a paste — leaves new rows dirty, and without
-    // this they would paint at zero height until the next keystroke reflowed.
-    editor.reflow();
+    // Structural/layout changes and a new scroll band still prepare before
+    // painting. A settled overlay-only repaint reuses the prepared rows.
+    editor.prepare_frame();
     let table_controls = editor
         .view()
         .table_controls_node
