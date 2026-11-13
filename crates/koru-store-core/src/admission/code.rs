@@ -79,6 +79,7 @@ const _: () = assert!(MAX_CODE_CHARS < MAX_TEXT_BYTES);
 
 const PREFIX: &str = "koru-invite:v1:";
 const SECRET_BYTES: usize = 32;
+const SECRET_DIGEST_DOMAIN: &[u8] = b"koru:workspace-invitation-secret:v1\0";
 const CHECK_BYTES: usize = 4;
 const FIXED_BYTES: usize = 16 + 16 + SECRET_BYTES + 32;
 const TAG_V4: u8 = 4;
@@ -105,6 +106,30 @@ impl InvitationSecret {
     /// Never log, format or persist them.
     pub fn expose(&self) -> &[u8; SECRET_BYTES] {
         &self.0
+    }
+
+    /// The scoped bearer-secret digest stored in `InvitationPolicy::secret_digest`.
+    /// Fixed v1 input: the NUL-terminated domain, workspace UUID bytes,
+    /// invitation-instance UUID bytes, then the 32 secret bytes. No text or
+    /// serde encoding participates; this computes only a digest and does no I/O.
+    pub fn digest(&self, workspace: WorkspaceId, instance: AdmissionInvitationId) -> [u8; 32] {
+        let mut hash = blake3::Hasher::new();
+        hash.update(SECRET_DIGEST_DOMAIN);
+        hash.update(workspace.as_uuid().as_bytes());
+        hash.update(instance.as_uuid().as_bytes());
+        hash.update(&self.0);
+        *hash.finalize().as_bytes()
+    }
+
+    /// Compare the scoped digest with the signed policy's stored digest,
+    /// using the same constant-time primitive as secret equality.
+    pub fn matches_digest(
+        &self,
+        workspace: WorkspaceId,
+        instance: AdmissionInvitationId,
+        expected: &[u8; 32],
+    ) -> bool {
+        self.digest(workspace, instance).ct_eq(expected).into()
     }
 }
 
