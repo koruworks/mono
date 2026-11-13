@@ -31,6 +31,7 @@ fn recorded(
         genesis: "07".repeat(32),
         role: MemberRole::Editor,
         may_write: state.is_writable(),
+        publication_basis: None,
     };
     let mut ws = ws;
     ws.record_standing(
