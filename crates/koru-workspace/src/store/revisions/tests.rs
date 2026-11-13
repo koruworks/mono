@@ -97,7 +97,7 @@ fn shared_records_publish_original_identity_last_outside_legacy_discovery() {
 /// parent must exist to write into, a directory must be empty to remove, a
 /// rename moves a whole subtree atomically.
 #[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
-struct MemFs {
+pub(crate) struct MemFs {
     dirs: BTreeSet<PathBuf>,
     files: BTreeMap<PathBuf, Vec<u8>>,
     sync_failure: Option<PathBuf>,

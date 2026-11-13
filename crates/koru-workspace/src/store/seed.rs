@@ -22,8 +22,21 @@ pub(crate) struct CandidateSeed {
 }
 
 pub(crate) struct SeededCandidate {
-    pub(super) version: loro::VersionVector,
+    pub(super) version: Option<loro::VersionVector>,
     pub(super) link: std::sync::Arc<dyn super::link::Link>,
+}
+
+impl SeededCandidate {
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        link: std::sync::Arc<dyn super::link::Link>,
+        accepted: Option<loro::VersionVector>,
+    ) -> Self {
+        Self {
+            version: accepted,
+            link,
+        }
+    }
 }
 
 impl CandidateSeed {
@@ -85,6 +98,23 @@ impl CandidateSeed {
                 Some(self.publication.clone()),
             )
             .map_err(|e| e.to_string())?;
+        self.connect(Some(version))
+    }
+
+    /// Worker-only recovery of an already-listed resource. The retained
+    /// source has not been accepted: joining must send it under its original
+    /// branch, and only a real acknowledgement can advance its accepted VV.
+    pub fn resume_existing(&self) -> Result<SeededCandidate, String> {
+        if !self.management_io {
+            return Err("an injected candidate cannot open a production connection".into());
+        }
+        self.client
+            .snapshot(self.workspace, self.document)
+            .map_err(|e| e.to_string())?;
+        self.connect(None)
+    }
+
+    fn connect(&self, version: Option<loro::VersionVector>) -> Result<SeededCandidate, String> {
         let client = self.client.clone();
         let factory = std::sync::Arc::new(move || {
             // The retained owning client renews discovery/credentials on an

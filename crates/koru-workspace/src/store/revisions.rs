@@ -845,6 +845,6 @@ impl RevisionFs for DiskFs {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 mod publication;

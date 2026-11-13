@@ -620,6 +620,29 @@ impl StoreSession {
         self.candidate_for(document, false)
     }
 
+    pub(crate) fn candidate_from_revision(
+        &self,
+        preserved: revisions::shared::Preserved,
+    ) -> Result<Self, String> {
+        let record = &preserved.record;
+        if record.format != revisions::shared::FORMAT
+            || record.workspace != self.workspace
+            || record.registration.kind
+                != koru_store_core::local_pending::LocalPendingResourceKind::Content
+            || record
+                .registration
+                .basis
+                .as_ref()
+                .is_some_and(|basis| basis.workspace != self.workspace)
+        {
+            return Err("the retained content branch does not belong to this workspace".into());
+        }
+        let mut candidate = self.candidate_for(record.registration.document, false);
+        candidate.pending = Some(pending::Pending::recovered(preserved)?);
+        candidate.configure_shared(self.current_basis.as_ref(), false);
+        Ok(candidate)
+    }
+
     fn candidate_for(&self, document: StoreDocumentId, clean: bool) -> Self {
         let mut candidate = Self::over(
             Arc::new(link::Candidate {
@@ -691,8 +714,8 @@ impl StoreSession {
         if let Some(waker) = self.waker.get() {
             self.link.set_waker(waker.clone());
         }
-        self.acked = Some(seeded.version.clone());
-        self.sent = Some(seeded.version);
+        self.acked = seeded.version.clone();
+        self.sent = seeded.version;
         self.rejoin = true;
     }
 
