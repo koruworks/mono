@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Trusted Live adapter phases. Peer identity comes from the authenticated
+//! session Context; the placed actor comes only from the original local read.
+//! No ordinary HTTP body constructs these tokens or chooses their carrier.
+use super::*;
+use crate::collaboration::Authority;
+use crate::collaborator_live::version;
+use crate::ports::{UpdateBatch, UpdateOrigin};
+use crate::scoped_content::{
+    Carrier, Ceiling, Commit, ContentBatch, ContentOrigin, Context, Delivery, Snapshot, Target,
+};
+
+struct Scope {
+    target: Target,
+    peer: Context,
+    local: LocalReadPublication,
+    check: Commit,
+}
+
+/// Only accepted durable VV/read-request metadata. This is NOT a content
+/// export capability: a Viewer may ask an Owner for data without forwarding it.
+pub struct PreparedCollaboratorHave {
+    scope: Scope,
+    version: loro::VersionVector,
+}
+impl PreparedCollaboratorHave {
+    pub fn version(&self) -> &loro::VersionVector {
+        &self.version
+    }
+}
+
+/// Frozen accepted Store source, not a mixed app replica or pending branch.
+pub struct PreparedCollaboratorSnapshot {
+    scope: Scope,
+    source: loro::LoroDoc,
+    frontiers: loro::Frontiers,
+}
+
+impl PreparedCollaboratorSnapshot {
+    /// Worker-only, outside Store/authority guards. Full Loro snapshot
+    /// allocation is not claimed bounded merely by the encoded wire limit.
+    pub fn export(&self) -> Result<Snapshot> {
+        self.export_since(None)
+    }
+
+    /// A peer's extra concurrent clocks are not our operations. Intersect its
+    /// actual Have with this frozen source; None requests a full snapshot.
+    pub fn export_since(&self, have: Option<&loro::VersionVector>) -> Result<Snapshot> {
+        let frozen = self
+            .source
+            .fork_at(&self.frontiers)
+            .map_err(|_| Error::bare(Code::CrdtRejected))?;
+        if frozen.is_shallow() || frozen.oplog_vv() != self.scope.check.content_version {
+            return Err(Error::bare(Code::CrdtRejected));
+        }
+        let bytes = match have {
+            None => frozen.export(loro::ExportMode::Snapshot),
+            Some(have) => {
+                version::encode(have)?;
+                let known = frozen.oplog_vv().intersection(have);
+                frozen.export(loro::ExportMode::updates(&known))
+            }
+        }
+        .map_err(|_| Error::bare(Code::CrdtRejected))?;
+        if bytes.len() > crate::scoped_content::MAX_BATCH_BYTES {
+            return Err(Error::bare(Code::PayloadTooLarge));
+        }
+        Ok(Snapshot {
+            bytes,
+            version: self.scope.check.content_version.clone(),
+        })
+    }
+}
+
+pub struct PreparedCollaboratorImport {
+    scope: Scope,
+    source: loro::LoroDoc,
+    frontiers: loro::Frontiers,
+    source_version: loro::VersionVector,
+    request: ContentBatch,
+    at: Timestamp,
+    cache_version: loro::VersionVector,
+}
+
+pub struct StagedCollaboratorImport {
+    scope: Scope,
+    source_version: loro::VersionVector,
+    cache_version: loro::VersionVector,
+    cache_update: Vec<u8>,
+}
+
+/// Exists only after the combined durable commit returned successfully. A
+/// transport failure after commit does not authorize deleting its source.
+pub struct CommittedCollaboratorImport {
+    scope: Scope,
+    source_version: loro::VersionVector,
+    sequence: u64,
+}
+impl CommittedCollaboratorImport {
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+    pub fn source_version(&self) -> &loro::VersionVector {
+        &self.source_version
+    }
+}
+
+impl PreparedCollaboratorImport {
+    /// Worker-only causal import against the exact accepted captured frontier.
+    /// A concurrent Store edit makes final commit retryable, not overwritten.
+    pub fn stage(self) -> Result<StagedCollaboratorImport> {
+        let staged = self
+            .source
+            .fork_at(&self.frontiers)
+            .map_err(|_| Error::bare(Code::CrdtRejected))?;
+        if staged.is_shallow() || staged.oplog_vv() != self.scope.check.content_version {
+            return Err(Error::bare(Code::CrdtRejected));
+        }
+        let mut frames = Vec::new();
+        for frame in self.request.frames {
+            let metadata = loro::LoroDoc::decode_import_blob_meta(&frame, true)
+                .map_err(|_| Error::bare(Code::CrdtRejected))?;
+            if !self.source_version.includes_vv(&metadata.partial_end_vv) {
+                return Err(Error::bare(Code::CrdtRejected));
+            }
+            let before = staged.oplog_vv();
+            let status = staged
+                .import(&frame)
+                .map_err(|_| Error::bare(Code::CrdtRejected))?;
+            if status.pending.is_some() || staged.is_shallow() {
+                return Err(Error::bare(Code::CrdtRejected));
+            }
+            if staged.oplog_vv() != before {
+                frames.push(frame);
+            }
+        }
+        if !staged.oplog_vv().includes_vv(&self.source_version) {
+            return Err(Error::bare(Code::CrdtRejected));
+        }
+        let delivery = Delivery {
+            content_origin: ContentOrigin::Opaque,
+            actor: self.scope.peer.actor.clone(),
+            generation: self.scope.peer.generation,
+            carrier: self.scope.peer.carrier.clone(),
+            reported_author: self.request.reported_author,
+        };
+        delivery.validate()?;
+        let mut scope = self.scope;
+        scope.check.batch = UpdateBatch {
+            document: scope.target.resource,
+            origins: vec![UpdateOrigin::SharedContentV1 { delivery }; frames.len()],
+            updates: frames,
+            version_vector: staged.oplog_vv().encode(),
+            frontiers: staged.oplog_frontiers().encode(),
+            received_at: self.at,
+        };
+        // Include accepted ancestors absent from the captured cache, but do
+        // not include or replace its unflushed local window. This export is
+        // off Store/authority guards and ordinarily contains just new ops.
+        let known = staged.oplog_vv().intersection(&self.cache_version);
+        let cache_update = staged
+            .export(loro::ExportMode::updates(&known))
+            .map_err(|_| Error::bare(Code::CrdtRejected))?;
+        Ok(StagedCollaboratorImport {
+            scope,
+            source_version: self.source_version,
+            cache_version: self.cache_version,
+            cache_update,
+        })
+    }
+}
+
+impl<C: Catalog, B: Backend> Store<C, B> {
+    pub fn prepare_collaborator_have(
+        &mut self,
+        target: Target,
+        peer: &Context,
+        authority: &dyn Authority,
+    ) -> Result<PreparedCollaboratorHave> {
+        peer.check_target(target)?;
+        if !matches!(peer.carrier, Carrier::Collaborator { .. }) {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        let local = self
+            .local_client()
+            .prepare_local_read_publication(target.workspace, target.resource)?;
+        if local.actor().is_none() {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        let (descriptor, governance, governance_version) =
+            self.scoped_content_basis(target, peer, authority, false)?;
+        let document = self.open[&target.workspace]
+            .repo
+            .document(target.resource)?
+            .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
+        let have = if document.version_vector.is_empty() {
+            loro::VersionVector::default()
+        } else {
+            version::decode(&document.version_vector)?
+        };
+        version::encode(&have)?;
+        let check = Commit {
+            descriptor,
+            governance,
+            governance_version,
+            content_version: have.clone(),
+            batch: UpdateBatch {
+                document: target.resource,
+                updates: vec![],
+                version_vector: have.encode(),
+                frontiers: document.frontiers,
+                received_at: Timestamp::from_millis(0),
+                origins: vec![],
+            },
+        };
+        Ok(PreparedCollaboratorHave {
+            scope: Scope {
+                target,
+                peer: peer.clone(),
+                local,
+                check,
+            },
+            version: have,
+        })
+    }
+
+    fn prepare_collaborator_scope(
+        &mut self,
+        target: Target,
+        peer: &Context,
+        authority: &dyn Authority,
+        incoming: bool,
+    ) -> Result<(Scope, LiveDocument)> {
+        peer.check_target(target)?;
+        if !matches!(peer.carrier, Carrier::Collaborator { .. }) {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        let local = self
+            .local_client()
+            .prepare_local_read_publication(target.workspace, target.resource)?;
+        let actor = local
+            .actor()
+            .cloned()
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        let (descriptor, governance, governance_version) =
+            self.scoped_content_basis(target, peer, authority, incoming)?;
+        if !incoming {
+            // Egress requires an actual LOCAL WRITER, not merely a readable
+            // Viewer plus a remote reader. This uses the placed original actor.
+            let sharing = self
+                .local_client()
+                .local_sharing(target.workspace)?
+                .ok_or_else(|| Error::bare(Code::Forbidden))?;
+            let basis = sharing
+                .publication_basis
+                .ok_or_else(|| Error::bare(Code::Forbidden))?;
+            if basis.actor != actor || basis.genesis != target.genesis {
+                return Err(Error::bare(Code::Forbidden));
+            }
+            let writer = Context {
+                target,
+                actor,
+                generation: basis.membership.generation,
+                ceiling: Ceiling::Write,
+                carrier: Carrier::Store {},
+                fence: peer.fence.clone(),
+            };
+            let (local_descriptor, local_governance, local_version) =
+                self.scoped_content_basis(target, &writer, authority, true)?;
+            if local_descriptor != descriptor
+                || local_governance != governance
+                || local_version != governance_version
+            {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
+        }
+        let live = self.load_scoped_content(target)?;
+        version::encode(&live.version())?;
+        let check = Commit {
+            descriptor,
+            governance,
+            governance_version,
+            content_version: live.version(),
+            batch: UpdateBatch {
+                document: target.resource,
+                updates: vec![],
+                version_vector: live.version().encode(),
+                frontiers: live.encoded_frontiers(),
+                received_at: Timestamp::from_millis(0),
+                origins: vec![],
+            },
+        };
+        Ok((
+            Scope {
+                target,
+                peer: peer.clone(),
+                local,
+                check,
+            },
+            live,
+        ))
+    }
+
+    pub fn prepare_collaborator_snapshot(
+        &mut self,
+        target: Target,
+        peer: &Context,
+        authority: &dyn Authority,
+    ) -> Result<PreparedCollaboratorSnapshot> {
+        let (scope, live) = self.prepare_collaborator_scope(target, peer, authority, false)?;
+        Ok(PreparedCollaboratorSnapshot {
+            frontiers: live.doc().state_frontiers(),
+            source: live.doc().clone(),
+            scope,
+        })
+    }
+
+    pub fn prepare_collaborator_import(
+        &mut self,
+        target: Target,
+        peer: &Context,
+        source_version: loro::VersionVector,
+        request: ContentBatch,
+        authority: &dyn Authority,
+        at: Timestamp,
+    ) -> Result<PreparedCollaboratorImport> {
+        request.validate()?;
+        version::encode(&source_version)?;
+        let (scope, live) = self.prepare_collaborator_scope(target, peer, authority, true)?;
+        let cache_version = self.open[&target.workspace]
+            .documents
+            .get(&target.resource)
+            .map(LiveDocument::version)
+            .unwrap_or_else(|| live.version());
+        Ok(PreparedCollaboratorImport {
+            frontiers: live.doc().state_frontiers(),
+            source: live.doc().clone(),
+            scope,
+            source_version,
+            request,
+            at,
+            cache_version,
+        })
+    }
+
+    fn publish_collaborator_scope(
+        &mut self,
+        scope: &Scope,
+        authority: &dyn Authority,
+        recheck: &mut dyn FnMut() -> Result<()>,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        scope.peer.fence.with_current(|| {
+            authority.with_current(scope.target.workspace, &scope.peer.actor, &mut || {
+                authority.check_current(scope.target.workspace, &scope.peer.actor)?;
+                self.with_original_local_read(&scope.local, |repo, catalog, local, observation| {
+                    repo.publish_collaborator_content(&scope.check, local, &mut || {
+                        catalog.publish_local_read(observation, &mut || {
+                            recheck()?;
+                            authority.check_current(scope.target.workspace, &scope.peer.actor)?;
+                            publish()
+                        })
+                    })
+                })
+            })
+        })
+    }
+
+    /// Fill exactly one already-ready output slot after async reservation.
+    pub fn publish_collaborator_snapshot(
+        &mut self,
+        prepared: &PreparedCollaboratorSnapshot,
+        authority: &dyn Authority,
+        recheck: &mut dyn FnMut() -> Result<()>,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_collaborator_scope(&prepared.scope, authority, recheck, publish)
+    }
+
+    /// Only canonical ResourceHave/Unavailable metadata, never Content/Chunk.
+    pub fn publish_collaborator_have(
+        &mut self,
+        prepared: &PreparedCollaboratorHave,
+        authority: &dyn Authority,
+        recheck: &mut dyn FnMut() -> Result<()>,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_collaborator_scope(&prepared.scope, authority, recheck, publish)
+    }
+
+    pub fn commit_collaborator_import(
+        &mut self,
+        staged: StagedCollaboratorImport,
+        authority: &dyn Authority,
+        recheck: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<CommittedCollaboratorImport> {
+        let scope = &staged.scope;
+        if let Some(live) = self.open[&scope.target.workspace]
+            .documents
+            .get(&scope.target.resource)
+            && !live.version().includes_vv(&staged.cache_version)
+        {
+            // A cache replaced while the worker staged needs a new merge;
+            // never replace a replica which may own an unflushed local window.
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        let mut sequence = None;
+        let outcome = scope.peer.fence.with_current(|| {
+            authority.with_current(scope.target.workspace, &scope.peer.actor, &mut || {
+                authority.check_current(scope.target.workspace, &scope.peer.actor)?;
+                sequence = Some(self.with_original_local_read(
+                    &scope.local,
+                    |repo, catalog, local, observation| {
+                        repo.commit_collaborator_content(&scope.check, local, &mut |effect| {
+                            catalog.publish_local_read(observation, &mut || {
+                                recheck()?;
+                                authority
+                                    .check_current(scope.target.workspace, &scope.peer.actor)?;
+                                effect()
+                            })
+                        })
+                    },
+                )?);
+                Ok(())
+            })
+        });
+        // A catalog/transport failure can follow the workspace commit. Keep
+        // its accepted cache coherent even when no ACK token will be returned.
+        let durable = outcome.is_ok() || self.open[&scope.target.workspace].repo
+            .document(scope.target.resource)?.is_some_and(|state| {
+                let current = if state.version_vector.is_empty() {
+                    Some(loro::VersionVector::default())
+                } else { loro::VersionVector::decode(&state.version_vector).ok() };
+                let accepted = loro::VersionVector::decode(&scope.check.batch.version_vector).ok();
+                matches!((current, accepted), (Some(current), Some(accepted)) if current.includes_vv(&accepted))
+            });
+        if durable
+            && let Some(live) = self
+                .open
+                .get_mut(&scope.target.workspace)
+                .and_then(|open| open.documents.get_mut(&scope.target.resource))
+            && live.import_reporting_pending(&staged.cache_update)?
+        {
+            // Durable source remains retained. Do not erase a mixed cache or
+            // pretend an ACK after an unexpected causal merge failure.
+            return Err(Error::bare(Code::CorruptState));
+        }
+        outcome?;
+        Ok(CommittedCollaboratorImport {
+            scope: staged.scope,
+            source_version: staged.source_version,
+            sequence: sequence.ok_or_else(|| Error::bare(Code::Internal))?,
+        })
+    }
+
+    /// A Viewer may acknowledge accepted ingress; it still cannot publish
+    /// content. The adapter must serialize only its canonical Accepted receipt.
+    pub fn publish_collaborator_receipt(
+        &mut self,
+        committed: &CommittedCollaboratorImport,
+        authority: &dyn Authority,
+        recheck: &mut dyn FnMut() -> Result<()>,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_collaborator_scope(&committed.scope, authority, recheck, publish)
+    }
+}

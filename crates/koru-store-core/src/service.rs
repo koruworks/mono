@@ -78,6 +78,7 @@ pub use adoption::AdoptionContext;
 pub(crate) mod collaboration;
 pub use collaboration::GovernancePublication;
 pub use workspace_admission::InvitationPreviewAvailability;
+mod collaborator_content;
 mod creation;
 mod local_pending;
 mod members;
@@ -90,6 +91,10 @@ mod root_lifecycle;
 mod root_move;
 mod root_repair;
 mod scoped_content;
+pub use collaborator_content::{
+    CommittedCollaboratorImport, PreparedCollaboratorHave, PreparedCollaboratorImport,
+    PreparedCollaboratorSnapshot, StagedCollaboratorImport,
+};
 mod shared_blobs;
 mod shared_local;
 pub use shared_local::LocalClient;
