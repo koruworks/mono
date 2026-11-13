@@ -7632,12 +7632,14 @@ dependencies = [
  "koru-docstore",
  "koru-env",
  "koru-store-core",
+ "libc",
  "loro",
  "loro-protocol",
  "serde",
  "serde_json",
  "tempfile",
  "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -27,6 +27,8 @@ use koru_workspace::Workspace;
 use koru_workspace::shared::{SharedState, adopt};
 use tower::ServiceExt;
 
+mod pending_memory;
+
 fn at() -> Timestamp {
     Timestamp::from_millis(1_770_000_000_000)
 }
@@ -186,26 +188,58 @@ impl Server {
                     });
                     let gateway = tokio::spawn(rendezvous.serve(policy));
                     ready_tx.send(()).unwrap();
-                    let router = koru_store_api::router(state).layer(axum::middleware::from_fn(
-                        move |request: axum::extract::Request, next: axum::middleware::Next| {
-                            let gate = manifest_gate.clone();
-                            let entered = entered_manifest_gate.clone();
-                            async move {
-                                if gate.load(std::sync::atomic::Ordering::SeqCst)
-                                    && request.uri().path().ends_with("/manifest")
-                                {
-                                    entered.store(true, std::sync::atomic::Ordering::SeqCst);
-                                    while gate.load(std::sync::atomic::Ordering::SeqCst) {
-                                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    // Rewrite before the inner real Store router selects its
+                    // route; a layer on that router would run after routing.
+                    let router = axum::Router::new()
+                        .fallback_service(koru_store_api::router(state))
+                        .layer(axum::middleware::from_fn(
+                            move |mut request: axum::extract::Request,
+                                  next: axum::middleware::Next| {
+                                let gate = manifest_gate.clone();
+                                let entered = entered_manifest_gate.clone();
+                                async move {
+                                    // The fixture emulates gateway rendezvous over
+                                    // the real Store router. Negotiate its actual
+                                    // Q48 handlers without advertising production
+                                    // readiness before the combined proof passes.
+                                    let status_alias = request.uri().path() == "/v1/store/status";
+                                    if status_alias {
+                                        *request.uri_mut() = "/v1/status".parse().unwrap();
                                     }
-                                    return axum::response::IntoResponse::into_response(
-                                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                                    );
+                                    if gate.load(std::sync::atomic::Ordering::SeqCst)
+                                        && (request.uri().path().ends_with("/manifest")
+                                            || request
+                                                .uri()
+                                                .path()
+                                                .ends_with("/local-pending/probe"))
+                                    {
+                                        entered.store(true, std::sync::atomic::Ordering::SeqCst);
+                                        while gate.load(std::sync::atomic::Ordering::SeqCst) {
+                                            tokio::time::sleep(Duration::from_millis(10)).await;
+                                        }
+                                        return axum::response::IntoResponse::into_response(
+                                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                        );
+                                    }
+                                    let response = next.run(request).await;
+                                    if status_alias && response.status().is_success() {
+                                        let bytes =
+                                            axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                                                .await
+                                                .unwrap();
+                                        let mut status: koru_store_wire::Status =
+                                            serde_json::from_slice(&bytes).unwrap();
+                                        status.capabilities.push(
+                                            koru_store_core::local_pending::CAPABILITY.into(),
+                                        );
+                                        return axum::response::IntoResponse::into_response(
+                                            axum::Json(status),
+                                        );
+                                    }
+                                    response
                                 }
-                                next.run(request).await
-                            }
-                        },
-                    ));
+                            },
+                        ));
                     let served = axum::serve(listener, router);
                     tokio::select! {
                         _ = served => {}
@@ -242,6 +276,7 @@ impl Drop for Server {
 }
 
 struct Fixture {
+    pending_memory: Arc<Mutex<pending_memory::Memory>>,
     dir: tempfile::TempDir,
     server: Option<Server>,
     state: Arc<AppState>,
@@ -328,6 +363,7 @@ impl Fixture {
         Self::install_ports(&state, &derived);
         let server = Server::start(state.clone(), &dir.path().join("root"));
         Self {
+            pending_memory: Arc::new(Mutex::new(pending_memory::Memory::default())),
             dir,
             server: Some(server),
             state,
@@ -408,8 +444,24 @@ impl Fixture {
 
     /// A window's workspace, opened the way the app opens one.
     fn open(&self, workspace: WorkspaceId) -> std::result::Result<Workspace, Error> {
+        self.open_with_pending_storage(workspace, false)
+    }
+
+    #[cfg(feature = "test-support")]
+    fn open_native(&self, workspace: WorkspaceId) -> std::result::Result<Workspace, Error> {
+        self.open_with_pending_storage(workspace, true)
+    }
+
+    fn open_with_pending_storage(
+        &self,
+        workspace: WorkspaceId,
+        native: bool,
+    ) -> std::result::Result<Workspace, Error> {
         let mut window =
             Workspace::new(WorkspaceDoc::create(koru_core::WorkspaceId::new(), "").unwrap());
+        if !native {
+            window.set_revision_fs_factory(pending_memory::factory(self.pending_memory.clone()))?;
+        }
         window.open_from_store(
             koru_channel::segment(),
             Some(&self.root()),
@@ -1537,6 +1589,12 @@ fn seed_shared_page(f: &Fixture) {
         .ws
         .insert(Parent::Node(root), Node::paragraph("for everyone").unwrap())
         .unwrap();
+    // Registration may still be pending while the socket batch queue is empty.
+    // Establish accepted content before changing the fixture's authority.
+    assert!(
+        reaches_store(f, &mut owner, f.shared, f.page, "for everyone"),
+        "the Owner's initial content never reached Store"
+    );
     settle(&mut owner);
     drop(owner);
     assert_no_outbox(&f.root(), f.shared);
@@ -2333,16 +2391,47 @@ fn a_restored_copy_is_complete_and_keeps_following_the_document() {
     assert!(!shown.iter().any(|r| r == "after demotion"));
 }
 
-/// Work typed after the Store removed this member is discarded, not sent,
-/// when standing returns in the same open: the replica is put back to the
-/// Store's copy before it writes again.
+/// The accepted replica replaces work typed after removal without sending it;
+/// the native variant separately verifies that the refused branch is retained.
+/// When standing returns in the same open, the replica uses Store's accepted
+/// copy before it writes again.
 #[test]
 fn work_typed_after_removal_is_discarded_when_standing_returns() {
+    discarded_work_stays_discarded(false);
+}
+
+/// Explicit disk lane: preserve a real pre-refusal outbox across a restore
+/// and reopen. Ordinary test invocations do not add this native fixture.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "native disk-backed refusal/reopen proof"]
+fn buffered_work_refused_after_removal_does_not_replay_after_restoration_and_reopen() {
+    discarded_work_stays_discarded(true);
+}
+
+fn discarded_work_stays_discarded(buffer_before_refusal: bool) {
     let f = Fixture::new();
+    if buffer_before_refusal {
+        let status = f.client().store().status();
+        eprintln!("Q48-NATIVE actual_store_status={status:?}");
+        assert!(
+            status.is_ok(),
+            "the native fixture must negotiate the actual Store status alias"
+        );
+        assert!(
+            status
+                .unwrap()
+                .capabilities
+                .iter()
+                .any(|capability| capability == koru_store_core::local_pending::CAPABILITY)
+        );
+    }
     seed_shared_page(&f);
     let (editor, grant) = f.member(Role::Editor);
     f.act_as(editor);
-    let mut window = f.open(f.shared).unwrap();
+    let mut window = f
+        .open_with_pending_storage(f.shared, buffer_before_refusal)
+        .unwrap();
     window.open_document(koru(f.page)).unwrap();
     settle(&mut window);
     let remove = f.sign(
@@ -2370,10 +2459,94 @@ fn work_typed_after_removal_is_discarded_when_standing_returns() {
             Node::paragraph("typed after removal").unwrap(),
         )
         .unwrap();
+    // A save can race ahead of the room refusal. A later restore must not
+    // leave these rejected bytes in the ordinary replay path on reopen.
+    if buffer_before_refusal {
+        // Model a format1 file left by a previous client. The new shared
+        // writer must neither create another mutable outbox nor adopt this
+        // unprovenanced payload after standing returns.
+        koru_workspace::store::outbox::write(
+            Some(&f.root()),
+            f.shared,
+            f.page,
+            window.ws.peer_id(),
+            &loro::VersionVector::default(),
+            &window.ws.export_all_updates().unwrap(),
+        )
+        .unwrap();
+        window.save();
+    }
+    let mut buffered_originals: Vec<Vec<u8>> = if buffer_before_refusal {
+        let (buffers, errors) =
+            koru_workspace::store::outbox::read_all(Some(&f.root()), f.shared, f.page);
+        assert!(errors.is_empty());
+        assert!(
+            !buffers.is_empty(),
+            "the native fixture did not create an outbox"
+        );
+        buffers
+            .into_iter()
+            .map(|buffer| std::fs::read(buffer.path).unwrap())
+            .collect()
+    } else {
+        Vec::new()
+    };
     wait_for("Refused", || {
         window.tick();
         matches!(window.shared().unwrap().state, SharedState::Refused { .. })
     });
+    if buffer_before_refusal {
+        wait_for(
+            "the original refused frontier to be durably preserved",
+            || {
+                window.tick();
+                window
+                    .durability()
+                    .documents
+                    .iter()
+                    .any(|(id, durability)| *id == koru(f.page) && durability.buffered)
+                    && !window.is_preserving()
+            },
+        );
+        let dir = koru_workspace::store::revisions::shared::document_dir(
+            Some(&f.root()),
+            f.shared,
+            f.page,
+        )
+        .unwrap();
+        let mut observed_original_hold = false;
+        for branch in std::fs::read_dir(dir).unwrap() {
+            let branch = branch.unwrap().path();
+            if !branch.is_dir() {
+                continue;
+            }
+            let found = koru_workspace::store::revisions::discover_records::<
+                koru_workspace::store::revisions::shared::Record,
+            >(&koru_workspace::store::revisions::DiskFs, &branch)
+            .unwrap();
+            for revision in found.complete {
+                observed_original_hold |= revision.record.registration.observed_held
+                    && revision
+                        .record
+                        .registration
+                        .basis
+                        .as_ref()
+                        .is_some_and(|basis| {
+                            basis.actor.profile == editor
+                                && basis.membership.generation == Generation::Granted(grant)
+                        });
+                buffered_originals.push(std::fs::read(&revision.record_path).unwrap());
+                buffered_originals.push(
+                    std::fs::read(revision.dir.join(koru_workspace::store::revisions::UPDATES))
+                        .unwrap(),
+                );
+            }
+        }
+        assert!(
+            observed_original_hold,
+            "the exact original writer basis and terminal observation were not preserved"
+        );
+    }
     // Granted again, after the removal it builds on.
     let regrant = f.sign(
         &[removed],
@@ -2431,6 +2604,56 @@ fn work_typed_after_removal_is_discarded_when_standing_returns() {
         f.page,
         "typed after re-admission"
     ));
+    if !buffer_before_refusal {
+        return;
+    }
+    drop(window);
+    let mut reopened = f.open_with_pending_storage(f.shared, true).unwrap();
+    reopened.open_document(koru(f.page)).unwrap();
+    settle(&mut reopened);
+    let mut candidates = vec![f.root().join("outbox"), f.root().join("outbox-v2")];
+    let mut retained = Vec::new();
+    while let Some(candidate) = candidates.pop() {
+        if candidate.is_dir() {
+            candidates.extend(
+                std::fs::read_dir(candidate)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        } else if let Ok(bytes) = std::fs::read(candidate) {
+            retained.push(bytes);
+        }
+    }
+    eprintln!(
+        "W5A-NATIVE rejected_in_replica={} rejected_in_store={} exact_original_retained={}",
+        texts(&reopened.ws)
+            .iter()
+            .any(|row| row == "typed after removal"),
+        f.store_texts(f.shared, f.page)
+            .iter()
+            .any(|row| row == "typed after removal"),
+        buffered_originals
+            .iter()
+            .all(|original| retained.contains(original))
+    );
+    assert!(
+        buffered_originals
+            .iter()
+            .all(|original| retained.contains(original)),
+        "the original rejected bytes were deleted instead of preserved for explicit recovery"
+    );
+    assert!(
+        !texts(&reopened.ws)
+            .iter()
+            .any(|row| row == "typed after removal"),
+        "the old rejected outbox branch replayed after restoration and reopen"
+    );
+    assert!(
+        !f.store_texts(f.shared, f.page)
+            .iter()
+            .any(|row| row == "typed after removal"),
+        "reopening published the rejected outbox branch"
+    );
 }
 
 /// A document of a workspace the window does not know opens at once, its
@@ -2497,7 +2720,7 @@ fn a_document_of_an_unknown_workspace_opens_at_once_and_a_viewers_early_edit_is_
     ));
 }
 
-/// Keep the manifest route unanswered until the foreign open returns. A
+/// Keep the standing routes unanswered until the foreign open returns. A
 /// synchronous standing read can only finish after the watchdog releases it,
 /// and fails this test even if the subsequent 503 was swallowed correctly.
 #[cfg(feature = "test-support")]
@@ -2506,7 +2729,7 @@ fn a_document_of_an_unknown_workspace_opens_at_once_and_a_viewers_early_edit_is_
 fn a_private_foreign_open_does_not_wait_for_or_fail_with_the_standing_probe() {
     let f = Fixture::new();
     seed_private_page(&f);
-    let mut window = f.open(f.shared).unwrap();
+    let mut window = f.open_native(f.shared).unwrap();
     let gate = f.server.as_ref().unwrap().block_manifest.clone();
     gate.store(true, std::sync::atomic::Ordering::SeqCst);
     let (returned, wait_for_return) = std::sync::mpsc::channel();

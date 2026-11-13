@@ -50,6 +50,30 @@ fn session() -> (StoreSession, Arc<FakeLink>, WorkspaceDoc) {
     (session, link, doc)
 }
 
+#[test]
+fn an_unlisted_candidate_cannot_consume_its_parents_inbox() {
+    let (mut parent, link, mut doc) = session();
+    let mut candidate = parent.unprovenanced_candidate(StoreDocumentId::new());
+    let original = candidate.pending_registration().unwrap();
+    link.push(Event::RoomProblem {
+        room: parent.room().to_owned(),
+        code: loro_protocol::RoomErrorCode::RejoinSuggested,
+        message: "parent only".into(),
+    });
+    candidate.drain(&mut doc).expect("detached drain is empty");
+    assert!(!candidate.take_standing_hint());
+    assert!(
+        !candidate.link.management_io(),
+        "a fake candidate opened management I/O"
+    );
+    assert!(link.sent().is_empty());
+    parent
+        .drain(&mut doc)
+        .expect("the parent still owns its event");
+    assert!(parent.take_standing_hint());
+    assert_eq!(candidate.pending_registration().unwrap(), original);
+}
+
 /// Everything the link was handed, replayed into a replica that never saw the
 /// original. What comes out is what the store would hold.
 fn replica_of(link: &FakeLink) -> WorkspaceDoc {
@@ -165,6 +189,62 @@ fn a_refused_acknowledgement_is_re_sent_rather_than_dropped() {
             .iter()
             .any(|r| r == "before the refusal"),
         "a replica built from what was sent does not hold the row"
+    );
+}
+
+#[test]
+fn transient_shared_acks_and_reconnect_keep_the_original_branch_and_work() {
+    use koru_store_core::collaboration::{Actor, BindingEvidenceId, Expected, FactId, Generation};
+    use koru_store_core::local_pending::{LocalPendingStatus, LocalPublicationBasisV1};
+    let (mut session, link, mut doc) = session();
+    let basis = LocalPublicationBasisV1 {
+        workspace: session.workspace(),
+        genesis: FactId([7; 32]),
+        actor: Actor {
+            profile: koru_store_core::ProfileId::new(),
+            device: [3; 16],
+            binding: BindingEvidenceId([4; 32]),
+        },
+        membership: Expected {
+            generation: Generation::Initial,
+            predecessor: None,
+        },
+    };
+    session.configure_shared(Some(&basis), true);
+    // Inject the Store's already-completed registration reply. This unit test
+    // exercises socket/session behavior and never starts an HTTP worker.
+    session
+        .pending
+        .as_mut()
+        .unwrap()
+        .observe_status(LocalPendingStatus::Pending);
+    let original = session.pending_registration().unwrap();
+    let auth = session.pending.as_ref().unwrap().auth().unwrap();
+    write(&mut doc, "uncertain shared work survives");
+    for _ in 0..5 {
+        let batch = session.publish(&doc).unwrap().unwrap();
+        link.acks(batch, UpdateStatusCode::Unknown);
+        session.drain(&mut doc).unwrap();
+        assert!(session.stopped().is_none());
+        assert!(session.refused().is_none());
+        assert!(session.owes(&doc));
+        assert_eq!(session.pending_registration().unwrap(), original);
+        assert!(session.next_pending_due().is_some());
+        assert!(
+            session.publish(&doc).unwrap().is_none(),
+            "retry must be paced"
+        );
+        session.retry_send_at = Some(std::time::Instant::now());
+    }
+    link.drops_and_returns();
+    session.drain(&mut doc).unwrap();
+    assert!(session.publish(&doc).unwrap().is_some());
+    assert_eq!(session.pending_registration().unwrap(), original);
+    assert!(link.join_auth().iter().all(|joined| joined == &auth));
+    assert!(
+        rows(&replica_of(&link))
+            .iter()
+            .any(|row| row == "uncertain shared work survives")
     );
 }
 

@@ -15,6 +15,82 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::*;
 
+#[test]
+fn shared_records_publish_original_identity_last_outside_legacy_discovery() {
+    use koru_store_core::ids::{DocumentId, WorkspaceId};
+    use koru_store_core::local_pending::{
+        LocalPendingBranchId, LocalPendingRegistration, LocalPendingResourceKind,
+    };
+    let workspace = WorkspaceId::new();
+    let document = DocumentId::new();
+    let record = shared::Record {
+        format: shared::FORMAT,
+        workspace,
+        registration: LocalPendingRegistration {
+            branch_id: LocalPendingBranchId::new(),
+            document,
+            kind: LocalPendingResourceKind::Content,
+            basis: None,
+            observed_held: true,
+        },
+        version: vec![7, 8],
+        blobs: Vec::new(),
+        page: None,
+    };
+    let root = Path::new("isolated-root");
+    let dir = shared::document_dir(Some(root), workspace, document).unwrap();
+    let old_dir = super::super::outbox::dir(Some(root), workspace, document).unwrap();
+    assert!(!dir.starts_with(&old_dir));
+    let name = RevisionName { replica: 3, rev: 1 };
+    let bytes = vec![1, 2, 3, 4];
+    let mut writer = record.writer(&dir, name, "original", bytes.clone(), Vec::new());
+    let mut fs = MemFs::default();
+    while !writer.is_done() {
+        let before = discover_records::<shared::Record>(&fs, &dir).unwrap();
+        assert!(before.complete.is_empty(), "the record is published last");
+        if writer.step(&mut fs).unwrap() {
+            break;
+        }
+        // The record rename makes the complete immutable object discoverable;
+        // the following bookkeeping-only step need not hide it again.
+        if fs.read_file(&dir.join(name.record_name())).is_ok() {
+            break;
+        }
+    }
+    let found = discover_records::<shared::Record>(&fs, &dir).unwrap();
+    assert_eq!(found.complete.len(), 1);
+    assert_eq!(found.complete[0].record, record);
+    assert_eq!(
+        fs.read_file(&found.complete[0].dir.join(UPDATES)).unwrap(),
+        bytes
+    );
+    assert!(discover(&fs, &old_dir).unwrap().is_empty());
+    // Visibility is not the completion claim: a final publication flush may
+    // still fail. The source stays owned and must not be reported saved.
+    fs.sync_failure = Some(dir.join(name.record_name()));
+    assert!(writer.step(&mut fs).is_err());
+    assert!(!writer.is_done());
+    assert_eq!(
+        fs.read_file(&found.complete[0].dir.join(UPDATES)).unwrap(),
+        bytes
+    );
+    fs.sync_failure = None;
+    writer.run(&mut fs).unwrap();
+    assert!(writer.is_done());
+
+    let mut collision = record.writer(&dir, name, "collision", vec![99], Vec::new());
+    assert!(collision.run(&mut fs).is_err());
+    assert_eq!(
+        fs.read_file(&found.complete[0].dir.join(UPDATES)).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        fs.read_file(&dir.join(".collision.part").join(UPDATES))
+            .unwrap(),
+        vec![99]
+    );
+}
+
 // ----------------------------------------------------------- a filesystem
 
 /// A filesystem as a map, with the semantics the disk machines rely on: a
@@ -24,6 +100,7 @@ use super::*;
 struct MemFs {
     dirs: BTreeSet<PathBuf>,
     files: BTreeMap<PathBuf, Vec<u8>>,
+    sync_failure: Option<PathBuf>,
 }
 
 fn not_found(what: &Path) -> io::Error {
@@ -42,6 +119,34 @@ impl MemFs {
 }
 
 impl RevisionFs for MemFs {
+    fn publish(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.dirs.contains(to) || self.files.contains_key(to) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "immutable name collision",
+            ));
+        }
+        self.rename(from, to)
+    }
+
+    fn sync_file(&mut self, path: &Path) -> io::Result<()> {
+        if self.sync_failure.as_deref() == Some(path) {
+            return Err(io::Error::other("injected flush failure"));
+        }
+        if self.files.contains_key(path) {
+            Ok(())
+        } else {
+            Err(not_found(path))
+        }
+    }
+
+    fn sync_directory(&mut self, path: &Path) -> io::Result<()> {
+        if self.dirs.contains(path) {
+            Ok(())
+        } else {
+            Err(not_found(path))
+        }
+    }
     fn create_dir(&mut self, dir: &Path) -> io::Result<()> {
         for ancestor in dir.ancestors() {
             if ancestor.as_os_str().is_empty() {
@@ -372,7 +477,8 @@ fn a_release_takes_the_record_first_and_repeating_it_is_a_no_op() {
                 doc_dir()
             ]
             .into(),
-            files: Default::default()
+            files: Default::default(),
+            sync_failure: None,
         }
     );
 

@@ -60,6 +60,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod shared;
+
 /// The updates file inside a revision directory.
 pub const UPDATES: &str = "updates.loro";
 /// The extension of a blob copy inside a revision directory: `<hash>.blob`.
@@ -82,6 +84,10 @@ pub trait RevisionFs {
     fn write_file(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()>;
     /// Rename a file or a directory, atomically.
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Publish an immutable object atomically without replacing an existing name.
+    fn publish(&mut self, from: &Path, to: &Path) -> io::Result<()>;
+    fn sync_file(&mut self, path: &Path) -> io::Result<()>;
+    fn sync_directory(&mut self, path: &Path) -> io::Result<()>;
     fn remove_file(&mut self, path: &Path) -> io::Result<()>;
     /// Remove an **empty** directory.
     fn remove_dir(&mut self, dir: &Path) -> io::Result<()>;
@@ -89,6 +95,14 @@ pub trait RevisionFs {
     /// The entries of a directory; a missing directory lists as empty, which
     /// is the ordinary case for a document nothing is pending on.
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>>;
+}
+
+/// A worker-owned filesystem. Embedded and test hosts can inject scoped
+/// memory storage without dependency feature unification enabling disk writes.
+pub type RevisionFsFactory = std::sync::Arc<dyn Fn() -> Box<dyn RevisionFs + Send> + Send + Sync>;
+
+pub fn disk_fs_factory() -> RevisionFsFactory {
+    std::sync::Arc::new(|| Box::new(DiskFs))
 }
 
 /// One directory entry, as [`RevisionFs::list`] answers it.
@@ -191,6 +205,21 @@ impl Record {
     }
 }
 
+/// The metadata the immutable file lifecycle needs, independent of authority.
+pub trait RevisionRecord: Sized {
+    fn decode_record(bytes: &[u8]) -> Option<Self>;
+    fn blobs(&self) -> &[String];
+}
+
+impl RevisionRecord for Record {
+    fn decode_record(bytes: &[u8]) -> Option<Self> {
+        Self::decode(bytes)
+    }
+    fn blobs(&self) -> &[String] {
+        &self.blobs
+    }
+}
+
 // ---------------------------------------------------------------- writing
 
 /// Writing one revision, one operation per step.
@@ -209,6 +238,7 @@ pub struct WriteRevision {
     updates: Vec<u8>,
     blobs: Vec<(String, Vec<u8>)>,
     record_bytes: Vec<u8>,
+    durable: bool,
     stage: WriteStage,
 }
 
@@ -216,9 +246,16 @@ pub struct WriteRevision {
 enum WriteStage {
     CreatePart,
     WriteUpdates,
+    SyncUpdates,
     WriteBlob(usize),
+    SyncBlob(usize),
+    SyncPart,
+    PublishDir,
     RenameDir,
     WriteRecordPart,
+    PublishRecord,
+    SyncPublishedRecord,
+    SyncParent,
     RenameRecord,
     Done,
 }
@@ -241,6 +278,29 @@ impl WriteRevision {
             blobs.iter().map(|(h, _)| h.clone()).collect::<Vec<_>>(),
             "the record lists exactly the blobs the directory holds"
         );
+        Self::with_record_bytes(
+            document_dir,
+            name,
+            part_token,
+            updates,
+            blobs,
+            record.encode(),
+            false,
+        )
+    }
+
+    /// Run the same record-last publication discipline for a versioned record.
+    /// Its caller owns the record's format and discovery namespace; this writer
+    /// owns only the immutable directory and atomic publication order.
+    pub(super) fn with_record_bytes(
+        document_dir: &Path,
+        name: RevisionName,
+        part_token: &str,
+        updates: Vec<u8>,
+        blobs: Vec<(String, Vec<u8>)>,
+        record_bytes: Vec<u8>,
+        durable: bool,
+    ) -> Self {
         let record_name = name.record_name();
         Self {
             name,
@@ -250,7 +310,8 @@ impl WriteRevision {
             record: document_dir.join(record_name),
             updates,
             blobs,
-            record_bytes: record.encode(),
+            record_bytes,
+            durable,
             stage: WriteStage::CreatePart,
         }
     }
@@ -275,14 +336,15 @@ impl WriteRevision {
     /// Whether blob `index` has been written to the directory.
     pub fn blob_written(&self, index: usize) -> bool {
         match self.stage {
-            WriteStage::CreatePart | WriteStage::WriteUpdates => false,
+            WriteStage::CreatePart | WriteStage::WriteUpdates | WriteStage::SyncUpdates => false,
             WriteStage::WriteBlob(next) => index < next,
+            WriteStage::SyncBlob(current) => index <= current,
             _ => true,
         }
     }
 
     /// One filesystem operation. Returns whether the revision is published.
-    pub fn step(&mut self, fs: &mut impl RevisionFs) -> io::Result<bool> {
+    pub fn step<F: RevisionFs + ?Sized>(&mut self, fs: &mut F) -> io::Result<bool> {
         self.stage = match self.stage {
             WriteStage::CreatePart => {
                 fs.create_dir(&self.part)?;
@@ -290,12 +352,37 @@ impl WriteRevision {
             }
             WriteStage::WriteUpdates => {
                 fs.write_file(&self.part.join(UPDATES), &self.updates)?;
+                if self.durable {
+                    WriteStage::SyncUpdates
+                } else {
+                    WriteStage::WriteBlob(0)
+                }
+            }
+            WriteStage::SyncUpdates => {
+                fs.sync_file(&self.part.join(UPDATES))?;
                 WriteStage::WriteBlob(0)
             }
             WriteStage::WriteBlob(i) if i < self.blobs.len() => {
                 let (hash, bytes) = &self.blobs[i];
                 fs.write_file(&self.part.join(blob_file(hash)), bytes)?;
+                if self.durable {
+                    WriteStage::SyncBlob(i)
+                } else {
+                    WriteStage::WriteBlob(i + 1)
+                }
+            }
+            WriteStage::SyncBlob(i) => {
+                fs.sync_file(&self.part.join(blob_file(&self.blobs[i].0)))?;
                 WriteStage::WriteBlob(i + 1)
+            }
+            WriteStage::WriteBlob(_) if self.durable => WriteStage::SyncPart,
+            WriteStage::SyncPart => {
+                fs.sync_directory(&self.part)?;
+                WriteStage::PublishDir
+            }
+            WriteStage::PublishDir => {
+                fs.publish(&self.part, &self.dir)?;
+                WriteStage::RenameDir
             }
             WriteStage::WriteBlob(_) => {
                 fs.rename(&self.part, &self.dir)?;
@@ -306,15 +393,32 @@ impl WriteRevision {
                 WriteStage::WriteRecordPart
             }
             WriteStage::WriteRecordPart => {
-                fs.rename(&self.record_part, &self.record)?;
-                WriteStage::RenameRecord
+                if self.durable {
+                    fs.sync_file(&self.record_part)?;
+                    WriteStage::PublishRecord
+                } else {
+                    fs.rename(&self.record_part, &self.record)?;
+                    WriteStage::RenameRecord
+                }
+            }
+            WriteStage::PublishRecord => {
+                fs.publish(&self.record_part, &self.record)?;
+                WriteStage::SyncPublishedRecord
+            }
+            WriteStage::SyncPublishedRecord => {
+                fs.sync_file(&self.record)?;
+                WriteStage::SyncParent
+            }
+            WriteStage::SyncParent => {
+                fs.sync_directory(self.record.parent().expect("a revision has a parent"))?;
+                WriteStage::Done
             }
             WriteStage::RenameRecord | WriteStage::Done => WriteStage::Done,
         };
         Ok(self.stage == WriteStage::Done)
     }
 
-    pub fn run(&mut self, fs: &mut impl RevisionFs) -> io::Result<()> {
+    pub fn run<F: RevisionFs + ?Sized>(&mut self, fs: &mut F) -> io::Result<()> {
         while !self.step(fs)? {}
         Ok(())
     }
@@ -328,9 +432,9 @@ fn blob_file(hash: &str) -> String {
 
 /// A revision with its record and every file the record lists present.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Complete {
+pub struct Complete<R = Record> {
     pub name: RevisionName,
-    pub record: Record,
+    pub record: R,
     pub record_path: PathBuf,
     pub dir: PathBuf,
 }
@@ -354,9 +458,9 @@ pub struct Damaged {
 }
 
 /// Everything under one document's directory, classified.
-#[derive(Clone, Default, PartialEq, Eq, Debug)]
-pub struct Discovered {
-    pub complete: Vec<Complete>,
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Discovered<R = Record> {
+    pub complete: Vec<Complete<R>>,
     pub incomplete: Vec<Incomplete>,
     pub damaged: Vec<Damaged>,
     /// `.part` names — a writer's work in progress, or what a dead writer
@@ -364,7 +468,18 @@ pub struct Discovered {
     pub parts: Vec<PathBuf>,
 }
 
-impl Discovered {
+impl<R> Default for Discovered<R> {
+    fn default() -> Self {
+        Self {
+            complete: Vec::new(),
+            incomplete: Vec::new(),
+            damaged: Vec::new(),
+            parts: Vec::new(),
+        }
+    }
+}
+
+impl<R> Discovered<R> {
     /// Whether anything here is owed: a complete revision the store may not
     /// hold yet, an incomplete directory, or a damaged record. What
     /// `Workspace::unconfirmed()` counts.
@@ -377,6 +492,13 @@ impl Discovered {
 /// is found; a directory is only ever looked at through one, or reported as
 /// incomplete.
 pub fn discover(fs: &impl RevisionFs, document_dir: &Path) -> io::Result<Discovered> {
+    discover_records(fs, document_dir)
+}
+
+pub fn discover_records<R: RevisionRecord>(
+    fs: &impl RevisionFs,
+    document_dir: &Path,
+) -> io::Result<Discovered<R>> {
     let entries = fs.list(document_dir)?;
     let mut out = Discovered::default();
     let dirs: std::collections::BTreeSet<String> = entries
@@ -411,7 +533,7 @@ pub fn discover(fs: &impl RevisionFs, document_dir: &Path) -> io::Result<Discove
         let Some(record) = fs
             .read_file(&record_path)
             .ok()
-            .and_then(|b| Record::decode(&b))
+            .and_then(|b| R::decode_record(&b))
         else {
             out.damaged
                 .push(damaged("the record will not decode".into()));
@@ -434,7 +556,7 @@ pub fn discover(fs: &impl RevisionFs, document_dir: &Path) -> io::Result<Discove
             continue;
         }
         if let Some(missing) = record
-            .blobs
+            .blobs()
             .iter()
             .find(|hash| !files.contains(&blob_file(hash)))
         {
@@ -636,6 +758,62 @@ impl RevisionFs for DiskFs {
         std::fs::rename(from, to)
     }
 
+    fn publish(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        if from.parent() != to.parent() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an immutable publication must stay in its directory",
+            ));
+        }
+        publication::rename(from, to)
+    }
+
+    fn sync_file(&mut self, path: &Path) -> io::Result<()> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)?;
+        file.sync_all()?;
+        #[cfg(target_vendor = "apple")]
+        {
+            // The same disk-cache policy as koru-sqlite: fsync alone does not
+            // request the hardware flush Apple exposes through F_FULLFSYNC.
+            use std::os::fd::AsRawFd;
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == -1 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_directory(&mut self, path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            // create_dir_all may have introduced parent names as well. Publish
+            // reports success only once every ancestor's metadata is flushed.
+            let path = std::fs::canonicalize(path)?;
+            for ancestor in path.ancestors() {
+                std::fs::File::open(ancestor)?.sync_all()?;
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        {
+            // Directory publication is checked MoveFileExW WRITE_THROUGH;
+            // Windows does not provide Unix directory-fsync semantics here.
+            let _ = path;
+            Ok(())
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = path;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "durable shared revisions are not supported on this platform",
+            ))
+        }
+    }
+
     fn remove_file(&mut self, path: &Path) -> io::Result<()> {
         std::fs::remove_file(path)
     }
@@ -668,3 +846,5 @@ impl RevisionFs for DiskFs {
 
 #[cfg(test)]
 mod tests;
+
+mod publication;

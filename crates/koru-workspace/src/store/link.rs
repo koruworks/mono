@@ -130,12 +130,20 @@ impl LinkState {
 #[derive(Clone)]
 pub struct Waker(std::sync::Arc<WakerInner>);
 
+/// Late-installed event-loop wake for a one-shot background result.
+pub type WorkerWaker = std::sync::Arc<std::sync::OnceLock<Waker>>;
+
 struct WakerInner {
     pending: std::sync::atomic::AtomicBool,
     fire: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Waker {
+    /// A worker emits one result, rather than a stream of socket frames. Queue
+    /// that result's event independently of a socket collector's rearm edge.
+    pub(crate) fn wake_worker(&self) {
+        (self.0.fire)();
+    }
     pub fn new(fire: impl Fn() + Send + Sync + 'static) -> Self {
         Self(std::sync::Arc::new(WakerInner {
             pending: std::sync::atomic::AtomicBool::new(false),
@@ -175,7 +183,28 @@ impl std::fmt::Debug for Waker {
 /// document, so nothing here needs to say which room it means. When that is
 /// collapsed, the room becomes a parameter and this comment becomes wrong.
 pub trait Link: Send + Sync {
+    /// An injected transport can supply management replies itself; pure client
+    /// tests must never turn a fake socket into a background HTTP request.
+    fn management_io(&self) -> bool {
+        true
+    }
     fn join(&self, room: &str, version: &loro::VersionVector) -> Result<()>;
+
+    /// Preserve a shared branch's original authority through the socket queue.
+    fn join_with_auth(
+        &self,
+        room: &str,
+        version: &loro::VersionVector,
+        auth: Vec<u8>,
+    ) -> Result<()> {
+        if !auth.is_empty() {
+            return Err(koru_store_core::errors::Error::new(
+                koru_store_core::errors::Code::SharedWorkspaceUnsupported,
+                "this link cannot retain shared publication authority",
+            ));
+        }
+        self.join(room, version)
+    }
 
     /// Hand over one update. The `BatchId` is what an acknowledgement will name.
     fn send_update(&self, room: &str, bytes: Vec<u8>) -> Result<BatchId>;
@@ -219,6 +248,8 @@ pub trait Link: Send + Sync {
 
 mod thread;
 pub use thread::ThreadLink;
+mod candidate;
+pub(super) use candidate::Candidate;
 
 #[cfg(test)]
 pub(crate) mod fake;

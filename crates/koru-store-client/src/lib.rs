@@ -73,7 +73,7 @@ pub use koru_store_wire::{
     WorkspaceCreationContext,
 };
 pub use koru_store_wire::{
-    MemberRole, SharedStanding, ShareWorkspace, SharingEligibility, WorkspaceMember, WorkspaceSharing,
+    MemberRole, ShareWorkspace, SharedStanding, SharingEligibility, WorkspaceMember, WorkspaceSharing,
 };
 pub use sync::{Ack, Connection, Event};
 pub use koru_store_core::local_pending::states_authoritative_denial;
