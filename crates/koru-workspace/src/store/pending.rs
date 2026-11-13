@@ -24,6 +24,8 @@ pub(super) struct Pending {
     pub status: Option<LocalPendingStatus>,
     handshake: Option<Receiver<Result<LocalPendingProbeReply, String>>>,
     capture: Option<shared::Capture>,
+    capture_generation: u64,
+    inflight_generation: Option<u64>,
     pub preserved: Vec<shared::Preserved>,
     pub written: Option<loro::VersionVector>,
     next_revision: u64,
@@ -86,6 +88,8 @@ impl Pending {
             status: None,
             handshake: None,
             capture: None,
+            capture_generation: 0,
+            inflight_generation: None,
             preserved: Vec::new(),
             written: None,
             next_revision: 1,
@@ -158,12 +162,14 @@ impl Pending {
             && let Some(result) = capture.poll()
         {
             self.capture = None;
+            let generation = self.inflight_generation.take();
             match result {
                 Ok(preserved) => {
                     // A capture begun before a denial still owns its original
                     // bytes, but does not yet preserve the later observation.
                     if preserved.record.registration.observed_held
                         == self.registration.observed_held
+                        && generation == Some(self.capture_generation)
                         && preserved.record.page == self.page
                         && preserved.record.blobs
                             == self
@@ -272,13 +278,12 @@ impl Pending {
     }
 
     pub fn page_capture(&mut self, page: shared::Page, blobs: Vec<(String, PathBuf)>) {
-        let same_blobs = self
-            .blob_sources
-            .iter()
-            .map(|(hash, _)| hash)
-            .eq(blobs.iter().map(|(hash, _)| hash));
-        if self.page.as_ref() != Some(&page) || !same_blobs {
+        if self.page.as_ref() != Some(&page) || self.blob_sources != blobs {
             self.written = None;
+            self.capture_generation = self
+                .capture_generation
+                .checked_add(1)
+                .expect("a capture dependency generation cannot exhaust in one process");
         }
         self.page = Some(page);
         self.blob_sources = blobs;
@@ -327,6 +332,7 @@ impl Pending {
             Ok(capture) => {
                 self.next_revision += 1;
                 self.capture = Some(capture);
+                self.inflight_generation = Some(self.capture_generation);
                 true
             }
             Err(why) => {
