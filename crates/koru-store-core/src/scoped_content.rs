@@ -81,6 +81,9 @@ pub enum Carrier {
         device_id: [u8; 16],
         endpoint_id: [u8; 32],
     },
+    Collaborator {
+        endpoint_id: [u8; 32],
+    },
     Cloud {
         logical_replica_id: [u8; 16],
     },
