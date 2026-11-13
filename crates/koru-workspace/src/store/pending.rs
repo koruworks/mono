@@ -38,6 +38,35 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    pub fn recovered(preserved: shared::Preserved) -> Result<Self, String> {
+        let record = &preserved.record;
+        let version = loro::VersionVector::decode(&record.version).map_err(|e| e.to_string())?;
+        let mut pending = Self::new(record.registration.document, record.registration.kind, None);
+        pending.registration = record.registration.clone();
+        pending.written = Some(version);
+        pending.page = record.page.clone();
+        pending.blob_sources = record
+            .blobs
+            .iter()
+            .map(|hash| {
+                (
+                    hash.clone(),
+                    preserved
+                        .directory
+                        .join(preserved.name.dir_name())
+                        .join(format!("{hash}.{}", super::revisions::BLOB_EXT)),
+                )
+            })
+            .collect();
+        pending.next_revision = preserved
+            .name
+            .rev
+            .checked_add(1)
+            .ok_or_else(|| "the retained revision counter is exhausted".to_owned())?;
+        pending.preserved.push(preserved);
+        Ok(pending)
+    }
+
     pub fn new(
         document: DocumentId,
         kind: LocalPendingResourceKind,

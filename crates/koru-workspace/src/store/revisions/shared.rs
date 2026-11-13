@@ -114,6 +114,7 @@ pub struct Capture {
     answer: Receiver<Result<Preserved, String>>,
 }
 
+#[derive(Clone)]
 pub struct Preserved {
     pub name: RevisionName,
     pub record: Record,

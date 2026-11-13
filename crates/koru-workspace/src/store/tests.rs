@@ -72,6 +72,50 @@ fn an_unlisted_candidate_cannot_consume_its_parents_inbox() {
         .expect("the parent still owns its event");
     assert!(parent.take_standing_hint());
     assert_eq!(candidate.pending_registration().unwrap(), original);
+    let independent = Arc::new(FakeLink::new());
+    candidate.seed_accepted(seed::SeededCandidate::for_test(independent.clone(), None));
+    assert!(
+        candidate.acked().is_none(),
+        "connection setup falsely accepted retained work"
+    );
+    independent.push(Event::RoomProblem {
+        room: candidate.room().to_owned(),
+        code: loro_protocol::RoomErrorCode::RejoinSuggested,
+        message: "candidate only".into(),
+    });
+    candidate.drain(&mut doc).unwrap();
+    assert!(candidate.take_standing_hint());
+    assert!(!parent.take_standing_hint());
+    assert_eq!(candidate.pending_registration().unwrap(), original);
+}
+
+#[test]
+fn a_recovered_candidate_keeps_the_original_registration_and_terminal_observation() {
+    let (parent, _link, doc) = session();
+    let candidate = parent.unprovenanced_candidate(StoreDocumentId::new());
+    let original = candidate.pending_registration().unwrap();
+    let retained = revisions::shared::Preserved {
+        name: revisions::RevisionName { replica: 7, rev: 9 },
+        directory: std::path::PathBuf::from("memory-only-retained-branch"),
+        record: revisions::shared::Record {
+            format: revisions::shared::FORMAT,
+            workspace: parent.workspace(),
+            registration: original.clone(),
+            version: doc.version().encode(),
+            blobs: Vec::new(),
+            page: None,
+        },
+    };
+    let mut recovered = parent.candidate_from_revision(retained).unwrap();
+    assert_eq!(recovered.pending_registration().unwrap(), original);
+    recovered.observe_branch_states(&[koru_api_client::LocalPendingBranchState {
+        branch_id: original.branch_id,
+        status: koru_store_core::local_pending::LocalPendingStatus::Pending,
+    }]);
+    assert!(recovered.is_held());
+    assert!(recovered.candidate_seed("document", "new title").is_none());
+    assert_eq!(recovered.pending.as_ref().unwrap().next_due(), None);
+    assert_eq!(recovered.pending_registration().unwrap(), original);
 }
 
 /// Everything the link was handed, replayed into a replica that never saw the
