@@ -52,6 +52,7 @@ use crate::state::AppState;
 
 pub mod creation;
 pub mod invitations;
+pub mod joins;
 pub mod pins;
 pub(crate) mod profile_deletion;
 pub mod profile_identity;

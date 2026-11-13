@@ -10,6 +10,20 @@ const VECTOR_2: &str = "koru-invite:v1:bxwtPkpbTG2OfwobLD1OX5qLfG1eT0o7nC0eDyo7T
 
 const RELAY: &str = "https://relay.example.net/";
 
+#[test]
+fn local_join_code_text_is_canonical_zeroizing_and_redacted_on_errors() {
+    let value = InvitationCodeText::parse(Zeroizing::new(format!(" \n{VECTOR_2} \t"))).unwrap();
+    assert_eq!(value.as_str(), VECTOR_2);
+    let encoded = serde_json::to_string(&value).unwrap();
+    let decoded: InvitationCodeText = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.as_str(), VECTOR_2);
+    assert!(!format!("{value:?}").contains(VECTOR_2));
+    let error = serde_json::from_str::<InvitationCodeText>("\"sensitive-invalid-code\"")
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("sensitive-invalid-code"));
+}
+
 fn workspace() -> WorkspaceId {
     WorkspaceId::from_uuid(uuid::Uuid::from_u128(
         0x6f1c2d3e_4a5b_4c6d_8e7f_0a1b2c3d4e5f,

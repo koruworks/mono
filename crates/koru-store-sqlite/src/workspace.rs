@@ -339,6 +339,29 @@ pub struct SqliteWorkspace {
 mod inspection;
 
 impl SqliteWorkspace {
+    /// Existing owned stage only: no schema creation or migration on reopen.
+    pub(crate) fn reopen_adoption(connection: Connection) -> Result<Self> {
+        if db::user_version(&connection)? != WORKSPACE_SCHEMA_VERSION {
+            return Err(Error::bare(Code::SharedWorkspaceUnsupported));
+        }
+        Ok(Self { connection })
+    }
+
+    pub(crate) fn close_adoption(self) -> Result<()> {
+        let (busy, _, _): (i64, i64, i64) = self
+            .connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(sql_failed)?;
+        if busy != 0 {
+            return Err(Error::bare(Code::StorageFailed));
+        }
+        self.connection
+            .close()
+            .map_err(|(_, error)| sql_failed(error))
+    }
+
     pub fn open(path: &std::path::Path) -> Result<Self> {
         Self::from_connection(db::open(path)?)
     }

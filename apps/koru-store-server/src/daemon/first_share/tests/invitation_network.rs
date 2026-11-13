@@ -406,7 +406,7 @@ async fn invitation_network_direct_and_relay_preview_then_accept_commits_one_ver
         }
         let bytes = result.finish().unwrap();
         let metadata_len = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
-        let metadata: crate::daemon::invitations::channel::AdmittedMetadata =
+        let metadata: crate::daemon::invitations::protocol::admitted::AdmittedMetadata =
             serde_json::from_slice(&bytes[4..4 + metadata_len]).unwrap();
         let start = 4 + metadata_len;
         let result_len = u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap()) as usize;

@@ -75,6 +75,48 @@ pub const MAX_CODE_CHARS: usize = 1241;
 /// The longest input [`InvitationCode::parse`] looks at, presentation
 /// characters included. Checked first, before any work proportional to input.
 pub const MAX_TEXT_BYTES: usize = 2048;
+
+/// Canonical pasted code for the local Join API. Serde errors and Debug never
+/// echo bearer text; owned text is zeroized on drop, including input failures.
+#[derive(Clone)]
+pub struct InvitationCodeText(Zeroizing<String>);
+impl InvitationCodeText {
+    pub fn parse(text: Zeroizing<String>) -> Result<Self, ParseError> {
+        Ok(Self(InvitationCode::parse(&text)?.to_text()))
+    }
+    pub fn from_code(code: &InvitationCode) -> Self {
+        Self(code.to_text())
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Debug for InvitationCodeText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("InvitationCodeText(<redacted>)")
+    }
+}
+impl serde::Serialize for InvitationCodeText {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+impl<'de> serde::Deserialize<'de> for InvitationCodeText {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Zeroizing::new(<String as serde::Deserialize>::deserialize(deserializer)?);
+        Self::parse(value)
+            .map_err(|_| serde::de::Error::custom("invalid workspace invitation code"))
+    }
+}
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for InvitationCodeText {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("InvitationCodeText")
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({"type":"string","maxLength":2048,"writeOnly":true,"description":"Bearer invitation code; redacted and zeroized by its owner."})
+    }
+}
 const _: () = assert!(MAX_CODE_CHARS < MAX_TEXT_BYTES);
 
 const PREFIX: &str = "koru-invite:v1:";

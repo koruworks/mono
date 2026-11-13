@@ -112,6 +112,12 @@ pub const EVENTS_READ_SCOPE: &str = "events.read";
 pub use koru_store_client::InvitationDraft;
 pub use koru_store_client::states_authoritative_denial;
 pub use koru_store_client::{
+    AcceptWorkspaceJoin, InvitationCodeText, JoinDraft, PreviewWorkspaceJoin,
+    SupersedeWorkspaceJoin, WorkspaceAdoptionId, WorkspaceJoinConsent, WorkspaceJoinPage,
+    WorkspaceJoinPreview, WorkspaceJoinProblem, WorkspaceJoinProgress, WorkspaceJoinQuery,
+    WorkspaceJoinState, WorkspaceJoinStatus, WorkspaceJoinStep,
+};
+pub use koru_store_client::{
     Ack, BatchId, Connection, CreateProfileWithWorkspace, Created, CreatedProfile, CreationAttempt,
     DeletedProfile, DeletedProfileListing, DeletionId, Discovery, DocumentOutline,
     EnsureLiveWorkspace, EnsuredWorkspace, Event, Failure, FirstWorkspace, ImportQuery,
