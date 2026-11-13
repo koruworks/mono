@@ -8,6 +8,47 @@ use koru_store_core::{
 use koru_store_wire::{InvitationMode, WorkspaceJoinConsent};
 
 const CODE: &str = "koru-invite:v1:bxwtPkpbTG2OfwobLD1OX5qLfG1eT0o7nC0eDyo7TF1af6TJ7hM4XYKnzPEWO2CFqs_0GT5jiK3S9xxBZouw1epKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIsAAAAIvLbpw";
+
+#[test]
+fn resume_saved_keeps_one_paste_inside_sdk_and_preserves_the_unsent_discovery_draft() {
+    let profile = ProfileId::new();
+    let original = JoinDraft::new(profile, CODE.into()).unwrap();
+    let code = InvitationCode::parse(CODE).unwrap();
+    let mut status = WorkspaceJoinStatus {
+        operation: WorkspaceAdoptionId::new(),
+        expected_profile: profile,
+        target_workspace: code.workspace(),
+        invitation_instance: code.instance(),
+        state: WorkspaceJoinState::NeedsCode {
+            step: koru_store_wire::WorkspaceJoinStep::Bootstrap,
+            progress: Default::default(),
+        },
+    };
+    let recovered = original.resume_saved(&status).unwrap();
+    assert_eq!(recovered.operation(), status.operation);
+    assert!(
+        matches!(recovered.accept_request(),Some(AcceptWorkspaceJoin::Resume{expected_profile,code}) if *expected_profile==profile && code.as_str()==CODE)
+    );
+    assert!(original.accept_request().is_none());
+    assert_ne!(original.operation(), status.operation);
+    assert!(!format!("{recovered:?}").contains(CODE));
+    assert!(recovered.resume_saved(&status).is_err());
+    status.expected_profile = ProfileId::new();
+    assert!(original.resume_saved(&status).is_err());
+    status.expected_profile = profile;
+    status.target_workspace = WorkspaceId::new();
+    assert!(original.resume_saved(&status).is_err());
+    status.target_workspace = code.workspace();
+    status.state = WorkspaceJoinState::NeedsSupersession {
+        reason: koru_store_wire::WorkspaceJoinProblem::StorageConflict,
+        retained_operation: WorkspaceAdoptionId::new(),
+    };
+    assert!(original.resume_saved(&status).is_err());
+    status.state = WorkspaceJoinState::Complete {
+        workspace: code.workspace(),
+    };
+    assert!(original.resume_saved(&status).is_err());
+}
 fn preview() -> WorkspaceJoinPreview {
     let code = InvitationCode::parse(CODE).unwrap();
     WorkspaceJoinPreview::Ready {

@@ -75,6 +75,32 @@ impl JoinDraft {
             code: self.code.clone(),
         }
     }
+    /// Explicit code-first recovery from an unsent discovery draft. Bearer
+    /// material stays inside SDK owners; the original draft is unchanged.
+    pub fn resume_saved(&self, status: &WorkspaceJoinStatus) -> Result<Self> {
+        if self.attempt.is_some()
+            || !self.matches_pasted_invitation(status)
+            || !matches!(
+                status.state,
+                WorkspaceJoinState::Pending { .. }
+                    | WorkspaceJoinState::NeedsCode { .. }
+                    | WorkspaceJoinState::RetryLocal { .. }
+            )
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            profile: self.profile,
+            operation: status.operation,
+            code: self.code.clone(),
+            workspace: self.workspace,
+            instance: self.instance,
+            attempt: Some(AcceptWorkspaceJoin::Resume {
+                expected_profile: self.profile,
+                code: self.code.clone(),
+            }),
+        })
+    }
     /// Validate a returned remote summary without freezing Start. NameRequired
     /// may still display a verified summary; explicit name confirmation and a
     /// fresh preview must finish before retain_preview at the Accept action.
