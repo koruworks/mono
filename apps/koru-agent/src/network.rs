@@ -12,6 +12,7 @@ use koru_network_edge::{
 
 use crate::Paths;
 pub(crate) mod creation;
+pub(crate) mod signer;
 
 static NETWORK: std::sync::OnceLock<AgentNetwork> = std::sync::OnceLock::new();
 
@@ -37,6 +38,8 @@ impl AgentNetwork {
         paths: &Paths,
         endpoint_secret: [u8; 32],
         creation: Option<Arc<koru_network_bridge::wire::creation::IssuerHandle>>,
+        signer: Option<Arc<koru_network_bridge::wire::signer::SignerHandle>>,
+        published: Option<signer::Published>,
     ) -> Result<Self, String> {
         // The startup read (decision №7): the shared machine-local value —
         // redirected under an explicit `--root` — or the default when it was
@@ -110,6 +113,8 @@ impl AgentNetwork {
                         listener_active,
                         egress,
                         creation,
+                        signer,
+                        published,
                     )
                     .await;
                 });
@@ -308,6 +313,8 @@ async fn serve_bridge(
     active: Arc<RwLock<Option<koru_network_bridge::wire::Link>>>,
     egress: Arc<dyn NetworkEgress>,
     creation: Option<Arc<koru_network_bridge::wire::creation::IssuerHandle>>,
+    signer: Option<Arc<koru_network_bridge::wire::signer::SignerHandle>>,
+    published: Option<signer::Published>,
 ) {
     loop {
         let Ok(mut stream) = listener.accept().await else {
@@ -340,11 +347,18 @@ async fn serve_bridge(
                         .is_ok()
                 });
             if accepted {
+                // A new Link is a new Store, which has acknowledged no
+                // binding list: the signer serves it none from the last one
+                // until its own control session's list is applied.
+                if let Some(published) = &published {
+                    published.link_registered();
+                }
                 let mut installed = active.write().unwrap_or_else(|error| error.into_inner());
                 match koru_network_bridge::wire::Link::attach_registered_agent(
                     stream.take().expect("owned handshake"),
                     Arc::clone(&egress),
                     creation.clone(),
+                    signer.clone(),
                 ) {
                     Ok(link) => {
                         if let Some(old) = installed.replace(link) {
@@ -434,7 +448,9 @@ pub mod test_support {
         egress: Arc<dyn NetworkEgress>,
         creation: Option<Arc<koru_network_bridge::wire::creation::IssuerHandle>>,
     ) {
-        super::serve_bridge(listener, authority, active, egress, creation).await;
+        // The membership-record signer is not part of this stand-in: the
+        // process suites sign nothing.
+        super::serve_bridge(listener, authority, active, egress, creation, None, None).await;
     }
 }
 

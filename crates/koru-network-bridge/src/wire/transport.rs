@@ -10,6 +10,7 @@ pub(super) fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     side: Side,
     egress: Option<Arc<dyn NetworkEgress>>,
     issuer: Option<Arc<creation::IssuerHandle>>,
+    signer: Option<Arc<signer::SignerHandle>>,
     registration: bool,
 ) -> Result<Link, String> {
     let runtime = tokio::runtime::Handle::try_current()
@@ -26,6 +27,7 @@ pub(super) fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         current: RwLock::new(()),
         creation,
         collaborator: collaborator::State::new(),
+        signer: signer::State::new(signer),
         link_id: collaborator::next_owner(),
         egress: egress.clone(),
         opening: Mutex::new(HashMap::new()),

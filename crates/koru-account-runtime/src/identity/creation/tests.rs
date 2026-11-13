@@ -415,3 +415,33 @@ fn profile_creations_are_the_current_identitys_welcome_issuances_only() {
         .unwrap();
     assert!(reset.profile_creations().unwrap().is_empty());
 }
+
+/// The seal this identity issued for a workspace is found by that workspace;
+/// a workspace it never sealed, and every seal after an identity reset, is
+/// not (collaboration W2: the Agent signs a genesis only for these).
+#[test]
+fn issued_workspace_seal_is_the_current_identitys_own_seal_only() {
+    let (mut repo, key, request) = setup();
+    let seal = repo.issue_workspace_creation(&request, &key, 100).unwrap();
+    let workspace = seal.allocation.workspace;
+    assert_eq!(repo.issued_workspace_seal(workspace).unwrap(), Some(seal));
+    assert_eq!(
+        repo.issued_workspace_seal(WorkspaceId::new()).unwrap(),
+        None
+    );
+    let connection = repo.connection;
+    connection
+        .execute_batch("DELETE FROM local_device")
+        .unwrap();
+    let mut reset = SqliteTrustRepository::from_connection(connection).unwrap();
+    reset
+        .initialize(&DeviceDescriptorV1::new(
+            DeviceId::new(),
+            "Reset".into(),
+            &key,
+            ReplicationEndpointSecret::from_secret_bytes([18; 32]).endpoint_id(),
+            200,
+        ))
+        .unwrap();
+    assert_eq!(reset.issued_workspace_seal(workspace).unwrap(), None);
+}

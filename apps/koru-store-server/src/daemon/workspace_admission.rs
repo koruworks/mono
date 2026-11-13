@@ -15,6 +15,7 @@ use koru_store_core::admission::workspace::{
 };
 use koru_store_core::admission::{Change, Coordinator, Digest, Outcome, Request, Status, Target};
 use koru_store_core::collaboration::{Actor, FactBody, SignedFact};
+use koru_store_core::profile_units::binding::BindingReference;
 use koru_store_core::service::{AdmissionPreparation, Preflight};
 use koru_store_core::{Code, Error, Result, Timestamp, WorkspaceId};
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -22,14 +23,18 @@ use std::{future::Future, pin::Pin, sync::Arc};
 pub enum Command {
     Read(Request),
     Preflight(Request),
+    /// `claimant_reference`: the claimant's binding reference, which the
+    /// redeeming Grant pins.
     Prepare {
         request: Request,
+        claimant_reference: BindingReference,
         signer: Actor,
     },
     /// Bound to the exact active coordinator record the claim was reserved
     /// against; the custodian is the host's own, never named by the caller.
     Commit {
         request: Request,
+        claimant_reference: BindingReference,
         signed: Option<SignedFact>,
         coordinator: Coordinator,
     },
@@ -99,23 +104,28 @@ pub(super) fn run(
             collaboration.as_ref(),
             admission.as_ref(),
         )?),
-        Command::Prepare { request, signer } => {
-            Reply::Prepared(store.workspace_admission_prepare(
-                &request,
-                actor,
-                &signer,
-                collaboration.as_ref(),
-                admission.as_ref(),
-                evidence,
-            )?)
-        }
+        Command::Prepare {
+            request,
+            claimant_reference,
+            signer,
+        } => Reply::Prepared(store.workspace_admission_prepare(
+            &request,
+            actor,
+            &claimant_reference,
+            &signer,
+            collaboration.as_ref(),
+            admission.as_ref(),
+            evidence,
+        )?),
         Command::Commit {
             request,
+            claimant_reference,
             signed,
             coordinator,
         } => Reply::Committed(store.workspace_admission_commit(
             &request,
             actor,
+            &claimant_reference,
             &coordinator,
             signed.as_ref(),
             now()?,
@@ -377,6 +387,7 @@ impl ResourceOwner for WorkspaceOwner {
         &'a self,
         request: &'a Request,
         actor: &'a Actor,
+        claimant_reference: &'a BindingReference,
         coordinator: &'a Coordinator,
     ) -> Pin<Box<dyn Future<Output = Result<ResourceReply>> + Send + 'a>> {
         Box::pin(async move {
@@ -392,6 +403,7 @@ impl ResourceOwner for WorkspaceOwner {
                     .turn(
                         Command::Prepare {
                             request: request.clone(),
+                            claimant_reference: claimant_reference.clone(),
                             signer: self.signer.actor(),
                         },
                         actor,
@@ -416,6 +428,7 @@ impl ResourceOwner for WorkspaceOwner {
                     .turn(
                         Command::Commit {
                             request: request.clone(),
+                            claimant_reference: claimant_reference.clone(),
                             signed,
                             coordinator: coordinator.clone(),
                         },

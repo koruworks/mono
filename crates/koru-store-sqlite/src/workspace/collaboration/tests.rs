@@ -256,6 +256,7 @@ fn owner_appearance_is_durable_editor_refused_and_legacy_paths_fenced() {
             target: editor.profile,
             expected: None,
             role: Role::Editor,
+            pin: None,
         },
     );
     store

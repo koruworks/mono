@@ -284,6 +284,7 @@ pub fn start_sync_control(
     endpoint_secret: [u8; 32],
     network: koru_network_iroh::RuntimeHandle,
     waker: crate::event::Waker,
+    published: crate::network::signer::Published,
 ) -> SyncControl {
     let (commands, receiver) = std::sync::mpsc::channel();
     let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -314,6 +315,7 @@ pub fn start_sync_control(
                     &status,
                     &session,
                     &waker,
+                    &published,
                 ) {
                     koru_ipc::ipc_debug!("sync control: {error}");
                 }
@@ -341,6 +343,7 @@ fn run_sync_control(
     live_status: &std::sync::Arc<std::sync::Mutex<koru_sync_control::ControlStatus>>,
     live_session: &std::sync::Arc<std::sync::Mutex<Option<koru_sync_control::ControlSessionId>>>,
     waker: &crate::event::Waker,
+    published: &crate::network::signer::Published,
 ) -> Result<(), String> {
     use koru_device::TrustRepository as _;
     use koru_sync_control::{
@@ -350,6 +353,10 @@ fn run_sync_control(
     };
     use std::collections::{BTreeMap, BTreeSet};
 
+    // The membership-record signer signs for nothing this session has not
+    // had the Store acknowledge, and for nothing once it ends, however it ends.
+    let signer_session = published.begin_session();
+    let _signer_session_end = crate::network::signer::ClearOnExit(published.clone());
     // Supervision already owns when a gateway child exists. This coordinator
     // only waits for one and joins it; it never launches, adopts or stops one.
     crate::gateway_host::ensure(paths).map_err(|error| error.to_string())?;
@@ -535,6 +542,9 @@ fn run_sync_control(
             let snapshot_sent = previous.as_ref() != Some(&peers)
                 || previous_evidence != Some(evidence_fingerprint);
             if snapshot_sent {
+                // The Store drops its binding list on this snapshot; the
+                // signer stops with it until the list after it is applied.
+                published.clear();
                 sequence += 1;
                 let snapshot = AuthorizationSnapshot {
                     evidence_fingerprint,
@@ -601,6 +611,9 @@ fn run_sync_control(
                         previous_bindings.as_deref(),
                         &bindings,
                     ) {
+                        // A Profile leaving the list stops being signed for
+                        // now; one joining it only once the Store has it.
+                        published.narrow_to(&bindings);
                         sequence += 1;
                         let response = ask_control(
                             &mut stream,
@@ -622,6 +635,7 @@ fn run_sync_control(
                         {
                             return Err(format!("local binding replacement failed: {response:?}"));
                         }
+                        published.install(signer_session, &bindings);
                         previous_bindings = Some(bindings);
                     }
                 }

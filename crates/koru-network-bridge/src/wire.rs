@@ -32,9 +32,14 @@ use crate::{
 /// Still unreleased, 3 also carries the collaborator channel, changed in
 /// place: the collaborator principal and target arms in open frames, and the
 /// listen request/reply kinds 11 and 12 ([`collaborator`]).
+///
+/// Also in place: the signer request/reply kinds 16 and 17 ([`signer`]),
+/// through which the Store obtains membership-record signatures from the
+/// Agent's identity key.
 pub const WIRE_VERSION: u8 = 3;
 mod collaborator;
 pub mod creation;
+pub mod signer;
 mod transport;
 pub use transport::{read_registration, write_registration};
 pub const DATA_CHUNK: usize = 64 * 1024;
@@ -105,6 +110,8 @@ enum Kind {
     CollaboratorCredit = 13,
     CollaboratorEnded = 14,
     CollaboratorKnown = 15,
+    SignerRequest = 16,
+    SignerReply = 17,
 }
 
 impl Kind {
@@ -125,6 +132,8 @@ impl Kind {
             13 => Ok(Self::CollaboratorCredit),
             14 => Ok(Self::CollaboratorEnded),
             15 => Ok(Self::CollaboratorKnown),
+            16 => Ok(Self::SignerRequest),
+            17 => Ok(Self::SignerReply),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "unknown bridge frame kind",
@@ -202,6 +211,7 @@ struct Core {
     current: RwLock<()>,
     creation: creation::State,
     collaborator: collaborator::State,
+    signer: signer::State,
     /// This Link's identity as a collaborator-registration owner.
     link_id: u64,
     /// The Agent's transport owner, kept so a close can withdraw this Link's
@@ -270,7 +280,21 @@ impl Link {
         egress: Option<Arc<dyn NetworkEgress>>,
         issuer: Option<Arc<creation::IssuerHandle>>,
     ) -> Result<Self, String> {
-        transport::attach(stream, side, egress, issuer, false)
+        transport::attach(stream, side, egress, issuer, None, false)
+    }
+
+    /// Both Agent services: creation seals and membership-record signatures.
+    /// Supplied only by the authenticated Agent composition.
+    pub fn attach_with_services<
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    >(
+        stream: S,
+        side: Side,
+        egress: Option<Arc<dyn NetworkEgress>>,
+        issuer: Option<Arc<creation::IssuerHandle>>,
+        signer: Option<Arc<signer::SignerHandle>>,
+    ) -> Result<Self, String> {
+        transport::attach(stream, side, egress, issuer, signer, false)
     }
 
     /// Called only after BridgeAuthority registration. The writer sends the
@@ -282,8 +306,9 @@ impl Link {
         stream: S,
         egress: Arc<dyn NetworkEgress>,
         issuer: Option<Arc<creation::IssuerHandle>>,
+        signer: Option<Arc<signer::SignerHandle>>,
     ) -> Result<Self, String> {
-        transport::attach(stream, Side::Agent, Some(egress), issuer, true)
+        transport::attach(stream, Side::Agent, Some(egress), issuer, signer, true)
     }
 
     /// Forward one locally-owned session. Admission is synchronous and bounded;
@@ -609,6 +634,9 @@ async fn dispatch(
         Kind::CreationRequest | Kind::CreationReply => {
             creation::dispatch(core, frame)?;
         }
+        Kind::SignerRequest | Kind::SignerReply => {
+            signer::dispatch(core, frame)?;
+        }
         Kind::CollaboratorListen
         | Kind::CollaboratorListenReply
         | Kind::CollaboratorCredit
@@ -805,15 +833,33 @@ async fn dispatch(
 
 /// A reset is never dropped for a full lane: the session it ends would
 /// otherwise hold its slots on the other side until some deadline.
+///
+/// Only the authenticated bridge peer can provoke resets in bulk (Data for
+/// routes the other side never had, for one), never a network stranger. A
+/// reset that finds the lane full waits from a task holding one of
+/// [`collaborator::RESET_PLACES`]; a peer that keeps provoking resets while
+/// it stops reading runs out of places and loses the Link, rather than the
+/// Agent holding one waiting task per frame. A peer that is still reading
+/// drains the lane, so a legitimate burst never gets near the bound.
 fn send_reset(core: &Arc<Core>, session_id: u64, code: u64) {
-    collaborator::send_reliably(
-        core,
-        WireFrame {
-            kind: Kind::Reset,
-            session_id,
-            body: code.to_le_bytes().to_vec(),
-        },
-    );
+    let frame = WireFrame {
+        kind: Kind::Reset,
+        session_id,
+        body: code.to_le_bytes().to_vec(),
+    };
+    match core.control.try_send(frame) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(frame)) => {
+            match core.collaborator.reset_places.take() {
+                Some(place) => collaborator::send_holding(core, frame, place),
+                None => {
+                    tracing::warn!("bridge: resets are not being read; closing");
+                    close(core);
+                }
+            }
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {}
+    }
 }
 
 fn reset_route(core: &Arc<Core>, session_id: u64, code: u64) {
@@ -906,6 +952,7 @@ fn close(core: &Arc<Core>) {
         .unwrap_or_else(|e| e.into_inner())
         .clear();
     core.creation.close();
+    core.signer.close();
     collaborator::close(core);
     fail_all(core, 0x4252_4944);
 }
@@ -1099,6 +1146,7 @@ mod tests {
             current: RwLock::new(()),
             creation: creation::State::new().0,
             collaborator: collaborator::State::new(),
+            signer: signer::State::new(None),
             link_id: collaborator::next_owner(),
             egress: None,
             opening: Mutex::new(HashMap::new()),

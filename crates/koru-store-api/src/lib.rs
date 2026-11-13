@@ -38,6 +38,7 @@ pub mod protocol;
 pub mod rooms;
 pub mod routes;
 pub mod sessions;
+pub mod signer;
 pub mod state;
 
 use std::sync::Arc;

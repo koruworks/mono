@@ -64,8 +64,41 @@ impl Backend for Memory {
     }
 }
 
+/// One test key signs for every device here. Ed25519 is deterministic, so a
+/// host check that compares `signature(message)` still works for formats 1
+/// and 2; governance format 3 checks each signature against the pinned
+/// reference's key, which names this key.
+fn test_key() -> koru_device::DeviceSigningKey {
+    koru_device::DeviceSigningKey::from_secret_bytes([5; 32])
+}
 fn signature(message: &[u8]) -> Vec<u8> {
-    blake3::hash(message).as_bytes().repeat(2)
+    test_key().sign_message(message).as_bytes().to_vec()
+}
+/// `profile`'s zero-edge origin reference on `device`, under the test key.
+fn reference(
+    profile: koru_store_core::ProfileId,
+    device: [u8; 16],
+) -> koru_store_core::profile_units::binding::BindingReference {
+    let identity = koru_store_core::profile_units::binding::DeviceIdentity {
+        device,
+        public_key: *test_key().public_key().as_bytes(),
+        endpoint: [device[0]; 32],
+    };
+    koru_store_core::profile_units::binding::BindingReference::device_chain(
+        profile,
+        identity,
+        identity,
+        vec![],
+    )
+    .unwrap()
+}
+/// The Actor of `profile` on `device`, bound by its origin reference.
+fn bound(profile: koru_store_core::ProfileId, device: [u8; 16]) -> Actor {
+    Actor {
+        profile,
+        device,
+        binding: reference(profile, device).id().unwrap(),
+    }
 }
 
 /// Test authority: a key is the hash of the message; `check_current` vouches
@@ -195,11 +228,7 @@ impl Fixture {
             )
             .unwrap();
         store.flush(workspace, page, at()).unwrap();
-        let owner = Actor {
-            profile: profile.id,
-            device: [2; 16],
-            binding: BindingEvidenceId([3; 32]),
-        };
+        let owner = bound(profile.id, [2; 16]);
         let keys = Arc::new(Keys {
             current: AtomicBool::new(true),
             actors: Mutex::new(vec![owner.clone()]),
@@ -227,7 +256,8 @@ impl Fixture {
                     .unwrap();
                 prep.extract(source, &NoReferences).unwrap();
             }
-            prep.enable_invitations();
+            prep.enable_invitations(reference(profile.id, [2; 16]))
+                .unwrap();
             let body = prep.signing_body().unwrap();
             let genesis = SignedGenesis {
                 signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
@@ -387,11 +417,8 @@ impl Fixture {
             .create_profile(&format!("{role:?}"), None, None, Locale::default(), at())
             .unwrap()
             .id;
-        let actor = Actor {
-            profile,
-            device: [2; 16],
-            binding: BindingEvidenceId([profile.to_storage().as_bytes()[0]; 32]),
-        };
+        let actor = bound(profile, [2; 16]);
+        let actor_binding = actor.binding;
         self.keys.actors.lock().unwrap().push(actor.clone());
         self.members.0.lock().unwrap().insert(profile, actor);
         let fact = self.sign(
@@ -400,11 +427,23 @@ impl Fixture {
                 target: profile,
                 expected: None,
                 role,
+                pin: self.pinned().then_some(actor_binding),
             },
         );
-        self.store
-            .apply_governance_fact(&fact, self.keys.as_ref(), at())
-            .unwrap();
+        if self.pinned() {
+            self.store
+                .apply_governance_grant(
+                    &fact,
+                    &reference(profile, [2; 16]),
+                    self.keys.as_ref(),
+                    at(),
+                )
+                .unwrap();
+        } else {
+            self.store
+                .apply_governance_fact(&fact, self.keys.as_ref(), at())
+                .unwrap();
+        }
         (profile, fact.id().unwrap())
     }
 
@@ -422,6 +461,11 @@ impl Fixture {
             signature: signature(&SignedFact::signing_bytes(&body).unwrap()),
             body,
         }
+    }
+
+    /// Governance format 3: Grants pin the member's device.
+    fn pinned(&self) -> bool {
+        self.genesis.body.issues_invitations()
     }
 
     /// Choose the acting member through the local-actor seam. A shared
@@ -713,11 +757,7 @@ fn writers_write_and_a_viewer_a_removed_member_or_a_stranger_cannot() {
         .create_profile("Stranger", None, None, Locale::default(), at())
         .unwrap()
         .id;
-    let actor = Actor {
-        profile: stranger,
-        device: [2; 16],
-        binding: BindingEvidenceId([77; 32]),
-    };
+    let actor = bound(stranger, [2; 16]);
     f.keys.actors.lock().unwrap().push(actor.clone());
     f.members.0.lock().unwrap().insert(stranger, actor);
     f.act_as(stranger);
@@ -1082,5 +1122,6 @@ fn closed_features_answer_their_typed_refusal() {
 
 mod adversarial;
 mod measure;
+mod pinned;
 mod refusals;
 mod rereview;

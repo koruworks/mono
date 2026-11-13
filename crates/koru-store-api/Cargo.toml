@@ -22,6 +22,10 @@ koru-store-sqlite = { path = "../koru-store-sqlite" }
 koru-sync-control = { path = "../koru-sync-control" }
 # The collaborator port's contract only: transport-neutral, no Iroh type.
 koru-network-edge = { path = "../koru-network-edge" }
+# The workspace claim proof's signing input and its check, defined once
+# (`collaboration::claim_proof`) for the signer port. Already in the graph
+# through `koru-network-edge` and `koru-sync-control`.
+koru-device = { path = "../koru-device" }
 koru-time-zone = { path = "../koru-time-zone" }
 # Every request and response body, defined once and named by the client too.
 koru-store-wire = { path = "../koru-store-wire" }
@@ -47,8 +51,5 @@ serde_json = { workspace = true }
 [dev-dependencies]
 # Actual protected-key issuance journal in memory for creation route integration.
 koru-account-runtime = { path = "../koru-account-runtime", features = ["test-support"] }
-# Device ids for the authorization snapshot a route test installs; already in
-# the graph through `koru-sync-control`.
-koru-device = { path = "../koru-device" }
 tempfile = { workspace = true }
 tower = { version = "0.5", features = ["util"] }

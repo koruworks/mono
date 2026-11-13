@@ -447,8 +447,41 @@ mod tests {
         use koru_store_core::ids::AdmissionTransferId;
         use koru_store_core::{Code, DocumentId, Error, Result, WorkspaceId};
 
-        fn signature(bytes: &[u8]) -> Vec<u8> {
-            blake3::hash(bytes).as_bytes().repeat(2)
+        /// One test key signs for every device here. Ed25519 is deterministic, so a
+        /// host check that compares `signature(message)` still works for formats 1
+        /// and 2; governance format 3 checks each signature against the pinned
+        /// reference's key, which names this key.
+        fn test_key() -> koru_device::DeviceSigningKey {
+            koru_device::DeviceSigningKey::from_secret_bytes([5; 32])
+        }
+        fn signature(message: &[u8]) -> Vec<u8> {
+            test_key().sign_message(message).as_bytes().to_vec()
+        }
+        /// `profile`'s zero-edge origin reference on `device`, under the test key.
+        fn reference(
+            profile: koru_store_core::ProfileId,
+            device: [u8; 16],
+        ) -> koru_store_core::profile_units::binding::BindingReference {
+            let identity = koru_store_core::profile_units::binding::DeviceIdentity {
+                device,
+                public_key: *test_key().public_key().as_bytes(),
+                endpoint: [device[0]; 32],
+            };
+            koru_store_core::profile_units::binding::BindingReference::device_chain(
+                profile,
+                identity,
+                identity,
+                vec![],
+            )
+            .unwrap()
+        }
+        /// The Actor of `profile` on `device`, bound by its origin reference.
+        fn bound(profile: koru_store_core::ProfileId, device: [u8; 16]) -> Actor {
+            Actor {
+                profile,
+                device,
+                binding: reference(profile, device).id().unwrap(),
+            }
         }
         struct Signatures;
         impl Authority for Signatures {
@@ -529,11 +562,7 @@ mod tests {
                         ActivationBasis {
                             workspace,
                             authority_id: [1; 32],
-                            actor: Actor {
-                                profile: profile.id,
-                                device: [2; 16],
-                                binding: BindingEvidenceId([2; 32]),
-                            },
+                            actor: bound(profile.id, [2; 16]),
                         },
                         [4; 16],
                         DocumentId::new(),
@@ -543,7 +572,8 @@ mod tests {
                     .unwrap()
                     .decode()
                     .unwrap();
-                prep.enable_invitations();
+                prep.enable_invitations(reference(profile.id, [2; 16]))
+                    .unwrap();
                 let body = prep.signing_body().unwrap();
                 let genesis = SignedGenesis {
                     signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),

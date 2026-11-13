@@ -2606,3 +2606,166 @@ fn a_refused_binding_list_withdraws_the_previous_one_before_the_refusal() {
     control.bind_origins(&[mine]);
     assert!(allowed(&control.local, &actor));
 }
+
+// ----------------------------------------------------------------------------
+// Collaboration W3: governance format 3 verifies history from the unit, so
+// this device's own history no longer depends on what it has published.
+
+/// Activates anything and vouches for any current actor; refuses history,
+/// which a format 3 unit never asks for.
+struct Permissive;
+impl Authority for Permissive {
+    fn verify_history(&self, _: WorkspaceId, _: &Actor, _: &[u8], _: &[u8]) -> Result<()> {
+        Err(refused())
+    }
+    fn check_current(&self, _: WorkspaceId, _: &Actor) -> Result<()> {
+        Ok(())
+    }
+    fn check_activation(&self, _: &ActivationBasis) -> Result<()> {
+        Ok(())
+    }
+    fn with_current(
+        &self,
+        _: WorkspaceId,
+        _: &Actor,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        effect()
+    }
+}
+
+/// W3 decisive test 5: a format 3 workspace this device activated, read
+/// through the real Store with the production local authority, verifies and
+/// projects whatever the authority holds — no binding published, another
+/// Profile bound instead, another device's fence altogether — while acting
+/// still needs the local authority's current verdict for exactly this actor.
+#[test]
+fn this_devices_own_history_verifies_from_the_unit_whatever_is_published() {
+    let control = published();
+    let mut store = memory_store();
+    let profile = store
+        .create_profile("Owner", None, None, Locale::default(), at())
+        .unwrap();
+    let workspace = store
+        .create_workspace(profile.id, "Shared", at())
+        .unwrap()
+        .id;
+    let actor = actor_on(profile.id, control.device);
+    let reference = origin_of(profile.id, identity_of(control.device));
+    let mut prep = store
+        .begin_sealed_activation(
+            ActivationBasis {
+                workspace,
+                authority_id: [1; 32],
+                actor: actor.clone(),
+            },
+            [4; 16],
+            DocumentId::new(),
+            &Permissive,
+            at(),
+        )
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert!(prep.next_resource().is_none());
+    prep.enable_invitations(reference).unwrap();
+    let body = prep.signing_body().unwrap();
+    let genesis = SignedGenesis {
+        signature: key()
+            .sign_message(&SignedGenesis::signing_bytes(&body).unwrap())
+            .as_bytes()
+            .to_vec(),
+        body,
+    };
+    let sealed = prep.stage(genesis.clone(), &Permissive, at()).unwrap();
+    store
+        .commit_sealed_activation(&sealed, &Permissive)
+        .unwrap();
+    let rename = |name: &str| {
+        let body = koru_store_core::collaboration::FactBody {
+            workspace,
+            governance: genesis.body.governance,
+            genesis: genesis.id().unwrap(),
+            actor: actor.clone(),
+            issuer_generation: Generation::Initial,
+            dependencies: Default::default(),
+            action: koru_store_core::collaboration::Action::SetMemberProfile(
+                koru_store_core::collaboration::MemberProfile {
+                    name: name.into(),
+                    color: None,
+                },
+            ),
+        };
+        koru_store_core::collaboration::SignedFact {
+            signature: key()
+                .sign_message(
+                    &koru_store_core::collaboration::SignedFact::signing_bytes(&body).unwrap(),
+                )
+                .as_bytes()
+                .to_vec(),
+            body,
+        }
+    };
+    store
+        .apply_governance_fact(&rename("Owner"), &Permissive, at())
+        .unwrap();
+
+    let local = Verified(Arc::clone(&control.local));
+    let reads = |store: &mut crate::WorkerStore, authority: &dyn Authority| {
+        let members = store
+            .shared_workspace_members(workspace, authority)
+            .unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].profile, profile.id);
+        assert_eq!(members[0].pin, actor.binding);
+        assert_eq!(members[0].name.as_deref(), Some("Owner"));
+        store
+            .shared_governance_projection(workspace, authority)
+            .unwrap();
+    };
+    // Nothing published: history verifies; acting refuses.
+    assert!(!historical(&control.local, &actor));
+    reads(&mut store, &local);
+    assert!(local.check_current(workspace, &actor).is_err());
+    assert!(
+        store
+            .apply_governance_fact(&rename("Again"), &local, at())
+            .is_err()
+    );
+    // Bound: it acts.
+    control.bind_origins(&[profile.id]);
+    store
+        .apply_governance_fact(&rename("Bound"), &local, at())
+        .unwrap();
+    // Another Profile bound instead (this device no longer anchors this
+    // one): history verifies, acting refuses.
+    control.bind_origins(&[ProfileId::new()]);
+    reads_named(&mut store, workspace, &local, "Bound");
+    assert!(
+        store
+            .apply_governance_fact(&rename("Later"), &local, at())
+            .is_err()
+    );
+    // Another device's fence (the identity changed): the same.
+    let elsewhere = published();
+    elsewhere.bind_origins(&[profile.id]);
+    let other = Verified(Arc::clone(&elsewhere.local));
+    reads_named(&mut store, workspace, &other, "Bound");
+    assert!(other.check_current(workspace, &actor).is_err());
+    // A fence that never saw a session at all.
+    let cold = Verified(Arc::new(LocalAuthority::new(Arc::new(Published))));
+    reads_named(&mut store, workspace, &cold, "Bound");
+}
+
+fn reads_named(
+    store: &mut crate::WorkerStore,
+    workspace: WorkspaceId,
+    authority: &dyn Authority,
+    name: &str,
+) {
+    let members = store
+        .shared_workspace_members(workspace, authority)
+        .unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].name.as_deref(), Some(name));
+}
