@@ -402,6 +402,11 @@ impl StableTextPosition {
     pub fn node(&self) -> NodeId {
         self.node
     }
+
+    /// Pinned Loro cursor bytes; the carrier supplies its own bounded framing.
+    pub fn encoded_cursor(&self) -> Vec<u8> {
+        self.cursor.encode()
+    }
 }
 
 /// The directed endpoints of a text selection.
@@ -1158,6 +1163,18 @@ impl WorkspaceDoc {
             loro::cursor::PosType::Bytes,
         )
         .ok_or(StoreError::Malformed("resolved position outside the text"))
+    }
+
+    /// Validate an already bounded/decoded carrier cursor in the claimed
+    /// node's actual text container. This never creates a text container.
+    pub fn resolve_decoded_text_position(
+        &self,
+        node: NodeId,
+        cursor: loro::cursor::Cursor,
+    ) -> Result<StableTextPosition> {
+        let position = StableTextPosition { node, cursor };
+        self.resolve_text_position(&position)?;
+        Ok(position)
     }
 
     pub fn capture_text_range(
