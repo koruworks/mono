@@ -1355,9 +1355,22 @@ fn the_daemon_hands_sync_control_the_fence_it_installed() {
             at().millis(),
             koru_store_api::sessions::SessionTtl::DEFAULT,
             required(&issuer),
+            crate::daemon::test_store_client(),
         )
     });
     let local = local.expect("the daemon installs its fence");
+    assert!(
+        state.workspace_admission().is_some(),
+        "production host absent"
+    );
+    assert!(
+        state.admission_authority().is_some(),
+        "production admission authority absent"
+    );
+    assert!(
+        state.sharing_service().is_some(),
+        "production first-share port absent"
+    );
     let control = Control::new(&state, local, crate::daemon::test_store_client());
     *issuer.answer.lock().unwrap() = Ok(identity_of(control.device));
     let installed = state.collaboration_authority().expect("installed");
@@ -1388,6 +1401,56 @@ fn the_daemon_hands_sync_control_the_fence_it_installed() {
     installed
         .check_current(workspace, &actor)
         .expect("the installed authority is not the published policy");
+    // The production composition installs the same placement-derived member
+    // seam as its authority, not merely the authority and the route service.
+    let profile = state
+        .store
+        .lock()
+        .unwrap()
+        .create_profile("Owner", None, None, Locale::default(), at())
+        .unwrap()
+        .id;
+    control.bind_origins(&[actor.profile, profile]);
+    {
+        let mut store = state.store.lock().unwrap();
+        let workspace = sealed_workspace(&mut store, profile, identity_of(control.device), &key());
+        let mut preparation = store
+            .begin_sealed_activation(
+                ActivationBasis {
+                    workspace,
+                    actor: actor_on(profile, control.device),
+                    authority_id: [4; 32],
+                },
+                [5; 16],
+                DocumentId::new(),
+                installed.as_ref(),
+                at(),
+            )
+            .unwrap()
+            .decode()
+            .unwrap();
+        preparation
+            .enable_invitations(origin_of(profile, identity_of(control.device)))
+            .unwrap();
+        let body = preparation.signing_body().unwrap();
+        let genesis = SignedGenesis {
+            signature: key()
+                .sign_message(&SignedGenesis::signing_bytes(&body).unwrap())
+                .as_bytes()
+                .to_vec(),
+            body,
+        };
+        let sealed = preparation
+            .stage(genesis, installed.as_ref(), at())
+            .unwrap();
+        store
+            .commit_sealed_activation(&sealed, installed.as_ref())
+            .unwrap();
+        assert!(
+            store.local_client().documents(workspace).is_ok(),
+            "production member seam absent"
+        );
+    }
     control.close(session);
     assert!(installed.check_current(workspace, &actor).is_err());
     assert!(
@@ -2706,8 +2769,9 @@ fn this_devices_own_history_verifies_from_the_unit_whatever_is_published() {
             body,
         }
     };
+    let initial_name = rename("Owner");
     store
-        .apply_governance_fact(&rename("Owner"), &Permissive, at())
+        .apply_governance_fact(&initial_name, &Permissive, at())
         .unwrap();
 
     let local = Verified(Arc::clone(&control.local));
@@ -2734,8 +2798,21 @@ fn this_devices_own_history_verifies_from_the_unit_whatever_is_published() {
     );
     // Bound: it acts.
     control.bind_origins(&[profile.id]);
+    // Serial Store calls do not imply causal order between signed facts.
+    // Observe the initial name rather than racing it by random FactId.
+    let mut bound_name = rename("Bound");
+    bound_name
+        .body
+        .dependencies
+        .insert(initial_name.id().unwrap());
+    bound_name.signature = key()
+        .sign_message(
+            &koru_store_core::collaboration::SignedFact::signing_bytes(&bound_name.body).unwrap(),
+        )
+        .as_bytes()
+        .to_vec();
     store
-        .apply_governance_fact(&rename("Bound"), &local, at())
+        .apply_governance_fact(&bound_name, &local, at())
         .unwrap();
     // Another Profile bound instead (this device no longer anchors this
     // one): history verifies, acting refuses.

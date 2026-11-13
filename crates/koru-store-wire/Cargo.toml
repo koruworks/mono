@@ -16,6 +16,7 @@ description = "Every request and response body the Koru Store's HTTP API carries
 koru-store-core = { path = "../koru-store-core", features = ["schema"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+uuid = { workspace = true }
 # The document is generated from these types, so the schema and the bytes come
 # from one declaration and cannot describe different shapes.
 schemars = { workspace = true }

@@ -32,6 +32,11 @@ pub struct SealedActivation {
     pub(crate) commit: ActivationCommit,
     pub(crate) lifecycle: crate::service::collaboration::ActivationLifecycleBasis,
 }
+impl SealedActivation {
+    pub fn workspace(&self) -> crate::WorkspaceId {
+        self.commit.receipt.genesis.body.basis.workspace
+    }
+}
 impl ActivationStart {
     /// History replay/strict manifest validation occurs outside Store/fences.
     pub fn decode(self) -> Result<ActivationPreparation> {

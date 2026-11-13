@@ -71,4 +71,7 @@ pub use koru_store_wire::{
     WorkspaceAuthority, WorkspaceAuthorityState, WorkspaceAvailabilityIssue,
     WorkspaceCreationContext,
 };
+pub use koru_store_wire::{
+    MemberRole, ShareWorkspace, SharingEligibility, WorkspaceMember, WorkspaceSharing,
+};
 pub use sync::{Ack, Connection, Event};

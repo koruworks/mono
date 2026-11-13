@@ -309,6 +309,37 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(projection)
     }
 
+    /// Trusted host retry/recovery input, validated against the stored unit.
+    /// This is not a public reader; authorize the current local member before
+    /// disclosing either the receipt or its projection.
+    pub fn shared_activation_receipt(
+        &mut self,
+        workspace: WorkspaceId,
+        authority: &dyn Authority,
+    ) -> Result<ActivationReceipt> {
+        self.load_governance(workspace, authority)?;
+        self.open[&workspace]
+            .shared
+            .clone()
+            .ok_or_else(|| Error::bare(Code::Forbidden))
+    }
+
+    /// Read-only host projection: unlike appearance reconciliation, this
+    /// never publishes a catalog repair or a governance operation.
+    pub fn read_shared_governance(
+        &mut self,
+        workspace: WorkspaceId,
+        authority: &dyn Authority,
+    ) -> Result<(ActivationReceipt, GovernanceProjection)> {
+        let held = self.load_governance(workspace, authority)?;
+        let projection = held.project(authority)?;
+        let receipt = self.open[&workspace]
+            .shared
+            .clone()
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        Ok((receipt, projection))
+    }
+
     /// The local signed authority path. Imported reader-carried facts will use
     /// the separate staged ingress contract in P02b; no ordinary route reaches it.
     ///
