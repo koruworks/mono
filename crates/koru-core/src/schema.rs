@@ -1255,6 +1255,12 @@ impl WorkspaceDoc {
         self.doc.oplog_vv()
     }
 
+    /// Compare a cached encoded vector semantically. Loro's peer-map encoding
+    /// is not canonical; equal vectors need not have identical bytes.
+    pub fn matches_version(&self, encoded: &[u8]) -> bool {
+        encoded_version_matches(encoded, &self.version())
+    }
+
     /// Merge another replica's changes. Idempotent — Loro's version vectors
     /// discard anything already seen, so re-importing is harmless.
     ///
@@ -5378,3 +5384,7 @@ mod read_only_tests;
 
 #[cfg(test)]
 mod stable_position_tests;
+
+fn encoded_version_matches(encoded: &[u8], expected: &loro::VersionVector) -> bool {
+    loro::VersionVector::decode(encoded).is_ok_and(|version| &version == expected)
+}

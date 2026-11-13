@@ -41,6 +41,64 @@ fn range(doc: &WorkspaceDoc, anchor: NodeId, a: usize, focus: NodeId, f: usize) 
 }
 
 #[test]
+fn equal_multi_peer_versions_with_different_map_order_resolve_the_same_selection() {
+    let (mut doc, scope, [a, _, _]) = document();
+    let mut peer = WorkspaceDoc::from_snapshot(&doc.export_snapshot().unwrap()).unwrap();
+    peer.insert_text(a, 0, "peer ").unwrap();
+    doc.import(&peer.export_all_updates().unwrap()).unwrap();
+    let version = doc.version();
+    let entries: Vec<_> = version.iter().map(|(&peer, &end)| (peer, end)).collect();
+    assert!(entries.len() >= 2);
+
+    // The pinned Loro encoding is a postcard map of u64 peers to i32 ends.
+    // Assemble the same map in both orders, rather than relying on randomized
+    // HashMap iteration to happen to produce different encodings in this test.
+    fn varint(bytes: &mut Vec<u8>, mut value: u64) {
+        while value >= 128 {
+            bytes.push((value as u8 & 127) | 128);
+            value >>= 7;
+        }
+        bytes.push(value as u8);
+    }
+    fn encoded(entries: impl Iterator<Item = (u64, i32)>, len: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        varint(&mut bytes, len as u64);
+        for (peer, end) in entries {
+            assert!(end >= 0);
+            varint(&mut bytes, peer);
+            varint(&mut bytes, (end as u64) << 1);
+        }
+        bytes
+    }
+    let forward = encoded(entries.iter().copied(), entries.len());
+    let reverse = encoded(entries.iter().rev().copied(), entries.len());
+    assert_ne!(forward, reverse);
+    let alternate = if forward != version.encode() {
+        forward
+    } else {
+        reverse
+    };
+    assert_ne!(alternate, version.encode());
+    assert!(doc.matches_version(&alternate));
+    let (mut body, engine) = prepared(&doc);
+    body.synced_version = Some(alternate);
+    let projection = BodyIndex::new(scope, &body)
+        .resolve(scope, &doc, &body, &range(&doc, a, 0, a, 5))
+        .expect("equal causal state is ready regardless of map encoding order");
+    assert!(
+        geometry(scope, &body, &engine.pills, &projection, 0..3, 0., 300.)
+            .caret
+            .is_some()
+    );
+    body.synced_version = Some(vec![255]);
+    assert!(
+        BodyIndex::new(scope, &body)
+            .resolve(scope, &doc, &body, &range(&doc, a, 0, a, 5))
+            .is_none()
+    );
+}
+
+#[test]
 fn reversed_unicode_multiline_selection_uses_cached_geometry_and_preserves_local_editing() {
     let (mut doc, scope, [a, _, c]) = document();
     doc.enable_undo();
