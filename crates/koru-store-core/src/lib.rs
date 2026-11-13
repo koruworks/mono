@@ -113,6 +113,7 @@ pub use root_catalog::{
     Placement, ProfileCatalogUnit, PurgeRecord, RestoreRecord, Staged, WorkspaceCatalogUnit,
 };
 pub use service::{TransportModeChoice, mint_peer_id};
+pub mod local_read_publication;
 pub mod sync_digest;
 pub use service::{
     Backend, Committed, DictionaryCommitted, IdentityChange, IdentityCommitted, ProvisionedReplica,

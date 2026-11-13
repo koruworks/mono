@@ -50,6 +50,7 @@ mod admission;
 mod adoption;
 mod creation;
 mod profile_removal;
+mod read_publication;
 mod root_catalog;
 pub use root_catalog::inspection::{
     RootCatalogInventoryReport, inspect_file as inspect_root_catalog_file,
@@ -232,6 +233,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
 
 pub struct SqliteCatalog {
     connection: Connection,
+    read_incarnation: u64,
 }
 
 impl SqliteCatalog {
@@ -273,7 +275,10 @@ impl SqliteCatalog {
             MIGRATIONS,
             root_catalog::FROM,
         )?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            read_incarnation: read_publication::next_incarnation(),
+        })
     }
 
     fn from_connection(mut connection: Connection) -> Result<Self> {
@@ -295,7 +300,10 @@ impl SqliteCatalog {
             admission::MIGRATIONS,
             CATALOG_SCHEMA_VERSION,
         )?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            read_incarnation: read_publication::next_incarnation(),
+        })
     }
 
     pub fn schema_version(&self) -> Result<i64> {
