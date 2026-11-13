@@ -11,7 +11,7 @@ fn a_higher_modal_keeps_pointer_and_paste_ownership() {
     view.updates_modal = true;
     assert!(!view.sharing_is_top());
     assert!(!view.sharing_mouse_down(10.0, 10.0));
-    assert!(!view.sharing_mouse_move(10.0));
+    assert!(!view.sharing_mouse_move(10.0, 10.0));
     assert!(!view.sharing_mouse_up());
     assert!(!view.sharing_double_click(10.0, 10.0));
     assert!(!view.sharing_paste_text("hidden input"));

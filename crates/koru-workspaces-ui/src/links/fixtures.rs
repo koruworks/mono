@@ -41,6 +41,30 @@ impl WorkspaceLinks {
 }
 
 impl WorkspaceFixture {
+    /// A typed inbox projection for host layout/state tests, never bearer proof.
+    pub fn settle_invitation(
+        &self,
+        result: koru_store_core::Result<crate::invitations::Phase>,
+        cloud_enabled: Option<bool>,
+    ) {
+        let command = self
+            .orders
+            .try_iter()
+            .find_map(|command| match command {
+                Command::Invitation(command) => Some(command),
+                _ => None,
+            })
+            .expect("an invitation command");
+        assert!(publish_answer(
+            &self.answers,
+            &*self.wake,
+            Answer::Invitation(crate::invitations::fixture_reply(
+                command,
+                result,
+                cloud_enabled
+            ))
+        ));
+    }
     /// Feed the real first-share inbox without a Store or network.
     pub fn settle_sharing(
         &self,

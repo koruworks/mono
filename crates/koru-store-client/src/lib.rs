@@ -76,10 +76,12 @@ pub use koru_store_wire::{
     WorkspaceCreationContext,
 };
 pub use koru_store_wire::{
-    CommitInvitation, InvitationMode, PrepareInvitation, PreparedInvitation, WorkspaceInvitation,
+    CommitInvitation, InvitationMode, InvitationRedeemer, PrepareInvitation, PreparedInvitation,
+    WorkspaceInvitation,
 };
 pub use koru_store_wire::{
-    MemberRole, ShareWorkspace, SharedStanding, SharingEligibility, WorkspaceMember, WorkspaceSharing,
+    MemberRole, ShareWorkspace, SharedStanding, SharingEligibility, WorkspaceMember,
+    WorkspaceSharing,
 };
 pub use sync::{Ack, Connection, Event};
 

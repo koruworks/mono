@@ -11,6 +11,7 @@ use koru_ui::text_input::{InputStyle, TextInput};
 use koru_workspaces_ui::sharing::ShareDraft;
 use winit::keyboard::NamedKey;
 
+mod invitations;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +36,12 @@ pub(super) struct SharePanel {
     focus: Focus,
     cache: TextCache,
     frame: Option<Frame>,
+    pub(super) inviting: bool,
+    invite_focus: &'static str,
+    invite_copied: bool,
+    invite_scroll: f32,
+    invite_retained: usize,
+    invite_scroll_grab: Option<f32>,
 }
 
 fn words(key: Words) -> &'static str {
@@ -145,6 +152,12 @@ impl SharePanel {
             focus: Focus::Close,
             cache: TextCache::default(),
             frame: None,
+            inviting: false,
+            invite_focus: "invite-back",
+            invite_copied: false,
+            invite_scroll: 0.,
+            invite_retained: 0,
+            invite_scroll_grab: None,
         }
     }
 
@@ -153,7 +166,9 @@ impl SharePanel {
     }
 
     fn primary(draft: &ShareDraft) -> Words {
-        if draft.busy {
+        if invitations::may_invite(draft) {
+            Words::InvitePeople
+        } else if draft.busy {
             Words::SharingWorking
         } else if draft.attempt.is_some() {
             Words::SharingResume
@@ -250,7 +265,8 @@ impl SharePanel {
                         || draft
                             .status
                             .as_ref()
-                            .is_some_and(|status| status.shared && status.complete),
+                            .is_some_and(|status| status.shared && status.complete)
+                            && !invitations::may_invite(draft),
                 )),
         )
     }
@@ -481,6 +497,9 @@ impl MainView {
         self.workspace_share.is_some() && self.blockers() == Blockers::Prompt(PromptKind::Rename)
     }
     pub(super) fn sharing_input_rect(&self) -> Option<Rect> {
+        if self.workspace_share.as_ref()?.inviting {
+            return None;
+        }
         self.workspace_share
             .as_ref()?
             .frame
@@ -522,6 +541,13 @@ impl MainView {
         if !self.sharing_is_top() {
             return None;
         }
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|panel| panel.inviting)
+        {
+            return self.invitation_semantics(cx);
+        }
         use koru_workspace_host::accessibility::{ControlPart, SemanticNode};
         let panel = self.workspace_share.as_ref()?;
         let draft = self.workspace_controller.borrow().sharing.active()?.clone();
@@ -543,7 +569,7 @@ impl MainView {
                                     && (draft.busy
                                         || draft.status.as_ref().is_some_and(|status| {
                                             status.shared && status.complete
-                                        })),
+                                        }) && !invitations::may_invite(&draft)),
                             ),
                     );
                 }
@@ -600,6 +626,9 @@ impl MainView {
             return None;
         }
         let panel = self.workspace_share.as_ref()?;
+        if panel.inviting {
+            return self.invitation_focus(cx);
+        }
         Some(cx.instance(
             SURFACE,
             panel.instance,
@@ -613,6 +642,10 @@ impl MainView {
 
     pub(super) fn revise_sharing(&self, rev: &mut koru_workspace_host::accessibility::Revision) {
         if let Some(panel) = &self.workspace_share {
+            if panel.inviting {
+                self.revise_invitation(rev);
+                return;
+            }
             rev.u64(panel.instance)
                 .u64(panel.focus as u64)
                 .str(&panel.input.value())
@@ -642,6 +675,13 @@ impl MainView {
         use koru_workspace_host::accessibility::ControlPart;
         if !self.sharing_is_target(target) {
             return false;
+        }
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|panel| panel.inviting)
+        {
+            return self.invitation_accessibility_action(target, action);
         }
         let focus = if target.part == ControlPart::new("close") {
             Focus::Close
@@ -683,6 +723,12 @@ impl MainView {
                         .as_ref()
                         .is_some_and(|status| status.shared && status.complete)
                 })
+            && !self
+                .workspace_controller
+                .borrow()
+                .sharing
+                .active()
+                .is_some_and(invitations::may_invite)
         {
             return false;
         }
@@ -715,7 +761,7 @@ impl MainView {
             && self
                 .workspace_share
                 .as_ref()
-                .is_some_and(|panel| panel.focus == Focus::Name)
+                .is_some_and(|panel| !panel.inviting && panel.focus == Focus::Name)
             && self
                 .workspace_controller
                 .borrow()
@@ -724,7 +770,7 @@ impl MainView {
                 .is_some_and(|draft| !draft.busy && SharePanel::needs_name(draft))
     }
 
-    pub(super) fn sharing_mouse_move(&mut self, x: f32) -> bool {
+    pub(super) fn sharing_mouse_move(&mut self, x: f32, y: f32) -> bool {
         if !self.sharing_is_top() {
             return false;
         }
@@ -732,6 +778,16 @@ impl MainView {
         let Some(panel) = self.workspace_share.as_mut() else {
             return false;
         };
+        if panel.inviting {
+            if let Some(grab) = panel.invite_scroll_grab
+                && let Some(offset) = panel.frame.as_ref().and_then(|frame| {
+                    frame.drag_offset(el::Key::surface(SURFACE, "invite-scroll"), y, grab)
+                })
+            {
+                panel.invite_scroll = offset;
+            }
+            return true;
+        }
         if accepts_text
             && let Some(rect) = panel.frame.as_ref().and_then(|frame| frame.rect_of(INPUT))
         {
@@ -748,6 +804,7 @@ impl MainView {
             return false;
         };
         panel.input.release();
+        panel.invite_scroll_grab = None;
         true
     }
 
@@ -768,18 +825,62 @@ impl MainView {
     }
 
     pub(super) fn draw_workspace_sharing(&mut self, canvas: &mut Scene, root: Affine) {
+        self.refresh_invitation_context();
         let draft = self.workspace_controller.borrow().sharing.active().cloned();
+        let invite = self
+            .workspace_controller
+            .borrow()
+            .invitations
+            .active()
+            .cloned();
+        let retained = self
+            .workspace_controller
+            .borrow()
+            .invitations
+            .retained_count();
         if let (Some(panel), Some(draft)) = (self.workspace_share.as_mut(), draft) {
-            panel.draw(canvas, root, &mut self.engine, self.viewport, &draft);
+            if panel.inviting {
+                panel.invite_retained = retained;
+                if let Some(invite) = invite {
+                    panel.draw_invitation(
+                        canvas,
+                        root,
+                        &mut self.engine,
+                        self.viewport,
+                        &invite,
+                        &draft,
+                    );
+                }
+            } else {
+                panel.draw(canvas, root, &mut self.engine, self.viewport, &draft);
+            }
         }
     }
 
     pub(super) fn close_workspace_sharing(&mut self) {
         self.workspace_share = None;
         self.workspace_controller.borrow_mut().sharing.close();
+        self.workspace_controller.borrow_mut().invitations.close();
     }
 
     fn share_primary(&mut self) {
+        if self
+            .workspace_controller
+            .borrow()
+            .sharing
+            .active()
+            .is_some_and(invitations::may_invite)
+        {
+            self.workspace_controller.borrow_mut().open_invitation();
+            if let Some(panel) = self.workspace_share.as_mut() {
+                panel.inviting = true;
+                panel.invite_focus = "invite-back";
+                panel.invite_scroll = 0.;
+                panel.invite_copied = false;
+            }
+            self.arm_workspaces_poll();
+            return;
+        }
         let Some(panel) = &self.workspace_share else {
             return;
         };
@@ -804,6 +905,14 @@ impl MainView {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
+        if self
+            .workspace_share
+            .as_ref()
+            .is_some_and(|panel| panel.inviting)
+        {
+            self.invitation_key(key, mods);
+            return true;
+        }
         let Some(panel) = self.workspace_share.as_mut() else {
             return false;
         };
@@ -852,6 +961,24 @@ impl MainView {
             return false;
         };
         let hit = panel.frame.as_ref().and_then(|frame| frame.hit_at(x, y));
+        if panel.inviting {
+            if let Some(hit) = hit
+                && hit.part == "invite-scroll"
+            {
+                if let Some(bar) = panel
+                    .frame
+                    .as_ref()
+                    .and_then(|frame| frame.scrollbar(el::Key::surface(SURFACE, "invite-scroll")))
+                {
+                    let grab = bar.grab_at(x, y);
+                    panel.invite_scroll_grab = Some(grab);
+                    panel.invite_scroll = bar.scroll_for_pointer(y, grab);
+                }
+            } else if let Some(hit) = hit {
+                self.invitation_action(hit.part);
+            }
+            return true;
+        }
         match hit.map(|key| key.part) {
             Some("close") => self.close_workspace_sharing(),
             Some("accept") => {

@@ -130,7 +130,8 @@ pub use koru_store_client::{
     shared_workspace_unsupported,
 };
 pub use koru_store_client::{
-    CommitInvitation, InvitationMode, PrepareInvitation, PreparedInvitation, WorkspaceInvitation,
+    CommitInvitation, InvitationMode, InvitationRedeemer, PrepareInvitation, PreparedInvitation,
+    WorkspaceInvitation,
 };
 pub use koru_store_client::{
     LocalPendingAuthV1, LocalPendingBranchId, LocalPendingBranchState, LocalPendingHoldReason,

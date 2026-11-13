@@ -11467,6 +11467,13 @@ impl View for MainView {
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
         if self.sharing_is_top() {
+            if self
+                .workspace_share
+                .as_ref()
+                .is_some_and(|panel| panel.inviting)
+            {
+                self.invitation_scroll(delta);
+            }
             return;
         }
         if let Some(preview) = self.file_preview.as_mut() {
@@ -18036,7 +18043,7 @@ impl MainView {
         if let Some(dialog) = self.snapshot_prompt.as_mut() {
             return dialog.mouse_move(&mut self.engine, self.viewport, x);
         }
-        if self.sharing_mouse_move(x) {
+        if self.sharing_mouse_move(x, y) {
             return true;
         }
         if let Some(dialog) = self.link_device.as_mut() {
