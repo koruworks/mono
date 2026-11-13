@@ -121,6 +121,7 @@ struct JoinNode {
     gateway: Link,
     pump: tokio::task::JoinHandle<()>,
     listener: crate::daemon::invitations::Listener,
+    completion: crate::daemon::invitations::join::CompletionObserver,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -140,6 +141,12 @@ async fn join_native_ready_and_promoted_resume_offline_without_resigning_or_new_
 #[ignore = "explicit disposable native staged-name/journal-failure exact retry gate"]
 async fn join_native_staged_name_journal_failure_reuses_the_committed_fact() {
     join_native_recovery_cases(&["name_journal"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable native captured label/existing-only GET gate"]
+async fn join_native_captured_labels_read_ready_and_promoted_without_application_writes() {
+    join_native_recovery_cases(&["collision", "complete"]).await;
 }
 
 async fn join_native_recovery_cases(boundaries: &[&'static str]) {
@@ -246,21 +253,9 @@ async fn join_native_recovery_cases(boundaries: &[&'static str]) {
             )
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(60), async {
-            loop {
-                match joins.status(bf.profile, operation).await.unwrap().state {
-                    WorkspaceJoinState::Pending { .. } => {
-                        tokio::time::sleep(Duration::from_millis(10)).await
-                    }
-                    WorkspaceJoinState::RetryLocal { .. } => break,
-                    other => {
-                        panic!("expected retained publication failure at {boundary}: {other:?}")
-                    }
-                }
-            }
-        })
-        .await
-        .unwrap();
+        // Observe the actual owned Work drop, not the label-producing GET.
+        // This leaves the first eligible stage read below genuinely cold.
+        eventually(|| !b.completion.is_active(bf.profile, operation)).await;
         let retained = bf
             .state
             .store
@@ -273,6 +268,232 @@ async fn join_native_recovery_cases(boundaries: &[&'static str]) {
             "complete" | "superseded" => matches!(retained.phase, Phase::Promoted { .. }),
             _ => matches!(retained.phase, Phase::Ready { .. }),
         });
+        if boundary != "name_journal" {
+            use std::collections::BTreeMap;
+            fn files(
+                directory: &std::path::Path,
+            ) -> BTreeMap<std::path::PathBuf, Option<[u8; 32]>> {
+                let mut result = BTreeMap::new();
+                for item in std::fs::read_dir(directory).unwrap() {
+                    let path = item.unwrap().path();
+                    if path.is_dir() {
+                        result.insert(path.clone(), None);
+                        result.extend(files(&path));
+                    } else {
+                        result.insert(
+                            path.clone(),
+                            Some(*blake3::hash(&std::fs::read(path).unwrap()).as_bytes()),
+                        );
+                    }
+                }
+                result
+            }
+            fn application_unchanged(
+                before: &BTreeMap<std::path::PathBuf, Option<[u8; 32]>>,
+                after: BTreeMap<std::path::PathBuf, Option<[u8; 32]>>,
+                stage_shm: &std::path::Path,
+            ) {
+                // Exact SQLite auxiliary creation is coordination, not an
+                // application mutation. Never ignore arbitrary suffixes/paths.
+                let stage_wal = stage_shm.with_file_name("workspace.db-wal");
+                let mut normalized = after.clone();
+                for (path, value) in &after {
+                    if !before.contains_key(path) && (path == stage_shm || *path == stage_wal) {
+                        assert!(value.is_some(), "SQLite auxiliary is not a file");
+                        let bytes = std::fs::read(path).unwrap();
+                        eprintln!(
+                            "SQLite readonly auxiliary created: {} bytes={} b3={}",
+                            path.display(),
+                            bytes.len(),
+                            blake3::hash(&bytes).to_hex()
+                        );
+                        if *path == stage_wal {
+                            assert!(
+                                bytes.is_empty(),
+                                "new read-coordination WAL has frames/data"
+                            );
+                        }
+                        normalized.remove(path);
+                    }
+                }
+                assert_eq!(
+                    before.keys().collect::<Vec<_>>(),
+                    normalized.keys().collect::<Vec<_>>(),
+                    "cold label read changed the directory/file set"
+                );
+                for (path, expected) in before {
+                    if path == stage_shm {
+                        assert!(
+                            expected.is_some() && after.get(path).is_some_and(Option::is_some),
+                            "SHM coordination must not replace a directory"
+                        );
+                        if after.get(path) != Some(expected) {
+                            eprintln!("Exact receipted stage SHM read coordination changed");
+                        }
+                    } else {
+                        assert_eq!(
+                            after.get(path),
+                            Some(expected),
+                            "application bytes changed: {}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+            let expected_name = af
+                .state
+                .store
+                .lock()
+                .unwrap()
+                .read_shared_governance(
+                    af.workspace,
+                    af.state.collaboration_authority().unwrap().as_ref(),
+                )
+                .unwrap()
+                .1
+                .appearance
+                .name;
+            let expected_receipt = koru_store_core::adoption::AllocationReceipt::for_job(&retained)
+                .unwrap()
+                .canonical()
+                .unwrap();
+            let canonical_receipt = target.join("adoption-owner.v1");
+            let receipt_path =
+                if std::fs::read(&canonical_receipt).ok().as_ref() == Some(&expected_receipt) {
+                    canonical_receipt
+                } else {
+                    std::fs::read_dir(root_b.path().join("workspaces/.adoption"))
+                        .unwrap()
+                        .map(|item| item.unwrap().path().join("adoption-owner.v1"))
+                        .find(|path| std::fs::read(path).ok().as_ref() == Some(&expected_receipt))
+                        .unwrap()
+                };
+            let stage_shm = receipt_path.parent().unwrap().join("workspace.db-shm");
+            // Work completion above has dropped the actual owned stage. No
+            // status/list call has opened it before this first-read baseline.
+            let before = files(root_b.path());
+            let status = joins.status(bf.profile, operation).await.unwrap();
+            assert!(matches!(
+                status.state,
+                WorkspaceJoinState::RetryLocal { .. }
+            ));
+            assert_eq!(
+                status.captured_workspace_name.as_deref(),
+                Some(expected_name.as_str())
+            );
+            let after_first = files(root_b.path());
+            application_unchanged(&before, after_first.clone(), &stage_shm);
+            // A second independent read reopens the existing stage, rather
+            // than relying on a cached projection or a warm connection.
+            let before = after_first;
+            let listed = joins
+                .list(bf.profile, koru_store_wire::WorkspaceJoinQuery::default())
+                .await
+                .unwrap();
+            assert_eq!(
+                listed
+                    .joins
+                    .iter()
+                    .find(|item| item.operation == operation)
+                    .unwrap()
+                    .captured_workspace_name,
+                Some(expected_name)
+            );
+            assert!(joins.status(ProfileId::new(), operation).await.is_err());
+            application_unchanged(&before, files(root_b.path()), &stage_shm);
+            assert_eq!(
+                bf.state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .adoption_job(bf.profile, operation)
+                    .unwrap()
+                    .as_ref(),
+                Some(&retained)
+            );
+
+            // A changed allocation/job cannot turn the old path into a label.
+            use koru_store_core::Backend;
+            let backend = SqliteBackend::new(root_b.path());
+            for change in 0..3 {
+                let mut wrong = retained.clone();
+                match change {
+                    0 => wrong.intent.id = koru_store_core::ids::WorkspaceAdoptionId::new(),
+                    1 => match &mut wrong.phase {
+                        Phase::Ready { allocation, .. } | Phase::Promoted { allocation, .. } => {
+                            allocation.0[0] ^= 1
+                        }
+                        _ => unreachable!(),
+                    },
+                    _ => wrong.intent.actor.profile = ProfileId::new(),
+                }
+                let result = backend
+                    .prepare_adoption_display(&wrong)
+                    .ok()
+                    .flatten()
+                    .and_then(|read| read().ok());
+                assert!(
+                    result.is_none(),
+                    "wrong job/nonce/Profile read a captured label"
+                );
+            }
+            application_unchanged(&before, files(root_b.path()), &stage_shm);
+            let mut damaged = expected_receipt.clone();
+            damaged[0] ^= 1;
+            std::fs::write(&receipt_path, &damaged).unwrap();
+            let tampered = files(root_b.path());
+            assert!(
+                joins
+                    .status(bf.profile, operation)
+                    .await
+                    .unwrap()
+                    .captured_workspace_name
+                    .is_none()
+            );
+            assert_eq!(
+                files(root_b.path()),
+                tampered,
+                "wrong-receipt GET attempted a repair"
+            );
+            std::fs::write(&receipt_path, &expected_receipt).unwrap();
+            application_unchanged(&before, files(root_b.path()), &stage_shm);
+            let mut stale = retained.clone();
+            stale.revision += 1;
+            let mut published = false;
+            assert!(
+                bf.state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .publish_adoption_display(&stale, &mut || {
+                        published = true;
+                        Ok(())
+                    })
+                    .is_err()
+            );
+            assert!(
+                !published,
+                "changed job revision published a captured label"
+            );
+            bf.bind(&[]).await;
+            assert!(
+                bf.state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .publish_adoption_display(&retained, &mut || {
+                        published = true;
+                        Ok(())
+                    })
+                    .is_err()
+            );
+            assert!(
+                !published,
+                "withdrawn original binding published a captured label"
+            );
+            bf.bind(&[bf.profile]).await;
+            application_unchanged(&before, files(root_b.path()), &stage_shm);
+        }
         if boundary == "name_journal" {
             use koru_store_core::ports::WorkspaceRepo;
             let name = retained.member_name.as_ref().unwrap();
@@ -782,7 +1003,7 @@ impl JoinNode {
         .unwrap();
         let fixture = Fixture::with_store_endpoint(store, *endpoint.endpoint_id().as_bytes()).await;
         assert!(fixture.state.set_collaborator_port(Arc::new(port)));
-        crate::daemon::invitations::install(
+        let completion = crate::daemon::invitations::install_observed(
             &fixture.state,
             fixture.client.clone(),
             fixture.local.clone(),
@@ -798,6 +1019,7 @@ impl JoinNode {
             gateway,
             pump,
             listener,
+            completion,
         }
     }
     async fn stop(self) {

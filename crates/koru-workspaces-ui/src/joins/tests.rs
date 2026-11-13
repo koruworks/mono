@@ -13,6 +13,7 @@ fn saved(profile: ProfileId) -> WorkspaceJoinStatus {
         target_workspace: code.workspace(),
         invitation_instance: code.instance(),
         may_resume_locally: false,
+        captured_workspace_name: None,
         state: koru_api_client::WorkspaceJoinState::NeedsCode {
             step: koru_api_client::WorkspaceJoinStep::Bootstrap,
             progress: Default::default(),

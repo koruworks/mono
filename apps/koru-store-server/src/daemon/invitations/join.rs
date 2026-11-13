@@ -5,6 +5,8 @@
 mod connection;
 mod host;
 mod transfer;
+#[cfg(test)]
+pub(in crate::daemon) use host::CompletionObserver;
 pub(super) use host::{Queue, Work, execute};
 
 pub(in crate::daemon) use crate::daemon::foreign_governance::require_internal_foreign_governance;

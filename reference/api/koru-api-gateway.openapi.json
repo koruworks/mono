@@ -19719,6 +19719,11 @@
       "WorkspaceJoinStatus": {
         "additionalProperties": false,
         "properties": {
+          "captured_workspace_name": {
+            "description": "Display-only name from the exact owned staged governance cut. Not the\noriginal preview label, a published Workspace, or continuing authority.",
+            "nullable": true,
+            "type": "string"
+          },
           "expected_profile": {
             "$ref": "#/components/schemas/ProfileId"
           },

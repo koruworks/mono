@@ -224,6 +224,15 @@ pub trait Backend {
     type Workspace: WorkspaceRepo + DocumentIndex;
     type Blobs: BlobStore;
 
+    /// Detached existing-only captured label read. No allocation lease,
+    /// directory creation, migration, or operation progress on a scoped GET.
+    fn prepare_adoption_display(
+        &self,
+        _job: &crate::adoption::Job,
+    ) -> Result<Option<crate::bootstrap::PreparedAdoptionDisplay>> {
+        Ok(None)
+    }
+
     /// Allocate/reopen only the exact receipt-owned temporary repository.
     /// Default refusal never falls back to create/open of the canonical ID.
     fn allocate_adoption(

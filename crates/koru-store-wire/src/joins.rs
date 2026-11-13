@@ -169,6 +169,10 @@ pub struct WorkspaceJoinStatus {
     /// Read-only durable job eligibility, never an authorization capability.
     #[serde(default)]
     pub may_resume_locally: bool,
+    /// Display-only name from the exact owned staged governance cut. Not the
+    /// original preview label, a published Workspace, or continuing authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_workspace_name: Option<String>,
     pub state: WorkspaceJoinState,
 }
 
