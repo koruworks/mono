@@ -461,7 +461,7 @@ impl OutcomeProbe {
 /// never supply either; absence refuses.
 pub struct Host {
     pub evidence: std::sync::Arc<dyn CurrentEvidence>,
-    pub custodian: Actor,
+    pub custodian: std::sync::Arc<dyn crate::shared_local::LocalMember>,
 }
 
 /// Exact Request fields for one signed definition: policy reference, full

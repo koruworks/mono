@@ -335,6 +335,20 @@ impl LocalAuthority {
         self.load()?.inputs?.identity
     }
 
+    /// Exact published origin binding for the placement the Store read. No
+    /// caller-selected actor and no Store, bridge or network work here.
+    pub fn member_reference(&self, placement: ProfileId) -> Result<BindingReference> {
+        let inputs = self.live().ok_or_else(refused)?;
+        let published = inputs.bindings.get(&placement).ok_or_else(refused)?;
+        let actor = Actor {
+            profile: placement,
+            device: inputs.identity.ok_or_else(refused)?.device,
+            binding: published.evidence,
+        };
+        inputs.bound(&actor).ok_or_else(refused)?;
+        Ok(published.reference.clone())
+    }
+
     /// A new control session: everything admitted under the last one drains,
     /// and nothing is admitted until this session's snapshot and identity.
     pub fn begin(&self, session: ControlSessionId) {
@@ -770,6 +784,17 @@ impl LocalAuthority {
     }
 }
 
+impl koru_store_core::shared_local::LocalMember for LocalAuthority {
+    fn acting(&self, _: WorkspaceId, placement: ProfileId) -> Result<Actor> {
+        let reference = self.member_reference(placement)?;
+        Ok(Actor {
+            profile: placement,
+            device: reference.actor().device,
+            binding: reference.id()?,
+        })
+    }
+}
+
 impl TrustedBindings for LocalAuthority {
     /// This device's own key, only for an actor the published list binds:
     /// that Profile, that evidence id, this device ([`Inputs::bound`]). Not
@@ -991,6 +1016,10 @@ pub(crate) fn install(state: &Arc<AppState>) -> Option<Arc<LocalAuthority>> {
         tracing::warn!(
             "local authority: a collaboration authority was already installed; no local fence"
         );
+        return None;
+    }
+    if !state.set_local_member(local.clone()) {
+        tracing::warn!("local authority: the local member seam could not be installed");
         return None;
     }
     tokio::spawn(refresh(Arc::clone(state), Arc::clone(&local)));

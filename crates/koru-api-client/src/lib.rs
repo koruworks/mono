@@ -122,6 +122,9 @@ pub use koru_store_client::{
     WorkspaceAppearance, WorkspaceAuthority, WorkspaceAuthorityState, WorkspaceAvailabilityIssue,
     WorkspaceCreationContext,
 };
+pub use koru_store_client::{
+    MemberRole, ShareWorkspace, SharingEligibility, WorkspaceMember, WorkspaceSharing,
+};
 pub use koru_store_client::{debug, store_session_debug, sync, sync_debug};
 
 #[derive(Clone)]

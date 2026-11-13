@@ -236,6 +236,22 @@ fn connection_ids_are_unique() {
 }
 
 #[test]
+fn initial_join_frames_precede_broadcast_and_failed_enqueue_leaves_no_member() {
+    let rooms = Rooms::new();
+    let room = Room::Manifest(WorkspaceId::new());
+    let who = rooms.next_connection();
+    let (sender, mut receiver) = channel();
+    assert!(rooms.join_with_frames(room.clone(), who, sender.clone(), vec![vec![1], vec![2]]));
+    rooms.broadcast(&room, ConnectionId(u64::MAX), vec![3]);
+    assert_eq!(receiver.try_recv().unwrap(), vec![1]);
+    assert_eq!(receiver.try_recv().unwrap(), vec![2]);
+    assert_eq!(receiver.try_recv().unwrap(), vec![3]);
+    drop(receiver);
+    assert!(!rooms.join_with_frames(room.clone(), who, sender, vec![vec![4]]));
+    assert_eq!(rooms.subscribers(&room), 0);
+}
+
+#[test]
 fn force_disconnect_counts_each_socket_once_and_closes_it() {
     let rooms = Rooms::new();
     let who = rooms.next_connection();

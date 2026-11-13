@@ -1257,6 +1257,28 @@ impl Client {
         self.get("/v1/workspaces")
     }
 
+    pub fn sharing_status(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<koru_store_wire::WorkspaceSharing> {
+        self.get(&format!(
+            "/v1/workspaces/{}/sharing",
+            workspace.to_storage()
+        ))
+    }
+
+    /// Retain the complete attempt through uncertain responses.
+    pub fn share_workspace(
+        &self,
+        workspace: WorkspaceId,
+        attempt: &koru_store_wire::ShareWorkspace,
+    ) -> Result<koru_store_wire::WorkspaceSharing> {
+        self.post(
+            &format!("/v1/workspaces/{}/sharing", workspace.to_storage()),
+            attempt,
+        )
+    }
+
     /// Document and byte totals for a profile's complete workspace table.
     pub fn workspace_usage(&self, profile: ProfileId) -> Result<Vec<WorkspaceUsage>> {
         self.get(&format!(

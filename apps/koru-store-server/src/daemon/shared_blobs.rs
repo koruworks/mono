@@ -200,7 +200,22 @@ pub(super) fn run(state: &koru_store_api::AppState, command: Command) -> Result<
             Reply::Source(store.capture_sealed_content(&basis, resource, authority.as_ref())?)
         }
         Command::Activate(prepared) => {
-            Reply::Activated(store.commit_sealed_activation(&prepared, authority.as_ref())?)
+            let workspace = prepared.workspace();
+            let was_shared = store.has_shared_authority(workspace)?;
+            let receipt = store.commit_sealed_activation(&prepared, authority.as_ref())?;
+            if !was_shared {
+                // No content or authority statement is relayed. Every prior
+                // subscriber must rejoin against the Store's current member
+                // checks, including windows holding only a foreign document.
+                let mut rooms = vec![koru_store_api::rooms::Room::Manifest(workspace)];
+                for document in state.rooms.documents() {
+                    if store.locate(document).ok().flatten() == Some(workspace) {
+                        rooms.push(koru_store_api::rooms::Room::Document(document));
+                    }
+                }
+                suggest_rejoin(state, &rooms);
+            }
+            Reply::Activated(receipt)
         }
         Command::PrepareRead {
             target,
@@ -221,6 +236,26 @@ pub(super) fn run(state: &koru_store_api::AppState, command: Command) -> Result<
         }
         Command::Stage { .. } => unreachable!(),
     })
+}
+
+fn suggest_rejoin(state: &koru_store_api::AppState, rooms: &[koru_store_api::rooms::Room]) {
+    use loro_protocol::{
+        encoding,
+        protocol::{CrdtType, ProtocolMessage, RoomErrorCode},
+    };
+    for room in rooms {
+        let notice = ProtocolMessage::RoomError {
+            crdt: CrdtType::Loro,
+            room_id: room.to_id(),
+            code: RoomErrorCode::RejoinSuggested,
+            message: "workspace sharing changed; rejoin to refresh".into(),
+        };
+        if let Ok(frame) = encoding::encode(&notice) {
+            state
+                .rooms
+                .broadcast(room, koru_store_api::rooms::ConnectionId(u64::MAX), frame);
+        }
+    }
 }
 
 impl StoreWorkerClient {

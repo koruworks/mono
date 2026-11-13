@@ -1284,6 +1284,139 @@ fn unsigned(f: &SignedFact) -> FactBody {
     f.body.clone()
 }
 
+#[test]
+fn unsigned_trial_does_not_publish_a_fact_in_any_supported_format() {
+    for x in Fx::every() {
+        let unit = x.create(7);
+        // Loro can choose another snapshot encoding without changing its
+        // history. Check the semantic position and every authority map.
+        let state = |unit: &Governance| {
+            (
+                unit.version(),
+                unit.frontiers(),
+                unit.facts().unwrap(),
+                unit.references().unwrap(),
+                unit.genesis().unwrap(),
+            )
+        };
+        let before = state(&unit);
+        let fact = x.fact(
+            1,
+            Generation::Initial,
+            &[],
+            Action::SetAppearance(Appearance {
+                name: "Trial".into(),
+                icon: None,
+                color: None,
+            }),
+        );
+        unit.would_apply(&fact.body, None, &Evidence).unwrap();
+        assert_eq!(state(&unit), before);
+        assert!(!unit.facts().unwrap().contains_key(&fact.id().unwrap()));
+        let mut placeholder = fact.clone();
+        placeholder.signature = vec![0; 64];
+        assert!(unit.with_fact(&placeholder, &Evidence).is_err());
+        assert_eq!(state(&unit), before);
+        unit.verify(&Evidence).unwrap();
+    }
+}
+
+#[test]
+fn unsigned_trial_id_is_the_real_signed_facts_id_for_projection_ordering() {
+    for x in Fx::every() {
+        let unit = x.create(7);
+        let fact = x.fact(
+            1,
+            Generation::Initial,
+            &[],
+            Action::SetAppearance(Appearance {
+                name: "Candidate".into(),
+                icon: None,
+                color: None,
+            }),
+        );
+        let placeholder = SignedFact {
+            body: fact.body.clone(),
+            signature: vec![0; 64],
+        };
+        assert_eq!(placeholder.id().unwrap(), fact.id().unwrap());
+        unit.would_apply(&placeholder.body, None, &Evidence)
+            .unwrap();
+        let committed = unit.with_fact(&fact, &Evidence).unwrap();
+        let projection = committed.project(&Evidence).unwrap();
+        assert_eq!(
+            projection.outcomes.get(&placeholder.id().unwrap()),
+            Some(&Outcome::Applied)
+        );
+        assert_eq!(projection.appearance.name, "Candidate");
+    }
+}
+
+#[test]
+fn unsigned_trial_never_replaces_a_held_fact_by_its_unsigned_twin() {
+    for x in Fx::every() {
+        let unit = x.create(7);
+        let fact = x.fact(
+            1,
+            Generation::Initial,
+            &[],
+            Action::SetAppearance(Appearance {
+                name: "Held".into(),
+                icon: None,
+                color: None,
+            }),
+        );
+        let unit = unit.with_fact(&fact, &Evidence).unwrap();
+        let before = (unit.version(), unit.frontiers(), unit.facts().unwrap());
+        assert_eq!(
+            unit.would_apply(&fact.body, None, &Evidence)
+                .unwrap_err()
+                .code(),
+            Code::IdempotencyConflict
+        );
+        assert_eq!(
+            (unit.version(), unit.frontiers(), unit.facts().unwrap()),
+            before
+        );
+        assert_eq!(unit.facts().unwrap().get(&fact.id().unwrap()), Some(&fact));
+        unit.verify(&Evidence).unwrap();
+    }
+}
+
+#[test]
+fn unsigned_trial_cannot_make_a_forged_preexisting_fact_loadable() {
+    for x in Fx::every() {
+        let unit = x.create(7);
+        let fact = x.fact(
+            1,
+            Generation::Initial,
+            &[],
+            Action::SetAppearance(Appearance {
+                name: "Forged".into(),
+                icon: None,
+                color: None,
+            }),
+        );
+        unit.would_apply(&fact.body, None, &Evidence).unwrap();
+        let doc = raw(&unit);
+        let placeholder = SignedFact {
+            body: fact.body,
+            signature: vec![0; 64],
+        };
+        put_fact(&doc, &placeholder);
+        doc.commit();
+        assert!(
+            Governance::from_snapshot(
+                &doc.export(ExportMode::Snapshot).unwrap(),
+                &receipt(&x.g),
+                &Evidence
+            )
+            .is_err()
+        );
+        assert!(unit.facts().unwrap().is_empty());
+    }
+}
+
 /// The signer's question (`Governance::would_apply`) answers what the apply
 /// path would, without the signature: a pinned Grant and a fact the model
 /// applies pass; a Viewer's Grant, a Grant naming the Owner, a Grant without

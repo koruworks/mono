@@ -7949,6 +7949,20 @@
         "description": "A `type/subtype` media type, ASCII and lowercased, as the blob store\nrecords it. Not content: it prints in full.",
         "type": "string"
       },
+      "MemberRole": {
+        "description": "A member's role in a shared workspace, as the wire spells it.\n\n**Read leniently**: a role this build has not heard of reads as\n[`MemberRole::Unknown`] rather than failing the answer it is part of. The\nStore never states `Unknown`; a client treats it as read-only.",
+        "oneOf": [
+          {
+            "enum": [
+              "owner",
+              "admin",
+              "editor",
+              "viewer"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "Message": {
         "properties": {
           "chat_id": {
@@ -14633,6 +14647,45 @@
         },
         "type": "object"
       },
+      "ShareWorkspace": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_profile": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProfileId"
+              }
+            ],
+            "description": "Compare-only context, never authority. A workspace moved while this\nattempt was pending must not silently share as a different person."
+          },
+          "governance": {
+            "$ref": "#/components/schemas/DocumentId"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_profile",
+          "request_id",
+          "governance"
+        ],
+        "type": "object"
+      },
+      "SharingEligibility": {
+        "enum": [
+          "ready",
+          "shared",
+          "needs_name",
+          "pending_authority",
+          "creation_seal_missing",
+          "not_local_origin",
+          "unsupported_content",
+          "not_member",
+          "admission_recovery_required"
+        ],
+        "type": "string"
+      },
       "SnapshotRequest": {
         "properties": {
           "columns": {
@@ -18372,6 +18425,30 @@
         ],
         "type": "object"
       },
+      "WorkspaceMember": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "nullable": true,
+            "type": "string"
+          },
+          "display_name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/ProfileId"
+          },
+          "role": {
+            "$ref": "#/components/schemas/MemberRole"
+          }
+        },
+        "required": [
+          "profile",
+          "role"
+        ],
+        "type": "object"
+      },
       "WorkspaceMigration": {
         "description": "**A move's consequence, and the token that proves it was shown.**\n\nThe same contract as [`WorkspaceConfirmation`], for a different question.\nThe token is bound to this workspace *and this destination*: a person shown\n\"these four terminals will close, and Notes goes to Home\" has not accepted\nanything about a move to some other profile, and a dialog that could\nround-trip one token into a different destination would make the acceptance\nmeaningless.\n\n`from` is here because the dialog names both ends of the move, and reading\nit off the catalog separately would be a second chance to be out of date in\na different way than the operation is.",
         "properties": {
@@ -18628,6 +18705,78 @@
         "required": [
           "id",
           "display_name"
+        ],
+        "type": "object"
+      },
+      "WorkspaceSharing": {
+        "additionalProperties": false,
+        "properties": {
+          "complete": {
+            "description": "False after activation until the recoverable name and admission-fence\nsteps finish. Retry the same attempt; the genesis is already durable.",
+            "type": "boolean"
+          },
+          "eligibility": {
+            "$ref": "#/components/schemas/SharingEligibility"
+          },
+          "local_profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProfileId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "local_role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberRole"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "may_manage": {
+            "type": "boolean"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceMember"
+            },
+            "type": "array"
+          },
+          "pending_attempt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShareWorkspace"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "The current Owner's exact durable attempt, for an authorized management\nclient to resume explicitly. Reading this never changes the Store."
+          },
+          "shared": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "eligibility",
+          "shared",
+          "may_manage",
+          "complete",
+          "members"
         ],
         "type": "object"
       },
@@ -37459,6 +37608,124 @@
           }
         ],
         "summary": "Restore a soft-deleted workspace"
+      }
+    },
+    "/v1/workspaces/{id}/sharing": {
+      "get": {
+        "description": "typed eligibility, local role, completion state and members; an incomplete Owner operation supplies its exact pending attempt for an authorized management retry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceSharing"
+                }
+              }
+            },
+            "description": "typed eligibility, local role, completion state and members; an incomplete Owner operation supplies its exact pending attempt for an authorized management retry"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "read_documents"
+            ]
+          }
+        ],
+        "summary": "Read local sharing eligibility and current authorized members"
+      },
+      "post": {
+        "description": "completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies; also requires read_documents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareWorkspace"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceSharing"
+                }
+              }
+            },
+            "description": "completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies; also requires read_documents"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_workspaces"
+            ]
+          }
+        ],
+        "summary": "Share a creation-sealed workspace as its current local Owner"
       }
     },
     "/v1/workspaces/{id}/snapshot/{document}": {

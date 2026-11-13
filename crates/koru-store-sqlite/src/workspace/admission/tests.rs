@@ -16,6 +16,13 @@ use koru_store_core::{Locale, ProfileId, WorkspaceId};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
+struct FixedCustodian(Actor);
+impl koru_store_core::shared_local::LocalMember for FixedCustodian {
+    fn acting(&self, _: WorkspaceId, _: ProfileId) -> Result<Actor> {
+        Ok(self.0.clone())
+    }
+}
+
 /// A named in-memory workspace. With `memdb`, the rollback-locking memdb VFS
 /// instead of the shared cache, so a second connection's writer makes this
 /// one genuinely WAIT on its busy timeout (the shared cache fails at once).
@@ -348,7 +355,7 @@ fn fixture_on(invitations: bool, memdb: bool) -> Fixture {
         journal,
         host: Host {
             evidence: evidence.clone(),
-            custodian: actor(ProfileId::new(), 7),
+            custodian: Arc::new(FixedCustodian(actor(ProfileId::new(), 7))),
         },
         evidence,
         coordinator,

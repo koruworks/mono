@@ -87,7 +87,50 @@ fn workspace_of(request: &Request) -> Result<WorkspaceId> {
     }
 }
 
+/// Both projections must name the same live local Profile. Used again under
+/// the resource writer, without borrowing the Store or waiting on its worker.
+fn custodian_placement(
+    catalog: &impl Catalog,
+    workspace: WorkspaceId,
+    peer: u64,
+) -> Result<ProfileId> {
+    let row = catalog
+        .workspace(workspace)?
+        .ok_or_else(admission::refused)?;
+    let scope = catalog.local_user_scope()?;
+    let address = crate::root_catalog::CatalogUnitRef::Workspace { workspace };
+    let unit = super::root_move::effective_unit::<crate::root_catalog::WorkspaceCatalogUnit>(
+        address,
+        catalog.root_catalog_unit(scope, address)?.as_ref(),
+        catalog.root_catalog_overlay(scope, address)?.as_ref(),
+        peer,
+    )?
+    .ok_or_else(admission::refused)?;
+    if row.deleted_at.is_some()
+        || !unit.is_live()
+        || !unit.compatibility().writable()
+        || unit.placement().and_then(|placement| placement.profile) != Some(row.owner)
+        || catalog.profile_catalog_state(row.owner)? != Some(ProfileCatalogState::Active)
+        || !catalog
+            .profile(row.owner)?
+            .is_some_and(|profile| !profile.is_holder())
+    {
+        return Err(admission::refused());
+    }
+    Ok(row.owner)
+}
+
 impl<C: Catalog, B: Backend> Store<C, B> {
+    /// Current local custody from the host's existing local-member seam,
+    /// bound to the live, writable root and its catalog placement.
+    pub fn workspace_admission_custodian(
+        &self,
+        workspace: WorkspaceId,
+        host: &Host,
+    ) -> Result<Actor> {
+        let placement = custodian_placement(&self.catalog, workspace, self.peer_id)?;
+        host.custodian.acting(workspace, placement)
+    }
     fn invitation_governance(
         &mut self,
         workspace: WorkspaceId,
@@ -433,7 +476,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         {
             return Err(admission::refused());
         }
-        let custodian = &host.custodian;
+        let placement = custodian_placement(&self.catalog, workspace, self.peer_id)?;
+        let custodian = host.custodian.acting(workspace, placement)?;
         let evidence = host.evidence.as_ref();
         let signer = signed.map(|fact| &fact.body.actor);
         let now = evidence.now_ms()?;
@@ -499,7 +543,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let issuer = assessment.issued.issuer.clone();
         let mut actors = vec![
             (Standing::Claimant, claimant),
-            (Standing::Custodian, custodian),
+            (Standing::Custodian, &custodian),
         ];
         if let Plan::Admit { fact, .. } = &commit.plan {
             actors.push((Standing::Signer, &fact.body.actor));
@@ -518,6 +562,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 // a workspace deleted or moved to Trash meanwhile writes nothing.
                 &mut || {
                     super::collaboration::activation_lifecycle(catalog, workspace, peer)?;
+                    if custodian_placement(catalog, workspace, peer)? != placement
+                        || host.custodian.acting(workspace, placement)? != custodian
+                    {
+                        return Err(admission::refused());
+                    }
                     Ok(())
                 },
             )?);
