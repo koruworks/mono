@@ -4,6 +4,55 @@ use super::*;
 use std::collections::HashSet;
 
 #[test]
+fn explicit_success_media_are_unique_registered_and_do_not_change_other_routes() {
+    let mut seen = HashSet::new();
+    for content in RESPONSE_CONTENT {
+        assert!(seen.insert((content.method, content.path, content.media_type)));
+        assert_eq!(
+            ROUTES
+                .iter()
+                .filter(|route| route.method == content.method && route.path == content.path)
+                .count(),
+            1
+        );
+    }
+    let schema = openapi(Audience::Public, 1);
+    let blob = &schema["paths"]["/v1/workspaces/{id}/blobs/{hash}"]["get"];
+    let media = blob["responses"]["200"]["content"].as_object().unwrap();
+    assert_eq!(media.len(), 2);
+    assert!(media.contains_key("application/json"));
+    assert_eq!(
+        media["application/octet-stream"]["schema"]["format"],
+        "binary"
+    );
+    let reference = media["application/json"]["schema"]["$ref"]
+        .as_str()
+        .unwrap();
+    assert!(reference.ends_with("/SharedBlobPresence"));
+    let presence = &schema["components"]["schemas"]["SharedBlobPresence"];
+    assert!(presence["properties"]["available"].is_object());
+    assert!(presence["properties"]["hash"].is_object());
+    let parameters = blob["parameters"].as_array().unwrap();
+    for name in ["resource", "mode", "offset", "length"] {
+        assert_eq!(
+            parameters
+                .iter()
+                .filter(|parameter| parameter["in"] == "query" && parameter["name"] == name)
+                .count(),
+            1
+        );
+    }
+    let status = &schema["paths"]["/v1/status"]["get"]["responses"]["200"]["content"];
+    assert_eq!(status.as_object().unwrap().len(), 1);
+    assert!(status["application/json"].is_object());
+    assert!(
+        schema["paths"]["/v1/workspaces/{id}/blobs/{hash}"]["post"]["responses"]["200"]["content"]
+            ["application/octet-stream"]
+            .is_null()
+    );
+}
+
+#[test]
 fn no_route_is_listed_twice() {
     let mut seen = HashSet::new();
     for route in ROUTES {

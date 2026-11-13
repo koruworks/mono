@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use koru_store_wire::scoped_blobs::*;
+use std::io::Read;
+
+fn protocol() -> Error {
+    Error::new(
+        Code::ApiVersionUnsupported,
+        "Store did not confirm the exact scoped blob response",
+    )
+}
+
+trait ScopedBody: Read {
+    fn scoped_headers(&self) -> &reqwest::header::HeaderMap;
+    fn scoped_length(&self) -> Option<u64>;
+}
+impl ScopedBody for reqwest::blocking::Response {
+    fn scoped_headers(&self) -> &reqwest::header::HeaderMap {
+        self.headers()
+    }
+    fn scoped_length(&self) -> Option<u64> {
+        self.content_length()
+    }
+}
+
+fn read_scoped_body(
+    response: &mut impl ScopedBody,
+    resource: DocumentId,
+    hash: &BlobHash,
+    content_type: &str,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    let headers = response.scoped_headers();
+    let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
+    if text(SCOPED_BLOB_VERSION_HEADER) != Some(SCOPED_BLOB_VERSION)
+        || text(SCOPED_BLOB_RESOURCE_HEADER) != Some(resource.to_storage().as_str())
+        || text(SCOPED_BLOB_HASH_HEADER) != Some(hash.as_str())
+        || !text("content-type").is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case(content_type)
+        })
+    {
+        return Err(protocol());
+    }
+    if response
+        .scoped_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(Error::bare(Code::PayloadTooLarge));
+    }
+    // Header validation above precedes even construction of the output Vec.
+    // Content-Length is advisory; detect one extra byte on a bounded stream.
+    let mut bytes = Vec::new();
+    response
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::new(Code::StorageFailed, "scoped blob response interrupted"))?;
+    if bytes.len() > limit {
+        return Err(Error::bare(Code::PayloadTooLarge));
+    }
+    Ok(bytes)
+}
+
+impl Client {
+    /// Read only a sealed eligible hash in this exact shared Content resource.
+    /// Positive response negotiation fails closed against older Store builds.
+    pub fn shared_blob_presence(
+        &self,
+        workspace: WorkspaceId,
+        resource: DocumentId,
+        hash: &BlobHash,
+    ) -> Result<bool> {
+        koru_store_core::shared_blobs::canonical_hash(hash.as_str())?;
+        let query = ScopedBlobQuery::presence(resource);
+        let response = self.send_with_retry(|discovery| {
+            self.http
+                .get(format!(
+                    "{}/v1/workspaces/{}/blobs/{}",
+                    discovery.base_url(),
+                    workspace.to_storage(),
+                    hash.as_str()
+                ))
+                .bearer_auth(&discovery.token)
+                .query(&query)
+        })?;
+        let mut response = self.check(response)?;
+        let bytes = read_scoped_body(
+            &mut response,
+            resource,
+            hash,
+            "application/json",
+            MAX_SHARED_BLOB_PRESENCE_REPLY_BYTES,
+        )?;
+        let value: SharedBlobPresence = serde_json::from_slice(&bytes).map_err(|_| protocol())?;
+        if value.hash != *hash {
+            return Err(protocol());
+        }
+        Ok(value.available)
+    }
+
+    /// Bounded local range, never hydration, MIME/size metadata or an integrity
+    /// claim. A whole-object consumer verifies its final addressed checksum.
+    pub fn shared_blob_range(
+        &self,
+        workspace: WorkspaceId,
+        resource: DocumentId,
+        hash: &BlobHash,
+        offset: u64,
+        length: usize,
+    ) -> Result<Vec<u8>> {
+        koru_store_core::shared_blobs::canonical_hash(hash.as_str())?;
+        if length > koru_store_core::shared_blobs::MAX_RANGE {
+            return Err(Error::bare(Code::PayloadTooLarge));
+        }
+        if length == 0 || offset.checked_add(length as u64).is_none() {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
+        let query = ScopedBlobQuery::range(resource, offset, length);
+        let response = self.send_with_retry(|discovery| {
+            self.http
+                .get(format!(
+                    "{}/v1/workspaces/{}/blobs/{}",
+                    discovery.base_url(),
+                    workspace.to_storage(),
+                    hash.as_str()
+                ))
+                .bearer_auth(&discovery.token)
+                .query(&query)
+        })?;
+        let mut response = self.check(response)?;
+        read_scoped_body(
+            &mut response,
+            resource,
+            hash,
+            "application/octet-stream",
+            length,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

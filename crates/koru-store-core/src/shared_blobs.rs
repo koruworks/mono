@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 
 mod activation;
 pub use activation::{ActivationPreparation, ActivationStart, SealedActivation};
+mod local;
 mod read;
+pub use local::{PreparedLocalBlobPublication, PreparedLocalBlobRead};
 pub use read::{
     BlobCheck, BlobRequest, BlobValue, ObjectReader, PreparedBlobPublication, PreparedBlobRead,
 };

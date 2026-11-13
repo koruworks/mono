@@ -52,6 +52,8 @@
 pub mod attributes;
 pub mod local_pending;
 pub use local_pending::*;
+pub mod scoped_blobs;
+pub use scoped_blobs::{ScopedBlobMode, ScopedBlobQuery, SharedBlobPresence};
 mod availability;
 pub use availability::*;
 mod replacement;

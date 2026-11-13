@@ -1211,6 +1211,17 @@ pub trait WorkspaceRepo {
     ) -> Result<()> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
+    /// One writer reservation validates both original local read authority and
+    /// the sealed resource/hash grant. Implementations must not nest the two
+    /// existing publication wrappers or perform object I/O under this guard.
+    fn publish_local_blob(
+        &mut self,
+        _basis: &crate::local_read_publication::RepositoryReadBasis,
+        _check: &crate::shared_blobs::BlobCheck,
+        _publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
     /// Pin metadata and raw durable input in the same read snapshot. Decode and
     /// strict application extraction run after this returns, outside Store.
     fn capture_activation_document(

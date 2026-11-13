@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Calling an explicitly configured internal Store transport.
+mod scoped_blobs;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};

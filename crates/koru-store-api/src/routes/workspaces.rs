@@ -58,6 +58,7 @@ pub(crate) mod profile_deletion;
 pub mod profile_identity;
 pub(crate) mod profile_removal;
 mod replacement;
+pub mod scoped_blobs;
 pub mod sharing;
 pub use replacement::{archive_replacing, delete_replacing, move_replacing};
 
@@ -1896,6 +1897,29 @@ pub(crate) async fn receive_blob(
 
 /// The bytes, verified against the hash they are filed under. A local miss
 /// waits on the daemon's event-driven peer hydration before reading again.
+pub async fn get_blob_with_query(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path((workspace, hash)): Path<(String, String)>,
+    query: std::result::Result<
+        axum::extract::Query<koru_store_wire::ScopedBlobQuery>,
+        axum::extract::rejection::QueryRejection,
+    >,
+) -> ApiResult<axum::response::Response> {
+    caller.require(Scope::ReadDocuments)?;
+    let query = query
+        .map_err(|_| Error::new(Code::InvalidRequest, "invalid scoped blob query"))?
+        .0;
+    if let Some((resource, request)) = scoped_blobs::request(query)? {
+        let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+        let hash = koru_store_core::shared_blobs::canonical_hash(&hash)?;
+        return scoped_blobs::read(&state, workspace, resource, hash, request).await;
+    }
+    get_blob(State(state), Extension(caller), Path((workspace, hash))).await
+}
+
+/// The unchanged legacy private reader, also used by trusted internal tests.
+/// Shared callers reach its existing refusal; it has no scoped fallback.
 pub async fn get_blob(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
