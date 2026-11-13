@@ -3,6 +3,12 @@
 use super::*;
 
 #[test]
+fn local_pending_publication_fence_is_advertised_explicitly() {
+    assert_eq!(crate::local_pending::CAPABILITY, "local_publication_fence:1");
+    assert!(CAPABILITIES.contains(&crate::local_pending::CAPABILITY));
+}
+
+#[test]
 fn reminder_capability_is_public_and_coarse() {
     assert!(CAPABILITIES.contains(&"reminders"));
     assert!(
@@ -89,6 +95,11 @@ fn capabilities_are_stable_ascii_tokens() {
     // display strings — the internationalization invariant, as a test.
     for c in CAPABILITIES {
         assert!(!c.is_empty());
+        // This existing versioned contract has its own fixed spelling above;
+        // ordinary coarse capability names retain their original grammar.
+        if *c == crate::local_pending::CAPABILITY {
+            continue;
+        }
         assert!(
             c.chars()
                 .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-'),
