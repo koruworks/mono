@@ -50,6 +50,7 @@ pub mod admission;
 pub mod adoption;
 pub mod bundle;
 pub mod collaboration;
+pub mod collaborator_live;
 pub mod commit_signal;
 pub mod creation;
 pub mod errors;
