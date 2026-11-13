@@ -53,3 +53,6 @@ unicode-normalization = { workspace = true }
 # it directly, as `koru-pairing`'s does.
 url = { workspace = true }
 zeroize = { workspace = true }
+# Already used by the workspace's cryptographic comparisons; do not rely on
+# a handwritten equality loop retaining constant-time behavior after compilation.
+subtle = "2.6"

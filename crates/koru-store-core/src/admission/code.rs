@@ -55,6 +55,7 @@
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::WorkspaceId;
@@ -116,11 +117,7 @@ impl Clone for InvitationSecret {
 /// Constant-time, so comparing a received secret leaks no prefix length.
 impl PartialEq for InvitationSecret {
     fn eq(&self, other: &Self) -> bool {
-        let mut difference = 0u8;
-        for (left, right) in self.0.iter().zip(other.0.iter()) {
-            difference |= left ^ right;
-        }
-        difference == 0
+        self.0.ct_eq(&other.0).into()
     }
 }
 impl Eq for InvitationSecret {}
@@ -140,11 +137,27 @@ impl Drop for InvitationSecret {
 /// Where the device that answers the claim can be dialed. The codec checks
 /// shape only; whether to dial loopback, or a relay outside the configured
 /// list, is the network layer's decision.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct InviterAddress {
     endpoint_id: [u8; 32],
     relay_url: Option<String>,
     direct: Vec<SocketAddr>,
+}
+
+/// Routes locate a person's machine; only the endpoint prefix and route
+/// counts belong in diagnostics, as for the collaborator transport's address.
+impl fmt::Debug for InviterAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let prefix = self.endpoint_id[..4]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        f.debug_struct("InviterAddress")
+            .field("endpoint_id", &prefix)
+            .field("relay", &self.relay_url.is_some())
+            .field("direct_addresses", &self.direct.len())
+            .finish()
+    }
 }
 
 impl InviterAddress {
