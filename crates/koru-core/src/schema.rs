@@ -1004,7 +1004,7 @@ impl WorkspaceDoc {
     /// shared document. Mutations cannot change content; an operation that
     /// already has nothing to do may still succeed. This is a content guard,
     /// not an authorization check. No edit exists to withhold, revert or
-    /// explained later; imports still apply, so the replica keeps following
+    /// explain later; imports still apply, so the replica keeps following
     /// the document. A cheap, synchronous answer for a view that wants to
     /// draw itself read-only is [`is_read_only`](Self::is_read_only).
     ///

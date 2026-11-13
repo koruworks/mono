@@ -31,10 +31,40 @@ fn at() -> Timestamp {
     Timestamp::from_millis(1_770_000_000_000)
 }
 
-/// Not a signature scheme: verifiable, which is all governance replay needs
-/// from a test authority.
+/// The same deterministic device key as the Store's shared-local fixture.
+/// Format 3 verifies facts directly against their pinned reference key.
+fn test_key() -> koru_device::DeviceSigningKey {
+    koru_device::DeviceSigningKey::from_secret_bytes([5; 32])
+}
+
 fn signature(message: &[u8]) -> Vec<u8> {
-    message.iter().rev().take(64).copied().collect()
+    test_key().sign_message(message).as_bytes().to_vec()
+}
+
+fn reference(
+    profile: ProfileId,
+    device: [u8; 16],
+) -> koru_store_core::profile_units::binding::BindingReference {
+    let identity = koru_store_core::profile_units::binding::DeviceIdentity {
+        device,
+        public_key: *test_key().public_key().as_bytes(),
+        endpoint: [device[0]; 32],
+    };
+    koru_store_core::profile_units::binding::BindingReference::device_chain(
+        profile,
+        identity,
+        identity,
+        vec![],
+    )
+    .unwrap()
+}
+
+fn bound(profile: ProfileId, device: [u8; 16]) -> Actor {
+    Actor {
+        profile,
+        device,
+        binding: reference(profile, device).id().unwrap(),
+    }
 }
 
 #[derive(Default)]
@@ -251,11 +281,7 @@ impl Fixture {
             .create_document(private, "Private page", "page", None, None, at())
             .unwrap()
             .0;
-        let owner = Actor {
-            profile,
-            device: [2; 16],
-            binding: BindingEvidenceId([3; 32]),
-        };
+        let owner = bound(profile, [2; 16]);
         let keys = Arc::new(Keys(Mutex::new(vec![owner.clone()])));
         // The sealed activation with invitations on, as the Store's own
         // shared-local route suite activates: governance format 3, which is
@@ -282,7 +308,8 @@ impl Fixture {
                 .unwrap();
             prep.extract(captured, &NoReferences).unwrap();
         }
-        prep.enable_invitations();
+        prep.enable_invitations(reference(profile, [2; 16]))
+            .unwrap();
         let body = prep.signing_body().unwrap();
         let genesis = SignedGenesis {
             signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
@@ -420,13 +447,19 @@ impl Fixture {
                 target: profile,
                 expected: None,
                 role,
+                pin: Some(reference(profile, [2; 16]).id().unwrap()),
             },
         );
         self.state
             .store
             .lock()
             .unwrap()
-            .apply_governance_fact(&fact, self.keys.as_ref(), at())
+            .apply_governance_grant(
+                &fact,
+                &reference(profile, [2; 16]),
+                self.keys.as_ref(),
+                at(),
+            )
             .unwrap();
         (profile, fact.id().unwrap())
     }
@@ -441,11 +474,7 @@ impl Fixture {
             .create_profile(name, None, None, Locale::default(), at())
             .unwrap()
             .id;
-        let actor = Actor {
-            profile,
-            device: [2; 16],
-            binding: BindingEvidenceId([9; 32]),
-        };
+        let actor = bound(profile, [2; 16]);
         self.keys.0.lock().unwrap().push(actor.clone());
         self.members.0.lock().unwrap().insert(profile, actor);
         profile
@@ -2350,13 +2379,14 @@ fn work_typed_after_removal_is_discarded_when_standing_returns() {
                 predecessor: Some(removed),
             }),
             role: Role::Editor,
+            pin: Some(reference(editor, [2; 16]).id().unwrap()),
         },
     );
     f.state
         .store
         .lock()
         .unwrap()
-        .apply_governance_fact(&regrant, f.keys.as_ref(), at())
+        .apply_governance_grant(&regrant, &reference(editor, [2; 16]), f.keys.as_ref(), at())
         .expect("re-granted as a new member grant");
     let back = within(&mut window, Duration::from_secs(25), |w| {
         let _ = w.may_edit(koru(f.page));
