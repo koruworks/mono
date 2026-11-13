@@ -12,6 +12,7 @@ use koru_draw::{geometry::Rect, pill::PillCache};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    rc::Rc,
 };
 
 #[cfg(test)]
@@ -71,18 +72,13 @@ impl Projection {
 /// frame. A stale row index fails closed until the host refreshes this map.
 pub struct BodyIndex {
     scope: DocumentScope,
-    rows: HashMap<NodeId, usize>,
+    rows: Rc<HashMap<NodeId, usize>>,
 }
 impl BodyIndex {
     pub fn new(scope: DocumentScope, body: &Body) -> Self {
         Self {
             scope,
-            rows: body
-                .rows
-                .iter()
-                .enumerate()
-                .map(|(i, row)| (row.id, i))
-                .collect(),
+            rows: body.presence_rows.clone(),
         }
     }
     pub fn resolve(

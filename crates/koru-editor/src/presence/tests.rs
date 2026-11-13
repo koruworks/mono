@@ -41,6 +41,56 @@ fn range(doc: &WorkspaceDoc, anchor: NodeId, a: usize, focus: NodeId, f: usize) 
 }
 
 #[test]
+fn structural_mapping_is_shared_and_text_only_refresh_does_not_rebuild_it() {
+    let (mut doc, scope, [a, _, _]) = document();
+    let (mut body, mut engine) = prepared(&doc);
+    let index = BodyIndex::new(scope, &body);
+    assert!(Rc::ptr_eq(&index.rows, &body.presence_rows));
+    let mapping = body.presence_rows.clone();
+    doc.insert_text(a, 0, "x").unwrap();
+    body.defer_pending(&doc);
+    body.catch_up(&doc);
+    assert!(Rc::ptr_eq(&mapping, &body.presence_rows));
+    rowlayout::reflow(&mut engine, &mut body, 300., 0., 0., 2000.);
+    assert!(
+        index
+            .resolve(scope, &doc, &body, &range(&doc, a, 1, a, 6))
+            .is_some()
+    );
+    let added = doc
+        .insert(Parent::Root, Node::paragraph("new row").unwrap())
+        .unwrap();
+    body.rebuild(&doc);
+    rowlayout::reflow(&mut engine, &mut body, 300., 0., 0., 2000.);
+    assert!(!Rc::ptr_eq(&mapping, &body.presence_rows));
+    let selection = range(&doc, added, 0, added, 0);
+    assert!(index.resolve(scope, &doc, &body, &selection).is_none());
+    assert!(
+        BodyIndex::new(scope, &body)
+            .resolve(scope, &doc, &body, &selection)
+            .is_some()
+    );
+}
+
+#[test]
+fn empty_rebuild_replaces_mapping_without_consuming_host_structural_signal() {
+    let (doc, scope, [a, _, _]) = document();
+    let (mut body, _) = prepared(&doc);
+    let old = BodyIndex::new(scope, &body);
+    let _ = body.take_structure_dirty();
+    body.root = Some(NodeId::new());
+    body.rebuild(&doc);
+    assert!(body.rows.is_empty());
+    assert!(body.presence_rows.is_empty());
+    assert!(
+        old.resolve(scope, &doc, &body, &range(&doc, a, 0, a, 0))
+            .is_none()
+    );
+    let _ = BodyIndex::new(scope, &body);
+    assert!(body.take_structure_dirty());
+}
+
+#[test]
 fn equal_multi_peer_versions_with_different_map_order_resolve_the_same_selection() {
     let (mut doc, scope, [a, _, _]) = document();
     let mut peer = WorkspaceDoc::from_snapshot(&doc.export_snapshot().unwrap()).unwrap();
