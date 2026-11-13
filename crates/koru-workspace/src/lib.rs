@@ -26,6 +26,7 @@ pub mod profile;
 pub mod seed;
 pub mod session;
 pub mod shared;
+pub mod presence;
 pub mod store;
 pub mod syncstats;
 pub mod system;
