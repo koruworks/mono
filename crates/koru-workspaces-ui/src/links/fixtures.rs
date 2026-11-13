@@ -41,6 +41,50 @@ impl WorkspaceLinks {
 }
 
 impl WorkspaceFixture {
+    /// Feed the real first-share inbox without a Store or network.
+    pub fn settle_sharing(
+        &self,
+        result: koru_store_core::Result<koru_api_client::WorkspaceSharing>,
+        name: Option<String>,
+        color: Option<String>,
+        capable: bool,
+    ) -> Option<koru_api_client::ShareWorkspace> {
+        let command = self
+            .orders
+            .try_iter()
+            .find_map(|command| match command {
+                Command::Sharing(command) => Some(command),
+                _ => None,
+            })
+            .expect("a sharing command");
+        let (ticket, workspace, attempt) = match command {
+            crate::sharing::Command::Read {
+                ticket, workspace, ..
+            } => (ticket, workspace, None),
+            crate::sharing::Command::Publish {
+                ticket,
+                workspace,
+                attempt,
+                ..
+            } => (ticket, workspace, Some(attempt)),
+        };
+        let result = result.map(|status| crate::sharing::Observation {
+            status,
+            name,
+            color,
+            capable,
+        });
+        assert!(publish_answer(
+            &self.answers,
+            &*self.wake,
+            Answer::Sharing(crate::sharing::Reply {
+                ticket,
+                workspace,
+                result
+            })
+        ));
+        attempt
+    }
     pub fn settle_availability(
         &self,
         result: koru_store_core::errors::Result<koru_api_client::EnsuredWorkspace>,

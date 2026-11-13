@@ -178,7 +178,12 @@ impl Leaf {
     /// honouring it costs and where. One caller: the *What's new* tab.
     pub fn set_read_only(&mut self, on: bool) {
         let Self::Document(d) = self;
-        d.editor.view_mut().read_only = on;
+        d.set_read_only(on);
+    }
+
+    pub fn set_shared_read_only(&mut self, on: bool) {
+        let Self::Document(d) = self;
+        d.set_shared_read_only(on);
     }
 
     /// Drop the title row: this page's name is not in the document.

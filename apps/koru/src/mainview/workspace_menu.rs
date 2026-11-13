@@ -185,6 +185,11 @@ impl MainView {
     /// 11) — then the controller's, in its order: nothing answering, this
     /// window's permission, the trash, the arithmetic.
     pub(super) fn workspace_refusal(&self, id: WorkspaceId, action: MenuAction) -> Option<String> {
+        if self.shared_action_closed(&MenuSubject::Workspace(id), action) {
+            return Some(
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::SharingClosed).to_owned(),
+            );
+        }
         let Some(facts) = self.workspace_facts(id) else {
             return Some(String::new());
         };
@@ -205,6 +210,7 @@ impl MainView {
             MenuAction::OpenInNewWindow => ask(Action::OpenInNewWindow(wid)),
             MenuAction::Rename => ask(Action::Rename(wid)),
             MenuAction::ChangeIconAndColor => ask(Action::Appearance(wid)),
+            MenuAction::ShareWorkspace => facts.deleted.then(String::new),
             MenuAction::Pin | MenuAction::Unpin => ask(Action::TogglePinned(wid)).or_else(unlisted),
             MenuAction::MoveWorkspaceUp => {
                 ask(Action::MoveUp(wid)).or_else(unlisted).or_else(|| {
@@ -384,6 +390,7 @@ impl MainView {
             | MenuAction::RestoreWorkspace => self.run_workspace_menu_lifecycle(id, action),
             MenuAction::Rename => self.start_workspace_rename(id),
             MenuAction::ChangeIconAndColor => self.start_workspace_icon(id),
+            MenuAction::ShareWorkspace => self.start_workspace_sharing(id),
             _ => false,
         }
     }
