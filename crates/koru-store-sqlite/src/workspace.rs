@@ -319,6 +319,7 @@ mod admission;
 mod collaboration;
 mod creation;
 mod local_pending;
+mod read_publication;
 mod scoped_content;
 mod shared_blobs;
 pub(crate) mod shared_local;
@@ -466,6 +467,13 @@ impl SqliteWorkspace {
 }
 
 impl WorkspaceRepo for SqliteWorkspace {
+    fn publish_local_read(
+        &mut self,
+        basis: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        read_publication::publish(&mut self.connection, basis, publish)
+    }
     fn prepare_creation(
         &mut self,
         preparation: &koru_store_core::creation::Preparation,
@@ -481,6 +489,21 @@ impl WorkspaceRepo for SqliteWorkspace {
         publish: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         self.publish_attachment(check, publish)
+    }
+    fn publish_local_blob(
+        &mut self,
+        basis: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        check: &koru_store_core::shared_blobs::BlobCheck,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_failed)?;
+        read_publication::check(&tx, basis)?;
+        shared_blobs::check_read(&tx, check)?;
+        publish()?;
+        tx.rollback().map_err(sql_failed)
     }
     fn capture_activation_document(
         &self,

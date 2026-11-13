@@ -50,6 +50,7 @@ pub mod admission;
 pub mod adoption;
 pub mod bundle;
 pub mod collaboration;
+pub mod collaborator_live;
 pub mod commit_signal;
 pub mod creation;
 pub mod errors;
@@ -114,6 +115,7 @@ pub use root_catalog::{
     Placement, ProfileCatalogUnit, PurgeRecord, RestoreRecord, Staged, WorkspaceCatalogUnit,
 };
 pub use service::{TransportModeChoice, mint_peer_id};
+pub mod local_read_publication;
 pub mod sync_digest;
 pub use service::{
     Backend, Committed, DictionaryCommitted, IdentityChange, IdentityCommitted, ProvisionedReplica,

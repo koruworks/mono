@@ -2,7 +2,10 @@
 
 use super::*;
 
-fn channel() -> (mpsc::UnboundedSender<Frame>, mpsc::UnboundedReceiver<Frame>) {
+fn channel() -> (
+    mpsc::UnboundedSender<QueuedFrame>,
+    mpsc::UnboundedReceiver<QueuedFrame>,
+) {
     mpsc::unbounded_channel()
 }
 

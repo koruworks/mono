@@ -20,6 +20,7 @@ use std::sync::{Arc, Weak};
 pub(in crate::daemon) mod authority;
 pub(in crate::daemon) mod channel;
 pub(in crate::daemon) mod claims;
+pub(in crate::daemon) mod live;
 pub mod protocol;
 mod runtime;
 

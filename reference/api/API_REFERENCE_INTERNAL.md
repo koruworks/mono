@@ -113,7 +113,7 @@ Generated from the route catalog. Do not edit.
 - GET `/v1/workspaces/{id}/versions/{version}/snapshot` — The checksum-verified CRDT snapshot a document version id names (Public)
 - GET `/v1/workspaces/{id}/blobs` — Every blob this workspace holds (Public)
 - PUT `/v1/workspaces/{id}/blobs` — Store bytes and get back the address they are filed under (Public)
-- GET `/v1/workspaces/{id}/blobs/{hash}` — The local or on-demand hydrated bytes behind a hash (Public)
+- GET `/v1/workspaces/{id}/blobs/{hash}` — Private blob bytes or exact sealed shared-resource presence/range (Public)
 - POST `/v1/workspaces/{id}/blobs/{hash}` — Associate another workspace of the same Profile with one blob (Public)
 - POST `/v1/workspaces/{id}/export` — A whole workspace as one .koru bundle (Public)
 - POST `/v1/import` — Take a .koru bundle in. ?mode=restore or ?mode=duplicate, and ?owner=<profile> (Public)

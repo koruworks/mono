@@ -83,14 +83,14 @@ pub(super) enum Access {
 /// A member admitted for one call.
 #[derive(Clone)]
 pub(super) struct Admitted {
-    actor: Actor,
-    generation: Generation,
+    pub(super) actor: Actor,
+    pub(super) generation: Generation,
     predecessor: Option<crate::collaboration::FactId>,
     /// The role admission found, which `local_sharing` states to the client.
     role: Role,
-    genesis: crate::collaboration::FactId,
-    governance_version: loro::VersionVector,
-    authority: Arc<dyn Authority + Send + Sync>,
+    pub(super) genesis: crate::collaboration::FactId,
+    pub(super) governance_version: loro::VersionVector,
+    pub(super) authority: Arc<dyn Authority + Send + Sync>,
 }
 
 /// A borrow of the Store for a caller that serves a local client of this

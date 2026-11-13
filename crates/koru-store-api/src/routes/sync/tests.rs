@@ -8,7 +8,41 @@ use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 #[test]
-fn pending_failed_rejoin_removes_prior_subscription_before_any_later_payload() {
+fn direct_control_send_refuses_join_content_and_every_fragment() {
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let content = ProtocolMessage::DocUpdate {
+        crdt: CrdtType::Loro,
+        room_id: Room::Document(koru_store_core::DocumentId::new()).to_id(),
+        updates: vec![vec![7; loro_protocol::protocol::MAX_MESSAGE_SIZE + 128]],
+        batch_id: BatchId([7; 8]),
+    };
+    assert!(send(&sender, &content).is_err());
+    let fragments = encode_frames(&content).unwrap();
+    assert!(fragments.len() > 1);
+    for frame in fragments {
+        assert!(send(&sender, &encoding::try_decode(&frame).unwrap()).is_err());
+    }
+    let joined = ProtocolMessage::JoinResponseOk {
+        crdt: CrdtType::Loro,
+        room_id: "room".into(),
+        permission: loro_protocol::protocol::Permission::Read,
+        version: vec![],
+        extra: None,
+    };
+    assert!(send(&sender, &joined).is_err());
+    assert!(receiver.try_recv().is_err());
+    let notice = ProtocolMessage::RoomError {
+        crdt: CrdtType::Loro,
+        room_id: "room".into(),
+        code: RoomErrorCode::RejoinSuggested,
+        message: "rejoin".into(),
+    };
+    send(&sender, &notice).unwrap();
+    assert!(receiver.try_recv().unwrap().subscription.is_none());
+}
+
+#[tokio::test]
+async fn pending_failed_rejoin_removes_prior_subscription_before_any_later_payload() {
     let mut store = Store::open(
         SqliteCatalog::in_memory().unwrap(),
         SqliteBackend::in_memory(),
@@ -21,7 +55,12 @@ fn pending_failed_rejoin_removes_prior_subscription_before_any_later_payload() {
         .create_workspace(profile.id, "Private", Timestamp::now())
         .unwrap()
         .id;
-    let state = AppState::new(store, "memory".into(), "failed-rejoin".into(), 1);
+    let state = Arc::new(AppState::new(
+        store,
+        "memory".into(),
+        "failed-rejoin".into(),
+        1,
+    ));
     let room = Room::Manifest(workspace);
     let who = state.rooms.next_connection();
     let (outgoing, mut received) = mpsc::unbounded_channel();
@@ -50,6 +89,7 @@ fn pending_failed_rejoin_removes_prior_subscription_before_any_later_payload() {
         .is_some()
     );
     assert_eq!(state.rooms.subscribers(&room), 1);
+    let queued_before_failure = received.try_recv().unwrap();
     while received.try_recv().is_ok() {}
     let denied = Caller {
         scopes: vec![],
@@ -70,6 +110,15 @@ fn pending_failed_rejoin_removes_prior_subscription_before_any_later_payload() {
     ));
     assert!(outcome.joined.is_none());
     assert_eq!(state.rooms.subscribers(&room), 0);
+    let wire = crate::shared_local_tests::room_publication::Wire::default();
+    let (mut sink, _stream) = wire.clone().split();
+    write_frame(&mut sink, &state, queued_before_failure)
+        .await
+        .unwrap();
+    assert!(
+        wire.sent.lock().unwrap().is_empty(),
+        "failed rejoin retired already-queued initial bytes"
+    );
     state
         .rooms
         .broadcast(&room, state.rooms.next_connection(), vec![1, 2, 3]);
