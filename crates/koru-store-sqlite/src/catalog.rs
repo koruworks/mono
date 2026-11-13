@@ -320,6 +320,28 @@ impl SqliteCatalog {
 }
 
 impl Catalog for SqliteCatalog {
+    fn local_read_observation(
+        &self,
+    ) -> Result<koru_store_core::local_read_publication::CatalogObservation> {
+        self.read_observation()
+    }
+    fn local_read_basis(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<(
+        koru_store_core::local_read_publication::CatalogObservation,
+        Vec<u8>,
+    )> {
+        self.original_read_basis(workspace, document)
+    }
+    fn publish_local_read(
+        &mut self,
+        expected: koru_store_core::local_read_publication::CatalogObservation,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_at_observation(expected, publish)
+    }
     fn admission_coordinator(
         &self,
         target: koru_store_core::admission::Target,

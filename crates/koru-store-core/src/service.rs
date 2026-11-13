@@ -90,6 +90,8 @@ mod scoped_content;
 mod shared_blobs;
 mod shared_local;
 pub use shared_local::LocalClient;
+mod local_read_publication;
+pub use local_read_publication::LocalReadPublication;
 mod workspace_admission;
 pub use pins::PinnedWorkspace;
 pub use replacement::{ListingState, MovedWorkspace, RemovedWorkspace, Replacement};
@@ -605,6 +607,8 @@ pub struct Store<C: Catalog, B: Backend> {
     /// Bumped whenever `local_access` is replaced, so a governance projection
     /// cached under one authority is never reused under another.
     local_epoch: u64,
+    local_read_permits:
+        HashMap<(WorkspaceId, DocumentId), std::sync::Weak<local_read_publication::ReadBasis>>,
     /// Set only while a [`LocalClient`] borrow is alive: the caller has stated
     /// it serves a local client of this device (the app's rooms and routes).
     /// Every other caller — replication, Cloud, projections, backups — sees a
@@ -992,6 +996,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             transport: crate::transport::Fence::new(),
             local_access: None,
             local_epoch: 0,
+            local_read_permits: HashMap::new(),
             local_caller: false,
             local_publication: None,
         })

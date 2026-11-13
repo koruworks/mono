@@ -15,3 +15,21 @@ pub struct CatalogObservation {
     pub data_version: i64,
     pub total_changes: u64,
 }
+
+/// Exact repository authority captured by a successful local room read.
+/// Content position is deliberately absent: later accepted edits do not
+/// change who may read an earlier queued frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepositoryReadBasis {
+    pub workspace: crate::WorkspaceId,
+    pub document: crate::DocumentId,
+    pub shared: Option<SharedReadBasis>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedReadBasis {
+    pub genesis: crate::collaboration::FactId,
+    pub governance: crate::DocumentId,
+    pub governance_version: Vec<u8>,
+    pub descriptor: crate::collaboration::ResourceDescriptor,
+}
