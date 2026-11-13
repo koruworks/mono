@@ -56,6 +56,8 @@ pub enum ResolvedSelection {
 #[derive(Clone, Debug)]
 pub struct Projection {
     scope: DocumentScope,
+    // Exact cached-source stamp, not a comparison between independently
+    // encoded causal states. BodyIndex::resolve compares those semantically.
     version: Vec<u8>,
     selection: ResolvedSelection,
 }
@@ -93,7 +95,10 @@ impl BodyIndex {
         if scope != self.scope
             || doc.id() != Some(scope.workspace)
             || doc.own_document_id() != Some(scope.document)
-            || body.synced_version.as_ref() != Some(&doc.version().encode())
+            || !body
+                .synced_version
+                .as_deref()
+                .is_some_and(|version| doc.matches_version(version))
         {
             return None;
         }

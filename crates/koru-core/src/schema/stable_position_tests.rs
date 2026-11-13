@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+#[test]
+fn encoded_version_matching_ignores_peer_map_order_and_rejects_invalid_or_different_state() {
+    let expected = loro::VersionVector::decode(&[2, 2, 2, 1, 2]).unwrap();
+    assert!(encoded_version_matches(&[2, 1, 2, 2, 2], &expected));
+    assert!(!encoded_version_matches(&[2, 1, 4, 2, 2], &expected));
+    assert!(!encoded_version_matches(&[255], &expected));
+}
+
 fn document() -> (WorkspaceDoc, NodeId, NodeId) {
     let mut doc = WorkspaceDoc::create(WorkspaceId::new(), "positions").unwrap();
     let a = doc
