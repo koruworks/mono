@@ -26,6 +26,47 @@ fn delivery() -> Delivery {
 }
 
 #[test]
+fn collaborator_delivery_round_trips_without_changing_legacy_carriers() {
+    let carriers = [
+        Carrier::Store {},
+        Carrier::LocalClient {
+            client_id: crate::ClientId::new(),
+        },
+        delivery().carrier,
+        Carrier::Cloud {
+            logical_replica_id: [3; 16],
+        },
+        Carrier::Collaborator {
+            endpoint_id: [255; 32],
+        },
+    ];
+    for carrier in carriers {
+        let mut delivery = delivery();
+        delivery.carrier = carrier;
+        delivery.validate().unwrap();
+        let origin = UpdateOrigin::SharedContentV1 { delivery };
+        let encoded = serde_json::to_vec(&origin).unwrap();
+        assert!(encoded.len() <= MAX_PROVENANCE_BYTES);
+        assert_eq!(
+            serde_json::from_slice::<UpdateOrigin>(&encoded).unwrap(),
+            origin
+        );
+    }
+    let mut encoded = serde_json::to_value(Carrier::Collaborator {
+        endpoint_id: [7; 32],
+    })
+    .unwrap();
+    assert_eq!(encoded["kind"], "collaborator");
+    assert_eq!(encoded["endpoint_id"], serde_json::json!(vec![7; 32]));
+    encoded["actor"] = "not authority".into();
+    assert!(serde_json::from_value::<Carrier>(encoded).is_err());
+    assert!(
+        serde_json::from_str::<Carrier>(r#"{"kind":"future_collaborator","endpoint_id":[]}"#)
+            .is_err()
+    );
+}
+
+#[test]
 fn strict_versioned_provenance_has_a_bounded_maximum_and_keeps_legacy_bytes() {
     let origin = UpdateOrigin::SharedContentV1 {
         delivery: delivery(),

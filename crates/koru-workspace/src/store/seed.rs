@@ -85,6 +85,7 @@ impl CandidateSeed {
         super::recovery::coverage::blobs(
             &self.client,
             self.workspace,
+            self.document,
             (self.fs)().as_ref(),
             &prepared.owned,
         )?;

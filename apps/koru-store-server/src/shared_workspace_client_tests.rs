@@ -148,6 +148,7 @@ struct Server {
 #[derive(Default)]
 struct RequestLog {
     paths: Vec<String>,
+    blob_results: Vec<(String, DocumentId, u64, usize, u16)>,
     branches: BTreeSet<koru_store_core::local_pending::LocalPendingBranchId>,
     seeds: Vec<Vec<u8>>,
 }
@@ -229,6 +230,16 @@ impl Server {
                                         .unwrap()
                                         .paths
                                         .push(request.uri().path().to_owned());
+                                    let blob_range = if request.uri().path().contains("/blobs/")
+                                        && let Ok(axum::extract::Query(query)) =
+                                            axum::extract::Query::<koru_store_wire::scoped_blobs::ScopedBlobQuery>::try_from_uri(request.uri())
+                                        && query.mode == Some(koru_store_wire::scoped_blobs::ScopedBlobMode::Range)
+                                        && let (Some(resource), Some(offset), Some(length)) =
+                                            (query.resource, query.offset, query.length)
+                                    {
+                                        let range = (request.uri().path().to_owned(), resource, offset, length);
+                                        Some(range)
+                                    } else { None };
                                     let seed = request
                                         .uri()
                                         .path()
@@ -287,6 +298,9 @@ impl Server {
                                         );
                                     }
                                     let response = next.run(request).await;
+                                    if let Some((path, resource, offset, length)) = blob_range {
+                                        log.lock().unwrap().blob_results.push((path, resource, offset, length, response.status().as_u16()));
+                                    }
                                     if seed
                                         && response.status().is_success()
                                         && lose_reply.load(std::sync::atomic::Ordering::SeqCst)
@@ -364,8 +378,9 @@ impl Drop for Server {
 
 struct Fixture {
     pending_memory: Arc<Mutex<pending_memory::Memory>>,
-    dir: tempfile::TempDir,
     server: Option<Server>,
+    #[cfg(feature = "test-support")]
+    blob_worker: Option<crate::daemon::native_blob_fixture::Worker>,
     state: Arc<AppState>,
     keys: Arc<Keys>,
     members: Arc<Members>,
@@ -378,10 +393,16 @@ struct Fixture {
     page: DocumentId,
     private_page: DocumentId,
     _derived: crate::derived::Derived,
+    // All server/worker/Store owners drop before their isolated files.
+    dir: tempfile::TempDir,
 }
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_attachment(None)
+    }
+
+    fn with_attachment(attachment: Option<&[u8]>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("root")).unwrap();
         let mut store = Self::open_store(dir.path());
@@ -403,6 +424,62 @@ impl Fixture {
             .create_document(private, "Private page", "page", None, None, at())
             .unwrap()
             .0;
+        if let Some(bytes) = attachment {
+            let ungranted = store
+                .create_document(shared, "No attachment", "page", None, None, at())
+                .unwrap()
+                .0;
+            let empty = WorkspaceDoc::create(
+                koru_core::WorkspaceId::from_uuid(shared.as_uuid()),
+                "No attachment",
+            )
+            .unwrap();
+            store
+                .apply_update(
+                    shared,
+                    ungranted,
+                    empty.export_snapshot().unwrap(),
+                    at(),
+                    koru_store_core::ports::UpdateOrigin::Store,
+                )
+                .unwrap();
+            store.flush(shared, ungranted, at()).unwrap();
+            let blob = store
+                .put_blob(
+                    shared,
+                    bytes,
+                    "application/octet-stream",
+                    Some("eligible.bin"),
+                    at(),
+                    None,
+                )
+                .unwrap();
+            let mut page_doc =
+                WorkspaceDoc::create(koru_core::WorkspaceId::from_uuid(shared.as_uuid()), "Page")
+                    .unwrap();
+            page_doc
+                .insert(
+                    Parent::Root,
+                    Node::image(
+                        koru_core::node::BlobHash(blob.hash.to_string()),
+                        "image/png",
+                        None,
+                        None,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            store
+                .apply_update(
+                    shared,
+                    page,
+                    page_doc.export_snapshot().unwrap(),
+                    at(),
+                    koru_store_core::ports::UpdateOrigin::Store,
+                )
+                .unwrap();
+            store.flush(shared, page, at()).unwrap();
+        }
         let owner = bound(profile, [2; 16]);
         let keys = Arc::new(Keys(Mutex::new(vec![owner.clone()])));
         // The sealed activation with invitations on, as the Store's own
@@ -428,7 +505,12 @@ impl Fixture {
             let captured = store
                 .capture_sealed_content(&basis, id, keys.as_ref())
                 .unwrap();
-            prep.extract(captured, &NoReferences).unwrap();
+            if attachment.is_some() {
+                prep.extract(captured, &crate::daemon::shared_blobs::KoruReferences)
+                    .unwrap();
+            } else {
+                prep.extract(captured, &NoReferences).unwrap();
+            }
         }
         prep.enable_invitations(reference(profile, [2; 16]))
             .unwrap();
@@ -453,6 +535,8 @@ impl Fixture {
             pending_memory: Arc::new(Mutex::new(pending_memory::Memory::default())),
             dir,
             server: Some(server),
+            #[cfg(feature = "test-support")]
+            blob_worker: None,
             state,
             keys,
             members,
@@ -497,10 +581,16 @@ impl Fixture {
 
     /// Stop the Store and start a new one on the same databases.
     fn restart(&mut self) {
+        #[cfg(feature = "test-support")]
+        let scoped = self.blob_worker.is_some();
         self.close_store();
         let store = Self::open_store(self.dir.path());
         self.state = Self::state(store, &self.keys, &self.members);
         Self::install_ports(&self.state, &self._derived);
+        #[cfg(feature = "test-support")]
+        if scoped {
+            self.enable_native_scoped_blobs();
+        }
         self.server = Some(Server::start(self.state.clone(), &self.root()));
     }
 
@@ -508,6 +598,8 @@ impl Fixture {
     /// last owner of the Store once the server thread has ended.
     fn close_store(&mut self) {
         drop(self.server.take());
+        #[cfg(feature = "test-support")]
+        drop(self.blob_worker.take());
         let placeholder = koru_store_core::service::Store::open(
             SqliteCatalog::in_memory().unwrap(),
             SqliteBackend::in_memory(),
@@ -518,6 +610,14 @@ impl Fixture {
             "<none>".into(),
             koru_channel::segment().into(),
             at().millis(),
+        ));
+    }
+
+    #[cfg(feature = "test-support")]
+    fn enable_native_scoped_blobs(&mut self) {
+        self.blob_worker = Some(crate::daemon::native_blob_fixture::install(
+            self.state.clone(),
+            self.dir.path(),
         ));
     }
 
@@ -2474,7 +2574,8 @@ fn native_unavailable_shared_blob_reads_preserve_owned_copies_without_refusal_or
         LocalPendingBranchId, LocalPendingRegistration, LocalPendingResourceKind,
     };
     use koru_workspace::store::revisions::{self, shared};
-    let f = Fixture::new();
+    let mut f = Fixture::new();
+    f.enable_native_scoped_blobs();
     seed_shared_page(&f);
     let bytes = f.client().snapshot(f.shared, f.page).unwrap();
     let doc = loro::LoroDoc::new();
@@ -2495,6 +2596,17 @@ fn native_unavailable_shared_blob_reads_preserve_owned_copies_without_refusal_or
     f.client()
         .put_blob(f.private, copy.clone(), "application/octet-stream", None)
         .unwrap();
+    let copy_hash =
+        koru_store_core::BlobHash::from_digest("b3", &koru_store_core::checksum(&copy)).unwrap();
+    assert_eq!(
+        f.client()
+            .store()
+            .shared_blob_presence(f.shared, f.page, &copy_hash)
+            .unwrap_err()
+            .code(),
+        Code::Forbidden,
+        "the actual scoped reader must refuse this ungranted resource/hash, despite private bytes being present"
+    );
     let record = shared::Record {
         format: shared::FORMAT,
         workspace: f.shared,
@@ -2529,13 +2641,39 @@ fn native_unavailable_shared_blob_reads_preserve_owned_copies_without_refusal_or
     let record_path = directory.join(name.record_name());
     let record_bytes = std::fs::read(&record_path).unwrap();
     let mut window = f.open_native(f.shared).unwrap();
-    wait_for("unconfirmed original workspace blob coverage", || {
-        window.tick();
-        window
-            .store_trouble()
-            .is_some_and(|trouble| trouble.message.contains("retained blob owned-copy"))
-            && !window.unconfirmed().document_list
-    });
+    let diagnostic_at = Instant::now() + Duration::from_secs(25);
+    let mut diagnosed = false;
+    let range_path = format!("/v1/workspaces/{}/blobs/{copy_hash}", f.shared.to_storage());
+    wait_for(
+        "unavailable original-resource range with safe retained coverage",
+        || {
+            window.tick();
+            if !diagnosed && Instant::now() >= diagnostic_at {
+                diagnosed = true;
+                eprintln!(
+                    "Q48 scoped negative pending={:?} preserving={} due={:?} trouble={:?}",
+                    window.unconfirmed(),
+                    window.is_preserving(),
+                    window.next_due(),
+                    window.store_trouble().map(|trouble| trouble.message),
+                );
+                eprintln!(
+                    "Q48 scoped negative HTTP paths={:?}",
+                    f.server.as_ref().unwrap().observed.lock().unwrap().paths,
+                );
+            }
+            f.server
+                .as_ref()
+                .unwrap()
+                .observed
+                .lock()
+                .unwrap()
+                .blob_results
+                .contains(&(range_path.clone(), f.page, 0, copy.len(), 403))
+                && window.unconfirmed().documents == 1
+                && !window.is_preserving()
+        },
+    );
     assert_eq!(window.unconfirmed().documents, 1);
     eprintln!(
         "Q48-OWNED not_buffered={:?} trouble={:?}",
@@ -2560,27 +2698,29 @@ fn native_unavailable_shared_blob_reads_preserve_owned_copies_without_refusal_or
             .observed_held,
         "missing coverage is not membership denial"
     );
-    assert!(
-        window
-            .store_trouble()
-            .unwrap()
-            .message
-            .contains("shared_workspace_unsupported: blobs")
-    );
     drop(window);
+    f.server
+        .as_ref()
+        .unwrap()
+        .observed
+        .lock()
+        .unwrap()
+        .blob_results
+        .clear();
     let mut reopened = f.open_native(f.shared).unwrap();
-    wait_for(
-        "safe unavailable coverage after reopen and initial Manifest acknowledgement",
-        || {
-            reopened.tick();
-            !reopened.unconfirmed().document_list
-                && reopened.store_trouble().is_some_and(|trouble| {
-                    trouble
-                        .message
-                        .contains("shared_workspace_unsupported: blobs")
-                })
-        },
-    );
+    wait_for("safe unavailable scoped coverage after reopen", || {
+        reopened.tick();
+        f.server
+            .as_ref()
+            .unwrap()
+            .observed
+            .lock()
+            .unwrap()
+            .blob_results
+            .contains(&(range_path.clone(), f.page, 0, copy.len(), 403))
+            && reopened.unconfirmed().documents == 1
+            && !reopened.is_preserving()
+    });
     assert_eq!(reopened.unconfirmed().documents, 1);
     assert!(reopened.unconfirmed().not_buffered.is_none());
     let upload = format!("/v1/workspaces/{}/blobs", f.shared.to_storage());
@@ -2614,6 +2754,211 @@ fn native_unavailable_shared_blob_reads_preserve_owned_copies_without_refusal_or
         std::fs::read(directory.join(name.dir_name()).join("owned-copy.blob")).unwrap(),
         copy
     );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "isolated native eligible object medium, scoped SDK, Q48 full coverage and reopen"]
+fn native_scoped_blob_ranges_cover_only_the_original_eligible_resource_without_retiring_files() {
+    use koru_store_core::local_pending::{
+        LocalPendingBranchId, LocalPendingRegistration, LocalPendingResourceKind,
+    };
+    use koru_workspace::store::revisions::{self, shared};
+    let copy: Vec<u8> = (0..koru_store_core::shared_blobs::MAX_RANGE * 2 + 17)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let mut f = Fixture::with_attachment(Some(&copy));
+    f.enable_native_scoped_blobs();
+    let hash =
+        koru_store_core::BlobHash::from_digest("b3", &koru_store_core::checksum(&copy)).unwrap();
+    let client = f.client();
+    let ungranted = client
+        .documents(f.shared)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.title == "No attachment")
+        .unwrap()
+        .id;
+    assert!(
+        client
+            .store()
+            .shared_blob_presence(f.shared, f.page, &hash)
+            .unwrap()
+    );
+    assert_eq!(
+        client
+            .store()
+            .shared_blob_range(f.shared, f.page, &hash, 7, 19)
+            .unwrap(),
+        copy[7..26]
+    );
+    assert_eq!(
+        client
+            .store()
+            .shared_blob_presence(f.shared, ungranted, &hash)
+            .unwrap_err()
+            .code(),
+        Code::Forbidden
+    );
+    assert_eq!(
+        client
+            .store()
+            .shared_blob_range(f.private, f.private_page, &hash, 0, 1)
+            .unwrap_err()
+            .code(),
+        Code::Forbidden
+    );
+    let bytes = client.snapshot(f.shared, f.page).unwrap();
+    let doc = loro::LoroDoc::new();
+    doc.import(&bytes).unwrap();
+    let basis = client
+        .manifest_ref(f.shared)
+        .unwrap()
+        .sharing
+        .unwrap()
+        .publication_basis
+        .unwrap();
+    let branch = LocalPendingBranchId::new();
+    let record = shared::Record {
+        format: shared::FORMAT,
+        workspace: f.shared,
+        registration: LocalPendingRegistration {
+            branch_id: branch,
+            document: f.page,
+            kind: LocalPendingResourceKind::Content,
+            basis: Some(basis),
+            observed_held: false,
+        },
+        version: doc.oplog_vv().encode(),
+        blobs: vec!["owned-copy".into()],
+        page: None,
+    };
+    let directory = shared::document_dir(Some(&f.root()), f.shared, f.page)
+        .unwrap()
+        .join(branch.to_storage());
+    let name = revisions::RevisionName {
+        replica: doc.peer_id(),
+        rev: 1,
+    };
+    record
+        .writer(
+            &directory,
+            name,
+            "eligible-owned-copy",
+            bytes.clone(),
+            vec![("owned-copy".into(), copy.clone())],
+        )
+        .run(&mut revisions::DiskFs)
+        .unwrap();
+    let originals = [
+        directory.join(name.record_name()),
+        directory.join(name.dir_name()).join(revisions::UPDATES),
+        directory.join(name.dir_name()).join("owned-copy.blob"),
+    ]
+    .into_iter()
+    .map(|path| {
+        let bytes = std::fs::read(&path).unwrap();
+        (path, bytes)
+    })
+    .collect::<Vec<_>>();
+    drop(client);
+    for restart in [false, true] {
+        if restart {
+            f.restart();
+        }
+        let mut window = f.open_native(f.shared).unwrap();
+        let diagnostic_at = Instant::now() + Duration::from_secs(25);
+        let mut diagnosed = false;
+        wait_for(
+            "full original eligible blob coverage through exact bounded ranges and EOF",
+            || {
+                window.tick();
+                if !diagnosed && Instant::now() >= diagnostic_at {
+                    diagnosed = true;
+                    eprintln!(
+                        "Q48 scoped positive restart={restart} pending={:?} preserving={} due={:?} trouble={:?}",
+                        window.unconfirmed(),
+                        window.is_preserving(),
+                        window.next_due(),
+                        window.store_trouble().map(|trouble| trouble.message),
+                    );
+                    eprintln!(
+                        "Q48 scoped positive HTTP paths={:?}",
+                        f.server.as_ref().unwrap().observed.lock().unwrap().paths,
+                    );
+                }
+                let path = format!("/v1/workspaces/{}/blobs/{hash}", f.shared.to_storage());
+                let ranges = &f
+                    .server
+                    .as_ref()
+                    .unwrap()
+                    .observed
+                    .lock()
+                    .unwrap()
+                    .blob_results;
+                let limit = koru_store_core::shared_blobs::MAX_RANGE;
+                let complete_reads = [
+                    (0, limit),
+                    (limit as u64, limit),
+                    ((limit * 2) as u64, 17),
+                    (copy.len() as u64, 1),
+                ]
+                .into_iter()
+                .all(|(offset, length)| {
+                    ranges.contains(&(path.clone(), f.page, offset, length, 200))
+                });
+                complete_reads && window.unconfirmed().documents == 0 && !window.is_preserving()
+            },
+        );
+        eprintln!(
+            "Q48 before full Manifest settlement restart={restart} pending={:?} preserving={} trouble={:?}",
+            window.unconfirmed(),
+            window.is_preserving(),
+            window.store_trouble().map(|trouble| trouble.message),
+        );
+        // The global saving projection includes the newly joined Manifest,
+        // independently of the artifact coverage completed above. Wait for
+        // that actual obligation before asserting global safety/retention.
+        wait_for(
+            "full shared Manifest and retained-artifact settlement",
+            || {
+                window.tick();
+                let pending = window.unconfirmed();
+                !pending.document_list
+                    && pending.documents == 0
+                    && pending.not_buffered.is_none()
+                    && !window.is_preserving()
+                    && window.next_due().is_none()
+            },
+        );
+        assert!(window.unconfirmed().not_buffered.is_none());
+        assert!(
+            !f.server
+                .as_ref()
+                .unwrap()
+                .observed
+                .lock()
+                .unwrap()
+                .branches
+                .contains(&branch),
+            "covered artifacts must not be registered/redelivered"
+        );
+        let upload = format!("/v1/workspaces/{}/blobs", f.shared.to_storage());
+        assert!(
+            !f.server
+                .as_ref()
+                .unwrap()
+                .observed
+                .lock()
+                .unwrap()
+                .paths
+                .contains(&upload)
+        );
+        for (path, bytes) in &originals {
+            assert_eq!(std::fs::read(path).unwrap(), *bytes);
+        }
+        drop(window);
+    }
 }
 
 #[cfg(feature = "test-support")]

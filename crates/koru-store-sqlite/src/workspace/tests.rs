@@ -6,6 +6,7 @@ use koru_store_core::fixtures::{BIDI_LINE, SAMPLES, UNICODE_FILENAME};
 mod availability;
 mod client_receive;
 mod cloud_origin;
+mod collaborator_origin;
 mod commit_retry;
 mod inspection;
 mod preparation;

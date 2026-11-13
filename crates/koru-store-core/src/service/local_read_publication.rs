@@ -84,14 +84,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 let receipt = repo.shared_activation()?.ok_or_else(stale)?;
                 let governance = receipt.genesis.body.governance;
                 let descriptor = repo.resource_descriptor(document)?.ok_or_else(stale)?;
+                let supported_format = match descriptor.kind {
+                    ResourceKind::Content => 1,
+                    ResourceKind::Manifest => crate::collaboration::SHARED_MANIFEST_FORMAT,
+                    _ => return Err(Error::bare(Code::Forbidden)),
+                };
                 if descriptor.workspace != workspace
                     || descriptor.resource != document
                     || descriptor.genesis != admitted.genesis
-                    || descriptor.format != 1
-                    || !matches!(
-                        descriptor.kind,
-                        ResourceKind::Content | ResourceKind::Manifest
-                    )
+                    || descriptor.format != supported_format
                 {
                     return Err(Error::bare(Code::Forbidden));
                 }
