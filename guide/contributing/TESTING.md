@@ -348,6 +348,19 @@ Keystore failures and retained QR sync remain device checks in the
 
 ---
 
+## HTTP fixture routing
+
+Axum's `Router::layer` runs after route selection. Rewriting a request URI
+inside that middleware does not route it again: an alias that originally
+selected the fallback still reaches the fallback. Use an explicit alias route,
+or wrap the whole router with a service that rewrites the URI before routing.
+
+A fixture that exposes a Store through a gateway-shaped address must check its
+status/capability request before waiting for application state changes. Otherwise
+a missing status route can look like a stalled permission or synchronization
+transition. Keep capability advertisement confined to the fixture until the
+production implementation has passed its integration gate.
+
 ## `-p <crate>` and `--workspace` do not compile the same crate
 
 Cargo unifies features across whatever is in the build, so a crate compiled
