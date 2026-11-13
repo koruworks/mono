@@ -130,6 +130,16 @@ turns them into `TextRun`s and nothing downstream parses anything.
   string decoder checks remaining input before allocating a root-container
   name, so a bounded cursor also bounds that string. Both a valid 512-byte
   cursor and refusal at 513 bytes are tested.
+- **A bounded loro-protocol frame does not bound its declared update count.**
+  Pinned `loro-protocol` 0.3.0 reads DocUpdate's ULEB128 count and calls
+  `Vec::with_capacity(count)` before reading the updates. Its room-string
+  length check also follows string allocation. The dedicated presence path
+  must preflight the header with the existing allocation-free `BytesReader`:
+  require `%EPH`, bound the room slice, allow only that direction's message
+  types, and require the original u64 update count to equal one before generic
+  decoding. A finite WebSocket/frame limit is still necessary; neither that
+  limit nor later typed-payload validation replaces the count check. Canonical
+  re-encoding can reject trailing bytes and aliases after bounded decoding.
 - **`LoroText` has no embed API.** A pill needs a real anchor character
   (ADR-9).
 
