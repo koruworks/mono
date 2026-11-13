@@ -361,6 +361,18 @@ a missing status route can look like a stalled permission or synchronization
 transition. Keep capability advertisement confined to the fixture until the
 production implementation has passed its integration gate.
 
+## Restarting a named in-memory Store
+
+`koru_sqlite::MemoryName` holds a name, not a database connection. The named
+database disappears when its last connection closes. A restart fixture must
+keep an independent connection alive while dropping and reopening the Store;
+keeping only its workspace backend does not retain the catalog.
+
+Assert that the expected workspace and coordinator records survive reopening
+before testing recovery. Otherwise a newly empty catalog can report an
+authority failure that has nothing to do with the recovery contract. Keep
+these fixtures in memory; physical restart checks use explicit disposable roots.
+
 ## `-p <crate>` and `--workspace` do not compile the same crate
 
 Cargo unifies features across whatever is in the build, so a crate compiled
