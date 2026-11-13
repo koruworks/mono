@@ -1140,6 +1140,10 @@ fn the_sharing_identity_comes_only_from_the_stores_statement() {
     let client = f.client();
     let reference = client.manifest_ref(f.shared).unwrap();
     let stated = reference.sharing.clone().expect("the Owner is told");
+    assert!(
+        stated.publication_basis.is_some(),
+        "a writable Owner receives the original publication basis"
+    );
     assert_eq!(
         stated,
         SharedStanding {
@@ -1147,6 +1151,7 @@ fn the_sharing_identity_comes_only_from_the_stores_statement() {
             genesis: f.genesis.id().unwrap().key(),
             role: MemberRole::Owner,
             may_write: true,
+            publication_basis: stated.publication_basis.clone(),
         }
     );
     let snapshot = client.snapshot(f.shared, reference.document).unwrap();

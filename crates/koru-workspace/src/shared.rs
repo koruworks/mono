@@ -328,6 +328,17 @@ impl Workspace {
             .and_then(Standing::shared)
     }
 
+    /// The statement for this document's actual workspace, including a tab
+    /// retained across a switch. This projection never probes or changes state.
+    pub fn shared_for_document(&self, document: koru_core::DocumentId) -> Option<&Shared> {
+        let workspace = self
+            .doc_sessions
+            .get(&document)
+            .map(|session| session.workspace())
+            .or_else(|| self.current.map(explore::store_workspace))?;
+        self.standings.get(&workspace).and_then(Standing::shared)
+    }
+
     /// Whether this window may write to the workspace it has current: always
     /// for a private one, and for a shared one only while writable.
     pub fn may_write(&self) -> bool {
@@ -1109,6 +1120,7 @@ impl Workspace {
                                         genesis: genesis.clone(),
                                         role: MemberRole::Unknown,
                                         may_write: false,
+                                        publication_basis: None,
                                     };
                                     koru_api_client::accept_stated_sharing(&mut manifest, &stated)
                                         .ok()?;

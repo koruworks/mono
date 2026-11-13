@@ -43,6 +43,7 @@ fn standing(governance: DocumentId, genesis: FactId, may_write: bool) -> SharedS
             MemberRole::Viewer
         },
         may_write,
+        publication_basis: None,
     }
 }
 
