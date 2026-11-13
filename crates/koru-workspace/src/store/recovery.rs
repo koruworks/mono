@@ -288,7 +288,13 @@ fn covered(
         return Ok(None);
     }
     let owned = owned(&notice.preserved)?;
-    coverage::blobs(template.client(), record.workspace, fs, &owned)?;
+    coverage::blobs(
+        template.client(),
+        record.workspace,
+        record.registration.document,
+        fs,
+        &owned,
+    )?;
     Ok(Some(Coverage {
         document: record.registration.document,
         branch: record.registration.branch_id,
@@ -418,6 +424,7 @@ fn attempt(notice: &Notice, sink: &Sink) -> Result<Outcome, String> {
     coverage::blobs(
         session.client(),
         session.workspace(),
+        session.document(),
         fs.as_ref(),
         &owned(&notice.preserved)?,
     )?;
@@ -864,6 +871,7 @@ fn legacy_covered(item: &Legacy) -> Result<bool, String> {
         && coverage::blobs(
             item.template.client(),
             item.template.workspace(),
+            item.document,
             fs.as_ref(),
             &owned,
         )

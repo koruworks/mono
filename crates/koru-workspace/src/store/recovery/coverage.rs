@@ -50,13 +50,13 @@ pub(super) fn frame_covered(
 pub(crate) fn blobs(
     client: &koru_api_client::Client,
     workspace: WorkspaceId,
+    document: DocumentId,
     fs: &dyn revisions::RevisionFs,
     sources: &[(String, PathBuf)],
 ) -> Result<(), String> {
-    // Legacy shared blob reads are deliberately closed. Their refusal keeps
-    // copies retained and uncertain. Positive shared coverage still needs the
-    // scoped resource/hash grant and current actor generation; opening this
-    // generic route or finding the same bytes elsewhere is not that proof.
+    // Only this original resource's sealed grant/current reader can provide
+    // coverage. Never upload, fall back to a generic workspace/hash read, or
+    // infer eligibility from the copy's filename or another resource's bytes.
     for (key, path) in sources {
         if !shared::valid_blob_copy_key(key) {
             return Err("an owned blob copy has an unsafe filename key".into());
@@ -71,15 +71,42 @@ pub(crate) fn blobs(
         // the exact workspace's Store namespace; never upload on this path.
         let hash = koru_store_core::model::BlobHash::from_digest("b3", &digest)
             .map_err(|e| e.to_string())?;
-        let stored = client
-            .store()
-            .get_blob(workspace, &hash)
-            .map_err(|e| format!("Store coverage of retained blob {key} is unconfirmed: {e}"))?;
-        if stored.len() != length || koru_store_core::checksum(&stored) != digest {
-            return Err(format!(
-                "Store coverage of retained blob {key} does not match its original bytes"
-            ));
+        verify_ranges(length, &digest, |offset, length| {
+            client
+                .store()
+                .shared_blob_range(workspace, document, &hash, offset, length)
+                .map_err(|e| format!("Store coverage of retained blob {key} is unconfirmed: {e}"))
+        })
+        .map_err(|error| format!("retained blob {key}: {error}"))?;
+    }
+    Ok(())
+}
+
+fn verify_ranges(
+    length: usize,
+    digest: &str,
+    mut range: impl FnMut(u64, usize) -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    let mut checksum = koru_store_core::lifecycle::Checksum::default();
+    let mut offset = 0usize;
+    while offset < length {
+        let wanted = (length - offset).min(koru_store_core::shared_blobs::MAX_RANGE);
+        let bytes = range(offset as u64, wanted)?;
+        if bytes.len() != wanted {
+            return Err("Store bytes do not match the retained copy's complete length".into());
         }
+        checksum.update(&bytes);
+        offset = offset
+            .checked_add(bytes.len())
+            .ok_or("blob coverage length overflow")?;
+    }
+    // A matching prefix is not a complete object. This also distinguishes an
+    // actual eligible empty object from absence, without accepting zero-read.
+    if !range(offset as u64, 1)?.is_empty() {
+        return Err("Store bytes extend beyond the retained copy's complete length".into());
+    }
+    if checksum.finish() != digest {
+        return Err("Store bytes do not match the retained copy's full checksum".into());
     }
     Ok(())
 }
@@ -96,7 +123,13 @@ pub(super) fn page(
     if !accepted.oplog_vv().includes_vv(&request.version) {
         return Err("Store has not confirmed this page's current frontier".into());
     }
-    blobs(client, request.workspace, fs, &request.owned)?;
+    blobs(
+        client,
+        request.workspace,
+        request.document,
+        fs,
+        &request.owned,
+    )?;
     Ok(Coverage {
         document: request.document,
         branch: request.branch_id,
@@ -104,3 +137,6 @@ pub(super) fn page(
         sources: request.owned.clone(),
     })
 }
+
+#[cfg(test)]
+mod tests;
