@@ -274,6 +274,11 @@ macro_rules! strict_v4_id_type {
 }
 
 strict_v4_id_type!(
+    /// One explicit local workspace-adoption intent, retained across uncertain replies.
+    WorkspaceAdoptionId,
+    "adopt"
+);
+strict_v4_id_type!(
     /// One local editing session's retained pending branch; never rotated by an ack.
     LocalPendingBranchId,
     "lpb"

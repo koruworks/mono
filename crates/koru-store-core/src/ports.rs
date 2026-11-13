@@ -740,6 +740,35 @@ pub trait Catalog {
     fn state(&self, key: &str) -> Result<Option<String>>;
     fn set_state(&mut self, key: &str, value: &str) -> Result<()>;
 
+    /// Private typed local Join journal. Callers separately verify the current
+    /// selected Profile/actor; these stored values never grant remote access.
+    fn adoption_job(
+        &self,
+        _profile: ProfileId,
+        _id: crate::ids::WorkspaceAdoptionId,
+    ) -> Result<Option<crate::adoption::Job>> {
+        Err(crate::admission::refused())
+    }
+    /// One short catalog writer reservation: exact old value/nonce and current
+    /// Profile, synchronous owned effect (e.g. no-replace rename), then new
+    /// phase. Never wait for Agent/network or reenter Store in the callback.
+    fn transition_adoption(
+        &mut self,
+        _expected: Option<&crate::adoption::Job>,
+        _next: &crate::adoption::Job,
+        _effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::admission::refused())
+    }
+    fn adoption_jobs(
+        &self,
+        _profile: ProfileId,
+        _after: Option<crate::ids::WorkspaceAdoptionId>,
+        _limit: u16,
+    ) -> Result<Vec<crate::adoption::Job>> {
+        Err(crate::admission::refused())
+    }
+
     /// Disposable anti-entropy leaves. They are derived from authoritative
     /// document version vectors and may be replaced wholesale after a crash or
     /// schema change.

@@ -47,6 +47,7 @@
 //! [`fixtures`] is the text every suite in the store is tested against.
 
 pub mod admission;
+pub mod adoption;
 pub mod bundle;
 pub mod collaboration;
 pub mod commit_signal;

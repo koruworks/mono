@@ -219,6 +219,23 @@ pub trait Backend {
     type Workspace: WorkspaceRepo + DocumentIndex;
     type Blobs: BlobStore;
 
+    /// Allocate/reopen only the exact receipt-owned temporary repository.
+    /// Default refusal never falls back to create/open of the canonical ID.
+    fn allocate_adoption(
+        &self,
+        _job: &crate::adoption::Job,
+    ) -> Result<Box<dyn crate::adoption::OwnedStage<Self::Workspace>>> {
+        Err(Error::bare(Code::SharedWorkspaceUnsupported))
+    }
+    /// Recover a Ready allocation after process interruption, including a
+    /// completed no-replace rename whose catalog transition did not commit.
+    fn recover_adoption_promotion(
+        &self,
+        _job: &crate::adoption::Job,
+    ) -> Result<Box<dyn crate::adoption::OwnedPromotion>> {
+        Err(Error::bare(Code::SharedWorkspaceUnsupported))
+    }
+
     /// Open (or create) one workspace's storage.
     fn open_workspace(&self, id: WorkspaceId) -> Result<Self::Workspace>;
 

@@ -10,6 +10,8 @@
 //! <root>/workspaces/<workspace-id>/workspace.db
 //! <root>/workspaces/<workspace-id>/backups/<name>-<epoch_ms>.db
 //! <root>/workspaces/<workspace-id>/blobs/<hash>        legacy, read-only
+//! <root>/workspaces/.adoption/<operation>-<nonce>/    receipt-owned Join stage
+//! <root>/workspaces/.adoption-leases/<operation>-<nonce> non-authoritative lease
 //! ```
 //!
 //! **Bytes are per store, not per Workspace.** A picture used in two
@@ -19,6 +21,16 @@
 //! promoted into the object store the first time somebody asks for those
 //! bytes, and is never moved or deleted — which is what lets an older build
 //! still open this store.
+//!
+//! Join stages require an exact immutable receipt written and synced before
+//! SQLite initialization; directory shape never grants ownership. Catalog
+//! intent and allocation nonce fence promotion. Windows keeps its allocation
+//! lease outside the directory: the isolated fixture observed AccessDenied
+//! from no-replace rename with an open child receipt, even with share-delete.
+//! All child handles close before promotion while the sibling lease stays held
+//! and denies pathname removal. This proves process-interruption recovery, not
+//! whole-device power-loss durability. Other platforms explicitly refuse the
+//! native staging contract.
 //!
 //! **Everything physical is id-based.** Not the workspace's name, not its
 //! owner's, not a profile hierarchy — names are translatable, renameable and
@@ -43,6 +55,8 @@ use koru_store_core::version::WORKSPACE_SCHEMA_VERSION;
 
 use crate::backup::SqliteBackups;
 use crate::workspace::SqliteWorkspace;
+
+mod adoption;
 
 pub const WORKSPACES_DIR: &str = "workspaces";
 pub const WORKSPACE_FILE: &str = "workspace.db";
@@ -197,6 +211,19 @@ impl SqliteBackend {
 impl Backend for SqliteBackend {
     type Workspace = SqliteWorkspace;
     type Blobs = crate::blobs::SqliteBlobs;
+
+    fn allocate_adoption(
+        &self,
+        job: &koru_store_core::adoption::Job,
+    ) -> Result<Box<dyn koru_store_core::adoption::OwnedStage<Self::Workspace>>> {
+        adoption::allocate(self, job)
+    }
+    fn recover_adoption_promotion(
+        &self,
+        job: &koru_store_core::adoption::Job,
+    ) -> Result<Box<dyn koru_store_core::adoption::OwnedPromotion>> {
+        adoption::recover(self, job)
+    }
 
     fn inspect_workspace_authority(&self, id: WorkspaceId) -> Result<bool> {
         SqliteWorkspace::inspect_authority_metadata(
