@@ -81,6 +81,7 @@ pub struct TaskRow {
 
 /// One visible line: a node plus everything the renderer caches about it.
 pub struct Paragraph {
+    layout_clock: Option<crate::layout_readiness::Clock>,
     pub id: NodeId,
     /// What this row *is*. A checkbox, a strikethrough and a grip belong to a
     /// task; a document's paragraph gets none of them.
@@ -185,7 +186,7 @@ pub struct Paragraph {
     /// background tab's is stale until it next reflows.
     pub space_above: f32,
     /// Set when the cached text or runs no longer match the document.
-    pub dirty: bool,
+    pub(crate) dirty: bool,
     /// The measurements of the text scale this row is laid out at. Its body
     /// hands them over before each reflow ([`Body::sync_metrics`]), and a row
     /// whose scale moved is reshaped.
@@ -291,6 +292,7 @@ impl Paragraph {
         list_index: usize,
     ) -> Self {
         Self {
+            layout_clock: None,
             id: node.id,
             kind: node.kind,
             depth,
@@ -331,6 +333,21 @@ impl Paragraph {
             composition: None,
             selected: false,
         }
+    }
+
+    pub(crate) fn bind_layout_clock(&mut self, clock: &crate::layout_readiness::Clock) {
+        self.layout_clock = Some(clock.clone());
+    }
+
+    fn request_preparation(&self) {
+        if let Some(clock) = &self.layout_clock {
+            clock.invalidate();
+        }
+    }
+
+    pub(crate) fn invalidate_layout(&mut self) {
+        self.dirty = true;
+        self.request_preparation();
     }
 
     /// Whether this row draws a checkbox and can be ticked. A `Kind::Task`
@@ -505,7 +522,7 @@ impl Paragraph {
         let chip = crate::chips::ChipSpec::List(list);
         if self.is_title && !self.chips.contains(&chip) {
             self.chips.insert(0, chip);
-            self.dirty = true;
+            self.invalidate_layout();
         }
     }
 
@@ -597,7 +614,7 @@ impl Paragraph {
             self.chips = chips;
             self.image = image;
             self.table = None;
-            self.dirty = true;
+            self.invalidate_layout();
         }
     }
 
@@ -633,7 +650,7 @@ impl Paragraph {
             text: provisional.to_owned(),
         });
         self.table = None;
-        self.dirty = true;
+        self.invalidate_layout();
         true
     }
 
@@ -686,6 +703,12 @@ impl Paragraph {
     /// too before believing the geometry.
     pub fn shaped_at(&self) -> u64 {
         self.shaped
+    }
+
+    /// Whether cached geometry is awaiting preparation. Readers may inspect
+    /// this without bypassing the body's invalidation clock through a write.
+    pub fn is_layout_dirty(&self) -> bool {
+        self.dirty
     }
 
     /// The caret's x in *document* coordinates.
@@ -911,6 +934,7 @@ impl Paragraph {
     /// the start, which is also what makes the second press read the whole row
     /// again and turn it off.
     fn settle_format(&mut self, range: std::ops::Range<usize>, widened: bool) {
+        self.request_preparation();
         if widened {
             self.pending_caret = Some(0);
         } else {
@@ -973,6 +997,7 @@ impl Paragraph {
     /// The index is snapped to a grapheme boundary so a mid-emoji restore cannot
     /// leave the caret inside a ZWJ sequence.
     pub fn place_caret(&mut self, at: usize) {
+        self.request_preparation();
         self.pending_caret = Some(snap_grapheme(&self.text, at));
     }
 
@@ -997,6 +1022,7 @@ impl Paragraph {
     }
 
     pub fn place_selection(&mut self, from: usize, to: usize) {
+        self.request_preparation();
         self.pending_selection = Some((
             snap_grapheme(&self.text, from),
             snap_grapheme(&self.text, to),
@@ -1078,6 +1104,7 @@ impl Paragraph {
 
     /// Replace the selection with `s`, or insert it at the caret.
     pub fn insert_text(&mut self, ws: &mut WorkspaceDoc, s: &str) {
+        self.request_preparation();
         let (id, range) = (self.id, self.range());
         // A run of keystrokes is one undo step; the boundaries are set by
         // `checkpoint`, at every structural change.
@@ -1132,6 +1159,7 @@ impl Paragraph {
     /// and the *owner* has to merge with a neighbour — the one thing here that
     /// cannot be done from inside one paragraph.
     pub fn delete_within(&mut self, ws: &mut WorkspaceDoc, backwards: bool, by_word: bool) -> bool {
+        self.request_preparation();
         // Before anything else: deleting is part of the same undo run as the
         // typing it is correcting.
         ws.begin_group();
@@ -1338,7 +1366,7 @@ impl Paragraph {
             self.refresh(ws);
             // Alignment changes where every glyph sits, so the layout is stale
             // even though the text is not.
-            self.dirty = true;
+            self.invalidate_layout();
         }
     }
 
@@ -1354,7 +1382,7 @@ impl Paragraph {
             self.refresh(ws);
             // A heading changes the size, the weight and the leading of every
             // glyph, so the layout is stale even though the text is not.
-            self.dirty = true;
+            self.invalidate_layout();
         }
     }
 }

@@ -89,6 +89,7 @@ mod import_dialog;
 mod keys;
 mod launcher;
 pub(crate) mod layout;
+mod layout_readiness;
 mod link_device;
 pub(crate) mod linked_devices;
 mod move_to;
@@ -317,6 +318,7 @@ fn reminder_system_week_start() -> koru_editor::utils::when::WeekStart {
 
 #[derive(Clone)]
 struct ReminderEnvironment {
+    local_day: chrono::NaiveDate,
     resolution: koru_editor::utils::when::ResolutionContext,
     locale: koru_i18n::time::LocaleFormat,
     display_rules: koru_editor::utils::zone::IanaZoneRules,
@@ -347,6 +349,7 @@ fn reminder_environment() -> ReminderEnvironment {
         week_start_override: None,
     };
     ReminderEnvironment {
+        local_day: chrono::Local::now().date_naive(),
         resolution,
         locale,
         display_rules,
@@ -12149,7 +12152,7 @@ impl View for MainView {
             || crate::taskbar::new_document_pending()
             || crate::taskbar::open_pending()
             || crate::taskbar::open_document_pending()
-            || self.tabs().active_tab().view.is_animating()
+            || self.shown_tabs_animating()
     }
 
     fn invalidate(&mut self) {
@@ -12276,6 +12279,7 @@ impl View for MainView {
         caret_on: bool,
         pointer: (f32, f32),
     ) {
+        self.refresh_document_calendar();
         if self.fab_only {
             let viewport = self.viewport;
             if let Some(fab) = self.fab.as_mut() {
@@ -15257,7 +15261,8 @@ impl View for MainView {
         // `windows_now()` and every bucket edge with it. A tab in the background
         // is invalidated by the visibility change when it comes forward, which
         // is what `TaskListPanel::maintain` has always done.
-        let rolled = self.day_rolled(chrono::Local::now().date_naive());
+        let rolled = self.day_rolled(self.reminder_environment.local_day);
+        let calendar_changed = self.refresh_document_calendar();
         // The rail's numbers. Visible means *the tasks mode is on screen*: a
         // sidebar showing documents, or shut, makes no task traffic at all.
         let rail_visible = !self.shared_workspace_current
@@ -15568,6 +15573,7 @@ impl View for MainView {
         let manage_asked = matches!(self.tabs().active_tab().view, TabView::Manage(_))
             && self.drain_manage_requests();
         view_changed
+            || calendar_changed
             || manage_asked
             || session_changed
             || runs_changed
