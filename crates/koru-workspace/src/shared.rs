@@ -1512,7 +1512,7 @@ impl Workspace {
                     return false;
                 }
                 copy.enable_undo();
-                session.accept_restored();
+                session.accept_restored_snapshot(&copy);
                 let _ = session.rejoin_at(&copy);
                 session.release_stranded();
                 if self.active == Some(document) {
@@ -1535,7 +1535,7 @@ impl Workspace {
                 if !current || !session.is_held() {
                     return false;
                 }
-                session.accept_restored();
+                session.accept_restored_snapshot(&manifest);
                 let _ = session.rejoin_at(&manifest);
                 session.release_stranded();
                 self.manifest = Some(manifest);

@@ -479,6 +479,7 @@ pub fn reflow(
     if !settled {
         position_rows(outline, viewport_w, top_inset, &engine.pills);
     }
+    outline.layout_band_settled = settled;
     let rows = outline.rows.len();
     span.stop_with(|| format!("{shaped} of {rows} rows shaped"));
 }

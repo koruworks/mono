@@ -62,6 +62,7 @@ pub mod manifest;
 pub mod model;
 pub mod personal_attributes;
 pub mod ports;
+pub mod presence;
 pub mod profile_account;
 pub mod profile_manifest;
 pub mod profile_removal;

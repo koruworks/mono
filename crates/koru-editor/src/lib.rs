@@ -49,6 +49,7 @@ pub mod dictation;
 pub mod draw;
 pub mod editor;
 pub mod input;
+mod layout_readiness;
 /// The words of a row, as an objective — shared by the two delegation gestures
 /// a document raises.
 pub mod objective;

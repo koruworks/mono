@@ -885,7 +885,7 @@ pub trait Editing {
                 }
             }
             if row_changed {
-                row.dirty = true;
+                row.invalidate_layout();
                 changed = true;
             }
         }
@@ -941,7 +941,7 @@ pub trait Editing {
                 }
             }
             if row_changed {
-                row.dirty = true;
+                row.invalidate_layout();
                 changed = true;
             }
         }
@@ -1376,7 +1376,7 @@ pub trait Editing {
         }
         self.view_mut().viewport = (w, h);
         self.view_mut().content_x = mode.content_x(w);
-        self.reflow();
+        self.prepare_frame();
     }
 
     /// Switch the content layout mode. Acts like a width change: the rows are
@@ -1603,6 +1603,90 @@ pub trait Editing {
                 );
                 (r.id, Rect::new(x, r.y, w, r.height))
             });
+        // Preparation itself can update metrics, pending selections, diagram
+        // mode. A clamped scroll addresses a different band, and exhausting
+        // rowlayout's bounded shaping passes likewise leaves preparation owed.
+        view.prepared_layout = (view.scroll == scroll && body.layout_band_settled)
+            .then(|| crate::layout_readiness::Inputs::of(body, view, inset));
+    }
+
+    /// The draw path needs a prepared visible band, not another positioning
+    /// pass for every caret blink or remote overlay motion. This comparison
+    /// reads no rows beyond the focused row and never consults document history.
+    fn prepare_frame(&mut self) {
+        let inputs =
+            crate::layout_readiness::Inputs::of(self.body(), self.view(), self.top_inset());
+        if self.view().prepared_layout.as_ref() != Some(&inputs) {
+            self.reflow();
+            // One bounded retry can prepare a newly clamped band. If it still
+            // needs work, the existing animation wake schedules another frame.
+            if self.layout_needs_frame() {
+                self.reflow();
+            }
+        }
+    }
+
+    fn layout_needs_frame(&self) -> bool {
+        self.view().prepared_layout.is_none()
+    }
+
+    /// Maintenance supplies presentation metadata; input/layout never asks the
+    /// OS for its zone. Only reminder flow depends on trailing chip widths.
+    fn set_calendar_context(
+        &mut self,
+        day: chrono::NaiveDate,
+        zone: &koru_core::time::TimeZoneName,
+    ) -> bool {
+        let view = self.view_mut();
+        let changed = view
+            .calendar_context
+            .as_ref()
+            .is_none_or(|(old_day, old_zone)| *old_day != day || old_zone != zone);
+        if !changed {
+            return false;
+        }
+        view.calendar_context = Some((day, zone.clone()));
+        if view.reminder_chips.is_empty() {
+            return false;
+        }
+        view.prepared_layout = None;
+        true
+    }
+
+    fn begin_image_placeholder(
+        &mut self,
+        ws: &WorkspaceDoc,
+        ticket: u64,
+        place: crate::pending_image::Place,
+        now: Instant,
+    ) {
+        let (body, view) = self.parts();
+        crate::pending_image::begin(
+            &mut view.pending_images,
+            ws,
+            body,
+            view.active,
+            ticket,
+            place,
+            now,
+        );
+        view.prepared_layout = None;
+    }
+
+    fn size_image_placeholder(&mut self, ticket: u64, sizes: &[(u32, u32)]) {
+        let view = self.view_mut();
+        if crate::pending_image::size(&mut view.pending_images, ticket, sizes) {
+            view.prepared_layout = None;
+        }
+    }
+
+    fn end_image_placeholder(&mut self, ticket: u64) -> Option<crate::pending_image::PendingImage> {
+        let view = self.view_mut();
+        let pending = crate::pending_image::end(&mut view.pending_images, ticket);
+        if pending.is_some() {
+            view.prepared_layout = None;
+        }
+        pending
     }
 
     /// Shape row `i` if it is still dirty, then re-position. Navigation to a
@@ -3550,7 +3634,7 @@ pub trait Editing {
                 let _ = ws.set_align(id, next);
                 if let Some(row) = self.body_mut().row_mut(id) {
                     let _ = row.refresh(ws);
-                    row.dirty = true;
+                    row.invalidate_layout();
                 }
             }
             ws.checkpoint();
@@ -3631,7 +3715,7 @@ pub trait Editing {
                 let _ = ws.set_heading(id, next);
                 if let Some(row) = self.body_mut().row_mut(id) {
                     let _ = row.refresh(ws);
-                    row.dirty = true;
+                    row.invalidate_layout();
                 }
             }
             ws.checkpoint();

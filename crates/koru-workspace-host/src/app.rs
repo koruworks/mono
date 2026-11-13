@@ -1942,6 +1942,8 @@ struct SavedGeometry {
 /// [`Workspace`], and every pane borrows it. That is what lets two windows show
 /// the same document and see each other's typing.
 struct Pane<V> {
+    /// Retained across document/focus changes and close vetoes.
+    _presence_window: crate::native_surface::PresenceWindowId,
     inspector: Option<crate::inspector::Inspector>,
     inspector_window: Option<inspector_window::NativeInspector>,
     inspector_geometry: Option<crate::inspector::Geometry>,
@@ -7867,13 +7869,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
 
         let mut view = view;
+        let presence_window = crate::native_surface::PresenceWindowId::new();
         view.attach_surface_host(crate::native_surface::SurfaceHost::new(
             window.clone(),
             self.wake_proxy.clone(),
+            presence_window,
         ));
         self.panes.insert(
             id,
             Pane {
+                _presence_window: presence_window,
                 inspector: None,
                 inspector_window: None,
                 inspector_geometry: None,

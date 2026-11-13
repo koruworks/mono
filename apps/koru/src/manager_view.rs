@@ -62,6 +62,7 @@ pub enum ManagerView {
 /// as a tab in the container it came from.
 pub struct DocumentPane {
     doc: BuiltInDocument,
+    presence_window: Option<koru_workspace_host::native_surface::PresenceWindowId>,
     /// The document node, remembered so "restore as a tab" can name it without
     /// re-asking the editor for its root.
     node: NodeId,
@@ -113,6 +114,7 @@ impl DocumentPane {
     pub fn open(ws: &WorkspaceDoc, doc: NodeId, popout_close: PopoutClose) -> Self {
         Self {
             doc: BuiltInDocument::open(ws, doc).owns_the_window(ws),
+            presence_window: None,
             node: doc,
             close: None,
             support_toast: None,
@@ -155,6 +157,10 @@ impl DocumentPane {
 }
 
 impl View for DocumentPane {
+    fn attach_surface_host(&mut self, host: koru_workspace_host::native_surface::SurfaceHost) {
+        self.presence_window = Some(host.presence_window());
+        self.doc.attach_surface_host(host);
+    }
     /// **Straight through to the document, which draws its own caption.**
     ///
     /// A popped-out window shares the container's workspace, so it is owed the
@@ -923,8 +929,9 @@ impl View for ManagerView {
     }
 
     fn attach_surface_host(&mut self, host: koru_workspace_host::native_surface::SurfaceHost) {
-        if let Self::Container(view) = self {
-            view.attach_surface_host(host);
+        match self {
+            Self::Container(view) => view.attach_surface_host(host),
+            Self::Document(view) => view.attach_surface_host(host),
         }
     }
 
