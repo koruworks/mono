@@ -2,6 +2,11 @@
 
 Generated from the route catalog. Do not edit.
 
+- GET `/v1/profiles/{profile}/workspace-joins` — Discover authorized retained local Joins after restart (Public)
+- POST `/v1/profiles/{profile}/workspace-joins/{operation}/supersede` — Retain and supersede an unfinished admitted local Join (Public)
+- POST `/v1/profiles/{profile}/workspace-joins/preview` — Preview a workspace invitation before explicit Accept (Public)
+- POST `/v1/profiles/{profile}/workspace-joins/{operation}/accept` — Accept or resume one exact retained workspace Join (Public)
+- GET `/v1/profiles/{profile}/workspace-joins/{operation}` — Observe one authorized retained local Join without resuming it (Public)
 - POST `/v1/workspaces/{id}/invitations/prepare` — Prepare an exact local Issue or Cancel without signing (Public)
 - POST `/v1/workspaces/{id}/invitations/commit` — Commit or replay the exact prepared Issue or Cancel (Public)
 - GET `/v1/workspaces/{id}/invitations/{instance}` — Read retained invitation definitions as a current workspace member (Public)

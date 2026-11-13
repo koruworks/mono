@@ -54,7 +54,13 @@ fn fixture() -> (SqliteCatalog, Job) {
             device: [4; 16],
             binding: BindingEvidenceId([5; 32]),
         },
+        member_profile: koru_store_core::collaboration::MemberProfile {
+            name: "Joiner".into(),
+            color: None,
+        },
         endpoint: [6; 32],
+        provider_endpoint: [19; 32],
+        secret_digest: [17; 32],
         consent,
         request_bytes: request.canonical(),
         request_digest: request.digest(),

@@ -36,6 +36,15 @@ pub mod debug;
 pub mod http;
 mod invitation;
 pub use invitation::InvitationDraft;
+mod join;
+pub use join::JoinDraft;
+pub use koru_store_core::admission::code::InvitationCodeText;
+pub use koru_store_core::ids::WorkspaceAdoptionId;
+pub use koru_store_wire::{
+    AcceptWorkspaceJoin, PreviewWorkspaceJoin, SupersedeWorkspaceJoin, WorkspaceJoinConsent,
+    WorkspaceJoinPage, WorkspaceJoinPreview, WorkspaceJoinProblem, WorkspaceJoinProgress,
+    WorkspaceJoinQuery, WorkspaceJoinState, WorkspaceJoinStatus, WorkspaceJoinStep,
+};
 pub mod sync;
 
 pub use catalog::CatalogWatch;

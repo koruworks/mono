@@ -43,7 +43,17 @@ pub struct Intent {
     pub scope: UserScopeId,
     pub expected_profile: ProfileId,
     pub actor: Actor,
+    /// Confirmed public name/color selected at Accept. Later local edits do
+    /// not silently change the initial signed member-profile publication.
+    pub member_profile: crate::collaboration::MemberProfile,
+    /// This claimant's endpoint from its published device binding.
     pub endpoint: [u8; 32],
+    /// Original codev1 authenticated provider. Route hints may refresh on
+    /// repaste; this authority pin cannot change under an existing operation.
+    pub provider_endpoint: [u8; 32],
+    /// Domain-separated invitation secret digest, never its bearer bytes.
+    /// Repasted codes may refresh routes but must match this same credential.
+    pub secret_digest: [u8; 32],
     pub consent: Consent,
     pub request: Request,
     /// Persisted before the first admission send. A digest alone cannot
@@ -53,6 +63,7 @@ pub struct Intent {
 }
 impl Intent {
     pub fn validate(&self) -> Result<()> {
+        self.member_profile.validate()?;
         if self.actor.profile != self.expected_profile
             || self.request.claimant != self.actor.profile
             || self.request.invitation.target != Target::Workspace(self.consent.workspace)
@@ -65,6 +76,8 @@ impl Intent {
             || self.request.canonical() != self.request_bytes
             || self.request.digest() != self.request_digest
             || self.endpoint == [0; 32]
+            || self.provider_endpoint == [0; 32]
+            || self.secret_digest == [0; 32]
             || self.consent.genesis.0 == [0; 32]
             || !self.consent.disclosure.history
             || !self.consent.disclosure.trash

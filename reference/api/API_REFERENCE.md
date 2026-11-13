@@ -20,6 +20,36 @@ Read the Store's own fine-grained capability list through the public gateway.
 
 Returns: The Store status response.
 
+## GET `/v1/profiles/{profile}/workspace-joins`
+
+Discover authorized retained local Joins after restart
+
+Returns: bounded status-only page under current actual Profile actor; no mutation, code, result or route hints
+
+## POST `/v1/profiles/{profile}/workspace-joins/{operation}/supersede`
+
+Retain and supersede an unfinished admitted local Join
+
+Returns: also requires read_documents/current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership
+
+## POST `/v1/profiles/{profile}/workspace-joins/preview`
+
+Preview a workspace invitation before explicit Accept
+
+Returns: secret-authorized summary only; also requires read_documents and the current local Profile actor; no admission or durable Join job
+
+## POST `/v1/profiles/{profile}/workspace-joins/{operation}/accept`
+
+Accept or resume one exact retained workspace Join
+
+Returns: typed retained progress or final result; also requires read_documents and current pinned local actor; no adopted workspace before atomic publication
+
+## GET `/v1/profiles/{profile}/workspace-joins/{operation}`
+
+Observe one authorized retained local Join without resuming it
+
+Returns: current actor-authorized status only; no raw Request/result, bearer code or route hints
+
 ## POST `/v1/workspaces/{id}/invitations/prepare`
 
 Prepare an exact local Issue or Cancel without signing

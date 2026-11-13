@@ -42,7 +42,13 @@ fn accepted() -> Job {
             device: [4; 16],
             binding: BindingEvidenceId([5; 32]),
         },
+        member_profile: crate::collaboration::MemberProfile {
+            name: "Joiner".into(),
+            color: None,
+        },
         endpoint: [6; 32],
+        provider_endpoint: [19; 32],
+        secret_digest: [17; 32],
         consent,
         request_bytes: request.canonical(),
         request_digest: request.digest(),
@@ -111,6 +117,30 @@ fn retained_request_is_reconstructible_canonical_and_actor_pinned() {
     assert!(altered.validate().is_err());
     let pending = advance(&job, Phase::AdmissionPending);
     pending.follows(&job).unwrap();
+    let mut changed = pending.clone();
+    changed.intent.member_profile.name = "Changed after Accept".into();
+    assert!(
+        changed.follows(&job).is_err(),
+        "accepted public name cannot silently change"
+    );
+    let mut changed = pending.clone();
+    changed.intent.secret_digest = [18; 32];
+    assert!(
+        changed.follows(&job).is_err(),
+        "repasted credential cannot replace retained intent"
+    );
+    for provider in [false, true] {
+        let mut changed = pending.clone();
+        if provider {
+            changed.intent.provider_endpoint = [20; 32];
+        } else {
+            changed.intent.endpoint = [20; 32];
+        }
+        assert!(
+            changed.follows(&job).is_err(),
+            "neither endpoint can switch on exact retry"
+        );
+    }
     assert!(advance(&job, Phase::Admitted).follows(&job).is_err());
 }
 
