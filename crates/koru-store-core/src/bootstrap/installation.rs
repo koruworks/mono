@@ -100,33 +100,26 @@ pub fn verify_installation<R: WorkspaceRepo>(
                         }
                         manifest_resources = Some(ids);
                     }
-                    ResourceKind::Governance if at_cut => {
-                        governance = Some(verify_governance_snapshot(
-                            &bytes, entry, receipt, authority,
-                        )?)
-                    }
                     ResourceKind::Governance => {
-                        let name = job.member_name.as_ref().ok_or_else(invalid)?;
-                        let frames = repo.updates_after(*document, None)?;
-                        let original = frames.first().ok_or_else(invalid)?;
-                        let base =
-                            verify_governance_snapshot(&original.bytes, entry, receipt, authority)?;
-                        let current = crate::collaboration::Governance::from_snapshot(
-                            &bytes, receipt, authority,
-                        )?;
-                        let mut expected = base.facts()?;
-                        let current_facts = current.facts()?;
-                        let fact = current_facts.get(&name.fact_id()?).ok_or_else(invalid)?;
-                        if fact.body != name.body {
-                            return Err(invalid());
-                        }
-                        expected.insert(fact.id()?, fact.clone());
-                        if current_facts != expected
-                            || current.references()? != base.references()?
-                        {
-                            return Err(Error::bare(Code::VersionUnavailable));
-                        }
-                        governance = Some(current);
+                        let original = if at_cut {
+                            None
+                        } else {
+                            Some(
+                                repo.updates_after(*document, None)?
+                                    .first()
+                                    .ok_or_else(invalid)?
+                                    .bytes
+                                    .clone(),
+                            )
+                        };
+                        governance = Some(super::display::installed_governance(
+                            job,
+                            entry,
+                            receipt,
+                            &bytes,
+                            original.as_deref(),
+                            authority,
+                        )?);
                     }
                     ResourceKind::Content => {
                         for hash in verify_content_snapshot(&bytes, entry, extractor)? {

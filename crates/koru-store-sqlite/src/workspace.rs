@@ -348,6 +348,18 @@ mod inspection;
 
 impl SqliteWorkspace {
     /// Existing owned stage only: no schema creation or migration on reopen.
+    pub(crate) fn read_adoption(connection: Connection) -> Result<Self> {
+        // Admission/attachment tables used by this read already exist at17.
+        // A newer supported build may label an older owned stage without
+        // stamping its compatibility version or running forward migrations.
+        let version = db::user_version(&connection)?;
+        if !(17..=WORKSPACE_SCHEMA_VERSION).contains(&version) {
+            return Err(Error::bare(Code::SharedWorkspaceUnsupported));
+        }
+        Ok(Self { connection })
+    }
+
+    /// Existing owned effect/recovery only; no migration on reopen.
     pub(crate) fn reopen_adoption(connection: Connection) -> Result<Self> {
         if db::user_version(&connection)? != WORKSPACE_SCHEMA_VERSION {
             return Err(Error::bare(Code::SharedWorkspaceUnsupported));

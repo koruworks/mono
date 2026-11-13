@@ -82,6 +82,27 @@ pub(super) fn install(
     local: Arc<LocalAuthority>,
     admission: Arc<crate::daemon::first_share::LocalAdmission>,
 ) {
+    let _ = install_host(state, client, local, admission);
+}
+
+#[cfg(test)]
+pub(super) fn install_observed(
+    state: &Arc<AppState>,
+    client: crate::daemon::StoreWorkerClient,
+    local: Arc<LocalAuthority>,
+    admission: Arc<crate::daemon::first_share::LocalAdmission>,
+) -> join::CompletionObserver {
+    install_host(state, client, local, admission)
+        .joins
+        .completion_observer()
+}
+
+fn install_host(
+    state: &Arc<AppState>,
+    client: crate::daemon::StoreWorkerClient,
+    local: Arc<LocalAuthority>,
+    admission: Arc<crate::daemon::first_share::LocalAdmission>,
+) -> Arc<Host> {
     let host = Arc::new(Host {
         state: Arc::downgrade(state),
         local,
@@ -94,7 +115,8 @@ pub(super) fn install(
         joins: join::Queue::new(),
     });
     assert!(state.set_invitation_service(host.clone()));
-    assert!(state.set_join_service(host));
+    assert!(state.set_join_service(host.clone()));
+    host
 }
 fn refused() -> Error {
     Error::bare(Code::Forbidden)

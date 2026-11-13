@@ -19,6 +19,7 @@ pub enum ViewDisposition {
     Unsupported,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocalSelection {
     Text {
         anchor: (NodeId, usize),

@@ -212,6 +212,13 @@ impl Backend for SqliteBackend {
     type Workspace = SqliteWorkspace;
     type Blobs = crate::blobs::SqliteBlobs;
 
+    fn prepare_adoption_display(
+        &self,
+        job: &koru_store_core::adoption::Job,
+    ) -> Result<Option<koru_store_core::bootstrap::PreparedAdoptionDisplay>> {
+        adoption::prepare_display(self, job)
+    }
+
     fn allocate_adoption(
         &self,
         job: &koru_store_core::adoption::Job,

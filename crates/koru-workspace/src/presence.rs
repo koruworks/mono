@@ -14,10 +14,14 @@ mod capture;
 #[cfg(test)]
 mod tests;
 pub use capture::{LocalSelection, ViewDisposition};
+mod received;
+pub use received::{DocumentSnapshot, PeerKey, PeerView};
+mod window;
+pub use window::{OwnerWitness, WindowPresence};
 
 const LIFETIME: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PresenceScope {
     pub workspace: Uuid,
     pub document: Uuid,
@@ -201,19 +205,31 @@ impl DocumentPresence {
     }
 
     pub fn get(&self, source: SourceHandle, now: Instant) -> Option<PresenceV1> {
-        if source.model != self.identity {
+        if !self.is_visible(source, now) {
             return None;
         }
         let slot = self.slots.get(source.slot)?;
-        if slot.generation != source.generation {
-            return None;
-        }
-        let admission = slot.admission.as_ref()?;
-        if !admission.visible || now >= admission.deadline {
-            return None;
-        }
         let bytes: Arc<Vec<u8>> = self.state.get(&slot.key)?.try_into().ok()?;
         PresenceV1::decode(&bytes).ok()
+    }
+
+    fn is_visible(&self, source: SourceHandle, now: Instant) -> bool {
+        source.model == self.identity
+            && self.slots.get(source.slot).is_some_and(|slot| {
+                slot.generation == source.generation
+                    && slot
+                        .admission
+                        .as_ref()
+                        .is_some_and(|a| a.visible && now < a.deadline)
+            })
+    }
+    fn next_deadline(&self) -> Option<Instant> {
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.admission.as_ref())
+            .filter(|admission| admission.visible)
+            .map(|admission| admission.deadline)
+            .min()
     }
 
     fn slot_mut(&mut self, source: SourceHandle) -> Result<&mut Slot, Refused> {

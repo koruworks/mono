@@ -22,6 +22,8 @@ mod resource;
 pub use resource::{PreparedResource, ResourceView, prepare_resource};
 mod installation;
 pub use installation::{VerifiedInstallation, verify_installation};
+mod display;
+pub use display::{CapturedAdoptionDisplay, PreparedAdoptionDisplay};
 mod name;
 pub use name::{PreparedNameCommit, check_name_candidate, prepare_name_body, prepare_name_commit};
 
@@ -210,6 +212,14 @@ pub fn verify_governance_snapshot(
     receipt: &crate::collaboration::ActivationReceipt,
     authority: &dyn crate::collaboration::Authority,
 ) -> Result<crate::collaboration::Governance> {
+    let held = crate::collaboration::Governance::from_snapshot(bytes, receipt, authority)?;
+    verify_governance_position(held, entry, receipt)
+}
+fn verify_governance_position(
+    held: crate::collaboration::Governance,
+    entry: &Entry,
+    receipt: &crate::collaboration::ActivationReceipt,
+) -> Result<crate::collaboration::Governance> {
     entry.validate(receipt.genesis.body.basis.workspace, receipt.genesis_id)?;
     if entry
         .descriptor
@@ -218,7 +228,6 @@ pub fn verify_governance_snapshot(
     {
         return Err(invalid());
     }
-    let held = crate::collaboration::Governance::from_snapshot(bytes, receipt, authority)?;
     if !held.is_pinned()
         || semantic_position(&SemanticVersion::of(&held.version()))? != entry.position
     {

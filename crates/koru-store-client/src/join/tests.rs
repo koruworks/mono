@@ -18,18 +18,28 @@ fn local_resume_needs_explicit_server_eligibility_and_pins_every_reply_without_c
         target_workspace: WorkspaceId::new(),
         invitation_instance: AdmissionInvitationId::new(),
         may_resume_locally: false,
+        captured_workspace_name: None,
         state: WorkspaceJoinState::RetryLocal {
             step: koru_store_wire::WorkspaceJoinStep::Publishing,
             reason: koru_store_wire::WorkspaceJoinProblem::StorageConflict,
             progress: Default::default(),
         },
     };
-    assert!(LocalJoinResume::new(profile, &saved).is_err());
+    saved.captured_workspace_name = Some("Captured workspace".into());
+    assert!(
+        LocalJoinResume::new(profile, &saved).is_err(),
+        "display text grants no local resume eligibility"
+    );
     saved.may_resume_locally = true;
     let mut older = serde_json::to_value(&saved).unwrap();
     older.as_object_mut().unwrap().remove("may_resume_locally");
+    older
+        .as_object_mut()
+        .unwrap()
+        .remove("captured_workspace_name");
     let older: WorkspaceJoinStatus = serde_json::from_value(older).unwrap();
     assert!(!older.may_resume_locally);
+    assert!(older.captured_workspace_name.is_none());
     assert!(LocalJoinResume::new(profile, &older).is_err());
     assert!(LocalJoinResume::new(ProfileId::new(), &saved).is_err());
     let local = LocalJoinResume::new(profile, &saved).unwrap();
@@ -74,6 +84,7 @@ fn resume_saved_keeps_one_paste_inside_sdk_and_preserves_the_unsent_discovery_dr
         target_workspace: code.workspace(),
         invitation_instance: code.instance(),
         may_resume_locally: false,
+        captured_workspace_name: None,
         state: WorkspaceJoinState::NeedsCode {
             step: koru_store_wire::WorkspaceJoinStep::Bootstrap,
             progress: Default::default(),
@@ -201,6 +212,7 @@ fn restart_resumes_operation_without_a_new_request_or_latest_preview() {
         target_workspace: draft.workspace,
         invitation_instance: draft.instance,
         may_resume_locally: false,
+        captured_workspace_name: None,
         state: WorkspaceJoinState::Complete {
             workspace: draft.workspace,
         },

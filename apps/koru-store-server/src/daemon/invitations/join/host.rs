@@ -52,6 +52,18 @@ fn trim_outcomes(
     }
 }
 type Active = Arc<Mutex<BTreeSet<(ProfileId, WorkspaceAdoptionId)>>>;
+#[cfg(test)]
+pub(in crate::daemon) struct CompletionObserver(Active);
+#[cfg(test)]
+impl CompletionObserver {
+    pub(in crate::daemon) fn is_active(
+        &self,
+        profile: ProfileId,
+        operation: WorkspaceAdoptionId,
+    ) -> bool {
+        self.0.lock().unwrap().contains(&(profile, operation))
+    }
+}
 type Outcomes = Arc<Mutex<BTreeMap<(ProfileId, WorkspaceAdoptionId), WorkspaceJoinProblem>>>;
 pub(in crate::daemon::invitations) struct Queue {
     sender: tokio::sync::mpsc::Sender<Work>,
@@ -60,6 +72,10 @@ pub(in crate::daemon::invitations) struct Queue {
     outcomes: Outcomes,
 }
 impl Queue {
+    #[cfg(test)]
+    pub(in crate::daemon::invitations) fn completion_observer(&self) -> CompletionObserver {
+        CompletionObserver(self.active.clone())
+    }
     pub(in crate::daemon::invitations) fn new() -> Self {
         let (sender, receiver) = tokio::sync::mpsc::channel(8);
         Self {
@@ -219,10 +235,45 @@ fn observe(job: &Job, active: bool, failure: Option<WorkspaceJoinProblem>) -> Wo
         expected_profile: job.intent.expected_profile,
         target_workspace: job.intent.consent.workspace,
         invitation_instance: job.intent.consent.instance,
+        captured_workspace_name: None,
         may_resume_locally: transfer::may_finish_locally(job)
             && super::require_internal_foreign_governance().is_ok(),
         state,
     }
+}
+
+async fn captured_name(state: Arc<AppState>, job: &Job) -> Result<Option<String>> {
+    if !transfer::may_finish_locally(job) || super::require_internal_foreign_governance().is_err() {
+        return Ok(None);
+    }
+    let job = job.clone();
+    tokio::task::spawn_blocking(move || {
+        let prepared = state
+            .store
+            .lock()
+            .map_err(|_| refused())?
+            .prepare_adoption_display(&job)?;
+        // Missing/corrupt/unowned storage supplies no display label. It never
+        // triggers allocation, repair, migration or operation progress.
+        let mut name = match (prepared, state.collaboration_authority()) {
+            (Some(read), Some(authority)) => read()
+                .ok()
+                .and_then(|captured| captured.workspace_name(&job, authority.as_ref()).ok()),
+            _ => None,
+        };
+        let store = state.store.lock().map_err(|_| refused())?;
+        let mut published = None;
+        match store.publish_adoption_display(&job, &mut || {
+            published = name.take();
+            Ok(())
+        }) {
+            Ok(()) => Ok(published),
+            Err(error) if error.code() == Code::IdempotencyConflict => Ok(None),
+            Err(error) => Err(error),
+        }
+    })
+    .await
+    .map_err(|_| refused())?
 }
 impl JoinService for Host {
     fn preview(
@@ -362,6 +413,7 @@ impl JoinService for Host {
                             target_workspace: accepted.workspace,
                             invitation_instance: accepted.instance,
                             may_resume_locally: false,
+                            captured_workspace_name: None,
                             state: WorkspaceJoinState::NeedsSupersession {
                                 reason: WorkspaceJoinProblem::MembershipChanged,
                                 retained_operation: active.intent.id,
@@ -446,8 +498,9 @@ impl JoinService for Host {
     ) -> JoinFuture<'_, WorkspaceJoinStatus> {
         Box::pin(async move {
             let state = self.state()?;
+            let read_state = state.clone();
             let job = tokio::task::spawn_blocking(move || {
-                state
+                read_state
                     .store
                     .lock()
                     .map_err(|_| refused())?
@@ -456,12 +509,26 @@ impl JoinService for Host {
             })
             .await
             .map_err(|_| refused())??;
+            let active_before = self
+                .joins
+                .active
+                .lock()
+                .map_err(|_| refused())?
+                .contains(&(profile, operation));
+            let mut captured_workspace_name = if active_before {
+                None
+            } else {
+                captured_name(state, &job).await?
+            };
             let active = self
                 .joins
                 .active
                 .lock()
                 .map_err(|_| refused())?
                 .contains(&(profile, operation));
+            if active {
+                captured_workspace_name = None;
+            }
             let failure = self
                 .joins
                 .outcomes
@@ -469,7 +536,9 @@ impl JoinService for Host {
                 .map_err(|_| refused())?
                 .get(&(profile, operation))
                 .copied();
-            Ok(observe(&job, active, failure))
+            let mut status = observe(&job, active, failure);
+            status.captured_workspace_name = captured_workspace_name;
+            Ok(status)
         })
     }
     fn list(
@@ -480,12 +549,39 @@ impl JoinService for Host {
         Box::pin(async move {
             let state = self.state()?;
             let limit = query.limit.unwrap_or(32).clamp(1, 128);
+            let read_state = state.clone();
             let jobs = tokio::task::spawn_blocking(move || {
-                state.store.lock().map_err(|_| refused())?.adoption_jobs(
-                    profile,
-                    query.after,
-                    limit,
-                )
+                read_state
+                    .store
+                    .lock()
+                    .map_err(|_| refused())?
+                    .adoption_jobs(profile, query.after, limit)
+            })
+            .await
+            .map_err(|_| refused())??;
+            let active_before = self.joins.active.lock().map_err(|_| refused())?.clone();
+            let mut names = BTreeMap::new();
+            for job in &jobs {
+                if active_before.contains(&(profile, job.intent.id)) {
+                    continue;
+                }
+                if let Some(name) = captured_name(state.clone(), job).await? {
+                    names.insert(job.intent.id, name);
+                }
+            }
+            let checked_jobs = jobs.clone();
+            names = tokio::task::spawn_blocking(move || {
+                let store = state.store.lock().map_err(|_| refused())?;
+                for job in &checked_jobs {
+                    match store.publish_adoption_display(job, &mut || Ok(())) {
+                        Ok(()) => {}
+                        Err(error) if error.code() == Code::IdempotencyConflict => {
+                            names.remove(&job.intent.id);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok::<_, Error>(names)
             })
             .await
             .map_err(|_| refused())??;
@@ -498,11 +594,18 @@ impl JoinService for Host {
                 joins: jobs
                     .iter()
                     .map(|job| {
-                        observe(
+                        let mut status = observe(
                             job,
                             active.contains(&(profile, job.intent.id)),
                             failures.get(&(profile, job.intent.id)).copied(),
-                        )
+                        );
+                        status.captured_workspace_name =
+                            if active.contains(&(profile, job.intent.id)) {
+                                None
+                            } else {
+                                names.remove(&job.intent.id)
+                            };
+                        status
                     })
                     .collect(),
                 next,

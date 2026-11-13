@@ -4,6 +4,9 @@
 //! generic workspace port can plant foreign governance/activation this way.
 use super::collaboration::append;
 use super::*;
+
+#[cfg(test)]
+mod tests;
 use koru_store_core::bootstrap::{PreparedResource, ResourceView};
 use koru_store_core::collaboration::{ResourceDescriptor, ResourceKind};
 
