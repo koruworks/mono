@@ -498,7 +498,7 @@ Returns: the document ids that moved, root first. Ids are preserved.
 
 The document id a client joins to see the workspace's contents
 
-Returns: a document id
+Returns: a document id; for a shared workspace and a member that may read it, also the sharing identity and that member's role and write permission
 
 ## GET `/v1/sync`
 

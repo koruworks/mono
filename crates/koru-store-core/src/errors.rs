@@ -388,6 +388,12 @@ pub struct Error {
     /// answer rather than a Store failure, and a person reads a different
     /// sentence for each. Absent on everything that is not a hold.
     hold: Option<String>,
+    /// **A member's standing, stated**, when that is what refused this: a
+    /// token from [`crate::shared_local::Standing`] (`not_a_member`,
+    /// `no_longer_a_member`). Machine-readable beside the developer text, so
+    /// a client tells "this member has no standing here" from a refusal that
+    /// can pass without reading `detail`. Absent on every other failure.
+    standing: Option<String>,
 }
 
 impl Error {
@@ -397,6 +403,7 @@ impl Error {
             detail: detail.into(),
             waiting_on: Vec::new(),
             hold: None,
+            standing: None,
         }
     }
 
@@ -407,6 +414,7 @@ impl Error {
             detail: String::new(),
             waiting_on: Vec::new(),
             hold: None,
+            standing: None,
         }
     }
 
@@ -430,6 +438,17 @@ impl Error {
     /// Why blob transfer is holding. See the field.
     pub fn hold(&self) -> Option<&str> {
         self.hold.as_deref()
+    }
+
+    /// The member standing this refusal states, when it states one.
+    pub fn with_standing(mut self, standing: Option<String>) -> Self {
+        self.standing = standing;
+        self
+    }
+
+    /// The member standing this refusal states. See the field.
+    pub fn standing(&self) -> Option<&str> {
+        self.standing.as_deref()
     }
 
     pub fn code(&self) -> Code {

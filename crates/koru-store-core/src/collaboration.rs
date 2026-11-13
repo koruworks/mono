@@ -29,6 +29,7 @@ pub const INVITATION_GOVERNANCE_FORMAT: i64 = 3;
 pub const SHARED_MANIFEST_FORMAT: i64 = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FactId(pub [u8; 32]);
 
 impl FactId {
@@ -49,12 +50,14 @@ pub enum Role {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Generation {
     Initial,
     Granted(FactId),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Expected {
     pub generation: Generation,
     pub predecessor: Option<FactId>,
@@ -295,6 +298,7 @@ impl Action {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Actor {
     pub profile: ProfileId,
     pub device: [u8; 16],
@@ -307,6 +311,7 @@ pub struct Actor {
 /// pins one. Never a local trust revision, new participant identity, or a
 /// claim that workspace custody proves Profile trust.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BindingEvidenceId(pub [u8; 32]);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

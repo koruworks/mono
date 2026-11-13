@@ -1,6 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
+
+#[test]
+fn pending_ack_keeps_unconfirmed_authority_distinct_from_terminal_refusal() {
+    assert_eq!(
+        status_for(&Error::bare(Code::Forbidden)),
+        UpdateStatusCode::Unknown
+    );
+    assert_eq!(
+        status_for(&Error::bare(Code::ReadOnly)),
+        UpdateStatusCode::Unknown
+    );
+    assert_eq!(
+        status_for(&koru_store_core::local_pending::authoritative_denial(
+            "positive denial"
+        )),
+        UpdateStatusCode::PermissionDenied
+    );
+}
 use koru_store_core::manifest::Manifest;
 use koru_store_core::service::Store;
 use koru_store_core::text::Locale;

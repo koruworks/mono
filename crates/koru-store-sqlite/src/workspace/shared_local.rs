@@ -53,9 +53,7 @@ impl SqliteWorkspace {
         // This writer is reserved; another workspace's claim on a resource
         // this commit describes is read now, as close to the commit as two
         // databases allow (workspace then catalog, never the reverse).
-        if !commit.descriptors.is_empty() {
-            recheck_owners()?;
-        }
+        recheck_owners()?;
         let receipt = commit.receipt;
         let body = &receipt.genesis.body;
         // Descriptors are written with the activation and never change, so a
@@ -72,6 +70,41 @@ impl SqliteWorkspace {
         // Admission was decided at this governance position; a fact that
         // landed since could have removed or demoted the member.
         collaboration::same_position(&tx, body.governance, &commit.governance_version)?;
+        if let Some(publication) = commit.publication {
+            let branch = super::local_pending::read(&tx, publication.branch_id)?
+                .ok_or_else(|| Error::bare(Code::Forbidden))?;
+            if matches!(
+                branch.status,
+                koru_store_core::local_pending::LocalPendingStatus::Held(_)
+            ) {
+                return Err(koru_store_core::local_pending::authoritative_denial(
+                    "local pending branch is held",
+                ));
+            }
+            let expected_document = commit
+                .create
+                .as_ref()
+                .map_or(commit.batch.document, |new| new.id);
+            let expected_kind = if commit.create.is_some() || commit.kind == ResourceKind::Content {
+                koru_store_core::local_pending::LocalPendingResourceKind::Content
+            } else {
+                koru_store_core::local_pending::LocalPendingResourceKind::Manifest
+            };
+            if branch.workspace != body.basis.workspace
+                || branch.document != expected_document
+                || branch.kind != expected_kind
+                || branch.basis.as_ref() != Some(&publication.basis)
+                || branch.status != koru_store_core::local_pending::LocalPendingStatus::Pending
+                || publication.basis.genesis != receipt.genesis_id
+                || !commit.batch.origins.iter().all(|origin| {
+                    matches!(origin,
+                    UpdateOrigin::SharedContentV1 { delivery } if delivery.actor == branch.actor
+                        && delivery.generation == publication.basis.membership.generation)
+                })
+            {
+                return Err(Error::bare(Code::Forbidden));
+            }
+        }
         let batch = commit.batch;
         let target = collaboration::descriptor(&tx, batch.document)?
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
@@ -133,6 +166,15 @@ impl SqliteWorkspace {
                     }
                     let document = DocumentId::parse(&document)
                         .ok_or_else(|| Error::bare(Code::CorruptState))?;
+                    if commit.publication.is_some()
+                        && (document != new.id
+                            || new
+                                .initial
+                                .as_ref()
+                                .is_none_or(|initial| initial.bytes != initial_update))
+                    {
+                        return Err(Error::bare(Code::IdempotencyConflict));
+                    }
                     // Nothing is written: the request already landed.
                     return Ok(LocalCommitted::Replayed(SeededDocument {
                         document,

@@ -230,6 +230,31 @@ fn three_refusals_in_a_row_stop_the_session() {
     );
 }
 
+/// **A permission refusal stops a session at once** — a behaviour change from
+/// three refusals in a row, accepted with W5a: the Store answers it the same
+/// way every time. In a private workspace the refused work is not held: it
+/// stays owed, the session is not held, and every later publish says why.
+#[test]
+fn a_permission_refusal_stops_a_private_session_at_once_and_keeps_its_work_owed() {
+    let (mut session, link, mut doc) = session();
+    write(&mut doc, "first");
+    let batch = session.publish(&doc).expect("publish").expect("something");
+    link.acks(batch, UpdateStatusCode::PermissionDenied);
+    let _ = session.drain(&mut doc);
+    assert!(session.stopped().is_some(), "one refusal did not stop it");
+    assert!(session.refused().is_some());
+    assert!(!session.is_held(), "a private session was held");
+    assert!(
+        session.owes(&doc),
+        "the refused work stopped counting as owed"
+    );
+    assert_eq!(
+        session.publish(&doc).unwrap_err().code(),
+        koru_store_core::errors::Code::Forbidden,
+        "a refused session resent"
+    );
+}
+
 /// A rate limit is the store asking for patience, not refusing the content. It
 /// rewinds like any other refusal and must not count toward giving up, or a busy
 /// store would look like a broken one.
