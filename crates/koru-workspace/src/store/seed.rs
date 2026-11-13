@@ -7,6 +7,8 @@ use super::revisions::RevisionFsFactory;
 use koru_store_core::ids::{DocumentId, WorkspaceId};
 use koru_store_core::local_pending::LocalPublicationV1;
 
+pub(crate) mod intent;
+
 #[derive(Clone)]
 pub(crate) struct CandidateSeed {
     client: koru_api_client::Client,
@@ -19,6 +21,7 @@ pub(crate) struct CandidateSeed {
     kind: String,
     title: String,
     management_io: bool,
+    anchor_required: bool,
 }
 
 pub(crate) struct SeededCandidate {
@@ -51,6 +54,7 @@ impl CandidateSeed {
         kind: String,
         title: String,
         management_io: bool,
+        anchor_required: bool,
     ) -> Self {
         Self {
             client,
@@ -63,6 +67,7 @@ impl CandidateSeed {
             kind,
             title,
             management_io,
+            anchor_required,
         }
     }
 
@@ -72,33 +77,22 @@ impl CandidateSeed {
         if !self.management_io {
             return Err("an injected candidate cannot open a production connection".into());
         }
-        let bytes = (self.fs)()
-            .read_file(&self.payload)
-            .map_err(|e| e.to_string())?;
-        let version = loro::VersionVector::decode(&self.version).map_err(|e| e.to_string())?;
-        let source = loro::LoroDoc::new();
-        source.import(&bytes).map_err(|e| e.to_string())?;
-        if source.oplog_vv() != version {
-            return Err(
-                "the retained candidate payload no longer matches its recorded frontier".into(),
-            );
-        }
-        let hash = koru_store_core::checksum(&bytes);
+        let prepared = intent::prepare(self, (self.fs)().as_mut())?;
         self.client
             .seed_document_with_candidate_and_publication(
                 self.workspace,
-                &self.title,
-                &self.kind,
+                prepared.intent.title(),
+                prepared.intent.kind(),
                 None,
                 None,
                 self.document,
-                &format!("local-pending:{}", self.publication.branch_id.to_storage()),
-                &hash,
-                bytes,
+                &prepared.intent.key(),
+                prepared.intent.request_hash(),
+                prepared.bytes,
                 Some(self.publication.clone()),
             )
             .map_err(|e| e.to_string())?;
-        self.connect(Some(version))
+        self.connect(Some(prepared.version))
     }
 
     /// Worker-only recovery of an already-listed resource. The retained
