@@ -47,6 +47,7 @@ pub mod cloud_driver;
 pub mod cloud_sync;
 mod dispatch;
 pub mod first_share;
+pub(crate) mod foreign_governance;
 pub mod invitations;
 pub mod local_authority;
 pub mod workspace_admission;
