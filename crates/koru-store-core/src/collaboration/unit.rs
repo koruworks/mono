@@ -765,3 +765,6 @@ fn insert_reference(doc: &LoroDoc, reference: &BindingReference) -> Result<()> {
     }
     Ok(())
 }
+
+mod foreign;
+pub use foreign::{ForeignCandidate, ForeignRefusal};
