@@ -911,22 +911,28 @@ impl AppState {
     }
 
     fn broadcast_loro(&self, room: crate::rooms::Room, delta: Vec<u8>) {
-        use loro_protocol::encoding;
         use loro_protocol::protocol::{BatchId, CrdtType, ProtocolMessage};
+        // Each broadcast its own batch id, so a fragmented one's pieces are
+        // never confused with another's.
+        static BATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 63);
 
         let message = ProtocolMessage::DocUpdate {
             crdt: CrdtType::Loro,
             room_id: room.to_id(),
             updates: vec![delta],
-            batch_id: BatchId([0; 8]),
+            batch_id: BatchId(
+                BATCH
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    .to_be_bytes(),
+            ),
         };
-        // A delta too large to frame is the same case the WebSocket path
-        // handles: the work is durable, the relay is not possible, and a
-        // subscriber finds out by falling behind. Rare enough to be worth a
-        // line rather than a mechanism — see TECHDEBT 21.
-        if let Ok(frame) = encoding::encode(&message) {
+        // Split as the WebSocket path splits a large update (a 1 MB paste
+        // from a collaborator included). Above the fragmented bound the work
+        // is durable, the relay is not possible, and a subscriber finds out
+        // by falling behind — see TECHDEBT 21.
+        if let Ok(frames) = crate::routes::sync::encode_frames(&message) {
             self.rooms
-                .broadcast(&room, crate::rooms::ConnectionId(u64::MAX), frame);
+                .broadcast_many(&room, crate::rooms::ConnectionId(u64::MAX), &frames);
         }
         if let crate::rooms::Room::Document(document) = room {
             self.notify_document_change(document);

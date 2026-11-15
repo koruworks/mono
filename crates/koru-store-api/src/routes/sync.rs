@@ -692,7 +692,7 @@ fn fragment_error(crdt: CrdtType, room_id: String, message: &str) -> ProtocolMes
     }
 }
 
-fn encode_frames(message: &ProtocolMessage) -> Result<Vec<Vec<u8>>, ()> {
+pub(crate) fn encode_frames(message: &ProtocolMessage) -> Result<Vec<Vec<u8>>, ()> {
     if let Ok(frame) = encoding::encode(message) {
         return Ok(vec![frame]);
     }

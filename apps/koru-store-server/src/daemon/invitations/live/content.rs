@@ -199,12 +199,37 @@ pub(super) fn outgoing(
     cut: GovernanceCut,
     known: Option<&loro::VersionVector>,
 ) -> Result<Option<Outgoing>> {
+    #[cfg(test)]
+    let started = std::time::Instant::now();
+    // First the accepted clock alone (no document loaded): a peer that holds
+    // it already, the usual case after this side accepted the peer's own
+    // change, costs one short Store turn, not an export.
+    if let Some(known) = known {
+        let version = state
+            .store
+            .lock()
+            .map_err(|_| refused())?
+            .prepare_collaborator_have(peer.target(document), &peer.context(document), authority)?
+            .version()
+            .clone();
+        if known.includes_vv(&version) {
+            return Ok(None);
+        }
+    }
     let prepared = state
         .store
         .lock()
         .map_err(|_| refused())?
         .prepare_collaborator_snapshot(peer.target(document), &peer.context(document), authority)?;
+    #[cfg(test)]
+    let prepared_in = started.elapsed();
     let snapshot = prepared.export_since(known)?;
+    #[cfg(test)]
+    eprintln!(
+        "content timing: send prepare {prepared_in:?}, export {:?} ({} bytes)",
+        started.elapsed() - prepared_in,
+        snapshot.bytes.len()
+    );
     if known.is_some_and(|known| known.includes_vv(&snapshot.version)) {
         return Ok(None);
     }
@@ -329,16 +354,25 @@ pub(super) fn judge(
     if prepared.holds_source() {
         return Verdict::Held(source);
     }
+    #[cfg(test)]
+    let started = std::time::Instant::now();
     let staged = match prepared.stage() {
         Ok(staged) => staged,
         Err(error) => return refusal(error),
     };
+    #[cfg(test)]
+    let staged_in = started.elapsed();
     let committed: Result<CommittedCollaboratorImport> = match state.store.lock() {
         Ok(mut store) => store.commit_collaborator_import(staged, authority, &mut || {
             control.check_current().map_err(|_| refused())
         }),
         Err(_) => return Verdict::Refused(UnavailableReason::Unsupported),
     };
+    #[cfg(test)]
+    eprintln!(
+        "content timing: judge stage {staged_in:?}, commit {:?}",
+        started.elapsed() - staged_in
+    );
     match committed {
         Ok(committed) => Verdict::Committed(source, committed.updates().to_vec()),
         Err(error) => refusal(error),

@@ -38,9 +38,9 @@ pub enum AcceptedKind {
 }
 
 /// What a `ResourceHeader` announces. Kind 2, the managed Manifest and
-/// new-resource bundle, is decoded so a session can answer it unsupported
-/// before assembling anything; it is never encoded until its payload and
-/// transaction are reviewed.
+/// new-resource bundle, is decoded (and, structurally, encoded) so a session
+/// can answer it unsupported before assembling anything; no session builds
+/// one to send until its payload and transaction are reviewed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResourceHeaderKind {
     Content,
@@ -492,10 +492,6 @@ impl Frame {
                 total,
                 frames,
             } => {
-                // Managed manifest kind 2 is unsupported: never sent.
-                if *kind != ResourceHeaderKind::Content {
-                    return Err(invalid());
-                }
                 target(*document)?;
                 if *total == 0
                     || *total as usize > MAX_BATCH_BYTES
@@ -504,7 +500,13 @@ impl Frame {
                 {
                     return Err(oversized());
                 }
-                out.extend_from_slice(&[9, 1]);
+                out.extend_from_slice(&[
+                    9,
+                    match kind {
+                        ResourceHeaderKind::Content => 1,
+                        ResourceHeaderKind::ManagedManifest => 2,
+                    },
+                ]);
                 out.extend_from_slice(&transfer.bytes());
                 out.extend_from_slice(&cut.bytes());
                 out.extend_from_slice(document.as_uuid().as_bytes());

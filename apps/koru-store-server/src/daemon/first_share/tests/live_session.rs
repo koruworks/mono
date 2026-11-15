@@ -4885,3 +4885,834 @@ async fn live_a_header_flood_ends_the_session_after_a_few_answers_and_bars_the_m
         "the Store was held {longest:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Edits to shared documents across the live session
+// ---------------------------------------------------------------------------
+
+use crate::daemon::invitations::live::protocol::ResourceHeaderKind;
+use koru_store_api::rooms::{QueuedFrame, Room};
+use koru_store_core::DocumentId;
+use koru_store_core::collaborator_live::GovernanceCut;
+use koru_store_core::collaborator_live::content::{Content, ExportMode as ContentMode};
+
+/// Two nodes, `b` a member with `role` of a workspace `a` shared holding one
+/// document with real content, created before the Join so both hold it.
+async fn pair_with_document(
+    root_a: &std::path::Path,
+    root_b: &std::path::Path,
+    role: MemberRole,
+) -> (LiveNode, LiveNode, DocumentId) {
+    let a = LiveNode::create(root_a, 81).await;
+    let b = LiveNode::create(root_b, 82).await;
+    a.fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    let document = a
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .create_document(
+            a.fixture.workspace,
+            "Shared page",
+            koru_core::explore::KIND_DOCUMENT,
+            None,
+            None,
+            at(),
+        )
+        .unwrap()
+        .0;
+    type_on(&a, a.fixture.workspace, document, "first words");
+    join(&a, &b, role).await;
+    (a, b, document)
+}
+
+/// `node` types `words` into `document` through its own Store, committed as
+/// a local client's edit is, then wakes its live sessions as the sync route
+/// does. Answers the document's clock after the edit.
+fn type_on(
+    node: &LiveNode,
+    workspace: WorkspaceId,
+    document: DocumentId,
+    words: &str,
+) -> loro::VersionVector {
+    let mut store = node.fixture.state.store.lock().unwrap();
+    let current = store.local_client().snapshot(workspace, document).unwrap();
+    let mut content = koru_core::schema::WorkspaceDoc::from_snapshot(&current).unwrap();
+    let before = content.doc().oplog_vv();
+    content
+        .insert(
+            koru_core::schema::Parent::Root,
+            koru_core::node::Node::paragraph(words).unwrap(),
+        )
+        .unwrap();
+    drop(store);
+    let bytes = content.export_updates_since(&before).unwrap();
+    local_edit(node, workspace, document, bytes, true).unwrap();
+    node.fixture.state.notify_document_change(document);
+    content.doc().oplog_vv()
+}
+
+/// `bytes` applied to `document` as a local client's edit is, through a
+/// local publication branch of the placed local member (as the sync route
+/// writes); flushed, or left in the Store's open window. Answers the branch,
+/// to flush that window later.
+fn local_edit(
+    node: &LiveNode,
+    workspace: WorkspaceId,
+    document: DocumentId,
+    bytes: Vec<u8>,
+    flush: bool,
+) -> std::result::Result<koru_store_core::local_pending::LocalPublicationV1, String> {
+    let mut store = node.fixture.state.store.lock().unwrap();
+    let basis = store
+        .local_client()
+        .local_sharing(workspace)
+        .map_err(|error| format!("{error:?}"))?
+        .and_then(|sharing| sharing.publication_basis)
+        .ok_or_else(|| "no publication basis: the local member may not write".to_owned())?;
+    let publication = koru_store_core::local_pending::LocalPublicationV1 {
+        branch_id: koru_store_core::local_pending::LocalPendingBranchId::new(),
+        basis,
+    };
+    store
+        .local_client()
+        .admit_local_pending_room(&publication, Some(document), true, true)
+        .map_err(|error| format!("{error:?}"))?;
+    let mut client = store.local_client_with_publication(publication.clone());
+    client
+        .apply_update(
+            workspace,
+            document,
+            bytes,
+            at(),
+            koru_store_core::ports::UpdateOrigin::Store,
+        )
+        .map_err(|error| format!("{error:?}"))?;
+    if flush {
+        client
+            .flush(workspace, document, at())
+            .map_err(|error| format!("{error:?}"))?;
+    }
+    Ok(publication)
+}
+
+/// `node` pastes `paragraphs` paragraphs of `length` characters into
+/// `document` in one edit, committed as a local client's edit is.
+fn paste_on(
+    node: &LiveNode,
+    workspace: WorkspaceId,
+    document: DocumentId,
+    paragraphs: usize,
+    length: usize,
+) -> loro::VersionVector {
+    let current = node
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .snapshot(workspace, document)
+        .unwrap();
+    let mut content = koru_core::schema::WorkspaceDoc::from_snapshot(&current).unwrap();
+    let before = content.doc().oplog_vv();
+    for index in 0..paragraphs {
+        let mut words = format!("pasted {index} ");
+        words.push_str(&"x".repeat(length.saturating_sub(words.len())));
+        content
+            .insert(
+                koru_core::schema::Parent::Root,
+                koru_core::node::Node::paragraph(&words).unwrap(),
+            )
+            .unwrap();
+    }
+    let bytes = content.export_updates_since(&before).unwrap();
+    local_edit(node, workspace, document, bytes, true).unwrap();
+    node.fixture.state.notify_document_change(document);
+    content.doc().oplog_vv()
+}
+
+/// `document` in `node`'s Store: its accepted clock and its value, spelled.
+fn document_of(
+    node: &LiveNode,
+    workspace: WorkspaceId,
+    document: DocumentId,
+) -> (loro::VersionVector, String) {
+    let snapshot = node
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .snapshot(workspace, document)
+        .unwrap();
+    let doc = loro::LoroDoc::new();
+    doc.import(&snapshot).unwrap();
+    (doc.oplog_vv(), format!("{:?}", doc.get_deep_value()))
+}
+
+/// A Room subscription on `node` for `document`, holding the read permit
+/// the Store captured, as an open document's connection does.
+fn subscribe(
+    node: &LiveNode,
+    workspace: WorkspaceId,
+    document: DocumentId,
+) -> tokio::sync::mpsc::UnboundedReceiver<QueuedFrame> {
+    let state = &node.fixture.state;
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let permit = state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .prepare_local_read_publication(workspace, document)
+        .unwrap();
+    let who = state.rooms.next_connection();
+    assert!(state.rooms.join_with_read(
+        Room::Document(document),
+        who,
+        sender,
+        Vec::new(),
+        Some(permit),
+    ));
+    receiver
+}
+
+/// The next frame a Room subscriber gets, decoded: a document update (or its
+/// fragments' header), or a room error.
+async fn room_frame(
+    room: &mut tokio::sync::mpsc::UnboundedReceiver<QueuedFrame>,
+    wait: Duration,
+) -> Option<loro_protocol::protocol::ProtocolMessage> {
+    let frame = tokio::time::timeout(wait, room.recv()).await.ok()??;
+    loro_protocol::encoding::decode(&frame).ok()
+}
+
+fn is_update(message: &Option<loro_protocol::protocol::ProtocolMessage>) -> bool {
+    use loro_protocol::protocol::ProtocolMessage;
+    matches!(
+        message,
+        Some(ProtocolMessage::DocUpdate { .. } | ProtocolMessage::DocUpdateFragmentHeader { .. })
+    )
+}
+
+/// The Owner's current cut, from the Have it sends at once after Ready.
+async fn owner_cut(transport: &mut CollaboratorSession) -> GovernanceCut {
+    loop {
+        match next(transport, BOUND).await {
+            Some(Frame::GovernanceHave { cut, .. }) => return cut,
+            Some(_) => continue,
+            None => panic!("no Have after Ready"),
+        }
+    }
+}
+
+/// A content transfer by hand for `document`, at `cut`, of `updates`
+/// declared up to `source`.
+fn content_transfer(
+    a: &LiveNode,
+    document: DocumentId,
+    cut: GovernanceCut,
+    source: loro::VersionVector,
+    updates: Vec<Vec<u8>>,
+) -> (TransferId, Vec<Frame>) {
+    let payload = Content {
+        mode: ContentMode::Updates,
+        workspace: a.fixture.workspace,
+        genesis: a.fixture.receipt().genesis_id,
+        resource: document,
+        governance_cut: cut,
+        source_version: source,
+        reported_author: None,
+        updates,
+    }
+    .encode()
+    .unwrap();
+    let transfer = TransferId::of_payload(&payload);
+    let mut frames = vec![Frame::ResourceHeader {
+        kind: ResourceHeaderKind::Content,
+        transfer,
+        cut,
+        document,
+        total: payload.len() as u32,
+        frames: payload.len().div_ceil(CHUNK_BYTES) as u16,
+    }];
+    for (index, chunk) in payload.chunks(CHUNK_BYTES).enumerate() {
+        frames.push(Frame::Chunk {
+            transfer,
+            offset: (index * CHUNK_BYTES) as u32,
+            bytes: chunk.to_vec(),
+        });
+    }
+    (transfer, frames)
+}
+
+/// An honest edit to `document` as `a` holds it: its bytes and the clock
+/// after it.
+fn honest_edit(a: &LiveNode, document: DocumentId, words: &str) -> (Vec<u8>, loro::VersionVector) {
+    honest_edit_in(a, a.fixture.workspace, document, words)
+}
+
+fn honest_edit_in(
+    node: &LiveNode,
+    workspace: WorkspaceId,
+    document: DocumentId,
+    words: &str,
+) -> (Vec<u8>, loro::VersionVector) {
+    let current = node
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .snapshot(workspace, document)
+        .unwrap();
+    let mut content = koru_core::schema::WorkspaceDoc::from_snapshot(&current).unwrap();
+    let before = content.doc().oplog_vv();
+    content
+        .insert(
+            koru_core::schema::Parent::Root,
+            koru_core::node::Node::paragraph(words).unwrap(),
+        )
+        .unwrap();
+    (
+        content.export_updates_since(&before).unwrap(),
+        content.doc().oplog_vv(),
+    )
+}
+
+/// Typing on one side appears in the other side's open document (a Room
+/// subscriber holding its read permit), both ways, within a fraction of a
+/// second; and a 1 MB paste arrives too. Measured: from the local commit to
+/// the other side's Room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_typing_on_one_side_appears_in_the_others_open_document_both_ways() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let mut room_a = subscribe(&a, workspace, document);
+    let mut room_b = subscribe(&b, workspace, document);
+    // The Haves after Ready settle first.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut measured = Vec::new();
+    for (round, (from, to, room)) in [(&a, &b, &mut room_b), (&b, &a, &mut room_a)]
+        .into_iter()
+        .enumerate()
+    {
+        let started = Instant::now();
+        let typed = type_on(from, workspace, document, &format!("keystroke {round}"));
+        let frame = room_frame(room, Duration::from_secs(15)).await;
+        let took = started.elapsed();
+        assert!(is_update(&frame), "round {round}: {frame:?}");
+        let (held, text) = document_of(to, workspace, document);
+        assert!(
+            held.includes_vv(&typed),
+            "round {round}: not in the other Store"
+        );
+        assert!(text.contains(&format!("keystroke {round}")));
+        measured.push(took);
+    }
+    // A 1 MB paste, as a thousand paragraphs of a kilobyte (a pasted page).
+    // (A second one would take the document past the gate's operation bound,
+    // the Join's two million, and be refused: Q51's cost, not this test's.)
+    let mut pastes = Vec::new();
+    for (shape, paragraphs, length) in [("1,000 paragraphs", 1_000usize, 1_024usize)] {
+        // Whatever the last paste left in the room (its fragments) first.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        while room_b.try_recv().is_ok() {}
+        let started = Instant::now();
+        let pasted = paste_on(&a, workspace, document, paragraphs, length);
+        let committed = started.elapsed();
+        let frame = room_frame(&mut room_b, Duration::from_secs(90)).await;
+        let delivered = started.elapsed();
+        let kind = match &frame {
+            Some(loro_protocol::protocol::ProtocolMessage::RoomError { code, message, .. }) => {
+                format!("room error {code:?}: {message}")
+            }
+            Some(other) => format!("{:?}", std::mem::discriminant(other)),
+            None => "nothing".into(),
+        };
+        assert!(
+            is_update(&frame),
+            "the paste as {shape}: {kind} after {delivered:?}"
+        );
+        assert!(document_of(&b, workspace, document).0.includes_vv(&pasted));
+        pastes.push(format!(
+            "{shape}: committed locally in {committed:?}, in the other Room after {delivered:?}"
+        ));
+    }
+    eprintln!("Live content: 1 MB pastes: {pastes:?}");
+    let paste = "see above";
+    eprintln!(
+        "Live content: a keystroke reached the other side's Room in {:?} (Owner to member) and {:?} (member to Owner); pastes {paste}; sent {} / {}, accepted {} / {}",
+        measured[0],
+        measured[1],
+        a.hooks().content_sent.load(Ordering::SeqCst),
+        b.hooks().content_sent.load(Ordering::SeqCst),
+        a.hooks().content_accepted.load(Ordering::SeqCst),
+        b.hooks().content_accepted.load(Ordering::SeqCst)
+    );
+    assert_eq!(a.held().len(), 1);
+    assert_eq!(b.held().len(), 1);
+    // What follows the last commit (answers, judging) settles first.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    b.stop().await;
+    a.stop().await;
+}
+
+/// Both type in the same document at once, each with an edit still in its
+/// Store's open window: both converge to the same document, holding both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_both_typing_at_once_converge_with_each_sides_open_window_intact() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Each side in turn keeps an edit in its Store's open window while the
+    // other side's commit arrives and lands, then flushes it.
+    let mut typed = Vec::new();
+    for (round, (holder, other)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+        let (bytes, window_version) = honest_edit_in(
+            holder,
+            workspace,
+            document,
+            &format!("unflushed window {round}"),
+        );
+        let window = local_edit(holder, workspace, document, bytes, false).unwrap();
+        let arriving = type_on(
+            other,
+            workspace,
+            document,
+            &format!("typed meanwhile {round}"),
+        );
+        eventually_within(
+            Duration::from_secs(15),
+            || {
+                document_of(holder, workspace, document)
+                    .0
+                    .includes_vv(&arriving)
+            },
+            "the other side's commit did not land beside the open window",
+        )
+        .await;
+        let flushed = holder
+            .fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client_with_publication(window)
+            .flush(workspace, document, at());
+        assert!(
+            flushed.is_ok(),
+            "round {round}: the open window did not survive: {flushed:?}"
+        );
+        holder.fixture.state.notify_document_change(document);
+        typed.push(window_version);
+        typed.push(arriving);
+    }
+    eventually_within(
+        Duration::from_secs(20),
+        || {
+            let (held_a, _) = document_of(&a, workspace, document);
+            let (held_b, _) = document_of(&b, workspace, document);
+            typed
+                .iter()
+                .all(|version| held_a.includes_vv(version) && held_b.includes_vv(version))
+                && held_a == held_b
+        },
+        "the two sides did not converge",
+    )
+    .await;
+    let (_, text_a) = document_of(&a, workspace, document);
+    let (_, text_b) = document_of(&b, workspace, document);
+    assert_eq!(text_a, text_b, "the same clock but different documents");
+    for words in [
+        "unflushed window 0",
+        "typed meanwhile 0",
+        "unflushed window 1",
+        "typed meanwhile 1",
+    ] {
+        assert!(text_a.contains(words), "{words} is missing");
+    }
+    b.stop().await;
+    a.stop().await;
+}
+
+/// Edits made while apart converge when a session next reaches Ready,
+/// whichever side opens it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_edits_made_apart_converge_when_a_session_returns() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    for (round, opener) in [(0, &b), (1, &a)] {
+        let from_a = type_on(&a, workspace, document, &format!("Owner apart {round}"));
+        let from_b = type_on(&b, workspace, document, &format!("member apart {round}"));
+        let other = if std::ptr::eq(opener, &a) { &b } else { &a };
+        opener
+            .host
+            .start_live(workspace, other.profile(), other.address().await)
+            .unwrap();
+        let started = Instant::now();
+        eventually_within(
+            Duration::from_secs(20),
+            || {
+                let (held_a, _) = document_of(&a, workspace, document);
+                let (held_b, _) = document_of(&b, workspace, document);
+                held_a.includes_vv(&from_b) && held_b.includes_vv(&from_a) && held_a == held_b
+            },
+            "the copies did not converge",
+        )
+        .await;
+        eprintln!(
+            "Live content: round {round} converged in {:?}",
+            started.elapsed()
+        );
+        a.host.live().cancel_all();
+        b.host.live().cancel_all();
+        wait_held(&a, 0).await;
+        wait_held(&b, 0).await;
+    }
+    b.stop().await;
+    a.stop().await;
+}
+
+/// A Viewer receives and never sends: the Owner's typing reaches it; its own
+/// bytes, delivered by hand on its real session, are refused even when they
+/// are an honest edit, and nothing is appended; its device sends nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_viewer_receives_and_its_own_bytes_are_refused() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let typed = type_on(&a, workspace, document, "for the Viewer to read");
+    eventually_within(
+        Duration::from_secs(15),
+        || document_of(&b, workspace, document).0.includes_vv(&typed),
+        "the Viewer never received the Owner's typing",
+    )
+    .await;
+    // Its own device wakes for the document and sends nothing.
+    b.fixture.state.notify_document_change(document);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(b.hooks().content_sent.load(Ordering::SeqCst), 0);
+    a.host.live().cancel_all();
+    b.host.live().cancel_all();
+    wait_held(&a, 0).await;
+    // By hand, on a real session from the Viewer: an honest edit refused.
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 101).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    let before = document_of(&a, workspace, document).0;
+    let (bytes, source) = honest_edit(&a, document, "the Viewer's own words");
+    let (transfer, frames) = content_transfer(&a, document, cut, source, vec![bytes]);
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    assert_eq!(
+        refused_for(&answer),
+        Some(UnavailableReason::PayloadRefused),
+        "{}",
+        describe(&answer)
+    );
+    assert_eq!(
+        document_of(&a, workspace, document).0,
+        before,
+        "a Viewer's bytes were appended"
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+}
+
+/// By hand on a real session from an Editor: kind 2 is answered unsupported
+/// before anything is assembled, and the session stays; content declared at
+/// a cut the receiver does not hold waits (governance-pending) and lands at
+/// its cut; the same transfer twice commits once; crafted and unbounded
+/// edits are refused without ending the session or the process, and an
+/// honest edit is accepted afterwards; every refusal leaves the document as
+/// it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_content_by_hand_unsupported_pending_idempotent_and_crafted() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 102).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    // Kind 2: answered unsupported before assembly (raw bytes: the codec
+    // never encodes it).
+    let (_, frames) = content_transfer(
+        &a,
+        document,
+        cut,
+        loro::VersionVector::default(),
+        vec![vec![1]],
+    );
+    let Frame::ResourceHeader { transfer, .. } = &frames[0] else {
+        unreachable!()
+    };
+    let transfer = *transfer;
+    let mut header = frames[0].encode().unwrap();
+    header[4] = 2;
+    transport.send_frame(&header).await.unwrap();
+    let answer = transfer_answer(&mut transport, Vec::new(), transfer).await;
+    assert_eq!(
+        refused_for(&answer),
+        Some(UnavailableReason::Unsupported),
+        "{}",
+        describe(&answer)
+    );
+    assert_eq!(a.hooks().unsupported.load(Ordering::SeqCst), 1);
+    // Its chunks are passed over; the session stays.
+    for frame in &frames[1..] {
+        transport
+            .send_frame(&frame.encode().unwrap())
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(a.held().len(), 1, "kind 2 ended the session");
+    let before = document_of(&a, workspace, document).0;
+    // At a cut the Owner does not hold: waits.
+    let (bytes, source) = honest_edit(&a, document, "declared at another cut");
+    let other = GovernanceCut::from_bytes([9; 32]).unwrap();
+    let (transfer, frames) =
+        content_transfer(&a, document, other, source.clone(), vec![bytes.clone()]);
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    assert_eq!(
+        refused_for(&answer),
+        Some(UnavailableReason::GovernancePending),
+        "{}",
+        describe(&answer)
+    );
+    assert_eq!(document_of(&a, workspace, document).0, before);
+    // Crafted and unbounded edits, refused; the session and process stay.
+    let deep = {
+        let snapshot = a
+            .fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(workspace, document)
+            .unwrap();
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || {
+                let doc = loro::LoroDoc::new();
+                doc.import(&snapshot).unwrap();
+                let before = doc.oplog_vv();
+                doc.set_peer_id(77).unwrap();
+                let mut map = doc.get_map("deep");
+                for _ in 0..1_000 {
+                    map = map.insert_container("c", loro::LoroMap::new()).unwrap();
+                }
+                doc.commit();
+                let bytes = doc.export(loro::ExportMode::updates(&before)).unwrap();
+                let version = doc.oplog_vv();
+                std::mem::forget(doc);
+                (bytes, version)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    let truncated = bytes[..bytes.len() / 2].to_vec();
+    let mut flipped = bytes.clone();
+    let last = flipped.len() - 1;
+    flipped[last] ^= 0x55;
+    for (what, update, declared) in [
+        ("a map nested 1,000 deep", deep.0, deep.1),
+        ("a truncated edit", truncated, source.clone()),
+        ("an edit with a broken checksum", flipped, source.clone()),
+    ] {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let (transfer, frames) = content_transfer(&a, document, cut, declared, vec![update]);
+        let answer = judged_answer_frames(&mut transport, frames, transfer).await;
+        assert!(
+            matches!(
+                refused_for(&answer),
+                Some(UnavailableReason::PayloadRefused | UnavailableReason::MissingAncestors)
+            ),
+            "{what}: {}",
+            describe(&answer)
+        );
+        assert_eq!(
+            document_of(&a, workspace, document).0,
+            before,
+            "{what} was appended"
+        );
+        assert_eq!(a.held().len(), 1, "{what} ended the session");
+    }
+    // An honest edit, twice: accepted both times, committed once.
+    let accepted = a.hooks().content_accepted.load(Ordering::SeqCst);
+    for round in 0..2 {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let (transfer, frames) =
+            content_transfer(&a, document, cut, source.clone(), vec![bytes.clone()]);
+        let answer = judged_answer_frames(&mut transport, frames, transfer).await;
+        assert!(
+            matches!(
+                answer,
+                Some(Frame::Accepted {
+                    kind: AcceptedKind::Resource,
+                    ..
+                })
+            ),
+            "delivery {round}: {}",
+            describe(&answer)
+        );
+    }
+    assert_eq!(
+        a.hooks().content_accepted.load(Ordering::SeqCst),
+        accepted + 1
+    );
+    assert!(document_of(&a, workspace, document).0.includes_vv(&source));
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+}
+
+/// `judged_answer` for prepared frames: a governance-pending answer (the
+/// receiver's back-off after a refusal) is waited out, 1 s doubling.
+async fn judged_answer_frames(
+    transport: &mut CollaboratorSession,
+    frames: Vec<Frame>,
+    transfer: TransferId,
+) -> Option<Frame> {
+    let encoded: Vec<Vec<u8>> = frames.iter().map(|frame| frame.encode().unwrap()).collect();
+    let mut wait = Duration::from_secs(1);
+    for _ in 0..8 {
+        let again = encoded
+            .iter()
+            .map(|bytes| Frame::decode(bytes).unwrap())
+            .collect();
+        let answer = transfer_answer(transport, again, transfer).await;
+        if refused_for(&answer) != Some(UnavailableReason::GovernancePending) {
+            return answer;
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(30));
+    }
+    None
+}
+
+/// A demotion and then a removal: the member's open document on its own
+/// device follows without it sending anything (its Room subscription is
+/// retired and told to join again, at each membership move), and after the
+/// demotion its typing is no longer accepted by the Owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_demotion_and_a_removal_reach_the_open_document_and_stop_its_edits() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let mut room_b = subscribe(&b, workspace, document);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Demoted: the member's open document is told to join again.
+    set_role(&a, b.profile(), Role::Viewer).await;
+    let told = loop {
+        match room_frame(&mut room_b, Duration::from_secs(15)).await {
+            Some(loro_protocol::protocol::ProtocolMessage::RoomError { code, .. }) => {
+                break Some(code);
+            }
+            Some(_) => continue,
+            None => break None,
+        }
+    };
+    assert!(
+        matches!(
+            told,
+            Some(loro_protocol::protocol::RoomErrorCode::RejoinSuggested)
+        ),
+        "the demoted member's open document was not told: {told:?}"
+    );
+    // Its Store now refuses its own typing (a Viewer writes nothing), and a
+    // transfer it sent would be refused at the Owner (see the Viewer test).
+    let (bytes, _) = honest_edit_in(&b, workspace, document, "after the demotion");
+    let taken = local_edit(&b, workspace, document, bytes, true);
+    assert!(taken.is_err(), "a demoted member's Store took its typing");
+    // A fresh subscription at the new position, then the removal.
+    let mut room_b = subscribe(&b, workspace, document);
+    remove(&a, b.profile()).await;
+    let told = loop {
+        match room_frame(&mut room_b, Duration::from_secs(15)).await {
+            Some(loro_protocol::protocol::ProtocolMessage::RoomError { code, .. }) => {
+                break Some(code);
+            }
+            Some(_) => continue,
+            None => break None,
+        }
+    };
+    assert!(
+        matches!(
+            told,
+            Some(loro_protocol::protocol::RoomErrorCode::RejoinSuggested)
+        ),
+        "the removed member's open document was not told: {told:?}"
+    );
+    // And it stops receiving: its session is over, and the Owner's typing
+    // after the removal never reaches its copy.
+    wait_held(&b, 0).await;
+    let after = type_on(&a, workspace, document, "after the removal");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let reached = b
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .snapshot(workspace, document)
+        .ok()
+        .is_some_and(|snapshot| {
+            let doc = loro::LoroDoc::new();
+            doc.import(&snapshot).is_ok() && doc.oplog_vv().includes_vv(&after)
+        });
+    assert!(
+        !reached,
+        "the removed member still received the Owner's typing"
+    );
+    b.stop().await;
+    a.stop().await;
+}

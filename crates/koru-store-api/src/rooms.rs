@@ -165,7 +165,11 @@ impl Rooms {
         self.join_with_read(room, who, sender, frames, None)
     }
 
-    pub(crate) fn join_with_read(
+    /// Join with the read permit the Store captured for this subscription:
+    /// every frame to it is published only while that read is current.
+    /// Public for daemon-owned adapters and their tests; product clients
+    /// join through the authenticated sync route.
+    pub fn join_with_read(
         &self,
         room: Room,
         who: ConnectionId,
