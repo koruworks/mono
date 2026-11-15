@@ -255,6 +255,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.publish_local_read_frame(&identity.manifest, publish)
     }
 
+    /// Whether `workspace` is shared, answered only if the Store already
+    /// holds it open: no file is opened. `None` when it is not open. A
+    /// private workspace can be activated only through the Store, which opens
+    /// it, so a workspace the Store has never opened has not been activated
+    /// in this process.
+    pub fn shared_if_open(&self, workspace: WorkspaceId) -> Option<bool> {
+        let open = self.open.get(&workspace)?;
+        Some(open.shared.is_some() || matches!(open.repo.shared_activation(), Ok(Some(_))))
+    }
+
     /// Whether an identity captured earlier can still publish: its original
     /// local read basis refreshed over unrelated catalog writes. Refuses when
     /// that basis is retired (the workspace's placement or incarnation

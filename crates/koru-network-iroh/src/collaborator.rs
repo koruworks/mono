@@ -133,10 +133,20 @@ pub(crate) struct Limits {
     /// Of those, how many may still be in their handshake.
     pub(crate) pending: usize,
     /// Incoming sessions from endpoints the Store named as known (members'
-    /// devices): a pool of their own, never evicted by strangers.
+    /// devices): a pool of their own, never evicted by strangers. A known
+    /// endpoint that finds it full takes a stranger slot instead, under the
+    /// stranger rules: being known is never worse than being a stranger.
     pub(crate) known: usize,
-    /// Incoming sessions from one remote endpoint at once.
+    /// Incoming sessions from one remote endpoint at once that the Store has
+    /// not admitted (handshakes, previews, claims, Joins, live handshakes).
     pub(crate) per_endpoint: usize,
+    /// Incoming sessions from one remote endpoint at once that the Store has
+    /// admitted (live sessions, one per shared workspace the remote opened).
+    /// Counted apart from [`Self::per_endpoint`], so held sessions never take
+    /// the places a pair needs for a preview, a claim or a Join. Half the
+    /// known pool: two members can fill that pool with held sessions and the
+    /// rest still find stranger slots.
+    pub(crate) admitted_per_endpoint: usize,
     /// Sessions this Store dialed, alive or being dialed.
     pub(crate) outgoing: usize,
     /// Sessions that have ended (both directions finished, in either pool or
@@ -188,6 +198,7 @@ impl Default for Limits {
             pending: 8,
             known: 16,
             per_endpoint: 2,
+            admitted_per_endpoint: 8,
             outgoing: 16,
             closing: 16,
             eviction_waiters: 2,
@@ -249,8 +260,12 @@ pub(crate) struct CollaboratorHub {
 #[derive(Default)]
 pub(crate) struct HubState {
     owner: Option<u64>,
-    /// Incoming sessions of each remote endpoint that still hold a slot.
+    /// Incoming sessions of each remote endpoint that still hold a slot and
+    /// are not admitted.
     per_endpoint: HashMap<EndpointId, usize>,
+    /// Incoming sessions of each remote endpoint that still hold a slot and
+    /// are admitted (see [`Limits::admitted_per_endpoint`]).
+    admitted_per_endpoint: HashMap<EndpointId, usize>,
     /// Incoming sessions of each remote endpoint that have ended and are
     /// waiting for their end to be acknowledged (see [`Limits::closing`]).
     closing_per_endpoint: HashMap<EndpointId, usize>,
@@ -469,11 +484,24 @@ impl CollaboratorHub {
         )
     }
 
+    /// One remote endpoint's admitted sessions holding a slot, for tests.
+    #[cfg(test)]
+    pub(crate) fn endpoint_admitted(&self, remote: &ReplicationEndpointId) -> usize {
+        let remote = EndpointId::from_bytes(remote.as_bytes()).expect("a valid endpoint id");
+        self.state()
+            .admitted_per_endpoint
+            .get(&remote)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Every remote endpoint's counts are back to nothing, for tests.
     #[cfg(test)]
     pub(crate) fn endpoint_counts_empty(&self) -> bool {
         let state = self.state();
-        state.per_endpoint.is_empty() && state.closing_per_endpoint.is_empty()
+        state.per_endpoint.is_empty()
+            && state.admitted_per_endpoint.is_empty()
+            && state.closing_per_endpoint.is_empty()
     }
 
     /// Ended sessions still waiting to close, for tests.
@@ -641,16 +669,22 @@ impl CollaboratorHub {
                     pending: None,
                     closing: None,
                     released: false,
+                    admitted_share: false,
                 },
             )
         };
-        if known {
-            live.permit = Some(
-                Arc::clone(&self.known)
-                    .try_acquire_owned()
-                    .map_err(|_| b"collaborator member capacity".as_slice())?,
-            );
-        } else {
+        // A known endpoint takes the known pool; when that is full it takes a
+        // stranger slot like anyone else, and is then evictable like one
+        // until admitted.
+        let known_pool = known
+            && match Arc::clone(&self.known).try_acquire_owned() {
+                Ok(permit) => {
+                    live.permit = Some(permit);
+                    true
+                }
+                Err(_) => false,
+            };
+        if !known_pool {
             live.permit = Some(self.slot(&self.incoming, false).await?);
             live.pending = Some(self.slot(&self.pending, true).await?);
         }
@@ -661,7 +695,7 @@ impl CollaboratorHub {
         if self.backing_off(&state, &remote) {
             return Err(b"collaborator endpoint backing off");
         }
-        live.key = Some(insert(&mut state, connection, true, known));
+        live.key = Some(insert(&mut state, connection, true, known_pool));
         Ok(live)
     }
 
@@ -690,6 +724,7 @@ impl CollaboratorHub {
             pending: None,
             closing: None,
             released: false,
+            admitted_share: false,
         })
     }
 }
@@ -750,6 +785,9 @@ struct Live {
     /// Released early: its pool slot and its share of the per-endpoint count
     /// are given back and it holds a closing place instead.
     released: bool,
+    /// Admitted: its share is in the admitted count, not the count of
+    /// sessions awaiting admission.
+    admitted_share: bool,
 }
 
 /// One fewer for `remote` in `counts`, never below zero.
@@ -772,11 +810,43 @@ impl Live {
         }
     }
 
-    fn admitted(&self) {
+    /// The Store admitted the session: its share moves from the count of
+    /// sessions awaiting admission to the admitted count, if that has room.
+    /// Answers false, changing nothing, when the remote endpoint already has
+    /// [`Limits::admitted_per_endpoint`] admitted sessions: the caller ends
+    /// this one. Exactly once; later calls change nothing.
+    fn admitted(&mut self) -> bool {
+        let mut state = self.hub.state();
+        if self.admitted_share || self.released {
+            return true;
+        }
+        if let Some(remote) = self.remote {
+            let count = state
+                .admitted_per_endpoint
+                .get(&remote)
+                .copied()
+                .unwrap_or(0);
+            if count >= self.hub.limits.admitted_per_endpoint {
+                return false;
+            }
+            *state.admitted_per_endpoint.entry(remote).or_default() += 1;
+            decrement(&mut state.per_endpoint, remote);
+        }
+        self.admitted_share = true;
         if let Some(key) = self.key
-            && let Some(entry) = self.hub.state().live.get_mut(&key)
+            && let Some(entry) = state.live.get_mut(&key)
         {
             entry.admitted = true;
+        }
+        true
+    }
+
+    /// The count this session's share is in.
+    fn share(&self, state: &mut HubState, remote: EndpointId) {
+        if self.admitted_share {
+            decrement(&mut state.admitted_per_endpoint, remote);
+        } else {
+            decrement(&mut state.per_endpoint, remote);
         }
     }
 
@@ -812,7 +882,7 @@ impl Live {
         self.released = true;
         self.closing = Some(permit);
         if let Some(remote) = self.remote {
-            decrement(&mut state.per_endpoint, remote);
+            self.share(&mut state, remote);
             *state.closing_per_endpoint.entry(remote).or_default() += 1;
         }
         if let Some(key) = self.key
@@ -844,7 +914,7 @@ impl Drop for Live {
         }
         if let Some(remote) = self.remote {
             if !self.released {
-                decrement(&mut state.per_endpoint, remote);
+                self.share(&mut state, remote);
             }
             if self.closing.is_some() {
                 decrement(&mut state.closing_per_endpoint, remote);
@@ -1275,8 +1345,10 @@ async fn run_session(
                                 .reset(tokio::time::Instant::now() + limits.admission);
                         }
                         phase = mark;
-                        if mark == ADMITTED && incoming {
-                            live.admitted();
+                        if mark == ADMITTED && incoming && !live.admitted() {
+                            // The remote already has as many admitted
+                            // sessions as it may: not misbehaviour.
+                            break Err(b"collaborator endpoint admitted limit");
                         }
                     }
                 }

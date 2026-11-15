@@ -656,14 +656,14 @@ impl FramePublication {
 
 impl Drop for CollaboratorSession {
     fn drop(&mut self) {
-        let sending = self
-            .send
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .is_some();
-        if sending || !self.received_end {
+        let mut slot = self.send.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.is_some() || !self.received_end {
+            // Cancel before the sender goes, as `cancel` does: the pump must
+            // see a reset, never a clean end it was not given.
             self.control.cancel();
         }
+        // A `CollaboratorSender` that outlives the session reserves nothing.
+        *slot = None;
     }
 }
 
