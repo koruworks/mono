@@ -54,11 +54,13 @@ fn signed(body: FactBody) -> SignedFact {
 /// Editor and a Viewer. The local member, the one this device acts as, holds
 /// `local`.
 async fn crew(local: Role) -> Crew {
-    let mut store = Store::open(
-        SqliteCatalog::in_memory().unwrap(),
-        SqliteBackend::in_memory(),
-    )
-    .unwrap();
+    crew_in(Some(local), SqliteCatalog::in_memory().unwrap()).await
+}
+
+/// [`crew`] over `catalog`, so a test can reopen it; with `local` absent the
+/// workspace is placed under a sixth Profile that was never admitted.
+async fn crew_in(local: Option<Role>, catalog: SqliteCatalog) -> Crew {
+    let mut store = Store::open(catalog, SqliteBackend::in_memory()).unwrap();
     let device = DeviceId::new();
     let identity = DeviceIdentity {
         device: *device.as_uuid().as_bytes(),
@@ -81,10 +83,11 @@ async fn crew(local: Role) -> Crew {
     let editor = profile("Editor");
     let viewer = profile("Viewer");
     let me = match local {
-        Role::Owner => owner,
-        Role::Admin => admin,
-        Role::Editor => editor,
-        Role::Viewer => viewer,
+        Some(Role::Owner) => owner,
+        Some(Role::Admin) => admin,
+        Some(Role::Editor) => editor,
+        Some(Role::Viewer) => viewer,
+        None => profile("Stranger"),
     };
     let workspace = sealed(&mut store, me, identity);
     let reference =
@@ -399,7 +402,9 @@ async fn forbidden_changes_refuse_in_the_store_with_their_rule_and_change_nothin
 }
 
 /// An Editor leaves: only that membership ends, this device's next write is
-/// refused, and asking again is refused as a non-member, signing nothing.
+/// refused, and anything else they ask is refused as a non-member's, signing
+/// nothing (asking to leave again is already in effect; see
+/// `a_retried_leave_answers_already_in_effect`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn leaving_ends_only_the_leavers_membership_and_their_writes() {
     let c = crew(Role::Editor).await;
@@ -415,7 +420,7 @@ async fn leaving_ends_only_the_leavers_membership_and_their_writes() {
     assert!(!c.writes(), "a member who left still writes");
     let signed = c.signed_facts();
     assert_eq!(
-        c.refused(MemberAction::Leave).await,
+        c.refused(MemberAction::Remove { target: c.viewer }).await,
         MemberRefusal::NotMember
     );
     assert_eq!(c.signed_facts(), signed);
@@ -470,5 +475,378 @@ async fn a_failed_signer_applies_nothing_and_the_retry_applies_once() {
     );
     assert_eq!(c.facts(), facts + 1);
     assert_eq!(c.role(c.viewer), Some(Role::Editor));
+    c.f.stop().await;
+}
+
+// ------------------------- a former member's copy, self-targeting, retries
+
+/// The confirmation and the notice promise a read-only copy after Leave.
+/// The local copy readers — the document list, the manifest id and a
+/// snapshot — answer the former member on the device the membership was
+/// pinned to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_former_member_still_reads_their_own_copy() {
+    let c = crew(Role::Editor).await;
+    assert_eq!(
+        c.change(MemberAction::Leave).await.unwrap().outcome,
+        MemberChangeOutcome::Applied
+    );
+    let mut store = c.f.state.store.lock().unwrap();
+    let mut client = store.local_client();
+    let listed = client.documents(c.f.workspace).map(|d| d.len());
+    let manifest = client.manifest_id(c.f.workspace);
+    let opened = manifest
+        .as_ref()
+        .ok()
+        .map(|id| client.snapshot(c.f.workspace, *id).map(|b| b.len()));
+    drop(client);
+    drop(store);
+    assert!(
+        listed.is_ok() && manifest.is_ok() && opened.is_some_and(|o| o.is_ok()),
+        "the read-only copy is unreadable after Leave: list {:?}, manifest {:?}",
+        listed.err(),
+        manifest.err()
+    );
+    c.f.stop().await;
+}
+
+/// Leave is the only way to act on oneself: giving oneself a role or
+/// removing oneself is refused by the rule that would refuse it for anyone
+/// of that role, or answers already in effect, and signs nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acting_on_oneself_by_role_or_removal_is_refused_and_signs_nothing() {
+    use MemberRefusal as R;
+    for (local, cases) in [
+        (
+            Role::Owner,
+            vec![
+                (MemberRole::Admin, Some(R::OwnerProtected)),
+                (MemberRole::Viewer, Some(R::OwnerProtected)),
+                (MemberRole::Unknown, None),
+            ],
+        ),
+        (
+            Role::Admin,
+            vec![
+                (MemberRole::Editor, Some(R::NotPermitted)),
+                (MemberRole::Admin, Some(R::NotPermitted)),
+                (MemberRole::Unknown, None),
+            ],
+        ),
+        (
+            Role::Viewer,
+            vec![(MemberRole::Editor, Some(R::NotPermitted))],
+        ),
+    ] {
+        let c = crew(local).await;
+        let me = c.f.profile;
+        let (facts, signed) = (c.facts(), c.signed_facts());
+        for (role, want) in cases {
+            let answer = c
+                .change(MemberAction::ChangeRole { target: me, role })
+                .await;
+            match want {
+                Some(want) => match answer.unwrap().outcome {
+                    MemberChangeOutcome::Refused { reason } => {
+                        assert_eq!(reason, want, "{local:?} → self {role:?}")
+                    }
+                    MemberChangeOutcome::AlreadyInEffect => {}
+                    other => panic!("{local:?} gave itself {role:?}: {other:?}"),
+                },
+                None => assert!(answer.is_err(), "{local:?}: an unknown role was accepted"),
+            }
+        }
+        let removed = c.change(MemberAction::Remove { target: me }).await.unwrap();
+        assert!(
+            matches!(removed.outcome, MemberChangeOutcome::Refused { .. }),
+            "{local:?} removed itself: {:?}",
+            removed.outcome
+        );
+        assert_eq!((c.facts(), c.signed_facts()), (facts, signed), "{local:?}");
+        c.f.stop().await;
+    }
+}
+
+/// A Leave whose reply was lost, asked again, applies once: the retry
+/// answers already in effect and signs nothing. A member who was removed by
+/// someone else and then asks to leave is still told they are not a member —
+/// only their own Leave reads as already done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_leave_answers_already_in_effect() {
+    let c = crew(Role::Viewer).await;
+    assert_eq!(
+        c.change(MemberAction::Leave).await.unwrap().outcome,
+        MemberChangeOutcome::Applied
+    );
+    let (facts, signed) = (c.facts(), c.signed_facts());
+    assert_eq!(
+        c.change(MemberAction::Leave).await.unwrap().outcome,
+        MemberChangeOutcome::AlreadyInEffect,
+        "the retry of an applied Leave reads as a refusal"
+    );
+    assert_eq!((c.facts(), c.signed_facts()), (facts, signed));
+    c.f.stop().await;
+
+    let c = crew(Role::Editor).await;
+    c.removed_elsewhere(c.editor);
+    assert_eq!(
+        c.refused(MemberAction::Leave).await,
+        MemberRefusal::NotMember
+    );
+    c.f.stop().await;
+}
+
+/// Two windows, or a double click: conflicting changes for one member at
+/// once. At most one decides, and neither request reports Applied for a
+/// change that is not in effect; two identical removals sign one fact and
+/// neither errs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conflicting_changes_at_once_apply_at_most_one() {
+    let c = crew(Role::Owner).await;
+    let facts = c.facts();
+    let (a, b) = tokio::join!(
+        c.change(MemberAction::Remove { target: c.viewer }),
+        c.change(MemberAction::ChangeRole {
+            target: c.viewer,
+            role: MemberRole::Editor,
+        }),
+    );
+    let applied = |r: &Result<koru_store_wire::MemberChanged>| {
+        r.as_ref()
+            .is_ok_and(|r| r.outcome == MemberChangeOutcome::Applied)
+    };
+    let role = c.role(c.viewer);
+    if applied(&a) {
+        assert_eq!(role, None, "Remove reported applied, viewer is {role:?}");
+    }
+    if applied(&b) {
+        assert_eq!(
+            role,
+            Some(Role::Editor),
+            "ChangeRole reported applied, viewer is {role:?}"
+        );
+    }
+    assert!(c.facts() <= facts + 2);
+    // Two identical removals at once: one fact, and neither is an error.
+    let c2 = crew(Role::Owner).await;
+    let facts = c2.facts();
+    let (a, b) = tokio::join!(
+        c2.change(MemberAction::Remove { target: c2.editor }),
+        c2.change(MemberAction::Remove { target: c2.editor }),
+    );
+    assert!(a.is_ok() && b.is_ok(), "a double click errs: {a:?} / {b:?}");
+    assert_eq!(c2.facts(), facts + 1);
+    c.f.stop().await;
+    c2.f.stop().await;
+}
+
+/// The standing a refusal states, or `None` when there was no refusal.
+fn standing<T>(result: Result<T>) -> Option<String> {
+    match result {
+        Ok(_) => None,
+        Err(error) => Some(error.standing().unwrap_or("(none)").to_owned()),
+    }
+}
+
+impl Crew {
+    /// Every copy reader the former member's widening opens, through the
+    /// local client: the document list, the manifest id, and for the manifest
+    /// and each document a snapshot, its version and its updates since the
+    /// start. Answers how many documents were read.
+    fn read_copy(&self) -> Result<usize> {
+        let workspace = self.f.workspace;
+        let mut store = self.f.state.store.lock().unwrap();
+        let mut client = store.local_client();
+        let entries = client.documents(workspace)?;
+        let manifest = client.manifest_id(workspace)?;
+        let start = loro::VersionVector::default();
+        for document in std::iter::once(manifest).chain(entries.iter().map(|entry| entry.id)) {
+            client.snapshot(workspace, document)?;
+            client.version(workspace, document)?;
+            client.updates_since(workspace, document, &start)?;
+        }
+        Ok(entries.len())
+    }
+}
+
+/// The copy opens again after the Store restarts: the widening reads the
+/// governance unit back from storage, not a cut cached from before. The
+/// member here was removed by the Owner (the other way a membership ends),
+/// and the document they wrote while a member is still in the copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_former_members_copy_opens_again_after_a_store_restart() {
+    let name = koru_sqlite::MemoryName::fresh("former-member-restart");
+    let _keeper = koru_sqlite::open_memory(&name).unwrap();
+    let c = crew_in(
+        Some(Role::Editor),
+        SqliteCatalog::in_named_memory(&name).unwrap(),
+    )
+    .await;
+    assert!(c.writes());
+    let before = c.read_copy().unwrap();
+    assert!(before >= 1, "the Editor's document is not in the copy");
+    c.removed_elsewhere(c.editor);
+    assert_eq!(c.read_copy().unwrap(), before);
+    let (device, identity, profile, workspace) =
+        (c.f.device, c.f.identity, c.f.profile, c.f.workspace);
+    let backend = c.f.stop().await.into_backend();
+    let store = Store::open(SqliteCatalog::in_named_memory(&name).unwrap(), backend).unwrap();
+    let f = Fixture::start(store, device, identity, profile, workspace).await;
+    let reopened = Crew { f, ..c };
+    assert_eq!(
+        reopened.read_copy().unwrap(),
+        before,
+        "the former member's copy did not open after a restart"
+    );
+    assert!(
+        !reopened.writes(),
+        "a restart gave the former member writes"
+    );
+    reopened.f.stop().await;
+}
+
+/// Every local write path still refuses a former member, with the standing
+/// that says why: creating (plain and seeded), renaming, trashing, an
+/// update, and the room's write permission. A member change is refused as
+/// not a member and signs nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_former_member_writes_nothing_into_their_copy() {
+    const GONE: Option<&str> = Some(koru_store_core::shared_local::Standing::NO_LONGER_A_MEMBER);
+    let c = crew(Role::Editor).await;
+    let workspace = c.f.workspace;
+    let (document, _) =
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .create_document(workspace, "Mine", "page", None, None, at())
+            .unwrap();
+    assert_eq!(
+        c.change(MemberAction::Leave).await.unwrap().outcome,
+        MemberChangeOutcome::Applied
+    );
+    let (facts, signed) = (c.facts(), c.signed_facts());
+    {
+        let mut store = c.f.state.store.lock().unwrap();
+        let mut client = store.local_client();
+        let created = standing(client.create_document(workspace, "New", "page", None, None, at()));
+        let seeded = standing(client.create_seeded_document_attributed(
+            workspace,
+            "Seeded",
+            "page",
+            None,
+            None,
+            "scope",
+            "key",
+            "hash",
+            None,
+            vec![],
+            None,
+            at(),
+        ));
+        let renamed = standing(client.rename_document_entry(workspace, document, "Renamed", at()));
+        let trashed = standing(client.trash_document_entry(workspace, document, at(), None));
+        let updated = standing(client.apply_update(workspace, document, vec![0], at(), None));
+        for (what, answer) in [
+            ("create", created),
+            ("seeded create", seeded),
+            ("rename", renamed),
+            ("trash", trashed),
+            ("update", updated),
+        ] {
+            assert_eq!(
+                answer.as_deref(),
+                GONE,
+                "{what} was not refused as no longer a member"
+            );
+        }
+        assert!(
+            !client.local_member_may_write(workspace),
+            "the room offers writes"
+        );
+    }
+    assert_eq!(
+        c.refused(MemberAction::ChangeRole {
+            target: c.viewer,
+            role: MemberRole::Editor,
+        })
+        .await,
+        MemberRefusal::NotMember
+    );
+    assert_eq!((c.facts(), c.signed_facts()), (facts, signed));
+    // Still readable, and the document is unchanged in it.
+    assert_eq!(c.read_copy().unwrap(), 1);
+    c.f.stop().await;
+}
+
+/// Nothing leaves or enters a former member's copy. Each of these refuses
+/// with the standing: the standing statement (the manifest route and the
+/// publication basis read it); the local read permit, which a sync room join
+/// takes and which the collaborator content paths (a peer's have, an
+/// incoming import, an outgoing snapshot) each take first as the local
+/// member's admission; a shared blob read; and the collaborator identity,
+/// which the live session prepares before it serves anyone and from which a
+/// peer's read is prepared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_published_or_accepted_for_a_former_members_copy() {
+    const GONE: Option<&str> = Some(koru_store_core::shared_local::Standing::NO_LONGER_A_MEMBER);
+    let c = crew(Role::Viewer).await;
+    let workspace = c.f.workspace;
+    assert!(
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .prepare_collaborator_identity(workspace)
+            .is_ok(),
+        "a member's identity is the baseline this test removes"
+    );
+    assert_eq!(
+        c.change(MemberAction::Leave).await.unwrap().outcome,
+        MemberChangeOutcome::Applied
+    );
+    let mut store = c.f.state.store.lock().unwrap();
+    let mut client = store.local_client();
+    let manifest = client.manifest_id(workspace).unwrap();
+    assert_eq!(standing(client.local_sharing(workspace)).as_deref(), GONE);
+    assert_eq!(
+        standing(client.prepare_local_read_publication(workspace, manifest)).as_deref(),
+        GONE
+    );
+    assert_eq!(
+        standing(client.prepare_local_shared_blob(
+            workspace,
+            manifest,
+            koru_store_core::BlobHash::from_digest("b3", &"ab".repeat(32)).unwrap(),
+            koru_store_core::shared_blobs::BlobRequest::Presence,
+        ))
+        .as_deref(),
+        GONE
+    );
+    drop(client);
+    assert_eq!(
+        standing(store.prepare_collaborator_identity(workspace)).as_deref(),
+        GONE
+    );
+    drop(store);
+    c.f.stop().await;
+}
+
+/// The widening is for a former member only. A Profile this workspace never
+/// admitted, acting from this same device, still reads nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_never_member_still_reads_nothing_of_a_shared_workspace() {
+    let c = crew_in(None, SqliteCatalog::in_memory().unwrap()).await;
+    assert_eq!(
+        standing(c.read_copy()).as_deref(),
+        Some(koru_store_core::shared_local::Standing::NOT_A_MEMBER)
+    );
+    let mut store = c.f.state.store.lock().unwrap();
+    let mut client = store.local_client();
+    assert!(client.manifest_id(c.f.workspace).is_err());
+    assert!(client.documents(c.f.workspace).is_err());
+    drop(client);
+    drop(store);
     c.f.stop().await;
 }

@@ -78,6 +78,16 @@ struct GovernanceCut {
 pub(super) enum Access {
     Read,
     Write,
+    /// A local client reading this device's own copy: a member's read, or,
+    /// the one widening of this admission (W11), the read of a former
+    /// member: this same placement Profile, acting from the device its
+    /// membership was pinned to, admitted once and since removed or left.
+    /// Only the copy readers take it (document list, manifest id, snapshot,
+    /// updates since, version). The standing statement, the local read
+    /// permit (sync room joins, and the collaborator content paths that take
+    /// it as the local admission), blobs, the collaborator identity and
+    /// every write keep `Read` or `Write` and keep refusing a former member.
+    OwnCopy,
 }
 
 /// A member admitted for one call.
@@ -87,7 +97,8 @@ pub(super) struct Admitted {
     pub(super) generation: Generation,
     predecessor: Option<crate::collaboration::FactId>,
     /// The role admission found, which `local_sharing` states to the client.
-    role: Role,
+    /// `None` only for a former member's [`Access::OwnCopy`] read.
+    role: Option<Role>,
     pub(super) genesis: crate::collaboration::FactId,
     pub(super) governance_version: loro::VersionVector,
     pub(super) authority: Arc<dyn Authority + Send + Sync>,
@@ -221,8 +232,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .shared
             .as_ref()
             .ok_or_else(no_local_member)?;
+        // A `Read` admission always holds a role.
+        let role = admitted.role.ok_or_else(no_local_member)?;
         Ok(Some(LocalSharing {
-            publication_basis: can_write_content(admitted.role).then(|| {
+            publication_basis: can_write_content(role).then(|| {
                 crate::local_pending::LocalPublicationBasisV1 {
                     workspace,
                     genesis: admitted.genesis,
@@ -235,8 +248,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             }),
             governance: receipt.genesis.body.governance,
             genesis: receipt.genesis_id,
-            role: admitted.role,
-            may_write: can_write_content(admitted.role),
+            role,
+            may_write: can_write_content(role),
         }))
     }
 
@@ -392,12 +405,20 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     crate::shared_local::Standing::NOT_A_MEMBER,
                 )
             })?;
-        let role = role.ok_or_else(|| {
-            crate::shared_local::no_standing(
-                crate::shared_local::NO_LONGER_A_MEMBER,
-                crate::shared_local::Standing::NO_LONGER_A_MEMBER,
-            )
-        })?;
+        let role = match role {
+            Some(role) => Some(role),
+            // The former member's own copy (W11): admitted once, membership
+            // ended (removed or left), on the very device it was pinned to.
+            // Governance formats 1 and 2 pin nothing and admit no former
+            // member. Every other access refuses as before.
+            None if access == Access::OwnCopy && pin == Some(actor.binding) => None,
+            None => {
+                return Err(crate::shared_local::no_standing(
+                    crate::shared_local::NO_LONGER_A_MEMBER,
+                    crate::shared_local::Standing::NO_LONGER_A_MEMBER,
+                ));
+            }
+        };
         // Format 3: only the device the membership is pinned to acts as that
         // member. Another device of the same Profile, or this device after an
         // identity reset, is current for the Profile yet is not the pin.
@@ -406,7 +427,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 "this device is not the one the membership is pinned to",
             ));
         }
-        if access == Access::Write && !can_write_content(role) {
+        if access == Access::Write && !role.is_some_and(can_write_content) {
             return Err(not_a_writer());
         }
         Ok(Admitted {

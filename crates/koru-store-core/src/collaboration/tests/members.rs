@@ -181,6 +181,24 @@ fn everyone_but_the_owner_leaves_and_leaving_changes_only_the_leaver() {
         };
         let after = x.add(&unit, &sign(body, who)).unwrap();
         assert_eq!(role_of(&after, who), None, "{who} left");
+        // The retry of that Leave is the lost reply, not a refusal; anything
+        // else the leaver asks is a non-member's.
+        assert_eq!(
+            plan(&after, who, MemberChange::Leave),
+            Ok(MemberPlan::AlreadyInEffect),
+            "{who}'s retried Leave"
+        );
+        assert_eq!(
+            plan(
+                &after,
+                who,
+                MemberChange::Remove {
+                    target: actor(VIEWER).profile
+                }
+            ),
+            Err(MemberRefusal::NotMember),
+            "{who} acted after leaving"
+        );
         for other in [OWNER, ADMIN, EDITOR, VIEWER, OTHER_ADMIN] {
             if other != who {
                 assert_eq!(role_of(&after, other), role_of(&unit, other), "{other}");

@@ -73,17 +73,24 @@ impl Governance {
     ) -> Result<std::result::Result<MemberPlan, MemberRefusal>> {
         authority.check_current(self.genesis()?.body.basis.workspace, actor)?;
         let projection = self.project(authority)?;
-        let Some((actor_generation, _, Some(actor_role))) =
-            projection.members.get(&actor.profile).copied()
-        else {
-            return Ok(Err(MemberRefusal::NotMember));
-        };
         // Format 3: the actor's signatures count only from its pinned device.
-        if self.is_pinned()
-            && projection.pins.get(&actor.profile).map(|pin| pin.0) != Some(actor.binding)
-        {
-            return Ok(Err(MemberRefusal::NotMember));
-        }
+        let pinned_here = !self.is_pinned()
+            || projection.pins.get(&actor.profile).map(|pin| pin.0) == Some(actor.binding);
+        let (actor_generation, actor_role) = match projection.members.get(&actor.profile).copied() {
+            Some((generation, _, Some(role))) if pinned_here => (generation, role),
+            // A retried Leave: the membership ended by this member's own
+            // Leave, from this device. Asking again is the reply that was
+            // lost, not a refusal. Ended any other way, or on another
+            // device, the actor is simply not a member.
+            Some((_, Some(ended_by), None))
+                if change == MemberChange::Leave
+                    && pinned_here
+                    && self.left_by(ended_by, actor)? =>
+            {
+                return Ok(Ok(MemberPlan::AlreadyInEffect));
+            }
+            _ => return Ok(Err(MemberRefusal::NotMember)),
+        };
         let (target, action) = match change {
             MemberChange::Leave => {
                 if !can_leave(actor_role) {
@@ -176,5 +183,15 @@ impl Governance {
             Err(error) if error.code() == Code::Forbidden => Ok(Err(MemberRefusal::NotPermitted)),
             Err(error) => Err(error),
         }
+    }
+
+    /// Whether `fact`, the one that ended a membership, is `actor`'s own
+    /// Leave: signed by the same Profile on the same binding.
+    fn left_by(&self, fact: FactId, actor: &Actor) -> Result<bool> {
+        Ok(self.facts()?.get(&fact).is_some_and(|fact| {
+            matches!(fact.body.action, Action::Leave { .. })
+                && fact.body.actor.profile == actor.profile
+                && fact.body.actor.binding == actor.binding
+        }))
     }
 }

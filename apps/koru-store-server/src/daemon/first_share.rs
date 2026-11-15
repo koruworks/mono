@@ -817,7 +817,13 @@ impl Host {
         if actor.profile != change.expected_profile {
             return Err(Error::bare(Code::IdempotencyConflict));
         }
-        if !context.status.shared || context.status.eligibility == Eligibility::NotMember {
+        // A Leave by someone whose membership has ended still goes to the
+        // plan: if it ended by their own Leave, the retry is already in
+        // effect; any other way, the plan refuses it as not a member.
+        if !context.status.shared
+            || (context.status.eligibility == Eligibility::NotMember
+                && change.action != MemberAction::Leave)
+        {
             return refused(koru_store_wire::MemberRefusal::NotMember, context.status);
         }
         let request = match change.action {
