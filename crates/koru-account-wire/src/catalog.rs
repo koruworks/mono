@@ -119,6 +119,9 @@ pub enum RouteId {
     IssueCloudSyncTokenV2,
     DescribeCloudWorkspaceV2,
     DiscoverCloudCatalog,
+    ReadCloudPlan,
+    ReadCloudUsageWorkspaces,
+    ReadCloudUsageDocuments,
     // The account's statement that a device speaks for a Profile. Appended.
     IssueDeviceVouch,
     ListDeviceVouches,
@@ -196,6 +199,9 @@ impl RouteId {
             Self::IssueCloudSyncTokenV2 => "account.cloud_sync_token_issue_v2",
             Self::DescribeCloudWorkspaceV2 => "account.cloud_workspace_descriptor_read_v2",
             Self::DiscoverCloudCatalog => "account.cloud_discovery_read",
+            Self::ReadCloudPlan => "account.cloud_plan_read",
+            Self::ReadCloudUsageWorkspaces => "account.cloud_usage_workspaces_read",
+            Self::ReadCloudUsageDocuments => "account.cloud_usage_documents_read",
             Self::IssueDeviceVouch => "account.device_vouch_issue",
             Self::ListDeviceVouches => "account.device_vouches_list",
             Self::WithdrawDeviceVouch => "account.device_vouch_withdraw",
@@ -1040,6 +1046,36 @@ pub const ROUTES: &[Route] = &[
         None,
         "Read one discovery receipt: scope, authorization generation, projection coverage and results grouped by current placement"
     ),
+    route!(
+        ReadCloudPlan,
+        Get,
+        "/v1/account/cloud-plan",
+        AccountSession,
+        empty_request,
+        cloud_plan_response,
+        None,
+        "Read one coherent account Cloud policy and retained file usage snapshot"
+    ),
+    route!(
+        ReadCloudUsageWorkspaces,
+        Get,
+        "/v1/account/cloud-usage/workspaces",
+        AccountSession,
+        cloud_usage_query,
+        cloud_usage_page,
+        Query,
+        "Read a bounded page of owned retained Workspaces with current catalog placement"
+    ),
+    route!(
+        ReadCloudUsageDocuments,
+        Get,
+        "/v1/account/cloud-usage/workspaces/{workspace_id}/documents",
+        AccountSession,
+        cloud_usage_documents_query,
+        cloud_usage_documents_page,
+        Query,
+        "Read a bounded authoritative durable-unit inventory; per-document file bytes overlap and do not grant editing authority"
+    ),
     // The account vouches for a device. Issue is the calling native device's
     // own statement; listing is per Profile and pages statements, then
     // withdrawals, with `after_*` query values; withdraw and revoke need
@@ -1087,6 +1123,25 @@ pub const ROUTES: &[Route] = &[
         "Remove a device from the account, ending its sessions and withdrawing its statements"
     ),
 ];
+
+schema_fn!(
+    cloud_usage_documents_query,
+    crate::cloud_plan::documents::CloudUsageDocumentsQueryV1
+);
+schema_fn!(
+    cloud_usage_documents_page,
+    crate::cloud_plan::documents::CloudUsageDocumentsResponseV1
+);
+
+schema_fn!(cloud_plan_response, crate::cloud_plan::CloudPlanResponseV1);
+schema_fn!(
+    cloud_usage_page,
+    crate::cloud_plan::CloudUsageWorkspacesResponseV1
+);
+schema_fn!(
+    cloud_usage_query,
+    crate::cloud_plan::CloudUsageWorkspacesQueryV1
+);
 
 schema_fn!(issue_device_vouch_request, IssueDeviceVouchRequestV1);
 schema_fn!(device_vouch_response, DeviceVouchResponseV1);

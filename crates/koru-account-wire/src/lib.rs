@@ -7,6 +7,7 @@
 
 pub mod app_connections;
 mod catalog;
+pub mod cloud_plan;
 pub mod cloud_sync;
 pub mod device_vouch;
 mod openapi;

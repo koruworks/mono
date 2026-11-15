@@ -484,10 +484,8 @@ fn held_laundering_a_dependency_through_a_member_profile_changes_nothing() {
 #[test]
 #[ignore = "measurement"]
 fn measure_identical_reinsertions() {
-    let n: u64 = std::env::var("KORU_REVIEW_N")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(20_000);
+    // No environment variable: see `projection_cost_of_a_stuffed_unit`.
+    let n: u64 = 20_000;
     let x = Fx::pinned();
     let (unit, v) = with_viewer(&x);
     let f = x.fact(4, Generation::Granted(v), &[v], junk(0));
@@ -532,11 +530,12 @@ fn measure_identical_reinsertions() {
 }
 
 /// Verify and project at the bound, in shapes a non-Owner can make alone.
-/// `KORU_REVIEW_SHAPE`: chain | dense | leaves | backdated | issues.
+/// Edit `shape` below: chain | dense | leaves | backdated | issues.
 #[test]
 #[ignore = "measurement"]
 fn measure_shapes_at_the_bound() {
-    let shape = std::env::var("KORU_REVIEW_SHAPE").unwrap_or_else(|_| "chain".into());
+    // No environment variable: see `measure_identical_reinsertions`.
+    let shape = String::from("chain");
     let x = Fx::pinned();
     let unit = x.create(7);
     let admin = x.fact(1, Generation::Initial, &[], grant(2, Role::Admin));

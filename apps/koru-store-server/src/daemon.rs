@@ -1220,10 +1220,13 @@ async fn run(
             SYNC_SESSION_GRACE,
             store_client.clone(),
             local_authority.clone(),
+            crate::cloud_inspection_host::InspectionHub::new(tokio::runtime::Handle::current()),
         )
         .map_err(|error| Error::new(Code::StorageFailed, format!("sync control: {error}")))?;
         Some(crate::sync_control::ReplicationRuntime::Iroh(replication))
     } else if let Some(network_edge) = network_edge {
+        let inspections =
+            crate::cloud_inspection_host::InspectionHub::new(tokio::runtime::Handle::current());
         tracing::info!("store startup: replication (network edge)");
         let replication_store = Arc::new(crate::replication::LiveReplicationStore::new(
             Arc::clone(&state),
@@ -1249,6 +1252,7 @@ async fn run(
             SYNC_SESSION_GRACE,
             store_client.clone(),
             local_authority.clone(),
+            Arc::clone(&inspections),
         )
         .map_err(|error| Error::new(Code::StorageFailed, format!("sync control: {error}")))?;
         // The Cloud owner is installed before the first bridged session can
@@ -1261,6 +1265,7 @@ async fn run(
             Arc::clone(&state.rooms),
             Arc::clone(&state.cloud_activity),
             Arc::clone(&blob_engine_slot),
+            inspections,
         );
         // The channel to devices of other people, composed before the first
         // bridged session like the Cloud owner. Composing it registers

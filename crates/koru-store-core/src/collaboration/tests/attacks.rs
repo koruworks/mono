@@ -698,27 +698,23 @@ fn member_names_may_hold_controls_that_display_must_neutralize() {
 
 /// The cost of a unit stuffed with one hostile Admin's junk (refused at its
 /// basis, every fact a chain link), plus 63 Owner Grants and 16 Owner names.
-/// `KORU_REVIEW_N` sets the junk count, `KORU_REVIEW_WIDTH` how many earlier
-/// facts each names. Run in a release build:
+/// Edit `n` (the junk count) and `width` (how many earlier facts each
+/// names) below to measure other shapes. Run in a release build:
 /// `cargo test --release -p koru-store-core --lib projection_cost_of_a_stuffed
 /// -- --ignored --nocapture`.
 #[test]
 #[ignore = "measurement; run in release with --ignored --nocapture"]
 fn projection_cost_of_a_stuffed_unit() {
-    let n: usize = std::env::var("KORU_REVIEW_N")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(MAX_FACTS - 80);
+    // No environment variables: every variable the tree reads must be
+    // declared in koru-env, and a measurement knob does not belong there.
+    let n: usize = MAX_FACTS - 80;
     let x = Fx::pinned();
     let unit = x.create(7);
     let admin = x.fact(1, Generation::Initial, &[], grant(2, Role::Admin));
     let a = admin.id().unwrap();
     let doc = raw(&x.add(&unit, &admin).unwrap());
     let started = std::time::Instant::now();
-    let width: usize = std::env::var("KORU_REVIEW_WIDTH")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1);
+    let width: usize = 1;
     let mut last = a;
     let mut recent: std::collections::VecDeque<FactId> = [a].into();
     for i in 0..n {
