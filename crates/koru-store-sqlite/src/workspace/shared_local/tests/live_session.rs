@@ -83,6 +83,58 @@ fn wrong_peer_generation_or_pin_never_obtains_a_read_token() {
 }
 
 #[test]
+fn the_pinned_device_and_another_profile_are_required_of_a_peer() {
+    let mut f = Fixture::format_three();
+    let (editor, grant) = f.member(Role::Editor);
+    let identity = Arc::new(f.store.prepare_collaborator_identity(f.workspace).unwrap());
+    // The pin's evidence id with another device: the binding matches the cut,
+    // the device does not match the reference the pin names.
+    let mut other_device = bound(editor, [2; 16]);
+    other_device.device = [9; 16];
+    f.keys.actors.lock().unwrap().push(other_device.clone());
+    assert_eq!(
+        f.store
+            .prepare_collaborator_read(
+                identity.clone(),
+                other_device,
+                Generation::Granted(grant),
+                f.keys.as_ref(),
+            )
+            .err()
+            .unwrap()
+            .code(),
+        Code::Forbidden
+    );
+    // The local Actor is never its own peer, though it is a current member.
+    assert_eq!(
+        f.store
+            .prepare_collaborator_read(
+                identity.clone(),
+                f.owner.clone(),
+                Generation::Initial,
+                f.keys.as_ref(),
+            )
+            .err()
+            .unwrap()
+            .code(),
+        Code::Forbidden
+    );
+    let member = identity.member(editor, f.keys.as_ref()).unwrap();
+    assert_eq!(member.generation, Generation::Granted(grant));
+    assert_eq!(member.role, Role::Editor);
+    assert_eq!(
+        member.reference.id().unwrap(),
+        bound(editor, [2; 16]).binding
+    );
+    assert!(identity.member(f.owner.profile, f.keys.as_ref()).is_err());
+    assert!(
+        identity
+            .member(koru_store_core::ProfileId::new(), f.keys.as_ref())
+            .is_err()
+    );
+}
+
+#[test]
 fn lost_placed_authority_blocks_both_handshake_and_peer_read_slots() {
     let mut f = Fixture::format_three();
     let (editor, grant) = f.member(Role::Editor);
@@ -96,7 +148,14 @@ fn lost_placed_authority_blocks_both_handshake_and_peer_read_slots() {
             f.keys.as_ref(),
         )
         .unwrap();
-    f.install(false);
+    // The placed local Actor stops being current; the peer stays current, so
+    // only the local reader's loss can be what refuses both slots.
+    let owner = f.owner.clone();
+    f.keys
+        .actors
+        .lock()
+        .unwrap()
+        .retain(|actor| *actor != owner);
     let mut slots = 0;
     assert!(
         f.store

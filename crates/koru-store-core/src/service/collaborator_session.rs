@@ -2,7 +2,10 @@
 
 //! Original placed local identity for a separately scoped Live exchange.
 use super::*;
-use crate::collaboration::{Actor, Authority, FactId, Generation, Governance, Role};
+use crate::collaboration::{
+    Actor, Authority, FactId, Generation, Governance, Role, check_actor_reference,
+};
+use crate::profile_units::binding::BindingReference;
 use std::sync::Arc;
 
 /// Captured before handshake bytes are derived. Reference signatures and the
@@ -15,6 +18,54 @@ pub struct CollaboratorIdentity {
     pub generation: Generation,
     manifest: LocalReadPublication,
     governance: Governance,
+}
+
+/// One other member as the captured governance cut states it: the generation
+/// it holds, its role and the reference its membership is pinned to. Read
+/// from the cut alone; it says nothing about who is at the other end of a
+/// connection until a proof made with the reference's key says so.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollaboratorMember {
+    pub generation: Generation,
+    pub role: Role,
+    pub reference: BindingReference,
+}
+
+impl CollaboratorIdentity {
+    /// `profile` as an active member of exactly this captured cut, pinned to a
+    /// reference the cut's own map holds. The local Actor's own Profile is
+    /// never another member: a session with oneself is refused. Format 3
+    /// only; earlier formats carry no pins and can hold no other person.
+    pub fn member(
+        &self,
+        profile: crate::ProfileId,
+        authority: &dyn Authority,
+    ) -> Result<CollaboratorMember> {
+        let refused = || Error::bare(Code::Forbidden);
+        if profile == self.actor.profile || !self.governance.is_pinned() {
+            return Err(refused());
+        }
+        let projection = self.governance.project(authority)?;
+        let (generation, _, role) = projection.members.get(&profile).ok_or_else(refused)?;
+        let role = role.ok_or_else(refused)?;
+        let pin = projection.pin(profile).ok_or_else(refused)?;
+        let reference = self
+            .governance
+            .references()?
+            .remove(&pin)
+            .ok_or_else(refused)?;
+        let actor = Actor {
+            profile,
+            device: reference.actor().device,
+            binding: pin,
+        };
+        check_actor_reference(&reference, &actor).map_err(|_| refused())?;
+        Ok(CollaboratorMember {
+            generation: *generation,
+            role,
+            reference,
+        })
+    }
 }
 
 /// Peer reader at precisely the original placed reader's governance cut.
@@ -71,6 +122,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         })
     }
 
+    /// `actor` must be exactly the member the captured cut pins: its Profile
+    /// active at `generation`, its binding the pin and its device the one the
+    /// pinned reference names. Never the local Actor's own Profile.
     pub fn prepare_collaborator_read(
         &mut self,
         identity: Arc<CollaboratorIdentity>,
@@ -79,13 +133,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         authority: &dyn Authority,
     ) -> Result<CollaboratorRead> {
         authority.check_current(identity.workspace, &actor)?;
-        let projection = identity.governance.project(authority)?;
-        let (current, _, role) = projection
-            .members
-            .get(&actor.profile)
-            .ok_or_else(|| Error::bare(Code::Forbidden))?;
-        let role = role.ok_or_else(|| Error::bare(Code::Forbidden))?;
-        if *current != generation || projection.pin(actor.profile) != Some(actor.binding) {
+        let member = identity.member(actor.profile, authority)?;
+        check_actor_reference(&member.reference, &actor)
+            .map_err(|_| Error::bare(Code::Forbidden))?;
+        if member.generation != generation {
             return Err(Error::bare(Code::Forbidden));
         }
         // Validation cannot fresh-admit an obsolete captured cut.
@@ -94,7 +145,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             identity,
             actor,
             generation,
-            role,
+            role: member.role,
         })
     }
 
