@@ -284,7 +284,19 @@ impl Index {
                 _ => {}
             }
         }
+        // Version and marker ids are each globally unique in a workspace, so
+        // one id under two documents can only be a forged or merged index.
+        let mut versions = std::collections::BTreeSet::new();
+        let mut markers = std::collections::BTreeSet::new();
         for entry in &self.entries {
+            let unique = match &entry.identity {
+                Identity::HistoryVersion { version, .. } => versions.insert(*version),
+                Identity::HistoryMarker { entry, .. } => markers.insert(*entry),
+                _ => true,
+            };
+            if !unique {
+                return Err(invalid());
+            }
             if let Identity::HistoryVersion { document, .. }
             | Identity::HistoryMarker { document, .. } = &entry.identity
             {

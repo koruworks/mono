@@ -68,27 +68,49 @@ pub(super) fn validate_history_set(
 ) -> Result<()> {
     use koru_store_core::bootstrap::Identity;
     for (table, versions) in [("document_versions", true), ("document_history", false)] {
-        let expected: std::collections::BTreeSet<String> = index
+        // (id, document) pairs, so an id under the wrong document or listed
+        // twice is a mismatch rather than a collapsed set entry.
+        let mut listed = 0usize;
+        let expected: std::collections::BTreeSet<(String, String)> = index
             .index()
             .entries
             .iter()
             .filter_map(|entry| match entry.identity {
-                Identity::HistoryVersion { version, .. } if versions => Some(version.to_storage()),
-                Identity::HistoryMarker { entry, .. } if !versions => Some(entry.to_storage()),
+                Identity::HistoryVersion { document, version } if versions => {
+                    Some((version.to_storage(), document.to_storage()))
+                }
+                Identity::HistoryMarker { document, entry } if !versions => {
+                    Some((entry.to_storage(), document.to_storage()))
+                }
                 _ => None,
             })
+            .inspect(|_| listed += 1)
             .collect();
         let mut query = connection
-            .prepare(&format!("SELECT id FROM {table}"))
+            .prepare(&format!("SELECT id,document_id FROM {table}"))
             .map_err(sql_failed)?;
         let actual = query
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(sql_failed)?
             .map(|row| row.map_err(sql_failed))
             .collect::<Result<std::collections::BTreeSet<_>>>()?;
-        if actual != expected {
+        if listed != expected.len() || actual != expected {
             return Err(Error::bare(Code::CorruptState));
         }
+    }
+    // Every marker names a version of its own document, and every version is
+    // named by at least one marker: nothing installed is unreferenced.
+    let dangling: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM document_history h LEFT JOIN document_versions v ON v.id=h.version_id WHERE v.id IS NULL OR v.document_id<>h.document_id) OR EXISTS(SELECT 1 FROM document_versions v WHERE NOT EXISTS(SELECT 1 FROM document_history h WHERE h.version_id=v.id AND h.document_id=v.document_id))",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_failed)?;
+    if dangling {
+        return Err(Error::bare(Code::CorruptState));
     }
     Ok(())
 }

@@ -119,19 +119,9 @@ pub fn prepare_resource(
         Identity::HistoryVersion { .. } => Body::HistoryVersion(
             super::history::verify_history_version(&bytes, entry, extractor)?,
         ),
-        Identity::HistoryMarker { .. } => {
-            let marker = super::history::verify_history_marker(&bytes, entry)?;
-            if !index.index().entries.iter().any(|entry| {
-                entry.identity
-                    == (Identity::HistoryVersion {
-                        document: marker.document,
-                        version: marker.version,
-                    })
-            }) {
-                return Err(invalid());
-            }
-            Body::HistoryMarker(marker)
-        }
+        Identity::HistoryMarker { .. } => Body::HistoryMarker(
+            super::history::verify_indexed_marker(&bytes, entry, index.index())?,
+        ),
         Identity::Current { .. } => {
             let descriptor = entry.descriptor.as_ref().ok_or_else(invalid)?.clone();
             match descriptor.kind {

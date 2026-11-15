@@ -133,6 +133,204 @@ fn bootstrap_history_transaction_rollback_never_leaves_a_marker_without_its_vers
     assert!(workspace.history_entry(marker.id).unwrap().is_none());
 }
 
+/// The index a sender would send for `rows`: manifest, governance, the
+/// Content owner, the blob authority, and each listed history identity.
+fn history_index(
+    document: DocumentId,
+    history: &[koru_store_core::bootstrap::Identity],
+) -> koru_store_core::bootstrap::VerifiedIndex {
+    use koru_store_core::admission::Digest;
+    use koru_store_core::bootstrap::{Entry, Identity, Index};
+    use koru_store_core::collaboration::FactId;
+    let workspace = koru_store_core::WorkspaceId::new();
+    let genesis = FactId([1; 32]);
+    let manifest = DocumentId::new();
+    let governance = DocumentId::new();
+    let descriptor = |resource, kind, format| {
+        Some(ResourceDescriptor {
+            workspace,
+            resource,
+            kind,
+            format,
+            genesis,
+        })
+    };
+    let content = descriptor(document, ResourceKind::Content, 1);
+    let kind = Some("document".to_owned());
+    let mut entries = vec![
+        Entry {
+            identity: Identity::Current { document: manifest },
+            descriptor: descriptor(
+                manifest,
+                ResourceKind::Manifest,
+                koru_store_core::collaboration::SHARED_MANIFEST_FORMAT,
+            ),
+            application_kind: None,
+            position: Digest([2; 32]),
+        },
+        Entry {
+            identity: Identity::Current {
+                document: governance,
+            },
+            descriptor: descriptor(
+                governance,
+                ResourceKind::Governance,
+                koru_store_core::collaboration::INVITATION_GOVERNANCE_FORMAT,
+            ),
+            application_kind: None,
+            position: Digest([3; 32]),
+        },
+        Entry {
+            identity: Identity::Current { document },
+            descriptor: content.clone(),
+            application_kind: kind.clone(),
+            position: Digest([4; 32]),
+        },
+        Entry {
+            identity: Identity::BlobAuthority,
+            descriptor: None,
+            application_kind: None,
+            position: Digest([5; 32]),
+        },
+    ];
+    for identity in history {
+        entries.push(Entry {
+            identity: identity.clone(),
+            descriptor: content.clone(),
+            application_kind: kind.clone(),
+            position: Digest([6; 32]),
+        });
+    }
+    entries.sort_by(|a, b| a.identity.cmp(&b.identity));
+    Index {
+        workspace,
+        genesis,
+        manifest,
+        governance,
+        entries,
+    }
+    .verify()
+    .unwrap()
+}
+
+#[test]
+fn bootstrap_history_seal_refuses_extra_unreferenced_and_misattributed_rows() {
+    use koru_store_core::bootstrap::Identity;
+    let workspace = SqliteWorkspace::in_memory().unwrap();
+    let (version, marker) = history_rows(&workspace);
+    let document = version.document;
+    let indexed_version = Identity::HistoryVersion {
+        document,
+        version: version.id,
+    };
+    let indexed_marker = Identity::HistoryMarker {
+        document,
+        entry: marker.id,
+    };
+    let exact = history_index(document, &[indexed_version.clone(), indexed_marker.clone()]);
+    let corrupt = |index: &koru_store_core::bootstrap::VerifiedIndex| {
+        validate_history_set(&workspace.connection, index)
+            .unwrap_err()
+            .code()
+    };
+    // Nothing installed yet: the indexed rows are missing.
+    assert_eq!(corrupt(&exact), Code::CorruptState);
+    install_version(&workspace.connection, &version).unwrap();
+    install_marker(&workspace.connection, &marker).unwrap();
+    validate_history_set(&workspace.connection, &exact).unwrap();
+
+    // An extra marker nobody indexed.
+    let extra = HistoryEntryId::new();
+    workspace.connection.execute("INSERT INTO document_history(id,document_id,version_id,reason,recorded_at,pinned) VALUES(?1,?2,?3,'manual',1,0)", params![extra.to_storage(), document.to_storage(), version.id.to_storage()]).unwrap();
+    assert_eq!(corrupt(&exact), Code::CorruptState);
+    workspace
+        .connection
+        .execute(
+            "DELETE FROM document_history WHERE id=?1",
+            [extra.to_storage()],
+        )
+        .unwrap();
+    validate_history_set(&workspace.connection, &exact).unwrap();
+
+    // A second version: refused unindexed, and still refused once the index
+    // lists it, because no marker names it.
+    let doc = loro::LoroDoc::new();
+    doc.get_text("text").insert(0, "never marked").unwrap();
+    doc.commit();
+    let snapshot = doc.export(loro::ExportMode::Snapshot).unwrap();
+    let unmarked = DocumentVersion {
+        id: DocumentVersionId::new(),
+        document,
+        version_vector: doc.oplog_vv().encode(),
+        frontiers: doc.oplog_frontiers().encode(),
+        checksum: checksum(&snapshot),
+        snapshot,
+        captured_at: Timestamp::from_millis(1),
+    };
+    install_version(&workspace.connection, &unmarked).unwrap();
+    assert_eq!(corrupt(&exact), Code::CorruptState);
+    let listed = history_index(
+        document,
+        &[
+            indexed_version.clone(),
+            indexed_marker.clone(),
+            Identity::HistoryVersion {
+                document,
+                version: unmarked.id,
+            },
+        ],
+    );
+    assert_eq!(corrupt(&listed), Code::CorruptState);
+    workspace
+        .connection
+        .execute(
+            "DELETE FROM document_versions WHERE id=?1",
+            [unmarked.id.to_storage()],
+        )
+        .unwrap();
+    validate_history_set(&workspace.connection, &exact).unwrap();
+
+    // An indexed marker id installed under another document. (An index that
+    // names a document it does not carry is refused by Index itself.)
+    let elsewhere = DocumentId::new();
+    workspace.connection.execute("INSERT INTO loro_documents(id,kind,latest_checkpoint_seq,version_vector,frontiers,updated_at) VALUES(?1,'document',NULL,x'',x'',1)", [elsewhere.to_storage()]).unwrap();
+    workspace
+        .connection
+        .execute(
+            "UPDATE document_history SET document_id=?1 WHERE id=?2",
+            params![elsewhere.to_storage(), marker.id.to_storage()],
+        )
+        .unwrap();
+    assert_eq!(corrupt(&exact), Code::CorruptState);
+    workspace
+        .connection
+        .execute(
+            "UPDATE document_history SET document_id=?1 WHERE id=?2",
+            params![document.to_storage(), marker.id.to_storage()],
+        )
+        .unwrap();
+    validate_history_set(&workspace.connection, &exact).unwrap();
+}
+
+#[test]
+fn bootstrap_marker_naming_another_documents_version_writes_nothing() {
+    let workspace = SqliteWorkspace::in_memory().unwrap();
+    let (version, marker) = history_rows(&workspace);
+    install_version(&workspace.connection, &version).unwrap();
+    let (_, mut foreign) = history_rows(&workspace);
+    foreign.version = version.id;
+    let changes = workspace.connection.total_changes();
+    assert_eq!(
+        install_marker(&workspace.connection, &foreign)
+            .unwrap_err()
+            .code(),
+        Code::VersionUnavailable
+    );
+    assert_eq!(workspace.connection.total_changes(), changes);
+    assert!(workspace.history_entry(foreign.id).unwrap().is_none());
+    install_marker(&workspace.connection, &marker).unwrap();
+}
+
 #[test]
 fn display_read_keeps_compatible_older_schema_without_migrating() {
     let workspace = SqliteWorkspace::in_memory().unwrap();

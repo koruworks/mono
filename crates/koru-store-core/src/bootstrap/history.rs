@@ -96,6 +96,24 @@ pub(super) fn verify_history_marker(bytes: &[u8], entry: &Entry) -> Result<Histo
     Ok(marker)
 }
 
+/// A marker is only accepted when the version it names is in the same index
+/// under the same document. Receive and seal share this one rule.
+pub(super) fn verify_indexed_marker(
+    bytes: &[u8],
+    entry: &Entry,
+    index: &Index,
+) -> Result<HistoryEntry> {
+    let marker = verify_history_marker(bytes, entry)?;
+    let named = Identity::HistoryVersion {
+        document: marker.document,
+        version: marker.version,
+    };
+    if !index.entries.iter().any(|entry| entry.identity == named) {
+        return Err(invalid());
+    }
+    Ok(marker)
+}
+
 fn clocks(version: &DocumentVersion) -> Result<loro::LoroDoc> {
     crate::collaborator_live::version::preflight_raw_clock(&version.version_vector)?;
     crate::collaborator_live::version::preflight_raw_clock(&version.frontiers)?;

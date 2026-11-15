@@ -70,6 +70,7 @@ pub fn verify_installation<R: WorkspaceRepo>(
     let mut manifest_resources = None;
     let mut governance = None;
     let mut proof_seen = false;
+    let mut referenced_versions = BTreeSet::new();
     for entry in &index.index().entries {
         match &entry.identity {
             Identity::Current { document } => {
@@ -187,18 +188,22 @@ pub fn verify_installation<R: WorkspaceRepo>(
                 if row.document != *document || row.id != *id {
                     return Err(invalid());
                 }
-                super::history::verify_history_marker(&super::capture::marker_bytes(&row)?, entry)?;
-                if !index.index().entries.iter().any(|entry| {
-                    entry.identity
-                        == (Identity::HistoryVersion {
-                            document: row.document,
-                            version: row.version,
-                        })
-                }) {
-                    return Err(invalid());
-                }
+                super::history::verify_indexed_marker(
+                    &super::capture::marker_bytes(&row)?,
+                    entry,
+                    index.index(),
+                )?;
+                referenced_versions.insert((row.document, row.version));
             }
         }
+    }
+    // Capture only sends versions its markers name. An indexed version no
+    // installed marker refers to is extra state, whoever listed it.
+    if index.index().entries.iter().any(|entry| {
+        matches!(entry.identity, Identity::HistoryVersion { document, version }
+            if !referenced_versions.contains(&(document, version)))
+    }) {
+        return Err(invalid());
     }
     if !proof_seen
         || manifest_resources.as_ref() != Some(&current)
