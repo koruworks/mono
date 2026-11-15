@@ -338,3 +338,235 @@ fn unstamped_legacy_snapshot_does_not_bless_local_identity_overlay_ops() {
     );
     assert!(session.acked().is_none());
 }
+
+// ---------------------------------------------------------------- Hold fix
+//
+// The position token beside the physical `live`: a writer's first hold
+// retires the positions its replica vouched for, a Viewer's held branch does
+// not, and only a trusted clean restore issues a new one.
+
+fn writer_basis(session: &StoreSession) -> koru_store_core::local_pending::LocalPublicationBasisV1 {
+    use koru_store_core::collaboration::{Actor, BindingEvidenceId, Expected, FactId, Generation};
+    koru_store_core::local_pending::LocalPublicationBasisV1 {
+        workspace: session.workspace,
+        genesis: FactId([7; 32]),
+        actor: Actor {
+            profile: koru_store_core::ProfileId::new(),
+            device: [3; 16],
+            binding: BindingEvidenceId([4; 32]),
+        },
+        membership: Expected {
+            generation: Generation::Initial,
+            predecessor: None,
+        },
+    }
+}
+
+fn held_by_probe() -> koru_store_core::local_pending::LocalPendingStatus {
+    koru_store_core::local_pending::LocalPendingStatus::Held(
+        koru_store_core::local_pending::LocalPendingHoldReason::ObservedDenied,
+    )
+}
+
+fn current(session: &StoreSession, lease: &ReplicaLease) -> bool {
+    lease.is_current_for(session.workspace, session.document)
+}
+
+#[test]
+fn a_clean_viewer_keeps_its_positions_through_refresh_and_a_held_probe() {
+    let (mut session, _, doc, _) = fixture();
+    install_snapshot(&mut session, &doc);
+    session.configure_shared(None, true);
+    session.hold(&doc);
+    let lease = session.accepted_replica(&doc).unwrap().lease();
+    // A normal Viewer refresh: the standing pass configures and denies.
+    session.configure_shared(None, false);
+    session.observe_denied();
+    // Its initial no-basis branch then hears Held from a probe.
+    session
+        .pending
+        .as_mut()
+        .unwrap()
+        .observe_status(held_by_probe());
+    assert!(session.needs_clean_restore(), "the branch is held");
+    assert!(
+        current(&session, &lease),
+        "a held Viewer branch is no position verdict"
+    );
+    assert!(session.accepted_replica(&doc).is_some());
+}
+
+#[test]
+fn a_writers_first_hold_retires_its_positions_but_not_the_physical_editor() {
+    let (mut session, _, doc, _) = fixture();
+    install_snapshot(&mut session, &doc);
+    let basis = writer_basis(&session);
+    session.configure_shared(Some(&basis), true);
+    let lease = session.accepted_replica(&doc).unwrap().lease();
+    let template = session.recovery_template();
+    assert!(current(&session, &lease));
+
+    session.observe_denied();
+    assert!(
+        !current(&session, &lease),
+        "the writer's hold retires the lease"
+    );
+    assert!(session.accepted_replica(&doc).is_none());
+    assert!(
+        session.live.load(Ordering::Acquire),
+        "the editor still exists"
+    );
+    assert!(
+        template.live.load(Ordering::Acquire),
+        "recovery still sees the original editor owning its delivery"
+    );
+}
+
+#[test]
+fn a_held_probe_answer_alone_retires_a_writers_positions() {
+    let (mut session, _, doc, _) = fixture();
+    install_snapshot(&mut session, &doc);
+    let basis = writer_basis(&session);
+    session.configure_shared(Some(&basis), true);
+    let lease = session.accepted_replica(&doc).unwrap().lease();
+    session
+        .pending
+        .as_mut()
+        .unwrap()
+        .observe_status(held_by_probe());
+    assert!(!current(&session, &lease));
+}
+
+#[test]
+fn ack_frontier_and_release_never_turn_a_retired_position_back_on() {
+    let (mut session, _, mut doc, node) = fixture();
+    install_snapshot(&mut session, &doc);
+    let basis = writer_basis(&session);
+    session.configure_shared(Some(&basis), true);
+    let lease = session.accepted_replica(&doc).unwrap().lease();
+    doc.insert_text(node, 0, "sent before the denial ").unwrap();
+    // The Store acknowledged the branch, so its queued bytes may be sent.
+    session
+        .pending
+        .as_mut()
+        .unwrap()
+        .observe_status(koru_store_core::local_pending::LocalPendingStatus::Pending);
+    let batch = session.publish(&doc).unwrap().unwrap();
+    session.observe_denied();
+
+    // Everything that used to make a replica accepted arrives afterwards.
+    session.record(koru_api_client::Ack {
+        batch,
+        durable: true,
+        status: UpdateStatusCode::Ok,
+    });
+    assert!(session.acked().unwrap().includes_vv(&doc.version()));
+    session.accept_source_frame(&doc.export_snapshot().unwrap());
+    session.release();
+    assert!(!current(&session, &lease));
+    assert!(
+        session.accepted_replica(&doc).is_none(),
+        "ACK, frontier and release are not a clean restore"
+    );
+}
+
+#[test]
+fn a_clean_restore_issues_a_new_lease_and_the_old_one_stays_retired() {
+    let (mut session, _, mut doc, node) = fixture();
+    let snapshot = doc.export_snapshot().unwrap();
+    session.accept_source_frame(&snapshot);
+    session.bind_source_replica(&doc);
+    let basis = writer_basis(&session);
+    session.configure_shared(Some(&basis), true);
+    let old = session.accepted_replica(&doc).unwrap().lease();
+    doc.insert_text(node, 0, "denied ").unwrap();
+    session.observe_denied();
+    session.hold(&doc);
+    assert!(!current(&session, &old));
+
+    let clean = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
+    session.accept_restored_snapshot(&clean);
+    let new = session.accepted_replica(&clean).unwrap().lease();
+    assert!(!current(&session, &old), "the old lease is never revived");
+    assert!(current(&session, &new));
+    // The new clean branch is a writer's again: its own hold retires it.
+    session.observe_denied();
+    assert!(!current(&session, &new));
+}
+
+#[test]
+fn a_retained_branch_cannot_retire_the_restored_replicas_positions() {
+    let (mut session, _, doc, _) = fixture();
+    let snapshot = doc.export_snapshot().unwrap();
+    session.accept_source_frame(&snapshot);
+    session.bind_source_replica(&doc);
+    let basis = writer_basis(&session);
+    // An original writer branch that is not held yet when it is retained.
+    session.configure_shared(Some(&basis), true);
+    let clean = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
+    session.accept_restored_snapshot(&clean);
+    let new = session.accepted_replica(&clean).unwrap().lease();
+
+    let retained = session.retained.last_mut().expect("the original branch");
+    assert!(!retained.is_held());
+    retained.observe_status(held_by_probe());
+    assert!(retained.is_held());
+    assert!(
+        current(&session, &new),
+        "the retained branch observes only its own, retired token"
+    );
+}
+
+#[test]
+fn a_recovery_template_has_its_own_position_token() {
+    let (mut session, _, doc, _) = fixture();
+    install_snapshot(&mut session, &doc);
+    let basis = writer_basis(&session);
+    session.configure_shared(Some(&basis), true);
+    let lease = session.accepted_replica(&doc).unwrap().lease();
+    let mut template = session.recovery_template();
+    assert!(Arc::ptr_eq(&template.live, &session.live));
+    template.observe_denied();
+    assert!(!template.position.load(Ordering::Acquire));
+    assert!(
+        current(&session, &lease),
+        "a template's branch never reaches the editor's positions"
+    );
+}
+
+#[test]
+fn unprovenanced_creation_and_a_recovered_held_branch_start_retired() {
+    let (mut session, _, doc, _) = fixture();
+    install_snapshot(&mut session, &doc);
+    // Work found when an unknown workspace proves shared is unprovenanced,
+    // even with nothing of its own on top of the snapshot.
+    session.configure_shared(None, false);
+    assert!(session.accepted_replica(&doc).is_none());
+    assert!(!session.position.load(Ordering::Acquire));
+
+    let (clean, _, _, _) = fixture();
+    let preserved = |observed_held| crate::store::revisions::shared::Preserved {
+        name: crate::store::revisions::RevisionName { replica: 1, rev: 1 },
+        directory: std::path::PathBuf::from("virtual"),
+        record: crate::store::revisions::shared::Record {
+            format: crate::store::revisions::shared::FORMAT,
+            workspace: clean.workspace,
+            registration: koru_store_core::local_pending::LocalPendingRegistration {
+                branch_id: koru_store_core::local_pending::LocalPendingBranchId::new(),
+                document: clean.document,
+                kind: koru_store_core::local_pending::LocalPendingResourceKind::Content,
+                basis: None,
+                observed_held,
+            },
+            version: loro::VersionVector::new().encode(),
+            blobs: Vec::new(),
+            page: None,
+        },
+    };
+    let held = clean.candidate_from_revision(preserved(true)).unwrap();
+    assert!(!held.position.load(Ordering::Acquire));
+    assert!(
+        clean.position.load(Ordering::Acquire),
+        "the candidate's token is its own"
+    );
+}

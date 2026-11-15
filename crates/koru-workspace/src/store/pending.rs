@@ -5,6 +5,8 @@
 //! a durable acknowledgement changes the identity attached to old work.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -38,6 +40,12 @@ pub(super) struct Pending {
     page: Option<shared::Page>,
     blob_sources: Vec<(String, PathBuf)>,
     pub recovered: bool,
+    /// The owning session's in-memory position-live token. In memory only:
+    /// nothing here is persisted or sent. Observing a hold this branch did
+    /// not start with retires it, so a writer whose work the Store denied
+    /// stops vouching for positions in its replica. A branch born held (a
+    /// clean Viewer) never retires it by observing that hold again.
+    position: Option<Arc<AtomicBool>>,
 }
 
 impl Pending {
@@ -102,12 +110,28 @@ impl Pending {
             page: None,
             blob_sources: Vec::new(),
             recovered: false,
+            position: None,
         }
+    }
+
+    /// Observe the session's position token. `live: false` binds it retired
+    /// at once: unprovenanced creation and a recovered branch already held.
+    pub fn bind_position(&mut self, token: Arc<AtomicBool>, live: bool) {
+        if !live {
+            token.store(false, Ordering::Release);
+        }
+        self.position = Some(token);
     }
 
     pub fn observe_held(&mut self) {
         if !self.registration.observed_held {
             self.registration.observed_held = true;
+            // The original writer's positions are no longer accepted work.
+            // Only a trusted clean restore issues a new token; no ACK,
+            // frontier or release can turn this one back on.
+            if let Some(position) = &self.position {
+                position.store(false, Ordering::Release);
+            }
             // An in-flight permissive answer cannot erase this observation.
             self.status = None;
             self.written = None;

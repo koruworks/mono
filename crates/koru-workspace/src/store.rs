@@ -294,6 +294,14 @@ pub struct StoreSession {
     waker: link::WorkerWaker,
     live: Arc<std::sync::atomic::AtomicBool>,
     owns_live: bool,
+    /// The in-memory position-live token, paired with the physical `live`
+    /// in every `ReplicaLease`. `live` says the editor still exists, and a
+    /// recovery template shares it to learn exactly that; this says whether
+    /// that editor's replica may still vouch for positions. The current
+    /// branch observes it and retires it on a writer's first hold. Each
+    /// session has its own (templates and candidates included), and only
+    /// `accept_restored` replaces it.
+    position: Arc<std::sync::atomic::AtomicBool>,
     recovery_sink: Option<recovery::Sink>,
 }
 
@@ -444,6 +452,7 @@ impl StoreSession {
             waker: Arc::new(std::sync::OnceLock::new()),
             live: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             owns_live: true,
+            position: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             recovery_sink: None,
         }
     }
@@ -554,11 +563,12 @@ impl StoreSession {
                 pending.observe_held();
             }
         } else {
-            self.pending = Some(pending::Pending::new(
-                self.document,
-                kind,
-                clean.then(|| basis.cloned()).flatten(),
-            ));
+            let mut pending =
+                pending::Pending::new(self.document, kind, clean.then(|| basis.cloned()).flatten());
+            // A clean replica (a writer's, or a Viewer's with no basis at all)
+            // vouches for positions; unprovenanced work never does.
+            pending.bind_position(self.position.clone(), clean);
+            self.pending = Some(pending);
             self.rejoin = true;
         }
     }
@@ -677,11 +687,13 @@ impl StoreSession {
         let mut candidate = self.candidate_for(document, false);
         candidate.workspace = workspace;
         candidate.current_basis = None;
-        candidate.pending = Some(pending::Pending::new(
+        let mut pending = pending::Pending::new(
             document,
             koru_store_core::local_pending::LocalPendingResourceKind::Content,
             None,
-        ));
+        );
+        pending.bind_position(candidate.position.clone(), false);
+        candidate.pending = Some(pending);
         candidate
     }
 
@@ -701,6 +713,9 @@ impl StoreSession {
         template.waker = self.waker.clone();
         template.live = self.live.clone();
         template.owns_live = false;
+        // `position` stays the template's own from `over`: whatever the
+        // template's branches observe cannot retire the editor's positions,
+        // and the editor's hold does not change the shared `live` it reads.
         template
     }
 
@@ -730,7 +745,10 @@ impl StoreSession {
         let mut candidate = self.candidate_for(record.registration.document, false);
         candidate.live = Arc::new(std::sync::atomic::AtomicBool::new(false));
         candidate.recovery_sink = None;
-        candidate.pending = Some(pending::Pending::recovered(preserved)?);
+        let mut pending = pending::Pending::recovered(preserved)?;
+        let held = pending.is_held();
+        pending.bind_position(candidate.position.clone(), !held);
+        candidate.pending = Some(pending);
         if candidate
             .pending_registration()
             .is_some_and(|registration| {
@@ -864,6 +882,9 @@ impl StoreSession {
             sink.changed();
         }
         self.live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        // The one place a position token is replaced. The retained branch
+        // keeps the old one, so nothing it observes reaches the new replica.
+        self.position = Arc::new(std::sync::atomic::AtomicBool::new(true));
         if let Some(pending) = self.pending.take() {
             self.retained.push(pending);
         }

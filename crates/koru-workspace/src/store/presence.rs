@@ -21,11 +21,14 @@ pub(super) struct AcceptedFrontier {
 
 /// A captured accepted location remains attached to its original replica.
 /// This lease is not authorization; the transport must also own current read.
+/// It is current while the editor exists (`live`) and its replica may still
+/// vouch for positions (`position`, retired by a writer's hold).
 #[derive(Clone)]
 pub(crate) struct ReplicaLease {
     workspace: StoreWorkspaceId,
     document: StoreDocumentId,
     live: Arc<AtomicBool>,
+    position: Arc<AtomicBool>,
 }
 impl ReplicaLease {
     pub(crate) fn is_current_for(
@@ -36,6 +39,7 @@ impl ReplicaLease {
         self.workspace == workspace
             && self.document == document
             && self.live.load(Ordering::Acquire)
+            && self.position.load(Ordering::Acquire)
     }
 }
 
@@ -61,6 +65,7 @@ impl StoreSession {
         doc: &'a WorkspaceDoc,
     ) -> Option<AcceptedReplica<'a>> {
         if !self.live.load(Ordering::Acquire)
+            || !self.position.load(Ordering::Acquire)
             || self.source_replica != Some(doc.peer_id())
             || StoreWorkspaceId::from_uuid(doc.id()?.as_uuid()) != self.workspace
             || StoreDocumentId::from_uuid(doc.own_document_id()?.as_uuid()) != self.document
@@ -79,6 +84,7 @@ impl StoreSession {
                 workspace: self.workspace,
                 document: self.document,
                 live: self.live.clone(),
+                position: self.position.clone(),
             },
         })
     }

@@ -8,6 +8,7 @@ use super::{
     received::DocumentSnapshot,
 };
 use crate::Workspace;
+use crate::store::presence::ReplicaLease;
 use koru_api_client::sync::presence::PublicationSource;
 use koru_core::{DocumentId, NodeId, WorkspaceDoc};
 use koru_store_core::presence::{MAX_SOURCES_PER_CONNECTION, PresenceId, PresenceV1};
@@ -21,6 +22,8 @@ use std::{
 
 mod worker;
 use worker::{Pending, Ready, Worker};
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone)]
 pub struct OwnerWitness(Arc<AtomicBool>);
@@ -45,11 +48,50 @@ struct Room {
     ready: Option<Ready>,
     snapshot: Arc<DocumentSnapshot>,
 }
-struct CaptureKey {
-    source: PublicationSource,
+/// What the last queued location was captured from. Generic over the source
+/// only so its decision can be tested without an authenticated allocation.
+struct CaptureKey<S = PublicationSource> {
+    source: S,
     privacy: u64,
     version: Vec<u8>,
     selection: LocalSelection,
+    /// The accepted-replica lease a published position was captured under;
+    /// `None` when the payload claimed no position.
+    lease: Option<(PresenceScope, ReplicaLease)>,
+}
+#[derive(Debug, PartialEq, Eq)]
+enum Reuse {
+    /// Same inputs, lease still current: the queued location stands.
+    Unchanged,
+    /// The position it published is no longer vouched for (a writer's hold,
+    /// a restore, the editor gone): clear it, whatever the inputs say.
+    Retired,
+    /// Inputs changed: capture again.
+    Changed,
+}
+impl<S: PartialEq> CaptureKey<S> {
+    /// The lease is checked before the unchanged-input shortcut: a caret that
+    /// does not move must still be withdrawn when its replica stops vouching
+    /// for it, or the peer keeps showing a position nobody accepted.
+    fn reuse(&self, source: &S, privacy: u64, version: &[u8], selection: &LocalSelection) -> Reuse {
+        if self.lease.as_ref().is_some_and(|(scope, lease)| {
+            !lease.is_current_for(
+                koru_store_core::WorkspaceId::from_uuid(scope.workspace),
+                koru_store_core::DocumentId::from_uuid(scope.document),
+            )
+        }) {
+            return Reuse::Retired;
+        }
+        if self.source == *source
+            && self.privacy == privacy
+            && self.version == version
+            && self.selection == *selection
+        {
+            Reuse::Unchanged
+        } else {
+            Reuse::Changed
+        }
+    }
 }
 
 pub struct WindowPresence {
@@ -243,13 +285,17 @@ impl WindowPresence {
             return;
         };
         let privacy = self.privacy.load(Ordering::Acquire);
-        if self.captured.as_ref().is_some_and(|key| {
-            key.source == ready.source
-                && key.privacy == privacy
-                && key.version == prepared_version
-                && key.selection == selection
-        }) {
-            return;
+        match self
+            .captured
+            .as_ref()
+            .map(|key| key.reuse(&ready.source, privacy, prepared_version, &selection))
+        {
+            Some(Reuse::Unchanged) => return,
+            // Queue the Clear, then fall through: a fresh capture either
+            // finds a current lease (after a clean restore) or clears again,
+            // which is a no-op once nothing is captured.
+            Some(Reuse::Retired) => self.clear_location(),
+            Some(Reuse::Changed) | None => {}
         }
         // Raw editor byte indices describe its prepared body, not an arbitrary
         // newer replica. Validate only when the captured input changes; equal
@@ -268,6 +314,7 @@ impl WindowPresence {
             location.payload,
             PresenceV1::Text { .. } | PresenceV1::Blocks { .. }
         );
+        let lease = has_location.then(|| (location.scope, location.lease.clone()));
         if self.has_location && !has_location {
             self.boundary();
         }
@@ -286,6 +333,7 @@ impl WindowPresence {
             privacy,
             version: prepared_version.to_vec(),
             selection,
+            lease,
         });
     }
     pub fn clear_location(&mut self) {
