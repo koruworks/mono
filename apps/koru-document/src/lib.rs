@@ -658,6 +658,28 @@ impl BuiltInDocument {
         self
     }
 
+    /// Rebuild over a replaced document (a workspace or Profile switch) and
+    /// keep what belongs to the window rather than to the document: whether
+    /// it draws the window's chrome, its size, its pinned and maximized state
+    /// and the store trouble (the host sends those only when they change),
+    /// and its presence controller with any worker it is still stopping, so
+    /// a second worker never starts for the same window while one stops.
+    pub fn reseat_keeping_window(&mut self, ws: &WorkspaceDoc) {
+        let mut next = Self::first(ws);
+        if self.window_chrome {
+            next = next.owns_the_window(ws);
+        }
+        next.presence.owner = self.presence.owner.take();
+        next.maximized = self.maximized;
+        next.pinned = self.pinned;
+        next.store_trouble = self.store_trouble.take();
+        let (w, h) = self.editor.view.viewport;
+        if w > 0.0 && h > 0.0 {
+            Editing::set_viewport(&mut next, w, h);
+        }
+        *self = next;
+    }
+
     /// How often the three pieces of work `adopt` arranges have actually run.
     /// See [`AdoptWork`].
     pub fn adopt_work(&self) -> AdoptWork {

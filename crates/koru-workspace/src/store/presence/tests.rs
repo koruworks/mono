@@ -163,7 +163,7 @@ fn clean_restore_is_eligible_before_join_and_retires_the_old_owner_lease() {
     session.hold(&doc);
     assert!(session.accepted_replica(&doc).is_none());
     let clean = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
-    session.accept_restored_snapshot(&clean);
+    session.accept_restored_snapshot(&clean, true);
     assert!(session.acked().is_none());
     assert!(
         session.needs_clean_restore(),
@@ -485,7 +485,7 @@ fn a_clean_restore_issues_a_new_lease_and_the_old_one_stays_retired() {
     assert!(!current(&session, &old));
 
     let clean = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
-    session.accept_restored_snapshot(&clean);
+    session.accept_restored_snapshot(&clean, true);
     let new = session.accepted_replica(&clean).unwrap().lease();
     assert!(!current(&session, &old), "the old lease is never revived");
     assert!(current(&session, &new));
@@ -504,7 +504,7 @@ fn a_retained_branch_cannot_retire_the_restored_replicas_positions() {
     // An original writer branch that is not held yet when it is retained.
     session.configure_shared(Some(&basis), true);
     let clean = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
-    session.accept_restored_snapshot(&clean);
+    session.accept_restored_snapshot(&clean, true);
     let new = session.accepted_replica(&clean).unwrap().lease();
 
     let retained = session.retained.last_mut().expect("the original branch");
@@ -616,7 +616,7 @@ fn the_acceptance_stamp_moves_with_every_input_but_not_with_a_query() {
     session.observe_denied();
     moved(&mut stamp, &session, "a denial");
     let clean = WorkspaceDoc::from_snapshot(&doc.export_snapshot().unwrap()).unwrap();
-    session.accept_restored_snapshot(&clean);
+    session.accept_restored_snapshot(&clean, true);
     moved(&mut stamp, &session, "a clean restore");
 }
 
@@ -656,7 +656,8 @@ fn a_writer_demoted_to_viewer_is_restored_and_gets_its_positions_back() {
     assert!(!session.clean_restore_due(false, false), "not without read");
 
     let clean = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
-    session.accept_restored_snapshot(&clean);
+    // The swap restores with the member's current write permission: none.
+    session.accept_restored_snapshot(&clean, false);
     session.hold(&clean);
     let viewer = session
         .accepted_replica(&clean)
@@ -669,4 +670,112 @@ fn a_writer_demoted_to_viewer_is_restored_and_gets_its_positions_back() {
     assert!(session.needs_clean_restore(), "a Viewer's branch is held");
     assert!(!session.clean_restore_due(false, true));
     assert!(current(&session, &viewer));
+}
+
+// ------------------------------------------- restores, stamps and standing passes
+
+/// A read-only statement can still carry a writer's basis (role Unknown with
+/// write permission is read-only here, and the Store strips the basis only
+/// when write permission is absent). The restore it asks for installs a
+/// branch with no basis, so no later standing pass can retire its positions
+/// and ask again: one restore per cause, however many passes follow.
+#[test]
+fn a_read_only_statement_with_a_basis_is_restored_once_not_in_a_loop() {
+    let (mut session, link, doc, _) = fixture();
+    session.bind_source_replica(&doc);
+    let mut joined = SeededCandidate::for_test(link, Some(doc.version()));
+    joined.accepted_source = Some(AcceptedFrontier {
+        workspace: session.workspace,
+        document: session.document,
+        version: doc.version(),
+    });
+    session.seed_accepted(joined);
+    let basis = writer_basis(&session);
+    session.configure_shared(Some(&basis), true);
+
+    // ReadOnly, still carrying the basis: the reconcile pass.
+    let pass = |session: &mut StoreSession, doc: &WorkspaceDoc| {
+        session.configure_shared(Some(&basis), false);
+        session.observe_denied();
+        session.hold(doc);
+        session.clean_restore_due(false, true)
+    };
+    assert!(pass(&mut session, &doc), "the first restore is due");
+    let clean = WorkspaceDoc::from_snapshot(&doc.export_snapshot().unwrap()).unwrap();
+    // The swap restores with the member's current write permission: none.
+    session.accept_restored_snapshot(&clean, false);
+    let lease = session
+        .accepted_replica(&clean)
+        .expect("positions again")
+        .lease();
+    for round in 0..5 {
+        assert!(
+            !pass(&mut session, &clean),
+            "standing pass {round} after the restore asked for another"
+        );
+    }
+    assert!(current(&session, &lease), "and the caret stays");
+}
+
+/// The refusal memo trusts "equal stamp, equal answer", so no two sessions
+/// (a page whose session is replaced under the same replica) may ever show
+/// the same stamp.
+#[test]
+fn two_sessions_never_show_the_same_acceptance_stamp() {
+    let (mut first, _, doc, _) = fixture();
+    let (mut second, _, other, _) = fixture();
+    install_snapshot(&mut first, &doc);
+    install_snapshot(&mut second, &other);
+    assert_ne!(
+        first.presence_stamp(),
+        second.presence_stamp(),
+        "two different sessions present the same acceptance stamp"
+    );
+}
+
+/// The standing pass configures every shared document twice per store tick.
+/// An unchanged statement, and a repeated denial, leave the stamp alone, so
+/// refused captures stay remembered between ticks.
+#[test]
+fn an_unchanged_standing_pass_leaves_the_stamp_alone() {
+    let (mut session, _, doc, _) = fixture();
+    install_snapshot(&mut session, &doc);
+    let basis = writer_basis(&session);
+    session.configure_shared(Some(&basis), true);
+    let before = session.presence_stamp();
+    session.configure_shared(Some(&basis), false);
+    assert_eq!(
+        session.presence_stamp(),
+        before,
+        "an idle standing pass invalidates every refused capture"
+    );
+    // A denial is a change once; restated, it is not.
+    session.observe_denied();
+    let denied = session.presence_stamp();
+    assert_ne!(denied, before);
+    session.configure_shared(Some(&basis), false);
+    session.observe_denied();
+    assert_eq!(session.presence_stamp(), denied);
+}
+
+/// A demoted writer with typing the Store never confirmed: the restore is
+/// requested (stranded), but nothing may be swapped until the branch's
+/// exact frontier is preserved and the Store has said Held. `poll_restores`
+/// asks `ready_to_restore` again at the swap.
+#[test]
+fn unconfirmed_typing_is_never_swapped_away_unpreserved() {
+    let (mut session, _, mut doc, node) = fixture();
+    install_snapshot(&mut session, &doc);
+    let basis = writer_basis(&session);
+    session.configure_shared(Some(&basis), true);
+    doc.insert_text(node, 0, "typed, never confirmed ").unwrap();
+    session.configure_shared(None, false);
+    session.observe_denied();
+    session.hold(&doc);
+    assert!(session.is_stranded());
+    assert!(session.clean_restore_due(false, true));
+    assert!(
+        !session.ready_to_restore(&doc),
+        "a swap would discard typing that was never preserved"
+    );
 }

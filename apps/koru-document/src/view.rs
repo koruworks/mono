@@ -188,8 +188,9 @@ impl View for BuiltInDocument {
     fn reseat(&mut self, ws: &WorkspaceDoc) {
         // The node this window was showing belongs to the document that has
         // just gone, so there is nothing to reopen it at: this rebuilds on
-        // whatever the new document offers, exactly as a cold start does.
-        *self = BuiltInDocument::first(ws);
+        // whatever the new document offers, exactly as a cold start does,
+        // keeping what belongs to the window.
+        self.reseat_keeping_window(ws);
     }
 
     fn key(

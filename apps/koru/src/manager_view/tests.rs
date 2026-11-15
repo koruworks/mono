@@ -369,8 +369,8 @@ mod accessibility;
 
 /// A popped-out window whose document is replaced (a workspace or Profile
 /// switch reseats every view) is still that window: the new view draws the
-/// window's own chrome. Attaching it to the window's host, which gives it a
-/// presence controller, needs a real window and is not exercised here.
+/// window's own chrome. The controller and window state carried with it are
+/// held by koru-document's `a_reseated_window_keeps_…` test.
 #[test]
 fn a_reseated_pop_out_still_owns_its_window() {
     let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();

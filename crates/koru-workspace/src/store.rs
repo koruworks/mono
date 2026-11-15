@@ -303,9 +303,11 @@ pub struct StoreSession {
     /// `accept_restored` replaces it.
     position: Arc<std::sync::atomic::AtomicBool>,
     /// Bumped whenever an input to `accepted_replica` other than the two
-    /// atomics may have changed: source frontier, bound replica, branch
+    /// atomics changes: source frontier, bound replica, branch identity or
     /// status, a restore. A window that was refused a position for equal
-    /// inputs and an equal stamp is refused again without vector work.
+    /// inputs and an equal stamp is refused again without vector work. It
+    /// starts in a range no other session in this process uses, so two
+    /// sessions never show the same stamp.
     presence_epoch: u64,
     recovery_sink: Option<recovery::Sink>,
 }
@@ -338,6 +340,13 @@ const BUFFER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 /// infinite resend without this. Three, because one is a blip and two is bad
 /// luck; the same judgement `Session::write_failed` makes about disk writes.
 const REFUSALS_BEFORE_STOPPING: u32 = 3;
+
+/// The start of a new session's acceptance stamps: each session counts in a
+/// range of its own, so stamps from two sessions never compare equal.
+fn next_presence_epoch() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32
+}
 
 impl Drop for StoreSession {
     fn drop(&mut self) {
@@ -458,7 +467,7 @@ impl StoreSession {
             live: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             owns_live: true,
             position: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            presence_epoch: 0,
+            presence_epoch: next_presence_epoch(),
             recovery_sink: None,
         }
     }
@@ -554,7 +563,7 @@ impl StoreSession {
         clean: bool,
     ) {
         use koru_store_core::local_pending::LocalPendingResourceKind;
-        self.presence_epoch = self.presence_epoch.wrapping_add(1);
+        let before = self.branch_state();
         self.current_basis = basis.cloned();
         let kind = if self.room == manifest_room(self.workspace) {
             LocalPendingResourceKind::Manifest
@@ -578,17 +587,56 @@ impl StoreSession {
             self.pending = Some(pending);
             self.rejoin = true;
         }
+        // The standing pass runs this for every shared document twice a
+        // tick: an unchanged statement must not forget refused captures.
+        self.note_branch_change(before);
+    }
+
+    /// What `accepted_replica` reads of the current branch.
+    #[allow(clippy::type_complexity)]
+    fn branch_state(
+        &self,
+    ) -> Option<(
+        koru_store_core::local_pending::LocalPendingBranchId,
+        bool,
+        Option<koru_api_client::LocalPendingStatus>,
+        bool,
+    )> {
+        self.pending.as_ref().map(|pending| {
+            (
+                pending.registration.branch_id,
+                pending.is_held(),
+                pending.status.clone(),
+                pending.recovered,
+            )
+        })
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn note_branch_change(
+        &mut self,
+        before: Option<(
+            koru_store_core::local_pending::LocalPendingBranchId,
+            bool,
+            Option<koru_api_client::LocalPendingStatus>,
+            bool,
+        )>,
+    ) {
+        if self.branch_state() != before {
+            self.presence_epoch = self.presence_epoch.wrapping_add(1);
+        }
     }
 
     /// A stated denial applies to this original branch, including queued work.
     pub(crate) fn observe_denied(&mut self) {
-        self.presence_epoch = self.presence_epoch.wrapping_add(1);
+        let before = self.branch_state();
         if self.pending.is_none() {
             self.configure_shared(None, false);
         }
         if let Some(pending) = &mut self.pending {
             pending.observe_held();
         }
+        self.note_branch_change(before);
     }
 
     fn advance_pending<T: Synced + ?Sized>(&mut self, doc: &T, preserve: bool) -> bool {
@@ -613,8 +661,9 @@ impl StoreSession {
         let Some(pending) = &mut self.pending else {
             return false;
         };
+        let before = (pending.is_held(), pending.status.clone());
         let changed = pending.poll();
-        if changed {
+        if before != (pending.is_held(), pending.status.clone()) {
             self.presence_epoch = self.presence_epoch.wrapping_add(1);
         }
         if pending.take_standing_refresh() {
@@ -880,8 +929,11 @@ impl StoreSession {
                 .iter()
                 .find(|state| state.branch_id == pending.registration.branch_id)
         {
+            let before = (pending.is_held(), pending.status.clone());
             pending.observe_status(state.status.clone());
-            self.presence_epoch = self.presence_epoch.wrapping_add(1);
+            if before != (pending.is_held(), pending.status.clone()) {
+                self.presence_epoch = self.presence_epoch.wrapping_add(1);
+            }
         }
     }
 
@@ -899,7 +951,14 @@ impl StoreSession {
     /// Called only after the original branch's exact frontier is preserved and
     /// its terminal hold is acknowledged. The clean accepted copy gets a new
     /// editing session; the original branch metadata and files stay retained.
-    pub(crate) fn accept_restored(&mut self) {
+    ///
+    /// `writable`: whether the member may write now. Only then is the new
+    /// branch a writer's, under the current basis. A read-only restore gets
+    /// a clean branch with no basis, which is born held like a Viewer's: no
+    /// later denial can retire its positions, so a statement that is
+    /// read-only yet carries a writer's basis (role Unknown) cannot make the
+    /// restore due a second time.
+    pub(crate) fn accept_restored(&mut self, writable: bool) {
         self.presence_epoch = self.presence_epoch.wrapping_add(1);
         self.accepted_source = None;
         self.source_replica = None;
@@ -914,7 +973,7 @@ impl StoreSession {
         if let Some(pending) = self.pending.take() {
             self.retained.push(pending);
         }
-        let basis = self.current_basis.clone();
+        let basis = writable.then(|| self.current_basis.clone()).flatten();
         self.configure_shared(basis.as_ref(), true);
         self.buffered = None;
         // Old mutable paths are unprovenanced evidence. Shared cleanup must

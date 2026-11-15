@@ -126,8 +126,13 @@ impl StoreSession {
     }
 
     /// Called only at the existing trusted snapshot installation seam.
-    pub(crate) fn accept_restored_snapshot<T: super::Synced + ?Sized>(&mut self, snapshot: &T) {
-        self.accept_restored();
+    /// `writable`: see `accept_restored`.
+    pub(crate) fn accept_restored_snapshot<T: super::Synced + ?Sized>(
+        &mut self,
+        snapshot: &T,
+        writable: bool,
+    ) {
+        self.accept_restored(writable);
         self.bind_source_replica(snapshot);
         self.accept_source_frontier(AcceptedFrontier {
             workspace: self.workspace,

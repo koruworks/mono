@@ -1522,6 +1522,7 @@ impl Workspace {
     fn swap_in(&mut self, restore: Restore, copy: Restored) -> bool {
         match (restore.document, copy) {
             (Some(document), Restored::Document(mut copy)) => {
+                let writable = self.writable_in(restore.workspace);
                 let Some(session) = self.doc_sessions.get_mut(&document) else {
                     return false;
                 };
@@ -1529,7 +1530,7 @@ impl Workspace {
                     return false;
                 }
                 copy.enable_undo();
-                session.accept_restored_snapshot(&copy);
+                session.accept_restored_snapshot(&copy, writable);
                 let _ = session.rejoin_at(&copy);
                 session.release_stranded();
                 if self.active == Some(document) {
@@ -1546,13 +1547,14 @@ impl Workspace {
             }
             (None, Restored::Manifest(manifest)) => {
                 let current = self.current.map(explore::store_workspace) == Some(restore.workspace);
+                let writable = self.writable_in(restore.workspace);
                 let Some(session) = self.manifest_session.as_mut() else {
                     return false;
                 };
                 if !current || !session.is_held() {
                     return false;
                 }
-                session.accept_restored_snapshot(&manifest);
+                session.accept_restored_snapshot(&manifest, writable);
                 let _ = session.rejoin_at(&manifest);
                 session.release_stranded();
                 self.manifest = Some(manifest);

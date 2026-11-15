@@ -131,7 +131,10 @@ impl<S: PartialEq> Refusal<S> {
 /// finished. The first look is soon, because a finishing worker's last wake
 /// can arrive before its thread is done; after that the looks back off and
 /// stop altogether, so a worker stuck in a system call cannot keep the
-/// window waking forever. Ordinary maintenance still polls it.
+/// window waking forever. Ordinary maintenance still polls it, and a worker
+/// that finishes after the looks have stopped wakes the window itself: the
+/// last thing its thread does is call the window's wake (`worker.rs`,
+/// `End`), and the poll that follows starts the next worker.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct StopRecheck {
     since: std::time::Instant,

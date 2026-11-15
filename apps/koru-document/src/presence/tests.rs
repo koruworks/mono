@@ -584,3 +584,45 @@ fn a_remote_caret_moves_with_its_row_while_an_image_above_is_resized() {
     let caret_after = caret_of(&view, ada_key).expect("still projected");
     assert_eq!(caret_after.y - caret_before.y, moved);
 }
+
+/// A workspace or Profile switch replaces the document under a standalone
+/// window. The window keeps its presence controller (with any worker it is
+/// still stopping, so no second one starts), its chrome, its size, and the
+/// pinned, maximized and store-trouble state the host sends only on change.
+#[test]
+fn a_reseated_window_keeps_its_controller_chrome_and_window_state() {
+    let (workspace, view, _, _) = shared();
+    let mut view = view.owns_the_window(&workspace.ws);
+    let owner = window();
+    let witness = owner.witness();
+    view.presence.owner = Some(owner);
+    view.maximized = true;
+    view.pinned = true;
+    assert!(View::set_store_trouble(
+        &mut view,
+        Some(koru_workspace::StoreTrouble {
+            message: "the store went away".to_owned(),
+            owed: 0,
+            since: Some(std::time::Instant::now()),
+            fatal: false,
+            unconfirmed: koru_workspace::Unconfirmed {
+                documents: 1,
+                document_list: false,
+                not_buffered: None,
+            },
+        })
+    ));
+    let viewport = view.editor.view.viewport;
+
+    let mut other = WorkspaceDoc::create(WorkspaceId::new(), "other").unwrap();
+    koru_workspace::document(&mut other, "another.md").unwrap();
+    View::reseat(&mut view, &other);
+    let moved = view.presence.owner.as_ref().expect("the controller moved");
+    assert!(moved.witness().same_owner(&witness) && witness.is_current());
+    assert!(view.maximized && view.pinned);
+    assert!(view.store_trouble.is_some(), "the offline chip stays");
+    assert_eq!(view.editor.view.viewport, viewport);
+    let chrome = view.window_chrome().expect("still the window's title bar");
+    assert!(chrome.maximized && chrome.pinned && chrome.offline.is_some());
+    assert_eq!(view.presence.standalone, other.own_document_id());
+}

@@ -33,7 +33,7 @@ fn writer() -> (StoreSession, PresenceScope, ReplicaLease) {
     };
     session.configure_shared(Some(&basis), true);
     // The trusted installation seam: frontier, replica and a writer branch.
-    session.accept_restored_snapshot(&doc);
+    session.accept_restored_snapshot(&doc, true);
     let lease = session.accepted_replica(&doc).expect("accepted").lease();
     let scope = PresenceScope {
         workspace: workspace.as_uuid(),
