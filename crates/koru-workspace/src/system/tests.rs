@@ -16,6 +16,9 @@ pub(crate) struct FakeStore {
     links: Mutex<HashMap<DocumentId, Arc<FakeLink>>>,
     join_threads: Mutex<Vec<std::thread::ThreadId>>,
     created: DocumentId,
+    /// The publication basis the real opener configures a joined session
+    /// under when the Store states one; `None` joins unconfigured.
+    basis: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
 }
 
 impl FakeStore {
@@ -31,7 +34,19 @@ impl FakeStore {
             links: Mutex::new(HashMap::new()),
             join_threads: Mutex::new(Vec::new()),
             created: DocumentId::new(),
+            basis: None,
         }
+    }
+
+    /// Join sessions the way the real opener does in a shared workspace whose
+    /// statement carries `basis`: configured as a clean replica under it,
+    /// before anything replays or publishes.
+    pub(crate) fn opening_clean_under(
+        mut self,
+        basis: koru_store_core::local_pending::LocalPublicationBasisV1,
+    ) -> Self {
+        self.basis = Some(basis);
+        self
     }
 
     fn put(&self, id: DocumentId, doc: &SystemDoc) {
@@ -91,8 +106,11 @@ impl SystemStore for FakeStore {
             .get(&id)
             .cloned()
             .ok_or_else(|| format!("missing {id}"))?;
-        let (session, link) =
+        let (mut session, link) =
             store::StoreSession::for_system_test(self.workspace, explore::store_document(id));
+        if let Some(basis) = &self.basis {
+            session.configure_shared(Some(basis), true);
+        }
         self.links.lock().expect("links").insert(id, link);
         Ok((session, snapshot))
     }

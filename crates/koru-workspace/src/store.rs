@@ -937,6 +937,18 @@ impl StoreSession {
         }
     }
 
+    /// Test seam: the original branch's exact frontier at `doc` is preserved,
+    /// as a completed revision capture records. The capture itself is proven
+    /// by the `store::revisions` and `store::pending` tests; restore tests
+    /// that run no revision worker use this instead.
+    #[cfg(test)]
+    pub(crate) fn assume_branch_preserved<T: Synced + ?Sized>(&mut self, doc: &T) {
+        self.pending
+            .as_mut()
+            .expect("the fixture configured its original branch")
+            .written = Some(doc.version());
+    }
+
     #[cfg(test)]
     pub(crate) fn inject_pending_handshake_reply(
         &mut self,
