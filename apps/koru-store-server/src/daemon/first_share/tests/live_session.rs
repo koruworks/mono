@@ -388,9 +388,15 @@ async fn join(a: &LiveNode, b: &LiveNode, role: MemberRole) {
         )
         .await
         .unwrap();
-    // The Join is the precondition here, not the subject: a Join that stops
-    // for a local retry is resumed with its exact retained Request, as a
-    // person would, and said so on stderr.
+    // The Join is the precondition here, not the subject. A Join still stops
+    // at admission now and then (about one in twenty-five): Start opens three
+    // connections to the Owner within a few tens of milliseconds (the
+    // explicit preview, the preview Accept repeats, the claim), and the
+    // Owner's Agent refuses the third with "collaborator endpoint limit"
+    // while the two finished previews still hold the endpoint's two slots
+    // during their teardown. That is reported, not fixed here; such a Join
+    // is resumed with its exact retained Request, as a person would, and
+    // said so on stderr.
     let mut resumes = 0;
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
@@ -1010,4 +1016,100 @@ async fn live_restarted_side_opens_a_fresh_session() {
     assert_eq!(held_b[0].key, (workspace, a.profile()));
     b.stop().await;
     a.stop().await;
+}
+
+/// One Join with no resume at all: `Err` carries where it stopped.
+async fn join_without_resume(
+    b: &LiveNode,
+    code: admission::code::InvitationCodeText,
+) -> std::result::Result<(), String> {
+    use koru_store_wire::{
+        AcceptWorkspaceJoin, PreviewWorkspaceJoin, WorkspaceJoinPreview, WorkspaceJoinState,
+    };
+    let bf = &b.fixture;
+    let joins = bf.state.join_service().unwrap();
+    let preview = tokio::time::timeout(
+        BOUND,
+        joins.preview(
+            bf.profile,
+            PreviewWorkspaceJoin {
+                expected_profile: bf.profile,
+                code: code.clone(),
+            },
+        ),
+    )
+    .await
+    .map_err(|_| "preview timed out".to_string())?
+    .map_err(|error| format!("preview failed: {error:?}"))?;
+    let WorkspaceJoinPreview::Ready {
+        consent,
+        member: Some(member),
+        blocker: None,
+        ..
+    } = preview
+    else {
+        return Err("preview did not offer the workspace".into());
+    };
+    let operation = koru_store_core::ids::WorkspaceAdoptionId::new();
+    joins
+        .accept(
+            bf.profile,
+            operation,
+            AcceptWorkspaceJoin::Start {
+                expected_profile: bf.profile,
+                code,
+                consent,
+                confirmed_member: member,
+            },
+        )
+        .await
+        .map_err(|error| format!("accept failed: {error:?}"))?;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            match joins.status(bf.profile, operation).await.unwrap().state {
+                WorkspaceJoinState::Pending { .. } => {
+                    tokio::time::sleep(Duration::from_millis(10)).await
+                }
+                WorkspaceJoinState::Complete { .. } => return Ok(()),
+                other => return Err(format!("{other:?}")),
+            }
+        }
+    })
+    .await
+    .map_err(|_| "Join timed out".to_string())?
+}
+
+/// Twenty people join one Owner one after another, each Join run once with
+/// no resume: every one completes. Each Join's preview, claim and bootstrap
+/// exchanges must end cleanly at the joiner, which reads to the end of the
+/// Owner's stream after its own finish.
+///
+/// Known to fail intermittently until the Owner's Agent stops counting
+/// finished sessions against the per-endpoint cap of two: see the note in
+/// [`join`].
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable native Join census: twenty sequential Joins"]
+async fn twenty_sequential_joins_complete_without_a_resume() {
+    let root_a = tempfile::tempdir().unwrap();
+    let a = LiveNode::create(root_a.path(), 81).await;
+    a.fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    let mut stopped = Vec::new();
+    let joins = 20u8;
+    for index in 0..joins {
+        let root = tempfile::tempdir().unwrap();
+        let b = LiveNode::create(root.path(), 120 + index).await;
+        let code = issue(&a, MemberRole::Editor).await;
+        let result = join_without_resume(&b, code).await;
+        eprintln!("Join census {index}: {:?}", result.as_ref().err());
+        if let Err(state) = result {
+            stopped.push((index, state));
+        }
+        b.stop().await;
+    }
+    eprintln!("Join census: {} of {joins} stopped", stopped.len());
+    a.stop().await;
+    assert!(stopped.is_empty(), "{stopped:?}");
 }
