@@ -512,6 +512,18 @@ fn favorite_models() -> Vec<koru_ai_ui::FavoriteModel> {
         .clone()
 }
 
+/// Whether the Store holds everything this window has for the documents a
+/// staged chat turn reads — the gate both chat hosts release a turn on. Only
+/// those documents: one elsewhere in the window that cannot be saved does not
+/// hold the chat.
+pub(crate) fn holds_all(workspace: &Workspace, reads: &[DocumentId]) -> bool {
+    workspace.owed_for(
+        reads
+            .iter()
+            .map(|document| koru_workspace::explore::koru_document(*document)),
+    ) == 0
+}
+
 impl AiChatView {
     /// Whether a picture is open in the chat's viewer, which the container
     /// lifts to the whole window like a document's diagram viewer.
@@ -613,7 +625,7 @@ impl View for AiChatView {
         self.surface.set_context_workspace(workspace_id);
         self.surface.set_context_document(None);
         self.surface
-            .submit_embedded_when_durable(workspace.owed() == 0);
+            .submit_embedded_when_durable(|reads| holds_all(workspace, reads));
         self.surface.draw(scene, root);
     }
 

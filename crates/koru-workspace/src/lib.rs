@@ -1797,6 +1797,13 @@ impl Workspace {
     /// It is also what a test has to wait on. Waiting on a local read passes
     /// while the bytes are still in a channel — see the rule in `AGENTS.md`
     /// about asserting on acknowledgements rather than on what was sent.
+    ///
+    /// **Work held back counts too.** A shared document's first edit waits
+    /// for the Store to register its branch, and a room of a workspace not yet
+    /// stated waits for that answer; nothing is in flight then, but nothing
+    /// has reached the Store either. Every open document and the manifest
+    /// count one while they hold work back. A document that only holds a copy
+    /// of the Store's own state holds nothing back.
     pub fn owed(&self) -> usize {
         let ordinary: usize = self
             .doc_sessions
@@ -1804,12 +1811,35 @@ impl Workspace {
             .chain(self.manifest_session.as_ref())
             .map(store::StoreSession::unacknowledged)
             .sum();
+        let held_back = self
+            .doc_sessions
+            .values()
+            .chain(self.manifest_session.as_ref())
+            .filter(|session| session.holds_back())
+            .count();
         ordinary
+            + held_back
             + self
                 .system
                 .as_ref()
                 .map(system::SystemSession::unacknowledged)
                 .unwrap_or(0)
+    }
+
+    /// What [`owed`](Self::owed) counts, for these documents alone: their
+    /// unconfirmed edits, and one for each that holds work back. A document
+    /// this window does not have open owes nothing from here.
+    ///
+    /// **For a reader that names what it reads.** The AI chat releases a turn
+    /// once the Store holds the documents the turn carries; asking the whole
+    /// window would let one document that cannot be saved (a refused tab, a
+    /// room that stopped) hold every turn, with nothing to say why.
+    pub fn owed_for(&self, documents: impl IntoIterator<Item = koru_core::DocumentId>) -> usize {
+        documents
+            .into_iter()
+            .filter_map(|id| self.doc_sessions.get(&id))
+            .map(|session| session.unacknowledged() + usize::from(session.holds_back()))
+            .sum()
     }
 
     /// Whether this window is reaching the store, and what it is owed if not.
@@ -2454,8 +2484,9 @@ impl Workspace {
             changed = true;
         }
         // A document that may not be edited leaves the listing as the Store
-        // has it.
-        if !self.may_edit(active) {
+        // has it. Asked quietly: this runs on every tick and is not the person
+        // trying to write, so it must not keep a refused window asking.
+        if !self.may_edit_quietly(active) {
             return changed;
         }
         let Some(manifest) = &mut self.manifest else {
@@ -2546,6 +2577,14 @@ impl Workspace {
 
         for (id, doc) in self.others.iter_mut() {
             if let Some(session) = self.doc_sessions.get_mut(id) {
+                // A parked document only drains, except for work it held back
+                // for the Store's answer when it was parked: send that once
+                // the answer allows it, or it waits for the tab to come back.
+                if session.holds_back() {
+                    let p = syncstats::Phase::start();
+                    let _ = session.publish(doc);
+                    publishing += p.stop();
+                }
                 let d = syncstats::Phase::start();
                 let drained = session.drain(doc).unwrap_or(false);
                 if drained {}
@@ -2553,6 +2592,8 @@ impl Workspace {
                 draining += d.stop();
             }
         }
+
+        self.hold_purged_sessions();
 
         if let Some(system) = &mut self.system {
             let d = syncstats::Phase::start();
@@ -2596,6 +2637,28 @@ impl Workspace {
         self.buffer_what_is_owed();
 
         changed
+    }
+
+    /// Hold every document session of the current workspace whose room the
+    /// Store refused as not found while this window's list no longer has the
+    /// document: another window, or another member, purged it. Without this
+    /// the refusal is final and the window reports a store failure for good.
+    /// A document the list still has keeps the refusal, which is then a real
+    /// problem. A tab of another workspace is never judged by this list,
+    /// which does not hold it: it keeps its visible failure.
+    fn hold_purged_sessions(&mut self) {
+        let (Some(manifest), Some(current)) = (&self.manifest, self.current) else {
+            return;
+        };
+        let current = explore::store_workspace(current);
+        for (id, session) in self.doc_sessions.iter_mut() {
+            if session.workspace() == current
+                && session.refused_as_gone()
+                && !manifest.contains(explore::store_document(*id))
+            {
+                session.hold_gone();
+            }
+        }
     }
 
     /// One publish-and-drain turn of the manifest's sync loop.

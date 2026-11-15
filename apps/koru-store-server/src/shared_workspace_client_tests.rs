@@ -1349,6 +1349,22 @@ fn a_member_removed_while_open_ends_refused_without_looping() {
         )
     });
     for window in [&mut editing, &mut listing_window] {
+        // The refused work is preserved on this computer first (Q48), and the
+        // window asks the Store once more about the standing it then reports.
+        // Both are finite, watched on a clock while they run; once they are
+        // done the window comes to rest (asleep for a quarter of a second
+        // running, with no probe answer still owed) and nothing schedules it
+        // again.
+        let mut quiet_since: Option<Instant> = None;
+        wait_for("the refused window to come to rest", || {
+            window.tick();
+            if window.unconfirmed().not_buffered.is_none() && window.next_due().is_none() {
+                quiet_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(250)
+            } else {
+                quiet_since = None;
+                false
+            }
+        });
         // Refused from here on before anything changes, and nothing is sent,
         // retried, buffered or scheduled on a clock.
         assert!(!window.may_write());
@@ -1387,8 +1403,17 @@ fn a_member_removed_while_open_ends_refused_without_looping() {
     assert_eq!(f.store_version(f.shared, f.page), page_before);
     assert_eq!(f.store_version(f.shared, manifest_id), manifest_before);
     assert_no_outbox(&f.root(), f.shared);
-    // And it does not open again.
-    assert_eq!(f.open(f.shared).err().unwrap().code(), Code::Forbidden);
+    // It opens again only as the former member's own copy: stated as ended,
+    // so `Refused`, read-only, with nothing to send.
+    let mut copy = f.open(f.shared).expect("the former member's copy opens");
+    assert!(matches!(
+        copy.shared().unwrap().state,
+        SharedState::Refused { .. }
+    ));
+    assert!(!copy.may_write());
+    copy.open_document(koru(f.page)).unwrap();
+    assert!(!copy.may_edit(koru(f.page)));
+    assert_eq!(copy.owed(), 0);
 }
 
 // ------------------------------------------------------------------ 5
@@ -1414,6 +1439,7 @@ fn the_sharing_identity_comes_only_from_the_stores_statement() {
             role: MemberRole::Owner,
             may_write: true,
             publication_basis: stated.publication_basis.clone(),
+            ended: None,
         }
     );
     assert!(stated.publication_basis.is_some());
@@ -1675,8 +1701,10 @@ fn closed_features_answer_the_typed_client_error_and_private_ones_work() {
 // ------------------------------------------------------------------ 7
 
 /// Only a member admitted to read is told the identity or a standing: not a
-/// local Profile that is not a member, not a removed member, not a Store
-/// with no local member installed, and not an internal reader.
+/// local Profile that is not a member, not a Store with no local member
+/// installed, and not an internal reader. A removed member on the device its
+/// membership was pinned to is told the identity with the ending, so its own
+/// copy opens read-only, and nothing that would let it write.
 #[test]
 fn only_an_admitted_member_is_told_the_sharing_identity() {
     let mut f = Fixture::new();
@@ -1717,18 +1745,22 @@ fn only_an_admitted_member_is_told_the_sharing_identity() {
     f.act_as(removed);
     assert!(manifest_route(&f.state, f.shared).0.is_success());
     f.remove(removed, grant);
-    let refused = manifest_route(&f.state, f.shared);
-    let body: serde_json::Value = serde_json::from_slice(&refused.1).unwrap();
-    assert_eq!(body["standing"], "no_longer_a_member", "{body}");
+    let (status, body) = manifest_route(&f.state, f.shared);
+    assert!(status.is_success());
+    let told: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(told["sharing"]["genesis"], genesis.as_str());
+    assert_eq!(told["sharing"]["ended"], "removed", "{told}");
+    assert_eq!(told["sharing"]["role"], "editor");
+    assert_eq!(told["sharing"]["may_write"], false);
+    assert!(told["sharing"].get("publication_basis").is_none(), "{told}");
+    // And through the client, as a typed field.
+    let reference = f.client().manifest_ref(f.shared).unwrap();
+    let stated = reference.sharing.expect("the ending is stated");
     assert_eq!(
-        body["message"], "no longer a member",
-        "the text is unchanged"
+        stated.ended,
+        Some(koru_store_wire::MembershipEnded::Removed)
     );
-    // And through the client, as a typed field, never parsed from text.
-    let error = f.client().manifest_ref(f.shared).unwrap_err();
-    assert_eq!(error.standing(), Some("no_longer_a_member"));
-    assert!(koru_store_core::shared_local::states_no_standing(&error));
-    untold("a removed member", refused);
+    assert!(!stated.may_write);
 
     // An internal reader of the same Store never states a local client.
     f.act_as(f.profile);
@@ -3358,7 +3390,20 @@ fn an_editor_cannot_restamp_the_shared_manifest() {
     };
     let mut replica = Manifest::from_snapshot(&snapshot).unwrap();
     replica.import_frames(&[update]).unwrap();
-    let batch = session.publish(&replica).unwrap().expect("sent");
+    // A shared room sends nothing until the Store has registered the
+    // session's branch; drive it until it does, then send the restamp.
+    let registered = Instant::now() + Duration::from_secs(5);
+    let batch = loop {
+        if let Some(batch) = session.publish(&replica).unwrap() {
+            break batch;
+        }
+        assert!(
+            Instant::now() < registered,
+            "the Editor's branch was never registered"
+        );
+        let _ = session.drain(&mut replica);
+        std::thread::sleep(Duration::from_millis(20));
+    };
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline && !session.is_durable(batch) && session.stopped().is_none() {
         let _ = session.drain(&mut replica);
@@ -3425,7 +3470,9 @@ fn private_creations_are_listed_at_once_and_gone_after_empty_trash() {
 /// An Editor demoted to Viewer while open: their next edit is refused, the
 /// Store states `may_write: false`, the window ends `ReadOnly` (not
 /// `Refused`), and the refused edit is put back to the Store's copy off the
-/// event loop.
+/// event loop. The refused edit is not dropped: it is preserved on this
+/// computer for explicit recovery (Q48), which the window reports as one
+/// unconfirmed document already saved here, never as work it still sends.
 #[test]
 fn an_editor_demoted_while_open_ends_read_only_and_the_refused_edit_is_restored() {
     let f = Fixture::new();
@@ -3471,7 +3518,23 @@ fn an_editor_demoted_while_open_ends_read_only_and_the_refused_edit_is_restored(
     });
     assert!(!texts(&window.ws).iter().any(|r| r == "after demotion"));
     assert!(!window.may_edit(koru(f.page)));
-    assert_eq!(window.unconfirmed().documents, 0, "nothing is left unsent");
+    // Preserving runs off the event loop; the list's own branch is captured
+    // too and then reports nothing, so wait for the window to settle on what
+    // it keeps: the one document's refused edit, already on this disk.
+    wait_for("the refused edit to be preserved on this computer", || {
+        window.tick();
+        let unconfirmed = window.unconfirmed();
+        unconfirmed.not_buffered.is_none()
+            && unconfirmed.documents == 1
+            && !unconfirmed.document_list
+    });
+    assert_eq!(window.owed(), 0, "the refused edit is still being sent");
+    assert!(
+        !f.store_texts(f.shared, f.page)
+            .iter()
+            .any(|r| r == "after demotion"),
+        "the refused edit reached the Store"
+    );
     window.save();
     assert_no_outbox(&f.root(), f.shared);
 }
@@ -4108,4 +4171,291 @@ fn a_private_foreign_open_does_not_wait_for_or_fail_with_the_standing_probe() {
         f.private_page,
         "private edit while standing unavailable"
     ));
+}
+
+// ------------------------------------------------------- what is owed (B1)
+
+/// **Opening documents and typing nothing owes nothing, at every turn.** A
+/// private and a shared workspace each: before the Store has stated the
+/// standing (the rooms are deferred), while a shared document's branch waits
+/// for registration, and after; and still nothing once the Store stops
+/// answering. Each window's documents are copies of what the Store holds.
+#[test]
+fn an_untouched_window_owes_nothing_before_and_after_its_standing_and_without_a_store() {
+    let mut f = Fixture::new();
+    for (workspace, page) in [(f.private, f.private_page), (f.shared, f.page)] {
+        // The Store creates pages empty and the first window seeds them,
+        // which is real work to send; seed them first.
+        let mut seeding = f.open(workspace).unwrap();
+        seeding.open_document(koru(page)).unwrap();
+        settle(&mut seeding);
+        wait_for("the seed to be acknowledged", || {
+            seeding.tick();
+            seeding.owed() == 0 && seeding.unconfirmed().documents == 0
+        });
+        drop(seeding);
+        let mut window = f.open(workspace).unwrap();
+        assert_eq!(window.owed(), 0, "{workspace:?}: owed on opening");
+        window.open_document(koru(page)).unwrap();
+        for turn in 0..50 {
+            window.tick();
+            assert_eq!(window.owed(), 0, "{workspace:?}: owed at turn {turn}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // The Store goes away: an untouched shared document still owes nothing.
+    let mut window = f.open(f.shared).unwrap();
+    window.open_document(koru(f.page)).unwrap();
+    settle(&mut window);
+    f.close_store();
+    for turn in 0..30 {
+        window.tick();
+        assert_eq!(window.owed(), 0, "owed with no Store at turn {turn}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// **A first edit counts from the moment it is typed until the Store holds
+/// it.** In a freshly opened shared document the edit waits for the branch to
+/// be registered; it is owed throughout, and nothing is owed once the Store
+/// has it.
+#[test]
+fn a_first_edit_is_owed_until_the_store_holds_it() {
+    let f = Fixture::new();
+    let mut window = f.open(f.shared).unwrap();
+    window.open_document(koru(f.page)).unwrap();
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    window
+        .ws
+        .insert(Parent::Node(root), Node::paragraph("first edit").unwrap())
+        .unwrap();
+    window.tick();
+    let mut seen_owed = false;
+    wait_for("the edit to reach the Store", || {
+        window.tick();
+        let in_store = f
+            .store_texts(f.shared, f.page)
+            .iter()
+            .any(|row| row == "first edit");
+        if !in_store {
+            assert!(window.owed() > 0, "an unsent edit read as safe");
+            seen_owed = true;
+        }
+        in_store
+    });
+    settle(&mut window);
+    assert_eq!(window.owed(), 0);
+    let _ = seen_owed;
+}
+
+/// **A document holding refused work opens in the former member's copy.**
+/// The Editor types after being removed: the edit is refused and preserved
+/// on this computer. Reopened as the former member's copy, the document
+/// opens read-only with the Store's content, and the preserved work is still
+/// there, untouched and never sent.
+#[test]
+fn a_document_holding_refused_work_opens_in_the_copy_with_its_work_preserved() {
+    let f = Fixture::new();
+    let (editor, grant) = f.member(Role::Editor);
+    f.act_as(editor);
+    let mut window = f.open(f.shared).unwrap();
+    window.open_document(koru(f.page)).unwrap();
+    settle(&mut window);
+    f.remove(editor, grant);
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    window
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("typed after removal").unwrap(),
+        )
+        .unwrap();
+    wait_for("the refused work to be preserved", || {
+        window.tick();
+        matches!(window.shared().unwrap().state, SharedState::Refused { .. })
+            && window.unconfirmed().not_buffered.is_none()
+    });
+    assert_eq!(
+        window.unconfirmed().documents,
+        1,
+        "the refused work is kept"
+    );
+    drop(window);
+
+    let store_page = f.store_texts(f.shared, f.page);
+    assert!(!store_page.iter().any(|row| row == "typed after removal"));
+    let mut copy = f.open(f.shared).expect("the copy opens");
+    assert!(matches!(
+        copy.shared().unwrap().state,
+        SharedState::Refused { ended: true, .. }
+    ));
+    copy.open_document(koru(f.page))
+        .expect("the document opens");
+    // The only thing the window reports is the preserved work: nothing owed,
+    // one document's work kept for recovery.
+    let opened = within(&mut copy, Duration::from_secs(10), |copy| {
+        texts(&copy.ws) == store_page
+            && copy
+                .store_trouble()
+                .is_none_or(|trouble| trouble.owed == 0 && trouble.unconfirmed.documents == 1)
+    });
+    assert!(
+        opened,
+        "the document did not open: texts {:?}, trouble {:?}",
+        texts(&copy.ws),
+        copy.store_trouble()
+    );
+    assert!(!copy.may_edit_quietly(koru(f.page)));
+    assert_eq!(copy.owed(), 0);
+    wait_for(
+        "the preserved work to be reported, already on this disk",
+        || {
+            copy.tick();
+            let unconfirmed = copy.unconfirmed();
+            unconfirmed.documents == 1 && unconfirmed.not_buffered.is_none()
+        },
+    );
+    assert_eq!(
+        f.store_texts(f.shared, f.page),
+        store_page,
+        "the copy sent its refused work"
+    );
+}
+
+/// **A document purged from another window is let go, not a failure.**
+/// One window keeps a document open; another empties it from the Trash. When
+/// the first window's room rejoins (here after the Store restarts), the Store
+/// refuses it as not found; the first window's list no longer has the
+/// document, so the session is held instead of stopping, and the window
+/// reports no store problem and owes nothing.
+#[test]
+fn a_document_purged_from_another_window_is_held_not_failed() {
+    let mut f = Fixture::new();
+    let mut keeping = f.open(f.shared).unwrap();
+    let doomed = keeping.create_document("Doomed").unwrap();
+    wait_for("the document to reach the manifest", || {
+        keeping.tick();
+        store_listing(&f.store_manifest(f.shared))
+            .iter()
+            .any(|(id, _, _)| *id == doomed)
+    });
+    settle(&mut keeping);
+    let mut purging = f.open(f.shared).unwrap();
+    wait_for("the other window to list it", || {
+        purging.tick();
+        purging.entries().iter().any(|entry| entry.id == doomed)
+    });
+    purging.trash_document(doomed).unwrap();
+    assert_eq!(purging.empty_trashed_documents().unwrap(), 1);
+    settle(&mut purging);
+    drop(purging);
+    f.restart();
+    let mut quiet_since: Option<Instant> = None;
+    wait_for("the keeping window to let the purged document go", || {
+        keeping.tick();
+        let at_rest = !keeping.entries().iter().any(|entry| entry.id == doomed)
+            && keeping.owed() == 0
+            && keeping.store_trouble().is_none();
+        if at_rest {
+            quiet_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(500)
+        } else {
+            quiet_since = None;
+            false
+        }
+    });
+}
+
+/// **A purged document shown in another workspace's window keeps its failure.**
+/// The hold above judges a refusal by the window's own list, which names only
+/// the current workspace's documents. A tab of another workspace is never in
+/// that list, so judging it there would hold every such tab the Store refuses
+/// as not found, for whatever reason. Here a private window shows a shared
+/// document in place; another window purges it; after the Store restarts the
+/// refusal stays visible as a store problem, and the tab is not held.
+#[test]
+fn a_purged_document_in_another_workspaces_window_keeps_its_failure() {
+    let mut f = Fixture::new();
+    let mut owner = f.open(f.shared).unwrap();
+    let doomed = owner.create_document("Doomed elsewhere").unwrap();
+    wait_for("the document to reach the manifest", || {
+        owner.tick();
+        store_listing(&f.store_manifest(f.shared))
+            .iter()
+            .any(|(id, _, _)| *id == doomed)
+    });
+    settle(&mut owner);
+    drop(owner);
+    let mut window = f.open(f.private).unwrap();
+    window.open_document_in(shared_ws(&f), doomed).unwrap();
+    // Asked off the event loop; the owner's answer lets the room start.
+    wait_for("the shared document to open writable", || {
+        window.tick();
+        window
+            .shared_in(shared_ws(&f))
+            .is_some_and(|shared| shared.state == SharedState::Writable)
+            && !window.ws.is_read_only()
+            && window.owed() == 0
+            && window.store_trouble().is_none()
+    });
+    let mut purging = f.open(f.shared).unwrap();
+    wait_for("the other window to list it", || {
+        purging.tick();
+        purging.entries().iter().any(|entry| entry.id == doomed)
+    });
+    purging.trash_document(doomed).unwrap();
+    assert_eq!(purging.empty_trashed_documents().unwrap(), 1);
+    settle(&mut purging);
+    drop(purging);
+    f.restart();
+    // Holding a purged session clears its stop in the same turn that saw it,
+    // so a stop that shows at all, and still shows half a second on, is one
+    // the hold left alone.
+    wait_for("the refusal to show as a store problem", || {
+        window.tick();
+        window.store_trouble().is_some_and(|trouble| trouble.fatal)
+    });
+    let _ = within(&mut window, Duration::from_millis(500), |_| false);
+    assert!(
+        window.store_trouble().is_some_and(|trouble| trouble.fatal),
+        "the refusal of another workspace's tab was held away"
+    );
+}
+
+/// **A document the Store lacks is owed for itself alone.** The AI chat
+/// releases a turn once this window owes nothing for the documents the turn
+/// reads. Here one open document takes an edit while the Store is away: it is
+/// owed, the other open document is not, and once the Store is back the edit
+/// is held and the document owes nothing again.
+#[test]
+fn a_document_the_store_lacks_is_owed_for_itself_alone() {
+    let mut f = Fixture::new();
+    let mut window = f.open(f.shared).unwrap();
+    let kept = window.create_document("Kept").unwrap();
+    let typed = window.create_document("Typed").unwrap();
+    settle(&mut window);
+    // Both open: the first parked as a tab, the second shown.
+    window.open_document(kept).unwrap();
+    window.open_document(typed).unwrap();
+    settle(&mut window);
+    assert_eq!(window.owed_for([kept, typed]), 0);
+    f.close_store();
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    window
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("typed while the Store was away").unwrap(),
+        )
+        .unwrap();
+    wait_for("the edit to be owed", || {
+        window.tick();
+        window.owed_for([typed]) > 0
+    });
+    assert_eq!(window.owed_for([kept]), 0, "the untouched tab is owed");
+    assert!(window.owed() >= window.owed_for([typed, kept]));
+    f.restart();
+    wait_for("the Store to hold the edit", || {
+        window.tick();
+        window.owed_for([typed]) == 0
+    });
 }

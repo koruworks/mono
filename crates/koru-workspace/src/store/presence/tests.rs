@@ -779,3 +779,76 @@ fn unconfirmed_typing_is_never_swapped_away_unpreserved() {
         "a swap would discard typing that was never preserved"
     );
 }
+
+// ------------------------------------------------- what is held back (owed)
+
+/// A copy of the Store's own snapshot with nothing typed holds nothing back
+/// while its room is deferred (every workspace whose standing is not yet
+/// known, private ones included), however long that lasts: held-back work is
+/// measured against what the Store already holds, not against what this
+/// session happened to send.
+#[test]
+fn a_deferred_room_holding_only_the_stores_copy_holds_nothing_back() {
+    let (mut session, _, doc, _) = fixture();
+    install_snapshot(&mut session, &doc);
+    session.set_deferred(true);
+    for _ in 0..3 {
+        assert_eq!(session.publish(&doc).unwrap(), None);
+        assert!(
+            !session.holds_back(),
+            "an untouched copy of the Store's snapshot reads as owed"
+        );
+    }
+}
+
+/// The same for a shared document waiting for its branch to be registered:
+/// nothing typed, nothing held back, however long the registration takes.
+#[test]
+fn an_unregistered_branch_holding_only_the_stores_copy_holds_nothing_back() {
+    let (mut session, _, doc, _) = fixture();
+    install_snapshot(&mut session, &doc);
+    let basis = writer_basis(&session);
+    session.configure_shared(Some(&basis), true);
+    assert_eq!(session.publish(&doc).unwrap(), None);
+    assert!(
+        !session.holds_back(),
+        "an untouched copy waiting for its branch reads as owed"
+    );
+}
+
+/// **A real first edit held back counts until it is sent, and then until it
+/// is acknowledged.** Deferred, it is held back; once the room may send, it
+/// leaves as a batch and is counted as unacknowledged instead; the Store's
+/// durable answer leaves nothing owed.
+#[test]
+fn a_held_back_first_edit_counts_until_it_is_sent_and_acknowledged() {
+    let (mut session, link, mut doc, node) = fixture();
+    install_snapshot(&mut session, &doc);
+    session.set_deferred(true);
+    doc.insert_text(node, 0, "typed ").unwrap();
+    assert_eq!(session.publish(&doc).unwrap(), None);
+    assert!(session.holds_back(), "a typed edit held back reads as safe");
+    assert_eq!(session.unacknowledged(), 0);
+    session.set_deferred(false);
+    let batch = session.publish(&doc).unwrap().expect("the edit is sent");
+    assert!(!session.holds_back());
+    assert_eq!(session.unacknowledged(), 1);
+    link.acks(batch, UpdateStatusCode::Ok);
+    session.drain(&mut doc).unwrap();
+    assert_eq!(session.unacknowledged(), 0);
+    assert!(!session.holds_back());
+}
+
+/// **A held session holds nothing back**, typed work included: its work is
+/// preserved, never sent, so it is not owed.
+#[test]
+fn a_held_session_holds_nothing_back() {
+    let (mut session, _, mut doc, node) = fixture();
+    install_snapshot(&mut session, &doc);
+    session.set_deferred(true);
+    doc.insert_text(node, 0, "typed ").unwrap();
+    let _ = session.publish(&doc);
+    assert!(session.holds_back());
+    session.hold(&doc);
+    assert!(!session.holds_back());
+}

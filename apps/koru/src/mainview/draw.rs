@@ -500,8 +500,9 @@ impl MainView {
             self.ai_chat
                 .set_recent_documents(recent_chat_documents.clone());
             self.ai_chat.set_viewport(ai);
-            self.ai_chat
-                .submit_embedded_when_durable(workspace.owed() == 0);
+            self.ai_chat.submit_embedded_when_durable(|reads| {
+                crate::ai_chat_view::holds_all(workspace, reads)
+            });
             self.ai_chat.draw(scene, root);
             // AI occupies Context's right-hand slot, so both panes keep their
             // divider and resize grip on the left edge.

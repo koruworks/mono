@@ -38,7 +38,13 @@ impl JoinPanel {
 }
 /// `scope_refused`: this window's sharing probe answered no, so a
 /// `forbidden` is a missing scope rather than an unconfirmed result.
-fn status(attempt: Option<&Attempt>, scope_refused: bool) -> Words {
+/// `copy_present`: the invitation names a workspace already in this device's
+/// catalog (any Profile's, in the Trash or not). The Join's adoption then
+/// fails at the catalog, which the Join reports as a storage conflict; only
+/// that refusal, with such a row present, reads as the copy being in the
+/// way. A current member's Join completes on the workspace it already has
+/// and is never told this.
+fn status(attempt: Option<&Attempt>, scope_refused: bool, copy_present: bool) -> Words {
     let Some(a) = attempt else {
         return Words::JoinCode;
     };
@@ -71,6 +77,9 @@ fn status(attempt: Option<&Attempt>, scope_refused: bool) -> Words {
         Some(State::NeedsSupersession { .. }) => Words::JoinSupersedeDisclosure,
         Some(State::Pending { .. } | State::RetryLocal { .. }) => Words::JoinLocalPending,
         Some(State::Cancelled | State::Superseded) => Words::JoinStopped,
+        Some(State::Refused {
+            reason: Problem::StorageConflict,
+        }) if copy_present => Words::JoinCopyPresent,
         Some(State::Refused { reason }) => refusal(*reason),
         None => match a.preview.as_ref() {
             Some(Preview::Refused { reason }) => refusal(*reason),
@@ -260,6 +269,20 @@ impl MainView {
             .filter(|a| Some(a.operation) != active)
             .count()
     }
+    /// Whether the workspace this Join names is already in this device's
+    /// catalog, under any Profile and whether or not it is in the Trash: the
+    /// Join's catalog step refuses any such row.
+    pub(super) fn join_copy_present(&self, a: Option<&Attempt>) -> bool {
+        let Some(a) = a else {
+            return false;
+        };
+        let named = match (&a.preview, &a.status) {
+            (Some(Preview::Ready { consent, .. }), _) => Some(consent.workspace),
+            (_, Some(status)) => Some(status.target_workspace),
+            _ => None,
+        };
+        named.is_some_and(|workspace| self.workspace_controller.borrow().row(workspace).is_some())
+    }
     fn join_pinned_label(&self, a: Option<&Attempt>) -> Option<String> {
         let profile = a?.profile;
         let controller = self.workspace_controller.borrow();
@@ -271,8 +294,10 @@ impl MainView {
         let pinned = self.join_pinned_label(attempt.as_ref());
         let retained = self.join_retained_count();
         let scope_refused = self.sharing_scope_refused();
+        let copy_present = self.join_copy_present(attempt.as_ref());
         let panel = self.workspace_share.as_mut().unwrap();
         panel.scope_refused = scope_refused;
+        panel.join_copy_present = copy_present;
         let join = panel.joining.as_mut().unwrap();
         let needs_name = attempt.as_ref().is_some_and(|a| {
             !a.sent()
@@ -850,7 +875,11 @@ impl MainView {
                     Words::JoinInvalidCode
                 }
             } else if matching || attempt.is_none() {
-                status(attempt.as_ref(), self.sharing_scope_refused())
+                status(
+                    attempt.as_ref(),
+                    self.sharing_scope_refused(),
+                    self.join_copy_present(attempt.as_ref()),
+                )
             } else {
                 Words::SharingProfileChanged
             })
@@ -922,6 +951,7 @@ impl MainView {
             rev.str(&name).bool(matching).str(words(status(
                 attempt.as_ref(),
                 self.sharing_scope_refused(),
+                self.join_copy_present(attempt.as_ref()),
             )));
             if let Some(a) = attempt {
                 rev.bool(a.busy)
@@ -1137,7 +1167,7 @@ impl SharePanel {
                     Words::JoinInvalidCode
                 }
             } else if matching || a.is_none() {
-                status(a, self.scope_refused)
+                status(a, self.scope_refused, self.join_copy_present)
             } else {
                 Words::SharingProfileChanged
             }))

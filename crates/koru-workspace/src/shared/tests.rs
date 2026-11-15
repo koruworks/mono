@@ -44,6 +44,7 @@ fn standing(governance: DocumentId, genesis: FactId, may_write: bool) -> SharedS
         },
         may_write,
         publication_basis: None,
+        ended: None,
     }
 }
 
@@ -186,6 +187,36 @@ fn an_unknown_role_reads_as_read_only() {
         .unwrap();
 }
 
+/// **A former member's copy opens read-only.** A statement that the
+/// membership ended is accepted as the identity (so the stamped manifest
+/// opens) and reads as `Refused`, the state that shows the copy is no longer
+/// shared and keeps every document read-only. It reads so even if the
+/// statement claimed write permission; an ending that a later Store names
+/// reads the same way.
+#[test]
+fn a_statement_that_the_membership_ended_opens_the_copy_refused() {
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    for (ended, may_write) in [
+        (koru_api_client::MembershipEnded::Left, false),
+        (koru_api_client::MembershipEnded::Removed, false),
+        (koru_api_client::MembershipEnded::Removed, true),
+        (koru_api_client::MembershipEnded::Unknown, false),
+    ] {
+        let (mut manifest, _page) = stamped(governance, genesis);
+        let stated = SharedStanding {
+            ended: Some(ended),
+            ..standing(governance, genesis, may_write)
+        };
+        let shared = adopt(&mut manifest, Some(&stated)).unwrap();
+        assert!(
+            matches!(shared.state, SharedState::Refused { .. }),
+            "{ended:?}: {:?}",
+            shared.state
+        );
+        assert!(!shared.state.is_writable());
+    }
+}
+
 #[test]
 fn a_handshake_hold_before_any_socket_send_refreshes_standing_once() {
     use koru_store_core::collaboration::{Actor, BindingEvidenceId, Expected, Generation};
@@ -245,6 +276,7 @@ fn a_handshake_hold_before_any_socket_send_refreshes_standing_once() {
             role: MemberRole::Editor,
             may_write: true,
             publication_basis: Some(basis),
+            ended: None,
         };
         window.record_standing(
             workspace,

@@ -93,14 +93,18 @@ struct RoomState {
 
 impl Rooms {
     /// Only viewer subscriptions, never the Workspace's stored document list.
+    /// A former member's own-copy subscription is nobody's live interest: a
+    /// copy that stopped when access ended must not make the Store keep its
+    /// document live (Cloud interests, blob hydration).
     pub fn documents(&self) -> Vec<DocumentId> {
         self.inner
             .lock()
             .map(|inner| {
                 inner
                     .members
-                    .keys()
-                    .filter_map(|room| match room {
+                    .iter()
+                    .filter(|(_, members)| members.values().any(Subscriber::is_live_interest))
+                    .filter_map(|(room, _)| match room {
                         Room::Document(id) => Some(*id),
                         _ => None,
                     })
@@ -295,7 +299,9 @@ impl Rooms {
         let mut gone = Vec::new();
         let mut reached = 0;
         for (who, subscriber) in members.iter() {
-            if *who == except {
+            // A former member's own-copy room receives nothing after its
+            // join's catch-up: no other connection's update reaches it.
+            if *who == except || subscriber.subscription.is_own_copy() {
                 continue;
             }
             if frames.iter().all(|frame| {
@@ -318,12 +324,21 @@ impl Rooms {
         reached
     }
 
-    /// How many connections are in a room. For the debug routes.
+    /// How many connections are watching a room live: the Cloud driver's
+    /// `watching` and blob hydration ask this, and the debug routes. A former
+    /// member's own-copy subscription is not counted (see [`Self::documents`]).
     pub fn subscribers(&self, room: &Room) -> usize {
         self.inner
             .lock()
             .ok()
-            .and_then(|inner| inner.members.get(room).map(|m| m.len()))
+            .and_then(|inner| {
+                inner.members.get(room).map(|members| {
+                    members
+                        .values()
+                        .filter(|member| member.is_live_interest())
+                        .count()
+                })
+            })
             .unwrap_or(0)
     }
 

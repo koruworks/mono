@@ -11,6 +11,13 @@ pub(crate) struct Subscription {
 }
 
 impl Subscription {
+    /// Joined with a former member's own-copy permit.
+    pub(crate) fn is_own_copy(&self) -> bool {
+        self.permit
+            .as_ref()
+            .is_some_and(LocalReadPublication::is_own_copy)
+    }
+
     pub(crate) fn is_current(&self) -> bool {
         self.current.lock().map(|current| *current).unwrap_or(false)
     }
@@ -92,6 +99,14 @@ impl std::fmt::Debug for QueuedFrame {
 pub(super) struct Subscriber {
     pub(super) sender: mpsc::UnboundedSender<QueuedFrame>,
     pub(super) subscription: Arc<Subscription>,
+}
+
+impl Subscriber {
+    /// Whether this subscription keeps its room live for the Store: every one
+    /// but a former member's own-copy read.
+    pub(super) fn is_live_interest(&self) -> bool {
+        !self.subscription.is_own_copy()
+    }
 }
 
 impl Drop for Subscriber {

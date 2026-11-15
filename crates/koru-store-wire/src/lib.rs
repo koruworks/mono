@@ -588,6 +588,37 @@ pub struct SharedStanding {
     /// for a Viewer, and for a credential without the edit scope whatever
     /// the role.
     pub may_write: bool,
+    /// Present only when the caller is a former member reading their own
+    /// copy: the membership ended, and how. `role` is then the role held when
+    /// it ended, `may_write` is false and there is no publication basis. An
+    /// older client that does not know the field reads a member who may not
+    /// write, which is read-only too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<MembershipEnded>,
+}
+
+/// How the caller's membership of a shared workspace ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MembershipEnded {
+    /// The member's own Leave.
+    Left,
+    /// Removed by someone who manages members.
+    Removed,
+    /// A reason a later Store states and this build does not know.
+    #[schemars(skip)]
+    Unknown,
+}
+
+impl<'de> Deserialize<'de> for MembershipEnded {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let token = String::deserialize(deserializer)?;
+        Ok(match token.as_str() {
+            "left" => Self::Left,
+            "removed" => Self::Removed,
+            _ => Self::Unknown,
+        })
+    }
 }
 
 impl SharedStanding {
@@ -602,6 +633,7 @@ impl SharedStanding {
             genesis: String::new(),
             role: MemberRole::Unknown,
             may_write: false,
+            ended: None,
         }
     }
 
@@ -639,6 +671,10 @@ impl From<koru_store_core::shared_local::LocalSharing> for SharedStanding {
                 Role::Viewer => MemberRole::Viewer,
             },
             may_write: sharing.may_write,
+            ended: sharing.ended.map(|ended| match ended {
+                koru_store_core::shared_local::MembershipEnded::Left => MembershipEnded::Left,
+                koru_store_core::shared_local::MembershipEnded::Removed => MembershipEnded::Removed,
+            }),
         }
     }
 }

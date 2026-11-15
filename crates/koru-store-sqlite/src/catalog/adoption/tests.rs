@@ -477,6 +477,41 @@ fn retained_root_without_listing_blocks_join_publication_and_keeps_job() {
     assert_eq!(count, 0);
 }
 
+/// **A former copy in the way.** A workspace row with the Join's id blocks
+/// its publication whichever Profile holds it and whether or not it is in the
+/// Trash: that is the catalog refusal the Join panel names as the copy being
+/// in the way. The Join's job is kept for a later retry.
+#[test]
+fn a_listed_copy_of_another_profile_in_the_trash_blocks_join_publication() {
+    let (mut catalog, job, complete, publication) = promoted_fixture();
+    let other = Profile::new(
+        "Other persona",
+        Locale::parse("en").unwrap(),
+        Timestamp::from_millis(1),
+    )
+    .unwrap();
+    catalog.put_profile(&other).unwrap();
+    let mut copy = Workspace::new(other.id, "Former copy", Timestamp::from_millis(2)).unwrap();
+    copy.id = job.intent.consent.workspace;
+    catalog.put_workspace(&copy).unwrap();
+    catalog
+        .set_workspace_deleted(copy.id, Some(Timestamp::from_millis(3)), &[])
+        .unwrap();
+    assert_eq!(
+        catalog
+            .publish_adoption(&job, &complete, &publication, &mut || Ok(()))
+            .unwrap_err()
+            .code(),
+        Code::WorkspaceExists
+    );
+    assert_eq!(
+        catalog
+            .adoption_job(job.intent.expected_profile, job.intent.id)
+            .unwrap(),
+        Some(job)
+    );
+}
+
 fn fixture() -> (SqliteCatalog, Job) {
     let mut catalog = SqliteCatalog::in_memory().unwrap();
     let profile = Profile::new(

@@ -185,6 +185,47 @@ impl Governance {
         }
     }
 
+    /// **How the membership `ended_by` closed, and the role held then.**
+    ///
+    /// `ended_by` is the fact a projection names as an ended member's
+    /// predecessor. It is `actor`'s own Leave (signed by the same Profile on
+    /// the same binding) or a Remove of `actor`'s Profile. The role is the
+    /// one the closing fact's own `expected` names: its predecessor is the
+    /// generation's last Grant or SetRole, which carries the role. `None`
+    /// when the closing fact is neither, or that predecessor carries no role,
+    /// which a valid unit does not produce.
+    pub fn ended_membership(
+        &self,
+        ended_by: FactId,
+        actor: &Actor,
+    ) -> Result<Option<(crate::shared_local::MembershipEnded, Role)>> {
+        use crate::shared_local::MembershipEnded;
+        let facts = self.facts()?;
+        let Some(fact) = facts.get(&ended_by) else {
+            return Ok(None);
+        };
+        let (ended, expected) = match &fact.body.action {
+            Action::Leave { expected }
+                if fact.body.actor.profile == actor.profile
+                    && fact.body.actor.binding == actor.binding =>
+            {
+                (MembershipEnded::Left, expected)
+            }
+            Action::Remove { target, expected } if *target == actor.profile => {
+                (MembershipEnded::Removed, expected)
+            }
+            _ => return Ok(None),
+        };
+        let role = expected
+            .predecessor
+            .and_then(|last| facts.get(&last))
+            .and_then(|last| match &last.body.action {
+                Action::Grant { role, .. } | Action::SetRole { role, .. } => Some(*role),
+                _ => None,
+            });
+        Ok(role.map(|role| (ended, role)))
+    }
+
     /// Whether `fact`, the one that ended a membership, is `actor`'s own
     /// Leave: signed by the same Profile on the same binding.
     fn left_by(&self, fact: FactId, actor: &Actor) -> Result<bool> {

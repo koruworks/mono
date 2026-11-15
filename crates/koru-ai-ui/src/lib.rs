@@ -1564,15 +1564,31 @@ impl ChatSurface {
         changed
     }
 
-    /// Let an embedding host release a staged turn only after Store reports no
-    /// unacknowledged work. Two observations are required so a local edit that
-    /// was still unsent during the press cannot look durable merely because it
-    /// had not entered the Store session yet.
-    pub fn submit_embedded_when_durable(&mut self, durable: bool) -> bool {
-        if self.staged_embedded_send.is_none() {
+    /// Let an embedding host release a staged turn only once the Store holds
+    /// the documents the turn reads. A turn is staged only where it carries
+    /// the document the host is showing; what it reads first is its
+    /// `explicit_refs`, and those are what `durable` is asked about: whether
+    /// the host owes the Store nothing for any of them. A document the turn
+    /// does not name is not waited on, so one that cannot be saved elsewhere
+    /// in the window does not hold the chat. Two observations are required so
+    /// a local edit that was still unsent during the press cannot look durable
+    /// merely because it had not entered the Store session yet.
+    pub fn submit_embedded_when_durable(
+        &mut self,
+        durable: impl FnOnce(&[DocumentId]) -> bool,
+    ) -> bool {
+        let Some(staged) = &self.staged_embedded_send else {
             return false;
-        }
-        if !durable {
+        };
+        let reads: Vec<DocumentId> = staged
+            .explicit_refs
+            .iter()
+            .filter_map(|reference| match reference {
+                ContextRef::Document { document_id } => Some(*document_id),
+                ContextRef::MessageBlock { .. } => None,
+            })
+            .collect();
+        if !durable(&reads) {
             self.durable_observations = 0;
             return false;
         }
@@ -11545,12 +11561,12 @@ mod tests {
         assert!(commands.try_recv().is_err());
 
         // First durable observation is not enough (needs 2 observations).
-        assert!(!surface.submit_embedded_when_durable(true));
+        assert!(!surface.submit_embedded_when_durable(|_| true));
         assert!(surface.staged_embedded_send.is_some());
         assert!(commands.try_recv().is_err());
 
         // Second durable observation releases and submits the send.
-        assert!(surface.submit_embedded_when_durable(true));
+        assert!(surface.submit_embedded_when_durable(|_| true));
         assert!(surface.staged_embedded_send.is_none());
         match commands.recv_timeout(Duration::from_millis(50)).unwrap() {
             Command::Send(request) => {
@@ -11563,6 +11579,50 @@ mod tests {
                 );
             }
             _ => panic!("composer send must issue a turn"),
+        }
+    }
+
+    /// **A staged turn waits only on the documents it reads.** The host is
+    /// asked about the turn's own documents; while one of them is owed the
+    /// turn stays staged, and once none is it goes, whatever else the window
+    /// owes.
+    #[test]
+    fn a_staged_turn_waits_only_on_the_documents_it_reads() {
+        let mut surface = ChatSurface::new();
+        let (reader, commands, _updates) = Reader::test_pair();
+        surface.reader = Some(reader);
+        surface.transcript = Some(transcript());
+        surface.composer.set_text("what does this say");
+        let shown = DocumentId::new();
+        let elsewhere = DocumentId::new();
+        surface.set_context_document(Some((shown, "Notes".into())));
+        assert!(surface.send_composer());
+
+        // The shown document is owed: the turn waits, however often asked.
+        let mut owed = vec![shown, elsewhere];
+        for _ in 0..4 {
+            let released = surface.submit_embedded_when_durable(|reads| {
+                assert_eq!(
+                    reads,
+                    [shown],
+                    "the host is asked about the turn's documents"
+                );
+                !reads.iter().any(|document| owed.contains(document))
+            });
+            assert!(!released);
+        }
+        assert!(surface.staged_embedded_send.is_some());
+        assert!(commands.try_recv().is_err());
+
+        // The shown document is saved; another stays owed. The turn goes.
+        owed.retain(|document| *document != shown);
+        let durable = |reads: &[DocumentId]| !reads.iter().any(|document| owed.contains(document));
+        assert!(!surface.submit_embedded_when_durable(durable));
+        assert!(surface.submit_embedded_when_durable(durable));
+        assert!(surface.staged_embedded_send.is_none());
+        match commands.recv_timeout(Duration::from_millis(50)).unwrap() {
+            Command::Send(request) => assert_eq!(request.markdown, "what does this say"),
+            _ => panic!("the released turn must be sent"),
         }
     }
 
@@ -13525,8 +13585,8 @@ mod tests {
             surface.status
         );
         // With a page open the send waits for the page to be saved.
-        surface.submit_embedded_when_durable(true);
-        assert!(surface.submit_embedded_when_durable(true));
+        surface.submit_embedded_when_durable(|_| true);
+        assert!(surface.submit_embedded_when_durable(|_| true));
         match commands.recv_timeout(Duration::from_millis(50)).unwrap() {
             Command::Send(request) => {
                 assert_eq!(request.explicit_refs.len(), koru_ai_wire::MAX_CONTEXT_REFS);

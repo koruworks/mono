@@ -469,7 +469,12 @@ fn prepare(
         };
         let mut doc = SystemDoc::open_or_create(Some(&snapshot)).map_err(|e| e.to_string())?;
         trouble.extend(session.replay_buffered(&mut doc));
-        session.publish(&doc).map_err(|e| e.to_string())?;
+        // A member who reads only (`join` holds the session) has nothing to
+        // send, and its publish is refused at the source: asking would fail
+        // the whole open, so a Viewer would never see the workspace's lists.
+        if !session.is_held() {
+            session.publish(&doc).map_err(|e| e.to_string())?;
+        }
         if let Some(waker) = waker {
             session.set_waker(waker.clone());
         }
@@ -480,11 +485,18 @@ fn prepare(
         .iter()
         .position(|opened| opened.id == canonical)
         .map(|at| opened.remove(at));
-    let losers_absorbed = active.is_some()
+    // A held canonical (a member who reads only) absorbs nothing: absorbing
+    // is a write it may not make. Its duplicates stay open as losers.
+    let losers_absorbed = active
+        .as_ref()
+        .is_some_and(|canonical| !canonical.session.is_held())
         && opened
             .iter()
             .all(|live| live.session.pending_registration().is_none());
-    if let Some(canonical_doc) = &mut active {
+    if let Some(canonical_doc) = active
+        .as_mut()
+        .filter(|canonical| !canonical.session.is_held())
+    {
         for loser in &opened {
             if loser.session.pending_registration().is_none() {
                 absorb_and_publish(canonical_doc, &loser.doc)?;

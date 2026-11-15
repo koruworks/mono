@@ -110,6 +110,12 @@ pub enum SharedState {
     Refused {
         /// The refusal as the Store worded it. Diagnostic text, not copy.
         reason: String,
+        /// The Store stated that this member's membership **ended** (left or
+        /// removed): the manifest's ending, or the `no_longer_a_member`
+        /// standing. False for a member this device never had, or a device
+        /// the membership is not pinned to, which the Store refuses without
+        /// saying anything ended.
+        ended: bool,
     },
 }
 
@@ -131,7 +137,7 @@ impl SharedState {
             Self::Unconfirmed { .. } => {
                 Some("asking the store whether this member may still write here")
             }
-            Self::Refused { reason } => Some(reason),
+            Self::Refused { reason, .. } => Some(reason),
         }
     }
 }
@@ -160,14 +166,35 @@ pub fn adopt(manifest: &mut Manifest, stated: Option<&SharedStanding>) -> Option
 }
 
 /// What a readable statement allows, apart from the manifest.
+///
+/// A statement that the membership ended is a former member opening their
+/// own copy: [`SharedState::Refused`], read-only, with the notice that it is
+/// no longer shared, exactly as when the standing is lost while open.
 fn standing_of(stated: &SharedStanding) -> SharedState {
     if stated.genesis_id().is_none() {
         SharedState::IdentityMismatch
+    } else if let Some(ended) = stated.ended {
+        SharedState::Refused {
+            reason: format!("no longer a member: {ended:?}").to_lowercase(),
+            ended: true,
+        }
     } else if stated.may_write && stated.role != MemberRole::Unknown {
         SharedState::Writable
     } else {
+        // **A Viewer stays read-only here after a promotion.** `ReadOnly` is
+        // settled: nothing on this side asks the Store again (a wanted edit
+        // re-asks only an `Unconfirmed` or `Refused` standing), so a member
+        // promoted to Editor keeps reading until something refreshes the
+        // standing — reopening the workspace, or a room stopping. Whoever
+        // delivers membership changes to this device must refresh it.
         SharedState::ReadOnly
     }
+}
+
+/// Whether a refusal states that this member's membership ended, as a
+/// typed standing rather than prose.
+fn ended_by(error: &Error) -> bool {
+    error.standing() == Some(koru_store_core::shared_local::Standing::NO_LONGER_A_MEMBER)
 }
 
 /// The refusal's text without the code repeated in front of it: a local
@@ -389,6 +416,15 @@ impl Workspace {
             .insert(workspace, Standing::new(Known::Shared(shared), client));
     }
 
+    /// Whether this window has asked the Store about `workspace` again: a
+    /// probe in flight or one scheduled. For host tests.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn probe_asked_for_tests(&self, workspace: StoreWorkspaceId) -> bool {
+        self.standings
+            .get(&workspace)
+            .is_some_and(|standing| standing.probe.is_some() || standing.next_probe.is_some())
+    }
+
     /// Ask the Store about this member's standing in `workspace` at the next
     /// spacing, as a refused write would: after this member left from this
     /// device, so the copy goes read-only without waiting for a write to be
@@ -444,6 +480,22 @@ impl Workspace {
     /// trying to write: the Store is asked again at the next spacing, as a
     /// refused write asks it.
     pub fn may_edit(&self, document: koru_core::DocumentId) -> bool {
+        let (may, standing) = self.editable(document);
+        if !may && let Some(standing) = standing {
+            standing.edit_wanted.set(true);
+        }
+        may
+    }
+
+    /// [`Self::may_edit`] without counting as the person trying to write:
+    /// for anything that runs on every tick or every frame (keeping the
+    /// listing's title in step, a view drawing itself read-only), which must
+    /// not keep a refused window asking the Store.
+    pub fn may_edit_quietly(&self, document: koru_core::DocumentId) -> bool {
+        self.editable(document).0
+    }
+
+    fn editable(&self, document: koru_core::DocumentId) -> (bool, Option<&Standing>) {
         let owner = self
             .doc_sessions
             .get(&document)
@@ -453,16 +505,15 @@ impl Workspace {
             None => (self.document_workspace(document), false),
         };
         let Some(standing) = workspace.and_then(|ws| self.standings.get(&ws)) else {
-            return !held;
+            return (!held, None);
         };
         let missing_page_owner = owner.is_none()
             && self.pages.workspace_of(document).is_some()
             && matches!(standing.known, Known::Shared(_));
-        let may = !held && !missing_page_owner && standing.writable();
-        if !may {
-            standing.edit_wanted.set(true);
-        }
-        may
+        (
+            !held && !missing_page_owner && standing.writable(),
+            Some(standing),
+        )
     }
 
     /// Why this window may not write to `workspace`, if it may not.
@@ -536,7 +587,7 @@ impl Workspace {
                 Code::Forbidden,
                 format!("asking the store whether this member may still write here ({reason})"),
             ),
-            SharedState::Refused { reason } => Error::new(
+            SharedState::Refused { reason, .. } => Error::new(
                 Code::Forbidden,
                 format!("the store no longer accepts this member's changes ({reason})"),
             ),
@@ -1002,6 +1053,7 @@ impl Workspace {
                         role: MemberRole::Unknown,
                         state: SharedState::Refused {
                             reason: reason_of(&error),
+                            ended: ended_by(&error),
                         },
                     });
                     standing.discard_on_recovery = true;
@@ -1055,6 +1107,7 @@ impl Workspace {
             Err(error) if koru_store_core::local_pending::states_authoritative_denial(&error) => {
                 Some(SharedState::Refused {
                     reason: reason_of(&error),
+                    ended: ended_by(&error),
                 })
             }
             // About this member, and able to pass: hold and keep asking.
@@ -1448,6 +1501,7 @@ impl Workspace {
                                         role: MemberRole::Unknown,
                                         may_write: false,
                                         publication_basis: None,
+                                        ended: None,
                                     };
                                     koru_api_client::accept_stated_sharing(&mut manifest, &stated)
                                         .ok()?;

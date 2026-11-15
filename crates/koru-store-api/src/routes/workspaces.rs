@@ -1210,7 +1210,9 @@ pub async fn get_manifest(
     // member admitted to read it; a private one adds nothing to the answer.
     // The standing is the caller's effective one: the member's role, and a
     // write permission no wider than this credential's own scopes.
-    let sharing = store.local_sharing(workspace)?.map(|sharing| {
+    // A former member reading their own copy is told the membership ended,
+    // so the copy opens read-only; nobody else gains anything here.
+    let sharing = store.local_sharing_or_ended(workspace)?.map(|sharing| {
         let mut stated = koru_store_wire::SharedStanding::from(sharing);
         stated.may_write &= caller.allows(Scope::EditDocuments);
         if !stated.may_write {

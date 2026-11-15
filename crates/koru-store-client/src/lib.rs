@@ -86,7 +86,8 @@ pub use koru_store_wire::{
 };
 pub use koru_store_wire::{
     ChangeMember, MemberAction, MemberChangeOutcome, MemberChanged, MemberRefusal, MemberRole,
-    ShareWorkspace, SharedStanding, SharingEligibility, WorkspaceMember, WorkspaceSharing,
+    MembershipEnded, ShareWorkspace, SharedStanding, SharingEligibility, WorkspaceMember,
+    WorkspaceSharing,
 };
 pub use koru_store_wire::{
     CommitInvitation, InvitationMode, InvitationRedeemer, PrepareInvitation, PreparedInvitation,

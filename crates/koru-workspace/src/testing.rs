@@ -77,10 +77,24 @@ pub fn lose_sharing(owner: &mut Workspace, workspace: koru_core::WorkspaceId) {
             role: koru_api_client::MemberRole::Editor,
             state: crate::shared::SharedState::Refused {
                 reason: "no_longer_a_member".into(),
+                ended: true,
             },
         },
         client,
     );
+}
+
+/// One pass of the shared-workspace rules, as a store-backed window's tick
+/// runs it: probe answers collected, edit attempts turned into probes, what
+/// is due started. A host test's window has no store loop of its own.
+pub fn run_shared_pass(owner: &mut Workspace) {
+    owner.tick_shared();
+}
+
+/// Whether `owner` has asked the Store about `workspace`'s standing again,
+/// with a probe in flight or one scheduled.
+pub fn probe_asked(owner: &Workspace, workspace: koru_core::WorkspaceId) -> bool {
+    owner.probe_asked_for_tests(explore::store_workspace(workspace))
 }
 
 /// Give `window` a received room for `scope`, as a positive join would, with

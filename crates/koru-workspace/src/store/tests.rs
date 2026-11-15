@@ -1228,3 +1228,43 @@ fn replaying_what_is_already_here_counts_nothing() {
         "an empty 'after' subtracts nothing rather than going negative"
     );
 }
+
+// ------------------------------------------------------ no resend on open
+
+/// An untouched copy is not resent on open, but work typed offline in an
+/// earlier run and kept on disk is: it is replayed on top of the Store's
+/// snapshot (recorded as accepted source, as a real join records it) before
+/// the first publish, and that first publish sends it. An untouched replica
+/// of the same snapshot sends nothing.
+#[test]
+fn offline_work_replayed_on_open_is_sent_by_the_first_publish() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (workspace, document) = (StoreWorkspaceId::new(), StoreDocumentId::new());
+    let (mut session, link) = buffering_session(root.path(), workspace, document);
+    let mut doc = a_document();
+    write(&mut doc, "the store has this");
+    let batch = session.publish(&doc).expect("publish").expect("something");
+    link.acks(batch, UpdateStatusCode::Ok);
+    let _ = session.drain(&mut doc);
+    let snapshot = doc.export_snapshot().expect("snapshot");
+    write(&mut doc, "typed while the store was away");
+    session.buffer_now(&doc);
+    drop(session);
+
+    // The next run: the Store's snapshot, recorded as accepted source as
+    // `StoreSession::join` does, then the buffer replayed on top.
+    let (mut next, next_link) = buffering_session(root.path(), workspace, document);
+    let mut fresh = WorkspaceDoc::from_snapshot(&snapshot).expect("from snapshot");
+    next.accept_source_frame(&snapshot);
+    assert!(next.replay_buffered(&mut fresh).is_empty());
+    let sent = next.publish(&fresh).expect("publish");
+    assert!(sent.is_some(), "the replayed offline work was not sent");
+    assert!(next.holds_back() || next.unacknowledged() > 0);
+    let _ = next_link;
+
+    // And an untouched replica of the same snapshot sends nothing.
+    let (mut idle, _) = buffering_session(root.path(), workspace, StoreDocumentId::new());
+    let untouched = WorkspaceDoc::from_snapshot(&snapshot).expect("from snapshot");
+    idle.accept_source_frame(&snapshot);
+    assert_eq!(idle.publish(&untouched).expect("publish"), None);
+}
