@@ -101,6 +101,8 @@ pub(super) async fn serve(
     mut retries: tokio::sync::watch::Receiver<u64>,
     mut stop: tokio::sync::watch::Receiver<bool>,
     mut joins: tokio::sync::mpsc::Receiver<join::Work>,
+    mut live_work: tokio::sync::mpsc::Receiver<live::session::Initiate>,
+    live: Arc<live::session::Shared>,
 ) {
     struct Clear(Arc<AtomicBool>);
     impl Drop for Clear {
@@ -129,6 +131,16 @@ pub(super) async fn serve(
     let mut outgoing = tokio::task::JoinSet::new();
     let mut outgoing_live =
         std::collections::HashMap::<tokio::task::Id, Arc<authority::Lifetime>>::new();
+    // Live sessions: this loop is their one owner. Handshakes on either side
+    // hand Ready sessions here; at most one is held per workspace and peer.
+    let (owner, mut ready) = live::session::Owner::new(live.clone());
+    let mut held = tokio::task::JoinSet::new();
+    let mut dials = tokio::task::JoinSet::new();
+    let mut dial_live = std::collections::HashMap::<
+        tokio::task::Id,
+        (live::session::Key, Arc<authority::Lifetime>),
+    >::new();
+    let mut dialing = std::collections::BTreeSet::<live::session::Key>::new();
     loop {
         if *stop.borrow() {
             break;
@@ -180,13 +192,13 @@ pub(super) async fn serve(
                     let deadline = tokio::time::Instant::now() + protocol::DEADLINE;
                         if sessions.tasks.len() + sessions.drains.len() >= 8 { transport.cancel(); continue; }
                     let Some(state) = state.upgrade() else { break; };
-                    let local = local.clone(); let admission = admission.clone(); let client = client.clone();
+                    let local = local.clone(); let admission = admission.clone(); let client = client.clone(); let owner = owner.clone();
                         let lifetime = authority::Lifetime::new(); let held = lifetime.clone();
-                    let task = sessions.tasks.spawn(async move { channel::handle(state, local, admission, client, transport, deadline, lifetime).await });
+                    let task = sessions.tasks.spawn(async move { channel::handle(state, local, admission, client, transport, deadline, lifetime, owner).await });
                     sessions.live.insert(task.id(), held);
                 }
                 Err(CollaboratorError::RegistrationLost) => {
-                    listening.store(false, Ordering::Release); listener = None; sessions.cancel(); register = true;
+                    listening.store(false, Ordering::Release); listener = None; sessions.cancel(); live.cancel_all(); register = true;
                 }
                 // One transport canceled before its taken marker is not
                 // loss of the registration and cannot stop other callers.
@@ -225,6 +237,44 @@ pub(super) async fn serve(
                 });
                 outgoing_live.insert(task.id(), held);
             }
+            work = live_work.recv(), if dials.len() < 8 => {
+                let Some(work) = work else { break; };
+                let key = live::session::key_of(&work);
+                // One outgoing attempt per pair, and none while a session for
+                // the pair is held; a simultaneous incoming one is settled
+                // when both reach Ready.
+                if dialing.contains(&key) || live.is_ready(&key) { continue; }
+                let Some(state) = state.upgrade() else { break; };
+                dialing.insert(key);
+                let lifetime = authority::Lifetime::new();
+                let task = dials.spawn(live::session::attempt(state, local.clone(), work, 0, lifetime.clone()));
+                dial_live.insert(task.id(), (key, lifetime));
+            }
+            ended = dials.join_next_with_id(), if !dials.is_empty() => {
+                match ended {
+                    Some(Ok((id, (work, attempt, result)))) => {
+                        let key = live::session::key_of(&work);
+                        dial_live.remove(&id);
+                        match result {
+                            Ok(session) => { dialing.remove(&key); live.dialed(true); live.install(session, &mut held); }
+                            Err(failure) if live::session::retry(&failure, attempt) && !*stop.borrow() => {
+                                if let Some(state) = state.upgrade() {
+                                    let lifetime = authority::Lifetime::new();
+                                    let task = dials.spawn(live::session::attempt(state, local.clone(), work, attempt + 1, lifetime.clone()));
+                                    dial_live.insert(task.id(), (key, lifetime));
+                                } else { dialing.remove(&key); live.dialed(false); }
+                            }
+                            Err(_) => { dialing.remove(&key); live.dialed(false); }
+                        }
+                    }
+                    Some(Err(error)) => { if let Some((key, lifetime)) = dial_live.remove(&error.id()) { lifetime.cancel(); dialing.remove(&key); live.dialed(false); } }
+                    None => {}
+                }
+            }
+            session = ready.recv() => { if let Some(session) = session { live.install(session, &mut held); } }
+            ended = held.join_next(), if !held.is_empty() => {
+                if let Some(Ok((key, serial))) = ended { live.ended(key, serial); }
+            }
             ended = outgoing.join_next_with_id(), if !outgoing.is_empty() => {
                 match ended {
                     Some(Ok((id, _))) => { outgoing_live.remove(&id); }
@@ -237,6 +287,10 @@ pub(super) async fn serve(
     listening.store(false, Ordering::Release);
     drop(listener);
     sessions.cancel();
+    live.cancel_all();
+    for (_, lifetime) in dial_live.values() {
+        lifetime.cancel();
+    }
     joins.close();
     for lifetime in outgoing_live.values() {
         lifetime.cancel();
@@ -251,6 +305,14 @@ pub(super) async fn serve(
     // Do not abort outgoing futures: each owns bounded awaited blocking turns
     // that must finish before dispatcher shutdown. Cancellation fences effects.
     while outgoing.join_next().await.is_some() {}
+    // Each attempt ends at its deadline at the latest; a held session ends as
+    // soon as its owner let go above.
+    while dials.join_next().await.is_some() {}
+    drop(owner);
+    while let Ok(session) = ready.try_recv() {
+        drop(session);
+    }
+    while held.join_next().await.is_some() {}
     while let Ok(work) = joins.try_recv() {
         drop(work);
     }
