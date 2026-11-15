@@ -78,6 +78,11 @@ pub const MEMBER_PROFILE_WATERMARK: usize = MAX_MEMBER_PROFILES / 2;
 /// in the workspace's life. A rule at acceptance only: a unit holding more
 /// still verifies. Eight is plenty for a person and leaves the shared
 /// member-profile room (512) to everyone: 64 members at their cap.
+///
+/// What it does not bound: a member that leaves and redeems a still-valid
+/// open invitation gets a new generation, and eight more names, without the
+/// Owner acting. Each cycle costs two membership facts (the Leave and the
+/// Grant), so the reserve and the watermark bound how often.
 pub const NAMES_PER_MEMBER: usize = 8;
 
 /// The last membership facts under the write watermark, kept for the
@@ -90,6 +95,12 @@ pub const OWNER_RESERVE: usize = 16;
 /// path takes only what [`reserve_allows`].
 pub const RESERVE_LIMIT: usize = FACT_WATERMARK - OWNER_RESERVE;
 
+/// The bound this gives, and what it does not: an Admin that fills the
+/// record to the limit, and sixteen members' own Leaves after it, still take
+/// it to the watermark. The Owner can remove that Admin past the limit, but
+/// it is a race against those Leaves. A part of the reserve only the Owner's
+/// removals could use would close it; not built.
+///
 /// Whether `fact` may go into the reserve, the record being past
 /// [`RESERVE_LIMIT`]: a removal the Owner (`owner`) authored, or a member's
 /// own Leave (a Leave always ends its author's own membership). A name

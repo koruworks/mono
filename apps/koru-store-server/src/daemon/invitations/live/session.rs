@@ -2231,6 +2231,20 @@ struct Skipping(std::collections::VecDeque<(TransferId, usize)>);
 /// How many passed-over transfers a session remembers.
 const SKIPPED: usize = 4;
 
+/// Headers that replace an incomplete assembly, with no completed transfer
+/// between them, before the session ends as misbehaving. An honest sender
+/// replaces only when its own cut moved mid-send, then waits at least its
+/// one-second back-off; each replacement also grows this pair's judgement
+/// back-off, so the next headers are answered pending.
+const MAX_REPLACED: usize = 3;
+
+/// Headers that never complete (replacing, or answered pending at the
+/// header), with no completed transfer between them, before the session ends
+/// as misbehaving. An honest sender's back-off (1 s doubling) meets the
+/// receiver's judgement back-off (at most 30 s) after at most six pending
+/// answers, and its next transfer completes.
+const MAX_UNPRODUCTIVE: usize = 8;
+
 impl Skipping {
     fn add(&mut self, id: TransferId, left: usize) {
         self.forget(id);
@@ -2572,6 +2586,10 @@ async fn hold(
     let mut inbound_until = Instant::now();
     let mut inbound_left = 0usize;
     let mut skipping = Skipping::default();
+    // Headers since the last completed transfer that replaced an incomplete
+    // assembly, and that were answered pending at the header.
+    let mut replaced = 0usize;
+    let mut unproductive = 0usize;
     let mut judged: Option<Pending<Judged>> = None;
     let parties = |own: &Own| exchange::Parties {
         own: own.identity.actor.clone(),
@@ -2699,23 +2717,40 @@ async fn hold(
                         }
                         Frame::GovernanceHeader { transfer, total, .. } => {
                             quiet_until = Instant::now() + silence;
+                            // Decided before any replacement below, so a
+                            // replacing header itself is still judged.
+                            let waiting = judged.is_some() || shared.judge_waiting(&key);
                             // A newer header replaces an incomplete assembly:
                             // an honest sender whose cut moved mid-transfer
                             // stopped there and sends afresh. Refused, never
                             // malformed; what is left of it is passed over.
+                            // It counts as a refusal for this pair's back-off,
+                            // so later headers wait without being assembled.
                             if let Some(abandoned) = inbound.take() {
                                 if abandoned.id != transfer {
                                     skipping.add(abandoned.id, inbound_left);
                                 }
+                                shared.judge_refused(&key);
+                                replaced += 1;
                                 outbox.push_back(unavailable(UnavailableReason::PayloadRefused, abandoned.id));
                             }
-                            if judged.is_some() || shared.judge_waiting(&key) {
+                            if waiting {
                                 // Busy, or this pair's judgement back-off:
                                 // nothing is assembled, its chunks are
                                 // passed over.
                                 skipping.add(transfer, total as usize);
+                                unproductive += 1;
                                 outbox.push_back(unavailable(UnavailableReason::GovernancePending, transfer));
-                            } else {
+                            }
+                            // An honest sender replaces at most once per
+                            // back-off period and is answered pending a few
+                            // times at most before a transfer of its
+                            // completes: a burst of headers that never
+                            // complete is not an honest device's.
+                            if replaced > MAX_REPLACED || replaced + unproductive > MAX_UNPRODUCTIVE {
+                                break End::Refused;
+                            }
+                            if !waiting {
                                 // A header past governance's bounds is not
                                 // something an honest device sends.
                                 let Ok(started) = exchange::inbound(&frame) else {
@@ -2755,6 +2790,10 @@ async fn hold(
                                 }
                                 Ok(Some(payload)) => {
                                     quiet_until = Instant::now() + silence;
+                                    // A transfer completed: the count of
+                                    // headers that never did starts again.
+                                    replaced = 0;
+                                    unproductive = 0;
                                     judged = Some(judging(
                                         &state,
                                         &local,
@@ -2844,6 +2883,10 @@ async fn hold(
             replied = async { replying.as_mut().expect("guarded").await }, if replying.is_some() => {
                 replying = None;
                 let frame = in_reply.take();
+                #[cfg(test)]
+                if replied.is_ok() {
+                    shared.hooks.replies.fetch_add(1, Ordering::SeqCst);
+                }
                 if let Err(error) = replied {
                     if !passing(&error, &local) {
                         break End::Fenced;
@@ -3254,6 +3297,8 @@ pub(in crate::daemon) struct Hooks {
     /// Heartbeats sent, final notices sent, sessions ended for silence.
     pub(in crate::daemon) beats: std::sync::atomic::AtomicUsize,
     pub(in crate::daemon) notices: std::sync::atomic::AtomicUsize,
+    /// Answers published after Ready (each one Store turn).
+    pub(in crate::daemon) replies: std::sync::atomic::AtomicUsize,
     pub(in crate::daemon) silenced: std::sync::atomic::AtomicUsize,
     /// The last known-endpoint set supplied to the channel.
     pub(in crate::daemon) known: Mutex<Option<Vec<koru_device::ReplicationEndpointId>>>,

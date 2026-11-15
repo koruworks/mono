@@ -2521,20 +2521,24 @@ async fn transfer_answer(
 
 /// Send a transfer of `payload` by hand until it is judged: a
 /// `GovernancePending` (this pair's judgement back-off after a refusal) is
-/// waited out and the transfer sent again.
+/// waited out and the transfer sent again, after 1 s, then twice the last
+/// wait, as an honest sender's back-off does (a sender that retries faster
+/// is ended as a flood).
 async fn judged_answer(
     transport: &mut CollaboratorSession,
     payload: &[u8],
     facts: u16,
     references: u16,
 ) -> Option<Frame> {
-    for _ in 0..80 {
+    let mut wait = Duration::from_secs(1);
+    for _ in 0..8 {
         let (transfer, frames) = transfer_frames(payload, facts, references);
         let answer = transfer_answer(transport, frames, transfer).await;
         if refused_for(&answer) != Some(UnavailableReason::GovernancePending) {
             return answer;
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(30));
     }
     None
 }
@@ -4771,5 +4775,113 @@ async fn live_both_sides_sending_at_reconnect_converge_on_one_session() {
     assert!(
         converged,
         "the two sides did not converge after reconnecting"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// From the third review of live governance (ae620781).
+// ---------------------------------------------------------------------------
+
+/// A header flood ends the session after a few answers: a member sends a
+/// valid header with a fresh transfer id as fast as it can for five seconds.
+/// A replaced assembly counts as a refusal for the pair's back-off (later
+/// headers are answered pending, nothing assembled), and headers that never
+/// complete end the session past `MAX_UNPRODUCTIVE` (8), with the bar.
+/// Asserted: the session ends, at most a dozen answers (one Store turn each)
+/// were published, the member is refused a Begin at once, and nobody else
+/// waited for the Store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_header_flood_ends_the_session_after_a_few_answers_and_bars_the_member() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 91).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let replies = a.hooks().replies.load(Ordering::SeqCst);
+    let state = a.fixture.state.clone();
+    let probing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let probe = {
+        let probing = probing.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut longest = Duration::ZERO;
+            while probing.load(Ordering::SeqCst) {
+                let asked = Instant::now();
+                drop(state.store.lock().unwrap());
+                longest = longest.max(asked.elapsed());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            longest
+        })
+    };
+    let started = Instant::now();
+    let mut sent = 0u64;
+    let mut answers = 0u64;
+    let mut ended = false;
+    while started.elapsed() < Duration::from_secs(5) {
+        let mut id = [3u8; 32];
+        id[..8].copy_from_slice(&(sent + 1).to_be_bytes());
+        let header = Frame::GovernanceHeader {
+            transfer: TransferId::from_bytes(id).unwrap(),
+            total: 1000,
+            facts: 1,
+            references: 1,
+            terminal: None,
+        };
+        if transport
+            .send_frame(&header.encode().unwrap())
+            .await
+            .is_err()
+        {
+            ended = true;
+            break;
+        }
+        sent += 1;
+        if sent % 200 != 0 {
+            continue;
+        }
+        // Read whatever answers are already there, without waiting.
+        loop {
+            match tokio::time::timeout(Duration::from_millis(0), transport.recv_frame()).await {
+                Ok(Ok(Some(_))) => answers += 1,
+                Ok(_) => {
+                    ended = true;
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        if ended {
+            break;
+        }
+    }
+    probing.store(false, Ordering::SeqCst);
+    let longest = probe.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let held = a.held().len();
+    let published = a.hooks().replies.load(Ordering::SeqCst) - replies;
+    drop(transport);
+    let begun = begin_once(&b, &a, opening(&a, &b, 92)).await;
+    eprintln!(
+        "Live governance: a header flood: {sent} headers in {:?}; {answers} frames read; {published} answers published; longest Store mutex wait {longest:?}; ended {ended}; sessions held {held}; a Begin right after challenged {begun:?}",
+        started.elapsed()
+    );
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        ended || held == 0,
+        "a header flood neither ended the session nor was limited: {sent} headers, {answers} answers"
+    );
+    assert!(
+        published <= 12,
+        "the flood took {published} Store turns of answers"
+    );
+    assert_eq!(
+        begun,
+        Some(false),
+        "the flooding member was let in again at once"
+    );
+    assert!(
+        longest < Duration::from_millis(20),
+        "the Store was held {longest:?}"
     );
 }
