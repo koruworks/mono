@@ -1349,6 +1349,22 @@ fn a_member_removed_while_open_ends_refused_without_looping() {
         )
     });
     for window in [&mut editing, &mut listing_window] {
+        // The refused work is preserved on this computer first (Q48), and the
+        // window asks the Store once more about the standing it then reports.
+        // Both are finite, watched on a clock while they run; once they are
+        // done the window comes to rest (asleep for a quarter of a second
+        // running, with no probe answer still owed) and nothing schedules it
+        // again.
+        let mut quiet_since: Option<Instant> = None;
+        wait_for("the refused window to come to rest", || {
+            window.tick();
+            if window.unconfirmed().not_buffered.is_none() && window.next_due().is_none() {
+                quiet_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(250)
+            } else {
+                quiet_since = None;
+                false
+            }
+        });
         // Refused from here on before anything changes, and nothing is sent,
         // retried, buffered or scheduled on a clock.
         assert!(!window.may_write());
@@ -1387,8 +1403,17 @@ fn a_member_removed_while_open_ends_refused_without_looping() {
     assert_eq!(f.store_version(f.shared, f.page), page_before);
     assert_eq!(f.store_version(f.shared, manifest_id), manifest_before);
     assert_no_outbox(&f.root(), f.shared);
-    // And it does not open again.
-    assert_eq!(f.open(f.shared).err().unwrap().code(), Code::Forbidden);
+    // It opens again only as the former member's own copy: stated as ended,
+    // so `Refused`, read-only, with nothing to send.
+    let mut copy = f.open(f.shared).expect("the former member's copy opens");
+    assert!(matches!(
+        copy.shared().unwrap().state,
+        SharedState::Refused { .. }
+    ));
+    assert!(!copy.may_write());
+    copy.open_document(koru(f.page)).unwrap();
+    assert!(!copy.may_edit(koru(f.page)));
+    assert_eq!(copy.owed(), 0);
 }
 
 // ------------------------------------------------------------------ 5
@@ -3365,7 +3390,20 @@ fn an_editor_cannot_restamp_the_shared_manifest() {
     };
     let mut replica = Manifest::from_snapshot(&snapshot).unwrap();
     replica.import_frames(&[update]).unwrap();
-    let batch = session.publish(&replica).unwrap().expect("sent");
+    // A shared room sends nothing until the Store has registered the
+    // session's branch; drive it until it does, then send the restamp.
+    let registered = Instant::now() + Duration::from_secs(5);
+    let batch = loop {
+        if let Some(batch) = session.publish(&replica).unwrap() {
+            break batch;
+        }
+        assert!(
+            Instant::now() < registered,
+            "the Editor's branch was never registered"
+        );
+        let _ = session.drain(&mut replica);
+        std::thread::sleep(Duration::from_millis(20));
+    };
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline && !session.is_durable(batch) && session.stopped().is_none() {
         let _ = session.drain(&mut replica);
@@ -3432,7 +3470,9 @@ fn private_creations_are_listed_at_once_and_gone_after_empty_trash() {
 /// An Editor demoted to Viewer while open: their next edit is refused, the
 /// Store states `may_write: false`, the window ends `ReadOnly` (not
 /// `Refused`), and the refused edit is put back to the Store's copy off the
-/// event loop.
+/// event loop. The refused edit is not dropped: it is preserved on this
+/// computer for explicit recovery (Q48), which the window reports as one
+/// unconfirmed document already saved here, never as work it still sends.
 #[test]
 fn an_editor_demoted_while_open_ends_read_only_and_the_refused_edit_is_restored() {
     let f = Fixture::new();
@@ -3478,7 +3518,23 @@ fn an_editor_demoted_while_open_ends_read_only_and_the_refused_edit_is_restored(
     });
     assert!(!texts(&window.ws).iter().any(|r| r == "after demotion"));
     assert!(!window.may_edit(koru(f.page)));
-    assert_eq!(window.unconfirmed().documents, 0, "nothing is left unsent");
+    wait_for("the refused edit to be preserved on this computer", || {
+        window.tick();
+        window.unconfirmed().not_buffered.is_none()
+    });
+    let unconfirmed = window.unconfirmed();
+    assert_eq!(
+        unconfirmed.documents, 1,
+        "the refused edit was not preserved"
+    );
+    assert!(!unconfirmed.document_list);
+    assert_eq!(window.owed(), 0, "the refused edit is still being sent");
+    assert!(
+        !f.store_texts(f.shared, f.page)
+            .iter()
+            .any(|r| r == "after demotion"),
+        "the refused edit reached the Store"
+    );
     window.save();
     assert_no_outbox(&f.root(), f.shared);
 }
