@@ -14,8 +14,8 @@ use koru_network_edge::{
 use koru_network_iroh::{IrohNetworkConfig, RelayProviderConfig, RuntimeHandle};
 
 #[derive(Default)]
-struct Ingress {
-    link: Mutex<Option<Link>>,
+pub(super) struct Ingress {
+    pub(super) link: Mutex<Option<Link>>,
     paths: Mutex<Vec<PathKind>>,
 }
 impl NetworkIngress for Ingress {
@@ -30,7 +30,7 @@ impl NetworkIngress for Ingress {
             .map_err(|_| EdgeError::Closed)
     }
 }
-struct Egress(RuntimeHandle);
+pub(super) struct Egress(pub(super) RuntimeHandle);
 impl NetworkEgress for Egress {
     fn open(
         &self,
@@ -80,7 +80,7 @@ impl NetworkEgress for Egress {
         Box::pin(self.0.collaborator_registration_ended(owner, token))
     }
 }
-async fn eventually(mut condition: impl FnMut() -> bool) {
+pub(super) async fn eventually(mut condition: impl FnMut() -> bool) {
     tokio::time::timeout(BOUND, async {
         while !condition() {
             tokio::time::sleep(Duration::from_millis(5)).await;

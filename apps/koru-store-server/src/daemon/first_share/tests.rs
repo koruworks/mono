@@ -25,6 +25,7 @@ const BOUND: Duration = Duration::from_secs(15);
 mod invitation_admin;
 mod invitation_network;
 mod invitation_runtime;
+mod live_session;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bootstrap_capture_detaches_complete_cut_and_checks_original_genesis_proof() {
@@ -1203,6 +1204,15 @@ fn sealed(
     profile: ProfileId,
     identity: DeviceIdentity,
 ) -> WorkspaceId {
+    sealed_with(store, profile, identity, &key())
+}
+/// [`sealed`] under the device key `key`, which `identity` names.
+fn sealed_with(
+    store: &mut crate::WorkerStore,
+    profile: ProfileId,
+    identity: DeviceIdentity,
+    key: &DeviceSigningKey,
+) -> WorkspaceId {
     let request = koru_store_core::creation::Request {
         retry: Retry::fresh(identity),
         intent: Intent {
@@ -1225,7 +1235,7 @@ fn sealed(
         created_at_ms: at().millis(),
     };
     let seal = Seal {
-        signature: key()
+        signature: key
             .sign_message(&allocation.canonical().unwrap())
             .as_bytes()
             .to_vec(),
@@ -1287,6 +1297,18 @@ impl Fixture {
         profile: ProfileId,
         workspace: WorkspaceId,
     ) -> Self {
+        Self::start_with(store, device, identity, profile, workspace, None).await
+    }
+    /// [`Self::start`] with `signer` installed as the record signer instead of
+    /// the in-process one (whose key is [`key`]); `signer` still exists, unused.
+    async fn start_with(
+        store: crate::WorkerStore,
+        device: DeviceId,
+        identity: DeviceIdentity,
+        profile: ProfileId,
+        workspace: WorkspaceId,
+        record_signer: Option<Arc<dyn RecordSigner>>,
+    ) -> Self {
         let state = Arc::new(
             AppState::new(store, "<memory>".into(), "sharing-test".into(), 1000)
                 .with_creation(Composition::required(Some(Arc::new(Issuer(identity))))),
@@ -1329,7 +1351,10 @@ impl Fixture {
             fail_at: AtomicUsize::new(0),
             before_return: Mutex::new(None),
         });
-        assert!(state.set_record_signer(signer.clone()));
+        match record_signer {
+            Some(record_signer) => assert!(state.set_record_signer(record_signer)),
+            None => assert!(state.set_record_signer(signer.clone())),
+        }
         let (requests, receiver) =
             tokio::sync::mpsc::channel(super::super::WORKER_COMMAND_CAPACITY);
         let client = StoreWorkerClient { requests };
