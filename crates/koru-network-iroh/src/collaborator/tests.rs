@@ -114,6 +114,7 @@ fn short_limits() -> Limits {
         known: 2,
         per_endpoint: 1,
         outgoing: 4,
+        closing: 4,
         eviction_waiters: 2,
         handshake: Duration::from_millis(1500),
         queue: Duration::from_secs(30),
@@ -2391,4 +2392,359 @@ async fn an_own_interface_address_is_refused_where_loopback_is_refused() {
         "a published build sent a QUIC Initial to this machine through its own interface address"
     );
     a.runtime.clear();
+}
+
+// --- Slots of ended sessions -------------------------------------------------
+
+/// A stranger's session as far as both ends go: the stranger's connection and
+/// stream halves, and the Store's half from the ingress.
+struct Both {
+    connection: iroh::endpoint::Connection,
+    send: iroh::endpoint::SendStream,
+    recv: iroh::endpoint::RecvStream,
+    store: TransportSession,
+}
+
+async fn both(stranger: &Endpoint, node: &Node) -> Both {
+    let (connection, send, recv) = stranger_session(stranger, node_addr(node)).await;
+    let store = node.ingress.next().await;
+    Both {
+        connection,
+        send,
+        recv,
+        store,
+    }
+}
+
+/// End a session cleanly from both sides, as the invitation channel does: the
+/// stranger finishes, the Store finishes and reads to the end, the stranger
+/// reads to the end. The stranger's connection stays open (it is returned).
+async fn end_cleanly(session: Both) -> iroh::endpoint::Connection {
+    let Both {
+        connection,
+        mut send,
+        mut recv,
+        store,
+    } = session;
+    let TransportSession {
+        send: store_send,
+        mut receive,
+        ..
+    } = store;
+    send.finish().unwrap();
+    drop(store_send);
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match receive.recv().await {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(error) => panic!("the Store's side was cut: {error:?}"),
+            }
+        }
+    })
+    .await
+    .expect("the Store never read the stranger's end");
+    tokio::time::timeout(WAIT, recv.read_to_end(1024))
+        .await
+        .expect("the stranger never read the Store's end")
+        .expect("the stranger read an error, not the end");
+    connection
+}
+
+fn endpoint_of(stranger: &Endpoint) -> ReplicationEndpointId {
+    ReplicationEndpointId::from_bytes(*stranger.id().as_bytes())
+}
+
+fn slot_limits() -> Limits {
+    Limits {
+        per_endpoint: 2,
+        ..short_limits()
+    }
+}
+
+/// Everything given back: no live entry, every permit free, no endpoint
+/// counted.
+async fn all_back(node: &Node, limits: Limits) {
+    let hub = &node.runtime.collaborators;
+    eventually(|| {
+        hub.live() == 0
+            && hub.free_permits() == (limits.incoming, limits.pending, limits.outgoing)
+            && hub.free_known() == limits.known
+            && hub.free_closing() == limits.closing
+            && hub.endpoint_counts_empty()
+    })
+    .await;
+}
+
+/// What a Join does to an Owner: two sessions that both sides have already
+/// seen end cleanly, then a third from the same endpoint at once, while the
+/// first two are still closing (here held there, as a slow acknowledgement
+/// of their end holds them for tens of milliseconds). The third is taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_cleanly_ended_sessions_do_not_keep_their_endpoint_from_a_third() {
+    let limits = slot_limits();
+    let node = Node::start(limits).await;
+    node.listen().await;
+    let hub = &node.runtime.collaborators;
+    hub.set_hold_closing(true);
+    let stranger = stranger().await;
+    let remote = endpoint_of(&stranger);
+    let mut kept = Vec::new();
+    for ended in 1..=2 {
+        let session = both(&stranger, &node).await;
+        kept.push(end_cleanly(session).await);
+        eventually(|| hub.closing_entries() == ended).await;
+    }
+    // Ended and closing: no slot, and they wait in the closing places.
+    assert_eq!(hub.endpoint_counts(&remote), (0, 2));
+    assert_eq!(hub.free_closing(), limits.closing - 2);
+    let third = both(&stranger, &node).await;
+    assert!(
+        !closed_within(&third.connection, Duration::from_millis(500)).await,
+        "the third session was refused: {:?}",
+        close_reason(&third.connection)
+    );
+    assert_eq!(hub.endpoint_counts(&remote), (1, 2));
+    hub.set_hold_closing(false);
+    kept.push(end_cleanly(third).await);
+    all_back(&node, limits).await;
+    drop(kept);
+    node.runtime.clear();
+}
+
+/// The same with the first two reset, by the stranger and by the Store.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_reset_sessions_do_not_keep_their_endpoint_from_a_third() {
+    let limits = slot_limits();
+    let node = Node::start(limits).await;
+    node.listen().await;
+    let hub = &node.runtime.collaborators;
+    let stranger = stranger().await;
+    let remote = endpoint_of(&stranger);
+    let first = both(&stranger, &node).await;
+    let second = both(&stranger, &node).await;
+    assert_eq!(hub.endpoint_counts(&remote), (2, 0));
+    first.connection.close(9u32.into(), b"stranger resets");
+    second.store.cancel();
+    eventually(|| hub.endpoint_counts(&remote) == (0, 0)).await;
+    let third = both(&stranger, &node).await;
+    assert!(!closed_within(&third.connection, Duration::from_millis(500)).await);
+    assert_eq!(hub.endpoint_counts(&remote), (1, 0));
+    third.connection.close(9u32.into(), b"done");
+    all_back(&node, limits).await;
+    node.runtime.clear();
+}
+
+/// The cap itself is unchanged: two sessions that are really live keep a
+/// third from the same endpoint out.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_live_sessions_still_keep_their_endpoint_from_a_third() {
+    let limits = slot_limits();
+    let node = Node::start(limits).await;
+    node.listen().await;
+    let hub = &node.runtime.collaborators;
+    let stranger = stranger().await;
+    let remote = endpoint_of(&stranger);
+    let first = both(&stranger, &node).await;
+    let second = both(&stranger, &node).await;
+    let (connection, _send, _recv) = stranger_session(&stranger, node_addr(&node)).await;
+    assert!(closed_within(&connection, WAIT).await);
+    assert_eq!(
+        close_reason(&connection).as_deref(),
+        Some(b"collaborator endpoint limit".as_slice())
+    );
+    assert_eq!(hub.endpoint_counts(&remote), (2, 0));
+    assert_eq!(node.ingress.count(), 0);
+    drop((first, second));
+    all_back(&node, limits).await;
+    node.runtime.clear();
+}
+
+/// At most `per_endpoint` ended sessions of one endpoint wait to close, and
+/// at most `closing` in all; one that finds no place closes at once. So an
+/// endpoint that ends sessions faster than their ends are acknowledged holds
+/// at most `per_endpoint` live and `per_endpoint` closing connections.
+#[tokio::test(flavor = "multi_thread")]
+async fn ended_sessions_waiting_to_close_are_bounded_per_endpoint_and_in_all() {
+    let limits = slot_limits();
+    assert_eq!((limits.per_endpoint, limits.closing), (2, 4));
+    let node = Node::start(limits).await;
+    node.listen().await;
+    let hub = &node.runtime.collaborators;
+    hub.set_hold_closing(true);
+    let mut kept = Vec::new();
+    let mut strangers = Vec::new();
+    for _ in 0..3 {
+        strangers.push(stranger().await);
+    }
+    // One endpoint ends four sessions: two wait, two close at once.
+    for _ in 0..4 {
+        let session = both(&strangers[0], &node).await;
+        kept.push(end_cleanly(session).await);
+        assert!(hub.endpoint_counts(&endpoint_of(&strangers[0])).1 <= limits.per_endpoint);
+    }
+    eventually(|| hub.closing_entries() == 2).await;
+    eventually(|| {
+        kept.iter()
+            .filter(|connection| connection.close_reason().is_some())
+            .count()
+            == 2
+    })
+    .await;
+    // Two more endpoints end two each: the closing places run out at four.
+    for stranger in &strangers[1..] {
+        for _ in 0..2 {
+            let session = both(stranger, &node).await;
+            kept.push(end_cleanly(session).await);
+        }
+    }
+    eventually(|| hub.closing_entries() == limits.closing && hub.free_closing() == 0).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(hub.closing_entries(), limits.closing);
+    for stranger in &strangers {
+        let (live, closing) = hub.endpoint_counts(&endpoint_of(stranger));
+        assert_eq!(live, 0);
+        assert!(closing <= limits.per_endpoint);
+    }
+    hub.set_hold_closing(false);
+    all_back(&node, limits).await;
+    drop(kept);
+    node.runtime.clear();
+}
+
+/// A session's slots go back exactly once on every way it can end: a clean
+/// end, a reset by either side, the queue deadline, eviction, withdrawal (also
+/// of sessions waiting to close) and a cleared runtime. After each, every
+/// count is back to nothing; at no point does one exceed its cap.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_ending_gives_a_sessions_slots_back_exactly_once() {
+    let limits = Limits {
+        incoming: 2,
+        queue: Duration::from_secs(3),
+        eviction_age: Duration::from_millis(300),
+        ..slot_limits()
+    };
+    let node = Node::start(limits).await;
+    node.listen().await;
+    let hub = &node.runtime.collaborators;
+    let stranger = stranger().await;
+    let other = stranger_endpoint_pair().await;
+
+    // Clean end.
+    let session = both(&stranger, &node).await;
+    let kept = end_cleanly(session).await;
+    all_back(&node, limits).await;
+    drop(kept);
+    // Reset by the stranger, by the Store.
+    let session = both(&stranger, &node).await;
+    session.connection.close(9u32.into(), b"stranger resets");
+    all_back(&node, limits).await;
+    let session = both(&stranger, &node).await;
+    session.store.cancel();
+    all_back(&node, limits).await;
+    // The queue deadline: never taken by the Store.
+    let (connection, _send, _recv) = stranger_session(&stranger, node_addr(&node)).await;
+    let untaken = node.ingress.next().await;
+    assert!(closed_within(&connection, WAIT).await);
+    drop(untaken);
+    all_back(&node, limits).await;
+    // Eviction: a full pool and a newcomer past the eviction age.
+    let a = both(&stranger, &node).await;
+    let b = both(&other.0, &node).await;
+    tokio::time::sleep(limits.eviction_age * 2).await;
+    let c = both(&other.1, &node).await;
+    eventually(|| a.connection.close_reason().is_some() || b.connection.close_reason().is_some())
+        .await;
+    drop((a, b, c));
+    all_back(&node, limits).await;
+    // Withdrawal, with one session live and one waiting to close.
+    hub.set_hold_closing(true);
+    let ended = both(&stranger, &node).await;
+    let kept = end_cleanly(ended).await;
+    eventually(|| hub.closing_entries() == 1).await;
+    let live = both(&other.0, &node).await;
+    node.runtime.listen_collaborators(1, false).await.unwrap();
+    all_back(&node, limits).await;
+    hub.set_hold_closing(false);
+    drop((kept, live));
+    // A cleared runtime, with one session live and one waiting to close.
+    node.listen().await;
+    hub.set_hold_closing(true);
+    let ended = both(&stranger, &node).await;
+    let kept = end_cleanly(ended).await;
+    eventually(|| hub.closing_entries() == 1).await;
+    let live = both(&other.0, &node).await;
+    node.runtime.clear();
+    all_back(&node, limits).await;
+    drop((kept, live));
+}
+
+async fn stranger_endpoint_pair() -> (Endpoint, Endpoint) {
+    (stranger().await, stranger().await)
+}
+
+/// The same promise under a random interleaving of openings and endings from
+/// three endpoints, from a fixed seed: no count ever exceeds its cap, and
+/// everything is given back at the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn slot_counts_stay_inside_their_caps_under_a_seeded_interleaving() {
+    let limits = slot_limits();
+    let node = Node::start(limits).await;
+    node.listen().await;
+    let hub = &node.runtime.collaborators;
+    let strangers = [stranger().await, stranger().await, stranger().await];
+    let mut open: Vec<(usize, Both)> = Vec::new();
+    let mut kept = Vec::new();
+    let mut seed: u64 = 0x5eed_c011_ab0a;
+    let mut next = |bound: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((seed >> 33) as usize) % bound
+    };
+    let check = |hub: &CollaboratorHub| {
+        let (incoming, pending, outgoing) = hub.free_permits();
+        assert!(incoming <= limits.incoming && pending <= limits.pending);
+        assert!(outgoing <= limits.outgoing && hub.free_closing() <= limits.closing);
+        for stranger in &strangers {
+            let (live, closing) = hub.endpoint_counts(&endpoint_of(stranger));
+            assert!(live <= limits.per_endpoint && closing <= limits.per_endpoint);
+        }
+        assert!(hub.closing_entries() <= limits.closing);
+    };
+    for _ in 0..60 {
+        match next(6) {
+            0 | 1 => {
+                let who = next(strangers.len());
+                let (live, _) = hub.endpoint_counts(&endpoint_of(&strangers[who]));
+                if live < limits.per_endpoint && open.len() < limits.incoming {
+                    open.push((who, both(&strangers[who], &node).await));
+                }
+            }
+            2 if !open.is_empty() => {
+                let (_, session) = open.remove(next(open.len()));
+                kept.push(end_cleanly(session).await);
+            }
+            3 if !open.is_empty() => {
+                let (_, session) = open.remove(next(open.len()));
+                session.connection.close(9u32.into(), b"stranger resets");
+            }
+            4 if !open.is_empty() => {
+                let (_, session) = open.remove(next(open.len()));
+                session.store.cancel();
+            }
+            5 => hub.set_hold_closing(next(2) == 0),
+            _ => {}
+        }
+        check(hub);
+        tokio::time::sleep(Duration::from_millis(next(30) as u64)).await;
+        check(hub);
+    }
+    hub.set_hold_closing(false);
+    for (_, session) in open.drain(..) {
+        kept.push(end_cleanly(session).await);
+    }
+    all_back(&node, limits).await;
+    drop(kept);
+    node.runtime.clear();
 }

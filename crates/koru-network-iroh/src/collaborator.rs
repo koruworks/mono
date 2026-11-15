@@ -139,6 +139,13 @@ pub(crate) struct Limits {
     pub(crate) per_endpoint: usize,
     /// Sessions this Store dialed, alive or being dialed.
     pub(crate) outgoing: usize,
+    /// Sessions that have ended (both directions finished, in either pool or
+    /// dialed) and are only waiting, at most [`Self::write`], for the remote
+    /// to acknowledge their end before the connection closes. They hold no
+    /// slot in any pool or in the per-endpoint count; at most this many wait
+    /// at once, and at most [`Self::per_endpoint`] of one remote endpoint's.
+    /// One that finds no room closes at once instead of waiting.
+    pub(crate) closing: usize,
     /// Newcomers that may wait at once for a slot their eviction freed.
     pub(crate) eviction_waiters: usize,
     /// From an incoming connection to its stream and hello.
@@ -181,6 +188,7 @@ impl Default for Limits {
             known: 16,
             per_endpoint: 2,
             outgoing: 16,
+            closing: 16,
             eviction_waiters: 2,
             handshake: Duration::from_secs(10),
             queue: Duration::from_secs(10),
@@ -218,6 +226,12 @@ pub(crate) struct CollaboratorHub {
     pending: Arc<Semaphore>,
     known: Arc<Semaphore>,
     outgoing: Arc<Semaphore>,
+    /// Ended sessions waiting for their end to be acknowledged.
+    closing: Arc<Semaphore>,
+    /// Tests only: hold every ended session before it closes, so a test can
+    /// open more sessions inside the window a slow acknowledgement leaves.
+    #[cfg(test)]
+    hold_closing: watch::Sender<bool>,
     /// Newcomers currently waiting for a slot an eviction freed.
     waiters: std::sync::atomic::AtomicUsize,
     /// Bumped whenever a registration ends or a new owner takes over; a
@@ -234,7 +248,11 @@ pub(crate) struct CollaboratorHub {
 #[derive(Default)]
 pub(crate) struct HubState {
     owner: Option<u64>,
+    /// Incoming sessions of each remote endpoint that still hold a slot.
     per_endpoint: HashMap<EndpointId, usize>,
+    /// Incoming sessions of each remote endpoint that have ended and are
+    /// waiting for their end to be acknowledged (see [`Limits::closing`]).
+    closing_per_endpoint: HashMap<EndpointId, usize>,
     pub(crate) live: HashMap<u64, LiveEntry>,
     next_key: u64,
     /// The endpoints the Store named as known, and the sequence of that set.
@@ -253,6 +271,8 @@ pub(crate) struct LiveEntry {
     known: bool,
     handshaking: bool,
     pub(crate) admitted: bool,
+    /// Ended: it holds no slot, so it is never a victim for eviction.
+    closing: bool,
     since: Instant,
 }
 
@@ -265,6 +285,9 @@ impl CollaboratorHub {
             pending: Arc::new(Semaphore::new(limits.pending)),
             known: Arc::new(Semaphore::new(limits.known)),
             outgoing: Arc::new(Semaphore::new(limits.outgoing)),
+            closing: Arc::new(Semaphore::new(limits.closing)),
+            #[cfg(test)]
+            hold_closing: watch::channel(false).0,
             waiters: std::sync::atomic::AtomicUsize::new(0),
             epoch: watch::channel(0).0,
             relays_off: std::sync::atomic::AtomicBool::new(false),
@@ -423,6 +446,57 @@ impl CollaboratorHub {
         self.known.available_permits()
     }
 
+    /// Free closing places, for tests.
+    #[cfg(test)]
+    pub(crate) fn free_closing(&self) -> usize {
+        self.closing.available_permits()
+    }
+
+    /// One remote endpoint's sessions: holding a slot, and ended and waiting
+    /// for their end to be acknowledged. For tests.
+    #[cfg(test)]
+    pub(crate) fn endpoint_counts(&self, remote: &ReplicationEndpointId) -> (usize, usize) {
+        let remote = EndpointId::from_bytes(remote.as_bytes()).expect("a valid endpoint id");
+        let state = self.state();
+        (
+            state.per_endpoint.get(&remote).copied().unwrap_or(0),
+            state
+                .closing_per_endpoint
+                .get(&remote)
+                .copied()
+                .unwrap_or(0),
+        )
+    }
+
+    /// Every remote endpoint's counts are back to nothing, for tests.
+    #[cfg(test)]
+    pub(crate) fn endpoint_counts_empty(&self) -> bool {
+        let state = self.state();
+        state.per_endpoint.is_empty() && state.closing_per_endpoint.is_empty()
+    }
+
+    /// Ended sessions still waiting to close, for tests.
+    #[cfg(test)]
+    pub(crate) fn closing_entries(&self) -> usize {
+        self.state()
+            .live
+            .values()
+            .filter(|entry| entry.closing)
+            .count()
+    }
+
+    /// Tests only: hold ended sessions open (`true`) or let them close.
+    #[cfg(test)]
+    pub(crate) fn set_hold_closing(&self, hold: bool) {
+        self.hold_closing.send_replace(hold);
+    }
+
+    #[cfg(test)]
+    async fn held_closing(&self) {
+        let mut hold = self.hold_closing.subscribe();
+        let _ = hold.wait_for(|hold| !*hold).await;
+    }
+
     /// Put an endpoint in back-off: refused for the back-off period (a known
     /// one from the known pool too; it never falls into the stranger pool),
     /// and its sessions the Store has not admitted end now. Admitted sessions
@@ -489,6 +563,7 @@ impl CollaboratorHub {
                     entry.incoming
                         && !entry.known
                         && !entry.admitted
+                        && !entry.closing
                         && (!handshaking || entry.handshaking)
                         && now.duration_since(entry.since) >= self.limits.eviction_age
                 })
@@ -563,6 +638,8 @@ impl CollaboratorHub {
                     remote: Some(remote),
                     permit: None,
                     pending: None,
+                    closing: None,
+                    released: false,
                 },
             )
         };
@@ -610,6 +687,8 @@ impl CollaboratorHub {
             remote: None,
             permit: Some(permit),
             pending: None,
+            closing: None,
+            released: false,
         })
     }
 }
@@ -640,6 +719,7 @@ fn insert(
             known,
             handshaking: incoming,
             admitted: !incoming,
+            closing: false,
             since: Instant::now(),
         },
     );
@@ -654,14 +734,30 @@ fn drain(state: &mut HubState) -> Vec<iroh::endpoint::Connection> {
         .collect()
 }
 
-/// One connection's place in the pool. Dropping it — the session's task
-/// ending, however it ends — gives every slot back.
+/// One connection's place in the pool. [`Live::release`] gives its slots
+/// back as soon as the session has ended; dropping it — the session's task
+/// ending, however it ends — gives back whatever it still holds, exactly
+/// once.
 struct Live {
     hub: Arc<CollaboratorHub>,
     key: Option<u64>,
     remote: Option<EndpointId>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     pending: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// The closing place it took on release, if there was room.
+    closing: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// Its pool slot and its share of the per-endpoint count are given back.
+    released: bool,
+}
+
+/// One fewer for `remote` in `counts`, never below zero.
+fn decrement(counts: &mut HashMap<EndpointId, usize>, remote: EndpointId) {
+    match counts.get_mut(&remote) {
+        Some(count) if *count > 1 => *count -= 1,
+        _ => {
+            counts.remove(&remote);
+        }
+    }
 }
 
 impl Live {
@@ -682,6 +778,47 @@ impl Live {
         }
     }
 
+    /// Both directions of the session have ended: nothing can travel on it
+    /// any more, and all that is left is to wait for the remote to
+    /// acknowledge the end before closing the connection. Give back its pool
+    /// slot and its share of the per-endpoint count now, not when that wait
+    /// is over, and take a closing place instead. Answers whether one was
+    /// free: if not, the caller closes at once. Exactly once; later calls
+    /// change nothing.
+    fn release(&mut self) -> bool {
+        if self.released {
+            return self.closing.is_some();
+        }
+        self.released = true;
+        let mut state = self.hub.state();
+        if let Some(remote) = self.remote {
+            decrement(&mut state.per_endpoint, remote);
+        }
+        if let Some(key) = self.key
+            && let Some(entry) = state.live.get_mut(&key)
+        {
+            entry.closing = true;
+        }
+        let room = self.remote.is_none_or(|remote| {
+            state
+                .closing_per_endpoint
+                .get(&remote)
+                .copied()
+                .unwrap_or(0)
+                < self.hub.limits.per_endpoint
+        });
+        if room && let Ok(permit) = Arc::clone(&self.hub.closing).try_acquire_owned() {
+            if let Some(remote) = self.remote {
+                *state.closing_per_endpoint.entry(remote).or_default() += 1;
+            }
+            self.closing = Some(permit);
+        }
+        drop(state);
+        self.permit = None;
+        self.pending = None;
+        self.closing.is_some()
+    }
+
     /// Reset at the admission deadline after the Store took it, or broke the
     /// protocol: the endpoint backs off, a known one included (H5: a wrongly
     /// named or removed member cannot hold known slots in admission cycles).
@@ -699,13 +836,14 @@ impl Drop for Live {
             state.live.remove(&key);
         }
         if let Some(remote) = self.remote {
-            match state.per_endpoint.get_mut(&remote) {
-                Some(count) if *count > 1 => *count -= 1,
-                _ => {
-                    state.per_endpoint.remove(&remote);
-                }
+            if !self.released {
+                decrement(&mut state.per_endpoint, remote);
+            }
+            if self.closing.is_some() {
+                decrement(&mut state.closing_per_endpoint, remote);
             }
         }
+        // The permits (pool, handshake, closing) go back as the fields drop.
     }
 }
 
@@ -797,7 +935,7 @@ pub(crate) async fn serve_incoming(
         connection.close(2u32.into(), b"gateway bridge saturated");
         return;
     }
-    run_session(&connection, send, recv, pump, limits, Some(&live)).await;
+    run_session(&connection, send, recv, pump, limits, &mut live, true).await;
     drop(live);
 }
 
@@ -837,7 +975,8 @@ pub(crate) async fn open(
         connection.close(0u32.into(), b"collaborator open abandoned");
         return;
     }
-    run_session(&connection, send, recv, pump, limits, None).await;
+    let mut live = live;
+    run_session(&connection, send, recv, pump, limits, &mut live, false).await;
     drop(live);
 }
 
@@ -1037,13 +1176,20 @@ const ADMITTED: u8 = 2;
 /// Carry one session until it ends, then close its connection. Every
 /// direction, the stream watch, the admission clock and the connection's own
 /// end are raced in this one task, so nothing it started outlives it.
+///
+/// A session that ends cleanly (the remote finished and the local side
+/// finished) gives its slots back at that moment ([`Live::release`]), then
+/// waits, bounded, for the remote to acknowledge its end before closing, so
+/// the close cannot drop the last frames; one that is cut off closes at once
+/// and gives its slots back as its task ends.
 async fn run_session(
     connection: &iroh::endpoint::Connection,
     mut send: iroh::endpoint::SendStream,
     mut recv: iroh::endpoint::RecvStream,
     pump: TransportSession,
     limits: Limits,
-    incoming: Option<&Live>,
+    live: &mut Live,
+    incoming: bool,
 ) {
     let control = pump.control();
     let TransportSession {
@@ -1055,75 +1201,95 @@ async fn run_session(
     // bound, no fault of the remote's if not), then admitted (within the
     // admission deadline, counted from the taking). A session this side
     // dialed needs neither.
-    let (marks, mut marks_rx) = watch::channel(if incoming.is_some() {
-        UNTAKEN
-    } else {
-        ADMITTED
-    });
+    let (marks, mut marks_rx) = watch::channel(if incoming { UNTAKEN } else { ADMITTED });
     let mut phase = *marks_rx.borrow();
-    let deadline = tokio::time::sleep(limits.queue);
-    let receive = receive_loop(&mut recv, to_local, control.clone(), limits);
-    let transmit = send_loop(&mut send, from_local, limits, marks);
-    tokio::pin!(receive, transmit, deadline);
-    let mut received = false;
-    let mut transmitted = false;
     let mut violation = false;
-    let reason: &'static [u8] = loop {
-        tokio::select! {
-            ended = &mut receive, if !received => match ended {
-                Ended::Clean => received = true,
-                Ended::Cut(reason) => break reason,
-                Ended::Violation(reason) => {
-                    violation = true;
-                    break reason;
-                }
-            },
-            ended = &mut transmit, if !transmitted => match ended {
-                Ended::Clean => transmitted = true,
-                Ended::Cut(reason) | Ended::Violation(reason) => break reason,
-            },
-            changed = marks_rx.changed(), if phase != ADMITTED => {
-                let mark = *marks_rx.borrow();
-                if changed.is_ok() && mark > phase {
-                    if mark == TAKEN {
-                        deadline
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + limits.admission);
+    // The pumps borrow the stream halves; they end with this block.
+    let ended: std::result::Result<(), &'static [u8]> = {
+        let deadline = tokio::time::sleep(limits.queue);
+        let receive = receive_loop(&mut recv, to_local, control.clone(), limits);
+        let transmit = send_loop(&mut send, from_local, limits, marks);
+        tokio::pin!(receive, transmit, deadline);
+        let mut received = false;
+        let mut transmitted = false;
+        loop {
+            tokio::select! {
+                ended = &mut receive, if !received => match ended {
+                    Ended::Clean => received = true,
+                    Ended::Cut(reason) => break Err(reason),
+                    Ended::Violation(reason) => {
+                        violation = true;
+                        break Err(reason);
                     }
-                    phase = mark;
-                    if mark == ADMITTED
-                        && let Some(live) = incoming
-                    {
-                        live.admitted();
+                },
+                ended = &mut transmit, if !transmitted => match ended {
+                    Ended::Clean => transmitted = true,
+                    Ended::Cut(reason) | Ended::Violation(reason) => break Err(reason),
+                },
+                changed = marks_rx.changed(), if phase != ADMITTED => {
+                    let mark = *marks_rx.borrow();
+                    if changed.is_ok() && mark > phase {
+                        if mark == TAKEN {
+                            deadline
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + limits.admission);
+                        }
+                        phase = mark;
+                        if mark == ADMITTED && incoming {
+                            live.admitted();
+                        }
                     }
                 }
-            }
-            () = &mut deadline, if phase != ADMITTED => {
-                if phase == UNTAKEN {
-                    break b"collaborator session not taken";
-                }
-                violation = true;
-                break b"collaborator session not admitted";
-            }
-            extra = extra_stream(connection) => {
-                if extra {
+                () = &mut deadline, if phase != ADMITTED => {
+                    if phase == UNTAKEN {
+                        break Err(b"collaborator session not taken");
+                    }
                     violation = true;
-                    break b"unexpected collaborator stream";
+                    break Err(b"collaborator session not admitted");
                 }
-                break b"collaborator connection lost";
+                extra = extra_stream(connection) => {
+                    if extra {
+                        violation = true;
+                        break Err(b"unexpected collaborator stream");
+                    }
+                    break Err(b"collaborator connection lost");
+                }
             }
-        }
-        if received && transmitted {
-            connection.close(0u32.into(), b"collaborator session ended");
-            return;
+            if received && transmitted {
+                break Ok(());
+            }
         }
     };
-    control.reset(1);
-    // Closed with its own reason first; the back-off then ends the endpoint's
-    // other unadmitted sessions.
-    connection.close(0u32.into(), reason);
-    if violation && let Some(live) = incoming {
-        live.misbehaved();
+    match ended {
+        Ok(()) => {
+            // Both directions have ended: nothing can travel any more.
+            let linger = live.release();
+            if linger {
+                // Tests stand a slow acknowledgement in for here.
+                #[cfg(test)]
+                tokio::select! {
+                    () = live.hub.held_closing() => {}
+                    _ = connection.closed() => {}
+                }
+                // The FIN is queued; wait (bounded) until the remote has
+                // everything, or the close below could drop it. Withdrawal or
+                // a cleared runtime closes the connection and ends this wait.
+                tokio::select! {
+                    _ = tokio::time::timeout(limits.write, send.stopped()) => {}
+                    _ = connection.closed() => {}
+                }
+            }
+            connection.close(0u32.into(), b"collaborator session ended");
+        }
+        Err(reason) => {
+            control.reset(1);
+            // Closed with its own reason first; the back-off then ends the
+            // endpoint's other unadmitted sessions.
+            connection.close(0u32.into(), reason);
+            if violation && incoming {
+                live.misbehaved();
+            }
+        }
     }
 }
 
@@ -1256,16 +1422,14 @@ async fn send_loop(
                     let _ = send.reset(1u32.into());
                     return Ended::Cut(b"collaborator frame truncated");
                 }
+                // `finish` queues the FIN. The local side has finished: this
+                // direction carries nothing more. Waiting for the remote to
+                // acknowledge it is the session's closing, after its slots
+                // are given back ([`run_session`]).
                 if send.finish().is_err() {
                     return Ended::Cut(b"collaborator stream failed");
                 }
-                // `finish` queues the FIN; wait (bounded) until the remote has
-                // everything, or the close that follows could drop it.
-                return match tokio::time::timeout(limits.write, send.stopped()).await {
-                    Ok(Ok(None)) => Ended::Clean,
-                    Ok(_) => Ended::Cut(b"collaborator stream stopped"),
-                    Err(_) => Ended::Cut(b"collaborator write stalled"),
-                };
+                return Ended::Clean;
             }
             Err(EdgeError::Reset(code)) => {
                 let _ = send.reset(u32::try_from(code).unwrap_or(u32::MAX).into());
