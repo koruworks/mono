@@ -381,23 +381,13 @@ async fn join(a: &LiveNode, b: &LiveNode, role: MemberRole) {
             operation,
             AcceptWorkspaceJoin::Start {
                 expected_profile: bf.profile,
-                code: code.clone(),
+                code,
                 consent,
                 confirmed_member: member,
             },
         )
         .await
         .unwrap();
-    // The Join is the precondition here, not the subject. A Join still stops
-    // at admission now and then (about one in twenty-five): Start opens three
-    // connections to the Owner within a few tens of milliseconds (the
-    // explicit preview, the preview Accept repeats, the claim), and the
-    // Owner's Agent refuses the third with "collaborator endpoint limit"
-    // while the two finished previews still hold the endpoint's two slots
-    // during their teardown. That is reported, not fixed here; such a Join
-    // is resumed with its exact retained Request, as a person would, and
-    // said so on stderr.
-    let mut resumes = 0;
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             match joins.status(bf.profile, operation).await.unwrap().state {
@@ -407,22 +397,6 @@ async fn join(a: &LiveNode, b: &LiveNode, role: MemberRole) {
                 WorkspaceJoinState::Complete { workspace } => {
                     assert_eq!(workspace, a.fixture.workspace);
                     break;
-                }
-                retry @ WorkspaceJoinState::RetryLocal { .. } if resumes < 3 => {
-                    resumes += 1;
-                    eprintln!("Join resumed after {retry:?}");
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                    joins
-                        .accept(
-                            bf.profile,
-                            operation,
-                            AcceptWorkspaceJoin::Resume {
-                                expected_profile: bf.profile,
-                                code: code.clone(),
-                            },
-                        )
-                        .await
-                        .unwrap();
                 }
                 other => panic!("Join stopped before publication: {other:?}"),
             }
@@ -1084,9 +1058,13 @@ async fn join_without_resume(
 /// exchanges must end cleanly at the joiner, which reads to the end of the
 /// Owner's stream after its own finish.
 ///
-/// Known to fail intermittently until the Owner's Agent stops counting
-/// finished sessions against the per-endpoint cap of two: see the note in
-/// [`join`].
+/// Start opens three connections to the Owner within a few tens of
+/// milliseconds (the explicit preview, the preview Accept repeats, the
+/// claim). This failed about once in twenty-five Joins while the Owner's
+/// Agent still counted the two finished previews against the per-endpoint
+/// cap of two during their teardown; an ended session now trades its slot
+/// for a closing place at once (`koru-network-iroh` `collaborator.rs`,
+/// `Live::release_early`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable native Join census: twenty sequential Joins"]
 async fn twenty_sequential_joins_complete_without_a_resume() {
