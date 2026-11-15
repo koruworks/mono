@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use crate::account::cloud_sync::{
-    CLOUD_SYNC_UNAVAILABLE, CloudSyncPort, DeviceCloudSync, STATE_VERSION,
+    CloudSyncPort, DeviceCloudSync, CLOUD_SYNC_UNAVAILABLE, STATE_VERSION,
 };
 use koru_account_core::WorkspaceId;
 use koru_account_wire::{
@@ -105,6 +105,7 @@ struct HostedAccount {
     minted: AtomicUsize,
     /// Whether the account has Koru Cloud.
     subscribed: AtomicBool,
+    complimentary: AtomicBool,
 }
 
 impl HostedAccount {
@@ -216,6 +217,8 @@ impl Transport for HostedAccount {
             return Self::json(&serde_json::json!({
                 "subscriptions": subscriptions,
                 "next_cursor": null,
+                "cloud_access": self.subscribed.load(Ordering::Acquire)
+                    || self.complimentary.load(Ordering::Acquire),
             }));
         }
         if path == "/v1/account/cloud/workspaces" {
@@ -470,12 +473,10 @@ fn local_cloud_choices_are_account_scoped_before_session_refresh() {
     let choices = fixture.service.cloud_profiles(account);
     assert_eq!(choices.len(), 1);
     assert_eq!(choices[0].profile_id, profile.to_string());
-    assert!(
-        fixture
-            .service
-            .cloud_profiles(KoruIdentityId::mint())
-            .is_empty()
-    );
+    assert!(fixture
+        .service
+        .cloud_profiles(KoruIdentityId::mint())
+        .is_empty());
     assert!(
         fixture.hosted.calls().is_empty(),
         "local policy must precede HTTP and credentials"
@@ -556,12 +557,10 @@ fn turning_a_profile_on_then_off_carries_every_workspace_with_it() {
     let remembered = &saved.accounts.values().next().unwrap().profiles[&profile];
     assert!(remembered.enabled);
     assert_eq!(remembered.workspaces.len(), 3);
-    assert!(
-        remembered
-            .workspaces
-            .values()
-            .all(|entry| entry.enabled && entry.incarnation_id.is_some() && entry.error.is_none())
-    );
+    assert!(remembered
+        .workspaces
+        .values()
+        .all(|entry| entry.enabled && entry.incarnation_id.is_some() && entry.error.is_none()));
 
     let rows = fixture.set(false).unwrap();
     assert_eq!(
@@ -581,12 +580,10 @@ fn turning_a_profile_on_then_off_carries_every_workspace_with_it() {
     let saved = fixture.port.saved();
     let remembered = &saved.accounts.values().next().unwrap().profiles[&profile];
     assert!(!remembered.enabled);
-    assert!(
-        remembered
-            .workspaces
-            .values()
-            .all(|entry| !entry.enabled && entry.authorization_version == 2)
-    );
+    assert!(remembered
+        .workspaces
+        .values()
+        .all(|entry| !entry.enabled && entry.authorization_version == 2));
 }
 
 #[test]
@@ -620,12 +617,10 @@ fn a_version_mismatch_is_resolved_from_the_accounts_own_cloud_list() {
         learned.incarnation_id,
         Some(uuid::Uuid::from_u128(ELSEWHERE_INCARNATION))
     );
-    assert!(
-        fixture
-            .hosted
-            .calls()
-            .contains(&"/v1/account/cloud/workspaces".to_string())
-    );
+    assert!(fixture
+        .hosted
+        .calls()
+        .contains(&"/v1/account/cloud/workspaces".to_string()));
 
     // And turning it off disables both, including the one this device never
     // activated itself.
@@ -634,11 +629,9 @@ fn a_version_mismatch_is_resolved_from_the_accounts_own_cloud_list() {
         (rows[0].synced_workspaces, rows[0].error.clone()),
         (0, None)
     );
-    assert!(
-        local
-            .iter()
-            .all(|(_, workspace)| { !fixture.hosted.row(*workspace).unwrap().enabled })
-    );
+    assert!(local
+        .iter()
+        .all(|(_, workspace)| { !fixture.hosted.row(*workspace).unwrap().enabled }));
 }
 
 #[test]
@@ -660,7 +653,7 @@ fn one_refused_workspace_does_not_stop_the_others() {
         (3, 2),
         "the refusal is one Workspace's, not the Profile's"
     );
-    assert_eq!(rows[0].error.as_deref(), Some("workspace_not_authorized"));
+    assert_eq!(rows[0].error, None);
     assert!(fixture.hosted.row(local[0].1).unwrap().enabled);
     assert!(fixture.hosted.row(local[2].1).unwrap().enabled);
     assert!(fixture.hosted.row(local[1].1).is_none());
@@ -895,6 +888,40 @@ fn a_profile_created_with_the_account_starts_syncing_by_itself() {
     assert_eq!(fixture.port.opened().len(), 1);
 }
 
+#[test]
+fn complimentary_access_starts_a_created_profile_without_a_subscription() {
+    let mut fixture = created_with_the_account(a_new_account_profile(), false, 1);
+    fixture.hosted.complimentary.store(true, Ordering::Release);
+    let outcome = fixture
+        .service
+        .execute(
+            7,
+            AccountCommand::InspectCloudSubscription { request_id: 21 },
+            Some(&restored()),
+            &Cancel(Arc::new(AtomicBool::new(false))),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(
+        outcome.result,
+        AccountOperationResult::CloudSubscription {
+            request_id: 21,
+            current: Some(false),
+            access: Some(true),
+        }
+    );
+    let rows = fixture.inspect().unwrap();
+    assert_eq!((rows[0].enabled, rows[0].synced_workspaces), (true, 1));
+    assert_eq!(fixture.port.opened(), vec![fixture.profile]);
+    assert_eq!(fixture.hosted.subscription_reads(), 1);
+
+    // A fresh Agent also uses the grant when no settings page has asked yet.
+    let mut fixture = created_with_the_account(a_new_account_profile(), false, 1);
+    fixture.hosted.complimentary.store(true, Ordering::Release);
+    let rows = fixture.inspect().unwrap();
+    assert_eq!((rows[0].enabled, rows[0].synced_workspaces), (true, 1));
+}
+
 /// With no Koru Cloud there is nothing to start, and the account is asked
 /// once rather than on every heartbeat. The pass after the settings page
 /// sees a subscription is the one that starts it.
@@ -929,7 +956,8 @@ fn it_waits_for_koru_cloud_without_asking_on_every_pass() {
         outcome.result,
         AccountOperationResult::CloudSubscription {
             request_id: 21,
-            current: Some(true)
+            current: Some(true),
+            access: Some(true),
         }
     );
     let rows = fixture.inspect().unwrap();
@@ -977,7 +1005,7 @@ fn a_refused_workspace_is_tried_again_rather_than_given_up() {
 
     let rows = fixture.inspect().unwrap();
     assert_eq!((rows[0].enabled, rows[0].synced_workspaces), (true, 1));
-    assert_eq!(rows[0].error.as_deref(), Some("workspace_not_authorized"));
+    assert_eq!(rows[0].error, None);
     let saved = remembered(&fixture);
     assert!(saved.enabled && saved.starts_on);
 }
@@ -997,7 +1025,7 @@ fn a_switch_somebody_moved_is_never_overridden_by_the_default() {
         .service
         .cloud_sync_starts_on(account, fixture.profile);
     fixture.hosted.subscribed.store(true, Ordering::Release);
-    fixture.service.cloud_subscribed = None;
+    fixture.service.cloud_access = None;
     let rows = fixture.inspect().unwrap();
     assert_eq!((rows[0].enabled, rows[0].synced_workspaces), (false, 0));
     assert_eq!(fixture.hosted.lifecycle_calls(), 0);

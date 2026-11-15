@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use koru_store_core::errors::Result;
-use koru_store_core::ids::WorkspaceId;
+use koru_store_core::ids::{DocumentId, WorkspaceId};
 use koru_store_core::model::BlobHash;
 use koru_store_core::ports::LegacyPromotion;
 use koru_store_core::service::Backend;
@@ -203,7 +203,8 @@ impl SqliteBackend {
         Ok(connection)
     }
 
-    fn prepare_existing_reader(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
+    /// No create, configuration, migration, or implicit Store cache mutation.
+    fn prepare_existing_inspection(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
         SqliteWorkspace::prepare_manifest_inspection(self.prepare_existing_connection(id, false)?)
     }
 }
@@ -325,7 +326,7 @@ impl Backend for SqliteBackend {
             }
             Ok(true) => {}
         }
-        self.prepare_existing_reader(id)
+        self.prepare_existing_inspection(id)
             .and_then(|repo| repo.inspect_retention(id))
             .unwrap_or_else(WorkspaceRetentionInspection::Unavailable)
     }
@@ -342,13 +343,25 @@ impl Backend for SqliteBackend {
         id: WorkspaceId,
     ) -> Box<dyn FnOnce() -> koru_store_core::service::WorkspaceManifestInspection + Send> {
         use koru_store_core::service::WorkspaceManifestInspection;
-        let prepared = self.prepare_existing_reader(id);
+        let prepared = self.prepare_existing_inspection(id);
         Box::new(move || {
             let span =
                 koru_store_core::stats::Span::start(koru_store_core::stats::names::AUTHORITY_READ);
             let inspected = prepared.and_then(|repo| repo.inspect_prepared_manifest(id));
             span.stop();
             inspected.unwrap_or_else(WorkspaceManifestInspection::Unavailable)
+        })
+    }
+
+    fn prepare_document_inspection(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        budget: koru_store_core::service::DocumentInspectionBudget,
+    ) -> koru_store_core::service::DocumentInspection {
+        let prepared = self.prepare_existing_inspection(workspace);
+        Box::new(move || {
+            prepared.and_then(|repo| repo.inspect_prepared_document(workspace, document, budget))
         })
     }
 
