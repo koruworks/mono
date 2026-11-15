@@ -6114,3 +6114,300 @@ async fn live_a_document_past_the_bounds_says_it_is_not_syncing_and_stops_resend
     b.stop().await;
     a.stop().await;
 }
+
+/// The same transfer delivered on two sessions at once (a candidate beside
+/// the session in use) commits once; and an answer lost between the commit
+/// and Accepted (the sender never reads it) is resent and acknowledged as
+/// held: nothing lost, nothing duplicated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_content_on_two_sessions_or_after_a_lost_answer_commits_once() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    *a.hooks().grace.lock().unwrap() = Some(Duration::from_secs(30));
+    let (mut first, reply) = review_honest_by_hand(&a, &a, &b, 105).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut first).await;
+    let (mut second, reply) = review_honest_by_hand(&a, &a, &b, 106).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let accepted = a.hooks().content_accepted.load(Ordering::SeqCst);
+    let (bytes, source) = honest_edit(&a, document, "on two sessions");
+    let (transfer, frames) =
+        content_transfer(&a, document, cut, source.clone(), vec![bytes.clone()]);
+    let (transfer2, frames2) =
+        content_transfer(&a, document, cut, source.clone(), vec![bytes.clone()]);
+    let (one, two) = tokio::join!(
+        transfer_answer(&mut first, frames, transfer),
+        transfer_answer(&mut second, frames2, transfer2)
+    );
+    let committed = a.hooks().content_accepted.load(Ordering::SeqCst) - accepted;
+    eprintln!(
+        "Live content: on two sessions answered {} and {}; committed {committed}",
+        describe(&one),
+        describe(&two)
+    );
+    assert_eq!(
+        committed, 1,
+        "the same transfer on two sessions committed {committed} times"
+    );
+    // The answer lost: sent, never read; then sent again on a live session.
+    let session = if a.held().len() == 1 && one.is_some() {
+        &mut first
+    } else {
+        &mut second
+    };
+    let (lost, lost_source) = honest_edit(&a, document, "its answer lost");
+    let (transfer, frames) =
+        content_transfer(&a, document, cut, lost_source.clone(), vec![lost.clone()]);
+    for frame in frames {
+        session.send_frame(&frame.encode().unwrap()).await.unwrap();
+    }
+    eventually_within(
+        Duration::from_secs(15),
+        || {
+            document_of(&a, workspace, document)
+                .0
+                .includes_vv(&lost_source)
+        },
+        "the transfer whose answer was lost never committed",
+    )
+    .await;
+    let after_first = a.hooks().content_accepted.load(Ordering::SeqCst);
+    let (_, frames) = content_transfer(&a, document, cut, lost_source.clone(), vec![lost]);
+    let again = transfer_answer(session, frames, transfer).await;
+    assert!(
+        matches!(again, Some(Frame::Accepted { .. }) | None) || refused_for(&again).is_none(),
+        "{}",
+        describe(&again)
+    );
+    assert_eq!(
+        a.hooks().content_accepted.load(Ordering::SeqCst),
+        after_first,
+        "the resent transfer committed again"
+    );
+    drop(first);
+    drop(second);
+    b.stop().await;
+    a.stop().await;
+}
+
+/// Three members, the Owner between them (each member holds a session with
+/// the Owner only): one member's edit reaches the other through the Owner,
+/// who forwards it, and all three converge to the same document. Counted:
+/// two transfers cross for one edit (member to Owner, Owner to the other
+/// member) and none comes back, edit after edit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live content gate"]
+async fn live_three_members_converge_with_forwarding_and_no_loop() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let c = LiveNode::create(root_c.path(), 83).await;
+    join(&a, &c, MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    for member in [&b, &c] {
+        member
+            .host
+            .start_live(workspace, a.profile(), a.address().await)
+            .unwrap();
+    }
+    wait_held(&a, 2).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let sent = |node: &LiveNode| node.hooks().content_sent.load(Ordering::SeqCst);
+    let mut per_edit = Vec::new();
+    for round in 0..3 {
+        let before = (sent(&a), sent(&b), sent(&c));
+        let typed = type_on(&b, workspace, document, &format!("from b, round {round}"));
+        eventually_within(
+            Duration::from_secs(15),
+            || document_of(&c, workspace, document).0.includes_vv(&typed),
+            "the edit never reached the third member",
+        )
+        .await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        per_edit.push((
+            sent(&a) - before.0,
+            sent(&b) - before.1,
+            sent(&c) - before.2,
+        ));
+    }
+    let (_, text_a) = document_of(&a, workspace, document);
+    let (_, text_b) = document_of(&b, workspace, document);
+    let (_, text_c) = document_of(&c, workspace, document);
+    eprintln!(
+        "Live content: per edit, transfers sent by the Owner, the author and the third member: {per_edit:?}"
+    );
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(text_a, text_b);
+    assert_eq!(text_a, text_c);
+    for counts in per_edit {
+        assert_eq!(counts, (1, 1, 0), "one edit among three crossed {counts:?}");
+    }
+}
+
+/// A member's rename does not make open documents rejoin; a role change
+/// does, and the Store's answer after it carries the new standing: a
+/// promoted Viewer may write, a demoted Editor may not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_rename_leaves_open_documents_and_a_role_change_rejoins_them_with_the_new_standing()
+{
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let may_write = |node: &LiveNode| {
+        node.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .local_sharing(workspace)
+            .ok()
+            .flatten()
+            .is_some_and(|sharing| sharing.may_write)
+    };
+    let mut room_b = subscribe(&b, workspace, document);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!may_write(&b), "a Viewer may write");
+    let rejoin = |message: &Option<loro_protocol::protocol::ProtocolMessage>| {
+        matches!(
+            message,
+            Some(loro_protocol::protocol::ProtocolMessage::RoomError {
+                code: loro_protocol::protocol::RoomErrorCode::RejoinSuggested,
+                ..
+            })
+        )
+    };
+    // A rename: no rejoin.
+    let renamed = rename(&a, workspace, "Owner renamed").await;
+    eventually_within(
+        Duration::from_secs(15),
+        || ids_of(&b, workspace).contains(&renamed),
+        "the rename never reached the member",
+    )
+    .await;
+    let mut told = false;
+    while let Some(message) = room_frame(&mut room_b, Duration::from_secs(3)).await {
+        told |= rejoin(&Some(message));
+    }
+    assert!(!told, "a rename made an open document rejoin");
+    // A promotion: rejoin, and the Store now says the member may write.
+    set_role(&a, b.profile(), Role::Editor).await;
+    let mut told = false;
+    while let Some(message) = room_frame(&mut room_b, Duration::from_secs(15)).await {
+        if rejoin(&Some(message)) {
+            told = true;
+            break;
+        }
+    }
+    assert!(told, "a promotion did not make the open document rejoin");
+    eventually_within(
+        Duration::from_secs(10),
+        || may_write(&b),
+        "the promoted member may still not write",
+    )
+    .await;
+    // A demotion: rejoin, and the Store says it may not.
+    let mut room_b = subscribe(&b, workspace, document);
+    set_role(&a, b.profile(), Role::Viewer).await;
+    let mut told = false;
+    while let Some(message) = room_frame(&mut room_b, Duration::from_secs(15)).await {
+        if rejoin(&Some(message)) {
+            told = true;
+            break;
+        }
+    }
+    assert!(told, "a demotion did not make the open document rejoin");
+    eventually_within(
+        Duration::from_secs(10),
+        || !may_write(&b),
+        "the demoted member may still write",
+    )
+    .await;
+    b.stop().await;
+    a.stop().await;
+}
+
+/// Measurement: the longest any other user of the receiver's Store lock
+/// waits (a thread asking for it every 2 ms) while each case crosses, and
+/// how long each takes to land: a keystroke in a small document, a 1 MB paste
+/// of a thousand paragraphs, a 500,000-character paragraph, a keystroke
+/// after it, and a 1 MB paste of one paragraph. The judge and commit times
+/// are printed by the content path itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review measurement: content"]
+async fn review_measure_the_store_lock_while_edits_cross() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let cases: [(&str, usize, usize); 5] = [
+        ("a keystroke, small document", 1, 1),
+        ("a 1 MB paste of 1,000 paragraphs", 1_000, 1_024),
+        ("a 500,000-character paragraph", 1, 500_000),
+        ("a keystroke after it", 1, 1),
+        ("a 1 MB paste of one paragraph", 1, 1 << 20),
+    ];
+    let mut lines = Vec::new();
+    for (what, paragraphs, length) in cases {
+        let probing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let probe = {
+            let state = b.fixture.state.clone();
+            let probing = probing.clone();
+            std::thread::spawn(move || {
+                let mut longest = Duration::ZERO;
+                while probing.load(Ordering::SeqCst) {
+                    let asked = std::time::Instant::now();
+                    drop(state.store.lock().unwrap());
+                    longest = longest.max(asked.elapsed());
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                longest
+            })
+        };
+        let started = Instant::now();
+        eprintln!("MEASURE case: {what}");
+        let typed = paste_on(&a, workspace, document, paragraphs, length);
+        let committed = started.elapsed();
+        let arrived = tokio::time::timeout(Duration::from_secs(120), async {
+            while !document_of(&b, workspace, document).0.includes_vv(&typed) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .is_ok();
+        let landed = started.elapsed();
+        probing.store(false, Ordering::SeqCst);
+        let waited = probe.join().unwrap();
+        lines.push(format!(
+            "{what}: committed locally in {committed:?}, landed {arrived} after {landed:?}; the receiver's lock longest wait {waited:?}"
+        ));
+    }
+    for line in &lines {
+        eprintln!("MEASURE {line}");
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    b.stop().await;
+    a.stop().await;
+}
