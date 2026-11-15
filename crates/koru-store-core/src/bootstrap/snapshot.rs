@@ -536,20 +536,58 @@ pub(crate) fn admit_received_updates(
     trusted: LoroDoc,
     frames: Vec<Vec<u8>>,
 ) -> Result<AdmittedUpdates> {
-    on_gate_thread(move || received_updates(trusted, &frames, &LIMITS)).map_err(sender_refusal)
+    on_gate_thread(move || received_updates(trusted, &frames, &LIMITS, &CHANGE_LIMITS))
+        .map_err(update_refusal)
+}
+
+/// What one received edit may add, whatever the document already holds:
+/// the bounds of a change, not of a document (a document past the Join's
+/// whole-document bounds keeps taking edits). A whole-snapshot frame is a
+/// whole document and keeps the Join's bounds. Two million operations is a
+/// 2 MB paste in one edit, measured by the gate at 0.02 s as one insert;
+/// 10,000 changes and 1,024 new editing replicas are far past one person's
+/// edit between two sends (a keystroke is one change, one replica) and a
+/// tenth of the Join's bounds, where the gate measured under 0.3 s and 3.1 s.
+pub(crate) struct ChangeLimits {
+    pub ops: u64,
+    pub changes: usize,
+    pub peers: usize,
+}
+pub(crate) const CHANGE_LIMITS: ChangeLimits = ChangeLimits {
+    ops: 2_000_000,
+    changes: 10_000,
+    peers: 1_024,
+};
+
+/// A change past these bounds is one an honest device can send (a very
+/// large paste): `CrdtRejected`, a refusal. Anything else the gate refuses
+/// (bytes that do not parse, a crafted header, nesting no Koru document
+/// has, a Loro panic) no honest device sends: `CorruptState`, which ends
+/// the session.
+fn update_refusal(refusal: Refusal) -> Error {
+    let error = refusal.into_error();
+    match error.message() {
+        TOO_MANY_PEERS | TOO_MANY_CHANGES | TOO_MANY_OPS | TOO_LARGE => {
+            Error::new(Code::CrdtRejected, error.message())
+        }
+        _ if error.code() == Code::VersionUnavailable => error,
+        message => Error::new(Code::CorruptState, message),
+    }
 }
 
 fn received_updates(
     trusted: LoroDoc,
     frames: &[Vec<u8>],
     limits: &Limits,
+    change: &ChangeLimits,
 ) -> std::result::Result<AdmittedUpdates, Refusal> {
     let trusted = Guarded(Some(trusted));
     let known = trusted.doc().oplog_vv();
+    let known_changes = trusted.doc().len_changes();
     let scratch = Guarded(Some(trusted.doc().fork()));
     for frame in frames {
         let meta = LoroDoc::decode_import_blob_meta(frame, true).map_err(corrupt)?;
-        if meta.change_num as usize > limits.changes {
+        if meta.change_num as usize > change.changes {
             return Err(refuse(TOO_MANY_CHANGES));
         }
         match meta.mode {
@@ -576,8 +614,39 @@ fn received_updates(
             _ => return Err(refuse(NON_NORMAL)),
         }
     }
-    bounds(scratch.doc(), limits)?;
+    // The change's own bounds, then what an import trusts, then what the new
+    // changes touched: all on the scratch copy, before the trusted fork is
+    // touched. A refusal drops the scratch copy here, on the gate's thread
+    // (a Loro panic leaks what it poisoned while unwinding, and the session
+    // ends).
+    let vv = scratch.doc().oplog_vv();
+    let mut ops = 0u64;
+    let mut peers = 0usize;
+    for (peer, end) in vv.iter() {
+        let start = known.get(peer).copied().unwrap_or(0);
+        if start == 0 && *end > 0 {
+            peers += 1;
+        }
+        ops = ops.saturating_add(u64::try_from((*end - start).max(0)).unwrap_or(u64::MAX));
+    }
+    if peers > change.peers {
+        return Err(refuse(TOO_MANY_PEERS));
+    }
+    if ops > change.ops {
+        return Err(refuse(TOO_MANY_OPS));
+    }
+    if scratch.doc().len_changes().saturating_sub(known_changes) > change.changes {
+        return Err(refuse(TOO_MANY_CHANGES));
+    }
     structural(scratch.doc())?;
+    if let Err(refusal) = changed_bounded(scratch.doc(), &known, limits) {
+        // Dropped unless nested so deep that dropping it could exhaust even
+        // this thread's stack.
+        if refusal.0.message() == TOO_DEEP && changed_depth(scratch.doc(), &known) > DROP_DEPTH {
+            scratch.leak();
+        }
+        return Err(refusal);
+    }
     let updates = scratch
         .doc()
         .export(ExportMode::updates(&known))
@@ -592,13 +661,32 @@ fn received_updates(
         return Err(refuse(NON_NORMAL));
     }
     drop(scratch);
-    if let Err(refusal) = changed_bounded(trusted.doc(), &known, limits) {
-        return Err(refusal.leaking(trusted));
-    }
     Ok(AdmittedUpdates {
         doc: trusted.take(),
         updates,
     })
+}
+
+/// Nesting under which a refused scratch copy is dropped on the gate's
+/// thread rather than leaked: Loro drops nested values by recursion, and
+/// this many levels fit the gate's 64 MiB stack with a wide margin.
+const DROP_DEPTH: usize = 4_096;
+
+/// The deepest path from a root among the containers the changes after
+/// `known` touched.
+fn changed_depth(doc: &LoroDoc, known: &VersionVector) -> usize {
+    let mut deepest = 0;
+    for (peer, end) in doc.oplog_vv().iter() {
+        let start = known.get(peer).copied().unwrap_or(0);
+        if *end > start
+            && let Ok(len) = usize::try_from(*end - start)
+        {
+            for id in doc.get_changed_containers_in(ID::new(*peer, start), len) {
+                deepest = deepest.max(doc.get_path_to_container(&id).map_or(0, |path| path.len()));
+            }
+        }
+    }
+    deepest
 }
 
 /// Every container the changes after `known` touched, bounded as the Join

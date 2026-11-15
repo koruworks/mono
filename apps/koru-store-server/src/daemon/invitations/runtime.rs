@@ -324,7 +324,13 @@ pub(super) async fn serve(
             scanned = scans.join_next(), if !scans.is_empty() => {
                 if let Some(Ok(mut scan)) = scanned {
                     if let Some(listed) = scan.listed.take() { shared_workspaces = listed; }
-                    if live.apply(&scan) {
+                    let applied = live.apply(&scan);
+                    if let Some(state) = state.upgrade() {
+                        for moved in live.take_reauthorize() {
+                            state.reauthorize_workspace_rooms(moved);
+                        }
+                    }
+                    if applied {
                         // A dial to a pair that is no longer a membership
                         // here ends now, not at its deadline; its back-off
                         // goes with it.

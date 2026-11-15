@@ -288,6 +288,9 @@ pub(super) enum Verdict {
     Malformed,
     /// Not accepted, and why.
     Refused(UnavailableReason),
+    /// Refused for a bound an honest change can pass (a very large paste):
+    /// recorded as not syncing.
+    RefusedBound,
     /// Everything it declares was already held.
     Held(loro::VersionVector),
     /// Committed: the declared source, and the bytes Loro computed for what
@@ -307,7 +310,7 @@ pub(super) fn judge(
     control: &koru_network_edge::SessionControl,
     document: DocumentId,
     cut: GovernanceCut,
-    current: GovernanceCut,
+    peer_ahead: bool,
     payload: &[u8],
 ) -> Verdict {
     // Whatever an honest sender's header and payload say alike.
@@ -321,14 +324,14 @@ pub(super) fn judge(
     {
         return Verdict::Malformed;
     }
-    // Declared at a cut this side does not hold now: governance first.
-    if cut != current {
-        return Verdict::Refused(UnavailableReason::GovernancePending);
-    }
+    // The declared cut is information: each side judges by the governance
+    // it holds. Governance first survives as this: a peer not a writer here
+    // while its Have shows facts this side lacks waits for them.
     let refusal = |error: Error| {
         Verdict::Refused(match error.code() {
             Code::IdempotencyConflict => UnavailableReason::GovernancePending,
             Code::VersionUnavailable => UnavailableReason::MissingAncestors,
+            Code::Forbidden if peer_ahead => UnavailableReason::GovernancePending,
             _ => UnavailableReason::PayloadRefused,
         })
     };
@@ -358,6 +361,11 @@ pub(super) fn judge(
     let started = std::time::Instant::now();
     let staged = match prepared.stage() {
         Ok(staged) => staged,
+        // What no honest device sends (crafted or unparsable bytes, nesting
+        // no Koru document has, a Loro panic): the session ends.
+        Err(error) if error.code() == Code::CorruptState => return Verdict::Malformed,
+        // A change past the bounds an honest one can pass.
+        Err(error) if error.code() == Code::CrdtRejected => return Verdict::RefusedBound,
         Err(error) => return refusal(error),
     };
     #[cfg(test)]
