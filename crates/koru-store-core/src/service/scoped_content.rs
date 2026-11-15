@@ -211,7 +211,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         sequence.ok_or_else(|| Error::bare(Code::Internal))
     }
 
-    fn load_scoped_content(&self, target: Target) -> Result<LiveDocument> {
+    pub(super) fn load_scoped_content(&self, target: Target) -> Result<LiveDocument> {
         let repo = &self.open[&target.workspace].repo;
         let state = repo
             .document(target.resource)?

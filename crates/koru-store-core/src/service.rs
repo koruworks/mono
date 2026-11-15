@@ -68,6 +68,7 @@ use crate::shared_local::Refused;
 use crate::text::Locale;
 
 mod availability;
+mod inspection;
 pub use availability::{
     EnsuredWorkspace, VerifiedWorkspaceManifest, WorkspaceAuthority, WorkspaceAuthorityRead,
     WorkspaceAuthorityState, WorkspaceAvailabilityIssue, WorkspaceManifestInspection,
@@ -78,9 +79,11 @@ pub use adoption::AdoptionContext;
 pub(crate) mod collaboration;
 pub use collaboration::GovernancePublication;
 pub use workspace_admission::InvitationPreviewAvailability;
+mod collaborator_content;
 mod creation;
 mod local_pending;
 mod members;
+pub use inspection::{DetachedDocument, DocumentInspection, DocumentInspectionBudget};
 mod pins;
 mod preparation;
 mod removal;
@@ -90,6 +93,10 @@ mod root_lifecycle;
 mod root_move;
 mod root_repair;
 mod scoped_content;
+pub use collaborator_content::{
+    CommittedCollaboratorImport, PreparedCollaboratorHave, PreparedCollaboratorImport,
+    PreparedCollaboratorSnapshot, StagedCollaboratorImport,
+};
 mod shared_blobs;
 mod shared_local;
 pub use shared_local::LocalClient;
@@ -328,6 +335,17 @@ pub trait Backend {
             Code::ReadOnly,
             "workspace deletion reservation is unavailable",
         ))
+    }
+
+    /// Pin only existing committed content; never create, migrate, repair,
+    /// adopt an unfiled document, or substitute a live cached document.
+    fn prepare_document_inspection(
+        &self,
+        _workspace: WorkspaceId,
+        _document: DocumentId,
+        _budget: DocumentInspectionBudget,
+    ) -> DocumentInspection {
+        Box::new(|| Err(Error::bare(Code::VersionUnavailable)))
     }
 
     /// Inspect only existing, committed bytes. This must never create storage,

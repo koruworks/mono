@@ -70,6 +70,7 @@ pub use creation::{
     CollaborationDisplayName, ConfirmCollaborationDisplayName, CreateProfileWithWorkspace,
     CreatedProfile, CreationAttempt, FirstWorkspace, WorkspaceCreationContext,
 };
+pub mod cloud_document;
 pub mod internal;
 mod invitations;
 mod joins;
