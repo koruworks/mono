@@ -203,6 +203,14 @@ impl WorkspacesController {
         }
     }
 
+    /// A role change, a removal or the local member's Leave, asked of the
+    /// Store as the active sharing draft's member.
+    pub fn change_member(&mut self, action: koru_api_client::MemberAction) {
+        if let Some(command) = self.sharing.change(action) {
+            self.links.sharing(command);
+        }
+    }
+
     pub fn refresh_sharing(&mut self) {
         if let Some(draft) = self.sharing.active() {
             let (workspace, profile) = (draft.workspace, draft.profile);

@@ -187,3 +187,33 @@ fn an_attached_controller_feeds_the_visible_leaf_and_withdraws_from_a_hidden_tab
         "the hidden tab's context was withdrawn"
     );
 }
+
+/// When the Store states that this member has no standing any more, removed
+/// or left, whichever device made that change, the open document turns
+/// read-only and the person reads that it is no longer shared with them.
+#[test]
+fn a_lost_membership_makes_the_copy_read_only_and_says_so() {
+    use koru_workspace::testing::{lose_sharing, share_documents};
+    let (mut v, mut w) = on_document();
+    let stamped = stamp_documents(&mut v);
+    let notes = labelled(&stamped, "Notes");
+    let workspace_id = w.ws.id().expect("a workspace id");
+    share_documents(&mut w, workspace_id, &[notes]);
+    v.refresh_shared_read_only(&w);
+    assert!(w.may_edit(notes), "a writer edits");
+    assert!(v.toast.is_none());
+    lose_sharing(&mut w, workspace_id);
+    assert!(!w.may_edit(notes), "a removed member edits");
+    v.refresh_shared_read_only(&w);
+    let notice = v
+        .toast
+        .as_ref()
+        .map(|(toast, _)| toast.message().to_owned());
+    assert_eq!(
+        notice.as_deref(),
+        Some(koru_i18n::t(
+            crate::format::lang(),
+            koru_i18n::Key::SharingNoLongerShared
+        ))
+    );
+}

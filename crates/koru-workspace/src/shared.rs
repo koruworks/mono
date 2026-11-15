@@ -389,6 +389,16 @@ impl Workspace {
             .insert(workspace, Standing::new(Known::Shared(shared), client));
     }
 
+    /// Ask the Store about this member's standing in `workspace` at the next
+    /// spacing, as a refused write would: after this member left from this
+    /// device, so the copy goes read-only without waiting for a write to be
+    /// refused. Nothing for a workspace this window holds no standing for.
+    pub fn recheck_sharing(&mut self, workspace: koru_core::WorkspaceId) {
+        if let Some(standing) = self.standings.get_mut(&explore::store_workspace(workspace)) {
+            standing.ask_soon();
+        }
+    }
+
     pub fn shared_in(&self, workspace: koru_core::WorkspaceId) -> Option<&Shared> {
         self.standings
             .get(&explore::store_workspace(workspace))

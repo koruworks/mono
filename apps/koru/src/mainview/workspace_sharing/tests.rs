@@ -221,3 +221,101 @@ fn closed_actions_follow_the_menu_document_and_workspace_not_the_active_tab() {
         assert!(view.shared_action_closed(&MenuSubject::Workspace(workspace), action));
     }
 }
+
+/// Selecting a member shows exactly the actions this person may take on
+/// them, each asks for confirmation, confirming sends one change, and a
+/// refusal is told in its own words. The Owner's own row is not selectable.
+#[test]
+fn a_member_change_is_offered_confirmed_sent_and_its_refusal_told() {
+    use koru_api_client::{MemberAction, MemberChangeOutcome, MemberRefusal, MemberRole};
+    let (mut view, fixture) = share_preview(true);
+    paint_share(&mut view);
+    let status = view
+        .workspace_controller
+        .borrow()
+        .sharing
+        .active()
+        .unwrap()
+        .status
+        .clone()
+        .unwrap();
+    let owner = status.members[0].profile;
+    let editor = status.members[1].profile;
+    assert!(
+        !view.member_control("member", Some(owner.as_uuid().as_u128())),
+        "the Owner's own row offers nothing"
+    );
+    assert!(view.member_control("member", Some(editor.as_uuid().as_u128())));
+    paint_share(&mut view);
+    let frame = view
+        .workspace_share
+        .as_ref()
+        .unwrap()
+        .frame
+        .as_ref()
+        .unwrap();
+    let shown: Vec<_> = [
+        "member-make-admin",
+        "member-make-editor",
+        "member-make-viewer",
+        "member-remove",
+        "member-leave",
+    ]
+    .into_iter()
+    .filter(|part| frame.contains(el::Key::surface(SURFACE, part)))
+    .collect();
+    assert_eq!(
+        shown,
+        ["member-make-admin", "member-make-viewer", "member-remove"]
+    );
+
+    // Nothing is sent until the person confirms.
+    assert!(view.member_control("member-remove", None));
+    paint_share(&mut view);
+    assert!(
+        view.workspace_share
+            .as_ref()
+            .unwrap()
+            .frame
+            .as_ref()
+            .unwrap()
+            .contains(el::Key::surface(SURFACE, "member-confirm"))
+    );
+    assert!(view.member_control("member-cancel", None));
+    assert!(view.workspace_share.as_ref().unwrap().confirming.is_none());
+    assert!(view.member_control("member-remove", None));
+    assert!(view.member_control("member-confirm", None));
+    let asked = fixture.settle_member_change(
+        MemberChangeOutcome::Refused {
+            reason: MemberRefusal::NotPermitted,
+        },
+        status.clone(),
+    );
+    assert_eq!(asked, MemberAction::Remove { target: editor });
+    view.workspace_controller.borrow_mut().poll();
+    paint_share(&mut view);
+    let draft = view
+        .workspace_controller
+        .borrow()
+        .sharing
+        .active()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        draft
+            .change
+            .and_then(|(_, outcome)| members::answer(outcome)),
+        Some(Words::MembersRefusedNotPermitted)
+    );
+    assert!(
+        view.workspace_share
+            .as_ref()
+            .unwrap()
+            .frame
+            .as_ref()
+            .unwrap()
+            .contains(el::Key::surface(SURFACE, "member-answer")),
+        "the refusal is not shown"
+    );
+    let _ = MemberRole::Editor;
+}

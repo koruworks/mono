@@ -106,6 +106,7 @@ fn observation(profile: ProfileId) -> Observation {
         name: Some("Public person".into()),
         color: Some("blue".into()),
         capable: true,
+        change: None,
     }
 }
 
@@ -219,4 +220,80 @@ fn absent_store_capability_cannot_activate_and_missing_name_is_never_profile_lab
     assert!(model.accept("  ").is_none());
     assert_eq!(model.active().unwrap().error, Some(Code::InvalidRequest));
     assert!(model.active().unwrap().attempt.is_none());
+}
+
+/// A member change is asked once, only in a shared workspace and only as
+/// the pinned Profile; its answer, refusal included, reaches the draft with
+/// the sharing that follows it.
+#[test]
+fn a_member_change_is_asked_once_and_its_answer_reaches_the_draft() {
+    use koru_api_client::{MemberAction, MemberChangeOutcome, MemberRefusal};
+    let mut model = Sharing::default();
+    let workspace = WorkspaceId::new();
+    let profile = ProfileId::new();
+    let target = ProfileId::new();
+    let action = MemberAction::Remove { target };
+    let Some(Command::Read { ticket, .. }) = model.open(workspace, profile) else {
+        panic!("first read");
+    };
+    // Not shared yet: nothing to change.
+    assert!(model.receive(Reply {
+        ticket,
+        workspace,
+        result: Ok(observation(profile)),
+    }));
+    assert!(model.change(action).is_none());
+
+    let mut shared = observation(profile);
+    shared.status.shared = true;
+    shared.status.eligibility = SharingEligibility::Shared;
+    shared.status.complete = true;
+    let Some(Command::Read { ticket, .. }) = model.open(workspace, profile) else {
+        panic!("second read");
+    };
+    assert!(model.receive(Reply {
+        ticket,
+        workspace,
+        result: Ok(shared),
+    }));
+    let Some(Command::Change {
+        ticket,
+        workspace: asked,
+        change,
+    }) = model.change(action)
+    else {
+        panic!("a shared draft could not ask");
+    };
+    assert_eq!(
+        (asked, change.expected_profile, change.action),
+        (workspace, profile, action)
+    );
+    assert!(
+        model.change(action).is_none(),
+        "asked twice while in flight"
+    );
+    let mut after = observation(profile);
+    after.status.shared = true;
+    after.change = Some((
+        action,
+        MemberChangeOutcome::Refused {
+            reason: MemberRefusal::NotPermitted,
+        },
+    ));
+    assert!(model.receive(Reply {
+        ticket,
+        workspace,
+        result: Ok(after),
+    }));
+    let draft = model.active().unwrap();
+    assert!(!draft.busy);
+    assert_eq!(
+        draft.change,
+        Some((
+            action,
+            MemberChangeOutcome::Refused {
+                reason: MemberRefusal::NotPermitted
+            }
+        ))
+    );
 }

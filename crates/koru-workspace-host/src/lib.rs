@@ -2983,6 +2983,9 @@ pub enum PaneRequest {
     Relaunch,
     /// Write a `.zip` of its folder somewhere the user picks.
     ExportWorkspace(WorkspaceId),
+    /// Ask the Store about the local member's standing in a shared workspace
+    /// at the next spacing: this member just left it from this device.
+    RecheckSharing(WorkspaceId),
     /// Export one or more documents through a registered format (`"markdown"`, …).
     ///
     /// The shell owns the OS dialog (save-file for one, folder for many) and the
@@ -3126,6 +3129,7 @@ impl PaneRequest {
             Self::RevealPath(..) => "request.reveal_path",
             Self::Relaunch => "request.relaunch",
             Self::ExportWorkspace(..) => "request.export_workspace",
+            Self::RecheckSharing(..) => "request.recheck_sharing",
             Self::ExportDocuments { .. } => "request.export_documents",
             Self::DeleteWorkspace(..) => "request.delete_workspace",
             Self::RestoreWorkspace(..) => "request.restore_workspace",

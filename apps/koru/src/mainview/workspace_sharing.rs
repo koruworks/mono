@@ -13,10 +13,17 @@ use winit::keyboard::NamedKey;
 
 mod invitations;
 mod joins;
+mod members;
 #[cfg(test)]
 mod tests;
 
 const SURFACE: &str = "Workspace sharing";
+/// A member row, by the member's Profile: selecting it shows what this
+/// person may do to that member.
+const MEMBER_SURFACE: &str = "Workspace member";
+const MEMBER_BUTTON: &str = "Member action";
+const MEMBER_CONFIRM: &str = "Confirm member change";
+const MEMBER_CANCEL: &str = "Cancel member change";
 const INPUT: &str = "Public name input";
 const CLOSE: &str = "Cancel sharing";
 const ACCEPT: &str = "Confirm sharing";
@@ -46,6 +53,19 @@ pub(super) struct SharePanel {
     invite_scroll: f32,
     invite_retained: usize,
     invite_scroll_grab: Option<f32>,
+    /// The member whose actions are shown.
+    selected: Option<koru_store_core::ProfileId>,
+    /// The action waiting for the person's confirmation.
+    confirming: Option<koru_api_client::MemberAction>,
+    /// The Leave whose answer has already asked the host to recheck this
+    /// member's standing, so it is asked once.
+    leave_rechecked: bool,
+}
+
+/// The accessibility id of a member row: the Profile's two halves folded.
+fn member_id(profile: koru_store_core::ProfileId) -> u64 {
+    let id = profile.as_uuid().as_u128();
+    (id >> 64) as u64 ^ id as u64
 }
 
 fn words(key: Words) -> &'static str {
@@ -179,7 +199,27 @@ impl SharePanel {
             invite_scroll: 0.,
             invite_retained: 0,
             invite_scroll_grab: None,
+            selected: None,
+            confirming: None,
+            leave_rechecked: false,
         }
+    }
+
+    /// The selected member and what this person may do to them.
+    fn selection(
+        &self,
+        draft: &ShareDraft,
+    ) -> Option<(
+        koru_api_client::WorkspaceMember,
+        Vec<koru_api_client::MemberAction>,
+    )> {
+        let status = draft.status.as_ref()?;
+        let member = status
+            .members
+            .iter()
+            .find(|member| Some(member.profile) == self.selected)?;
+        let offered = members::offered(status, member);
+        (!offered.is_empty()).then(|| (member.clone(), offered))
     }
 
     fn needs_name(draft: &ShareDraft) -> bool {
@@ -248,16 +288,6 @@ impl SharePanel {
                     .wrap(),
             )
             .child(text(words(status_key(draft))).role(roles::HINT).wrap());
-        if let Some(status) = &draft.status {
-            for member in &status.members {
-                tree = tree.child(person(
-                    member.display_name.as_deref().unwrap_or(""),
-                    role(member.role),
-                    el::Key::model(member.profile.as_uuid().as_u128(), "member"),
-                    el::Key::model(member.profile.as_uuid().as_u128(), "member-avatar"),
-                ));
-            }
-        }
         let action = |name, part, label, disabled| {
             boxed(name)
                 .fill()
@@ -270,6 +300,75 @@ impl SharePanel {
                 .action(el::Action::Click)
                 .disabled(disabled)
         };
+        if let Some(status) = &draft.status {
+            for member in &status.members {
+                let row = person(
+                    member.display_name.as_deref().unwrap_or(""),
+                    role(member.role),
+                    el::Key::model(member.profile.as_uuid().as_u128(), "member"),
+                    el::Key::model(member.profile.as_uuid().as_u128(), "member-avatar"),
+                );
+                // A member this person may act on is selectable.
+                tree = tree.child(if members::offered(status, member).is_empty() {
+                    row
+                } else {
+                    row.hit()
+                        .action(el::Action::Click)
+                        .selected(self.selected == Some(member.profile))
+                });
+            }
+        }
+        if let Some((_, offered)) = self.selection(draft) {
+            match self.confirming {
+                Some(pending) => {
+                    tree = tree
+                        .child(
+                            text(words(members::confirmation(pending)))
+                                .role(roles::HINT)
+                                .wrap(),
+                        )
+                        .child(
+                            row("Member change confirmation")
+                                .gap(Space::S2)
+                                .child(action(
+                                    MEMBER_CANCEL,
+                                    "member-cancel",
+                                    Words::WorkspacesCancel,
+                                    draft.busy,
+                                ))
+                                .child(action(
+                                    MEMBER_CONFIRM,
+                                    "member-confirm",
+                                    members::label(pending),
+                                    draft.busy,
+                                )),
+                        );
+                }
+                None => {
+                    let mut buttons = row("Member actions").gap(Space::S2);
+                    for offer in offered {
+                        buttons = buttons.child(action(
+                            MEMBER_BUTTON,
+                            members::part(offer),
+                            members::label(offer),
+                            draft.busy,
+                        ));
+                    }
+                    tree = tree.child(buttons);
+                }
+            }
+        }
+        if let Some(answer) = draft
+            .change
+            .and_then(|(_, outcome)| members::answer(outcome))
+        {
+            tree = tree.child(
+                text(words(answer))
+                    .role(roles::HINT)
+                    .wrap()
+                    .id(key("member-answer")),
+            );
+        }
         col(SURFACE)
             .id(key("dialog"))
             .semantics(Role::Group)
@@ -373,6 +472,37 @@ impl SharePanel {
                 Some(words(Words::SharingPublicName)),
                 self.focus == Focus::Name && !draft.busy,
             ),
+            MEMBER_BUTTON | MEMBER_CONFIRM | MEMBER_CANCEL => {
+                let label = match node.name {
+                    MEMBER_CANCEL => Some(Words::WorkspacesCancel),
+                    MEMBER_CONFIRM => self.confirming.map(members::label),
+                    _ => self.selection(draft).and_then(|(_, offered)| {
+                        offered
+                            .into_iter()
+                            .find(|offer| {
+                                node.key
+                                    .is_some_and(|key| key.part == members::part(*offer))
+                            })
+                            .map(members::label)
+                    }),
+                };
+                if let Some(label) = label {
+                    let button = ActionButton::new(
+                        words(label),
+                        if node.name == MEMBER_CONFIRM {
+                            ActionStyle::Primary
+                        } else {
+                            ActionStyle::Secondary
+                        },
+                        None,
+                    );
+                    if node.disabled {
+                        button.draw_disabled(canvas, root, engine, node.rect);
+                    } else {
+                        button.draw(canvas, root, engine, node.rect, false);
+                    }
+                }
+            }
             CLOSE | ACCEPT => {
                 let button = ActionButton::new(
                     if node.name == CLOSE {
@@ -628,6 +758,58 @@ impl MainView {
                     );
                 }
             }
+            if let Some(status) = &draft.status {
+                for member in &status.members {
+                    if members::offered(status, member).is_empty() {
+                        continue;
+                    }
+                    let key = el::Key::model(member.profile.as_uuid().as_u128(), "member");
+                    if let Some(bounds) = frame.node(key).map(|node| node.rect) {
+                        children.push(
+                            SemanticNode::new(
+                                cx.instance(
+                                    MEMBER_SURFACE,
+                                    member_id(member.profile),
+                                    ControlPart::new("member"),
+                                ),
+                                accesskit::Role::Button,
+                            )
+                            .with_label(public_text(member.display_name.as_deref().unwrap_or("")))
+                            .with_bounds(bounds)
+                            .with_actions([accesskit::Action::Click])
+                            .with_selected(panel.selected == Some(member.profile)),
+                        );
+                    }
+                }
+            }
+            let mut member_buttons: Vec<(&'static str, Words)> = Vec::new();
+            if let Some((_, offered)) = panel.selection(&draft) {
+                match panel.confirming {
+                    Some(pending) => {
+                        member_buttons.push(("member-cancel", Words::WorkspacesCancel));
+                        member_buttons.push(("member-confirm", members::label(pending)));
+                    }
+                    None => {
+                        for offer in offered {
+                            member_buttons.push((members::part(offer), members::label(offer)));
+                        }
+                    }
+                }
+            }
+            for (part, label) in member_buttons {
+                if let Some(bounds) = frame
+                    .node(el::Key::surface(SURFACE, part))
+                    .map(|node| node.rect)
+                {
+                    children.push(
+                        SemanticNode::new(occurrence(part), accesskit::Role::Button)
+                            .with_label(words(label))
+                            .with_bounds(bounds)
+                            .with_actions([accesskit::Action::Click])
+                            .disabled(draft.busy),
+                    );
+                }
+            }
             if SharePanel::needs_name(&draft)
                 && let Some(bounds) = frame.rect_of(INPUT)
             {
@@ -648,6 +830,13 @@ impl MainView {
             words(Words::SharingDisclosure),
             words(status_key(&draft))
         );
+        if let Some(answer) = draft
+            .change
+            .and_then(|(_, outcome)| members::answer(outcome))
+        {
+            label.push(' ');
+            label.push_str(words(answer));
+        }
         if let Some(status) = &draft.status {
             for member in &status.members {
                 label.push_str(&format!(
@@ -723,6 +912,8 @@ impl MainView {
                 );
             if let Some(draft) = self.workspace_controller.borrow().sharing.active() {
                 rev.bool(draft.busy).str(words(status_key(draft)));
+                rev.u64(panel.selected.map_or(0, member_id))
+                    .str(panel.confirming.map_or("", members::part));
                 if let Some(status) = &draft.status {
                     for member in &status.members {
                         rev.str(member.display_name.as_deref().unwrap_or(""));
@@ -739,8 +930,40 @@ impl MainView {
         data: Option<&accesskit::ActionData>,
     ) -> bool {
         use koru_workspace_host::accessibility::ControlPart;
+        if let Some(id) = super::accessibility::instance_of(target, MEMBER_SURFACE) {
+            if !self.sharing_is_top() || action != accesskit::Action::Click {
+                return false;
+            }
+            let profile = self
+                .workspace_controller
+                .borrow()
+                .sharing
+                .active()
+                .and_then(|draft| draft.status.as_ref())
+                .and_then(|status| {
+                    status
+                        .members
+                        .iter()
+                        .find(|member| member_id(member.profile) == id)
+                        .map(|member| member.profile.as_uuid().as_u128())
+                });
+            return profile.is_some_and(|profile| self.member_control("member", Some(profile)));
+        }
         if !self.sharing_is_target(target) {
             return false;
+        }
+        for part in [
+            "member-make-admin",
+            "member-make-editor",
+            "member-make-viewer",
+            "member-remove",
+            "member-leave",
+            "member-cancel",
+            "member-confirm",
+        ] {
+            if target.part == ControlPart::new(part) {
+                return action == accesskit::Action::Click && self.member_control(part, None);
+            }
         }
         if self
             .workspace_share
@@ -967,6 +1190,7 @@ impl MainView {
             return;
         }
         self.refresh_invitation_context();
+        self.recheck_after_leave();
         let draft = self.workspace_controller.borrow().sharing.active().cloned();
         let invite = self
             .workspace_controller
@@ -1003,6 +1227,96 @@ impl MainView {
         self.workspace_controller.borrow_mut().joins.close();
         self.workspace_controller.borrow_mut().sharing.close();
         self.workspace_controller.borrow_mut().invitations.close();
+    }
+
+    /// A member row or member action, from the pointer or accessibility.
+    /// Selecting a member shows what this person may do to them; an action
+    /// asks for confirmation first; confirming sends it to the Store.
+    fn member_control(&mut self, part: &str, profile: Option<u128>) -> bool {
+        let draft = self.workspace_controller.borrow().sharing.active().cloned();
+        let Some(draft) = draft else {
+            return false;
+        };
+        let Some(panel) = self.workspace_share.as_mut() else {
+            return false;
+        };
+        match part {
+            "member" => {
+                let member = draft.status.as_ref().and_then(|status| {
+                    status
+                        .members
+                        .iter()
+                        .find(|member| Some(member.profile.as_uuid().as_u128()) == profile)
+                        .filter(|member| !members::offered(status, member).is_empty())
+                        .map(|member| member.profile)
+                });
+                let Some(member) = member else {
+                    return false;
+                };
+                panel.selected = (panel.selected != Some(member)).then_some(member);
+                panel.confirming = None;
+            }
+            "member-cancel" => panel.confirming = None,
+            "member-confirm" => {
+                let Some(pending) = panel.confirming.take() else {
+                    return false;
+                };
+                if draft.busy {
+                    return false;
+                }
+                panel.leave_rechecked = false;
+                self.workspace_controller
+                    .borrow_mut()
+                    .change_member(pending);
+                self.arm_workspaces_poll();
+            }
+            part => {
+                let Some((_, offered)) = panel.selection(&draft) else {
+                    return false;
+                };
+                let Some(offer) = offered
+                    .into_iter()
+                    .find(|offer| members::part(*offer) == part)
+                else {
+                    return false;
+                };
+                panel.confirming = Some(offer);
+            }
+        }
+        true
+    }
+
+    /// After this member's own Leave is answered, ask the host to recheck
+    /// their standing once, so the copy goes read-only without waiting for
+    /// a refused write.
+    fn recheck_after_leave(&mut self) {
+        let left = self
+            .workspace_controller
+            .borrow()
+            .sharing
+            .active()
+            .and_then(|draft| {
+                matches!(
+                    draft.change,
+                    Some((
+                        koru_api_client::MemberAction::Leave,
+                        koru_api_client::MemberChangeOutcome::Applied
+                            | koru_api_client::MemberChangeOutcome::AlreadyInEffect
+                    ))
+                )
+                .then_some(draft.workspace)
+            });
+        let Some(panel) = self.workspace_share.as_mut() else {
+            return;
+        };
+        if let Some(workspace) = left
+            && !panel.leave_rechecked
+        {
+            panel.leave_rechecked = true;
+            self.ask_pane(koru_workspace_host::PaneRequest::RecheckSharing(
+                WorkspaceId::from_uuid(workspace.as_uuid()),
+            ));
+        }
     }
 
     fn share_primary(&mut self) {
@@ -1189,6 +1503,13 @@ impl MainView {
                 panel.focus = Focus::Accept;
                 self.share_primary();
             }
+            Some(part) if part == "member" || part.starts_with("member-") => {
+                let profile = match hit.map(|key| key.object) {
+                    Some(el::Object::Model(id)) => Some(id),
+                    _ => None,
+                };
+                self.member_control(part, profile);
+            }
             Some("name") => {
                 panel.focus = Focus::Name;
                 if let Some(rect) = panel.frame.as_ref().and_then(|frame| frame.rect_of(INPUT)) {
@@ -1230,8 +1551,30 @@ impl MainView {
             document
                 .is_some_and(|id| owner.shared_for_document(id).is_some() && !owner.may_edit(id))
         };
+        let lost = {
+            let tab = self.tabs_mut().active_mut();
+            let document = tab.document;
+            let (_, owner) = tab.workspace(workspace);
+            document
+                .and_then(|id| owner.shared_for_document(id))
+                .is_some_and(|shared| {
+                    matches!(
+                        shared.state,
+                        koru_workspace::shared::SharedState::Refused { .. }
+                    )
+                })
+        };
         if read_only && !self.shared_read_only_current {
-            self.show_notice(words(Words::SharingReadonly).to_owned());
+            // A member who was removed, or left, reads that the workspace is
+            // no longer shared with them, not merely that it is read-only.
+            self.show_notice(
+                words(if lost {
+                    Words::SharingNoLongerShared
+                } else {
+                    Words::SharingReadonly
+                })
+                .to_owned(),
+            );
         }
         self.shared_read_only_current = read_only;
         self.shared_documents.clear();
