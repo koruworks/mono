@@ -113,6 +113,8 @@ fn short_limits() -> Limits {
         pending: 2,
         known: 2,
         per_endpoint: 1,
+        admitted_per_endpoint: 2,
+        fallback_admitted: 2,
         outgoing: 4,
         closing: 4,
         eviction_waiters: 2,
@@ -2907,24 +2909,58 @@ async fn stranger_endpoint_pair() -> (Endpoint, Endpoint) {
     (stranger().await, stranger().await)
 }
 
-/// The same promise under a random interleaving of openings and endings from
-/// three endpoints, from a fixed seed: no count ever exceeds its cap, and
-/// everything is given back at the end. At several points the counts are
-/// checked against the Agent itself: an endpoint the counts say is at its cap
-/// is refused a further session, and one below it is let in.
+/// The Store admits a session, as `CollaboratorSession::admit` does: the
+/// in-band marker on its own send half.
+async fn admit(store: &TransportSession) {
+    store
+        .send
+        .send(
+            koru_network_edge::collaborator::ADMIT_MARKER
+                .to_be_bytes()
+                .to_vec(),
+        )
+        .await
+        .unwrap();
+}
+
+/// The same promise under a random interleaving of openings, admissions and
+/// endings from three endpoints, two of them known, from a fixed seed. The
+/// known pool has one place, so known endpoints' sessions also fall back to
+/// stranger slots, and the reserve for admitted fallback sessions is one, so
+/// admissions run past both admitted limits. No count ever exceeds its cap,
+/// every refused admission ends with its reason, and everything is given
+/// back at the end. At several points the counts are checked against the
+/// Agent itself: an endpoint the counts say has as many unadmitted sessions
+/// as it may is refused a further session, and one below it is let in,
+/// however many admitted sessions it holds.
 #[tokio::test(flavor = "multi_thread")]
 async fn slot_counts_stay_inside_their_caps_under_a_seeded_interleaving() {
-    let limits = slot_limits();
+    let limits = Limits {
+        known: 1,
+        admitted_per_endpoint: 1,
+        fallback_admitted: 1,
+        ..slot_limits()
+    };
     let node = Node::start(limits).await;
     node.listen().await;
     let hub = &node.runtime.collaborators;
     let strangers = [stranger().await, stranger().await, stranger().await];
-    let mut open: Vec<(usize, Both)> = Vec::new();
+    let known = |who: usize| who < 2;
+    node.runtime.set_known_collaborators(
+        1,
+        1,
+        vec![endpoint_of(&strangers[0]), endpoint_of(&strangers[1])],
+    );
+    eventually(|| hub.state().known.len() == 2).await;
+    // Each open session: whose, both ends, admitted, in the known pool.
+    let mut open: Vec<(usize, Both, bool, bool)> = Vec::new();
     let mut kept = Vec::new();
     let mut held = false;
     let mut refusals = 0;
     let mut admissions = 0;
-    let mut seed: u64 = 0x5eed_c011_ab0a;
+    let (mut admitted_ever, mut fallback_admitted_ever, mut known_pool_ever) = (0, 0, 0);
+    let (mut past_cap, mut past_reserve) = (0, 0);
+    let mut seed: u64 = 0x5eed_c011_ab0b;
     let mut next = |bound: usize| {
         seed = seed
             .wrapping_mul(6364136223846793005)
@@ -2935,68 +2971,152 @@ async fn slot_counts_stay_inside_their_caps_under_a_seeded_interleaving() {
         let (incoming, pending, outgoing) = hub.free_permits();
         assert!(incoming <= limits.incoming && pending <= limits.pending);
         assert!(outgoing <= limits.outgoing && hub.free_closing() <= limits.closing);
+        assert!(hub.free_known() <= limits.known);
+        assert!(hub.fallback_admitted() <= limits.fallback_admitted);
         for stranger in &strangers {
             let (live, closing) = hub.endpoint_counts(&endpoint_of(stranger));
             assert!(live <= limits.per_endpoint && closing <= limits.per_endpoint);
+            assert!(hub.endpoint_admitted(&endpoint_of(stranger)) <= limits.admitted_per_endpoint);
         }
         assert!(hub.closing_entries() <= limits.closing);
     };
-    for step in 0..60 {
-        match next(6) {
+    let count = |open: &Vec<(usize, Both, bool, bool)>, who: usize, admitted: bool| {
+        open.iter()
+            .filter(|(whose, _, is, _)| *whose == who && *is == admitted)
+            .count()
+    };
+    let fallback_count = |open: &Vec<(usize, Both, bool, bool)>| {
+        open.iter()
+            .filter(|(who, _, admitted, in_known)| known(*who) && *admitted && !*in_known)
+            .count()
+    };
+    for step in 0..100 {
+        match next(8) {
             0 | 1 => {
                 let who = next(strangers.len());
                 let (live, _) = hub.endpoint_counts(&endpoint_of(&strangers[who]));
-                // Ended sessions that found no closing place keep their slots,
-                // so the pool may be fuller than `open` says.
-                if live < limits.per_endpoint && hub.free_permits().0 > 0 {
-                    open.push((who, both(&strangers[who], &node).await));
+                // A slot must be free where the session will land: no
+                // eviction here. Ended sessions that found no closing place
+                // keep their slots, so the pools may be fuller than `open`.
+                let room = hub.free_permits().0 > 0 || (known(who) && hub.free_known() > 0);
+                if live < limits.per_endpoint && room {
+                    let session = both(&strangers[who], &node).await;
+                    let in_known = hub.in_known_pool(session.store.connection_id).unwrap();
+                    assert!(known(who) || !in_known);
+                    if in_known {
+                        known_pool_ever += 1;
+                    }
+                    open.push((who, session, false, in_known));
                 }
             }
             2 if !open.is_empty() => {
-                let (_, session) = open.remove(next(open.len()));
+                let (_, session, _, _) = open.remove(next(open.len()));
                 kept.push(end_cleanly(session).await);
             }
             3 if !open.is_empty() => {
-                let (_, session) = open.remove(next(open.len()));
+                let (_, session, _, _) = open.remove(next(open.len()));
                 session.connection.close(9u32.into(), b"stranger resets");
             }
             4 if !open.is_empty() => {
-                let (_, session) = open.remove(next(open.len()));
+                let (_, session, _, _) = open.remove(next(open.len()));
                 session.store.cancel();
             }
             5 => {
                 held = next(2) == 0;
                 hub.set_hold_closing(held);
             }
+            6 | 7 => {
+                // The Store admits one of the open sessions, room or not.
+                let unadmitted: Vec<usize> = open
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, _, admitted, _))| !*admitted)
+                    .map(|(at, _)| at)
+                    .collect();
+                let at = (!unadmitted.is_empty()).then(|| unadmitted[next(unadmitted.len())]);
+                // Only while the Agent's counts are the model's (no ending
+                // still being torn down), so the outcome is certain.
+                let settled = at.is_some_and(|at| {
+                    let who = open[at].0;
+                    hub.endpoint_admitted(&endpoint_of(&strangers[who])) == count(&open, who, true)
+                        && hub.fallback_admitted() == fallback_count(&open)
+                });
+                if let Some(at) = at.filter(|_| settled) {
+                    let (who, in_known) = (open[at].0, open[at].3);
+                    let remote = endpoint_of(&strangers[who]);
+                    let refusal: Option<&[u8]> =
+                        if count(&open, who, true) >= limits.admitted_per_endpoint {
+                            Some(b"collaborator endpoint admitted limit")
+                        } else if known(who)
+                            && !in_known
+                            && fallback_count(&open) >= limits.fallback_admitted
+                        {
+                            Some(b"collaborator member admitted limit")
+                        } else {
+                            None
+                        };
+                    let before = hub.endpoint_admitted(&remote);
+                    admit(&open[at].1.store).await;
+                    match refusal {
+                        None => {
+                            open[at].2 = true;
+                            eventually(|| hub.endpoint_admitted(&remote) == before + 1).await;
+                            admitted_ever += 1;
+                            if known(who) && !in_known {
+                                fallback_admitted_ever += 1;
+                            }
+                        }
+                        Some(reason) => {
+                            let (_, session, _, _) = open.remove(at);
+                            assert!(closed_within(&session.connection, WAIT).await);
+                            assert_eq!(close_reason(&session.connection).as_deref(), Some(reason));
+                            assert_eq!(hub.endpoint_admitted(&remote), before);
+                            if reason == b"collaborator endpoint admitted limit" {
+                                past_cap += 1;
+                            } else {
+                                past_reserve += 1;
+                            }
+                        }
+                    }
+                }
+            }
             _ => {}
         }
         check(hub);
         tokio::time::sleep(Duration::from_millis(next(30) as u64)).await;
         check(hub);
-        if step % 15 == 14 {
+        if step % 20 == 19 {
             // Checkpoint: let every ended session finish closing, so the
             // counts are exactly the open sessions.
             hub.set_hold_closing(false);
             eventually(|| hub.live() == open.len() && hub.closing_entries() == 0).await;
-            // Bring one endpoint, a different one each time, to its cap,
-            // resetting other endpoints' sessions if the pool has no room.
-            let full = (step / 15) % strangers.len();
-            let count = |open: &Vec<(usize, Both)>, who: usize| {
-                open.iter().filter(|(whose, _)| *whose == who).count()
+            assert_eq!(hub.fallback_admitted(), fallback_count(&open));
+            // Bring one stranger endpoint, a different one each time, to its
+            // cap of unadmitted sessions, resetting other endpoints' sessions
+            // if the stranger pool has no room.
+            let full = (step / 20) % strangers.len();
+            let needed = limits.per_endpoint - count(&open, full, false);
+            let free = |hub: &CollaboratorHub| {
+                hub.free_permits().0 + if known(full) { hub.free_known() } else { 0 }
             };
-            let needed = limits.per_endpoint - count(&open, full);
-            while hub.free_permits().0 < needed {
-                let at = open.iter().position(|(who, _)| *who != full).unwrap();
-                let (_, session) = open.remove(at);
+            while free(hub) < needed {
+                let at = open.iter().position(|(who, _, _, _)| *who != full).unwrap();
+                let (_, session, _, _) = open.remove(at);
                 session.connection.close(9u32.into(), b"stranger resets");
                 eventually(|| hub.live() == open.len()).await;
             }
             for _ in 0..needed {
-                open.push((full, both(&strangers[full], &node).await));
+                let session = both(&strangers[full], &node).await;
+                let in_known = hub.in_known_pool(session.store.connection_id).unwrap();
+                open.push((full, session, false, in_known));
             }
             for (who, stranger) in strangers.iter().enumerate() {
                 let (live, closing) = hub.endpoint_counts(&endpoint_of(stranger));
-                assert_eq!((live, closing), (count(&open, who), 0));
+                assert_eq!((live, closing), (count(&open, who, false), 0));
+                assert_eq!(
+                    hub.endpoint_admitted(&endpoint_of(stranger)),
+                    count(&open, who, true)
+                );
                 if live == limits.per_endpoint {
                     let refused = try_session(stranger, node_addr(&node))
                         .await
@@ -3020,13 +3140,232 @@ async fn slot_counts_stay_inside_their_caps_under_a_seeded_interleaving() {
             hub.set_hold_closing(held);
         }
     }
+    eprintln!(
+        "seeded: refusals {refusals}, let in {admissions}, admitted {admitted_ever} ({fallback_admitted_ever} fallback), known pool {known_pool_ever}, past the cap {past_cap}, past the reserve {past_reserve}"
+    );
     assert!(refusals >= 4, "only {refusals} refusals checked");
     assert!(admissions >= 1, "only {admissions} admissions checked");
+    assert!(admitted_ever >= 3, "only {admitted_ever} sessions admitted");
+    assert!(known_pool_ever >= 1 && fallback_admitted_ever >= 1);
+    assert!(
+        past_cap >= 1,
+        "no admission past the endpoint's admitted cap"
+    );
+    assert!(past_reserve >= 1, "no admission past the fallback reserve");
     hub.set_hold_closing(false);
-    for (_, session) in open.drain(..) {
+    for (_, session, _, _) in open.drain(..) {
         kept.push(end_cleanly(session).await);
     }
     all_back(&node, limits).await;
     drop(kept);
     node.runtime.clear();
+}
+
+/// Sessions the Store admitted count apart from those awaiting admission:
+/// an endpoint holding admitted sessions can still open as many unadmitted
+/// ones as anyone (a preview, a claim, a Join beside held live sessions).
+/// Admitted ones have their own cap; a session admitted past it ends, without
+/// backing the endpoint off.
+#[tokio::test(flavor = "multi_thread")]
+async fn admitted_sessions_count_apart_and_have_their_own_cap() {
+    let limits = Limits {
+        incoming: 6,
+        ..slot_limits()
+    };
+    assert_eq!((limits.per_endpoint, limits.admitted_per_endpoint), (2, 2));
+    let node = Node::start(limits).await;
+    node.listen().await;
+    let hub = &node.runtime.collaborators;
+    let stranger = stranger().await;
+    let remote = endpoint_of(&stranger);
+    let mut sessions = Vec::new();
+    for admitted in 1..=2 {
+        let session = both(&stranger, &node).await;
+        admit(&session.store).await;
+        eventually(|| hub.endpoint_admitted(&remote) == admitted).await;
+        sessions.push(session);
+    }
+    assert_eq!(hub.endpoint_counts(&remote), (0, 0));
+    // Two unadmitted beside the two admitted ones: let in.
+    for live in 1..=2 {
+        sessions.push(both(&stranger, &node).await);
+        assert_eq!(hub.endpoint_counts(&remote), (live, 0));
+    }
+    // A third unadmitted one: refused for the endpoint's cap.
+    let (refused, _send, _recv) = stranger_session(&stranger, node_addr(&node)).await;
+    assert!(closed_within(&refused, WAIT).await);
+    assert_eq!(
+        close_reason(&refused).as_deref(),
+        Some(b"collaborator endpoint limit".as_slice())
+    );
+    // Admitting a third: past the admitted cap, that session ends.
+    let third = sessions.pop().unwrap();
+    admit(&third.store).await;
+    assert!(closed_within(&third.connection, WAIT).await);
+    assert_eq!(
+        close_reason(&third.connection).as_deref(),
+        Some(b"collaborator endpoint admitted limit".as_slice())
+    );
+    eventually(|| hub.endpoint_counts(&remote) == (1, 0)).await;
+    assert_eq!(hub.endpoint_admitted(&remote), 2);
+    // Not backed off: once one admitted session ends, another is admitted.
+    let first = sessions.remove(0);
+    first.connection.close(9u32.into(), b"done");
+    eventually(|| hub.endpoint_admitted(&remote) == 1).await;
+    let again = both(&stranger, &node).await;
+    admit(&again.store).await;
+    eventually(|| hub.endpoint_admitted(&remote) == 2).await;
+    assert!(again.connection.close_reason().is_none());
+    drop((again, sessions));
+    all_back(&node, limits).await;
+    node.runtime.clear();
+}
+
+/// Being known is never worse than being a stranger: a known endpoint that
+/// finds the known pool full takes a free stranger slot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_endpoint_whose_pool_is_full_takes_a_stranger_slot() {
+    let limits = short_limits();
+    let b = Node::start(limits).await;
+    b.listen().await;
+    let b_addr = node_addr(&b);
+    let members = [stranger().await, stranger().await, stranger().await];
+    let ids: Vec<ReplicationEndpointId> = members.iter().map(endpoint_of).collect();
+    b.runtime.set_known_collaborators(1, 1, ids.clone());
+    eventually(|| b.runtime.collaborators.state().known.len() == 3).await;
+    let mut held = Vec::new();
+    for member in &members[..2] {
+        let opened = stranger_session(member, b_addr.clone()).await;
+        held.push((opened, b.ingress.next().await));
+    }
+    assert_eq!(b.runtime.collaborators.free_known(), 0);
+    let free = b.runtime.collaborators.free_permits().0;
+    let (third, _send, _recv) = stranger_session(&members[2], b_addr.clone()).await;
+    let at_b = b.ingress.next().await;
+    assert_eq!(remote_of(&at_b), ids[2]);
+    assert!(third.close_reason().is_none());
+    assert_eq!(b.runtime.collaborators.free_permits().0, free - 1);
+    drop((at_b, held));
+    all_back(&b, limits).await;
+    b.runtime.clear();
+}
+
+// ---------------------------------------------------------------------------
+// From the second lifecycle review: admitted-session accounting.
+// ---------------------------------------------------------------------------
+
+/// An admission past the cap ends the session before anything the Store
+/// writes after it reaches the remote: `admit` only queues a marker, and the
+/// frame the Store writes right after it (the live answerer's Ready) is cut
+/// with the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_written_after_an_admission_past_the_cap_reaches_the_remote() {
+    let limits = Limits {
+        incoming: 6,
+        ..slot_limits()
+    };
+    let node = Node::start(limits).await;
+    node.listen().await;
+    let hub = &node.runtime.collaborators;
+    let stranger = stranger().await;
+    let remote = endpoint_of(&stranger);
+    let mut kept = Vec::new();
+    for admitted in 1..=limits.admitted_per_endpoint {
+        let session = both(&stranger, &node).await;
+        admit(&session.store).await;
+        eventually(|| hub.endpoint_admitted(&remote) == admitted).await;
+        kept.push(session);
+    }
+    // Ten tries: the frame races the Agent's verdict on the admission, so a
+    // single try would catch a leak only some of the time.
+    let mut arrivals = 0;
+    for _ in 0..10 {
+        let (connection, _send, mut recv) = stranger_session(&stranger, node_addr(&node)).await;
+        let store = CollaboratorSession::from_transport(node.ingress.next().await).unwrap();
+        store.admit().await.unwrap();
+        let _ = store.send_frame(b"ready").await;
+        let framed = encode_frame(b"ready").unwrap();
+        let mut buffer = vec![0u8; framed.len()];
+        if matches!(
+            tokio::time::timeout(WAIT, recv.read_exact(&mut buffer)).await,
+            Ok(Ok(()))
+        ) && buffer == framed
+        {
+            arrivals += 1;
+        }
+        assert!(closed_within(&connection, WAIT).await);
+        assert_eq!(
+            close_reason(&connection).as_deref(),
+            Some(b"collaborator endpoint admitted limit".as_slice())
+        );
+        drop(store);
+        eventually(|| hub.endpoint_counts(&remote).0 == 0).await;
+    }
+    drop(kept);
+    node.runtime.clear();
+    assert_eq!(
+        arrivals, 0,
+        "a frame the Store wrote after an admission the Agent refused reached the remote"
+    );
+}
+
+/// Members' admitted sessions can never fill the stranger pool: once
+/// admitted sessions of known endpoints hold half of it, a further one is
+/// refused at its admission (and ends, backing nothing off), so a new person
+/// always finds a stranger slot for a preview or a Join. Short limits: a
+/// known pool of 2, a stranger pool of 4, so a reserve of 2; three members
+/// try two admitted sessions each.
+#[tokio::test(flavor = "multi_thread")]
+async fn members_admitted_sessions_always_leave_stranger_slots_for_newcomers() {
+    let limits = short_limits();
+    assert_eq!(
+        (limits.known, limits.incoming, limits.fallback_admitted),
+        (2, 4, 2)
+    );
+    let b = Node::start(limits).await;
+    b.listen().await;
+    let hub = &b.runtime.collaborators;
+    let members = [stranger().await, stranger().await, stranger().await];
+    let ids: Vec<ReplicationEndpointId> = members.iter().map(endpoint_of).collect();
+    b.runtime.set_known_collaborators(1, 1, ids.clone());
+    eventually(|| hub.state().known.len() == 3).await;
+    let mut held = Vec::new();
+    let mut refused = 0;
+    // Two each, one at a time (the unadmitted cap is 1).
+    for member in &members {
+        for _ in 0..limits.admitted_per_endpoint {
+            let session = both(member, &b).await;
+            let in_known = hub.in_known_pool(session.store.connection_id).unwrap();
+            let before = hub.endpoint_admitted(&endpoint_of(member));
+            let past = !in_known && hub.fallback_admitted() == limits.fallback_admitted;
+            admit(&session.store).await;
+            if past {
+                assert!(closed_within(&session.connection, WAIT).await);
+                assert_eq!(
+                    close_reason(&session.connection).as_deref(),
+                    Some(b"collaborator member admitted limit".as_slice())
+                );
+                refused += 1;
+                eventually(|| hub.live() == held.len()).await;
+            } else {
+                eventually(|| hub.endpoint_admitted(&endpoint_of(member)) == before + 1).await;
+                held.push(session);
+            }
+        }
+    }
+    assert_eq!(hub.free_known(), 0);
+    assert_eq!(hub.fallback_admitted(), limits.fallback_admitted);
+    assert_eq!(refused, 2);
+    let free_strangers = hub.free_permits().0;
+    assert_eq!(free_strangers, limits.incoming - limits.fallback_admitted);
+    tokio::time::sleep(limits.eviction_age + Duration::from_millis(200)).await;
+    // A newcomer is let in; so is a refused member, not backed off.
+    let newcomer = stranger().await;
+    let session = both(&newcomer, &b).await;
+    assert!(!closed_within(&session.connection, Duration::from_millis(300)).await);
+    let again = both(&members[2], &b).await;
+    assert!(!closed_within(&again.connection, Duration::from_millis(300)).await);
+    drop((session, again, held));
+    all_back(&b, limits).await;
+    b.runtime.clear();
 }

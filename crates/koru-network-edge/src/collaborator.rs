@@ -522,13 +522,18 @@ impl CollaboratorSession {
     /// publishes synchronously: queue publication is the linearization point.
     /// Published frames cannot be retracted; each later frame needs a new check.
     pub async fn reserve_frame(&self, body: &[u8]) -> Result<FramePublication, CollaboratorError> {
-        let framed = encode_frame(body)?;
-        let publication = self.sender()?.reserve_publication().await?;
-        Ok(FramePublication {
-            slot: self.send.clone(),
-            publication,
-            framed,
-        })
+        self.frame_sender().reserve_frame(body).await
+    }
+
+    /// A handle that reserves frames on this session, for a session read and
+    /// written at once (one task waits in [`Self::recv_frame`], which needs
+    /// the session itself, while another sends). It holds no sender of its
+    /// own: once the session is finished, cancelled or dropped, it reserves
+    /// nothing.
+    pub fn frame_sender(&self) -> CollaboratorSender {
+        CollaboratorSender {
+            send: self.send.clone(),
+        }
     }
 
     /// Tell the transport owner the Store has authenticated the other side
@@ -607,6 +612,32 @@ impl CollaboratorSession {
     }
 }
 
+/// Reserves frames on one session while its reading half is elsewhere
+/// ([`CollaboratorSession::frame_sender`]).
+#[derive(Clone)]
+pub struct CollaboratorSender {
+    send: Arc<Mutex<Option<ByteSender>>>,
+}
+
+impl CollaboratorSender {
+    /// [`CollaboratorSession::reserve_frame`], on the session this came from.
+    pub async fn reserve_frame(&self, body: &[u8]) -> Result<FramePublication, CollaboratorError> {
+        let framed = encode_frame(body)?;
+        let sender = self
+            .send
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+            .ok_or(CollaboratorError::Closed)?;
+        let publication = sender.reserve_publication().await?;
+        Ok(FramePublication {
+            slot: self.send.clone(),
+            publication,
+            framed,
+        })
+    }
+}
+
 /// A single-use reserved frame. No network wait occurs in `publish`.
 pub struct FramePublication {
     slot: Arc<Mutex<Option<ByteSender>>>,
@@ -625,14 +656,14 @@ impl FramePublication {
 
 impl Drop for CollaboratorSession {
     fn drop(&mut self) {
-        let sending = self
-            .send
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .is_some();
-        if sending || !self.received_end {
+        let mut slot = self.send.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.is_some() || !self.received_end {
+            // Cancel before the sender goes, as `cancel` does: the pump must
+            // see a reset, never a clean end it was not given.
             self.control.cancel();
         }
+        // A `CollaboratorSender` that outlives the session reserves nothing.
+        *slot = None;
     }
 }
 
