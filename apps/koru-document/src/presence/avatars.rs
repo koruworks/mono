@@ -5,7 +5,7 @@ use koru_draw::{
     el::{self, FrameCx, Role, boxed, row, text},
     geometry::Rect,
     text::TextEngine,
-    theme::{self, Profile, Space},
+    theme::{self, Profile, Space, metrics},
 };
 use koru_i18n::{Key, Lang, t};
 use std::collections::HashSet;
@@ -15,7 +15,7 @@ const PART: &str = "online-avatar";
 #[cfg(test)]
 mod tests;
 fn tile() -> f32 {
-    Space::S6.px(Profile::Desktop)
+    metrics::PROFILE_TILE.value
 }
 fn gap() -> f32 {
     Space::S1.px(Profile::Desktop)
@@ -123,14 +123,21 @@ impl AvatarStrip {
         {
             return;
         }
-        let Some((tree, frame, shown)) = self.layout(engine, bounds, crate::caption::lang()) else { return; };
+        let Some((tree, frame, shown)) = self.layout(engine, bounds, crate::caption::lang()) else {
+            return;
+        };
         self.paint_frame(&tree, &frame, shown, scene, root, engine);
     }
 
     // Source-agnostic widget layout; the public drawing entry above separately
     // requires a current, positive received context. Pure tests use this same
     // builder without manufacturing an authenticated admission.
-    fn layout(&mut self, engine: &mut TextEngine, bounds: Rect, language: Lang) -> Option<(el::El, el::Frame, usize)> {
+    fn layout(
+        &mut self,
+        engine: &mut TextEngine,
+        bounds: Rect,
+        language: Lang,
+    ) -> Option<(el::El, el::Frame, usize)> {
         if self.language != Some(language) {
             self.summary = format!(
                 "{}: {}",
@@ -166,8 +173,8 @@ impl AvatarStrip {
             tree = tree.child(
                 boxed("Signed public avatar")
                     .id(el::Key::model(person.profile, PART))
-                    .w(tile())
-                    .h(tile())
+                    .w(metrics::PROFILE_TILE)
+                    .h(metrics::PROFILE_TILE)
                     .semantics(Role::Image)
                     .name_text(
                         person
@@ -181,7 +188,7 @@ impl AvatarStrip {
             tree = tree.child(
                 text(format!("+{}", self.people.len() - shown))
                     .role(theme::roles::HINT)
-                    .w(tile())
+                    .w(metrics::PROFILE_TILE)
                     .truncate(),
             );
         }
@@ -189,7 +196,15 @@ impl AvatarStrip {
         Some((tree, frame, shown))
     }
 
-    fn paint_frame(&self, tree: &el::El, frame: &el::Frame, shown: usize, scene: &mut Scene, root: Affine, engine: &mut TextEngine) {
+    fn paint_frame(
+        &self,
+        tree: &el::El,
+        frame: &el::Frame,
+        shown: usize,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+    ) {
         frame.paint(&tree, scene, root, engine);
         frame.paint_host(&tree, scene, root, |node, scene, root| {
             if node.name != "Signed public avatar" {
