@@ -256,6 +256,57 @@ fn only_a_strict_begin_opens_a_live_session() {
     assert!(begin_frame(&trailing).is_err());
 }
 
+#[test]
+fn after_ready_only_a_well_formed_heartbeat_or_the_final_notice_is_understood() {
+    let cut = koru_store_core::collaborator_live::GovernanceCut::from_bytes([3; 32]).unwrap();
+    let have = Frame::GovernanceHave {
+        cut,
+        facts: vec![FactId([1; 32]), FactId([2; 32])],
+    }
+    .encode()
+    .unwrap();
+    assert!(matches!(after_ready(&have), Some(Incoming::Have)));
+    let empty = Frame::GovernanceHave {
+        cut,
+        facts: Vec::new(),
+    }
+    .encode()
+    .unwrap();
+    assert!(matches!(after_ready(&empty), Some(Incoming::Have)));
+    // The decoder takes any order; liveness does not: repeated, descending
+    // or zero ids renew nothing and end the session.
+    for ids in [[1u8, 1], [2, 1], [0, 1]] {
+        let mut bytes = vec![1, 18, 1, 5];
+        bytes.extend_from_slice(&[3; 32]);
+        bytes.extend_from_slice(&2u16.to_be_bytes());
+        for id in ids {
+            bytes.extend_from_slice(&[id; 32]);
+        }
+        assert!(after_ready(&bytes).is_none(), "{ids:?}");
+    }
+    let notice = Frame::Unavailable {
+        reason: UnavailableReason::AuthorityChanged,
+        transfer: None,
+    }
+    .encode()
+    .unwrap();
+    assert!(matches!(after_ready(&notice), Some(Incoming::Final)));
+    // Any other reason, a transfer-scoped one, or any other frame ends it.
+    for frame in [
+        Frame::Unavailable {
+            reason: UnavailableReason::Unsupported,
+            transfer: None,
+        },
+        Frame::Ready,
+        Frame::Proof([8; 64]),
+    ] {
+        assert!(after_ready(&frame.encode().unwrap()).is_none());
+    }
+    let mut trailing = have.clone();
+    trailing.push(0);
+    assert!(after_ready(&trailing).is_none());
+}
+
 /// `begin` in an internal build, which the test build is.
 fn begin_frame(bytes: &[u8]) -> Result<Frame> {
     assert!(koru_channel::ReleaseChannel::this_build_is_internal());
