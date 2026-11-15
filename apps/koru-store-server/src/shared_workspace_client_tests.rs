@@ -3518,16 +3518,16 @@ fn an_editor_demoted_while_open_ends_read_only_and_the_refused_edit_is_restored(
     });
     assert!(!texts(&window.ws).iter().any(|r| r == "after demotion"));
     assert!(!window.may_edit(koru(f.page)));
+    // Preserving runs off the event loop; the list's own branch is captured
+    // too and then reports nothing, so wait for the window to settle on what
+    // it keeps: the one document's refused edit, already on this disk.
     wait_for("the refused edit to be preserved on this computer", || {
         window.tick();
-        window.unconfirmed().not_buffered.is_none()
+        let unconfirmed = window.unconfirmed();
+        unconfirmed.not_buffered.is_none()
+            && unconfirmed.documents == 1
+            && !unconfirmed.document_list
     });
-    let unconfirmed = window.unconfirmed();
-    assert_eq!(
-        unconfirmed.documents, 1,
-        "the refused edit was not preserved"
-    );
-    assert!(!unconfirmed.document_list);
     assert_eq!(window.owed(), 0, "the refused edit is still being sent");
     assert!(
         !f.store_texts(f.shared, f.page)
@@ -4171,4 +4171,196 @@ fn a_private_foreign_open_does_not_wait_for_or_fail_with_the_standing_probe() {
         f.private_page,
         "private edit while standing unavailable"
     ));
+}
+
+// ------------------------------------------------------- what is owed (B1)
+
+/// **Opening documents and typing nothing owes nothing, at every turn.** A
+/// private and a shared workspace each: before the Store has stated the
+/// standing (the rooms are deferred), while a shared document's branch waits
+/// for registration, and after; and still nothing once the Store stops
+/// answering. Each window's documents are copies of what the Store holds.
+#[test]
+fn an_untouched_window_owes_nothing_before_and_after_its_standing_and_without_a_store() {
+    let mut f = Fixture::new();
+    for (workspace, page) in [(f.private, f.private_page), (f.shared, f.page)] {
+        // The Store creates pages empty and the first window seeds them,
+        // which is real work to send; seed them first.
+        let mut seeding = f.open(workspace).unwrap();
+        seeding.open_document(koru(page)).unwrap();
+        settle(&mut seeding);
+        wait_for("the seed to be acknowledged", || {
+            seeding.tick();
+            seeding.owed() == 0 && seeding.unconfirmed().documents == 0
+        });
+        drop(seeding);
+        let mut window = f.open(workspace).unwrap();
+        assert_eq!(window.owed(), 0, "{workspace:?}: owed on opening");
+        window.open_document(koru(page)).unwrap();
+        for turn in 0..50 {
+            window.tick();
+            assert_eq!(window.owed(), 0, "{workspace:?}: owed at turn {turn}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // The Store goes away: an untouched shared document still owes nothing.
+    let mut window = f.open(f.shared).unwrap();
+    window.open_document(koru(f.page)).unwrap();
+    settle(&mut window);
+    f.close_store();
+    for turn in 0..30 {
+        window.tick();
+        assert_eq!(window.owed(), 0, "owed with no Store at turn {turn}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// **A first edit counts from the moment it is typed until the Store holds
+/// it.** In a freshly opened shared document the edit waits for the branch to
+/// be registered; it is owed throughout, and nothing is owed once the Store
+/// has it.
+#[test]
+fn a_first_edit_is_owed_until_the_store_holds_it() {
+    let f = Fixture::new();
+    let mut window = f.open(f.shared).unwrap();
+    window.open_document(koru(f.page)).unwrap();
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    window
+        .ws
+        .insert(Parent::Node(root), Node::paragraph("first edit").unwrap())
+        .unwrap();
+    window.tick();
+    let mut seen_owed = false;
+    wait_for("the edit to reach the Store", || {
+        window.tick();
+        let in_store = f
+            .store_texts(f.shared, f.page)
+            .iter()
+            .any(|row| row == "first edit");
+        if !in_store {
+            assert!(window.owed() > 0, "an unsent edit read as safe");
+            seen_owed = true;
+        }
+        in_store
+    });
+    settle(&mut window);
+    assert_eq!(window.owed(), 0);
+    let _ = seen_owed;
+}
+
+/// **A document holding refused work opens in the former member's copy.**
+/// The Editor types after being removed: the edit is refused and preserved
+/// on this computer. Reopened as the former member's copy, the document
+/// opens read-only with the Store's content, and the preserved work is still
+/// there, untouched and never sent.
+#[test]
+fn a_document_holding_refused_work_opens_in_the_copy_with_its_work_preserved() {
+    let f = Fixture::new();
+    let (editor, grant) = f.member(Role::Editor);
+    f.act_as(editor);
+    let mut window = f.open(f.shared).unwrap();
+    window.open_document(koru(f.page)).unwrap();
+    settle(&mut window);
+    f.remove(editor, grant);
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    window
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("typed after removal").unwrap(),
+        )
+        .unwrap();
+    wait_for("the refused work to be preserved", || {
+        window.tick();
+        matches!(window.shared().unwrap().state, SharedState::Refused { .. })
+            && window.unconfirmed().not_buffered.is_none()
+    });
+    assert_eq!(
+        window.unconfirmed().documents,
+        1,
+        "the refused work is kept"
+    );
+    drop(window);
+
+    let store_page = f.store_texts(f.shared, f.page);
+    assert!(!store_page.iter().any(|row| row == "typed after removal"));
+    let mut copy = f.open(f.shared).expect("the copy opens");
+    assert!(matches!(
+        copy.shared().unwrap().state,
+        SharedState::Refused { ended: true, .. }
+    ));
+    copy.open_document(koru(f.page))
+        .expect("the document opens");
+    // The only thing the window reports is the preserved work: nothing owed,
+    // one document's work kept for recovery.
+    let opened = within(&mut copy, Duration::from_secs(10), |copy| {
+        texts(&copy.ws) == store_page
+            && copy
+                .store_trouble()
+                .is_none_or(|trouble| trouble.owed == 0 && trouble.unconfirmed.documents == 1)
+    });
+    assert!(
+        opened,
+        "the document did not open: texts {:?}, trouble {:?}",
+        texts(&copy.ws),
+        copy.store_trouble()
+    );
+    assert!(!copy.may_edit_quietly(koru(f.page)));
+    assert_eq!(copy.owed(), 0);
+    wait_for(
+        "the preserved work to be reported, already on this disk",
+        || {
+            copy.tick();
+            let unconfirmed = copy.unconfirmed();
+            unconfirmed.documents == 1 && unconfirmed.not_buffered.is_none()
+        },
+    );
+    assert_eq!(
+        f.store_texts(f.shared, f.page),
+        store_page,
+        "the copy sent its refused work"
+    );
+}
+
+/// **A document purged from another window is let go, not a failure.**
+/// One window keeps a document open; another empties it from the Trash. When
+/// the first window's room rejoins (here after the Store restarts), the Store
+/// refuses it as not found; the first window's list no longer has the
+/// document, so the session is held instead of stopping, and the window
+/// reports no store problem and owes nothing.
+#[test]
+fn a_document_purged_from_another_window_is_held_not_failed() {
+    let mut f = Fixture::new();
+    let mut keeping = f.open(f.shared).unwrap();
+    let doomed = keeping.create_document("Doomed").unwrap();
+    wait_for("the document to reach the manifest", || {
+        keeping.tick();
+        store_listing(&f.store_manifest(f.shared))
+            .iter()
+            .any(|(id, _, _)| *id == doomed)
+    });
+    settle(&mut keeping);
+    let mut purging = f.open(f.shared).unwrap();
+    wait_for("the other window to list it", || {
+        purging.tick();
+        purging.entries().iter().any(|entry| entry.id == doomed)
+    });
+    purging.trash_document(doomed).unwrap();
+    assert_eq!(purging.empty_trashed_documents().unwrap(), 1);
+    settle(&mut purging);
+    drop(purging);
+    f.restart();
+    let mut quiet_since: Option<Instant> = None;
+    wait_for("the keeping window to let the purged document go", || {
+        keeping.tick();
+        let at_rest = !keeping.entries().iter().any(|entry| entry.id == doomed)
+            && keeping.owed() == 0
+            && keeping.store_trouble().is_none();
+        if at_rest {
+            quiet_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(500)
+        } else {
+            quiet_since = None;
+            false
+        }
+    });
 }
