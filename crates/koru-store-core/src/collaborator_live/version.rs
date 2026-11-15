@@ -57,6 +57,56 @@ pub(crate) fn preflight_raw_clock(bytes: &[u8]) -> Result<()> {
     reader.end()
 }
 
+/// The one spelling Loro itself writes, on top of [`preflight_raw_clock`]:
+/// minimal varints, no peer twice and, for a frontier, peers in ascending
+/// order (`Frontiers::encode` sorts its ids, and a frontier holds at most one
+/// id per peer). Stored history rows are compared as bytes (exact replay,
+/// `UNIQUE(document_id, frontiers)`), so a second spelling of one clock would
+/// be a second row for one state. Loro's decoder accepts duplicate and padded
+/// spellings, and a frontier that lists one id twice decodes to a value whose
+/// `==` reaches `unreachable!()`. A version vector's peer order stays free:
+/// Loro writes it in hash-map order. Live's `preflight` does not apply this.
+pub(crate) fn preflight_canonical_clock(bytes: &[u8], frontier: bool) -> Result<()> {
+    preflight_raw_clock(bytes)?;
+    fn minimal(bytes: &[u8], at: &mut usize) -> Result<u64> {
+        let start = *at;
+        let mut value = 0u64;
+        loop {
+            let byte = *bytes.get(*at).ok_or_else(invalid)?;
+            let shift = u32::try_from(*at - start)
+                .ok()
+                .and_then(|n| n.checked_mul(7))
+                .filter(|shift| *shift < 64)
+                .ok_or_else(invalid)?;
+            value |= u64::from(byte & 0x7f) << shift;
+            *at += 1;
+            if byte & 0x80 == 0 {
+                // A trailing zero group only pads the same value.
+                if *at - start > 1 && byte == 0 {
+                    return Err(invalid());
+                }
+                return Ok(value);
+            }
+        }
+    }
+    let mut at = 0;
+    let count = minimal(bytes, &mut at)?;
+    let mut peers = std::collections::BTreeSet::new();
+    let mut previous = None;
+    for _ in 0..count {
+        let peer = minimal(bytes, &mut at)?;
+        minimal(bytes, &mut at)?;
+        if !peers.insert(peer) || (frontier && previous.is_some_and(|p| p >= peer)) {
+            return Err(invalid());
+        }
+        previous = Some(peer);
+    }
+    if at != bytes.len() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn decode_with<T>(bytes: &[u8], decode: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
     preflight(bytes)?;
     decode(bytes)

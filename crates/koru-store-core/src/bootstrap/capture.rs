@@ -281,6 +281,12 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
                         .entry(parsed.as_str().to_owned())
                         .or_insert_with(|| descriptor.clone());
                 }
+                // `history_entries` starts below the cursor (i64::MAX, all-ones
+                // id), so a marker with exactly that time and id is never listed
+                // and never sent from here. No honest Store mints one (ids are
+                // random v4), but the receiver still installs one a hostile
+                // sender indexes: neither recorded_at nor the id has a local
+                // validity rule to enforce, and B's own listing then hides it.
                 let mut before = None;
                 loop {
                     let markers = repo.history_entries(id, before, 128)?;

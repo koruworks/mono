@@ -70,7 +70,8 @@ pub fn verify_installation<R: WorkspaceRepo>(
     let mut manifest_resources = None;
     let mut governance = None;
     let mut proof_seen = false;
-    let mut referenced_versions = BTreeSet::new();
+    let mut captured = BTreeMap::new();
+    let mut named: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for entry in &index.index().entries {
         match &entry.identity {
             Identity::Current { document } => {
@@ -176,7 +177,15 @@ pub fn verify_installation<R: WorkspaceRepo>(
                 if row.document != *document || row.id != *version {
                     return Err(invalid());
                 }
+                // What this proves is limited: a version's index position is
+                // only its semantic version vector. After install, its snapshot,
+                // vector, frontier and checksum bytes can be swapped for any
+                // self-consistent alternative at the same semantic version (a
+                // different snapshot encoding, or other content under the same
+                // op ids) and this seal still passes. Binding the bytes would
+                // need the index to carry their digest: a format change.
                 super::history::validate_history_version(&row, entry, extractor)?;
+                captured.insert((row.document, row.id), row.captured_at);
             }
             Identity::HistoryMarker {
                 document,
@@ -193,18 +202,18 @@ pub fn verify_installation<R: WorkspaceRepo>(
                     entry,
                     index.index(),
                 )?;
-                referenced_versions.insert((row.document, row.version));
+                named
+                    .entry((row.document, row.version))
+                    .or_default()
+                    .insert(row.recorded_at);
             }
         }
     }
-    // Capture only sends versions its markers name. An indexed version no
-    // installed marker refers to is extra state, whoever listed it.
-    if index.index().entries.iter().any(|entry| {
-        matches!(entry.identity, Identity::HistoryVersion { document, version }
-            if !referenced_versions.contains(&(document, version)))
-    }) {
-        return Err(invalid());
-    }
+    // Capture only sends versions its markers name: an indexed version no
+    // installed marker names is extra state, and one whose capture time no
+    // naming marker recorded is not a row any Store wrote. Checked here on the
+    // rows themselves, independently of the repository's own set check above.
+    super::history::check_version_references(index.index(), &captured, &named)?;
     if !proof_seen
         || manifest_resources.as_ref() != Some(&current)
         || expected_blobs != present_blobs

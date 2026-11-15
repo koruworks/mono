@@ -82,7 +82,7 @@ fn marker(version: &DocumentVersion) -> HistoryEntry {
         label: Some("original label".into()),
         message: None,
         boundary: None,
-        pinned: false,
+        pinned: true,
     }
 }
 
@@ -264,7 +264,7 @@ fn hostile_history_payloads_refuse_at_receipt_before_any_stage_write() {
     changed.recorded_at = Timestamp::from_millis(4568);
     altered.push(changed);
     let mut changed = marked.clone();
-    changed.pinned = true;
+    changed.pinned = !marked.pinned;
     altered.push(changed);
     let mut changed = marked.clone();
     changed.reason = HistoryReason::Checkpoint;
@@ -284,7 +284,12 @@ fn hostile_history_payloads_refuse_at_receipt_before_any_stage_write() {
     let mut orphan_entry = marker_entry.clone();
     orphan_entry.position = Digest(*blake3::hash(&orphan_bytes).as_bytes());
     assert!(verify_history_marker(&orphan_bytes, &orphan_entry).is_ok());
-    assert!(verify_indexed_marker(&orphan_bytes, &orphan_entry, &index).is_err());
+    assert_eq!(
+        verify_indexed_marker(&orphan_bytes, &orphan_entry, &index)
+            .unwrap_err()
+            .message(),
+        UNINDEXED_VERSION
+    );
 }
 
 #[test]
@@ -406,4 +411,391 @@ fn empty_history_and_marker_metadata_roundtrip_without_new_ids_or_times() {
     let mut trailing = bytes;
     trailing.extend_from_slice(b"[]");
     assert!(decode_history_marker(&trailing).is_err());
+}
+
+fn varint(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+/// The one-id frontier of `version()` (peer 128) respelled two ways Loro's
+/// decoder accepts: the id listed twice, and the peer as a padded varint.
+fn respelled_frontiers(value: &DocumentVersion) -> Vec<Vec<u8>> {
+    let frontiers = loro::Frontiers::decode(&value.frontiers).unwrap();
+    let ids = frontiers.iter().collect::<Vec<_>>();
+    assert_eq!(ids.len(), 1);
+    let id = ids[0];
+    let mut twice = Vec::new();
+    varint(&mut twice, 2);
+    for _ in 0..2 {
+        varint(&mut twice, id.peer);
+        varint(&mut twice, (id.counter as u64) << 1);
+    }
+    let mut padded_peer = Vec::new();
+    varint(&mut padded_peer, 1);
+    // peer 128 is [0x80, 0x01]; [0x80, 0x81, 0x00] is the same value.
+    assert_eq!(id.peer, 128);
+    padded_peer.extend_from_slice(&[0x80, 0x81, 0x00]);
+    varint(&mut padded_peer, (id.counter as u64) << 1);
+    for respelled in [&twice, &padded_peer] {
+        assert_eq!(loro::Frontiers::decode(respelled).unwrap().len(), 1);
+    }
+    vec![twice, padded_peer]
+}
+
+/// Review W9, item 1 and 2. Before the canonical rule a frontier listing its id
+/// twice panicked inside Loro's `Frontiers::eq`, and a padded peer installed a
+/// second row for one state. Each spelling is now refused, without a panic,
+/// through the receiver's real path for a version resource.
+#[test]
+fn respelled_frontier_and_clock_bytes_are_refused_without_panicking() {
+    let value = version();
+    for frontiers in respelled_frontiers(&value) {
+        assert_ne!(frontiers, value.frontiers);
+        let forged_id = DocumentVersionId::from_uuid(uuid::Uuid::from_u128(77));
+        let mut index = indexed(&value, &marker(&value));
+        for entry in &mut index.entries {
+            if let Identity::HistoryVersion { version, .. } = &mut entry.identity {
+                *version = forged_id;
+            }
+        }
+        index.entries.sort_by(|a, b| a.identity.cmp(&b.identity));
+        let entry = entry(&index, true).clone();
+        let mut bytes = encode_history_version(&value).unwrap();
+        let id_at = DOMAIN.len() + 16;
+        bytes[id_at..id_at + 16].copy_from_slice(forged_id.as_uuid().as_bytes());
+        let lengths = DOMAIN.len() + 16 + 16 + 8 + 32;
+        bytes[lengths + 4..lengths + 8].copy_from_slice(&(frontiers.len() as u32).to_be_bytes());
+        let f_at = lengths + 16 + value.version_vector.len();
+        bytes.splice(
+            f_at..f_at + value.frontiers.len(),
+            frontiers.iter().copied(),
+        );
+        let outcome = std::panic::catch_unwind(|| {
+            verify_history_version(&bytes, &entry, &NoReferences).map(|_| ())
+        });
+        let error = outcome
+            .expect("a sender-chosen frontier must not panic")
+            .unwrap_err();
+        assert_eq!(error.message(), CLOCK_SPELLING, "{frontiers:?}");
+        // The same row is refused by the sender's encoder and by the shared
+        // check the SQLite install and the seal call.
+        let mut forged = value.clone();
+        forged.frontiers = frontiers.clone();
+        assert_eq!(
+            encode_history_version(&forged).unwrap_err().message(),
+            CLOCK_SPELLING
+        );
+        assert_eq!(
+            check_history_clocks(&value.version_vector, &frontiers)
+                .unwrap_err()
+                .message(),
+            CLOCK_SPELLING
+        );
+    }
+    // A version vector padded with stale duplicates of its own peer: serde's
+    // map keeps the last value, so the decoded clock alone would still match.
+    let vv = loro::VersionVector::decode(&value.version_vector).unwrap();
+    let (peer, counter) = vv.iter().next().map(|(p, c)| (*p, *c)).unwrap();
+    let mut padded = Vec::new();
+    varint(&mut padded, 3);
+    for c in [0i32, 1, counter] {
+        varint(&mut padded, peer);
+        varint(&mut padded, (c as u64) << 1);
+    }
+    assert_eq!(loro::VersionVector::decode(&padded).unwrap(), vv);
+    let mut forged = value.clone();
+    forged.version_vector = padded;
+    assert_eq!(
+        encode_history_version(&forged).unwrap_err().message(),
+        CLOCK_SPELLING
+    );
+    // A padded counter or a padded count is refused the same way.
+    let mut counter_padded = value.version_vector.clone();
+    let last = counter_padded.pop().unwrap();
+    counter_padded.extend_from_slice(&[last | 0x80, 0]);
+    let mut count_padded = vec![0x81, 0];
+    count_padded.extend_from_slice(&value.version_vector[1..]);
+    for vv in [counter_padded, count_padded] {
+        assert_eq!(
+            check_history_clocks(&vv, &value.frontiers)
+                .unwrap_err()
+                .message(),
+            CLOCK_SPELLING
+        );
+    }
+    // Honest clocks of several peers pass, in whatever order Loro wrote the
+    // version vector; a frontier out of Loro's sorted order does not.
+    let doc = loro::LoroDoc::new();
+    for peer in [3u64, 1, 200, 2] {
+        let other = loro::LoroDoc::new();
+        other.set_peer_id(peer).unwrap();
+        other.get_text("t").insert(0, "x").unwrap();
+        other.commit();
+        doc.import(&other.export(loro::ExportMode::Snapshot).unwrap())
+            .unwrap();
+    }
+    let frontiers = doc.oplog_frontiers().encode();
+    check_history_clocks(&doc.oplog_vv().encode(), &frontiers).unwrap();
+    let ids = doc.oplog_frontiers().iter().collect::<Vec<_>>();
+    let mut unsorted = Vec::new();
+    varint(&mut unsorted, ids.len() as u64);
+    let mut sorted = ids.clone();
+    sorted.sort();
+    for id in sorted.iter().rev() {
+        varint(&mut unsorted, id.peer);
+        varint(&mut unsorted, (id.counter as u64) << 1);
+    }
+    assert_eq!(
+        loro::Frontiers::decode(&unsorted).unwrap(),
+        doc.oplog_frontiers()
+    );
+    assert_eq!(
+        check_history_clocks(&doc.oplog_vv().encode(), &unsorted)
+            .unwrap_err()
+            .message(),
+        CLOCK_SPELLING
+    );
+}
+
+#[test]
+fn reserved_and_foreign_peers_in_a_hostile_clock_refuse_cleanly() {
+    let value = version();
+    for peer in [u64::MAX, u64::MAX - 1, 0] {
+        let mut clock = Vec::new();
+        varint(&mut clock, 1);
+        varint(&mut clock, peer);
+        varint(&mut clock, 2);
+        crate::collaborator_live::version::preflight_raw_clock(&clock).unwrap();
+        for vv_side in [true, false] {
+            let mut forged = value.clone();
+            if vv_side {
+                forged.version_vector = clock.clone();
+            } else {
+                forged.frontiers = clock.clone();
+            }
+            assert_eq!(
+                encode_history_version(&forged).unwrap_err().code(),
+                Code::InvalidRequest
+            );
+            // The same row through the receiver's decoder, bytes built by hand.
+            let mut honest = encode_history_version(&value).unwrap();
+            let lengths = DOMAIN.len() + 16 + 16 + 8 + 32;
+            let clock_at = lengths + 16;
+            let tail =
+                honest.split_off(clock_at + value.version_vector.len() + value.frontiers.len());
+            let (new_vv, new_f) = if vv_side {
+                (clock.clone(), value.frontiers.clone())
+            } else {
+                (value.version_vector.clone(), clock.clone())
+            };
+            let mut rebuilt = honest[..lengths].to_vec();
+            rebuilt.extend_from_slice(&(new_vv.len() as u32).to_be_bytes());
+            rebuilt.extend_from_slice(&(new_f.len() as u32).to_be_bytes());
+            rebuilt.extend_from_slice(&honest[lengths + 8..clock_at]);
+            rebuilt.extend_from_slice(&new_vv);
+            rebuilt.extend_from_slice(&new_f);
+            rebuilt.extend_from_slice(&tail);
+            assert!(decode_history_version(&rebuilt).is_err());
+        }
+    }
+}
+
+/// Review W9, item 3. `pinned` must be what the reason implies (every Store
+/// write derives it, nothing updates it). Label, message and times have NO
+/// local bound or validity rule (Store, API and UI write any text and any
+/// caller time; only the HTTP routes' 2 MiB body limit applies), so a large
+/// or bidirectional-control label and an extreme time stay accepted: refusing
+/// them could refuse an honest workspace.
+#[test]
+fn marker_pinned_must_match_its_reason_while_label_text_and_times_stay_unbounded() {
+    let value = version();
+    for reason in [
+        HistoryReason::Manual,
+        HistoryReason::AutomaticActive,
+        HistoryReason::AutomaticIdle,
+        HistoryReason::McpBefore,
+        HistoryReason::McpAfter,
+        HistoryReason::RestoreBefore,
+        HistoryReason::RestoreAfter,
+        HistoryReason::Checkpoint,
+    ] {
+        for pinned in [true, false] {
+            let mut marked = marker(&value);
+            marked.reason = reason;
+            marked.pinned = pinned;
+            marked.recorded_at = Timestamp::from_millis(i64::MAX);
+            marked.label = Some("L".repeat(4 << 20));
+            marked.message = Some("\u{202e}\u{0}".repeat(1000));
+            let bytes = super::super::capture::marker_bytes(&marked).unwrap();
+            // The codec itself is only a codec.
+            assert_eq!(decode_history_marker(&bytes).unwrap(), marked);
+            let mut index = indexed(&value, &marked);
+            index.entries.sort_by(|a, b| a.identity.cmp(&b.identity));
+            let entry = entry(&index, false).clone();
+            let outcome = verify_indexed_marker(&bytes, &entry, &index);
+            if pinned == reason.pinned() {
+                assert_eq!(outcome.unwrap(), marked);
+            } else {
+                assert_eq!(outcome.unwrap_err().message(), PINNED, "{reason:?}");
+            }
+        }
+    }
+}
+
+/// Review W9, item 3, at the seal: each indexed version must be named by an
+/// installed marker whose recorded time is the version's capture time.
+#[test]
+fn seal_requires_each_version_named_by_a_marker_recorded_at_its_capture_time() {
+    let value = version();
+    let marked = marker(&value);
+    let index = indexed(&value, &marked);
+    let key = (value.document, value.id);
+    let captured = BTreeMap::from([(key, marked.recorded_at)]);
+    let times = |at: &[i64]| {
+        BTreeMap::from([(
+            key,
+            at.iter()
+                .map(|at| Timestamp::from_millis(*at))
+                .collect::<std::collections::BTreeSet<_>>(),
+        )])
+    };
+    check_version_references(&index, &captured, &times(&[4567])).unwrap();
+    // A later marker naming a reused version keeps the original one.
+    check_version_references(&index, &captured, &times(&[4567, 9999])).unwrap();
+    assert_eq!(
+        check_version_references(&index, &captured, &BTreeMap::new())
+            .unwrap_err()
+            .message(),
+        UNNAMED_VERSION
+    );
+    for at in [[i64::MIN], [i64::MAX], [4568]] {
+        assert_eq!(
+            check_version_references(&index, &captured, &times(&at))
+                .unwrap_err()
+                .message(),
+            CAPTURE_TIME
+        );
+    }
+}
+
+/// The seal re-imports every saved version, each a whole snapshot, after the
+/// sender's last frame and before the joiner's name submission, which the
+/// sender waits for for at most 25 s. Measurement only.
+#[test]
+#[ignore = "measurement: per-version cost of the seal's snapshot import"]
+fn seal_cost_per_saved_version_of_a_working_document() {
+    use std::time::Instant;
+    let doc = loro::LoroDoc::new();
+    doc.set_peer_id(9).unwrap();
+    let text = doc.get_text("text");
+    let mut checkpoints = Vec::new();
+    // A document typed over time: 40 checkpoints, 2,000 small edits apart.
+    for step in 0..40 {
+        for i in 0..2_000 {
+            let len = text.len_unicode();
+            text.insert(len, if i % 50 == 0 { "\n" } else { "word " })
+                .unwrap();
+            if i % 7 == 0 && len > 10 {
+                text.delete(len / 2, 3).unwrap();
+            }
+            doc.commit();
+        }
+        let snapshot = doc.export(loro::ExportMode::Snapshot).unwrap();
+        checkpoints.push(DocumentVersion {
+            id: DocumentVersionId::new(),
+            document: DocumentId::from_uuid(uuid::Uuid::from_u128(1)),
+            version_vector: doc.oplog_vv().encode(),
+            frontiers: doc.oplog_frontiers().encode(),
+            checksum: crate::lifecycle::checksum(&snapshot),
+            snapshot,
+            captured_at: Timestamp::from_millis(step),
+        });
+    }
+    let total: usize = checkpoints.iter().map(|v| v.snapshot.len()).sum();
+    let started = Instant::now();
+    for version in &checkpoints {
+        clocks(version).unwrap();
+    }
+    let elapsed = started.elapsed();
+    eprintln!(
+        "40 saved versions, {total} snapshot bytes: clocks() took {elapsed:?}, {:?} per version",
+        elapsed / 40
+    );
+}
+
+/// Review W9, item 4. Receive and seal call `verify_indexed_marker` once per
+/// marker. It was a linear scan of the index (quadratic overall: about 9 s at
+/// 128k markers, 37 s at 256k); it is now a binary search. 128x the history
+/// must cost far less than 128x squared.
+#[test]
+#[ignore = "measurement: marker reference check against history size"]
+fn marker_reference_check_is_near_linear_in_history_size() {
+    use std::time::Instant;
+    let value = version();
+    let base = indexed(&value, &marker(&value));
+    let owner = base
+        .entries
+        .iter()
+        .find(|entry| {
+            matches!(entry.identity, Identity::Current { document } if document == value.document)
+        })
+        .unwrap()
+        .clone();
+    let mut rows = Vec::new();
+    for n in [2_000u128, 32_000, 256_000] {
+        let mut index = base.clone();
+        index.entries.retain(|entry| {
+            !matches!(
+                entry.identity,
+                Identity::HistoryVersion { .. } | Identity::HistoryMarker { .. }
+            )
+        });
+        let mut markers = Vec::new();
+        for i in 0..n {
+            let version = DocumentVersionId::from_uuid(uuid::Uuid::from_u128(1_000_000 + i));
+            let mut entry = owner.clone();
+            entry.identity = Identity::HistoryVersion {
+                document: value.document,
+                version,
+            };
+            entry.position = Digest([9; 32]);
+            index.entries.push(entry);
+            let mut marked = marker(&value);
+            marked.id = HistoryEntryId::from_uuid(uuid::Uuid::from_u128(5_000_000 + i));
+            marked.version = version;
+            let bytes = super::super::capture::marker_bytes(&marked).unwrap();
+            let mut entry = owner.clone();
+            entry.identity = Identity::HistoryMarker {
+                document: value.document,
+                entry: marked.id,
+            };
+            entry.position = Digest(*blake3::hash(&bytes).as_bytes());
+            index.entries.push(entry.clone());
+            markers.push((bytes, entry));
+        }
+        index.entries.sort_by(|a, b| a.identity.cmp(&b.identity));
+        let started = Instant::now();
+        index.validate().unwrap();
+        let validate = started.elapsed();
+        let started = Instant::now();
+        for (bytes, entry) in &markers {
+            verify_indexed_marker(bytes, entry, &index).unwrap();
+        }
+        let check = started.elapsed();
+        eprintln!(
+            "versions={n} markers={n}: Index::validate {validate:?}; verify_indexed_marker x{n} {check:?}"
+        );
+        rows.push((n, check));
+    }
+    let (_, small) = rows[0];
+    let (_, large) = rows[2];
+    assert!(large < small * 1_000, "{rows:?}");
 }

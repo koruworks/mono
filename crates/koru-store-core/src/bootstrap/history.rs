@@ -72,6 +72,13 @@ pub(super) fn validate_history_version(
         return Err(invalid());
     }
     // Historical references are audited application data, never new blob grants.
+    // This is the strict attachment audit, run on EVERY saved version (receive,
+    // seal, and the sender's capture). An old snapshot it rejects makes the
+    // whole workspace impossible to join: the sender's capture fails with the
+    // audit's error, so each Join stops at the bootstrap and the owner sees no
+    // message naming the version. The owner cannot repair it: history is
+    // immutable, trashed documents are carried, and a shared workspace refuses
+    // dropping a document. Review W9 could not build such a document.
     for hash in extractor.extract(entry.application_kind.as_deref().ok_or_else(invalid)?, doc)? {
         crate::shared_blobs::canonical_hash(&hash)?;
     }
@@ -93,11 +100,27 @@ pub(super) fn verify_history_marker(bytes: &[u8], entry: &Entry) -> Result<Histo
     {
         return Err(invalid());
     }
+    // Every Store write derives `pinned` from the reason (capture_history), and
+    // nothing updates it afterwards: any other pairing is not history.
+    if marker.pinned != marker.reason.pinned() {
+        return Err(Error::new(Code::InvalidRequest, PINNED));
+    }
     Ok(marker)
 }
 
+/// Developer details of each history refusal, so a test asserts the reason it
+/// claims rather than only a code several rules share.
+pub(crate) const PINNED: &str = "a marker's pinned flag is not what its reason implies";
+pub(crate) const UNINDEXED_VERSION: &str = "a marker names a version the index does not carry";
+pub(crate) const UNNAMED_VERSION: &str = "a saved version no marker names";
+pub(crate) const CAPTURE_TIME: &str =
+    "a saved version's capture time is not the recorded time of a marker naming it";
+pub(crate) const CLOCK_SPELLING: &str = "a saved version's clock is not Loro's own spelling";
+
 /// A marker is only accepted when the version it names is in the same index
-/// under the same document. Receive and seal share this one rule.
+/// under the same document. Receive and seal share this one rule. The index's
+/// entries are sorted by identity and unique (Index::validate), so this is a
+/// binary search: a linear scan per marker was quadratic in history size.
 pub(super) fn verify_indexed_marker(
     bytes: &[u8],
     entry: &Entry,
@@ -108,15 +131,63 @@ pub(super) fn verify_indexed_marker(
         document: marker.document,
         version: marker.version,
     };
-    if !index.entries.iter().any(|entry| entry.identity == named) {
-        return Err(invalid());
+    if index
+        .entries
+        .binary_search_by(|entry| entry.identity.cmp(&named))
+        .is_err()
+    {
+        return Err(Error::new(Code::InvalidRequest, UNINDEXED_VERSION));
     }
     Ok(marker)
 }
 
+/// Seal rule over the installed rows: every indexed version is named by at
+/// least one installed marker, and its `captured_at` is the `recorded_at` of
+/// one of them. `capture_history` inserts each new version in the same
+/// transaction as a marker with `recorded_at == captured_at`; markers are never
+/// deleted (only cascaded with their document, together with its versions),
+/// versions are `ON DELETE RESTRICT`, and bundle import goes through
+/// `capture_history`. So every honest row satisfies both.
+pub(super) fn check_version_references(
+    index: &Index,
+    captured: &BTreeMap<(DocumentId, DocumentVersionId), Timestamp>,
+    named: &BTreeMap<(DocumentId, DocumentVersionId), std::collections::BTreeSet<Timestamp>>,
+) -> Result<()> {
+    for entry in &index.entries {
+        let Identity::HistoryVersion { document, version } = entry.identity else {
+            continue;
+        };
+        let key = (document, version);
+        let Some(times) = named.get(&key) else {
+            return Err(Error::new(Code::InvalidRequest, UNNAMED_VERSION));
+        };
+        if !captured.get(&key).is_some_and(|at| times.contains(at)) {
+            return Err(Error::new(Code::InvalidRequest, CAPTURE_TIME));
+        }
+    }
+    Ok(())
+}
+
+/// Both clocks of a saved version must be in the canonical spelling Loro
+/// writes, before Loro decodes or compares them. Every honest row was written
+/// by `encode`, so honest rows always pass. The frontier is additionally
+/// required to survive Loro's own `decode → encode` unchanged: a frontier that
+/// lists one id twice decodes to a one-entry map whose `==` against the
+/// snapshot's own frontier panics (`unreachable!()` in `Frontiers::eq`).
+pub fn check_history_clocks(version_vector: &[u8], frontiers: &[u8]) -> Result<()> {
+    use crate::collaborator_live::version::preflight_canonical_clock;
+    let spelling = |_| Error::new(Code::InvalidRequest, CLOCK_SPELLING);
+    preflight_canonical_clock(version_vector, false).map_err(spelling)?;
+    preflight_canonical_clock(frontiers, true).map_err(spelling)?;
+    let decoded = loro::Frontiers::decode(frontiers).map_err(|_| invalid())?;
+    if decoded.encode() != frontiers {
+        return Err(Error::new(Code::InvalidRequest, CLOCK_SPELLING));
+    }
+    Ok(())
+}
+
 fn clocks(version: &DocumentVersion) -> Result<loro::LoroDoc> {
-    crate::collaborator_live::version::preflight_raw_clock(&version.version_vector)?;
-    crate::collaborator_live::version::preflight_raw_clock(&version.frontiers)?;
+    check_history_clocks(&version.version_vector, &version.frontiers)?;
     let vv = loro::VersionVector::decode(&version.version_vector).map_err(|_| invalid())?;
     let frontiers = loro::Frontiers::decode(&version.frontiers).map_err(|_| invalid())?;
     let doc = loro::LoroDoc::new();

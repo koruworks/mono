@@ -19,7 +19,9 @@ use std::collections::BTreeMap;
 mod capture;
 pub use capture::{CapturedCut, capture_repository_snapshot};
 mod history;
-pub use history::{decode_history_marker, decode_history_version, encode_history_version};
+pub use history::{
+    check_history_clocks, decode_history_marker, decode_history_version, encode_history_version,
+};
 mod resource;
 pub use resource::{PreparedResource, ResourceView, prepare_resource};
 mod installation;

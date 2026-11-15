@@ -10,18 +10,36 @@ mod tests;
 use koru_store_core::bootstrap::{PreparedResource, ResourceView};
 use koru_store_core::collaboration::{ResourceDescriptor, ResourceKind};
 
+/// Developer details of each history refusal, so a test asserts the reason it
+/// claims rather than only a code several checks share.
+pub(super) const HELD_ROW_DIFFERS: &str = "a different row already holds this history id";
+pub(super) const SAME_FRONTIER: &str =
+    "this document already holds a saved version at this frontier";
+pub(super) const VERSIONS_DIFFER: &str = "installed saved versions differ from the index";
+pub(super) const MARKERS_DIFFER: &str = "installed markers differ from the index";
+pub(super) const MARKER_VERSION: &str =
+    "a marker names a version that is missing or belongs to another document";
+pub(super) const UNNAMED_VERSION: &str = "a saved version no marker names";
+pub(super) const CAPTURE_TIME: &str =
+    "a saved version's capture time is not the recorded time of a marker naming it";
+pub(super) const PINNED: &str = "a marker's pinned flag is not what its reason implies";
+
 fn install_version(connection: &Connection, version: &DocumentVersion) -> Result<()> {
     let held = connection.query_row("SELECT id,document_id,snapshot,version_vector,frontiers,checksum,captured_at FROM document_versions WHERE id=?1", [version.id.to_storage()], read_document_version).optional().map_err(sql_failed)?.transpose()?;
     if let Some(held) = held {
         return if held == *version {
             Ok(())
         } else {
-            Err(Error::bare(Code::IdempotencyConflict))
+            Err(Error::new(Code::IdempotencyConflict, HELD_ROW_DIFFERS))
         };
     }
     if collaboration::activation(connection)?.is_some() {
         return Err(Error::bare(Code::Forbidden));
     }
+    // Clocks are compared as bytes below and by UNIQUE(document_id,
+    // frontiers): only Loro's own spelling may be stored, or one state could
+    // hold two rows. The core receive and seal check this too.
+    koru_store_core::bootstrap::check_history_clocks(&version.version_vector, &version.frontiers)?;
     let duplicate: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM document_versions WHERE document_id=?1 AND frontiers=?2)",
@@ -30,7 +48,7 @@ fn install_version(connection: &Connection, version: &DocumentVersion) -> Result
         )
         .map_err(sql_failed)?;
     if duplicate {
-        return Err(Error::bare(Code::IdempotencyConflict));
+        return Err(Error::new(Code::IdempotencyConflict, SAME_FRONTIER));
     }
     connection.execute("INSERT INTO document_versions(id,document_id,snapshot,version_vector,frontiers,checksum,captured_at) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![version.id.to_storage(),version.document.to_storage(),version.snapshot,version.version_vector,version.frontiers,version.checksum,version.captured_at.millis()]).map_err(sql_failed)?;
     Ok(())
@@ -42,7 +60,7 @@ fn install_marker(connection: &Connection, marker: &HistoryEntry) -> Result<()> 
         return if held == *marker {
             Ok(())
         } else {
-            Err(Error::bare(Code::IdempotencyConflict))
+            Err(Error::new(Code::IdempotencyConflict, HELD_ROW_DIFFERS))
         };
     }
     if collaboration::activation(connection)?.is_some() {
@@ -56,61 +74,114 @@ fn install_marker(connection: &Connection, marker: &HistoryEntry) -> Result<()> 
         )
         .map_err(sql_failed)?;
     if !version_present {
-        return Err(Error::bare(Code::VersionUnavailable));
+        return Err(Error::new(Code::VersionUnavailable, MARKER_VERSION));
     }
     connection.execute("INSERT INTO document_history(id,document_id,version_id,reason,recorded_at,label,message,boundary,pinned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)", params![marker.id.to_storage(),marker.document.to_storage(),marker.version.to_storage(),marker.reason.as_str(),marker.recorded_at.millis(),marker.label,marker.message,marker.boundary,i64::from(marker.pinned)]).map_err(sql_failed)?;
     Ok(())
 }
 
+/// The repository's own exact-history check, run when activation is written
+/// and again by every seal. It reads each table once and compares in memory
+/// (O(n log n)): the installed (id, document) pairs must be exactly the
+/// index's, every marker names a version of its own document, every version is
+/// named by a marker whose `recorded_at` is the version's `captured_at`, and
+/// every marker's `pinned` is what its reason implies. `Index::validate`
+/// already refuses an id listed twice, so the index side needs no count.
 pub(super) fn validate_history_set(
     connection: &Connection,
     index: &koru_store_core::bootstrap::VerifiedIndex,
 ) -> Result<()> {
     use koru_store_core::bootstrap::Identity;
-    for (table, versions) in [("document_versions", true), ("document_history", false)] {
-        // (id, document) pairs, so an id under the wrong document or listed
-        // twice is a mismatch rather than a collapsed set entry.
-        let mut listed = 0usize;
-        let expected: std::collections::BTreeSet<(String, String)> = index
-            .index()
-            .entries
-            .iter()
-            .filter_map(|entry| match entry.identity {
-                Identity::HistoryVersion { document, version } if versions => {
-                    Some((version.to_storage(), document.to_storage()))
-                }
-                Identity::HistoryMarker { document, entry } if !versions => {
-                    Some((entry.to_storage(), document.to_storage()))
-                }
-                _ => None,
-            })
-            .inspect(|_| listed += 1)
-            .collect();
-        let mut query = connection
-            .prepare(&format!("SELECT id,document_id FROM {table}"))
-            .map_err(sql_failed)?;
-        let actual = query
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(sql_failed)?
-            .map(|row| row.map_err(sql_failed))
-            .collect::<Result<std::collections::BTreeSet<_>>>()?;
-        if listed != expected.len() || actual != expected {
-            return Err(Error::bare(Code::CorruptState));
+    use std::collections::{BTreeMap, BTreeSet};
+    let corrupt = |detail: &'static str| Error::new(Code::CorruptState, detail);
+    let mut expected_versions = BTreeSet::new();
+    let mut expected_markers = BTreeSet::new();
+    for entry in &index.index().entries {
+        match entry.identity {
+            Identity::HistoryVersion { document, version } => {
+                expected_versions.insert((version.to_storage(), document.to_storage()));
+            }
+            Identity::HistoryMarker { document, entry } => {
+                expected_markers.insert((entry.to_storage(), document.to_storage()));
+            }
+            _ => {}
         }
     }
-    // Every marker names a version of its own document, and every version is
-    // named by at least one marker: nothing installed is unreferenced.
-    let dangling: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM document_history h LEFT JOIN document_versions v ON v.id=h.version_id WHERE v.id IS NULL OR v.document_id<>h.document_id) OR EXISTS(SELECT 1 FROM document_versions v WHERE NOT EXISTS(SELECT 1 FROM document_history h WHERE h.version_id=v.id AND h.document_id=v.document_id))",
-            [],
-            |row| row.get(0),
-        )
+    // id -> (document, captured_at)
+    let mut versions = BTreeMap::new();
+    let mut query = connection
+        .prepare("SELECT id,document_id,captured_at FROM document_versions")
         .map_err(sql_failed)?;
-    if dangling {
-        return Err(Error::bare(Code::CorruptState));
+    let rows = query
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(sql_failed)?;
+    for row in rows {
+        let (id, document, captured_at) = row.map_err(sql_failed)?;
+        versions.insert(id, (document, captured_at));
+    }
+    drop(query);
+    if versions
+        .iter()
+        .map(|(id, (document, _))| (id.clone(), document.clone()))
+        .collect::<BTreeSet<_>>()
+        != expected_versions
+    {
+        return Err(corrupt(VERSIONS_DIFFER));
+    }
+    let mut query = connection
+        .prepare("SELECT id,document_id,version_id,reason,recorded_at,pinned FROM document_history")
+        .map_err(sql_failed)?;
+    let rows = query
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })
+        .map_err(sql_failed)?
+        .map(|row| row.map_err(sql_failed))
+        .collect::<Result<Vec<_>>>()?;
+    drop(query);
+    if rows
+        .iter()
+        .map(|(id, document, ..)| (id.clone(), document.clone()))
+        .collect::<BTreeSet<_>>()
+        != expected_markers
+    {
+        return Err(corrupt(MARKERS_DIFFER));
+    }
+    // version id -> recorded_at of every marker naming it
+    let mut named: BTreeMap<&str, BTreeSet<i64>> = BTreeMap::new();
+    for (_, document, version, reason, recorded_at, pinned) in &rows {
+        if versions
+            .get(version)
+            .is_none_or(|(owner, _)| owner != document)
+        {
+            return Err(corrupt(MARKER_VERSION));
+        }
+        let reason = HistoryReason::parse(reason).ok_or_else(|| corrupt(PINNED))?;
+        if (*pinned != 0) != reason.pinned() {
+            return Err(corrupt(PINNED));
+        }
+        named.entry(version).or_default().insert(*recorded_at);
+    }
+    for (id, (_, captured_at)) in &versions {
+        let Some(times) = named.get(id.as_str()) else {
+            return Err(corrupt(UNNAMED_VERSION));
+        };
+        if !times.contains(captured_at) {
+            return Err(corrupt(CAPTURE_TIME));
+        }
     }
     Ok(())
 }
