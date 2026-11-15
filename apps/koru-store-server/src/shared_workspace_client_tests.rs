@@ -4364,3 +4364,98 @@ fn a_document_purged_from_another_window_is_held_not_failed() {
         }
     });
 }
+
+/// **A purged document shown in another workspace's window keeps its failure.**
+/// The hold above judges a refusal by the window's own list, which names only
+/// the current workspace's documents. A tab of another workspace is never in
+/// that list, so judging it there would hold every such tab the Store refuses
+/// as not found, for whatever reason. Here a private window shows a shared
+/// document in place; another window purges it; after the Store restarts the
+/// refusal stays visible as a store problem, and the tab is not held.
+#[test]
+fn a_purged_document_in_another_workspaces_window_keeps_its_failure() {
+    let mut f = Fixture::new();
+    let mut owner = f.open(f.shared).unwrap();
+    let doomed = owner.create_document("Doomed elsewhere").unwrap();
+    wait_for("the document to reach the manifest", || {
+        owner.tick();
+        store_listing(&f.store_manifest(f.shared))
+            .iter()
+            .any(|(id, _, _)| *id == doomed)
+    });
+    settle(&mut owner);
+    drop(owner);
+    let mut window = f.open(f.private).unwrap();
+    window.open_document_in(shared_ws(&f), doomed).unwrap();
+    // Asked off the event loop; the owner's answer lets the room start.
+    wait_for("the shared document to open writable", || {
+        window.tick();
+        window
+            .shared_in(shared_ws(&f))
+            .is_some_and(|shared| shared.state == SharedState::Writable)
+            && !window.ws.is_read_only()
+            && window.owed() == 0
+            && window.store_trouble().is_none()
+    });
+    let mut purging = f.open(f.shared).unwrap();
+    wait_for("the other window to list it", || {
+        purging.tick();
+        purging.entries().iter().any(|entry| entry.id == doomed)
+    });
+    purging.trash_document(doomed).unwrap();
+    assert_eq!(purging.empty_trashed_documents().unwrap(), 1);
+    settle(&mut purging);
+    drop(purging);
+    f.restart();
+    // Holding a purged session clears its stop in the same turn that saw it,
+    // so a stop that shows at all, and still shows half a second on, is one
+    // the hold left alone.
+    wait_for("the refusal to show as a store problem", || {
+        window.tick();
+        window.store_trouble().is_some_and(|trouble| trouble.fatal)
+    });
+    let _ = within(&mut window, Duration::from_millis(500), |_| false);
+    assert!(
+        window.store_trouble().is_some_and(|trouble| trouble.fatal),
+        "the refusal of another workspace's tab was held away"
+    );
+}
+
+/// **A document the Store lacks is owed for itself alone.** The AI chat
+/// releases a turn once this window owes nothing for the documents the turn
+/// reads. Here one open document takes an edit while the Store is away: it is
+/// owed, the other open document is not, and once the Store is back the edit
+/// is held and the document owes nothing again.
+#[test]
+fn a_document_the_store_lacks_is_owed_for_itself_alone() {
+    let mut f = Fixture::new();
+    let mut window = f.open(f.shared).unwrap();
+    let kept = window.create_document("Kept").unwrap();
+    let typed = window.create_document("Typed").unwrap();
+    settle(&mut window);
+    // Both open: the first parked as a tab, the second shown.
+    window.open_document(kept).unwrap();
+    window.open_document(typed).unwrap();
+    settle(&mut window);
+    assert_eq!(window.owed_for([kept, typed]), 0);
+    f.close_store();
+    let root = koru_workspace::document_root(&window.ws).unwrap();
+    window
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("typed while the Store was away").unwrap(),
+        )
+        .unwrap();
+    wait_for("the edit to be owed", || {
+        window.tick();
+        window.owed_for([typed]) > 0
+    });
+    assert_eq!(window.owed_for([kept]), 0, "the untouched tab is owed");
+    assert!(window.owed() >= window.owed_for([typed, kept]));
+    f.restart();
+    wait_for("the Store to hold the edit", || {
+        window.tick();
+        window.owed_for([typed]) == 0
+    });
+}

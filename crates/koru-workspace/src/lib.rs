@@ -1802,9 +1802,8 @@ impl Workspace {
     /// for the Store to register its branch, and a room of a workspace not yet
     /// stated waits for that answer; nothing is in flight then, but nothing
     /// has reached the Store either. Every open document and the manifest
-    /// count one while they hold work back: the AI chat gates on this before
-    /// it reads the Store, and it may read any of them. A document that only
-    /// holds a copy of the Store's own state holds nothing back.
+    /// count one while they hold work back. A document that only holds a copy
+    /// of the Store's own state holds nothing back.
     pub fn owed(&self) -> usize {
         let ordinary: usize = self
             .doc_sessions
@@ -1825,6 +1824,22 @@ impl Workspace {
                 .as_ref()
                 .map(system::SystemSession::unacknowledged)
                 .unwrap_or(0)
+    }
+
+    /// What [`owed`](Self::owed) counts, for these documents alone: their
+    /// unconfirmed edits, and one for each that holds work back. A document
+    /// this window does not have open owes nothing from here.
+    ///
+    /// **For a reader that names what it reads.** The AI chat releases a turn
+    /// once the Store holds the documents the turn carries; asking the whole
+    /// window would let one document that cannot be saved (a refused tab, a
+    /// room that stopped) hold every turn, with nothing to say why.
+    pub fn owed_for(&self, documents: impl IntoIterator<Item = koru_core::DocumentId>) -> usize {
+        documents
+            .into_iter()
+            .filter_map(|id| self.doc_sessions.get(&id))
+            .map(|session| session.unacknowledged() + usize::from(session.holds_back()))
+            .sum()
     }
 
     /// Whether this window is reaching the store, and what it is owed if not.
@@ -2624,17 +2639,23 @@ impl Workspace {
         changed
     }
 
-    /// Hold every document session whose room the Store refused as not
-    /// found while this window's list no longer has the document: another
-    /// window, or another member, purged it. Without this the refusal is
-    /// final and the window reports a store failure for good. A document the
-    /// list still has keeps the refusal, which is then a real problem.
+    /// Hold every document session of the current workspace whose room the
+    /// Store refused as not found while this window's list no longer has the
+    /// document: another window, or another member, purged it. Without this
+    /// the refusal is final and the window reports a store failure for good.
+    /// A document the list still has keeps the refusal, which is then a real
+    /// problem. A tab of another workspace is never judged by this list,
+    /// which does not hold it: it keeps its visible failure.
     fn hold_purged_sessions(&mut self) {
-        let Some(manifest) = &self.manifest else {
+        let (Some(manifest), Some(current)) = (&self.manifest, self.current) else {
             return;
         };
+        let current = explore::store_workspace(current);
         for (id, session) in self.doc_sessions.iter_mut() {
-            if session.refused_as_gone() && !manifest.contains(explore::store_document(*id)) {
+            if session.workspace() == current
+                && session.refused_as_gone()
+                && !manifest.contains(explore::store_document(*id))
+            {
                 session.hold_gone();
             }
         }

@@ -181,6 +181,12 @@ fn standing_of(stated: &SharedStanding) -> SharedState {
     } else if stated.may_write && stated.role != MemberRole::Unknown {
         SharedState::Writable
     } else {
+        // **A Viewer stays read-only here after a promotion.** `ReadOnly` is
+        // settled: nothing on this side asks the Store again (a wanted edit
+        // re-asks only an `Unconfirmed` or `Refused` standing), so a member
+        // promoted to Editor keeps reading until something refreshes the
+        // standing — reopening the workspace, or a room stopping. Whoever
+        // delivers membership changes to this device must refresh it.
         SharedState::ReadOnly
     }
 }
