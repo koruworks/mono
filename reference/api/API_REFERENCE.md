@@ -80,6 +80,12 @@ Share a creation-sealed workspace as its current local Owner
 
 Returns: completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies; also requires read_documents
 
+## POST `/v1/workspaces/{id}/sharing/members`
+
+Change a member's role, remove a member, or leave, as the local member
+
+Returns: applied (one signed governance fact), already in effect, or refused with the rule (not a member, not permitted, Owner protected, Owner cannot leave, never a member, membership record full), and sharing as it stands; also requires read_documents
+
 ## GET `/v1/status`
 
 What this store is and what it can do

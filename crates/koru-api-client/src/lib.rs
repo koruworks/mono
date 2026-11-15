@@ -130,6 +130,10 @@ pub use koru_store_client::{
     WorkspaceAppearance, WorkspaceAuthority, WorkspaceAuthorityState, WorkspaceAvailabilityIssue,
     WorkspaceCreationContext,
 };
+pub use koru_store_client::{
+    ChangeMember, MemberAction, MemberChangeOutcome, MemberChanged, MemberRefusal, ShareWorkspace,
+    SharingEligibility, WorkspaceMember, WorkspaceSharing,
+};
 /// A shared workspace as the Store states it, and the closed-feature refusal.
 pub use koru_store_client::{
     ClosedFeature, MemberRole, SharedStanding, SharedWorkspaceUnsupported, accept_stated_sharing,
@@ -143,9 +147,6 @@ pub use koru_store_client::{
     LocalPendingAuthV1, LocalPendingBranchId, LocalPendingBranchState, LocalPendingHoldReason,
     LocalPendingProbeReply, LocalPendingProbeRequest, LocalPendingRegistration,
     LocalPendingResourceKind, LocalPendingStatus, LocalPublicationBasisV1, LocalPublicationV1,
-};
-pub use koru_store_client::{
-    ShareWorkspace, SharingEligibility, WorkspaceMember, WorkspaceSharing,
 };
 pub use koru_store_client::{debug, store_session_debug, sync, sync_debug};
 

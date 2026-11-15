@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod history;
+mod members;
 mod pins;
 mod projection;
 mod unit;
@@ -17,6 +18,7 @@ pub use history::{
     FACT_WATERMARK, HistoryFull, MAX_DEPENDENCIES, MAX_FACTS, MAX_MEMBER_PROFILES, MAX_UNIT_BYTES,
     MEMBER_PROFILE_WATERMARK, bounded_dependencies,
 };
+pub use members::{MemberChange, MemberPlan, MemberRefusal};
 pub use pins::{PinError, PinKind, check_actor_reference, check_pin_reference};
 pub use projection::{GovernanceProjection, InvitationState, IssuedInvitation, MemberView};
 pub use unit::Governance;
@@ -167,6 +169,21 @@ pub fn can_offer_role(issuer: Role, offered: Role) -> bool {
         projection::to_role(issuer),
         projection::to_role(offered),
     )
+}
+
+/// Store-role view of the model's rule for whom a member may change or
+/// remove: the Owner manages Admins, Editors and Viewers; an Admin manages
+/// Editors and Viewers; nobody manages the Owner.
+pub fn can_manage_member(issuer: Role, target: Role) -> bool {
+    koru_collab_governance::can_manage_member(
+        projection::to_role(issuer),
+        projection::to_role(target),
+    )
+}
+
+/// Store-role view of the model's Leave rule: everyone but the Owner.
+pub fn can_leave(role: Role) -> bool {
+    koru_collab_governance::can_leave(projection::to_role(role))
 }
 
 /// Who may write shared content: Editor, Admin and Owner. Every content

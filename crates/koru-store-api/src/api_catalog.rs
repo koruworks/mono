@@ -375,6 +375,17 @@ pub const ROUTES: &[Route] = &[
         returns: "completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies; also requires read_documents",
     },
     Route {
+        method: "POST",
+        audience: Audience::Public,
+        path: "/v1/workspaces/{id}/sharing/members",
+        handler: || post(routes::workspaces::sharing::change_member),
+        request: Some(|g| g.subschema_for::<koru_store_wire::ChangeMember>()),
+        response: Some(|g| g.subschema_for::<koru_store_wire::MemberChanged>()),
+        scope: Some(Scope::ManageWorkspaces),
+        summary: "Change a member's role, remove a member, or leave, as the local member",
+        returns: "applied (one signed governance fact), already in effect, or refused with the rule (not a member, not permitted, Owner protected, Owner cannot leave, never a member, membership record full), and sharing as it stands; also requires read_documents",
+    },
+    Route {
         method: "GET",
         audience: Audience::Public,
         path: "/v1/status",

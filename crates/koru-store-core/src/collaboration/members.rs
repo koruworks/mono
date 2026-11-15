@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Managing members from the acting device: a role change, a removal, or the
+//! actor's own Leave, planned as the one fact that would make it, or refused
+//! with the reason a person can read.
+//!
+//! The membership model decides; this asks it. Every refusal below names a
+//! rule of `koru_collab_governance` (through the Store-role wrappers in the
+//! parent module), checked against the projection the fact would be judged
+//! at, and the planned fact is then put to [`Governance::would_apply`], the
+//! same question the apply path asks. Nothing here assumes the projection was
+//! written on this device: a member removed by a fact that arrived from
+//! another device is refused as a non-member exactly as one removed here.
+use super::{
+    Action, Actor, Authority, Expected, FactBody, FactId, Generation, Governance, Outcome, Role,
+    bounded_dependencies, can_leave, can_manage_member, can_offer_role,
+};
+use crate::{Code, ProfileId, Result};
+use std::collections::BTreeSet;
+
+/// What the acting member asks for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemberChange {
+    /// Give `target` the role `role`.
+    SetRole { target: ProfileId, role: Role },
+    /// End `target`'s membership.
+    Remove { target: ProfileId },
+    /// End the actor's own membership.
+    Leave,
+}
+
+/// Why a change is refused. Each is a rule a person can be told.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemberRefusal {
+    /// The actor holds no current membership here (never admitted, removed,
+    /// or left), or acts from a device its membership is not pinned to.
+    NotMember,
+    /// The actor's role may not take this action on this member or give
+    /// this role: a Viewer or Editor manages nobody, an Admin manages only
+    /// Editors and Viewers and gives only those roles, nobody gives Owner.
+    NotPermitted,
+    /// Nobody changes or removes the Owner.
+    OwnerProtected,
+    /// The Owner cannot Leave.
+    OwnerCannotLeave,
+    /// The target was never a member of this workspace.
+    TargetNotMember,
+    /// The workspace's membership record has reached the size at which this
+    /// device stops adding to it (`FACT_WATERMARK`). Membership can change
+    /// again only in a copy of the workspace.
+    MembershipFull,
+}
+
+/// What to do about a change that is not refused.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MemberPlan {
+    /// Sign this body and apply it: exactly one fact.
+    Sign(FactBody),
+    /// Nothing to sign: the target already holds the role, or is already
+    /// not a member. A retry of a change that applied lands here.
+    AlreadyInEffect,
+}
+
+impl Governance {
+    /// Plan `change` by `actor` against this unit as it stands. `Ok(Err(_))`
+    /// is a refusal a person reads; `Err(_)` is a failure (the actor's
+    /// authority is not current, the unit cannot be read).
+    pub fn plan_member_change(
+        &self,
+        actor: &Actor,
+        change: MemberChange,
+        authority: &dyn Authority,
+    ) -> Result<std::result::Result<MemberPlan, MemberRefusal>> {
+        authority.check_current(self.genesis()?.body.basis.workspace, actor)?;
+        let projection = self.project(authority)?;
+        let Some((actor_generation, _, Some(actor_role))) =
+            projection.members.get(&actor.profile).copied()
+        else {
+            return Ok(Err(MemberRefusal::NotMember));
+        };
+        // Format 3: the actor's signatures count only from its pinned device.
+        if self.is_pinned()
+            && projection.pins.get(&actor.profile).map(|pin| pin.0) != Some(actor.binding)
+        {
+            return Ok(Err(MemberRefusal::NotMember));
+        }
+        let (target, action) = match change {
+            MemberChange::Leave => {
+                if !can_leave(actor_role) {
+                    return Ok(Err(MemberRefusal::OwnerCannotLeave));
+                }
+                (actor.profile, None)
+            }
+            MemberChange::SetRole { target, role } => (target, Some(Some(role))),
+            MemberChange::Remove { target } => (target, Some(None)),
+        };
+        let Some((target_generation, target_predecessor, target_role)) =
+            projection.members.get(&target).copied()
+        else {
+            return Ok(Err(MemberRefusal::TargetNotMember));
+        };
+        let expected = Expected {
+            generation: target_generation,
+            predecessor: target_predecessor,
+        };
+        let action = match action {
+            None => Action::Leave { expected },
+            Some(wanted) => {
+                let Some(held) = target_role else {
+                    // Already not a member: a removal is in effect, and a
+                    // role change has nobody to change.
+                    return Ok(match wanted {
+                        None => Ok(MemberPlan::AlreadyInEffect),
+                        Some(_) => Err(MemberRefusal::TargetNotMember),
+                    });
+                };
+                if held == Role::Owner {
+                    return Ok(Err(MemberRefusal::OwnerProtected));
+                }
+                if !can_manage_member(actor_role, held) {
+                    return Ok(Err(MemberRefusal::NotPermitted));
+                }
+                match wanted {
+                    None => Action::Remove { target, expected },
+                    Some(role) if !can_offer_role(actor_role, role) => {
+                        return Ok(Err(MemberRefusal::NotPermitted));
+                    }
+                    Some(role) if role == held => return Ok(Ok(MemberPlan::AlreadyInEffect)),
+                    Some(role) => Action::SetRole {
+                        target,
+                        expected,
+                        role,
+                    },
+                }
+            }
+        };
+        // What the fact's own basis check reads is always named: the actor's
+        // generation Grant and the target's generation and predecessor. The
+        // rest are heads, applied ones first, as the admission Grant does, so
+        // refused junk cannot crowd out what the fact observes.
+        let granted = |generation: Generation| match generation {
+            Generation::Granted(id) => Some(id),
+            Generation::Initial => None,
+        };
+        let required = granted(actor_generation)
+            .into_iter()
+            .chain(granted(expected.generation))
+            .chain(expected.predecessor);
+        let facts = self.facts()?;
+        let mut heads: BTreeSet<FactId> = facts.keys().copied().collect();
+        for fact in facts.values() {
+            for dependency in &fact.body.dependencies {
+                heads.remove(dependency);
+            }
+        }
+        let mut heads: Vec<_> = heads.into_iter().collect();
+        heads.sort_by_key(|id| (projection.outcomes.get(id) != Some(&Outcome::Applied), *id));
+        let genesis = self.genesis()?;
+        let body = FactBody {
+            workspace: genesis.body.basis.workspace,
+            governance: genesis.body.governance,
+            genesis: genesis.id()?,
+            actor: actor.clone(),
+            issuer_generation: actor_generation,
+            dependencies: bounded_dependencies(required, heads),
+            action,
+        };
+        match self.would_apply(&body, None, authority) {
+            Ok(()) => Ok(Ok(MemberPlan::Sign(body))),
+            // The write watermark (`HistoryFull`).
+            Err(error) if error.code() == Code::PayloadTooLarge => {
+                Ok(Err(MemberRefusal::MembershipFull))
+            }
+            // The model refused what the rules above allowed: a concurrent
+            // fact (the Owner's precedence, a removal line) decides.
+            Err(error) if error.code() == Code::Forbidden => Ok(Err(MemberRefusal::NotPermitted)),
+            Err(error) => Err(error),
+        }
+    }
+}

@@ -839,6 +839,25 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .would_apply(body, reference, authority)
     }
 
+    /// Plan a member change by `actor` against the workspace's governance as
+    /// it stands, whichever device wrote it: the one fact to sign, nothing
+    /// (already in effect), or a refusal a person reads. Never writes. The
+    /// signed fact is committed, and checked again, by
+    /// [`Self::apply_governance_fact`].
+    pub fn plan_member_change(
+        &mut self,
+        workspace: WorkspaceId,
+        actor: &crate::collaboration::Actor,
+        change: crate::collaboration::MemberChange,
+        authority: &dyn Authority,
+    ) -> Result<
+        std::result::Result<crate::collaboration::MemberPlan, crate::collaboration::MemberRefusal>,
+    > {
+        self.workspace(workspace)?;
+        self.load_governance(workspace, authority)?
+            .plan_member_change(actor, change, authority)
+    }
+
     fn apply_governance(
         &mut self,
         fact: &SignedFact,

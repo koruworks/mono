@@ -2,14 +2,24 @@
 
 //! First-share orchestration belongs to the host's bounded worker port.
 use super::*;
-use koru_store_wire::{ShareWorkspace, WorkspaceSharing};
+use koru_store_wire::{ChangeMember, MemberChanged, ShareWorkspace, WorkspaceSharing};
 use std::{future::Future, pin::Pin};
 
 pub type SharingFuture<'a> =
     Pin<Box<dyn Future<Output = koru_store_core::Result<WorkspaceSharing>> + Send + 'a>>;
+pub type MemberFuture<'a> =
+    Pin<Box<dyn Future<Output = koru_store_core::Result<MemberChanged>> + Send + 'a>>;
 pub trait SharingService: Send + Sync {
     fn status(&self, workspace: WorkspaceId) -> SharingFuture<'_>;
     fn share(&self, workspace: WorkspaceId, attempt: ShareWorkspace) -> SharingFuture<'_>;
+    /// A role change, a removal or the local member's Leave: planned against
+    /// governance as it stands, signed by this device and applied as one
+    /// fact, or refused with the rule. A service that cannot manage members
+    /// refuses.
+    fn change_member(&self, workspace: WorkspaceId, change: ChangeMember) -> MemberFuture<'_> {
+        let _ = (workspace, change);
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
 }
 
 pub async fn status(
@@ -36,6 +46,20 @@ pub async fn share(
         .sharing_service()
         .ok_or_else(|| Error::bare(Code::Forbidden))?;
     Ok(Json(service.share(workspace, attempt).await?))
+}
+
+pub async fn change_member(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(workspace): Path<WorkspaceId>,
+    Json(change): Json<ChangeMember>,
+) -> ApiResult<Json<MemberChanged>> {
+    caller.require(Scope::ManageWorkspaces)?;
+    caller.require(Scope::ReadDocuments)?;
+    let service = state
+        .sharing_service()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    Ok(Json(service.change_member(workspace, change).await?))
 }
 
 #[cfg(test)]
