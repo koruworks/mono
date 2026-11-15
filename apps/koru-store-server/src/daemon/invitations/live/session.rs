@@ -67,16 +67,18 @@
 //! await: signing, reserving a frame slot and admitting wait with nothing held,
 //! and each publication is one synchronous turn on a blocking task.
 use super::super::*;
-use super::protocol::{FAMILY, Frame, UnavailableReason, VERSION};
+use super::exchange;
+use super::protocol::{AcceptedKind, FAMILY, Frame, TerminalMode, UnavailableReason, VERSION};
 use koru_device::collaboration::member_read_proof::{Context, Scope};
 use koru_network_edge::SessionControl;
 use koru_network_edge::collaborator::{
     CollaboratorAddress, CollaboratorSender, CollaboratorSession, MAX_KNOWN_ENDPOINTS,
 };
+use koru_store_core::collaborator_live::{GovernanceCut, TransferId};
 use koru_store_core::profile_units::binding::BindingReference;
 use koru_store_core::service::{CollaboratorIdentity, CollaboratorMember, CollaboratorRead};
 use rand_core::RngCore;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
@@ -139,6 +141,12 @@ pub(in crate::daemon) const ROSTER_GRACE: Duration = Duration::from_secs(30);
 /// How long whether a workspace is shared is trusted from its last look at
 /// its file, when the Store does not hold it open.
 const SHARED_FLAG_AGE: Duration = Duration::from_secs(600);
+
+/// Between two Store turns one thread takes back to back: the standard
+/// mutex wakes a waiter on release but does not hand it the lock, so a
+/// thread that retakes it at once can keep everyone else out for the whole
+/// loop. A millisecond lets the waiter in.
+const TURN_GAP: Duration = Duration::from_millis(1);
 
 /// How long a fresh session the peer opened waits beside the one this side
 /// opened before it replaces it (see [`Shared::install`]).
@@ -292,6 +300,9 @@ pub(in crate::daemon) struct Own {
     /// This cut's encoded `GovernanceHave`: computed once per capture, off
     /// the Store mutex, never by a timer.
     have: Arc<Vec<u8>>,
+    /// This cut, and the id of every fact it holds.
+    cut: GovernanceCut,
+    ids: Arc<BTreeSet<FactId>>,
 }
 
 /// One shared workspace as this side's last capture states it: its own
@@ -338,12 +349,15 @@ async fn capture(
         check_actor_reference(&reference, &identity.actor).map_err(|_| refused())?;
         local.check_current(workspace, &identity.actor)?;
         let (cut, facts) = identity.have()?;
+        let ids = Arc::new(facts.iter().copied().collect::<BTreeSet<_>>());
         let have = Frame::GovernanceHave { cut, facts }.encode()?;
         Ok(Roster {
             own: Own {
                 identity: Arc::new(identity),
                 reference,
                 have: Arc::new(have),
+                cut,
+                ids,
             },
             members,
         })
@@ -412,6 +426,7 @@ async fn current_roster(
             workspace,
             seen: current,
             roster: Some(roster.clone()),
+            leaving: None,
         }],
     });
     Ok(shared.roster(workspace).unwrap_or(roster))
@@ -622,6 +637,10 @@ pub(in crate::daemon) async fn respond(
     let remote = *transport.remote_endpoint().as_bytes();
     let early = || {
         let peer = actor_of(&reference)?;
+        // A member whose session misbehaved is refused for a while.
+        if shared.barred(&(workspace, peer.profile)) {
+            return Err(refused());
+        }
         koru_store_core::service::check_claimant_endpoint(&reference, &remote)?;
         shared.admissible(workspace, genesis, generation, &reference)?;
         let place = shared
@@ -996,6 +1015,21 @@ impl Drop for Place {
     }
 }
 
+/// This side's own Leave, found when its membership ended: the unit that
+/// holds it, for the terminal transfer each session sends before it ends.
+pub(in crate::daemon) struct Leaving {
+    governance: Governance,
+    loss: FactId,
+}
+
+/// What a held session is handed: the newest roster of its workspace, or
+/// this side's own Leave.
+#[derive(Clone)]
+pub(in crate::daemon) enum Update {
+    Roster(Arc<Roster>),
+    Leaving(Arc<Leaving>),
+}
+
 /// One held session in the owner's record.
 struct Slot {
     serial: u64,
@@ -1003,7 +1037,7 @@ struct Slot {
     lifetime: Arc<authority::Lifetime>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     /// The newest roster of the workspace, for the session to recheck at.
-    recheck: tokio::sync::watch::Sender<Option<Arc<Roster>>>,
+    recheck: tokio::sync::watch::Sender<Option<Update>>,
     /// The peer's role at the cut last checked (at Ready, then each recheck).
     role: Role,
     #[cfg(test)]
@@ -1058,6 +1092,8 @@ struct Change {
     workspace: WorkspaceId,
     seen: Option<Arc<Roster>>,
     roster: Option<Arc<Roster>>,
+    /// This side's own Leave, when that is why its roster goes.
+    leaving: Option<Arc<Leaving>>,
 }
 
 impl Scan {
@@ -1081,6 +1117,11 @@ pub(in crate::daemon) struct Shared {
     rosters: Mutex<HashMap<WorkspaceId, Arc<Roster>>>,
     handshakes: Mutex<Handshakes>,
     signing: Arc<tokio::sync::Semaphore>,
+    /// One incoming transfer judged at a time on this device.
+    verifying: Arc<tokio::sync::Semaphore>,
+    /// Wakes the runtime's scan after an accepted change, so the known
+    /// endpoints follow at once.
+    pub(in crate::daemon) wake: tokio::sync::Notify,
     /// Workspaces whose roster could not be read again for a reason that may
     /// pass, since when: their roster is kept for [`ROSTER_GRACE`].
     failing: Mutex<HashMap<WorkspaceId, Instant>>,
@@ -1094,6 +1135,8 @@ pub(in crate::daemon) struct Shared {
     serial: AtomicU64,
     idle_ms: AtomicU64,
     silence_ms: AtomicU64,
+    /// Each pair's judgement back-off and bar ([`Strike`]).
+    strikes: Mutex<HashMap<Key, Strike>>,
     #[cfg(test)]
     pub(in crate::daemon) hooks: Hooks,
 }
@@ -1111,12 +1154,15 @@ impl Default for Shared {
             rosters: Mutex::default(),
             handshakes: Mutex::default(),
             signing: Arc::new(tokio::sync::Semaphore::new(SIGNING)),
+            verifying: Arc::new(tokio::sync::Semaphore::new(1)),
+            wake: tokio::sync::Notify::new(),
             failing: Mutex::default(),
             shared_flags: Mutex::default(),
             hinted: Mutex::default(),
             serial: AtomicU64::new(0),
             idle_ms: AtomicU64::new(IDLE.as_millis() as u64),
             silence_ms: AtomicU64::new(SILENCE.as_millis() as u64),
+            strikes: Mutex::default(),
             #[cfg(test)]
             hooks: Hooks::default(),
         }
@@ -1188,6 +1234,78 @@ impl Shared {
             .lock()
             .map(|sessions| sessions.contains_key(key))
             .unwrap_or(true)
+    }
+
+    /// Whether the session with `serial` is the one in use for `key`, not a
+    /// candidate waiting beside it: only that one starts an exchange.
+    fn is_main(&self, key: &Key, serial: u64) -> bool {
+        self.sessions.lock().is_ok_and(|sessions| {
+            sessions
+                .get(key)
+                .is_some_and(|entry| entry.main.serial == serial)
+        })
+    }
+
+    /// `key`'s session sent something an honest device never sends: its
+    /// Begins are refused for [`MISBEHAVED_WAIT`].
+    fn misbehaved(&self, key: &Key) {
+        let wait = MISBEHAVED_WAIT;
+        #[cfg(test)]
+        let wait = self.hooks.longest_backoff.lock().unwrap().unwrap_or(wait);
+        if let Ok(mut strikes) = self.strikes.lock() {
+            strikes.entry(*key).or_default().barred_until = Some(Instant::now() + wait);
+        }
+    }
+
+    /// Pairs the strikes table holds.
+    #[cfg(test)]
+    pub(in crate::daemon) fn strikes_held(&self) -> usize {
+        self.strikes.lock().map_or(0, |strikes| strikes.len())
+    }
+
+    /// Whether `key` is barred for misbehaving.
+    fn barred(&self, key: &Key) -> bool {
+        self.strikes.lock().map_or(true, |strikes| {
+            strikes
+                .get(key)
+                .and_then(|strike| strike.barred_until)
+                .is_some_and(|until| Instant::now() < until)
+        })
+    }
+
+    /// A judgement of `key`'s transfer refused: the next waits longer.
+    fn judge_refused(&self, key: &Key) {
+        if let Ok(mut strikes) = self.strikes.lock() {
+            let strike = strikes.entry(*key).or_default();
+            strike.delay = grown(strike.delay, JUDGE_BACKOFF);
+            strike.judge_after = Some(Instant::now() + strike.delay);
+        }
+    }
+
+    /// A transfer of `key`'s accepted or already held: no back-off.
+    fn judge_accepted(&self, key: &Key) {
+        if let Ok(mut strikes) = self.strikes.lock() {
+            let now = Instant::now();
+            if strikes
+                .get(key)
+                .is_some_and(|strike| strike.barred_until.is_none_or(|until| until <= now))
+            {
+                strikes.remove(key);
+            } else if let Some(strike) = strikes.get_mut(key) {
+                strike.delay = Duration::ZERO;
+                strike.judge_after = None;
+            }
+        }
+    }
+
+    /// Whether `key`'s next transfer must wait before it is judged.
+    fn judge_waiting(&self, key: &Key) -> bool {
+        self.strikes.lock().map_or(true, |strikes| {
+            strikes
+                .get(key)
+                .and_then(|strike| strike.judge_after)
+                .is_some_and(|after| Instant::now() < after)
+        })
     }
 
     /// (idle, silence) after Ready.
@@ -1278,6 +1396,7 @@ impl Shared {
         self: &Arc<Self>,
         ready: Ready,
         state: &Weak<AppState>,
+        local: &Arc<LocalAuthority>,
         held: &mut tokio::task::JoinSet<(Key, u64, bool)>,
         promotions: &mut tokio::task::JoinSet<(Key, u64)>,
     ) {
@@ -1302,7 +1421,7 @@ impl Shared {
         let newer = roster.filter(|roster| !Arc::ptr_eq(&roster.own.identity, &ready.own.identity));
         let (recheck, rechecks) = tokio::sync::watch::channel(None);
         if let Some(roster) = newer {
-            recheck.send_replace(Some(roster));
+            recheck.send_replace(Some(Update::Roster(roster)));
         }
         let slot = Slot {
             serial,
@@ -1353,6 +1472,7 @@ impl Shared {
         held.spawn(hold(
             ready,
             state.clone(),
+            local.clone(),
             self.clone(),
             stopped,
             rechecks,
@@ -1475,16 +1595,42 @@ impl Shared {
                         rosters.remove(&change.workspace);
                     }
                 }
-                taken.push((change.workspace, change.roster.clone()));
+                taken.push((
+                    change.workspace,
+                    change.roster.clone(),
+                    change.leaving.clone(),
+                ));
             }
         }
         if taken.is_empty() {
             return false;
         }
+        // A pair that left the roster (or whose workspace did) leaves the
+        // strikes table with it.
+        if let Ok(mut strikes) = self.strikes.lock() {
+            for (workspace, roster, _) in &taken {
+                strikes.retain(|key, _| {
+                    key.0 != *workspace
+                        || roster
+                            .as_ref()
+                            .is_some_and(|roster| roster.members.contains_key(&key.1))
+                });
+            }
+        }
         let mut ending = Vec::new();
         if let Ok(mut sessions) = self.sessions.lock() {
-            for (workspace, roster) in &taken {
+            for (workspace, roster, leaving) in &taken {
                 match roster {
+                    None if leaving.is_some() => {
+                        // Each session sends this side's Leave, then ends.
+                        for (_, entry) in sessions.iter().filter(|(key, _)| key.0 == *workspace) {
+                            let update = Some(Update::Leaving(leaving.clone().expect("guarded")));
+                            entry.main.recheck.send_replace(update.clone());
+                            if let Some(candidate) = &entry.candidate {
+                                candidate.recheck.send_replace(update);
+                            }
+                        }
+                    }
                     None => {
                         let keys: Vec<Key> = sessions
                             .keys()
@@ -1499,9 +1645,14 @@ impl Shared {
                     }
                     Some(roster) => {
                         for (_, entry) in sessions.iter().filter(|(key, _)| key.0 == *workspace) {
-                            entry.main.recheck.send_replace(Some(roster.clone()));
+                            entry
+                                .main
+                                .recheck
+                                .send_replace(Some(Update::Roster(roster.clone())));
                             if let Some(candidate) = &entry.candidate {
-                                candidate.recheck.send_replace(Some(roster.clone()));
+                                candidate
+                                    .recheck
+                                    .send_replace(Some(Update::Roster(roster.clone())));
                             }
                         }
                     }
@@ -1663,6 +1814,38 @@ impl Shared {
     }
 }
 
+/// This side's own Leave at the generation `roster` captured, in the
+/// workspace's stored unit (read once, after the membership ended).
+async fn own_leave(
+    state: &Arc<AppState>,
+    roster: &Arc<Roster>,
+    workspace: WorkspaceId,
+) -> Option<Arc<Leaving>> {
+    let state = state.clone();
+    let actor = roster.own.identity.actor.clone();
+    let generation = roster.own.identity.generation;
+    tokio::task::spawn_blocking(move || {
+        let authority = state.collaboration_authority()?;
+        let (_, governance) = state
+            .store
+            .lock()
+            .ok()?
+            .read_shared_governance_unit(workspace, authority.as_ref())
+            .ok()?;
+        let loss = exchange::loss(
+            &governance,
+            TerminalMode::SenderLeaves,
+            &actor,
+            actor.profile,
+            generation,
+        )
+        .ok()??;
+        Some(Arc::new(Leaving { governance, loss }))
+    })
+    .await
+    .ok()?
+}
+
 /// Whether a failure to read a workspace's roster says this side is no
 /// longer a current member there (or the workspace is gone), rather than
 /// something that may pass, such as a storage error or a cut moving.
@@ -1675,10 +1858,11 @@ fn definitive(error: &Error) -> bool {
 /// workspace, no projection unless the position moved since the last local
 /// admission), and capture again where it differs from the roster.
 ///
-/// Listing never opens a workspace's file inside a turn that covers another:
-/// one turn lists the catalog and asks the Store about the workspaces it
-/// holds open; a workspace it does not hold open is looked at once, in a
-/// turn of its own, and the answer kept for [`SHARED_FLAG_AGE`].
+/// Listing never opens a workspace's file inside a Store turn: one turn
+/// lists the catalog, asks the Store about the workspaces it holds open and
+/// names the files of the others; each of those is looked at after it,
+/// outside the Store, and the answer kept for [`SHARED_FLAG_AGE`]. The
+/// per-workspace position turns that follow leave [`TURN_GAP`] between them.
 ///
 /// A roster whose workspace starts failing for a reason that may pass is
 /// kept for [`ROSTER_GRACE`]; one whose failure is definitive goes now.
@@ -1726,51 +1910,62 @@ pub(in crate::daemon) async fn scan(
         };
         let mut looked_at = Vec::new();
         let workspaces = if list {
-            let catalog: Vec<(WorkspaceId, Option<bool>)> = {
+            // One turn lists the catalog, answers from the Store's own open
+            // state or the cache, and names the files still to look at; the
+            // looks themselves run after it, outside the Store.
+            enum Answer {
+                Known(bool, bool),
+                Look(Result<koru_store_core::service::PreparedAuthorityLook>),
+            }
+            let now = Instant::now();
+            let catalog: Vec<(WorkspaceId, Answer)> = {
                 let store = read_state.store.lock().map_err(|_| refused())?;
                 let started = std::time::Instant::now();
                 let catalog = store
                     .workspaces()?
                     .into_iter()
-                    .map(|workspace| (workspace.id, store.shared_if_open(workspace.id)))
+                    .map(|workspace| {
+                        let id = workspace.id;
+                        // (answer, whether it is a fresh look, which renews
+                        // the cache)
+                        let answer = match store.shared_if_open(id) {
+                            Some(is_shared) => Answer::Known(is_shared, true),
+                            None => match flags.get(&id) {
+                                Some((is_shared, at))
+                                    if now.duration_since(*at) < SHARED_FLAG_AGE
+                                        && hinted.is_none_or(|hinted| *at >= hinted) =>
+                                {
+                                    Answer::Known(*is_shared, false)
+                                }
+                                _ => Answer::Look(store.prepare_shared_authority_look(id)),
+                            },
+                        };
+                        (id, answer)
+                    })
                     .collect();
                 turn(started, "catalog");
                 catalog
             };
-            let now = Instant::now();
             let mut shared_ones = Vec::new();
-            for (workspace, open) in catalog {
-                // Whether this answer is a fresh look (the Store's own open
-                // state, or the file just read), which renews the cache.
-                let mut fresh_look = true;
-                let is_shared = match open {
-                    Some(is_shared) => is_shared,
-                    None => match flags.get(&workspace) {
-                        Some((is_shared, at))
-                            if now.duration_since(*at) < SHARED_FLAG_AGE
-                                && hinted.is_none_or(|hinted| *at >= hinted) =>
-                        {
-                            fresh_look = false;
-                            *is_shared
+            for (workspace, answer) in catalog {
+                let (is_shared, fresh_look) = match answer {
+                    Answer::Known(is_shared, fresh) => (is_shared, fresh),
+                    Answer::Look(look) => {
+                        let started = std::time::Instant::now();
+                        let inspected = look.and_then(|look| look());
+                        turn(started, "file");
+                        match inspected {
+                            Ok(is_shared) => (is_shared, true),
+                            // A failed look keeps what was known.
+                            Err(_) => (
+                                flags
+                                    .get(&workspace)
+                                    .map(|(is_shared, _)| *is_shared)
+                                    .unwrap_or_else(|| rostered.contains_key(&workspace)),
+                                false,
+                            ),
                         }
-                        cached => {
-                            let store = read_state.store.lock().map_err(|_| refused())?;
-                            let started = std::time::Instant::now();
-                            let inspected = store.has_shared_authority(workspace);
-                            turn(started, "file");
-                            drop(store);
-                            match inspected {
-                                Ok(is_shared) => is_shared,
-                                // A failed look keeps what was known.
-                                Err(_) => {
-                                    fresh_look = false;
-                                    cached
-                                        .map(|(is_shared, _)| *is_shared)
-                                        .unwrap_or_else(|| rostered.contains_key(&workspace))
-                                }
-                            }
-                        }
-                    },
+                    }
                 };
                 looked_at.push((workspace, is_shared, fresh_look));
                 if is_shared {
@@ -1782,7 +1977,13 @@ pub(in crate::daemon) async fn scan(
             known
         };
         let mut versions = Vec::with_capacity(workspaces.len());
-        for workspace in &workspaces {
+        for (index, workspace) in workspaces.iter().enumerate() {
+            if index > 0 {
+                // The standard mutex does not hand the lock to a waiter (on
+                // Windows a thread that releases and retakes it at once keeps
+                // it): leave a moment between turns so anyone waiting gets in.
+                std::thread::sleep(TURN_GAP);
+            }
             let mut store = read_state.store.lock().map_err(|_| refused())?;
             let started = std::time::Instant::now();
             let version = store.collaborator_version(*workspace);
@@ -1839,6 +2040,7 @@ pub(in crate::daemon) async fn scan(
                             workspace,
                             seen: current.clone(),
                             roster: Some(Arc::new(roster)),
+                            leaving: None,
                         });
                         continue;
                     }
@@ -1848,13 +2050,21 @@ pub(in crate::daemon) async fn scan(
         };
         let live = live_before && local.is_live();
         if let Some(error) = failure
-            && current.is_some()
+            && let Some(roster) = &current
             && ((live && definitive(&error)) || shared.failing_past_grace(workspace))
         {
+            // No longer a member: if by this side's own Leave, its sessions
+            // send it before they end.
+            let leaving = if live && error.standing().is_some() {
+                own_leave(&state, roster, workspace).await
+            } else {
+                None
+            };
             changes.push(Change {
                 workspace,
-                seen: current,
+                seen: current.clone(),
                 roster: None,
+                leaving,
             });
         }
     }
@@ -1865,6 +2075,7 @@ pub(in crate::daemon) async fn scan(
                     workspace,
                     seen: shared.roster(workspace),
                     roster: None,
+                    leaving: None,
                 });
             }
         }
@@ -1883,7 +2094,9 @@ enum End {
     Gone,
     /// Nothing complete and valid arrived within the silence deadline.
     Silent,
-    /// The peer sent something this build does not accept after Ready.
+    /// The peer sent something an honest device never sends after Ready (or
+    /// the build gate is closed): it is refused a Begin, and not dialed, for
+    /// the longest back-off.
     Refused,
     /// A fence refused: this side or the session is no longer current.
     Fenced,
@@ -1892,6 +2105,10 @@ enum End {
     Removed(Own),
     /// The peer told this side the membership is over.
     Final,
+    /// A terminal transfer was accepted and acknowledged.
+    Terminal,
+    /// This side left: send the Leave, then end.
+    Leaving(Arc<Leaving>),
 }
 
 /// What a recheck at a new cut found.
@@ -1932,26 +2149,25 @@ async fn recheck(
     }
 }
 
-/// A frame after Ready, as this build understands it.
-enum Incoming {
-    /// A well-formed `GovernanceHave`: alive, and nothing more for now.
-    Have,
-    /// The final notice: this membership's session is over.
-    Final,
+/// Whether a Have's fact ids are well formed: nonzero, strictly increasing.
+/// The codec takes any order; liveness and the exchange do not.
+fn well_formed_have(facts: &[FactId]) -> bool {
+    facts.iter().all(|fact| fact.0 != [0; 32]) && facts.windows(2).all(|pair| pair[0] < pair[1])
 }
 
-fn after_ready(bytes: &[u8]) -> Option<Incoming> {
+/// A frame a held session takes after Ready: a well-formed Have, a
+/// governance header or chunk, an answer to a transfer, or a session-level
+/// Unavailable. `None` for anything else (a handshake frame, bytes that do
+/// not decode exactly, trailing bytes included, a Have whose ids are not
+/// nonzero and strictly increasing): the session ends.
+fn after_ready(bytes: &[u8]) -> Option<Frame> {
     match Frame::decode(bytes).ok()? {
-        Frame::GovernanceHave { facts, .. }
-            if facts.iter().all(|fact| fact.0 != [0; 32])
-                && facts.windows(2).all(|pair| pair[0] < pair[1]) =>
-        {
-            Some(Incoming::Have)
-        }
-        Frame::Unavailable {
-            reason: UnavailableReason::AuthorityChanged,
-            transfer: None,
-        } => Some(Incoming::Final),
+        Frame::GovernanceHave { ref facts, .. } if !well_formed_have(facts) => None,
+        frame @ (Frame::GovernanceHave { .. }
+        | Frame::GovernanceHeader { .. }
+        | Frame::Chunk { .. }
+        | Frame::Accepted { .. }
+        | Frame::Unavailable { .. }) => Some(frame),
         _ => None,
     }
 }
@@ -1978,6 +2194,302 @@ async fn linger(transport: &mut CollaboratorSession, lifetime: &authority::Lifet
     }
 }
 
+/// What a judged incoming transfer came to, for the session to answer.
+enum Judged {
+    /// Already held: acknowledge.
+    Held(TransferId, AcceptedKind),
+    /// Not accepted: say why, no acknowledgement.
+    Refused(TransferId, UnavailableReason),
+    /// Something an honest device never sends: the session ends.
+    Malformed,
+    /// Persisted. A normal transfer comes with this side's read and capture
+    /// at the new cut, to acknowledge under and carry on with.
+    Committed(TransferId, Option<(Arc<CollaboratorRead>, Own)>),
+    /// A terminal persisted: this side's membership, or the peer's, ended.
+    Ended(TransferId),
+}
+
+/// How long a transfer waits for this device's one verification place.
+const VERIFY_WAIT: Duration = Duration::from_secs(10);
+
+/// How long one outgoing transfer may take to publish, frame by frame.
+const SEND_WAIT: Duration = Duration::from_secs(60);
+
+/// Small control frames waiting to go out at once. An honest peer has one
+/// transfer outstanding, so beyond this the oldest answers are for
+/// transfers it already gave up on, and are let go.
+const OUTBOX: usize = 8;
+
+/// Transfers whose chunks are passed over: answered at their header (busy,
+/// or the judgement back-off), given up at their deadline, or replaced by a
+/// newer header. Each keeps the bytes its header still allows. An honest
+/// device's chunks follow their own header on the ordered stream, so the
+/// newest few are plenty.
+#[derive(Default)]
+struct Skipping(std::collections::VecDeque<(TransferId, usize)>);
+
+/// How many passed-over transfers a session remembers.
+const SKIPPED: usize = 4;
+
+/// Headers that replace an incomplete assembly, with no completed transfer
+/// between them, before the session ends as misbehaving. An honest sender
+/// replaces only when its own cut moved mid-send, then waits at least its
+/// one-second back-off; each replacement also grows this pair's judgement
+/// back-off, so the next headers are answered pending.
+const MAX_REPLACED: usize = 3;
+
+/// Headers that never complete (replacing, or answered pending at the
+/// header), with no completed transfer between them, before the session ends
+/// as misbehaving. An honest sender's back-off (1 s doubling) meets the
+/// receiver's judgement back-off (at most 30 s) after at most six pending
+/// answers, and its next transfer completes.
+const MAX_UNPRODUCTIVE: usize = 8;
+
+impl Skipping {
+    fn add(&mut self, id: TransferId, left: usize) {
+        self.forget(id);
+        if self.0.len() == SKIPPED {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, left));
+    }
+
+    /// A transfer that is being assembled again is no longer passed over.
+    fn forget(&mut self, id: TransferId) {
+        self.0.retain(|(skipped, _)| *skipped != id);
+    }
+
+    /// Whether a chunk of `len` bytes for `id` is passed over, within what
+    /// its header allowed.
+    fn pass(&mut self, id: TransferId, len: usize) -> bool {
+        match self.0.iter_mut().find(|(skipped, _)| *skipped == id) {
+            Some((_, left)) if len <= *left => {
+                *left -= len;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// How long an outgoing transfer waits for its answer once its last frame
+/// went out. The receiver's wait for its one verification place
+/// ([`VERIFY_WAIT`]), the judgement and the answer's publication fit well
+/// inside it. Past it the transfer is given up, as if refused.
+const ANSWER_WAIT: Duration = Duration::from_secs(30);
+
+/// The send back-off, per session: after a `GovernancePending`, a refusal, a
+/// lost answer or a transfer that did not go out, the next transfer waits
+/// the first step, then twice the last, up to the most. Only an `Accepted`
+/// resets it; a new cut from the peer does not.
+const SEND_BACKOFF: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
+
+/// The receiver's back-off, per pair and across sessions: after a judgement
+/// that refused (a role, the reserve, a name budget, no witness, a missing
+/// ancestor, an assembly past its deadline), this pair's next transfer is
+/// judged only after the first step, then twice the last, up to the most;
+/// until then its header is answered `GovernancePending` and nothing is
+/// assembled. An accepted (or already held) transfer resets it.
+const JUDGE_BACKOFF: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
+
+/// How long a member whose session sent something an honest device never
+/// sends (a frame that does not decode, a malformed header, payload or
+/// assembly, a structural, pin or signature failure) is refused a Begin by
+/// this side. The runtime waits the longest back-off (also 60 s) before
+/// dialing it again, so the pair is apart that long both ways.
+const MISBEHAVED_WAIT: Duration = Duration::from_secs(60);
+
+/// How long a reply the fences refused for a reason that passes (the cut
+/// moved, the local authority between control sessions) waits before it is
+/// tried again, unless the read is replaced sooner. It is never dropped.
+const REPLY_RETRY: Duration = Duration::from_secs(1);
+
+/// The next step of a back-off of `(first, most)` after `current`.
+fn grown(current: Duration, (first, most): (Duration, Duration)) -> Duration {
+    if current.is_zero() {
+        first
+    } else {
+        (current * 2).min(most)
+    }
+}
+
+/// A pair's standing with this side's receiver: its judgement back-off and
+/// whether it is barred for misbehaving.
+#[derive(Default)]
+struct Strike {
+    delay: Duration,
+    judge_after: Option<Instant>,
+    barred_until: Option<Instant>,
+}
+
+/// Judge a complete incoming transfer outside every fence and the Store
+/// mutex, then persist it in one fenced turn with a compare-and-swap on the
+/// stored position. One verification at a time on this device.
+#[allow(clippy::too_many_arguments)]
+fn judging(
+    state: &Weak<AppState>,
+    local: &Arc<LocalAuthority>,
+    shared: &Arc<Shared>,
+    read: &Arc<CollaboratorRead>,
+    authority: &Arc<PeerAuthority>,
+    inbound: exchange::Inbound,
+    payload: Vec<u8>,
+    parties: exchange::Parties,
+    workspace: WorkspaceId,
+) -> Pending<Judged> {
+    let (state, local, shared, read, authority) = (
+        state.clone(),
+        local.clone(),
+        shared.clone(),
+        read.clone(),
+        authority.clone(),
+    );
+    Box::pin(async move {
+        let key = (workspace, parties.peer.profile);
+        let transfer = inbound.id;
+        let kind = exchange::accepted_kind(&inbound.terminal);
+        let terminal = inbound.terminal.is_some();
+        let Some(state) = state.upgrade() else {
+            return Judged::Refused(transfer, UnavailableReason::Unsupported);
+        };
+        let Ok(Ok(_place)) =
+            tokio::time::timeout(VERIFY_WAIT, shared.verifying.clone().acquire_owned()).await
+        else {
+            return Judged::Refused(transfer, UnavailableReason::GovernancePending);
+        };
+        let Some(model) = state.collaboration_authority() else {
+            return Judged::Refused(transfer, UnavailableReason::Unsupported);
+        };
+        let judged_read = read.clone();
+        let peer = parties.peer.clone();
+        let generation = parties.peer_generation;
+        let verdict = tokio::task::spawn_blocking(move || {
+            exchange::judge(&judged_read, &payload, &inbound, &parties, model.as_ref())
+        })
+        .await;
+        let candidate = match verdict {
+            Ok(exchange::Verdict::Held) => {
+                shared.judge_accepted(&key);
+                return Judged::Held(transfer, kind);
+            }
+            Ok(exchange::Verdict::Refused(reason)) => {
+                #[cfg(test)]
+                shared
+                    .hooks
+                    .transfers_refused
+                    .fetch_add(1, Ordering::SeqCst);
+                shared.judge_refused(&key);
+                return Judged::Refused(transfer, reason);
+            }
+            Ok(exchange::Verdict::Malformed) => {
+                #[cfg(test)]
+                shared
+                    .hooks
+                    .transfers_refused
+                    .fetch_add(1, Ordering::SeqCst);
+                return Judged::Malformed;
+            }
+            Ok(exchange::Verdict::Candidate(candidate)) => candidate,
+            Err(_) => return Judged::Refused(transfer, UnavailableReason::PayloadRefused),
+        };
+        let commit_state = state.clone();
+        let commit_read = read.clone();
+        let commit_authority = authority.clone();
+        let committed = tokio::task::spawn_blocking(move || {
+            commit_state
+                .store
+                .lock()
+                .map_err(|_| refused())?
+                .commit_collaborator_governance(
+                    &commit_read,
+                    &candidate,
+                    commit_authority.as_ref(),
+                    Timestamp::now(),
+                )
+        })
+        .await
+        .map_err(|_| refused())
+        .and_then(|committed| committed);
+        match committed {
+            Ok(()) => {}
+            Err(error) if error.code() == Code::IdempotencyConflict => {
+                return Judged::Refused(transfer, UnavailableReason::GovernancePending);
+            }
+            Err(_) => return Judged::Refused(transfer, UnavailableReason::PayloadRefused),
+        }
+        #[cfg(test)]
+        shared
+            .hooks
+            .transfers_accepted
+            .fetch_add(1, Ordering::SeqCst);
+        shared.judge_accepted(&key);
+        // Everything that follows the cut follows now: the catalog's watchers
+        // (the appearance was reconciled with the commit), the roster (and
+        // with it every session's recheck and role), then the known
+        // endpoints.
+        state.notify_catalog_change();
+        shared.wake.notify_one();
+        if terminal {
+            return Judged::Ended(transfer);
+        }
+        let fresh = match current_roster(&state, &local, &shared, workspace).await {
+            Ok(roster) => prepare_read(&state, &roster.own.identity, &peer, generation, &authority)
+                .await
+                .ok()
+                .map(|read| (read, roster.own.clone())),
+            Err(_) => None,
+        };
+        Judged::Committed(transfer, fresh)
+    })
+}
+
+/// A frame where this side has no read at the current cut (its own
+/// membership just ended, by its Leave or by a removal it accepted): only
+/// the session's lifetime and transport and the local authority's verdict on
+/// this side's own Actor (its binding), nothing about membership. The
+/// terminal exception of the approved shape, and nothing else uses it.
+async fn publish_control(
+    local: &Arc<LocalAuthority>,
+    workspace: WorkspaceId,
+    own: &Actor,
+    sender: &CollaboratorSender,
+    control: &SessionControl,
+    lifetime: &Arc<authority::Lifetime>,
+    frame: &[u8],
+) -> Result<()> {
+    let reserved = sender.reserve_frame(frame).await.map_err(|_| refused())?;
+    let mut reserved = Some(reserved);
+    lifetime.with_current(&mut || {
+        control.check_current().map_err(|_| refused())?;
+        local.check_current(workspace, own)?;
+        reserved
+            .take()
+            .ok_or_else(refused)?
+            .publish()
+            .map_err(|_| refused())
+    })
+}
+
+/// After a terminal went out, wait (bounded) for the peer's answer to it.
+async fn answered(transport: &mut CollaboratorSession, transfer: TransferId) -> bool {
+    tokio::time::timeout(NOTICE_WAIT, async {
+        loop {
+            match transport.recv_frame().await {
+                Ok(Some(bytes)) => match Frame::decode(&bytes) {
+                    Ok(Frame::Accepted { transfer: id, .. }) if id == transfer => return true,
+                    Ok(Frame::Unavailable {
+                        transfer: Some(id), ..
+                    }) if id == transfer => return false,
+                    _ => {}
+                },
+                _ => return false,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
 /// A held session after Ready.
 ///
 /// - **Liveness.** When this side has sent nothing for the idle time, it
@@ -1987,25 +2499,47 @@ async fn linger(transport: &mut CollaboratorSession, lifetime: &authority::Lifet
 ///   no backlog. The session ends when no complete, valid frame arrived for
 ///   the silence time; partial frames never reach this loop and so never
 ///   renew it, and the read is never paused. Nothing here walks history,
-///   exports or projects: the heartbeat was encoded at the capture.
+///   exports or projects: the heartbeat was encoded at the capture. A Have
+///   also goes out at once after Ready and after every new cut.
+/// - **Membership facts** (`exchange`). A peer Have whose cut differs makes
+///   this side send what the peer lacks and can accept from it, once per pair
+///   of cuts, and only on the session in use (never on a candidate). An
+///   incoming transfer is assembled (one at a time, within governance's
+///   bounds), judged outside every fence, persisted under them, and answered:
+///   `Accepted` only once persisted or already held, `Unavailable` otherwise.
+///   The build gate is checked before any frame after Ready is decoded.
+/// - **Bounds on what a peer can make this side do.** Sends are spaced by
+///   [`SEND_BACKOFF`], which only an `Accepted` resets; an answer not back
+///   within [`ANSWER_WAIT`] gives the transfer up. An incoming transfer has
+///   one deadline from its header (the silence time), and its chunks renew
+///   nothing until it is complete. A refused judgement delays this pair's
+///   next one ([`JUDGE_BACKOFF`], across sessions); anything an honest
+///   device never sends ends the session and bars the pair
+///   ([`MISBEHAVED_WAIT`]). An answer is never dropped: one the fences refuse
+///   for a reason that passes waits for the next read.
 /// - **Governance.** Each new roster of the workspace is a new cut: this side
 ///   captured again there; the peer must still be the member the proofs
 ///   covered (Profile, generation, pin). Then the session reads at the new
-///   cut, with the peer's role there; otherwise the peer is told, once, and
-///   the session ends. If this side's own Actor or generation changed, the
-///   proofs no longer describe it and the session ends.
-/// - **Final notice.** Received, the runtime waits the longest back-off
-///   before dialing that member again; the roster then decides.
+///   cut, with the peer's role there; otherwise the peer is sent its removal
+///   as a terminal transfer, and the session ends. If this side's own Actor
+///   or generation changed, the session ends; if this side left, the peer is
+///   sent the Leave as a terminal transfer first.
+/// - **`Unavailable(authority changed)` with no transfer**: the session is
+///   over; the runtime waits the longest back-off before dialing that member
+///   again, and then the roster decides.
+#[allow(clippy::too_many_arguments)]
 async fn hold(
     ready: Ready,
     state: Weak<AppState>,
+    local: Arc<LocalAuthority>,
     shared: Arc<Shared>,
     mut stopped: tokio::sync::oneshot::Receiver<()>,
-    mut rechecks: tokio::sync::watch::Receiver<Option<Arc<Roster>>>,
+    mut rechecks: tokio::sync::watch::Receiver<Option<Update>>,
     serial: u64,
 ) -> (Key, u64, bool) {
     let key = ready.key();
     let Ready {
+        workspace,
         peer,
         generation,
         mut transport,
@@ -2022,19 +2556,294 @@ async fn hold(
     let mut read = read;
     let mut own = own;
     let mut quiet_until = Instant::now() + silence;
-    let mut beat_at = Instant::now() + idle;
+    // The first Have goes out at once: a change made while apart is then
+    // exchanged as soon as the session is Ready.
+    let mut beat_at = Instant::now();
     let mut beating: Option<Pending<Result<()>>> = None;
     let mut checking: Option<Pending<Recheck>> = None;
+    let mut outbox: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut replying: Option<Pending<Result<()>>> = None;
+    // The reply in flight, kept so a refusal that passes holds it, and when
+    // held replies are tried again.
+    let mut in_reply: Option<Vec<u8>> = None;
+    let mut replies_after: Option<Instant> = None;
+    let mut peer_have: Option<(GovernanceCut, BTreeSet<FactId>)> = None;
+    let mut attempted: Option<(GovernanceCut, GovernanceCut)> = None;
+    let mut sending: Option<Pending<Result<()>>> = None;
+    let mut outbound: Option<TransferId> = None;
+    let mut outbound_until = Instant::now();
+    let mut send_delay = Duration::ZERO;
+    let mut send_after = Instant::now();
+    // The facts of the transfer in flight, and of the last one the peer
+    // accepted until its next new cut shows it holds them: only then is the
+    // back-off reset. A peer that accepts and then claims to lack them again
+    // grows it instead.
+    let mut sent_ids: BTreeSet<FactId> = BTreeSet::new();
+    let mut unconfirmed: Option<(GovernanceCut, BTreeSet<FactId>)> = None;
+    let mut inbound: Option<exchange::Inbound> = None;
+    // One deadline per incoming transfer, from its header, and the bytes its
+    // header still allows; and the transfers whose chunks are passed over.
+    let mut inbound_until = Instant::now();
+    let mut inbound_left = 0usize;
+    let mut skipping = Skipping::default();
+    // Headers since the last completed transfer that replaced an incomplete
+    // assembly, and that were answered pending at the header.
+    let mut replaced = 0usize;
+    let mut unproductive = 0usize;
+    let mut judged: Option<Pending<Judged>> = None;
+    let parties = |own: &Own| exchange::Parties {
+        own: own.identity.actor.clone(),
+        own_generation: own.identity.generation,
+        peer: peer.clone(),
+        peer_generation: generation,
+    };
     let end = loop {
+        // Send what the peer lacks, once per pair of cuts, on the session in
+        // use only, spaced by the send back-off.
+        if sending.is_none()
+            && outbound.is_none()
+            && Instant::now() >= send_after
+            && let Some((peer_cut, peer_ids)) = &peer_have
+            && *peer_cut != own.cut
+            && attempted != Some((own.cut, *peer_cut))
+            && shared.is_main(&key, serial)
+        {
+            attempted = Some((own.cut, *peer_cut));
+            if own.ids.as_ref() == peer_ids {
+                // Equal fact ids, different cuts: nothing either can send.
+                if let Ok(frame) = (Frame::Unavailable {
+                    reason: UnavailableReason::NoCurrentWitness,
+                    transfer: None,
+                })
+                .encode()
+                {
+                    outbox.push_back(frame);
+                }
+            } else if let Ok(Some(material)) = exchange::outgoing(
+                own.identity.governance(),
+                &own.identity.actor,
+                own.identity.generation,
+                peer_ids,
+            ) && let Ok(payload) = exchange::normal_payload(&material)
+                && let Ok((transfer, frames)) = exchange::frames(&payload, &material, None)
+                && let Some(state) = state.upgrade()
+            {
+                outbound = Some(transfer);
+                sent_ids = material
+                    .facts
+                    .iter()
+                    .filter_map(|fact| fact.id().ok())
+                    .collect();
+                #[cfg(test)]
+                shared.hooks.transfers_sent.fetch_add(1, Ordering::SeqCst);
+                let (read, authority, sender, control) = (
+                    read.clone(),
+                    authority.clone(),
+                    sender.clone(),
+                    control.clone(),
+                );
+                sending = Some(Box::pin(async move {
+                    tokio::time::timeout(SEND_WAIT, async {
+                        for frame in frames {
+                            publish_read(
+                                &state,
+                                &read,
+                                &authority,
+                                &sender,
+                                &control,
+                                Some(&frame),
+                            )
+                            .await?;
+                        }
+                        Ok(())
+                    })
+                    .await
+                    .map_err(|_| refused())?
+                }));
+            }
+        }
+        if replying.is_none()
+            && replies_after.is_none_or(|after| Instant::now() >= after)
+            && let Some(state) = state.upgrade()
+            && let Some(frame) = outbox.pop_front()
+        {
+            replies_after = None;
+            in_reply = Some(frame.clone());
+            let (read, authority, sender, control) = (
+                read.clone(),
+                authority.clone(),
+                sender.clone(),
+                control.clone(),
+            );
+            replying = Some(Box::pin(async move {
+                tokio::time::timeout(
+                    idle,
+                    publish_read(&state, &read, &authority, &sender, &control, Some(&frame)),
+                )
+                .await
+                .map_err(|_| refused())?
+            }));
+        }
         tokio::select! {
             _ = &mut stopped => break End::Stopped,
             frame = tokio::time::timeout_at(quiet_until, transport.recv_frame()) => match frame {
                 Err(_) => break End::Silent,
-                Ok(Ok(Some(bytes))) => match after_ready(&bytes) {
-                    Some(Incoming::Have) => quiet_until = Instant::now() + silence,
-                    Some(Incoming::Final) => break End::Final,
-                    None => break End::Refused,
-                },
+                Ok(Ok(Some(bytes))) => {
+                    // No foreign byte is decoded in a published build.
+                    if join::require_internal_foreign_governance().is_err() {
+                        break End::Refused;
+                    }
+                    #[cfg(test)]
+                    shared.hooks.decoded.fetch_add(1, Ordering::SeqCst);
+                    let Some(frame) = after_ready(&bytes) else {
+                        break End::Refused;
+                    };
+                    match frame {
+                        Frame::GovernanceHave { cut, facts } => {
+                            quiet_until = Instant::now() + silence;
+                            let held: BTreeSet<FactId> = facts.into_iter().collect();
+                            // The first new cut after an Accepted settles it.
+                            if let Some((before, accepted)) = unconfirmed.take() {
+                                if cut == before {
+                                    unconfirmed = Some((before, accepted));
+                                } else if accepted.is_subset(&held) {
+                                    send_delay = Duration::ZERO;
+                                } else {
+                                    send_delay = grown(send_delay, SEND_BACKOFF);
+                                    send_after = Instant::now() + send_delay;
+                                }
+                            }
+                            peer_have = Some((cut, held));
+                        }
+                        Frame::GovernanceHeader { transfer, total, .. } => {
+                            quiet_until = Instant::now() + silence;
+                            // Decided before any replacement below, so a
+                            // replacing header itself is still judged.
+                            let waiting = judged.is_some() || shared.judge_waiting(&key);
+                            // A newer header replaces an incomplete assembly:
+                            // an honest sender whose cut moved mid-transfer
+                            // stopped there and sends afresh. Refused, never
+                            // malformed; what is left of it is passed over.
+                            // It counts as a refusal for this pair's back-off,
+                            // so later headers wait without being assembled.
+                            if let Some(abandoned) = inbound.take() {
+                                if abandoned.id != transfer {
+                                    skipping.add(abandoned.id, inbound_left);
+                                }
+                                shared.judge_refused(&key);
+                                replaced += 1;
+                                outbox.push_back(unavailable(UnavailableReason::PayloadRefused, abandoned.id));
+                            }
+                            if waiting {
+                                // Busy, or this pair's judgement back-off:
+                                // nothing is assembled, its chunks are
+                                // passed over.
+                                skipping.add(transfer, total as usize);
+                                unproductive += 1;
+                                outbox.push_back(unavailable(UnavailableReason::GovernancePending, transfer));
+                            }
+                            // An honest sender replaces at most once per
+                            // back-off period and is answered pending a few
+                            // times at most before a transfer of its
+                            // completes: a burst of headers that never
+                            // complete is not an honest device's.
+                            if replaced > MAX_REPLACED || replaced + unproductive > MAX_UNPRODUCTIVE {
+                                break End::Refused;
+                            }
+                            if !waiting {
+                                // A header past governance's bounds is not
+                                // something an honest device sends.
+                                let Ok(started) = exchange::inbound(&frame) else {
+                                    break End::Refused;
+                                };
+                                skipping.forget(transfer);
+                                inbound = Some(started);
+                                inbound_until = Instant::now() + silence;
+                                inbound_left = total as usize;
+                            }
+                        }
+                        // Chunks renew nothing until their transfer is
+                        // complete: a peer cannot keep a half-sent transfer
+                        // (or the session) alive with them. A chunk goes to
+                        // the assembly of its own transfer, or is passed
+                        // over for one answered at its header, given up or
+                        // replaced; any other is not an honest device's.
+                        frame @ Frame::Chunk { transfer: id, .. } => {
+                            let len = match &frame {
+                                Frame::Chunk { bytes, .. } => bytes.len(),
+                                _ => 0,
+                            };
+                            let mut current = match inbound.take() {
+                                Some(current) if current.id == id => current,
+                                other => {
+                                    inbound = other;
+                                    if skipping.pass(id, len) {
+                                        continue;
+                                    }
+                                    break End::Refused;
+                                }
+                            };
+                            match current.assembly.push(frame) {
+                                Ok(None) => {
+                                    inbound_left = inbound_left.saturating_sub(len);
+                                    inbound = Some(current);
+                                }
+                                Ok(Some(payload)) => {
+                                    quiet_until = Instant::now() + silence;
+                                    // A transfer completed: the count of
+                                    // headers that never did starts again.
+                                    replaced = 0;
+                                    unproductive = 0;
+                                    judged = Some(judging(
+                                        &state,
+                                        &local,
+                                        &shared,
+                                        &read,
+                                        &authority,
+                                        current,
+                                        payload,
+                                        parties(&own),
+                                        workspace,
+                                    ));
+                                }
+                                // An assembly an honest device never makes.
+                                Err(_) => break End::Refused,
+                            }
+                        }
+                        Frame::Accepted { transfer, .. } => {
+                            quiet_until = Instant::now() + silence;
+                            if outbound == Some(transfer) {
+                                outbound = None;
+                                send_after = Instant::now();
+                                if let Some((cut, _)) = &peer_have {
+                                    unconfirmed = Some((*cut, std::mem::take(&mut sent_ids)));
+                                }
+                            }
+                        }
+                        Frame::Unavailable { reason, transfer: Some(transfer) } => {
+                            quiet_until = Instant::now() + silence;
+                            if outbound == Some(transfer) {
+                                outbound = None;
+                                send_delay = grown(send_delay, SEND_BACKOFF);
+                                send_after = Instant::now() + send_delay;
+                                // Busy is not a refusal: try again once the
+                                // back-off has passed.
+                                if reason == UnavailableReason::GovernancePending {
+                                    attempted = None;
+                                }
+                            }
+                        }
+                        Frame::Unavailable { reason: UnavailableReason::AuthorityChanged, transfer: None } => break End::Final,
+                        Frame::Unavailable { transfer: None, .. } => quiet_until = Instant::now() + silence,
+                        _ => break End::Refused,
+                    }
+                    // More answers waiting than a peer with one transfer
+                    // outstanding can still be waiting for: the oldest are
+                    // for transfers it gave up on (it sent newer ones).
+                    while outbox.len() > OUTBOX {
+                        outbox.pop_front();
+                    }
+                }
                 Ok(_) => break End::Gone,
             },
             () = tokio::time::sleep_until(beat_at), if beating.is_none() => {
@@ -2063,36 +2872,136 @@ async fn hold(
                     shared.hooks.beats.fetch_add(1, Ordering::SeqCst);
                 }
                 // A cut that moved refuses until the recheck replaces the
-                // read; anything else is a fence that will not come back.
+                // read, and a local authority between control sessions until
+                // it is back; anything else is a fence that will not return.
                 if let Err(error) = sent
-                    && error.code() != Code::IdempotencyConflict
+                    && !passing(&error, &local)
                 {
                     break End::Fenced;
+                }
+            }
+            replied = async { replying.as_mut().expect("guarded").await }, if replying.is_some() => {
+                replying = None;
+                let frame = in_reply.take();
+                #[cfg(test)]
+                if replied.is_ok() {
+                    shared.hooks.replies.fetch_add(1, Ordering::SeqCst);
+                }
+                if let Err(error) = replied {
+                    if !passing(&error, &local) {
+                        break End::Fenced;
+                    }
+                    // Never dropped: an answer the peer waits for is held
+                    // until the read is replaced (the next roster) or the
+                    // local authority is back, and tried again meanwhile.
+                    if let Some(frame) = frame {
+                        outbox.push_front(frame);
+                    }
+                    replies_after = Some(Instant::now() + REPLY_RETRY);
+                }
+            }
+            () = tokio::time::sleep_until(replies_after.unwrap_or(quiet_until)), if replying.is_none() && replies_after.is_some() && !outbox.is_empty() => {
+                replies_after = None;
+            }
+            sent = async { sending.as_mut().expect("guarded").await }, if sending.is_some() => {
+                sending = None;
+                if sent.is_err() {
+                    // Not all of it went out: nothing to wait for; try again
+                    // after the back-off, at the next cut (a stale read) or
+                    // not at all.
+                    outbound = None;
+                    attempted = None;
+                    send_delay = grown(send_delay, SEND_BACKOFF);
+                    send_after = Instant::now() + send_delay;
+                } else {
+                    outbound_until = Instant::now() + ANSWER_WAIT;
+                }
+            }
+            // No answer in time: given up, as a refusal would be.
+            () = tokio::time::sleep_until(outbound_until), if outbound.is_some() && sending.is_none() => {
+                outbound = None;
+                attempted = None;
+                send_delay = grown(send_delay, SEND_BACKOFF);
+                send_after = Instant::now() + send_delay;
+            }
+            // Wakes the loop when the send back-off has passed.
+            () = tokio::time::sleep_until(send_after), if sending.is_none() && outbound.is_none() && peer_have.is_some() && send_after > Instant::now() => {}
+            // A transfer not complete one silence time after its header is
+            // dropped and refused; what is left of it is passed over.
+            () = tokio::time::sleep_until(inbound_until), if inbound.is_some() => {
+                if let Some(current) = inbound.take() {
+                    skipping.add(current.id, inbound_left);
+                    shared.judge_refused(&key);
+                    outbox.push_back(unavailable(UnavailableReason::PayloadRefused, current.id));
+                }
+            }
+            outcome = async { judged.as_mut().expect("guarded").await }, if judged.is_some() => {
+                judged = None;
+                match outcome {
+                    Judged::Held(transfer, kind) => outbox.push_back(accepted(kind, transfer)),
+                    Judged::Refused(transfer, reason) => outbox.push_back(unavailable(reason, transfer)),
+                    Judged::Malformed => break End::Refused,
+                    Judged::Committed(transfer, Some((fresh, fresh_own))) => {
+                        shared.set_role(&key, serial, fresh.role());
+                        read = fresh;
+                        own = fresh_own;
+                        replies_after = None;
+                        outbox.push_back(accepted(AcceptedKind::Governance, transfer));
+                        beat_at = Instant::now();
+                    }
+                    // Persisted, but this side cannot read at the new cut: a
+                    // blip waits for the next roster, the answer held until
+                    // then; anything else ends.
+                    Judged::Committed(_, None) if local.is_live() => break End::Fenced,
+                    Judged::Committed(transfer, None) => {
+                        outbox.push_back(accepted(AcceptedKind::Governance, transfer));
+                    }
+                    Judged::Ended(transfer) => {
+                        let _ = publish_control(
+                            &local,
+                            workspace,
+                            &own.identity.actor,
+                            &sender,
+                            &control,
+                            &lifetime,
+                            &accepted(AcceptedKind::Terminal, transfer),
+                        )
+                        .await;
+                        break End::Terminal;
+                    }
                 }
             }
             changed = rechecks.changed(), if checking.is_none() => {
                 if changed.is_err() {
                     break End::Stopped;
                 }
-                let Some(roster) = rechecks.borrow_and_update().clone() else {
-                    continue;
-                };
-                if (roster.own.identity.actor.clone(), roster.own.identity.generation) != original {
-                    break End::Fenced;
+                let update = rechecks.borrow_and_update().clone();
+                match update {
+                    None => {}
+                    Some(Update::Leaving(leaving)) => break End::Leaving(leaving),
+                    Some(Update::Roster(roster)) => {
+                        if (roster.own.identity.actor.clone(), roster.own.identity.generation) != original {
+                            break End::Fenced;
+                        }
+                        checking = Some(Box::pin(recheck(
+                            state.clone(),
+                            roster,
+                            peer.clone(),
+                            generation,
+                            authority.clone(),
+                        )));
+                    }
                 }
-                checking = Some(Box::pin(recheck(
-                    state.clone(),
-                    roster,
-                    peer.clone(),
-                    generation,
-                    authority.clone(),
-                )));
             }
             outcome = async { checking.as_mut().expect("guarded").await }, if checking.is_some() => {
                 checking = None;
                 match outcome {
                     Recheck::Keep(fresh, fresh_own) => {
                         shared.set_role(&key, serial, fresh.role());
+                        if fresh_own.cut != own.cut {
+                            beat_at = Instant::now();
+                        }
+                        replies_after = None;
                         read = fresh;
                         own = fresh_own;
                     }
@@ -2105,19 +3014,91 @@ async fn hold(
     };
     drop(beating);
     drop(checking);
-    let told = matches!(end, End::Final);
+    drop(replying);
+    drop(sending);
+    drop(judged);
+    // The peer said the membership is over, or misbehaved: the runtime waits
+    // the longest back-off before dialing it again; a misbehaving one is
+    // also refused a Begin that long.
+    let told = matches!(end, End::Final | End::Refused);
+    if matches!(end, End::Refused) {
+        shared.misbehaved(&key);
+    }
     match end {
         End::Removed(fresh_own) => {
             // Captured again at the new cut, the placed local reader is still
-            // current there and the session is still the original one: the
-            // notice goes out under exactly those two fences, once.
-            let notice = Frame::Unavailable {
-                reason: UnavailableReason::AuthorityChanged,
-                transfer: None,
-            }
-            .encode();
-            let sent = match (state.upgrade(), notice) {
-                (Some(state), Ok(notice)) => publish_identity(
+            // current there and the session is still the original one. The
+            // peer is sent its removal as a terminal transfer, under exactly
+            // those two fences, and the session ends after its answer. A
+            // peer that left needs nothing; a removal this side did not make
+            // goes as the bare notice.
+            let governance = fresh_own.identity.governance();
+            let removal = exchange::loss(
+                governance,
+                TerminalMode::RecipientRemoved,
+                &fresh_own.identity.actor,
+                peer.profile,
+                generation,
+            )
+            .ok()
+            .flatten();
+            let left = exchange::loss(
+                governance,
+                TerminalMode::SenderLeaves,
+                &peer,
+                peer.profile,
+                generation,
+            )
+            .ok()
+            .flatten()
+            .is_some();
+            let mut sent = false;
+            if let (Some(loss), Some(state)) = (removal, state.upgrade())
+                && let Ok((transfer, frames)) = exchange::terminal_frames(
+                    governance,
+                    TerminalMode::RecipientRemoved,
+                    peer.profile,
+                    generation,
+                    loss,
+                )
+            {
+                let mut published = true;
+                for frame in &frames {
+                    if publish_identity(
+                        &state,
+                        &fresh_own.identity,
+                        &sender,
+                        &control,
+                        &lifetime,
+                        frame,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        published = false;
+                        break;
+                    }
+                }
+                if published {
+                    sent = true;
+                    let _answered = answered(&mut transport, transfer).await;
+                    #[cfg(test)]
+                    if _answered {
+                        shared
+                            .hooks
+                            .terminals_accepted
+                            .fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            } else if !left
+                && let Some(state) = state.upgrade()
+                && let Ok(notice) = (Frame::Unavailable {
+                    reason: UnavailableReason::AuthorityChanged,
+                    transfer: None,
+                })
+                .encode()
+            {
+                sent = publish_identity(
                     &state,
                     &fresh_own.identity,
                     &sender,
@@ -2126,20 +3107,62 @@ async fn hold(
                     &notice,
                 )
                 .await
-                .is_ok(),
-                _ => false,
-            };
+                .is_ok();
+            }
             #[cfg(test)]
             if sent {
                 shared.hooks.notices.fetch_add(1, Ordering::SeqCst);
             }
-            if sent {
+            if sent || left {
                 linger(&mut transport, &lifetime).await;
             } else {
                 lifetime.cancel();
                 transport.cancel();
             }
         }
+        End::Leaving(leaving) => {
+            // This side's own Leave: the peer is sent it as a terminal
+            // transfer, under the session and the local authority's verdict
+            // on this side's binding, then the session ends.
+            if let Ok((transfer, frames)) = exchange::terminal_frames(
+                &leaving.governance,
+                TerminalMode::SenderLeaves,
+                original.0.profile,
+                original.1,
+                leaving.loss,
+            ) {
+                let mut published = true;
+                for frame in &frames {
+                    if publish_control(
+                        &local,
+                        workspace,
+                        &original.0,
+                        &sender,
+                        &control,
+                        &lifetime,
+                        frame,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        published = false;
+                        break;
+                    }
+                }
+                if published {
+                    let _answered = answered(&mut transport, transfer).await;
+                    #[cfg(test)]
+                    if _answered {
+                        shared
+                            .hooks
+                            .terminals_accepted
+                            .fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
+            linger(&mut transport, &lifetime).await;
+        }
+        End::Terminal => linger(&mut transport, &lifetime).await,
         End::Final => {
             #[cfg(test)]
             shared.hooks.finals.fetch_add(1, Ordering::SeqCst);
@@ -2159,6 +3182,27 @@ async fn hold(
     let drained = lifetime.clone();
     let _ = tokio::task::spawn_blocking(move || drained.drain()).await;
     (key, serial, told)
+}
+
+/// Whether a fence's refusal may pass: the cut moved (the next roster
+/// replaces the read), or the local authority is between control sessions.
+fn passing(error: &Error, local: &LocalAuthority) -> bool {
+    error.code() == Code::IdempotencyConflict || !local.is_live()
+}
+
+fn unavailable(reason: UnavailableReason, transfer: TransferId) -> Vec<u8> {
+    Frame::Unavailable {
+        reason,
+        transfer: Some(transfer),
+    }
+    .encode()
+    .unwrap_or_default()
+}
+
+fn accepted(kind: AcceptedKind, transfer: TransferId) -> Vec<u8> {
+    Frame::Accepted { kind, transfer }
+        .encode()
+        .unwrap_or_default()
 }
 
 /// One outgoing attempt, after its wait. The runtime owns the lifetime and
@@ -2235,6 +3279,13 @@ pub(in crate::daemon) struct Hooks {
     /// received.
     pub(in crate::daemon) most_signing: std::sync::atomic::AtomicUsize,
     pub(in crate::daemon) finals: std::sync::atomic::AtomicUsize,
+    /// Frames decoded after Ready; transfers sent, accepted (persisted),
+    /// refused; terminals this side sent that the peer accepted.
+    pub(in crate::daemon) decoded: std::sync::atomic::AtomicUsize,
+    pub(in crate::daemon) transfers_sent: std::sync::atomic::AtomicUsize,
+    pub(in crate::daemon) transfers_accepted: std::sync::atomic::AtomicUsize,
+    pub(in crate::daemon) transfers_refused: std::sync::atomic::AtomicUsize,
+    pub(in crate::daemon) terminals_accepted: std::sync::atomic::AtomicUsize,
     /// The longest back-off, shortened.
     pub(in crate::daemon) longest_backoff: Mutex<Option<Duration>>,
     /// The longest single Store turn a scan took, and the turns it took.
@@ -2246,6 +3297,8 @@ pub(in crate::daemon) struct Hooks {
     /// Heartbeats sent, final notices sent, sessions ended for silence.
     pub(in crate::daemon) beats: std::sync::atomic::AtomicUsize,
     pub(in crate::daemon) notices: std::sync::atomic::AtomicUsize,
+    /// Answers published after Ready (each one Store turn).
+    pub(in crate::daemon) replies: std::sync::atomic::AtomicUsize,
     pub(in crate::daemon) silenced: std::sync::atomic::AtomicUsize,
     /// The last known-endpoint set supplied to the channel.
     pub(in crate::daemon) known: Mutex<Option<Vec<koru_device::ReplicationEndpointId>>>,

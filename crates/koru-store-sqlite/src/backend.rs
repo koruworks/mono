@@ -246,6 +246,30 @@ impl Backend for SqliteBackend {
         )
     }
 
+    fn prepare_workspace_authority_look(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<koru_store_core::service::PreparedAuthorityLook> {
+        if self.memory.is_some() {
+            // In memory the connection joins its keeper here; it is cheap.
+            let connection = self.prepare_existing_connection(id, false)?;
+            return Ok(Box::new(move || {
+                SqliteWorkspace::inspect_authority_metadata(connection, id)
+            }));
+        }
+        // On disk the look needs the path, not the Store: the file is opened
+        // read-only, without create or migration, when the look runs.
+        let path = self.workspace_db(id);
+        Ok(Box::new(move || {
+            let connection = rusqlite::Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(crate::db::sql_failed)?;
+            SqliteWorkspace::inspect_authority_metadata(connection, id)
+        }))
+    }
+
     fn prepare_private_workspace_read(
         &self,
         id: WorkspaceId,

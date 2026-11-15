@@ -627,11 +627,9 @@ impl Governance {
             ));
         }
         let candidate = self.appended(&trial, reference, authority, true)?;
-        if candidate
+        if !candidate
             .project_except(authority, Some(id))?
-            .outcomes
-            .get(&id)
-            != Some(&crate::collaboration::Outcome::Applied)
+            .applied_all([id])
         {
             return Err(refusal());
         }
@@ -681,6 +679,17 @@ impl Governance {
                 };
                 if held >= watermark {
                     return Err(HistoryFull.into());
+                }
+                // Past the reserve's start, only the Owner's removals and
+                // members' own Leaves (the same rule as live acceptance).
+                if !profile
+                    && held >= history::RESERVE_LIMIT
+                    && !history::reserve_allows(self.genesis()?.body.basis.actor.profile, fact)
+                {
+                    return Err(HistoryFull.into());
+                }
+                if !history::names_fit(facts.values(), &[fact]) {
+                    return Err(history::names_full());
                 }
             }
         } else if !unsigned {
@@ -765,3 +774,6 @@ fn insert_reference(doc: &LoroDoc, reference: &BindingReference) -> Result<()> {
     }
     Ok(())
 }
+
+mod foreign;
+pub use foreign::{ForeignCandidate, ForeignRefusal};

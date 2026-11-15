@@ -16,12 +16,13 @@ mod projection;
 mod unit;
 pub use history::{
     FACT_WATERMARK, HistoryFull, MAX_DEPENDENCIES, MAX_FACTS, MAX_MEMBER_PROFILES, MAX_UNIT_BYTES,
-    MEMBER_PROFILE_WATERMARK, bounded_dependencies,
+    MEMBER_PROFILE_WATERMARK, NAMES_PER_MEMBER, OWNER_RESERVE, RESERVE_LIMIT, bounded_dependencies,
+    names_fit, names_full, reserve_allows,
 };
 pub use members::{MemberChange, MemberPlan, MemberRefusal};
 pub use pins::{PinError, PinKind, check_actor_reference, check_pin_reference};
 pub use projection::{GovernanceProjection, InvitationState, IssuedInvitation, MemberView};
-pub use unit::Governance;
+pub use unit::{ForeignCandidate, ForeignRefusal, Governance};
 
 pub const GOVERNANCE_FORMAT: i64 = 1;
 pub const SEALED_GOVERNANCE_FORMAT: i64 = 2;

@@ -1394,7 +1394,8 @@ async fn live_removal_ends_the_session_on_both_sides_and_the_removed_side_does_n
         removed.elapsed()
     );
     assert_eq!(a.hooks().notices.load(Ordering::SeqCst), 1);
-    assert_eq!(b.host.live().told_final(), 1);
+    assert_eq!(b.hooks().transfers_accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(a.hooks().terminals_accepted.load(Ordering::SeqCst), 1);
     let dials = b.dials();
     tokio::time::sleep(Duration::from_secs(8)).await;
     assert_eq!(b.dials(), dials, "the removed side dialed again");
@@ -1486,6 +1487,9 @@ async fn live_heartbeat_keeps_an_idle_session_and_silence_or_garbage_ends_one() 
             .live()
             .set_liveness(Duration::from_secs(1), silence);
     }
+    // A peer that sends what an honest device never sends is barred for the
+    // longest back-off: shortened here, so the honest session below opens.
+    *a.hooks().longest_backoff.lock().unwrap() = Some(Duration::from_secs(2));
     // Silent after Ready, by hand.
     let (mut quiet, reply) = review_honest_by_hand(&a, &a, &b, 11).await;
     assert!(matches!(reply, Some(Frame::Ready)));
@@ -1510,6 +1514,13 @@ async fn live_heartbeat_keeps_an_idle_session_and_silence_or_garbage_ends_one() 
     assert!(next(&mut noisy, silence * 3).await.is_none());
     assert!(sent.elapsed() < Duration::from_secs(1));
     wait_held(&a, 0).await;
+    // And barred: its next Begin is refused before any Challenge.
+    let (_, barred) = review_honest_by_hand(&a, &a, &b, 13).await;
+    assert!(
+        barred.is_none(),
+        "a misbehaving peer was let in again at once"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
     // An honest idle session lives on heartbeats alone.
     b.host
         .start_live(workspace, a.profile(), a.address().await)
@@ -1727,7 +1738,13 @@ async fn review_higher_side_cannot_replace_a_session_the_lower_side_still_holds(
         matches!(reply, Some(Frame::Ready)),
         "fresh session not Ready"
     );
-    let closed = next(&mut fresh, Duration::from_secs(3)).await.is_none();
+    // Read for three seconds (heartbeats and Haves arrive), past the grace:
+    // `closed` if the lower side ended it meanwhile.
+    let closed = tokio::time::timeout(Duration::from_secs(3), async {
+        while next(&mut fresh, Duration::from_secs(3)).await.is_some() {}
+    })
+    .await
+    .is_ok();
     let held = lo.held();
     eprintln!(
         "REVIEW lower side holds initiator {:?}; fresh session closed by it: {closed}; admitted {}",
@@ -2154,11 +2171,36 @@ async fn live_listing_does_not_hold_the_store_mutex_across_workspace_files() {
         "a person who shares nothing pays {times:?} of Store mutex per listing"
     );
     // Cold: a restart, so the Store holds none of them open. The first
-    // listing looks at each file once, each in a turn of its own; the next
-    // ones only read the catalog.
+    // listing looks at each file once, outside the Store; the next ones only
+    // read the catalog. The node's own first listing after the restart runs
+    // first, so this one is measured alone.
     let a = LiveNode::reopen(root.path(), persona).await;
+    eventually_within(
+        Duration::from_secs(30),
+        || a.hooks().scans.load(Ordering::SeqCst) >= 1,
+        "the node's own first listing never finished",
+    )
+    .await;
+    // Meanwhile another user of the Store asks for its mutex every 5 ms:
+    // the longest it waits is what a listing costs everyone else.
+    let sampling = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let sampler = {
+        let state = a.fixture.state.clone();
+        let sampling = sampling.clone();
+        std::thread::spawn(move || {
+            let mut longest = Duration::ZERO;
+            while sampling.load(Ordering::SeqCst) {
+                let asked = std::time::Instant::now();
+                drop(state.store.lock().unwrap());
+                longest = longest.max(asked.elapsed());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            longest
+        })
+    };
     let shared = Arc::new(Shared::default());
     let mut cold = Vec::new();
+    let mut looks = Vec::new();
     for _ in 0..3 {
         let started = Instant::now();
         let scan = crate::daemon::invitations::live::session::scan(
@@ -2170,28 +2212,25 @@ async fn live_listing_does_not_hold_the_store_mutex_across_workspace_files() {
         )
         .await;
         cold.push(started.elapsed());
+        looks.push(shared.hooks.file_turns.load(Ordering::SeqCst));
         assert_eq!(scan.listed.map(|listed| listed.len()), Some(0));
     }
-    let longest = *shared.hooks.longest_turn.lock().unwrap();
+    sampling.store(false, Ordering::SeqCst);
+    let waited = sampler.join().unwrap();
     eprintln!(
-        "Live lifecycle: listing after a restart took {cold:?}; longest single Store turn {longest:?} ({})",
-        shared.hooks.longest_turn_kind.lock().unwrap()
+        "Live lifecycle: listing after a restart took {cold:?}, file looks {looks:?}; the longest anyone else waited for the Store meanwhile {waited:?}"
     );
     a.stop().await;
-    // Each file in a turn of its own (the first listing looks at all 200,
-    // and the node's own workspace, once), so no turn is more than a small
-    // part of the listing: opening one cold file under a loaded disk varies,
-    // the structure does not.
-    assert!(shared.hooks.file_turns.load(Ordering::SeqCst) >= 200);
-    assert!(
-        longest * 4 < cold[0],
-        "one Store turn took {longest:?} of a {:?} listing",
-        cold[0]
+    // The first listing looks at all 200 (and the node's own workspace)
+    // once, the next ones at none; and no look holds the Store.
+    assert!(looks[0] >= 200);
+    assert_eq!(
+        looks[2], looks[0],
+        "a listing looked at files the cache holds"
     );
     assert!(
-        cold[1..]
-            .iter()
-            .all(|time| *time < Duration::from_millis(20))
+        waited < Duration::from_millis(20),
+        "another user of the Store waited {waited:?} while the node listed"
     );
 }
 
@@ -2288,4 +2327,2561 @@ async fn live_a_local_authority_blip_does_not_end_held_sessions() {
     assert_eq!(a.held(), held, "an authority blip ended a held session");
     b.stop().await;
     a.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// Membership facts across the live session
+// ---------------------------------------------------------------------------
+
+use crate::daemon::invitations::live::protocol::{AcceptedKind, CHUNK_BYTES, UnavailableReason};
+use koru_store_core::collaborator_live::TransferId;
+use koru_store_core::collaborator_live::governance::Material;
+
+/// The Actor a persona's pinned reference names.
+fn actor_of_persona(persona: &Persona) -> Actor {
+    let reference = persona.reference();
+    Actor {
+        profile: reference.profile(),
+        device: reference.actor().device,
+        binding: reference.id().unwrap(),
+    }
+}
+
+/// `node`'s own copy of the shared workspace's governance.
+fn unit_of(node: &LiveNode, workspace: WorkspaceId) -> (ActivationReceipt, Governance) {
+    let authority = node.fixture.state.collaboration_authority().unwrap();
+    let mut store = node.fixture.state.store.lock().unwrap();
+    store
+        .read_shared_governance_unit(workspace, authority.as_ref())
+        .unwrap()
+}
+
+fn ids_of(node: &LiveNode, workspace: WorkspaceId) -> std::collections::BTreeSet<FactId> {
+    unit_of(node, workspace)
+        .1
+        .facts()
+        .unwrap()
+        .into_keys()
+        .collect()
+}
+
+/// `profile`'s role in `node`'s copy, `None` when not an active member.
+fn role_in(node: &LiveNode, workspace: WorkspaceId, profile: ProfileId) -> Option<Role> {
+    let authority = node.fixture.state.collaboration_authority().unwrap();
+    let (_, unit) = unit_of(node, workspace);
+    unit.project(authority.as_ref())
+        .unwrap()
+        .members
+        .get(&profile)
+        .and_then(|(_, _, role)| *role)
+}
+
+/// A fact body by `persona` in `node`'s copy of `workspace`, at the
+/// persona's generation there, depending on the heads of what `node` holds
+/// (every fact no other fact depends on), as the Store's own writes do.
+fn body_by(node: &LiveNode, persona: &Persona, workspace: WorkspaceId, action: Action) -> FactBody {
+    let authority = node.fixture.state.collaboration_authority().unwrap();
+    let (receipt, unit) = unit_of(node, workspace);
+    let projection = unit.project(authority.as_ref()).unwrap();
+    let generation = projection
+        .members
+        .get(&persona.profile)
+        .map(|(generation, _, _)| *generation)
+        .unwrap_or(Generation::Initial);
+    FactBody {
+        workspace,
+        governance: receipt.genesis.body.governance,
+        genesis: receipt.genesis_id,
+        actor: actor_of_persona(persona),
+        issuer_generation: generation,
+        dependencies: {
+            let facts = unit.facts().unwrap();
+            let mut heads: std::collections::BTreeSet<FactId> = facts.keys().copied().collect();
+            for fact in facts.values() {
+                for dependency in &fact.body.dependencies {
+                    heads.remove(dependency);
+                }
+            }
+            heads
+        },
+        action,
+    }
+}
+
+/// `profile`'s generation and predecessor in `node`'s copy.
+fn expected_of(node: &LiveNode, workspace: WorkspaceId, profile: ProfileId) -> Expected {
+    let authority = node.fixture.state.collaboration_authority().unwrap();
+    let (_, unit) = unit_of(node, workspace);
+    let (generation, predecessor, _) = unit.project(authority.as_ref()).unwrap().members[&profile];
+    Expected {
+        generation,
+        predecessor,
+    }
+}
+
+/// Signed by the persona's own device key, with no Store asked.
+fn signed_by(persona: &Persona, body: FactBody) -> SignedFact {
+    let signature = DeviceSigningKey::from_secret_bytes(persona.key)
+        .sign_message(&SignedFact::signing_bytes(&body).unwrap())
+        .as_bytes()
+        .to_vec();
+    SignedFact { body, signature }
+}
+
+/// `node` states its own name in `workspace`, through its own Store and
+/// signer, as member management would.
+async fn rename(node: &LiveNode, workspace: WorkspaceId, name: &str) -> FactId {
+    let body = body_by(
+        node,
+        &node.persona,
+        workspace,
+        Action::SetMemberProfile(MemberProfile {
+            name: name.into(),
+            color: None,
+        }),
+    );
+    node.fixture
+        .state
+        .sign_and_commit_fact(body)
+        .await
+        .unwrap()
+        .id()
+        .unwrap()
+}
+
+/// The frames of a normal transfer of exactly `payload`, its header saying
+/// `facts` and `references`.
+fn transfer_frames(payload: &[u8], facts: u16, references: u16) -> (TransferId, Vec<Frame>) {
+    let transfer = TransferId::of_payload(payload);
+    let mut frames = vec![Frame::GovernanceHeader {
+        transfer,
+        total: payload.len() as u32,
+        facts,
+        references,
+        terminal: None,
+    }];
+    for (index, chunk) in payload.chunks(CHUNK_BYTES).enumerate() {
+        frames.push(Frame::Chunk {
+            transfer,
+            offset: (index * CHUNK_BYTES) as u32,
+            bytes: chunk.to_vec(),
+        });
+    }
+    (transfer, frames)
+}
+
+/// The genesis, its pin's reference (every transfer carries one) and `facts`.
+fn material_payload(owner: &LiveNode, facts: Vec<SignedFact>) -> (Vec<u8>, u16) {
+    let count = facts.len() as u16;
+    let (receipt, unit) = unit_of(owner, owner.fixture.workspace);
+    let pin = unit.references().unwrap()[&receipt.genesis.body.basis.actor.binding].clone();
+    let material = Material {
+        genesis: receipt.genesis,
+        references: vec![pin],
+        facts,
+    };
+    let mut payload = vec![1];
+    payload.extend_from_slice(&material.encode().unwrap());
+    (payload, count)
+}
+
+/// Send frames by hand, then the answer to `transfer`: Accepted or
+/// Unavailable, skipping heartbeats; `None` if the session ended first.
+async fn transfer_answer(
+    transport: &mut CollaboratorSession,
+    frames: Vec<Frame>,
+    transfer: TransferId,
+) -> Option<Frame> {
+    for frame in frames {
+        if transport
+            .send_frame(&frame.encode().unwrap())
+            .await
+            .is_err()
+        {
+            return None;
+        }
+    }
+    tokio::time::timeout(BOUND, async {
+        loop {
+            match next(transport, BOUND).await? {
+                frame @ Frame::Accepted { transfer: id, .. } if id == transfer => {
+                    return Some(frame);
+                }
+                frame @ Frame::Unavailable {
+                    transfer: Some(id), ..
+                } if id == transfer => return Some(frame),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Send a transfer of `payload` by hand until it is judged: a
+/// `GovernancePending` (this pair's judgement back-off after a refusal) is
+/// waited out and the transfer sent again, after 1 s, then twice the last
+/// wait, as an honest sender's back-off does (a sender that retries faster
+/// is ended as a flood).
+async fn judged_answer(
+    transport: &mut CollaboratorSession,
+    payload: &[u8],
+    facts: u16,
+    references: u16,
+) -> Option<Frame> {
+    let mut wait = Duration::from_secs(1);
+    for _ in 0..8 {
+        let (transfer, frames) = transfer_frames(payload, facts, references);
+        let answer = transfer_answer(transport, frames, transfer).await;
+        if refused_for(&answer) != Some(UnavailableReason::GovernancePending) {
+            return answer;
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(30));
+    }
+    None
+}
+
+fn describe(answer: &Option<Frame>) -> String {
+    match answer {
+        Some(Frame::Accepted { kind, .. }) => format!("Accepted {kind:?}"),
+        Some(Frame::Unavailable { reason, .. }) => format!("Unavailable {reason:?}"),
+        Some(_) => "another frame".into(),
+        None => "no answer".into(),
+    }
+}
+
+fn refused_for(answer: &Option<Frame>) -> Option<UnavailableReason> {
+    match answer {
+        Some(Frame::Unavailable { reason, .. }) => Some(*reason),
+        _ => None,
+    }
+}
+
+async fn eventually_within(wait: Duration, mut condition: impl FnMut() -> bool, what: &str) {
+    tokio::time::timeout(wait, async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}"));
+}
+
+/// A role change and a name change, each made on one side, reach the other
+/// over the live session within seconds: verified, appended, and the role,
+/// the session's record and the roster follow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_role_change_and_a_name_change_cross_with_the_role_following() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    eventually_within(
+        Duration::from_secs(15),
+        || ids_of(&a, workspace) == ids_of(&b, workspace),
+        "the two copies did not converge after Ready",
+    )
+    .await;
+    let changed = Instant::now();
+    set_role(&a, b.profile(), Role::Viewer).await;
+    eventually_within(
+        Duration::from_secs(15),
+        || role_in(&b, workspace, b.profile()) == Some(Role::Viewer),
+        "the role change did not reach the member",
+    )
+    .await;
+    eprintln!(
+        "Live governance: role change crossed in {:?}",
+        changed.elapsed()
+    );
+    // This side's own standing follows: a Viewer writes nothing.
+    assert!(!can_write_content(
+        role_in(&b, workspace, b.profile()).unwrap()
+    ));
+    eventually_within(
+        Duration::from_secs(5),
+        || {
+            a.held()
+                .first()
+                .is_some_and(|held| held.role == Role::Viewer)
+        },
+        "the Owner's record did not follow",
+    )
+    .await;
+    let renamed = rename(&b, workspace, "Renamed member").await;
+    eventually_within(
+        Duration::from_secs(15),
+        || ids_of(&a, workspace).contains(&renamed),
+        "the name change did not reach the Owner",
+    )
+    .await;
+    assert_eq!(ids_of(&a, workspace), ids_of(&b, workspace));
+    assert_eq!(a.held().len(), 1);
+    assert_eq!(b.held().len(), 1);
+    b.stop().await;
+    a.stop().await;
+}
+
+/// A member's Leave reaches the Owner as a terminal transfer: the Owner
+/// appends it, its roster and known endpoints drop the member, the session
+/// ends on both sides and neither dials again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_leave_reaches_the_other_side_as_a_terminal() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = auto_pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    one_session(&a, &b).await;
+    let body = body_by(
+        &b,
+        &b.persona,
+        workspace,
+        Action::Leave {
+            expected: expected_of(&b, workspace, b.profile()),
+        },
+    );
+    let left = Instant::now();
+    let leave = b
+        .fixture
+        .state
+        .sign_and_commit_fact(body)
+        .await
+        .unwrap()
+        .id()
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(15),
+        || ids_of(&a, workspace).contains(&leave),
+        "the Leave did not reach the Owner",
+    )
+    .await;
+    eprintln!("Live governance: Leave crossed in {:?}", left.elapsed());
+    assert_eq!(role_in(&a, workspace, b.profile()), None);
+    assert_eq!(b.hooks().terminals_accepted.load(Ordering::SeqCst), 1);
+    eventually_within(
+        Duration::from_secs(10),
+        || a.held().is_empty() && b.held().is_empty(),
+        "the session outlived the Leave",
+    )
+    .await;
+    let dials = (a.dials(), b.dials());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        (a.dials(), b.dials()),
+        dials,
+        "a side dialed after the Leave"
+    );
+    assert!(!a.host.live().has_roster(workspace, b.profile()));
+    b.stop().await;
+    a.stop().await;
+}
+
+/// A new member's admission on the Owner reaches a member that holds a
+/// session with the Owner: the Owner's Grant (with its reference) arrives,
+/// and the member's roster names the newcomer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live governance gate"]
+async fn live_a_new_members_admission_reaches_an_existing_member() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    let c = LiveNode::create(root_c.path(), 83).await;
+    let joined = Instant::now();
+    join(&a, &c, MemberRole::Editor).await;
+    eventually_within(
+        Duration::from_secs(20),
+        || role_in(&b, workspace, c.profile()) == Some(Role::Editor),
+        "the admission did not reach the member",
+    )
+    .await;
+    eventually_within(
+        Duration::from_secs(10),
+        || b.host.live().has_roster(workspace, c.profile()),
+        "the member's roster did not name the newcomer",
+    )
+    .await;
+    eprintln!(
+        "Live governance: admission reached the member in {:?}",
+        joined.elapsed()
+    );
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+}
+
+/// Facts made on both sides while no session exists converge as soon as one
+/// reaches Ready, whichever side opens it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_facts_made_apart_converge_when_a_session_returns() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    for (round, opener) in [(0, &b), (1, &a)] {
+        let from_a = rename(&a, workspace, &format!("Owner {round}")).await;
+        let from_b = rename(&b, workspace, &format!("Member {round}")).await;
+        assert!(!ids_of(&a, workspace).contains(&from_b));
+        assert!(!ids_of(&b, workspace).contains(&from_a));
+        let other = if std::ptr::eq(opener, &a) { &b } else { &a };
+        opener
+            .host
+            .start_live(workspace, other.profile(), other.address().await)
+            .unwrap();
+        let started = Instant::now();
+        eventually_within(
+            Duration::from_secs(20),
+            || {
+                let (in_a, in_b) = (ids_of(&a, workspace), ids_of(&b, workspace));
+                in_a.contains(&from_b) && in_b.contains(&from_a) && in_a == in_b
+            },
+            "the copies did not converge",
+        )
+        .await;
+        eprintln!(
+            "Live governance: round {round} converged in {:?}",
+            started.elapsed()
+        );
+        a.host.live().cancel_all();
+        b.host.live().cancel_all();
+        wait_held(&a, 0).await;
+        wait_held(&b, 0).await;
+    }
+    b.stop().await;
+    a.stop().await;
+}
+
+/// The conservative rule, by hand on a real authenticated session from a
+/// member (an Admin, later a Viewer): facts by a non-member, by a third
+/// party, by a demoted member on its old basis, by a Viewer, and a candidate
+/// that would authorize its own sender each refuse, with nothing appended
+/// and no acknowledgement.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live governance gate"]
+async fn live_facts_the_rule_refuses_are_not_appended_and_not_acknowledged() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Admin).await;
+    let c = LiveNode::create(root_c.path(), 83).await;
+    join(&a, &c, MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    // b signs, while an Admin, a lawful role change for c on today's basis.
+    let old_basis = signed_by(
+        &b.persona,
+        body_by(
+            &a,
+            &b.persona,
+            workspace,
+            Action::SetRole {
+                target: c.profile(),
+                expected: expected_of(&a, workspace, c.profile()),
+                role: Role::Viewer,
+            },
+        ),
+    );
+    // Then the Owner makes b a Viewer.
+    set_role(&a, b.profile(), Role::Viewer).await;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 61).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let before = ids_of(&a, workspace);
+    let accepted = a.hooks().transfers_accepted.load(Ordering::SeqCst);
+    let stranger = Persona {
+        endpoint: koru_device::ReplicationEndpointSecret::generate().secret_bytes(),
+        key: [99; 32],
+        device: DeviceId::new(),
+        profile: ProfileId::new(),
+        workspace,
+    };
+    let rename_by = |persona: &Persona| {
+        signed_by(
+            persona,
+            body_by(
+                &a,
+                persona,
+                workspace,
+                Action::SetMemberProfile(MemberProfile {
+                    name: "Someone".into(),
+                    color: None,
+                }),
+            ),
+        )
+    };
+    let viewer_now = signed_by(
+        &b.persona,
+        body_by(
+            &a,
+            &b.persona,
+            workspace,
+            Action::SetRole {
+                target: c.profile(),
+                expected: expected_of(&a, workspace, c.profile()),
+                role: Role::Viewer,
+            },
+        ),
+    );
+    // A candidate that would authorize its sender: b makes itself an Admin,
+    // then acts on that.
+    let promote = signed_by(
+        &b.persona,
+        body_by(
+            &a,
+            &b.persona,
+            workspace,
+            Action::SetRole {
+                target: b.profile(),
+                expected: expected_of(&a, workspace, b.profile()),
+                role: Role::Admin,
+            },
+        ),
+    );
+    let mut acting = body_by(
+        &a,
+        &b.persona,
+        workspace,
+        Action::Remove {
+            target: c.profile(),
+            expected: expected_of(&a, workspace, c.profile()),
+        },
+    );
+    acting.dependencies.insert(promote.id().unwrap());
+    let acting = signed_by(&b.persona, acting);
+    let cases: Vec<(&str, Vec<SignedFact>, UnavailableReason)> = vec![
+        (
+            "a non-member's fact",
+            vec![rename_by(&stranger)],
+            UnavailableReason::NoCurrentWitness,
+        ),
+        (
+            "a third party's fact",
+            vec![rename_by(&c.persona)],
+            UnavailableReason::NoCurrentWitness,
+        ),
+        (
+            "an old-basis fact of a demoted member",
+            vec![old_basis],
+            UnavailableReason::PayloadRefused,
+        ),
+        (
+            "a Viewer's role change",
+            vec![viewer_now],
+            UnavailableReason::PayloadRefused,
+        ),
+        (
+            "a candidate authorizing its own sender",
+            vec![promote, acting],
+            UnavailableReason::PayloadRefused,
+        ),
+    ];
+    let mut previous: Option<Instant> = None;
+    for (what, facts, reason) in cases {
+        let (payload, count) = material_payload(&a, facts);
+        // After a refusal, this pair's next transfer waits (the receiver's
+        // judgement back-off): answered pending at once, judged later.
+        if previous.is_some() {
+            let (transfer, frames) = transfer_frames(&payload, count, 1);
+            let answer = transfer_answer(&mut transport, frames, transfer).await;
+            assert_eq!(
+                refused_for(&answer),
+                Some(UnavailableReason::GovernancePending),
+                "{what} was judged inside the back-off: {}",
+                describe(&answer)
+            );
+        }
+        let answer = judged_answer(&mut transport, &payload, count, 1).await;
+        if let Some(at) = previous {
+            eprintln!(
+                "Live governance: {what} judged {:?} after the last refusal",
+                at.elapsed()
+            );
+        }
+        previous = Some(Instant::now());
+        assert_eq!(
+            refused_for(&answer),
+            Some(reason),
+            "{what}: {}",
+            describe(&answer)
+        );
+        assert_eq!(ids_of(&a, workspace), before, "{what} was appended");
+    }
+    assert_eq!(
+        a.hooks().transfers_accepted.load(Ordering::SeqCst),
+        accepted
+    );
+    drop(transport);
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+}
+
+/// Malformed transfers, by hand from a member: nothing is appended, the
+/// session ends at once, and the member is refused a Begin for the longest
+/// back-off (shortened here): a count the header got wrong, a duplicate
+/// fact, unsorted facts, trailing bytes, a broken signature, a length past
+/// governance's bound. A missing dependency is a refusal, not malformed: it
+/// is answered and the session stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_malformed_transfers_end_the_session_and_bar_the_member() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let bar = Duration::from_secs(2);
+    *a.hooks().longest_backoff.lock().unwrap() = Some(bar);
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 62).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let before = ids_of(&a, workspace);
+    let named = |name: &str| {
+        signed_by(
+            &b.persona,
+            body_by(
+                &a,
+                &b.persona,
+                workspace,
+                Action::SetMemberProfile(MemberProfile {
+                    name: name.into(),
+                    color: None,
+                }),
+            ),
+        )
+    };
+    // A dependency nobody holds.
+    let mut orphan = body_by(
+        &a,
+        &b.persona,
+        workspace,
+        Action::SetMemberProfile(MemberProfile {
+            name: "Orphan".into(),
+            color: None,
+        }),
+    );
+    orphan.dependencies.insert(FactId([9; 32]));
+    let (payload, count) = material_payload(&a, vec![signed_by(&b.persona, orphan)]);
+    let (transfer, frames) = transfer_frames(&payload, count, 1);
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    assert_eq!(
+        refused_for(&answer),
+        Some(UnavailableReason::MissingAncestors)
+    );
+    assert_eq!(a.held().len(), 1, "a refusal ended the session");
+    drop(transport);
+    wait_held(&a, 0).await;
+    // A duplicate fact, unsorted facts, trailing bytes: raw material.
+    let (receipt, unit) = unit_of(&a, workspace);
+    let genesis = serde_json::to_vec(&receipt.genesis).unwrap();
+    let pin = unit.references().unwrap()[&receipt.genesis.body.basis.actor.binding]
+        .encode()
+        .unwrap();
+    let raw = |facts: &[&SignedFact], trailing: bool| {
+        let mut out = vec![1];
+        out.extend_from_slice(&(genesis.len() as u32).to_be_bytes());
+        out.extend_from_slice(&genesis);
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&(pin.len() as u16).to_be_bytes());
+        out.extend_from_slice(&pin);
+        out.extend_from_slice(&(facts.len() as u16).to_be_bytes());
+        for fact in facts {
+            let json = serde_json::to_vec(fact).unwrap();
+            out.extend_from_slice(&(json.len() as u32).to_be_bytes());
+            out.extend_from_slice(&json);
+        }
+        if trailing {
+            out.push(0);
+        }
+        out
+    };
+    let (x, y) = (named("X"), named("Y"));
+    let (low, high) = if x.id().unwrap() < y.id().unwrap() {
+        (&x, &y)
+    } else {
+        (&y, &x)
+    };
+    let mut broken = named("Broken");
+    broken.signature[0] ^= 1;
+    let (wrong_count, _) = material_payload(&a, vec![named("One")]);
+    let (bad_signature, _) = material_payload(&a, vec![broken]);
+    let cases: Vec<(&str, Vec<u8>, u16)> = vec![
+        ("a count the header got wrong", wrong_count, 2),
+        ("a duplicate fact", raw(&[low, low], false), 2),
+        ("unsorted facts", raw(&[high, low], false), 2),
+        ("trailing bytes", raw(&[low], true), 1),
+        ("a broken signature", bad_signature, 1),
+    ];
+    for (index, (what, payload, count)) in cases.into_iter().enumerate() {
+        // The last bar (and the refusal's back-off) passed.
+        tokio::time::sleep(bar + Duration::from_millis(500)).await;
+        let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 90 + index as u8).await;
+        assert!(matches!(reply, Some(Frame::Ready)), "{what}: no session");
+        let (transfer, frames) = transfer_frames(&payload, count, 1);
+        let answer = transfer_answer(&mut transport, frames, transfer).await;
+        assert!(answer.is_none(), "{what}: answered {}", describe(&answer));
+        wait_held(&a, 0).await;
+        let (_, barred) = review_honest_by_hand(&a, &a, &b, 110 + index as u8).await;
+        assert!(
+            barred.is_none(),
+            "{what}: the member was let in again at once"
+        );
+        assert_eq!(ids_of(&a, workspace), before, "{what} was appended");
+    }
+    // Last, a length past governance's bound, by raw bytes (the codec will
+    // not encode it): the header does not decode, nothing is reserved, and
+    // the session ends, as for any frame the codec refuses.
+    tokio::time::sleep(bar + Duration::from_millis(500)).await;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 63).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let huge = TransferId::from_bytes([7; 32]).unwrap();
+    let mut header = vec![1, 18, 1, 6, 1];
+    header.extend_from_slice(&huge.bytes());
+    header.extend_from_slice(&(16u32 * 1024 * 1024).to_be_bytes());
+    header.extend_from_slice(&1u16.to_be_bytes());
+    header.extend_from_slice(&1u16.to_be_bytes());
+    transport.send_frame(&header).await.unwrap();
+    let answer = transfer_answer(&mut transport, Vec::new(), huge).await;
+    assert!(answer.is_none());
+    wait_held(&a, 0).await;
+    assert_eq!(ids_of(&a, workspace), before);
+    assert_eq!(a.hooks().transfers_accepted.load(Ordering::SeqCst), 0);
+    drop(transport);
+    // The barred member leaves the roster: its strike goes with it.
+    assert_eq!(a.host.live().strikes_held(), 1);
+    remove(&a, b.profile()).await;
+    eventually_within(
+        Duration::from_secs(15),
+        || a.host.live().strikes_held() == 0,
+        "a removed member's strike stayed",
+    )
+    .await;
+    b.stop().await;
+    a.stop().await;
+}
+
+/// The same transfer delivered twice appends once and is acknowledged both
+/// times; delivered on a candidate session as well as on the session in
+/// use, it appends once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_the_same_transfer_twice_or_on_a_candidate_appends_once() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    // Twice on one session.
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 63).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let before = ids_of(&a, workspace).len();
+    // A real fact of the member's, made by its own Store while apart.
+    let twice = rename(&b, workspace, "Twice").await;
+    let fact = unit_of(&b, workspace).1.facts().unwrap()[&twice].clone();
+    let (payload, count) = material_payload(&a, vec![fact]);
+    for round in 0..2 {
+        let (transfer, frames) = transfer_frames(&payload, count, 1);
+        let answer = transfer_answer(&mut transport, frames, transfer).await;
+        assert!(
+            matches!(
+                answer,
+                Some(Frame::Accepted {
+                    kind: AcceptedKind::Governance,
+                    ..
+                })
+            ),
+            "delivery {round}: {}",
+            describe(&answer)
+        );
+    }
+    assert_eq!(ids_of(&a, workspace).len(), before + 1);
+    assert_eq!(a.hooks().transfers_accepted.load(Ordering::SeqCst), 1);
+    drop(transport);
+    wait_held(&a, 0).await;
+    // On the session in use and on a candidate at once: the lower side holds
+    // the session it opened; the higher side's real owner sends its new name
+    // on it, and the same transfer arrives by hand on a fresh session the
+    // higher side opened, which the lower side keeps as a candidate.
+    let (lo, hi) = if a.endpoint() < b.endpoint() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    *lo.hooks().grace.lock().unwrap() = Some(Duration::from_secs(30));
+    lo.host
+        .start_live(workspace, hi.profile(), hi.address().await)
+        .unwrap();
+    wait_held(lo, 1).await;
+    wait_held(hi, 1).await;
+    eventually_within(
+        Duration::from_secs(15),
+        || ids_of(lo, workspace) == ids_of(hi, workspace),
+        "no convergence before the race",
+    )
+    .await;
+    let (mut candidate, reply) = review_honest_by_hand(&a, lo, hi, 64).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let accepted = lo.hooks().transfers_accepted.load(Ordering::SeqCst);
+    let count_before = ids_of(lo, workspace).len();
+    let renamed = rename(hi, workspace, "Raced").await;
+    let fact = unit_of(hi, workspace).1.facts().unwrap()[&renamed].clone();
+    let (payload, count) = material_payload(&a, vec![fact]);
+    let (transfer, frames) = transfer_frames(&payload, count, 1);
+    let answer = transfer_answer(&mut candidate, frames, transfer).await;
+    eventually_within(
+        Duration::from_secs(15),
+        || ids_of(lo, workspace).contains(&renamed),
+        "the raced fact never arrived",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    eprintln!(
+        "Live governance: the candidate's delivery was answered {}",
+        describe(&answer)
+    );
+    assert_eq!(
+        ids_of(lo, workspace).len(),
+        count_before + 1,
+        "appended more than once"
+    );
+    assert_eq!(
+        lo.hooks().transfers_accepted.load(Ordering::SeqCst),
+        accepted + 1
+    );
+    drop(candidate);
+    b.stop().await;
+    a.stop().await;
+}
+
+/// A transfer that would take the receiver past the Store's write watermark
+/// (here 513 member-profile facts, past 512) is refused whole: nothing
+/// appended, no acknowledgement; the sender keeps it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_transfer_past_the_watermark_is_refused_whole() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 65).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let before = ids_of(&a, workspace);
+    let template = body_by(
+        &a,
+        &b.persona,
+        workspace,
+        Action::SetMemberProfile(MemberProfile {
+            name: "n".into(),
+            color: None,
+        }),
+    );
+    let facts: Vec<SignedFact> = (0..513)
+        .map(|index| {
+            let mut body = template.clone();
+            body.action = Action::SetMemberProfile(MemberProfile {
+                name: format!("Name {index}"),
+                color: None,
+            });
+            signed_by(&b.persona, body)
+        })
+        .collect();
+    let (payload, count) = material_payload(&a, facts);
+    let (transfer, frames) = transfer_frames(&payload, count, 1);
+    let started = Instant::now();
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    eprintln!(
+        "Live governance: {} KiB past the watermark answered in {:?}",
+        payload.len() / 1024,
+        started.elapsed()
+    );
+    assert_eq!(
+        refused_for(&answer),
+        Some(UnavailableReason::PayloadRefused)
+    );
+    assert_eq!(ids_of(&a, workspace), before);
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+}
+
+/// The build gate forced closed (process-wide: run alone): a held session's
+/// next frame is not decoded; the session ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable Live governance gate: run alone"]
+async fn live_with_the_gate_closed_nothing_foreign_is_decoded() {
+    use crate::daemon::foreign_governance::ANSWER_AS_PUBLISHED;
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let (transport, reply) = review_honest_by_hand(&a, &a, &b, 66).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let decoded = a.hooks().decoded.load(Ordering::SeqCst);
+    ANSWER_AS_PUBLISHED.store(true, Ordering::SeqCst);
+    let fact = signed_by(
+        &b.persona,
+        body_by(
+            &a,
+            &b.persona,
+            workspace,
+            Action::SetMemberProfile(MemberProfile {
+                name: "Closed".into(),
+                color: None,
+            }),
+        ),
+    );
+    let (payload, count) = material_payload(&a, vec![fact]);
+    let (_, frames) = transfer_frames(&payload, count, 1);
+    for frame in frames {
+        let _ = transport.send_frame(&frame.encode().unwrap()).await;
+    }
+    wait_held(&a, 0).await;
+    let after = a.hooks().decoded.load(Ordering::SeqCst);
+    ANSWER_AS_PUBLISHED.store(false, Ordering::SeqCst);
+    assert_eq!(after, decoded, "a published build decoded a foreign frame");
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// What a member's device can make another do over the live session: the
+// review's attacks on 5ccbab63 and cff61d46, each held as a guarantee.
+// ---------------------------------------------------------------------------
+
+use crate::daemon::invitations::live::protocol::{Terminal, TerminalMode};
+use koru_store_core::collaboration::{FACT_WATERMARK, NAMES_PER_MEMBER, OWNER_RESERVE};
+
+/// (membership facts, member-profile facts) in `node`'s copy.
+fn membership_counts(node: &LiveNode, workspace: WorkspaceId) -> (usize, usize) {
+    let (_, unit) = unit_of(node, workspace);
+    unit.facts()
+        .unwrap()
+        .values()
+        .fold((0, 0), |(membership, profile), fact| {
+            if fact.body.action.is_member_profile() {
+                (membership, profile + 1)
+            } else {
+                (membership + 1, profile)
+            }
+        })
+}
+
+/// How many times `profile` stated its name in `node`'s copy.
+fn names_of(node: &LiveNode, workspace: WorkspaceId, profile: ProfileId) -> usize {
+    let (_, unit) = unit_of(node, workspace);
+    unit.facts()
+        .unwrap()
+        .values()
+        .filter(|fact| fact.body.action.is_member_profile() && fact.body.actor.profile == profile)
+        .count()
+}
+
+/// The Owner removes `target`, through its own Store and signer.
+async fn owner_removes(a: &LiveNode, target: ProfileId) -> std::result::Result<(), String> {
+    let workspace = a.fixture.workspace;
+    let body = body_by(
+        a,
+        &a.persona,
+        workspace,
+        Action::Remove {
+            target,
+            expected: expected_of(a, workspace, target),
+        },
+    );
+    a.fixture
+        .state
+        .sign_and_commit_fact(body)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// `node` states its own name, through its own Store and signer.
+async fn try_rename(
+    node: &LiveNode,
+    workspace: WorkspaceId,
+    name: &str,
+) -> std::result::Result<FactId, String> {
+    let body = body_by(
+        node,
+        &node.persona,
+        workspace,
+        Action::SetMemberProfile(MemberProfile {
+            name: name.into(),
+            color: None,
+        }),
+    );
+    node.fixture
+        .state
+        .sign_and_commit_fact(body)
+        .await
+        .map(|fact| fact.id().unwrap())
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// `persona`'s member-profile facts up to the watermark, each naming as many
+/// dependencies as a fact may: the held facts, then the ones before it.
+fn renames_up_to_the_watermark(a: &LiveNode, persona: &Persona, label: &str) -> Vec<SignedFact> {
+    let workspace = a.fixture.workspace;
+    let (_, profiles) = membership_counts(a, workspace);
+    let room = koru_store_core::collaboration::MEMBER_PROFILE_WATERMARK - profiles;
+    let template = body_by(
+        a,
+        persona,
+        workspace,
+        Action::SetMemberProfile(MemberProfile {
+            name: "n".into(),
+            color: None,
+        }),
+    );
+    let held: Vec<FactId> = template.dependencies.iter().copied().collect();
+    let mut facts: Vec<SignedFact> = Vec::with_capacity(room);
+    for index in 0..room {
+        let mut body = template.clone();
+        body.action = Action::SetMemberProfile(MemberProfile {
+            name: format!("{label} {index}"),
+            color: None,
+        });
+        let mut dependencies: std::collections::BTreeSet<FactId> = held.iter().copied().collect();
+        for earlier in facts.iter().rev() {
+            if dependencies.len() >= koru_store_core::collaboration::MAX_DEPENDENCIES {
+                break;
+            }
+            dependencies.insert(earlier.id().unwrap());
+        }
+        body.dependencies = dependencies;
+        facts.push(signed_by(persona, body));
+    }
+    facts
+}
+
+/// A Viewer sends Leave facts the membership model would not apply (each
+/// names an expected predecessor that is not its own, so none takes effect).
+/// Every write path requires the model's `Applied`, live acceptance
+/// included: none is appended, and the Owner keeps its room under the write
+/// watermark and can still remove the Viewer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_facts_the_model_would_not_apply_are_refused_and_the_owner_keeps_its_room() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 71).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let (membership, _) = membership_counts(&a, workspace);
+    let room = FACT_WATERMARK - membership;
+    let template = body_by(
+        &a,
+        &b.persona,
+        workspace,
+        Action::Leave {
+            expected: Expected {
+                generation: Generation::Initial,
+                predecessor: None,
+            },
+        },
+    );
+    let facts: Vec<SignedFact> = (0..room)
+        .map(|index| {
+            let mut predecessor = [0u8; 32];
+            predecessor[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
+            let mut body = template.clone();
+            body.action = Action::Leave {
+                expected: Expected {
+                    generation: Generation::Initial,
+                    predecessor: Some(FactId(predecessor)),
+                },
+            };
+            signed_by(&b.persona, body)
+        })
+        .collect();
+    let (payload, count) = material_payload(&a, facts);
+    let (transfer, frames) = transfer_frames(&payload, count, 1);
+    let started = Instant::now();
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    let took = started.elapsed();
+    let (after, _) = membership_counts(&a, workspace);
+    let removal = owner_removes(&a, b.profile()).await;
+    eprintln!(
+        "Live governance: {room} Leaves the model would not apply answered {} in {took:?}; the Owner's membership facts {membership} -> {after}; its removal of the Viewer: {removal:?}",
+        describe(&answer)
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        refused_for(&answer),
+        Some(UnavailableReason::PayloadRefused),
+        "{}",
+        describe(&answer)
+    );
+    assert_eq!(after, membership, "facts the model rejects were appended");
+    assert!(
+        removal.is_ok(),
+        "the Owner can no longer remove the Viewer: {removal:?}"
+    );
+}
+
+/// A Viewer renames itself as often as a fact may, up to the member-profile
+/// watermark, each fact naming the 64 dependencies it may. A member states
+/// its name at most `NAMES_PER_MEMBER` times, the rule its own device
+/// applies too: the transfer is refused whole, and the Owner still names
+/// itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_member_past_its_name_budget_is_refused_and_everyone_keeps_a_name() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 72).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let (_, profiles) = membership_counts(&a, workspace);
+    let facts = renames_up_to_the_watermark(&a, &b.persona, "Viewer renamed");
+    let renames = facts.len();
+    let (payload, count) = material_payload(&a, facts);
+    let (transfer, frames) = transfer_frames(&payload, count, 1);
+    let started = Instant::now();
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    let took = started.elapsed();
+    let (_, after) = membership_counts(&a, workspace);
+    let owner_name = try_rename(&a, workspace, "Owner").await;
+    eprintln!(
+        "Live governance: {renames} renames, {} KiB, answered {} in {took:?}; profile facts {profiles} -> {after}; the Owner naming itself: {owner_name:?}",
+        payload.len() / 1024,
+        describe(&answer)
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        refused_for(&answer),
+        Some(UnavailableReason::PayloadRefused),
+        "{}",
+        describe(&answer)
+    );
+    assert_eq!(after, profiles, "a rename past the budget was appended");
+    assert!(
+        owner_name.is_ok(),
+        "one member's renames left the Owner no room for its own name: {owner_name:?}"
+    );
+}
+
+/// The Owner states its own name at most `NAMES_PER_MEMBER` (8) times: its
+/// device refuses the ninth with a reason a person can read. A newcomer's
+/// Join, which the Owner redeems while at its budget, still succeeds: the
+/// newcomer's name is its own and spends nothing of the Owner's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live governance gate"]
+async fn live_the_owners_ninth_name_is_refused_readably_and_a_newcomer_still_joins() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let mut refused = None;
+    for index in 0..=NAMES_PER_MEMBER {
+        if let Err(error) = try_rename(&a, workspace, &format!("Owner {index}")).await {
+            refused = Some(error);
+            break;
+        }
+    }
+    let held = names_of(&a, workspace, a.profile());
+    eprintln!("Live governance: the Owner's names {held}; the next: {refused:?}");
+    assert_eq!(held, NAMES_PER_MEMBER);
+    let refused = refused.expect("a name past the budget was taken");
+    assert!(
+        refused.contains(&format!("at most {NAMES_PER_MEMBER} times")),
+        "not a readable reason: {refused}"
+    );
+    let c = LiveNode::create(root_c.path(), 83).await;
+    join(&a, &c, MemberRole::Editor).await;
+    assert_eq!(role_in(&a, workspace, c.profile()), Some(Role::Editor));
+    assert!(names_of(&a, workspace, c.profile()) <= 1);
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+}
+
+/// The reserve, on every write path: past `RESERVE_LIMIT` (192 - 16 = 176
+/// membership facts) only the Owner's removals and a member's own Leave go
+/// in. An Admin that fills the record with role changes the model applies
+/// is accepted up to the limit; past it the Admin's role change and its
+/// removal are refused, a member's own Leave from its device goes in, and on
+/// the Owner's own device a role change is refused as the record being full
+/// while its removal goes in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live governance gate"]
+async fn live_past_the_reserve_only_the_owners_removals_and_members_own_leaves_go_in() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Admin).await;
+    let c = LiveNode::create(root_c.path(), 83).await;
+    join(&a, &c, MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 78).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let (membership, _) = membership_counts(&a, workspace);
+    let limit = FACT_WATERMARK - OWNER_RESERVE;
+    // A chain of role changes on c, each applied: Viewer, Editor, Viewer, ...
+    let template = body_by(
+        &a,
+        &b.persona,
+        workspace,
+        Action::SetRole {
+            target: c.profile(),
+            expected: expected_of(&a, workspace, c.profile()),
+            role: Role::Viewer,
+        },
+    );
+    let mut expected = expected_of(&a, workspace, c.profile());
+    let mut dependencies = template.dependencies.clone();
+    let mut facts = Vec::new();
+    for index in 0..=(limit - membership) {
+        let mut body = template.clone();
+        body.action = Action::SetRole {
+            target: c.profile(),
+            expected,
+            role: if index % 2 == 0 {
+                Role::Viewer
+            } else {
+                Role::Editor
+            },
+        };
+        body.dependencies = dependencies;
+        let fact = signed_by(&b.persona, body);
+        let id = fact.id().unwrap();
+        expected = Expected {
+            generation: expected.generation,
+            predecessor: Some(id),
+        };
+        dependencies = [id].into_iter().collect();
+        facts.push(fact);
+    }
+    let past = facts.pop().unwrap();
+    let head = facts.last().unwrap().id().unwrap();
+    let (payload, count) = material_payload(&a, facts);
+    let filled = judged_answer(&mut transport, &payload, count, 1).await;
+    let (at_limit, _) = membership_counts(&a, workspace);
+    let (payload, count) = material_payload(&a, vec![past]);
+    let refused = judged_answer(&mut transport, &payload, count, 1).await;
+    let (after_refusal, _) = membership_counts(&a, workspace);
+    // The Admin's removal of c, into the reserve: refused.
+    let mut removal = body_by(
+        &a,
+        &b.persona,
+        workspace,
+        Action::Remove {
+            target: c.profile(),
+            expected: expected_of(&a, workspace, c.profile()),
+        },
+    );
+    removal.dependencies = [head].into_iter().collect();
+    let removal = signed_by(&b.persona, removal);
+    let (payload, count) = material_payload(&a, vec![removal]);
+    let removed = judged_answer(&mut transport, &payload, count, 1).await;
+    let (after_removal, _) = membership_counts(&a, workspace);
+    drop(transport);
+    // c's own Leave, from c's device over its own session: accepted. The
+    // session then ends (c is no longer a member), so the record shows it.
+    let (mut leaving, reply) = review_honest_by_hand(&a, &a, &c, 79).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let mut leave = body_by(
+        &a,
+        &c.persona,
+        workspace,
+        Action::Leave {
+            expected: expected_of(&a, workspace, c.profile()),
+        },
+    );
+    leave.dependencies = [head].into_iter().collect();
+    let leave = signed_by(&c.persona, leave);
+    let left = leave.id().unwrap();
+    let (payload, count) = material_payload(&a, vec![leave]);
+    let (transfer, frames) = transfer_frames(&payload, count, 1);
+    let _ = transfer_answer(&mut leaving, frames, transfer).await;
+    eventually_within(
+        Duration::from_secs(15),
+        || ids_of(&a, workspace).contains(&left),
+        "a member's own Leave did not go into the reserve",
+    )
+    .await;
+    drop(leaving);
+    let c_role = role_in(&a, workspace, c.profile());
+    // The Owner's own role change on its own device: refused, the record
+    // being full; its removal of the Admin: in.
+    let owner_change = |action: Action| {
+        let mut body = body_by(&a, &a.persona, workspace, action);
+        body.dependencies = [left].into_iter().collect();
+        body
+    };
+    let promoted = a
+        .fixture
+        .state
+        .sign_and_commit_fact(owner_change(Action::SetRole {
+            target: b.profile(),
+            expected: expected_of(&a, workspace, b.profile()),
+            role: Role::Editor,
+        }))
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("{error:?}"));
+    let owner_removed = a
+        .fixture
+        .state
+        .sign_and_commit_fact(owner_change(Action::Remove {
+            target: b.profile(),
+            expected: expected_of(&a, workspace, b.profile()),
+        }))
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("{error:?}"));
+    let b_role = role_in(&a, workspace, b.profile());
+    let (end, _) = membership_counts(&a, workspace);
+    eprintln!(
+        "Live governance: membership {membership}, limit {limit}; the fill answered {} ({at_limit}); one more {} ({after_refusal}); the Admin's removal {} ({after_removal}); c's own Leave in; the Owner's role change {promoted:?}; its removal {owner_removed:?} ({end})",
+        describe(&filled),
+        describe(&refused),
+        describe(&removed)
+    );
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        matches!(filled, Some(Frame::Accepted { .. })),
+        "{}",
+        describe(&filled)
+    );
+    assert_eq!(at_limit, limit);
+    assert_eq!(
+        refused_for(&refused),
+        Some(UnavailableReason::PayloadRefused),
+        "{}",
+        describe(&refused)
+    );
+    assert_eq!(after_refusal, limit);
+    assert_eq!(
+        refused_for(&removed),
+        Some(UnavailableReason::PayloadRefused),
+        "{}",
+        describe(&removed)
+    );
+    assert_eq!(after_removal, limit);
+    assert_eq!(c_role, None);
+    let promoted = promoted.expect_err("the Owner's role change went into the reserve");
+    assert!(
+        promoted.contains("membership history is full"),
+        "{promoted}"
+    );
+    assert!(owner_removed.is_ok(), "{owner_removed:?}");
+    assert_eq!(b_role, None);
+    assert_eq!(end, limit + 2);
+}
+
+/// One deadline per incoming transfer, from its header (the silence time,
+/// here 3 s with 1 s heartbeats), and chunks renew nothing until the
+/// transfer is complete: a peer that sends a header and part of a transfer
+/// the Owner would accept, then only heartbeats, has it dropped and refused
+/// at the deadline; the rest, sent after ten seconds, is passed over and
+/// never accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_half_sent_transfer_is_dropped_at_its_deadline() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    a.host
+        .live()
+        .set_liveness(Duration::from_secs(1), Duration::from_secs(3));
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 73).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    // A real fact of the member's, from its own Store, in three chunks.
+    let renamed = rename(&b, workspace, "Slow").await;
+    let fact = unit_of(&b, workspace).1.facts().unwrap()[&renamed].clone();
+    let (payload, count) = material_payload(&a, vec![fact]);
+    let transfer = TransferId::of_payload(&payload);
+    let piece = payload.len().div_ceil(3);
+    let mut frames = vec![Frame::GovernanceHeader {
+        transfer,
+        total: payload.len() as u32,
+        facts: count,
+        references: 1,
+        terminal: None,
+    }];
+    for (index, chunk) in payload.chunks(piece).enumerate() {
+        frames.push(Frame::Chunk {
+            transfer,
+            offset: (index * piece) as u32,
+            bytes: chunk.to_vec(),
+        });
+    }
+    let rest = frames.split_off(2);
+    for frame in frames {
+        transport
+            .send_frame(&frame.encode().unwrap())
+            .await
+            .unwrap();
+    }
+    let have = Frame::GovernanceHave {
+        cut: koru_store_core::collaborator_live::GovernanceCut::from_bytes([5; 32]).unwrap(),
+        facts: Vec::new(),
+    }
+    .encode()
+    .unwrap();
+    let stalled = Instant::now();
+    let mut dropped = None;
+    while stalled.elapsed() < Duration::from_secs(10) {
+        transport.send_frame(&have).await.unwrap();
+        // Read what the Owner sends meanwhile, so nothing backs up.
+        if let Some(Frame::Unavailable {
+            reason,
+            transfer: Some(id),
+        }) = next(&mut transport, Duration::from_millis(900)).await
+            && id == transfer
+        {
+            dropped.get_or_insert((stalled.elapsed(), reason));
+        }
+    }
+    let answer = transfer_answer(&mut transport, rest, transfer).await;
+    let held = a.held().len();
+    let appended = ids_of(&a, workspace).contains(&renamed);
+    eprintln!(
+        "Live governance: a half-sent transfer was answered {dropped:?}; the rest after 10 s answered {}; sessions {held}; appended {appended}",
+        describe(&answer)
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    let (at, reason) = dropped.expect("the half-sent transfer was never refused");
+    assert_eq!(reason, UnavailableReason::PayloadRefused);
+    assert!(at < Duration::from_secs(5), "dropped only after {at:?}");
+    assert!(
+        !matches!(answer, Some(Frame::Accepted { .. })),
+        "a half-sent transfer was held across three silence periods and completed"
+    );
+    assert!(!appended);
+}
+
+/// Over a live session a Grant is accepted only from the Owner: an Admin's
+/// bare Grant, binding the Profile of a member the Owner removed to a device
+/// key the Admin controls (no invitation, no claim by that person), is
+/// refused, and the removed person stays removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live governance gate"]
+async fn live_an_admins_grant_is_refused_and_a_removed_member_stays_removed() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Admin).await;
+    let c = LiveNode::create(root_c.path(), 83).await;
+    join(&a, &c, MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let removed = c.profile();
+    c.stop().await;
+    remove(&a, removed).await;
+    assert_eq!(role_in(&a, workspace, removed), None);
+    let puppet = Persona {
+        endpoint: koru_device::ReplicationEndpointSecret::generate().secret_bytes(),
+        key: [98; 32],
+        device: DeviceId::new(),
+        profile: removed,
+        workspace,
+    };
+    let reference = puppet.reference();
+    let authority = a.fixture.state.collaboration_authority().unwrap();
+    let expected = unit_of(&a, workspace)
+        .1
+        .project(authority.as_ref())
+        .unwrap()
+        .members
+        .get(&removed)
+        .map(|(generation, predecessor, _)| Expected {
+            generation: *generation,
+            predecessor: *predecessor,
+        });
+    let grant = signed_by(
+        &b.persona,
+        body_by(
+            &a,
+            &b.persona,
+            workspace,
+            Action::Grant {
+                target: removed,
+                expected,
+                role: Role::Editor,
+                pin: Some(reference.id().unwrap()),
+            },
+        ),
+    );
+    let (receipt, unit) = unit_of(&a, workspace);
+    let pin = unit.references().unwrap()[&receipt.genesis.body.basis.actor.binding].clone();
+    let material = Material {
+        genesis: receipt.genesis,
+        references: vec![pin, reference.clone()],
+        facts: vec![grant],
+    };
+    let mut payload = vec![1];
+    payload.extend_from_slice(&material.encode().unwrap());
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 74).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let (transfer, frames) = transfer_frames(&payload, 1, 2);
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    let role = role_in(&a, workspace, removed);
+    let pinned = unit_of(&a, workspace)
+        .1
+        .references()
+        .unwrap()
+        .contains_key(&reference.id().unwrap());
+    eprintln!(
+        "Live governance: an Admin's Grant answered {}; the removed Profile is {role:?}; the Admin's key pinned for it {pinned}",
+        describe(&answer)
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        refused_for(&answer),
+        Some(UnavailableReason::PayloadRefused),
+        "{}",
+        describe(&answer)
+    );
+    assert_eq!(
+        role, None,
+        "an Admin re-admitted a member the Owner removed, under a key the Admin holds"
+    );
+    assert!(!pinned);
+}
+
+/// The Owner renames the workspace; the change crosses to the member, and
+/// the member's catalog follows, as the local apply path's does
+/// (`shared_governance_projection` after the commit).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_an_owners_rename_reaches_the_members_catalog() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let mut catalog = b.fixture.state.subscribe_catalog_changes();
+    catalog.borrow_and_update();
+    let renamed = a
+        .fixture
+        .state
+        .sign_and_commit_fact(body_by(
+            &a,
+            &a.persona,
+            workspace,
+            Action::SetAppearance(koru_store_core::collaboration::Appearance {
+                name: "Renamed by the Owner".into(),
+                icon: None,
+                color: None,
+            }),
+        ))
+        .await
+        .unwrap()
+        .id()
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(15),
+        || ids_of(&b, workspace).contains(&renamed),
+        "the rename never reached the member",
+    )
+    .await;
+    // What follows the commit (the answer, the recheck) settles first.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let name_of = |node: &LiveNode| {
+        node.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .workspaces()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == workspace)
+            .map(|row| row.name)
+    };
+    let (owner, member) = (name_of(&a), name_of(&b));
+    let told = catalog.has_changed().unwrap_or(false);
+    eprintln!(
+        "Live governance: the Owner's catalog says {owner:?}, the member's {member:?}; the member's catalog watchers told {told}"
+    );
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        member, owner,
+        "the member's catalog kept the old workspace name"
+    );
+    assert_eq!(member.as_deref(), Some("Renamed by the Owner"));
+    assert!(told, "the member's catalog watchers were not told");
+}
+
+/// The window between a demotion being stored and the session's recheck: an
+/// Admin demoted to Viewer a moment ago sends, at once, a role change it
+/// could make as an Admin, and again after the recheck. Neither is applied:
+/// at once the stored governance moved under the judgement (the
+/// compare-and-swap refuses), and after the recheck the rule refuses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live governance gate"]
+async fn live_an_admin_demoted_a_moment_ago_cannot_act_before_or_after_the_recheck() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Admin).await;
+    let c = LiveNode::create(root_c.path(), 83).await;
+    join(&a, &c, MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 75).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    a.settle(2).await;
+    let act = signed_by(
+        &b.persona,
+        body_by(
+            &a,
+            &b.persona,
+            workspace,
+            Action::SetRole {
+                target: c.profile(),
+                expected: expected_of(&a, workspace, c.profile()),
+                role: Role::Viewer,
+            },
+        ),
+    );
+    set_role(&a, b.profile(), Role::Viewer).await;
+    let (payload, count) = material_payload(&a, vec![act.clone()]);
+    let (transfer, frames) = transfer_frames(&payload, count, 1);
+    let first = transfer_answer(&mut transport, frames, transfer).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let second = judged_answer(&mut transport, &payload, count, 1).await;
+    let role = role_in(&a, workspace, c.profile());
+    eprintln!(
+        "Live governance: a demoted Admin's act at once {}, after the recheck {}; c is {role:?}",
+        describe(&first),
+        describe(&second)
+    );
+    drop(transport);
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+    assert!(!matches!(first, Some(Frame::Accepted { .. })));
+    assert_eq!(
+        refused_for(&second),
+        Some(UnavailableReason::PayloadRefused),
+        "{}",
+        describe(&second)
+    );
+    assert_eq!(
+        role,
+        Some(Role::Editor),
+        "a demoted Admin's act was applied"
+    );
+}
+
+/// What a peer can make this side send is spaced by the send back-off
+/// (1 s, then doubling to 30 s): a member that sends a Have claiming to hold
+/// nothing, under a new cut each time, and answers each transfer at once
+/// with `GovernancePending`, gets at most three transfers in five seconds.
+/// One that answers `Accepted` and then claims, under a new cut, to lack
+/// what it accepted gets no more: an `Accepted` resets the back-off only
+/// once the peer's next cut holds what it accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_member_cannot_make_the_owner_resend_faster_than_the_back_off() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let pending = owner_resends_on_demand(&a, &b, 76, true).await;
+    let accepted = owner_resends_on_demand(&a, &b, 77, false).await;
+    b.stop().await;
+    a.stop().await;
+    assert!(pending >= 1, "the Owner sent nothing at all");
+    assert!(
+        pending <= 3,
+        "answered pending, the Owner sent {pending} transfers in five seconds"
+    );
+    assert!(accepted >= 1, "the Owner sent nothing at all");
+    assert!(
+        accepted <= 3,
+        "answered accepted, the Owner sent {accepted} transfers in five seconds"
+    );
+}
+
+/// Five seconds of a member, by hand on a fresh session, asking the Owner
+/// for everything under a new cut each time and answering each transfer at
+/// once (`GovernancePending`, or `Accepted`): the transfers the Owner sent.
+async fn owner_resends_on_demand(a: &LiveNode, b: &LiveNode, nonce: u8, pending: bool) -> usize {
+    let (mut transport, reply) = review_honest_by_hand(a, a, b, nonce).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let sent = a.hooks().transfers_sent.load(Ordering::SeqCst);
+    let started = Instant::now();
+    let (mut rounds, mut bytes) = (0u64, 0u64);
+    while started.elapsed() < Duration::from_secs(5) {
+        let mut cut = [7u8; 32];
+        cut[..8].copy_from_slice(&(rounds + 1).to_be_bytes());
+        let have = Frame::GovernanceHave {
+            cut: koru_store_core::collaborator_live::GovernanceCut::from_bytes(cut).unwrap(),
+            facts: Vec::new(),
+        };
+        if transport.send_frame(&have.encode().unwrap()).await.is_err() {
+            break;
+        }
+        let mut answered = false;
+        while let Some(frame) = next(&mut transport, Duration::from_secs(2)).await {
+            if let Frame::GovernanceHeader {
+                transfer, total, ..
+            } = frame
+            {
+                bytes += u64::from(total);
+                let answer = if pending {
+                    Frame::Unavailable {
+                        reason: UnavailableReason::GovernancePending,
+                        transfer: Some(transfer),
+                    }
+                } else {
+                    Frame::Accepted {
+                        kind: AcceptedKind::Governance,
+                        transfer,
+                    }
+                };
+                if transport
+                    .send_frame(&answer.encode().unwrap())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                rounds += 1;
+                answered = true;
+                break;
+            }
+        }
+        if !answered {
+            break;
+        }
+    }
+    let delta = a.hooks().transfers_sent.load(Ordering::SeqCst) - sent;
+    eprintln!(
+        "Live governance: answering {}, in {:?} the Owner sent {delta} transfers ({rounds} headers seen, {bytes} bytes declared); sessions {}",
+        if pending { "pending" } else { "accepted" },
+        started.elapsed(),
+        a.held().len()
+    );
+    drop(transport);
+    wait_held(a, 0).await;
+    delta
+}
+
+/// Honest case. Both members keep sessions on their own. Each round the
+/// Owner changes its governance (an invitation) while the member renames
+/// itself, so the member's transfer can reach the Owner's session while that
+/// session's read is still at the old cut. Every answer reaches the member
+/// (one the fences refuse because the cut moved is held until the read is
+/// replaced, never dropped; an answer not back in time gives the transfer
+/// up): every rename reaches the Owner. Six rounds keep the member within
+/// its name budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_every_answer_reaches_the_sender_while_both_sides_change_governance() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    let held = (wait_held(&a, 1).await, wait_held(&b, 1).await);
+    eventually_within(
+        Duration::from_secs(15),
+        || ids_of(&a, workspace) == ids_of(&b, workspace),
+        "no convergence after Ready",
+    )
+    .await;
+    let mut stalled = None;
+    let mut took = Vec::new();
+    for round in 0..6 {
+        let name = format!("Round {round}");
+        let started = Instant::now();
+        let ((), renamed) = tokio::join!(
+            async {
+                issue(&a, MemberRole::Viewer).await;
+            },
+            rename(&b, workspace, &name)
+        );
+        let arrived = tokio::time::timeout(Duration::from_secs(10), async {
+            while !ids_of(&a, workspace).contains(&renamed) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .is_ok();
+        took.push(started.elapsed());
+        if !arrived {
+            stalled = Some(round);
+            break;
+        }
+    }
+    let same = a.held() == vec![held.0[0].clone()] && b.held() == vec![held.1[0].clone()];
+    eprintln!(
+        "Live governance: rounds crossed in {took:?}; first that did not {stalled:?}; the same session throughout {same}; refused at the Owner {}",
+        a.hooks().transfers_refused.load(Ordering::SeqCst)
+    );
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(stalled, None, "a rename never reached the Owner");
+}
+
+/// A terminal carries exactly its loss closure: a member's Leave sent with
+/// one more fact (its own rename, which the Leave does not depend on) is not
+/// what an honest device sends. The session ends, nothing is appended, and
+/// the member is still a member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_terminal_carrying_more_than_its_loss_closure_ends_the_session() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 79).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let before = ids_of(&a, workspace);
+    let extra = signed_by(
+        &b.persona,
+        body_by(
+            &a,
+            &b.persona,
+            workspace,
+            Action::SetMemberProfile(MemberProfile {
+                name: "Extra".into(),
+                color: None,
+            }),
+        ),
+    );
+    let expected = expected_of(&a, workspace, b.profile());
+    let leave = signed_by(
+        &b.persona,
+        body_by(&a, &b.persona, workspace, Action::Leave { expected }),
+    );
+    let loss = leave.id().unwrap();
+    // The Leave's closure is every fact the Owner holds (it depends on all
+    // of them) and the Leave itself; one more rides along.
+    let (receipt, unit) = unit_of(&a, workspace);
+    let mut facts: Vec<SignedFact> = unit.facts().unwrap().into_values().collect();
+    facts.push(leave);
+    facts.push(extra);
+    facts.sort_by_key(|fact| fact.id().unwrap());
+    let held_references = unit.references().unwrap();
+    let mut pins: std::collections::BTreeSet<_> = facts
+        .iter()
+        .filter_map(|fact| match &fact.body.action {
+            Action::Grant { pin: Some(pin), .. } => Some(*pin),
+            _ => None,
+        })
+        .collect();
+    pins.insert(receipt.genesis.body.basis.actor.binding);
+    let references: Vec<_> = pins
+        .iter()
+        .map(|pin| held_references[pin].clone())
+        .collect();
+    let material = Material {
+        genesis: receipt.genesis,
+        references,
+        facts,
+    };
+    let terminal = Terminal {
+        mode: TerminalMode::SenderLeaves,
+        profile: b.profile(),
+        generation: expected.generation,
+        loss,
+    };
+    let mut payload = vec![2, 2];
+    payload.extend_from_slice(b.profile().as_uuid().as_bytes());
+    match expected.generation {
+        Generation::Initial => {
+            payload.push(0);
+            payload.extend_from_slice(&[0; 32]);
+        }
+        Generation::Granted(id) => {
+            payload.push(1);
+            payload.extend_from_slice(&id.0);
+        }
+    }
+    payload.extend_from_slice(&loss.0);
+    payload.extend_from_slice(&material.encode().unwrap());
+    let transfer = TransferId::of_payload(&payload);
+    let mut frames = vec![Frame::GovernanceHeader {
+        transfer,
+        total: payload.len() as u32,
+        facts: material.facts.len() as u16,
+        references: material.references.len() as u16,
+        terminal: Some(terminal),
+    }];
+    for (index, chunk) in payload.chunks(CHUNK_BYTES).enumerate() {
+        frames.push(Frame::Chunk {
+            transfer,
+            offset: (index * CHUNK_BYTES) as u32,
+            bytes: chunk.to_vec(),
+        });
+    }
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    eprintln!(
+        "Live governance: a Leave with one fact more than its closure answered {}",
+        describe(&answer)
+    );
+    wait_held(&a, 0).await;
+    let after = ids_of(&a, workspace);
+    let role = role_in(&a, workspace, b.profile());
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert!(answer.is_none(), "answered {}", describe(&answer));
+    assert_eq!(after, before, "something of the terminal was appended");
+    assert_eq!(role, Some(Role::Editor));
+}
+
+/// Measurement only (memory is sampled from outside the process): the
+/// largest transfer a member can send, about 4 MiB of member-profile facts
+/// each naming 64 dependencies, its last-checked signature broken. Sent
+/// three times, two seconds apart; each phase is printed with the wall
+/// clock in milliseconds. The name budget refuses it before any signature
+/// is checked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review measurement: governance"]
+async fn review_measure_the_largest_refused_transfer() {
+    let epoch = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    };
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 77).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let mut facts = renames_up_to_the_watermark(&a, &b.persona, "Measured");
+    // Break the signature checked last (facts verify in id order).
+    let last = facts
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, fact)| fact.id().unwrap())
+        .map(|(at, _)| at)
+        .unwrap();
+    facts[last].signature[0] ^= 1;
+    let (payload, count) = material_payload(&a, facts);
+    eprintln!(
+        "MEASURE pid {} payload {} bytes, idle at {}",
+        std::process::id(),
+        payload.len(),
+        epoch()
+    );
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    for round in 0..3 {
+        let (transfer, frames) = transfer_frames(&payload, count, 1);
+        let started = Instant::now();
+        eprintln!("MEASURE round {round} start {}", epoch());
+        let answer = transfer_answer(&mut transport, frames, transfer).await;
+        eprintln!(
+            "MEASURE round {round} end {} after {:?}: {}",
+            epoch(),
+            started.elapsed(),
+            describe(&answer)
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    eprintln!("MEASURE done {}", epoch());
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// From the second review of live governance (79d26593).
+// ---------------------------------------------------------------------------
+
+/// **A known limit, demonstrated; this test fails until it is lifted.** The
+/// open convergence question Q49 names: the Owner and an Admin each remove
+/// the same Editor while apart (both lawful on their own copies). Each
+/// removal is then a fact the other side never accepts (its target is no
+/// longer a member there), a transfer is all or nothing, and every later
+/// fact of either side depends on its author's earlier ones, so nothing
+/// either one does afterwards ever reaches the other: here the Admin's next
+/// rename and the Owner's next rename, each over a live session for twenty
+/// seconds. Lifting it is a change to the membership model (accepting, once,
+/// a fact whose effect is already present) that needs its own design.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "known limit (Q49 convergence), demonstrated: fails until the model accepts an already-effective removal"]
+async fn known_limit_one_concurrent_removal_parts_the_owner_and_an_admin_for_good() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Admin).await;
+    let c = LiveNode::create(root_c.path(), 83).await;
+    join(&a, &c, MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    // The Admin learns of c over a session, then the two are apart.
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    eventually_within(
+        Duration::from_secs(20),
+        || {
+            let authority = b.fixture.state.collaboration_authority().unwrap();
+            let read = b
+                .fixture
+                .state
+                .store
+                .lock()
+                .unwrap()
+                .read_shared_governance_unit(workspace, authority.as_ref());
+            match read {
+                Ok((_, unit)) => unit
+                    .project(authority.as_ref())
+                    .unwrap()
+                    .members
+                    .get(&c.profile())
+                    .is_some_and(|(_, _, role)| role.is_some()),
+                Err(error) => {
+                    eprintln!("ATTACK parted: the Admin's own read refused: {error:?}");
+                    false
+                }
+            }
+        },
+        "the Admin never learned of c before the removals",
+    )
+    .await;
+    a.host.live().cancel_all();
+    b.host.live().cancel_all();
+    wait_held(&a, 0).await;
+    wait_held(&b, 0).await;
+    owner_removes(&a, c.profile()).await.unwrap();
+    let removal = body_by(
+        &b,
+        &b.persona,
+        workspace,
+        Action::Remove {
+            target: c.profile(),
+            expected: expected_of(&b, workspace, c.profile()),
+        },
+    );
+    b.fixture.state.sign_and_commit_fact(removal).await.unwrap();
+    let admin_name = rename(&b, workspace, "Admin, later").await;
+    let owner_name = rename(&a, workspace, "Owner, later").await;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let crossed = tokio::time::timeout(Duration::from_secs(20), async {
+        while !(ids_of(&a, workspace).contains(&admin_name)
+            && ids_of(&b, workspace).contains(&owner_name))
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok();
+    eprintln!(
+        "ATTACK parted: the Admin's rename at the Owner {}, the Owner's at the Admin {}; refused at the Owner {}, at the Admin {}",
+        ids_of(&a, workspace).contains(&admin_name),
+        ids_of(&b, workspace).contains(&owner_name),
+        a.hooks().transfers_refused.load(Ordering::SeqCst),
+        b.hooks().transfers_refused.load(Ordering::SeqCst)
+    );
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        crossed,
+        "after one concurrent removal neither side's later changes reach the other"
+    );
+}
+
+/// Honest case, emulated by hand: a sender whose own cut moves while it is
+/// publishing a transfer stops after the frames that went out (its sending
+/// task returns at the first refused publication) and, after its one-second
+/// back-off, sends a fresh transfer. The receiver still holds the first,
+/// incomplete assembly: the fresh header replaces it (the abandoned one is
+/// refused, never malformed), the fresh transfer is judged and accepted, the
+/// session stays and the member is not barred.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_fresh_transfer_after_an_abandoned_one_is_judged_and_the_member_stays_welcome() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 81).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    // A transfer of several chunks; only its header and first chunk go out.
+    let template = body_by(
+        &a,
+        &b.persona,
+        workspace,
+        Action::SetMemberProfile(MemberProfile {
+            name: "n".into(),
+            color: None,
+        }),
+    );
+    let big: Vec<SignedFact> = (0..300)
+        .map(|index| {
+            let mut body = template.clone();
+            body.action = Action::SetMemberProfile(MemberProfile {
+                name: format!("Abandoned {index}"),
+                color: None,
+            });
+            signed_by(&b.persona, body)
+        })
+        .collect();
+    let (payload, count) = material_payload(&a, big);
+    let (_, frames) = transfer_frames(&payload, count, 1);
+    assert!(frames.len() >= 3);
+    for frame in frames.into_iter().take(2) {
+        transport
+            .send_frame(&frame.encode().unwrap())
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The fresh transfer: one name, which the Owner would accept.
+    let fresh = signed_by(
+        &b.persona,
+        body_by(
+            &a,
+            &b.persona,
+            workspace,
+            Action::SetMemberProfile(MemberProfile {
+                name: "Fresh".into(),
+                color: None,
+            }),
+        ),
+    );
+    let (payload, count) = material_payload(&a, vec![fresh]);
+    let (transfer, frames) = transfer_frames(&payload, count, 1);
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let held = a.held().len();
+    drop(transport);
+    // Is the member now barred? A fresh honest Begin.
+    let begun = begin_once(&b, &a, opening(&a, &b, 82)).await;
+    eprintln!(
+        "ATTACK abandoned: the fresh transfer answered {}; sessions held {held}; a fresh Begin challenged {begun:?}",
+        describe(&answer)
+    );
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        answer.is_some() && held == 1,
+        "an honest sender's fresh transfer after an abandoned one ended the session"
+    );
+    assert!(
+        matches!(answer, Some(Frame::Accepted { .. })),
+        "{}",
+        describe(&answer)
+    );
+    assert_eq!(begun, Some(true), "the honest member was barred");
+}
+
+/// The reserve is for the Owner's removals and a person's own Leave: an
+/// Admin fills the record to the reserve's start with role changes the model
+/// applies, then tries to remove sixteen members (stand-ins for a team,
+/// granted by the Owner) in one transfer. Refused whole; the record stays at
+/// 176 and the Owner removes the Admin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live governance gate"]
+async fn live_an_admin_cannot_spend_the_owners_reserve_on_removals() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Admin).await;
+    let c = LiveNode::create(root_c.path(), 83).await;
+    join(&a, &c, MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let mut team = Vec::new();
+    for index in 0..OWNER_RESERVE {
+        let puppet = Persona {
+            endpoint: koru_device::ReplicationEndpointSecret::generate().secret_bytes(),
+            key: [120 + index as u8; 32],
+            device: DeviceId::new(),
+            profile: ProfileId::new(),
+            workspace,
+        };
+        let reference = puppet.reference();
+        let body = body_by(
+            &a,
+            &a.persona,
+            workspace,
+            Action::Grant {
+                target: puppet.profile,
+                expected: None,
+                role: Role::Editor,
+                pin: Some(reference.id().unwrap()),
+            },
+        );
+        a.fixture
+            .state
+            .sign_and_commit_grant(body, &reference)
+            .await
+            .unwrap();
+        team.push(puppet.profile);
+    }
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 83).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let (membership, _) = membership_counts(&a, workspace);
+    let limit = FACT_WATERMARK - OWNER_RESERVE;
+    let template = body_by(
+        &a,
+        &b.persona,
+        workspace,
+        Action::SetRole {
+            target: c.profile(),
+            expected: expected_of(&a, workspace, c.profile()),
+            role: Role::Viewer,
+        },
+    );
+    let mut expected = expected_of(&a, workspace, c.profile());
+    let mut dependencies = template.dependencies.clone();
+    let mut facts = Vec::new();
+    for index in 0..(limit - membership) {
+        let mut body = template.clone();
+        body.action = Action::SetRole {
+            target: c.profile(),
+            expected,
+            role: if index % 2 == 0 {
+                Role::Viewer
+            } else {
+                Role::Editor
+            },
+        };
+        body.dependencies = dependencies;
+        let fact = signed_by(&b.persona, body);
+        let id = fact.id().unwrap();
+        expected = Expected {
+            generation: expected.generation,
+            predecessor: Some(id),
+        };
+        dependencies = [id].into_iter().collect();
+        facts.push(fact);
+    }
+    let head = facts.last().unwrap().id().unwrap();
+    let (payload, count) = material_payload(&a, facts);
+    let filled = judged_answer(&mut transport, &payload, count, 1).await;
+    let (at_limit, _) = membership_counts(&a, workspace);
+    let removals: Vec<SignedFact> = team
+        .iter()
+        .map(|member| {
+            let mut body = body_by(
+                &a,
+                &b.persona,
+                workspace,
+                Action::Remove {
+                    target: *member,
+                    expected: expected_of(&a, workspace, *member),
+                },
+            );
+            body.dependencies = [head].into_iter().collect();
+            signed_by(&b.persona, body)
+        })
+        .collect();
+    let (payload, count) = material_payload(&a, removals);
+    let removed = judged_answer(&mut transport, &payload, count, 1).await;
+    let (after, _) = membership_counts(&a, workspace);
+    drop(transport);
+    let owner = owner_removes(&a, b.profile()).await;
+    eprintln!(
+        "ATTACK reserve: fill {} ({membership} -> {at_limit}); sixteen removals {} (-> {after}); the Owner removing the Admin: {owner:?}",
+        describe(&filled),
+        describe(&removed)
+    );
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        matches!(filled, Some(Frame::Accepted { .. })),
+        "{}",
+        describe(&filled)
+    );
+    assert_eq!(at_limit, limit);
+    assert_eq!(
+        refused_for(&removed),
+        Some(UnavailableReason::PayloadRefused),
+        "{}",
+        describe(&removed)
+    );
+    assert_eq!(after, limit, "the Admin's removals went into the reserve");
+    assert!(
+        owner.is_ok(),
+        "the Owner cannot remove the Admin: {owner:?}"
+    );
+}
+
+/// After a restart, the node's own first listing looks at every cold file
+/// it does not hold open (200 here), outside the Store. Measured: the
+/// longest anyone else waits for the Store mutex meanwhile, under 20 ms.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
+async fn live_the_store_mutex_stays_available_while_a_restarted_node_lists_cold_files() {
+    let root = tempfile::tempdir().unwrap();
+    let a = LiveNode::create(root.path(), 86).await;
+    {
+        let mut store = a.fixture.state.store.lock().unwrap();
+        for index in 0..200 {
+            store
+                .create_workspace(a.profile(), &format!("Private {index}"), at())
+                .unwrap();
+        }
+    }
+    let persona = a.stop().await;
+    let a = LiveNode::reopen(root.path(), persona).await;
+    let started = Instant::now();
+    let mut waits = Vec::new();
+    let mut listed_at = None;
+    while started.elapsed() < Duration::from_secs(4) {
+        let state = a.fixture.state.clone();
+        let waited = tokio::task::spawn_blocking(move || {
+            let asked = Instant::now();
+            let guard = state.store.lock().unwrap();
+            let waited = asked.elapsed();
+            drop(guard);
+            waited
+        })
+        .await
+        .unwrap();
+        waits.push((started.elapsed(), waited));
+        if listed_at.is_none() && a.hooks().scans.load(Ordering::SeqCst) >= 1 {
+            listed_at = Some(started.elapsed());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    eprintln!("Live lifecycle: the node's own first listing had finished by {listed_at:?}");
+    let longest = waits.iter().map(|(_, waited)| *waited).max().unwrap();
+    let slow: Vec<_> = waits
+        .iter()
+        .filter(|(_, waited)| *waited > Duration::from_millis(20))
+        .collect();
+    eprintln!(
+        "Live lifecycle: cold listing by the node itself: {} samples, longest wait {longest:?}, over 20 ms: {:?}; the node's own file looks {}; its longest single step {:?} ({})",
+        waits.len(),
+        slow,
+        a.hooks().file_turns.load(Ordering::SeqCst),
+        *a.hooks().longest_turn.lock().unwrap(),
+        a.hooks().longest_turn_kind.lock().unwrap()
+    );
+    a.stop().await;
+    assert!(
+        longest < Duration::from_millis(20),
+        "the Store mutex was unavailable for {longest:?} while the node listed cold files"
+    );
+}
+
+/// Honest case, real owners on both sides: the Owner and a member each make
+/// changes while apart, the Owner's large enough to take several chunks.
+/// When the session returns both send at once; the member's small transfer
+/// is accepted at the Owner while the Owner is still publishing its own, so
+/// the Owner's cut moves under its sending task, which stops; its next
+/// transfer reaches a member that still holds the first, half assembled.
+/// Asserted: both sides converge within thirty seconds on one session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_both_sides_sending_at_reconnect_converge_on_one_session() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let mut last_owner = None;
+    for index in 0..55 {
+        let mut body = body_by(
+            &a,
+            &a.persona,
+            workspace,
+            Action::SetAppearance(koru_store_core::collaboration::Appearance {
+                name: format!("Workspace renamed while apart, time number {index:03}"),
+                icon: None,
+                color: None,
+            }),
+        );
+        body.dependencies = body
+            .dependencies
+            .iter()
+            .rev()
+            .take(koru_store_core::collaboration::MAX_DEPENDENCIES)
+            .copied()
+            .collect();
+        last_owner = Some(
+            a.fixture
+                .state
+                .sign_and_commit_fact(body)
+                .await
+                .unwrap()
+                .id()
+                .unwrap(),
+        );
+    }
+    let last_owner = last_owner.unwrap();
+    let mut last_member = None;
+    for index in 0..3 {
+        last_member = Some(rename(&b, workspace, &format!("Member {index}")).await);
+    }
+    let last_member = last_member.unwrap();
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let first = (a.held(), b.held());
+    let converged = tokio::time::timeout(Duration::from_secs(30), async {
+        while !(ids_of(&a, workspace).contains(&last_member)
+            && ids_of(&b, workspace).contains(&last_owner))
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok();
+    eprintln!(
+        "ATTACK reconnect: converged {converged}; the member holds the Owner's last {}, the Owner the member's last {}; same session {}; sessions now {} / {}; sent {} / {}, refused {} / {}",
+        ids_of(&b, workspace).contains(&last_owner),
+        ids_of(&a, workspace).contains(&last_member),
+        (a.held(), b.held()) == first,
+        a.held().len(),
+        b.held().len(),
+        a.hooks().transfers_sent.load(Ordering::SeqCst),
+        b.hooks().transfers_sent.load(Ordering::SeqCst),
+        a.hooks().transfers_refused.load(Ordering::SeqCst),
+        b.hooks().transfers_refused.load(Ordering::SeqCst)
+    );
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        converged,
+        "the two sides did not converge after reconnecting"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// From the third review of live governance (ae620781).
+// ---------------------------------------------------------------------------
+
+/// A header flood ends the session after a few answers: a member sends a
+/// valid header with a fresh transfer id as fast as it can for five seconds.
+/// A replaced assembly counts as a refusal for the pair's back-off (later
+/// headers are answered pending, nothing assembled), and headers that never
+/// complete end the session past `MAX_UNPRODUCTIVE` (8), with the bar.
+/// Asserted: the session ends, at most a dozen answers (one Store turn each)
+/// were published, the member is refused a Begin at once, and nobody else
+/// waited for the Store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_header_flood_ends_the_session_after_a_few_answers_and_bars_the_member() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 91).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let replies = a.hooks().replies.load(Ordering::SeqCst);
+    let state = a.fixture.state.clone();
+    let probing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let probe = {
+        let probing = probing.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut longest = Duration::ZERO;
+            while probing.load(Ordering::SeqCst) {
+                let asked = Instant::now();
+                drop(state.store.lock().unwrap());
+                longest = longest.max(asked.elapsed());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            longest
+        })
+    };
+    let started = Instant::now();
+    let mut sent = 0u64;
+    let mut answers = 0u64;
+    let mut ended = false;
+    while started.elapsed() < Duration::from_secs(5) {
+        let mut id = [3u8; 32];
+        id[..8].copy_from_slice(&(sent + 1).to_be_bytes());
+        let header = Frame::GovernanceHeader {
+            transfer: TransferId::from_bytes(id).unwrap(),
+            total: 1000,
+            facts: 1,
+            references: 1,
+            terminal: None,
+        };
+        if transport
+            .send_frame(&header.encode().unwrap())
+            .await
+            .is_err()
+        {
+            ended = true;
+            break;
+        }
+        sent += 1;
+        if sent % 200 != 0 {
+            continue;
+        }
+        // Read whatever answers are already there, without waiting.
+        loop {
+            match tokio::time::timeout(Duration::from_millis(0), transport.recv_frame()).await {
+                Ok(Ok(Some(_))) => answers += 1,
+                Ok(_) => {
+                    ended = true;
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        if ended {
+            break;
+        }
+    }
+    probing.store(false, Ordering::SeqCst);
+    let longest = probe.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let held = a.held().len();
+    let published = a.hooks().replies.load(Ordering::SeqCst) - replies;
+    drop(transport);
+    let begun = begin_once(&b, &a, opening(&a, &b, 92)).await;
+    eprintln!(
+        "Live governance: a header flood: {sent} headers in {:?}; {answers} frames read; {published} answers published; longest Store mutex wait {longest:?}; ended {ended}; sessions held {held}; a Begin right after challenged {begun:?}",
+        started.elapsed()
+    );
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        ended || held == 0,
+        "a header flood neither ended the session nor was limited: {sent} headers, {answers} answers"
+    );
+    assert!(
+        published <= 12,
+        "the flood took {published} Store turns of answers"
+    );
+    assert_eq!(
+        begun,
+        Some(false),
+        "the flooding member was let in again at once"
+    );
+    assert!(
+        longest < Duration::from_millis(20),
+        "the Store was held {longest:?}"
+    );
 }

@@ -257,24 +257,44 @@ fn only_a_strict_begin_opens_a_live_session() {
 }
 
 #[test]
-fn after_ready_only_a_well_formed_heartbeat_or_the_final_notice_is_understood() {
-    let cut = koru_store_core::collaborator_live::GovernanceCut::from_bytes([3; 32]).unwrap();
+fn only_a_well_formed_have_is_taken() {
+    assert!(well_formed_have(&[]));
+    assert!(well_formed_have(&[FactId([1; 32]), FactId([2; 32])]));
+    // The decoder takes any order; liveness and the exchange do not.
+    for ids in [[1u8, 1], [2, 1], [0, 1]] {
+        assert!(
+            !well_formed_have(&[FactId([ids[0]; 32]), FactId([ids[1]; 32])]),
+            "{ids:?}"
+        );
+    }
+}
+
+#[test]
+fn after_ready_only_the_exchanges_frames_are_understood_and_anything_else_ends_the_session() {
+    let cut = GovernanceCut::from_bytes([3; 32]).unwrap();
+    let transfer = TransferId::from_bytes([4; 32]).unwrap();
     let have = Frame::GovernanceHave {
         cut,
         facts: vec![FactId([1; 32]), FactId([2; 32])],
     }
     .encode()
     .unwrap();
-    assert!(matches!(after_ready(&have), Some(Incoming::Have)));
+    assert!(matches!(
+        after_ready(&have),
+        Some(Frame::GovernanceHave { .. })
+    ));
     let empty = Frame::GovernanceHave {
         cut,
         facts: Vec::new(),
     }
     .encode()
     .unwrap();
-    assert!(matches!(after_ready(&empty), Some(Incoming::Have)));
-    // The decoder takes any order; liveness does not: repeated, descending
-    // or zero ids renew nothing and end the session.
+    assert!(matches!(
+        after_ready(&empty),
+        Some(Frame::GovernanceHave { .. })
+    ));
+    // The decoder takes any order; a held session does not: repeated,
+    // descending or zero ids end it.
     for ids in [[1u8, 1], [2, 1], [0, 1]] {
         let mut bytes = vec![1, 18, 1, 5];
         bytes.extend_from_slice(&[3; 32]);
@@ -284,27 +304,76 @@ fn after_ready_only_a_well_formed_heartbeat_or_the_final_notice_is_understood() 
         }
         assert!(after_ready(&bytes).is_none(), "{ids:?}");
     }
-    let notice = Frame::Unavailable {
-        reason: UnavailableReason::AuthorityChanged,
-        transfer: None,
-    }
-    .encode()
-    .unwrap();
-    assert!(matches!(after_ready(&notice), Some(Incoming::Final)));
-    // Any other reason, a transfer-scoped one, or any other frame ends it.
-    for frame in [
+    let understood = [
         Frame::Unavailable {
-            reason: UnavailableReason::Unsupported,
+            reason: UnavailableReason::AuthorityChanged,
             transfer: None,
         },
-        Frame::Ready,
-        Frame::Proof([8; 64]),
-    ] {
+        Frame::Unavailable {
+            reason: UnavailableReason::GovernancePending,
+            transfer: Some(transfer),
+        },
+        Frame::Accepted {
+            kind: AcceptedKind::Governance,
+            transfer,
+        },
+        Frame::GovernanceHeader {
+            transfer,
+            total: 10,
+            facts: 1,
+            references: 1,
+            terminal: None,
+        },
+        Frame::Chunk {
+            transfer,
+            offset: 0,
+            bytes: vec![1; 10],
+        },
+    ];
+    for frame in understood {
+        // A chunk's bytes run to the frame's end; every other frame's
+        // layout is exact, and trailing bytes end the session.
+        let exact = !matches!(frame, Frame::Chunk { .. });
+        let bytes = frame.encode().unwrap();
+        assert!(after_ready(&bytes).is_some());
+        let mut trailing = bytes;
+        trailing.push(0);
+        assert_eq!(after_ready(&trailing).is_none(), exact);
+    }
+    // Any other frame: the handshake's, after Ready.
+    for frame in [Frame::Ready, Frame::Proof([8; 64])] {
         assert!(after_ready(&frame.encode().unwrap()).is_none());
     }
-    let mut trailing = have.clone();
+    let mut trailing = have;
     trailing.push(0);
     assert!(after_ready(&trailing).is_none());
+    assert!(after_ready(&[]).is_none());
+    assert!(after_ready(&[1, 18, 1, 99]).is_none());
+}
+
+#[test]
+fn back_offs_grow_to_their_most_and_bar_a_misbehaving_pair() {
+    let mut delay = Duration::ZERO;
+    let mut steps = Vec::new();
+    for _ in 0..7 {
+        delay = grown(delay, SEND_BACKOFF);
+        steps.push(delay.as_secs());
+    }
+    assert_eq!(steps, [1, 2, 4, 8, 16, 30, 30]);
+    let shared = Shared::default();
+    let key = (WorkspaceId::new(), ProfileId::new());
+    assert!(!shared.judge_waiting(&key));
+    shared.judge_refused(&key);
+    assert!(shared.judge_waiting(&key));
+    shared.judge_accepted(&key);
+    assert!(!shared.judge_waiting(&key));
+    assert!(!shared.barred(&key));
+    shared.misbehaved(&key);
+    assert!(shared.barred(&key));
+    // Accepting a transfer resets the judgement back-off, never the bar.
+    shared.judge_accepted(&key);
+    assert!(shared.barred(&key));
+    assert!(!shared.barred(&(key.0, ProfileId::new())));
 }
 
 #[test]

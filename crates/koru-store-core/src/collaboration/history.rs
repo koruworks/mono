@@ -30,6 +30,16 @@
 //! - **Names.** One member signing 512 member-profile facts stops everyone
 //!   from stating a name.
 //!
+//! What a Store accepts narrows the first and the last: every write path
+//! (its own, and another member's device over a live session) appends only
+//! facts the model applies, keeps the last [`OWNER_RESERVE`] facts under the
+//! watermark for the Owner's removals and members' own Leaves
+//! ([`reserve_allows`]), and takes at most [`NAMES_PER_MEMBER`] name
+//! statements per member key. These are rules at acceptance only: a unit
+//! holding more still verifies, so history relayed by other means is bounded
+//! only by the bounds above. The reserve itself is finite: sixteen Leaves, or
+//! the Owner's own sixteen removals, still take the record to the watermark.
+//!
 //! These are why governance from another person's device is accepted only in
 //! internal builds until an incremental projection, or a per-signer bound
 //! enforced at ingress, replaces these bounds.
@@ -57,6 +67,92 @@ pub const MAX_UNIT_BYTES: usize = 4 * 1024 * 1024;
 pub const FACT_WATERMARK: usize = MAX_FACTS / 2;
 /// Where they stop adding member-profile facts.
 pub const MEMBER_PROFILE_WATERMARK: usize = MAX_MEMBER_PROFILES / 2;
+
+/// How many times one member may state its own name in one membership, on
+/// every write path (its own device's, and another device's acceptance of
+/// it over a live session). Counted per membership: Profile, pinned binding
+/// and generation. Facts signed under another key spend nothing of a
+/// member's own, and a member the Owner re-admits (a new generation) starts
+/// again, so old renames never keep a person from rejoining (a Join always
+/// states the newcomer's name). The Owner's generation never changes: eight
+/// in the workspace's life. A rule at acceptance only: a unit holding more
+/// still verifies. Eight is plenty for a person and leaves the shared
+/// member-profile room (512) to everyone: 64 members at their cap.
+///
+/// What it does not bound: a member that leaves and redeems a still-valid
+/// open invitation gets a new generation, and eight more names, without the
+/// Owner acting. Each cycle costs two membership facts (the Leave and the
+/// Grant), so the reserve and the watermark bound how often.
+pub const NAMES_PER_MEMBER: usize = 8;
+
+/// The last membership facts under the write watermark, kept for the
+/// Owner's removals and each member's own Leave ([`reserve_allows`]), on
+/// every write path: room for the Owner to remove sixteen members after
+/// anyone filled the rest.
+pub const OWNER_RESERVE: usize = 16;
+
+/// Where the reserve starts: past this many membership facts (176), a write
+/// path takes only what [`reserve_allows`].
+pub const RESERVE_LIMIT: usize = FACT_WATERMARK - OWNER_RESERVE;
+
+/// The bound this gives, and what it does not: an Admin that fills the
+/// record to the limit, and sixteen members' own Leaves after it, still take
+/// it to the watermark. The Owner can remove that Admin past the limit, but
+/// it is a race against those Leaves. A part of the reserve only the Owner's
+/// removals could use would close it; not built.
+///
+/// Whether `fact` may go into the reserve, the record being past
+/// [`RESERVE_LIMIT`]: a removal the Owner (`owner`) authored, or a member's
+/// own Leave (a Leave always ends its author's own membership). A name
+/// statement is not a membership fact and counts elsewhere. Everything else
+/// (an admission, an invitation, a role change, another member's removal,
+/// the appearance) is refused as the record being full, on the Owner's own
+/// device as over a live session.
+pub fn reserve_allows(owner: crate::ProfileId, fact: &SignedFact) -> bool {
+    match fact.body.action {
+        Action::Remove { .. } => fact.body.actor.profile == owner,
+        Action::Leave { .. } => true,
+        _ => fact.body.action.is_member_profile(),
+    }
+}
+
+/// Whether every member that states its name in `adding` stays within
+/// [`NAMES_PER_MEMBER`], counting what `held` already holds. The one rule
+/// both the local write path and live acceptance use.
+pub fn names_fit<'a>(held: impl Iterator<Item = &'a SignedFact>, adding: &[&SignedFact]) -> bool {
+    let key = |fact: &SignedFact| {
+        let generation = match fact.body.issuer_generation {
+            Generation::Initial => None,
+            Generation::Granted(grant) => Some(grant),
+        };
+        (fact.body.actor.profile, fact.body.actor.binding, generation)
+    };
+    let mut counts = BTreeMap::new();
+    for fact in adding {
+        if fact.body.action.is_member_profile() {
+            *counts.entry(key(fact)).or_insert(0usize) += 1;
+        }
+    }
+    if counts.is_empty() {
+        return true;
+    }
+    for fact in held {
+        if fact.body.action.is_member_profile()
+            && let Some(count) = counts.get_mut(&key(fact))
+        {
+            *count += 1;
+        }
+    }
+    counts.values().all(|count| *count <= NAMES_PER_MEMBER)
+}
+
+/// A name statement past [`NAMES_PER_MEMBER`].
+pub fn names_full() -> Error {
+    Error::new(
+        Code::PayloadTooLarge,
+        format!("a member can state its name at most {NAMES_PER_MEMBER} times in a workspace"),
+    )
+}
 
 /// The Store's write paths refuse a fact beyond the watermark. The unit is
 /// full; the workspace's membership can change again only in a copy.

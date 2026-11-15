@@ -226,6 +226,10 @@ impl WorkspaceReadReservation {
 
 pub type PreparedWorkspaceRead = Box<dyn FnOnce() -> Result<WorkspaceReadReservation> + Send>;
 
+/// A detached authority look ([`Backend::prepare_workspace_authority_look`]):
+/// run it outside every Store turn.
+pub type PreparedAuthorityLook = Box<dyn FnOnce() -> Result<bool> + Send>;
+
 /// The seam that keeps SQL out of this file: core says "give me the storage for
 /// this workspace" and a backend decides what that means. A mobile build can
 /// answer differently without a single operation below noticing.
@@ -300,6 +304,15 @@ pub trait Backend {
             Code::StorageFailed,
             "authority inspection is unsupported",
         ))
+    }
+
+    /// [`Self::inspect_workspace_authority`], detached: the Store turn only
+    /// names the storage, and the look (opening the file, reading its
+    /// metadata) runs when the returned closure is called, outside every
+    /// Store turn. The default looks at once.
+    fn prepare_workspace_authority_look(&self, id: WorkspaceId) -> Result<PreparedAuthorityLook> {
+        let answer = self.inspect_workspace_authority(id);
+        Ok(Box::new(move || answer))
     }
 
     /// Open existing storage only, without waiting for its writer. The detached
