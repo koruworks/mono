@@ -6476,6 +6476,68 @@ async fn live_a_removal_right_after_a_large_paste_reaches_the_removed_member() {
     );
 }
 
+/// The remover waits for its removal's answer as long as an honest judgement
+/// can take. Here the member's Store is busy for eight seconds when the
+/// removal arrives (its lock held, as committing a worst-shaped paste holds
+/// it for about five): the member's judgement of the removal waits for the
+/// lock, then commits, and the Owner, still waiting, sees it accepted. A
+/// remover that gave up after three seconds left the member a member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_removal_waits_for_a_slow_honest_judgement_of_it() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, _) = pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The member's Store busy: one long turn, taken once and let go once.
+    let (taken, held) = std::sync::mpsc::channel();
+    let busy = {
+        let state = b.fixture.state.clone();
+        std::thread::spawn(move || {
+            let store = state.store.lock().unwrap();
+            taken.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(8));
+            drop(store);
+        })
+    };
+    held.recv().unwrap();
+    let started = Instant::now();
+    remove(&a, b.profile()).await;
+    tokio::time::timeout(Duration::from_secs(40), async {
+        while !(a.held().is_empty() && b.held().is_empty()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the removal did not end the session");
+    busy.join().unwrap();
+    let ended_in = started.elapsed();
+    let answered = a.hooks().terminals_accepted.load(Ordering::SeqCst);
+    let still = role_in(&b, workspace, b.profile());
+    eprintln!(
+        "Live content: a removal judged slowly ended the session in {ended_in:?}; terminals the Owner saw accepted {answered}; the member's copy says {still:?}"
+    );
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        ended_in > Duration::from_secs(6),
+        "the member's judgement was not slowed: this run shows nothing about the wait"
+    );
+    assert_eq!(
+        answered, 1,
+        "the Owner gave up before the member's honest judgement answered"
+    );
+    assert_eq!(
+        still, None,
+        "the removed member's device never learned of it"
+    );
+}
+
 /// A Viewer whose `GovernanceHave` names one fact id that exists nowhere (the
 /// second review's attack): its content transfer is told to wait, at the cost
 /// of a refusal's back-off; every header inside that back-off is refused for
