@@ -283,6 +283,11 @@ pub(super) async fn serve(
                 recover_everything = true;
                 list_due = true;
             }
+            () = live.wake.notified() => {
+                // An accepted change: scan now, so the rosters and known
+                // endpoints follow at once.
+                tick.reset_immediately();
+            }
             listed = catalog.changed() => {
                 if listed.is_err() { break; }
                 catalog.borrow_and_update();
@@ -372,7 +377,7 @@ pub(super) async fn serve(
                         match result {
                             Ok(session) => {
                                 dialing.remove(&key); backoff.remove(&key); live.dialed(true);
-                                live.install(session, &state, &mut held, &mut promotions);
+                                live.install(session, &state, &local, &mut held, &mut promotions);
                             }
                             Err(failure) if live::session::retry(&failure, attempt) && !*stop.borrow()
                                 && dial.as_ref().is_some_and(|dial| !*dial.cancel.borrow()) => {
@@ -394,7 +399,7 @@ pub(super) async fn serve(
                     None => {}
                 }
             }
-            session = ready.recv() => { if let Some(session) = session { live.install(session, &state, &mut held, &mut promotions); } }
+            session = ready.recv() => { if let Some(session) = session { live.install(session, &state, &local, &mut held, &mut promotions); } }
             ended = held.join_next(), if !held.is_empty() => {
                 if let Some(Ok((key, serial, told))) = ended {
                     live.ended(key, serial);

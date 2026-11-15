@@ -67,16 +67,18 @@
 //! await: signing, reserving a frame slot and admitting wait with nothing held,
 //! and each publication is one synchronous turn on a blocking task.
 use super::super::*;
-use super::protocol::{FAMILY, Frame, UnavailableReason, VERSION};
+use super::exchange;
+use super::protocol::{AcceptedKind, FAMILY, Frame, TerminalMode, UnavailableReason, VERSION};
 use koru_device::collaboration::member_read_proof::{Context, Scope};
 use koru_network_edge::SessionControl;
 use koru_network_edge::collaborator::{
     CollaboratorAddress, CollaboratorSender, CollaboratorSession, MAX_KNOWN_ENDPOINTS,
 };
+use koru_store_core::collaborator_live::{GovernanceCut, TransferId};
 use koru_store_core::profile_units::binding::BindingReference;
 use koru_store_core::service::{CollaboratorIdentity, CollaboratorMember, CollaboratorRead};
 use rand_core::RngCore;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
@@ -292,6 +294,9 @@ pub(in crate::daemon) struct Own {
     /// This cut's encoded `GovernanceHave`: computed once per capture, off
     /// the Store mutex, never by a timer.
     have: Arc<Vec<u8>>,
+    /// This cut, and the id of every fact it holds.
+    cut: GovernanceCut,
+    ids: Arc<BTreeSet<FactId>>,
 }
 
 /// One shared workspace as this side's last capture states it: its own
@@ -338,12 +343,15 @@ async fn capture(
         check_actor_reference(&reference, &identity.actor).map_err(|_| refused())?;
         local.check_current(workspace, &identity.actor)?;
         let (cut, facts) = identity.have()?;
+        let ids = Arc::new(facts.iter().copied().collect::<BTreeSet<_>>());
         let have = Frame::GovernanceHave { cut, facts }.encode()?;
         Ok(Roster {
             own: Own {
                 identity: Arc::new(identity),
                 reference,
                 have: Arc::new(have),
+                cut,
+                ids,
             },
             members,
         })
@@ -412,6 +420,7 @@ async fn current_roster(
             workspace,
             seen: current,
             roster: Some(roster.clone()),
+            leaving: None,
         }],
     });
     Ok(shared.roster(workspace).unwrap_or(roster))
@@ -996,6 +1005,21 @@ impl Drop for Place {
     }
 }
 
+/// This side's own Leave, found when its membership ended: the unit that
+/// holds it, for the terminal transfer each session sends before it ends.
+pub(in crate::daemon) struct Leaving {
+    governance: Governance,
+    loss: FactId,
+}
+
+/// What a held session is handed: the newest roster of its workspace, or
+/// this side's own Leave.
+#[derive(Clone)]
+pub(in crate::daemon) enum Update {
+    Roster(Arc<Roster>),
+    Leaving(Arc<Leaving>),
+}
+
 /// One held session in the owner's record.
 struct Slot {
     serial: u64,
@@ -1003,7 +1027,7 @@ struct Slot {
     lifetime: Arc<authority::Lifetime>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     /// The newest roster of the workspace, for the session to recheck at.
-    recheck: tokio::sync::watch::Sender<Option<Arc<Roster>>>,
+    recheck: tokio::sync::watch::Sender<Option<Update>>,
     /// The peer's role at the cut last checked (at Ready, then each recheck).
     role: Role,
     #[cfg(test)]
@@ -1058,6 +1082,8 @@ struct Change {
     workspace: WorkspaceId,
     seen: Option<Arc<Roster>>,
     roster: Option<Arc<Roster>>,
+    /// This side's own Leave, when that is why its roster goes.
+    leaving: Option<Arc<Leaving>>,
 }
 
 impl Scan {
@@ -1081,6 +1107,11 @@ pub(in crate::daemon) struct Shared {
     rosters: Mutex<HashMap<WorkspaceId, Arc<Roster>>>,
     handshakes: Mutex<Handshakes>,
     signing: Arc<tokio::sync::Semaphore>,
+    /// One incoming transfer judged at a time on this device.
+    verifying: Arc<tokio::sync::Semaphore>,
+    /// Wakes the runtime's scan after an accepted change, so the known
+    /// endpoints follow at once.
+    pub(in crate::daemon) wake: tokio::sync::Notify,
     /// Workspaces whose roster could not be read again for a reason that may
     /// pass, since when: their roster is kept for [`ROSTER_GRACE`].
     failing: Mutex<HashMap<WorkspaceId, Instant>>,
@@ -1111,6 +1142,8 @@ impl Default for Shared {
             rosters: Mutex::default(),
             handshakes: Mutex::default(),
             signing: Arc::new(tokio::sync::Semaphore::new(SIGNING)),
+            verifying: Arc::new(tokio::sync::Semaphore::new(1)),
+            wake: tokio::sync::Notify::new(),
             failing: Mutex::default(),
             shared_flags: Mutex::default(),
             hinted: Mutex::default(),
@@ -1188,6 +1221,16 @@ impl Shared {
             .lock()
             .map(|sessions| sessions.contains_key(key))
             .unwrap_or(true)
+    }
+
+    /// Whether the session with `serial` is the one in use for `key`, not a
+    /// candidate waiting beside it: only that one starts an exchange.
+    fn is_main(&self, key: &Key, serial: u64) -> bool {
+        self.sessions.lock().is_ok_and(|sessions| {
+            sessions
+                .get(key)
+                .is_some_and(|entry| entry.main.serial == serial)
+        })
     }
 
     /// (idle, silence) after Ready.
@@ -1278,6 +1321,7 @@ impl Shared {
         self: &Arc<Self>,
         ready: Ready,
         state: &Weak<AppState>,
+        local: &Arc<LocalAuthority>,
         held: &mut tokio::task::JoinSet<(Key, u64, bool)>,
         promotions: &mut tokio::task::JoinSet<(Key, u64)>,
     ) {
@@ -1302,7 +1346,7 @@ impl Shared {
         let newer = roster.filter(|roster| !Arc::ptr_eq(&roster.own.identity, &ready.own.identity));
         let (recheck, rechecks) = tokio::sync::watch::channel(None);
         if let Some(roster) = newer {
-            recheck.send_replace(Some(roster));
+            recheck.send_replace(Some(Update::Roster(roster)));
         }
         let slot = Slot {
             serial,
@@ -1353,6 +1397,7 @@ impl Shared {
         held.spawn(hold(
             ready,
             state.clone(),
+            local.clone(),
             self.clone(),
             stopped,
             rechecks,
@@ -1475,7 +1520,11 @@ impl Shared {
                         rosters.remove(&change.workspace);
                     }
                 }
-                taken.push((change.workspace, change.roster.clone()));
+                taken.push((
+                    change.workspace,
+                    change.roster.clone(),
+                    change.leaving.clone(),
+                ));
             }
         }
         if taken.is_empty() {
@@ -1483,8 +1532,18 @@ impl Shared {
         }
         let mut ending = Vec::new();
         if let Ok(mut sessions) = self.sessions.lock() {
-            for (workspace, roster) in &taken {
+            for (workspace, roster, leaving) in &taken {
                 match roster {
+                    None if leaving.is_some() => {
+                        // Each session sends this side's Leave, then ends.
+                        for (_, entry) in sessions.iter().filter(|(key, _)| key.0 == *workspace) {
+                            let update = Some(Update::Leaving(leaving.clone().expect("guarded")));
+                            entry.main.recheck.send_replace(update.clone());
+                            if let Some(candidate) = &entry.candidate {
+                                candidate.recheck.send_replace(update);
+                            }
+                        }
+                    }
                     None => {
                         let keys: Vec<Key> = sessions
                             .keys()
@@ -1499,9 +1558,14 @@ impl Shared {
                     }
                     Some(roster) => {
                         for (_, entry) in sessions.iter().filter(|(key, _)| key.0 == *workspace) {
-                            entry.main.recheck.send_replace(Some(roster.clone()));
+                            entry
+                                .main
+                                .recheck
+                                .send_replace(Some(Update::Roster(roster.clone())));
                             if let Some(candidate) = &entry.candidate {
-                                candidate.recheck.send_replace(Some(roster.clone()));
+                                candidate
+                                    .recheck
+                                    .send_replace(Some(Update::Roster(roster.clone())));
                             }
                         }
                     }
@@ -1661,6 +1725,38 @@ impl Shared {
     pub(in crate::daemon) fn told_final(&self) -> usize {
         self.hooks.finals.load(Ordering::SeqCst)
     }
+}
+
+/// This side's own Leave at the generation `roster` captured, in the
+/// workspace's stored unit (read once, after the membership ended).
+async fn own_leave(
+    state: &Arc<AppState>,
+    roster: &Arc<Roster>,
+    workspace: WorkspaceId,
+) -> Option<Arc<Leaving>> {
+    let state = state.clone();
+    let actor = roster.own.identity.actor.clone();
+    let generation = roster.own.identity.generation;
+    tokio::task::spawn_blocking(move || {
+        let authority = state.collaboration_authority()?;
+        let (_, governance) = state
+            .store
+            .lock()
+            .ok()?
+            .read_shared_governance_unit(workspace, authority.as_ref())
+            .ok()?;
+        let loss = exchange::loss(
+            &governance,
+            TerminalMode::SenderLeaves,
+            &actor,
+            actor.profile,
+            generation,
+        )
+        .ok()??;
+        Some(Arc::new(Leaving { governance, loss }))
+    })
+    .await
+    .ok()?
 }
 
 /// Whether a failure to read a workspace's roster says this side is no
@@ -1839,6 +1935,7 @@ pub(in crate::daemon) async fn scan(
                             workspace,
                             seen: current.clone(),
                             roster: Some(Arc::new(roster)),
+                            leaving: None,
                         });
                         continue;
                     }
@@ -1848,13 +1945,21 @@ pub(in crate::daemon) async fn scan(
         };
         let live = live_before && local.is_live();
         if let Some(error) = failure
-            && current.is_some()
+            && let Some(roster) = &current
             && ((live && definitive(&error)) || shared.failing_past_grace(workspace))
         {
+            // No longer a member: if by this side's own Leave, its sessions
+            // send it before they end.
+            let leaving = if live && error.standing().is_some() {
+                own_leave(&state, roster, workspace).await
+            } else {
+                None
+            };
             changes.push(Change {
                 workspace,
-                seen: current,
+                seen: current.clone(),
                 roster: None,
+                leaving,
             });
         }
     }
@@ -1865,6 +1970,7 @@ pub(in crate::daemon) async fn scan(
                     workspace,
                     seen: shared.roster(workspace),
                     roster: None,
+                    leaving: None,
                 });
             }
         }
@@ -1892,6 +1998,10 @@ enum End {
     Removed(Own),
     /// The peer told this side the membership is over.
     Final,
+    /// A terminal transfer was accepted and acknowledged.
+    Terminal,
+    /// This side left: send the Leave, then end.
+    Leaving(Arc<Leaving>),
 }
 
 /// What a recheck at a new cut found.
@@ -1932,28 +2042,10 @@ async fn recheck(
     }
 }
 
-/// A frame after Ready, as this build understands it.
-enum Incoming {
-    /// A well-formed `GovernanceHave`: alive, and nothing more for now.
-    Have,
-    /// The final notice: this membership's session is over.
-    Final,
-}
-
-fn after_ready(bytes: &[u8]) -> Option<Incoming> {
-    match Frame::decode(bytes).ok()? {
-        Frame::GovernanceHave { facts, .. }
-            if facts.iter().all(|fact| fact.0 != [0; 32])
-                && facts.windows(2).all(|pair| pair[0] < pair[1]) =>
-        {
-            Some(Incoming::Have)
-        }
-        Frame::Unavailable {
-            reason: UnavailableReason::AuthorityChanged,
-            transfer: None,
-        } => Some(Incoming::Final),
-        _ => None,
-    }
+/// Whether a Have's fact ids are well formed: nonzero, strictly increasing.
+/// The codec takes any order; liveness and the exchange do not.
+fn well_formed_have(facts: &[FactId]) -> bool {
+    facts.iter().all(|fact| fact.0 != [0; 32]) && facts.windows(2).all(|pair| pair[0] < pair[1])
 }
 
 /// Finish this side and wait, bounded, for the other side's end, so the
@@ -1978,6 +2070,180 @@ async fn linger(transport: &mut CollaboratorSession, lifetime: &authority::Lifet
     }
 }
 
+/// What a judged incoming transfer came to, for the session to answer.
+enum Judged {
+    /// Already held: acknowledge.
+    Held(TransferId, AcceptedKind),
+    /// Not accepted: say why, no acknowledgement.
+    Refused(TransferId, UnavailableReason),
+    /// Persisted. A normal transfer comes with this side's read and capture
+    /// at the new cut, to acknowledge under and carry on with.
+    Committed(TransferId, Option<(Arc<CollaboratorRead>, Own)>),
+    /// A terminal persisted: this side's membership, or the peer's, ended.
+    Ended(TransferId),
+}
+
+/// How long a transfer waits for this device's one verification place.
+const VERIFY_WAIT: Duration = Duration::from_secs(10);
+
+/// How long one outgoing transfer may take to publish, frame by frame.
+const SEND_WAIT: Duration = Duration::from_secs(60);
+
+/// Small control frames waiting to go out at once; a peer that makes more
+/// pile up is misbehaving.
+const OUTBOX: usize = 8;
+
+/// Judge a complete incoming transfer outside every fence and the Store
+/// mutex, then persist it in one fenced turn with a compare-and-swap on the
+/// stored position. One verification at a time on this device.
+#[allow(clippy::too_many_arguments)]
+fn judging(
+    state: &Weak<AppState>,
+    local: &Arc<LocalAuthority>,
+    shared: &Arc<Shared>,
+    read: &Arc<CollaboratorRead>,
+    authority: &Arc<PeerAuthority>,
+    inbound: exchange::Inbound,
+    payload: Vec<u8>,
+    parties: exchange::Parties,
+    workspace: WorkspaceId,
+) -> Pending<Judged> {
+    let (state, local, shared, read, authority) = (
+        state.clone(),
+        local.clone(),
+        shared.clone(),
+        read.clone(),
+        authority.clone(),
+    );
+    Box::pin(async move {
+        let transfer = inbound.id;
+        let kind = exchange::accepted_kind(&inbound.terminal);
+        let terminal = inbound.terminal.is_some();
+        let Some(state) = state.upgrade() else {
+            return Judged::Refused(transfer, UnavailableReason::Unsupported);
+        };
+        let Ok(Ok(_place)) =
+            tokio::time::timeout(VERIFY_WAIT, shared.verifying.clone().acquire_owned()).await
+        else {
+            return Judged::Refused(transfer, UnavailableReason::GovernancePending);
+        };
+        let Some(model) = state.collaboration_authority() else {
+            return Judged::Refused(transfer, UnavailableReason::Unsupported);
+        };
+        let judged_read = read.clone();
+        let peer = parties.peer.clone();
+        let generation = parties.peer_generation;
+        let verdict = tokio::task::spawn_blocking(move || {
+            exchange::judge(&judged_read, &payload, &inbound, &parties, model.as_ref())
+        })
+        .await;
+        let candidate = match verdict {
+            Ok(exchange::Verdict::Held) => return Judged::Held(transfer, kind),
+            Ok(exchange::Verdict::Refused(reason)) => {
+                #[cfg(test)]
+                shared
+                    .hooks
+                    .transfers_refused
+                    .fetch_add(1, Ordering::SeqCst);
+                return Judged::Refused(transfer, reason);
+            }
+            Ok(exchange::Verdict::Candidate(candidate)) => candidate,
+            Err(_) => return Judged::Refused(transfer, UnavailableReason::PayloadRefused),
+        };
+        let commit_state = state.clone();
+        let commit_read = read.clone();
+        let commit_authority = authority.clone();
+        let committed = tokio::task::spawn_blocking(move || {
+            commit_state
+                .store
+                .lock()
+                .map_err(|_| refused())?
+                .commit_collaborator_governance(
+                    &commit_read,
+                    &candidate,
+                    commit_authority.as_ref(),
+                    Timestamp::now(),
+                )
+        })
+        .await
+        .map_err(|_| refused())
+        .and_then(|committed| committed);
+        match committed {
+            Ok(()) => {}
+            Err(error) if error.code() == Code::IdempotencyConflict => {
+                return Judged::Refused(transfer, UnavailableReason::GovernancePending);
+            }
+            Err(_) => return Judged::Refused(transfer, UnavailableReason::PayloadRefused),
+        }
+        #[cfg(test)]
+        shared
+            .hooks
+            .transfers_accepted
+            .fetch_add(1, Ordering::SeqCst);
+        // Everything that follows the cut follows now: the roster (and with
+        // it every session's recheck and role), then the known endpoints.
+        shared.wake.notify_one();
+        if terminal {
+            return Judged::Ended(transfer);
+        }
+        let fresh = match current_roster(&state, &local, &shared, workspace).await {
+            Ok(roster) => prepare_read(&state, &roster.own.identity, &peer, generation, &authority)
+                .await
+                .ok()
+                .map(|read| (read, roster.own.clone())),
+            Err(_) => None,
+        };
+        Judged::Committed(transfer, fresh)
+    })
+}
+
+/// A frame where this side has no read at the current cut (its own
+/// membership just ended, by its Leave or by a removal it accepted): only
+/// the session's lifetime and transport and the local authority's verdict on
+/// this side's own Actor (its binding), nothing about membership. The
+/// terminal exception of the approved shape, and nothing else uses it.
+async fn publish_control(
+    local: &Arc<LocalAuthority>,
+    workspace: WorkspaceId,
+    own: &Actor,
+    sender: &CollaboratorSender,
+    control: &SessionControl,
+    lifetime: &Arc<authority::Lifetime>,
+    frame: &[u8],
+) -> Result<()> {
+    let reserved = sender.reserve_frame(frame).await.map_err(|_| refused())?;
+    let mut reserved = Some(reserved);
+    lifetime.with_current(&mut || {
+        control.check_current().map_err(|_| refused())?;
+        local.check_current(workspace, own)?;
+        reserved
+            .take()
+            .ok_or_else(refused)?
+            .publish()
+            .map_err(|_| refused())
+    })
+}
+
+/// After a terminal went out, wait (bounded) for the peer's answer to it.
+async fn answered(transport: &mut CollaboratorSession, transfer: TransferId) -> bool {
+    tokio::time::timeout(NOTICE_WAIT, async {
+        loop {
+            match transport.recv_frame().await {
+                Ok(Some(bytes)) => match Frame::decode(&bytes) {
+                    Ok(Frame::Accepted { transfer: id, .. }) if id == transfer => return true,
+                    Ok(Frame::Unavailable {
+                        transfer: Some(id), ..
+                    }) if id == transfer => return false,
+                    _ => {}
+                },
+                _ => return false,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
 /// A held session after Ready.
 ///
 /// - **Liveness.** When this side has sent nothing for the idle time, it
@@ -1987,25 +2253,38 @@ async fn linger(transport: &mut CollaboratorSession, lifetime: &authority::Lifet
 ///   no backlog. The session ends when no complete, valid frame arrived for
 ///   the silence time; partial frames never reach this loop and so never
 ///   renew it, and the read is never paused. Nothing here walks history,
-///   exports or projects: the heartbeat was encoded at the capture.
+///   exports or projects: the heartbeat was encoded at the capture. A Have
+///   also goes out at once after Ready and after every new cut.
+/// - **Membership facts** (`exchange`). A peer Have whose cut differs makes
+///   this side send what the peer lacks and can accept from it, once per pair
+///   of cuts, and only on the session in use (never on a candidate). An
+///   incoming transfer is assembled (one at a time, within governance's
+///   bounds), judged outside every fence, persisted under them, and answered:
+///   `Accepted` only once persisted or already held, `Unavailable` otherwise.
+///   The build gate is checked before any frame after Ready is decoded.
 /// - **Governance.** Each new roster of the workspace is a new cut: this side
 ///   captured again there; the peer must still be the member the proofs
 ///   covered (Profile, generation, pin). Then the session reads at the new
-///   cut, with the peer's role there; otherwise the peer is told, once, and
-///   the session ends. If this side's own Actor or generation changed, the
-///   proofs no longer describe it and the session ends.
-/// - **Final notice.** Received, the runtime waits the longest back-off
-///   before dialing that member again; the roster then decides.
+///   cut, with the peer's role there; otherwise the peer is sent its removal
+///   as a terminal transfer, and the session ends. If this side's own Actor
+///   or generation changed, the session ends; if this side left, the peer is
+///   sent the Leave as a terminal transfer first.
+/// - **`Unavailable(authority changed)` with no transfer**: the session is
+///   over; the runtime waits the longest back-off before dialing that member
+///   again, and then the roster decides.
+#[allow(clippy::too_many_arguments)]
 async fn hold(
     ready: Ready,
     state: Weak<AppState>,
+    local: Arc<LocalAuthority>,
     shared: Arc<Shared>,
     mut stopped: tokio::sync::oneshot::Receiver<()>,
-    mut rechecks: tokio::sync::watch::Receiver<Option<Arc<Roster>>>,
+    mut rechecks: tokio::sync::watch::Receiver<Option<Update>>,
     serial: u64,
 ) -> (Key, u64, bool) {
     let key = ready.key();
     let Ready {
+        workspace,
         peer,
         generation,
         mut transport,
@@ -2022,19 +2301,180 @@ async fn hold(
     let mut read = read;
     let mut own = own;
     let mut quiet_until = Instant::now() + silence;
-    let mut beat_at = Instant::now() + idle;
+    // The first Have goes out at once: a change made while apart is then
+    // exchanged as soon as the session is Ready.
+    let mut beat_at = Instant::now();
     let mut beating: Option<Pending<Result<()>>> = None;
     let mut checking: Option<Pending<Recheck>> = None;
+    let mut outbox: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut replying: Option<Pending<Result<()>>> = None;
+    let mut peer_have: Option<(GovernanceCut, BTreeSet<FactId>)> = None;
+    let mut attempted: Option<(GovernanceCut, GovernanceCut)> = None;
+    let mut sending: Option<Pending<Result<()>>> = None;
+    let mut outbound: Option<TransferId> = None;
+    let mut inbound: Option<exchange::Inbound> = None;
+    let mut judged: Option<Pending<Judged>> = None;
+    let parties = |own: &Own| exchange::Parties {
+        own: own.identity.actor.clone(),
+        own_generation: own.identity.generation,
+        peer: peer.clone(),
+        peer_generation: generation,
+    };
     let end = loop {
+        // Send what the peer lacks, once per pair of cuts, on the session in
+        // use only.
+        if sending.is_none()
+            && outbound.is_none()
+            && let Some((peer_cut, peer_ids)) = &peer_have
+            && *peer_cut != own.cut
+            && attempted != Some((own.cut, *peer_cut))
+            && shared.is_main(&key, serial)
+        {
+            attempted = Some((own.cut, *peer_cut));
+            if own.ids.as_ref() == peer_ids {
+                // Equal fact ids, different cuts: nothing either can send.
+                if let Ok(frame) = (Frame::Unavailable {
+                    reason: UnavailableReason::NoCurrentWitness,
+                    transfer: None,
+                })
+                .encode()
+                {
+                    outbox.push_back(frame);
+                }
+            } else if let Ok(Some(material)) = exchange::outgoing(
+                own.identity.governance(),
+                &own.identity.actor,
+                own.identity.generation,
+                peer_ids,
+            ) && let Ok(payload) = exchange::normal_payload(&material)
+                && let Ok((transfer, frames)) = exchange::frames(&payload, &material, None)
+                && let Some(state) = state.upgrade()
+            {
+                outbound = Some(transfer);
+                #[cfg(test)]
+                shared.hooks.transfers_sent.fetch_add(1, Ordering::SeqCst);
+                let (read, authority, sender, control) = (
+                    read.clone(),
+                    authority.clone(),
+                    sender.clone(),
+                    control.clone(),
+                );
+                sending = Some(Box::pin(async move {
+                    tokio::time::timeout(SEND_WAIT, async {
+                        for frame in frames {
+                            publish_read(
+                                &state,
+                                &read,
+                                &authority,
+                                &sender,
+                                &control,
+                                Some(&frame),
+                            )
+                            .await?;
+                        }
+                        Ok(())
+                    })
+                    .await
+                    .map_err(|_| refused())?
+                }));
+            }
+        }
+        if replying.is_none()
+            && let Some(frame) = outbox.pop_front()
+            && let Some(state) = state.upgrade()
+        {
+            let (read, authority, sender, control) = (
+                read.clone(),
+                authority.clone(),
+                sender.clone(),
+                control.clone(),
+            );
+            replying = Some(Box::pin(async move {
+                tokio::time::timeout(
+                    idle,
+                    publish_read(&state, &read, &authority, &sender, &control, Some(&frame)),
+                )
+                .await
+                .map_err(|_| refused())?
+            }));
+        }
         tokio::select! {
             _ = &mut stopped => break End::Stopped,
             frame = tokio::time::timeout_at(quiet_until, transport.recv_frame()) => match frame {
                 Err(_) => break End::Silent,
-                Ok(Ok(Some(bytes))) => match after_ready(&bytes) {
-                    Some(Incoming::Have) => quiet_until = Instant::now() + silence,
-                    Some(Incoming::Final) => break End::Final,
-                    None => break End::Refused,
-                },
+                Ok(Ok(Some(bytes))) => {
+                    // No foreign byte is decoded in a published build.
+                    if join::require_internal_foreign_governance().is_err() {
+                        break End::Refused;
+                    }
+                    #[cfg(test)]
+                    shared.hooks.decoded.fetch_add(1, Ordering::SeqCst);
+                    let Ok(frame) = Frame::decode(&bytes) else {
+                        break End::Refused;
+                    };
+                    match frame {
+                        Frame::GovernanceHave { cut, facts } if well_formed_have(&facts) => {
+                            quiet_until = Instant::now() + silence;
+                            peer_have = Some((cut, facts.into_iter().collect()));
+                        }
+                        Frame::GovernanceHeader { transfer, .. } => {
+                            quiet_until = Instant::now() + silence;
+                            if inbound.is_some() || judged.is_some() {
+                                outbox.push_back(unavailable(UnavailableReason::GovernancePending, transfer));
+                            } else {
+                                match exchange::inbound(&frame) {
+                                    Ok(started) => inbound = Some(started),
+                                    Err(_) => outbox.push_back(unavailable(UnavailableReason::PayloadRefused, transfer)),
+                                }
+                            }
+                        }
+                        frame @ Frame::Chunk { .. } => {
+                            quiet_until = Instant::now() + silence;
+                            let Some(mut current) = inbound.take() else {
+                                break End::Refused;
+                            };
+                            match current.assembly.push(frame) {
+                                Ok(None) => inbound = Some(current),
+                                Ok(Some(payload)) => {
+                                    judged = Some(judging(
+                                        &state,
+                                        &local,
+                                        &shared,
+                                        &read,
+                                        &authority,
+                                        current,
+                                        payload,
+                                        parties(&own),
+                                        workspace,
+                                    ));
+                                }
+                                Err(_) => outbox.push_back(unavailable(UnavailableReason::PayloadRefused, current.id)),
+                            }
+                        }
+                        Frame::Accepted { transfer, .. } => {
+                            quiet_until = Instant::now() + silence;
+                            if outbound == Some(transfer) {
+                                outbound = None;
+                            }
+                        }
+                        Frame::Unavailable { reason, transfer: Some(transfer) } => {
+                            quiet_until = Instant::now() + silence;
+                            if outbound == Some(transfer) {
+                                outbound = None;
+                                // Busy is not a refusal: try again on the next Have.
+                                if reason == UnavailableReason::GovernancePending {
+                                    attempted = None;
+                                }
+                            }
+                        }
+                        Frame::Unavailable { reason: UnavailableReason::AuthorityChanged, transfer: None } => break End::Final,
+                        Frame::Unavailable { transfer: None, .. } => quiet_until = Instant::now() + silence,
+                        _ => break End::Refused,
+                    }
+                    if outbox.len() > OUTBOX {
+                        break End::Refused;
+                    }
+                }
                 Ok(_) => break End::Gone,
             },
             () = tokio::time::sleep_until(beat_at), if beating.is_none() => {
@@ -2063,36 +2503,92 @@ async fn hold(
                     shared.hooks.beats.fetch_add(1, Ordering::SeqCst);
                 }
                 // A cut that moved refuses until the recheck replaces the
-                // read; anything else is a fence that will not come back.
+                // read, and a local authority between control sessions until
+                // it is back; anything else is a fence that will not return.
                 if let Err(error) = sent
-                    && error.code() != Code::IdempotencyConflict
+                    && !passing(&error, &local)
                 {
                     break End::Fenced;
+                }
+            }
+            replied = async { replying.as_mut().expect("guarded").await }, if replying.is_some() => {
+                replying = None;
+                if let Err(error) = replied
+                    && !passing(&error, &local)
+                {
+                    break End::Fenced;
+                }
+            }
+            sent = async { sending.as_mut().expect("guarded").await }, if sending.is_some() => {
+                sending = None;
+                if sent.is_err() {
+                    // Not all of it went out: nothing to wait for; try again
+                    // at the next cut (a stale read) or not at all.
+                    outbound = None;
+                    attempted = None;
+                }
+            }
+            outcome = async { judged.as_mut().expect("guarded").await }, if judged.is_some() => {
+                judged = None;
+                match outcome {
+                    Judged::Held(transfer, kind) => outbox.push_back(accepted(kind, transfer)),
+                    Judged::Refused(transfer, reason) => outbox.push_back(unavailable(reason, transfer)),
+                    Judged::Committed(transfer, Some((fresh, fresh_own))) => {
+                        shared.set_role(&key, serial, fresh.role());
+                        read = fresh;
+                        own = fresh_own;
+                        outbox.push_back(accepted(AcceptedKind::Governance, transfer));
+                        beat_at = Instant::now();
+                    }
+                    // Persisted, but this side cannot read at the new cut: a
+                    // blip waits for the next roster; anything else ends.
+                    Judged::Committed(_, None) if local.is_live() => break End::Fenced,
+                    Judged::Committed(_, None) => {}
+                    Judged::Ended(transfer) => {
+                        let _ = publish_control(
+                            &local,
+                            workspace,
+                            &own.identity.actor,
+                            &sender,
+                            &control,
+                            &lifetime,
+                            &accepted(AcceptedKind::Terminal, transfer),
+                        )
+                        .await;
+                        break End::Terminal;
+                    }
                 }
             }
             changed = rechecks.changed(), if checking.is_none() => {
                 if changed.is_err() {
                     break End::Stopped;
                 }
-                let Some(roster) = rechecks.borrow_and_update().clone() else {
-                    continue;
-                };
-                if (roster.own.identity.actor.clone(), roster.own.identity.generation) != original {
-                    break End::Fenced;
+                let update = rechecks.borrow_and_update().clone();
+                match update {
+                    None => {}
+                    Some(Update::Leaving(leaving)) => break End::Leaving(leaving),
+                    Some(Update::Roster(roster)) => {
+                        if (roster.own.identity.actor.clone(), roster.own.identity.generation) != original {
+                            break End::Fenced;
+                        }
+                        checking = Some(Box::pin(recheck(
+                            state.clone(),
+                            roster,
+                            peer.clone(),
+                            generation,
+                            authority.clone(),
+                        )));
+                    }
                 }
-                checking = Some(Box::pin(recheck(
-                    state.clone(),
-                    roster,
-                    peer.clone(),
-                    generation,
-                    authority.clone(),
-                )));
             }
             outcome = async { checking.as_mut().expect("guarded").await }, if checking.is_some() => {
                 checking = None;
                 match outcome {
                     Recheck::Keep(fresh, fresh_own) => {
                         shared.set_role(&key, serial, fresh.role());
+                        if fresh_own.cut != own.cut {
+                            beat_at = Instant::now();
+                        }
                         read = fresh;
                         own = fresh_own;
                     }
@@ -2105,19 +2601,85 @@ async fn hold(
     };
     drop(beating);
     drop(checking);
+    drop(replying);
+    drop(sending);
+    drop(judged);
     let told = matches!(end, End::Final);
     match end {
         End::Removed(fresh_own) => {
             // Captured again at the new cut, the placed local reader is still
-            // current there and the session is still the original one: the
-            // notice goes out under exactly those two fences, once.
-            let notice = Frame::Unavailable {
-                reason: UnavailableReason::AuthorityChanged,
-                transfer: None,
-            }
-            .encode();
-            let sent = match (state.upgrade(), notice) {
-                (Some(state), Ok(notice)) => publish_identity(
+            // current there and the session is still the original one. The
+            // peer is sent its removal as a terminal transfer, under exactly
+            // those two fences, and the session ends after its answer. A
+            // peer that left needs nothing; a removal this side did not make
+            // goes as the bare notice.
+            let governance = fresh_own.identity.governance();
+            let removal = exchange::loss(
+                governance,
+                TerminalMode::RecipientRemoved,
+                &fresh_own.identity.actor,
+                peer.profile,
+                generation,
+            )
+            .ok()
+            .flatten();
+            let left = exchange::loss(
+                governance,
+                TerminalMode::SenderLeaves,
+                &peer,
+                peer.profile,
+                generation,
+            )
+            .ok()
+            .flatten()
+            .is_some();
+            let mut sent = false;
+            if let (Some(loss), Some(state)) = (removal, state.upgrade())
+                && let Ok((transfer, frames)) = exchange::terminal_frames(
+                    governance,
+                    TerminalMode::RecipientRemoved,
+                    peer.profile,
+                    generation,
+                    loss,
+                )
+            {
+                let mut published = true;
+                for frame in &frames {
+                    if publish_identity(
+                        &state,
+                        &fresh_own.identity,
+                        &sender,
+                        &control,
+                        &lifetime,
+                        frame,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        published = false;
+                        break;
+                    }
+                }
+                if published {
+                    sent = true;
+                    let _answered = answered(&mut transport, transfer).await;
+                    #[cfg(test)]
+                    if _answered {
+                        shared
+                            .hooks
+                            .terminals_accepted
+                            .fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            } else if !left
+                && let Some(state) = state.upgrade()
+                && let Ok(notice) = (Frame::Unavailable {
+                    reason: UnavailableReason::AuthorityChanged,
+                    transfer: None,
+                })
+                .encode()
+            {
+                sent = publish_identity(
                     &state,
                     &fresh_own.identity,
                     &sender,
@@ -2126,20 +2688,62 @@ async fn hold(
                     &notice,
                 )
                 .await
-                .is_ok(),
-                _ => false,
-            };
+                .is_ok();
+            }
             #[cfg(test)]
             if sent {
                 shared.hooks.notices.fetch_add(1, Ordering::SeqCst);
             }
-            if sent {
+            if sent || left {
                 linger(&mut transport, &lifetime).await;
             } else {
                 lifetime.cancel();
                 transport.cancel();
             }
         }
+        End::Leaving(leaving) => {
+            // This side's own Leave: the peer is sent it as a terminal
+            // transfer, under the session and the local authority's verdict
+            // on this side's binding, then the session ends.
+            if let Ok((transfer, frames)) = exchange::terminal_frames(
+                &leaving.governance,
+                TerminalMode::SenderLeaves,
+                original.0.profile,
+                original.1,
+                leaving.loss,
+            ) {
+                let mut published = true;
+                for frame in &frames {
+                    if publish_control(
+                        &local,
+                        workspace,
+                        &original.0,
+                        &sender,
+                        &control,
+                        &lifetime,
+                        frame,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        published = false;
+                        break;
+                    }
+                }
+                if published {
+                    let _answered = answered(&mut transport, transfer).await;
+                    #[cfg(test)]
+                    if _answered {
+                        shared
+                            .hooks
+                            .terminals_accepted
+                            .fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
+            linger(&mut transport, &lifetime).await;
+        }
+        End::Terminal => linger(&mut transport, &lifetime).await,
         End::Final => {
             #[cfg(test)]
             shared.hooks.finals.fetch_add(1, Ordering::SeqCst);
@@ -2159,6 +2763,27 @@ async fn hold(
     let drained = lifetime.clone();
     let _ = tokio::task::spawn_blocking(move || drained.drain()).await;
     (key, serial, told)
+}
+
+/// Whether a fence's refusal may pass: the cut moved (the next roster
+/// replaces the read), or the local authority is between control sessions.
+fn passing(error: &Error, local: &LocalAuthority) -> bool {
+    error.code() == Code::IdempotencyConflict || !local.is_live()
+}
+
+fn unavailable(reason: UnavailableReason, transfer: TransferId) -> Vec<u8> {
+    Frame::Unavailable {
+        reason,
+        transfer: Some(transfer),
+    }
+    .encode()
+    .unwrap_or_default()
+}
+
+fn accepted(kind: AcceptedKind, transfer: TransferId) -> Vec<u8> {
+    Frame::Accepted { kind, transfer }
+        .encode()
+        .unwrap_or_default()
 }
 
 /// One outgoing attempt, after its wait. The runtime owns the lifetime and
@@ -2235,6 +2860,13 @@ pub(in crate::daemon) struct Hooks {
     /// received.
     pub(in crate::daemon) most_signing: std::sync::atomic::AtomicUsize,
     pub(in crate::daemon) finals: std::sync::atomic::AtomicUsize,
+    /// Frames decoded after Ready; transfers sent, accepted (persisted),
+    /// refused; terminals this side sent that the peer accepted.
+    pub(in crate::daemon) decoded: std::sync::atomic::AtomicUsize,
+    pub(in crate::daemon) transfers_sent: std::sync::atomic::AtomicUsize,
+    pub(in crate::daemon) transfers_accepted: std::sync::atomic::AtomicUsize,
+    pub(in crate::daemon) transfers_refused: std::sync::atomic::AtomicUsize,
+    pub(in crate::daemon) terminals_accepted: std::sync::atomic::AtomicUsize,
     /// The longest back-off, shortened.
     pub(in crate::daemon) longest_backoff: Mutex<Option<Duration>>,
     /// The longest single Store turn a scan took, and the turns it took.
