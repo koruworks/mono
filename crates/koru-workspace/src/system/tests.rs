@@ -19,6 +19,9 @@ pub(crate) struct FakeStore {
     /// The publication basis the real opener configures a joined session
     /// under when the Store states one; `None` joins unconfigured.
     basis: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
+    /// Join sessions held, as the real opener does for a member whose
+    /// statement says it may not write.
+    read_only: bool,
 }
 
 impl FakeStore {
@@ -35,6 +38,7 @@ impl FakeStore {
             join_threads: Mutex::new(Vec::new()),
             created: DocumentId::new(),
             basis: None,
+            read_only: false,
         }
     }
 
@@ -110,6 +114,9 @@ impl SystemStore for FakeStore {
             store::StoreSession::for_system_test(self.workspace, explore::store_document(id));
         if let Some(basis) = &self.basis {
             session.configure_shared(Some(basis), true);
+        }
+        if self.read_only {
+            session.set_read_only();
         }
         self.links.lock().expect("links").insert(id, link);
         Ok((session, snapshot))
@@ -769,4 +776,39 @@ fn an_open_adopted_by_reconcile_is_still_reported_by_tick() {
         !session.tick(),
         "and it is reported once, not on every turn after"
     );
+}
+
+/// **A member who reads only opens the system document.** The opener holds a
+/// Viewer's joined sessions; the background open used to publish each one
+/// anyway, the held session refused at the source, and the whole open failed,
+/// so a Viewer never saw the workspace's lists. It opens, reads, publishes
+/// nothing, and absorbs no duplicate.
+#[test]
+fn a_member_who_reads_only_opens_the_system_document_without_publishing() {
+    let canonical = DocumentId::new();
+    let duplicate = DocumentId::new();
+    let mut store = FakeStore::new([
+        (canonical, doc_with("first")),
+        (duplicate, doc_with("second")),
+    ]);
+    store.read_only = true;
+    let prepared = prepare(
+        &store,
+        ReconcileRequest {
+            ids: vec![canonical, duplicate],
+            skip: None,
+            create: false,
+        },
+        None,
+    )
+    .expect("a held system document opens");
+    let active = prepared.active.as_ref().expect("the canonical is open");
+    assert!(active.session.is_held());
+    assert!(
+        !prepared.losers_absorbed,
+        "a held canonical absorbed a duplicate"
+    );
+    for id in [canonical, duplicate] {
+        assert!(store.link(id).sent().is_empty(), "a held session published");
+    }
 }
