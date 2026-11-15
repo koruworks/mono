@@ -1075,6 +1075,30 @@ async fn join_two_native_stores_with_history(include_history: bool) {
             )
             .unwrap()
             .0;
+        // Real content, so the transferred version carries a non-empty
+        // snapshot, version vector and frontier rather than an empty doc.
+        let empty = store
+            .local_client()
+            .snapshot(af.workspace, document)
+            .unwrap();
+        let mut content = koru_core::schema::WorkspaceDoc::from_snapshot(&empty).unwrap();
+        let before = content.doc().oplog_vv();
+        content
+            .insert(
+                koru_core::schema::Parent::Root,
+                koru_core::node::Node::paragraph("retained history").unwrap(),
+            )
+            .unwrap();
+        store
+            .apply_update(
+                af.workspace,
+                document,
+                content.export_updates_since(&before).unwrap(),
+                at(),
+                koru_store_core::ports::UpdateOrigin::Store,
+            )
+            .unwrap();
+        store.flush(af.workspace, document, at()).unwrap();
         let first = store
             .capture_history(
                 af.workspace,
@@ -1104,6 +1128,7 @@ async fn join_two_native_stores_with_history(include_history: bool) {
             "same-frontier markers retain one immutable row"
         );
         let version = store.history_version(af.workspace, first.id).unwrap();
+        assert!(version.frontiers.len() > 1 && !version.snapshot.is_empty());
         store
             .trash_document_entry(
                 af.workspace,
@@ -1112,7 +1137,21 @@ async fn join_two_native_stores_with_history(include_history: bool) {
                 Some("test actor"),
             )
             .unwrap();
-        Some((document, first, second, version))
+        // A live neighbour, so the seal can also be shown refusing a live
+        // resource trashed after activation.
+        let live = store
+            .local_client()
+            .create_document(
+                af.workspace,
+                "Live Neighbour",
+                koru_core::explore::KIND_DOCUMENT,
+                None,
+                None,
+                at(),
+            )
+            .unwrap()
+            .0;
+        Some((document, first, second, version, live))
     } else {
         None
     };
@@ -1209,7 +1248,7 @@ async fn join_two_native_stores_with_history(include_history: bool) {
         matches!(status.state, WorkspaceJoinState::Complete { workspace } if workspace == af.workspace)
     );
     let authority = bf.state.collaboration_authority().unwrap();
-    if let Some((document, first, second, version)) = &history {
+    if let Some((document, first, second, version, live)) = &history {
         use koru_store_core::ports::WorkspaceRepo;
         use koru_store_core::service::Backend;
         let backend = SqliteBackend::new(root_b.path());
@@ -1261,14 +1300,14 @@ async fn join_two_native_stores_with_history(include_history: bool) {
         assert_eq!(target_entry.trashed_at, Some(Timestamp::from_millis(34567)));
         assert_eq!(target_entry.trashed_by, source_entry.trashed_by);
         let authority_a = af.state.collaboration_authority().unwrap();
-        let cut = repo
+        let recaptured = repo
             .capture_bootstrap_cut(
                 &af.receipt(),
                 authority_a.as_ref(),
                 &crate::daemon::shared_blobs::KoruReferences,
             )
             .unwrap();
-        assert!(cut.index.index().entries.iter().any(|entry| matches!(entry.identity, koru_store_core::bootstrap::Identity::Current { document: id } if id == *document)));
+        assert!(recaptured.index.index().entries.iter().any(|entry| matches!(entry.identity, koru_store_core::bootstrap::Identity::Current { document: id } if id == *document)));
         let index = koru_store_core::bootstrap::Index::decode(
             &std::fs::read(
                 backend
@@ -1278,6 +1317,31 @@ async fn join_two_native_stores_with_history(include_history: bool) {
             .unwrap(),
         )
         .unwrap();
+        // B's own capture re-derives exactly A's history entries: same ids,
+        // same semantic versions, same marker metadata digests.
+        let history_of = |index: &koru_store_core::bootstrap::Index| {
+            index
+                .entries
+                .iter()
+                .filter(|entry| {
+                    matches!(
+                        entry.identity,
+                        koru_store_core::bootstrap::Identity::HistoryVersion { .. }
+                            | koru_store_core::bootstrap::Identity::HistoryMarker { .. }
+                    )
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            history_of(index.index()).len(),
+            3,
+            "one version, two markers"
+        );
+        assert_eq!(
+            history_of(recaptured.index.index()),
+            history_of(index.index())
+        );
         let mut job = bf
             .state
             .store
@@ -1287,8 +1351,8 @@ async fn join_two_native_stores_with_history(include_history: bool) {
             .unwrap()
             .unwrap();
         let koru_store_core::adoption::Phase::Complete {
-            allocation,
-            receipt,
+            allocation: nonce,
+            receipt: receipt_digest,
             cut,
             ..
         } = job.phase
@@ -1296,8 +1360,8 @@ async fn join_two_native_stores_with_history(include_history: bool) {
             panic!("published job");
         };
         job.phase = koru_store_core::adoption::Phase::Promoted {
-            allocation,
-            receipt,
+            allocation: nonce,
+            receipt: receipt_digest,
             cut,
         };
         let allocation = koru_store_core::adoption::AllocationReceipt::for_job(&job).unwrap();
@@ -1338,8 +1402,159 @@ async fn join_two_native_stores_with_history(include_history: bool) {
             .unwrap();
         extra.commit();
         let snapshot = extra.export(loro::ExportMode::Snapshot).unwrap();
-        connection.execute("INSERT INTO document_versions(id,document_id,snapshot,version_vector,frontiers,checksum,captured_at) VALUES(?1,?2,?3,?4,?5,?6,99999)", rusqlite::params![koru_store_core::ids::DocumentVersionId::new().to_storage(),document.to_storage(),snapshot,extra.oplog_vv().encode(),extra.oplog_frontiers().encode(),koru_store_core::lifecycle::checksum(&snapshot)]).unwrap();
+        let unindexed = koru_store_core::ids::DocumentVersionId::new();
+        connection.execute("INSERT INTO document_versions(id,document_id,snapshot,version_vector,frontiers,checksum,captured_at) VALUES(?1,?2,?3,?4,?5,?6,99999)", rusqlite::params![unindexed.to_storage(),document.to_storage(),snapshot,extra.oplog_vv().encode(),extra.oplog_frontiers().encode(),koru_store_core::lifecycle::checksum(&snapshot)]).unwrap();
         assert_eq!(seal().err().unwrap().code(), Code::CorruptState);
+        connection
+            .execute(
+                "DELETE FROM document_versions WHERE id=?1",
+                [unindexed.to_storage()],
+            )
+            .unwrap();
+        seal().unwrap();
+
+        // A version the index DOES list but no marker names. The SQL set check
+        // alone would accept it; the seal must still refuse it as extra.
+        use koru_store_core::bootstrap::{Entry, Identity, VerifiedIndex};
+        let empty = loro::LoroDoc::new();
+        let empty_snapshot = empty.export(loro::ExportMode::Snapshot).unwrap();
+        let unreferenced = koru_store_core::ids::DocumentVersionId::new();
+        connection.execute("INSERT INTO document_versions(id,document_id,snapshot,version_vector,frontiers,checksum,captured_at) VALUES(?1,?2,?3,?4,?5,?6,99998)", rusqlite::params![unreferenced.to_storage(),document.to_storage(),empty_snapshot,empty.oplog_vv().encode(),empty.oplog_frontiers().encode(),koru_store_core::lifecycle::checksum(&empty_snapshot)]).unwrap();
+        let owner = index
+            .index()
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.identity
+                    == Identity::Current {
+                        document: *document,
+                    }
+            })
+            .unwrap()
+            .clone();
+        let with = |base: &VerifiedIndex, entry: Entry| {
+            let mut changed = base.index().clone();
+            changed.entries.push(entry);
+            changed.entries.sort_by(|a, b| a.identity.cmp(&b.identity));
+            changed.verify().unwrap()
+        };
+        let listed = with(
+            &index,
+            Entry {
+                identity: Identity::HistoryVersion {
+                    document: *document,
+                    version: unreferenced,
+                },
+                descriptor: owner.descriptor.clone(),
+                application_kind: owner.application_kind.clone(),
+                position: koru_store_core::bootstrap::semantic_position(
+                    &koru_store_core::shared_blobs::SemanticVersion::of(&empty.oplog_vv()),
+                )
+                .unwrap(),
+            },
+        );
+        let seal_at = |at: &VerifiedIndex| {
+            let mut job = job.clone();
+            job.phase = koru_store_core::adoption::Phase::Promoted {
+                allocation: nonce,
+                receipt: receipt_digest,
+                cut: at.digest(),
+            };
+            // A Promoted job's own name acknowledgement names its cut.
+            job.member_name.as_mut().unwrap().acknowledged_cut = Some(at.digest());
+            let allocation = koru_store_core::adoption::AllocationReceipt::for_job(&job).unwrap();
+            koru_store_core::bootstrap::verify_installation(
+                &allocation,
+                &repo,
+                &job,
+                at,
+                &receipt,
+                authority.as_ref(),
+                &crate::daemon::shared_blobs::KoruReferences,
+                &objects,
+            )
+        };
+        // The repository's set check refuses first (CorruptState); the core
+        // seal's own reference rule would refuse it too (InvalidRequest).
+        assert_eq!(seal_at(&listed).err().unwrap().code(), Code::CorruptState);
+        // Control: once a marker names that version, the same version is
+        // accepted, so the refusal above was the reference rule and nothing else.
+        let named = koru_store_core::ids::HistoryEntryId::new();
+        connection.execute("INSERT INTO document_history(id,document_id,version_id,reason,recorded_at,pinned) VALUES(?1,?2,?3,'manual',99998,0)", rusqlite::params![named.to_storage(),document.to_storage(),unreferenced.to_storage()]).unwrap();
+        let named_entry = repo
+            .capture_bootstrap_cut(
+                &af.receipt(),
+                authority_a.as_ref(),
+                &crate::daemon::shared_blobs::KoruReferences,
+            )
+            .unwrap()
+            .index
+            .index()
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.identity
+                    == Identity::HistoryMarker {
+                        document: *document,
+                        entry: named,
+                    }
+            })
+            .unwrap()
+            .clone();
+        seal_at(&with(&listed, named_entry)).unwrap();
+        connection
+            .execute(
+                "DELETE FROM document_history WHERE id=?1",
+                [named.to_storage()],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "DELETE FROM document_versions WHERE id=?1",
+                [unreferenced.to_storage()],
+            )
+            .unwrap();
+        seal().unwrap();
+
+        // Trash is Manifest state at the indexed cut. Resurrecting the trashed
+        // document, or trashing the live one, after activation is refused.
+        let manifest_snapshot = repo
+            .capture_activation_document(manifest_id)
+            .unwrap()
+            .decode()
+            .unwrap()
+            .1
+            .export(loro::ExportMode::Snapshot)
+            .unwrap();
+        for (resource, trash) in [(*document, false), (*live, true)] {
+            let mut edited = koru_store_core::Manifest::from_snapshot(&manifest_snapshot).unwrap();
+            edited
+                .accept_sharing(receipt.genesis.body.governance, receipt.genesis_id)
+                .unwrap();
+            assert_eq!(edited.is_trashed(resource), !trash);
+            let before = edited.version();
+            if trash {
+                edited
+                    .trash_document(resource, Timestamp::from_millis(45678), None)
+                    .unwrap();
+            } else {
+                edited.restore_document(resource).unwrap();
+            }
+            let update = edited.export_updates_since(&before).unwrap();
+            connection.execute("INSERT INTO loro_updates(document_id,seq,update_bytes,received_at) VALUES(?1,(SELECT MAX(seq)+1 FROM loro_updates WHERE document_id=?1),?2,1)", rusqlite::params![manifest_id.to_storage(), update]).unwrap();
+            assert_eq!(
+                seal().err().unwrap().code(),
+                Code::VersionUnavailable,
+                "a Manifest moved off its indexed cut (trash {trash}) is refused"
+            );
+            connection
+                .execute(
+                    "DELETE FROM loro_updates WHERE document_id=?1 AND seq=(SELECT MAX(seq) FROM loro_updates WHERE document_id=?1)",
+                    [manifest_id.to_storage()],
+                )
+                .unwrap();
+            seal().unwrap();
+        }
     }
     let mut store = bf.state.store.lock().unwrap();
     let projection = store
