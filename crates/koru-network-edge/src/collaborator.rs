@@ -522,13 +522,18 @@ impl CollaboratorSession {
     /// publishes synchronously: queue publication is the linearization point.
     /// Published frames cannot be retracted; each later frame needs a new check.
     pub async fn reserve_frame(&self, body: &[u8]) -> Result<FramePublication, CollaboratorError> {
-        let framed = encode_frame(body)?;
-        let publication = self.sender()?.reserve_publication().await?;
-        Ok(FramePublication {
-            slot: self.send.clone(),
-            publication,
-            framed,
-        })
+        self.frame_sender().reserve_frame(body).await
+    }
+
+    /// A handle that reserves frames on this session, for a session read and
+    /// written at once (one task waits in [`Self::recv_frame`], which needs
+    /// the session itself, while another sends). It holds no sender of its
+    /// own: once the session is finished, cancelled or dropped, it reserves
+    /// nothing.
+    pub fn frame_sender(&self) -> CollaboratorSender {
+        CollaboratorSender {
+            send: self.send.clone(),
+        }
     }
 
     /// Tell the transport owner the Store has authenticated the other side
@@ -604,6 +609,32 @@ impl CollaboratorSession {
         // on another task); dropping it is what wakes the pump to see the
         // cancellation rather than wait for a frame that never comes.
         *self.send.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    }
+}
+
+/// Reserves frames on one session while its reading half is elsewhere
+/// ([`CollaboratorSession::frame_sender`]).
+#[derive(Clone)]
+pub struct CollaboratorSender {
+    send: Arc<Mutex<Option<ByteSender>>>,
+}
+
+impl CollaboratorSender {
+    /// [`CollaboratorSession::reserve_frame`], on the session this came from.
+    pub async fn reserve_frame(&self, body: &[u8]) -> Result<FramePublication, CollaboratorError> {
+        let framed = encode_frame(body)?;
+        let sender = self
+            .send
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+            .ok_or(CollaboratorError::Closed)?;
+        let publication = sender.reserve_publication().await?;
+        Ok(FramePublication {
+            slot: self.send.clone(),
+            publication,
+            framed,
+        })
     }
 }
 

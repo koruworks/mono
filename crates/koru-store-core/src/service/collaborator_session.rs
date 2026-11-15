@@ -6,6 +6,7 @@ use crate::collaboration::{
     Actor, Authority, FactId, Generation, Governance, Role, check_actor_reference,
 };
 use crate::profile_units::binding::BindingReference;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Captured before handshake bytes are derived. Reference signatures and the
@@ -18,6 +19,11 @@ pub struct CollaboratorIdentity {
     pub generation: Generation,
     manifest: LocalReadPublication,
     governance: Governance,
+    /// Every other active member of this cut, derived from one projection
+    /// the first time anyone asks and reused afterwards: the cut is fixed, so
+    /// a second projection could only repeat the first. Projected by the
+    /// first caller, which is never inside the Store mutex in the host.
+    members: std::sync::OnceLock<BTreeMap<crate::ProfileId, CollaboratorMember>>,
 }
 
 /// One other member as the captured governance cut states it: the generation
@@ -41,30 +47,82 @@ impl CollaboratorIdentity {
         profile: crate::ProfileId,
         authority: &dyn Authority,
     ) -> Result<CollaboratorMember> {
-        let refused = || Error::bare(Code::Forbidden);
-        if profile == self.actor.profile || !self.governance.is_pinned() {
-            return Err(refused());
+        if profile == self.actor.profile {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        self.members(authority)?
+            .get(&profile)
+            .cloned()
+            .ok_or_else(|| Error::bare(Code::Forbidden))
+    }
+
+    /// Every other active member of exactly this captured cut, each pinned
+    /// to a reference the cut's own map holds; never the local Actor's own
+    /// Profile. A member whose pin or reference is missing or does not match
+    /// is left out. Projected once per identity (see the field); format 3
+    /// only, and format 3 verifies from the unit alone, so `authority` cannot
+    /// change the answer.
+    pub fn members(
+        &self,
+        authority: &dyn Authority,
+    ) -> Result<&BTreeMap<crate::ProfileId, CollaboratorMember>> {
+        if let Some(members) = self.members.get() {
+            return Ok(members);
+        }
+        if !self.governance.is_pinned() {
+            return Err(Error::bare(Code::Forbidden));
         }
         let projection = self.governance.project(authority)?;
-        let (generation, _, role) = projection.members.get(&profile).ok_or_else(refused)?;
-        let role = role.ok_or_else(refused)?;
-        let pin = projection.pin(profile).ok_or_else(refused)?;
-        let reference = self
-            .governance
-            .references()?
-            .remove(&pin)
-            .ok_or_else(refused)?;
-        let actor = Actor {
-            profile,
-            device: reference.actor().device,
-            binding: pin,
-        };
-        check_actor_reference(&reference, &actor).map_err(|_| refused())?;
-        Ok(CollaboratorMember {
-            generation: *generation,
-            role,
-            reference,
-        })
+        let mut references = self.governance.references()?;
+        let mut members = BTreeMap::new();
+        for (profile, (generation, _, role)) in &projection.members {
+            let (Some(role), Some(pin)) = (role, projection.pin(*profile)) else {
+                continue;
+            };
+            if *profile == self.actor.profile {
+                continue;
+            }
+            let Some(reference) = references.remove(&pin) else {
+                continue;
+            };
+            let actor = Actor {
+                profile: *profile,
+                device: reference.actor().device,
+                binding: pin,
+            };
+            if check_actor_reference(&reference, &actor).is_err() {
+                continue;
+            }
+            members.insert(
+                *profile,
+                CollaboratorMember {
+                    generation: *generation,
+                    role: *role,
+                    reference,
+                },
+            );
+        }
+        // A racing first caller may have set it; both computed the same cut.
+        let _ = self.members.set(members);
+        self.members
+            .get()
+            .ok_or_else(|| Error::bare(Code::Internal))
+    }
+
+    /// The governance position this identity was captured at.
+    pub fn version(&self) -> loro::VersionVector {
+        self.governance.version()
+    }
+
+    /// What this cut's `GovernanceHave` names: the cut over its full signed
+    /// material and the id of every fact it holds, in order. For the caller
+    /// to compute once per capture, off the Store mutex; it grants nothing,
+    /// and it reaches the network only through the read fence.
+    pub fn have(&self) -> Result<(crate::collaborator_live::GovernanceCut, Vec<FactId>)> {
+        Ok((
+            crate::collaborator_live::GovernanceCut::of_governance(&self.governance)?,
+            self.governance.facts()?.into_keys().collect(),
+        ))
     }
 }
 
@@ -119,7 +177,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             generation: admitted.generation,
             manifest,
             governance,
+            members: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The governance position the placed local member is admitted at now,
+    /// to tell whether an identity captured earlier is still current. Reads
+    /// the stored position; it projects only when that position moved since
+    /// the last local admission, as every local read does. Refuses when the
+    /// local member is not a current member of a shared workspace.
+    pub fn collaborator_version(&mut self, workspace: WorkspaceId) -> Result<loro::VersionVector> {
+        let mut local = self.local_client();
+        Ok(local
+            .ensure_member_open(workspace, shared_local::Access::Read)?
+            .ok_or_else(|| Error::bare(Code::Forbidden))?
+            .governance_version)
     }
 
     /// `actor` must be exactly the member the captured cut pins: its Profile
@@ -139,7 +211,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if member.generation != generation {
             return Err(Error::bare(Code::Forbidden));
         }
-        // Validation cannot fresh-admit an obsolete captured cut.
+        // Validation cannot fresh-admit an obsolete captured cut. Unrelated
+        // catalog writes since the capture only refresh the original basis.
+        self.refresh_local_read_publication(&identity.manifest)?;
         self.publish_local_read_frame(&identity.manifest, &mut || Ok(()))?;
         Ok(CollaboratorRead {
             identity,
@@ -158,6 +232,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         authority: &dyn Authority,
         publish: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
+        // Worker-only refresh of the original basis, never fresh admission:
+        // unrelated catalog writes need not end a long-lived session.
+        self.refresh_local_read_publication(&read.identity.manifest)?;
         authority.with_current(read.identity.workspace, &read.actor, &mut || {
             self.publish_local_read_frame(&read.identity.manifest, &mut || {
                 authority.check_current(read.identity.workspace, &read.actor)?;
@@ -174,6 +251,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         identity: &CollaboratorIdentity,
         publish: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
+        self.refresh_local_read_publication(&identity.manifest)?;
         self.publish_local_read_frame(&identity.manifest, publish)
+    }
+
+    /// Whether an identity captured earlier can still publish: its original
+    /// local read basis refreshed over unrelated catalog writes. Refuses when
+    /// that basis is retired (the workspace's placement or incarnation
+    /// changed, or the local member was replaced): capture again.
+    pub fn refresh_collaborator_identity(&mut self, identity: &CollaboratorIdentity) -> Result<()> {
+        self.refresh_local_read_publication(&identity.manifest)
     }
 }
