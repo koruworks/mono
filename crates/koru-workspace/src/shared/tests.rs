@@ -295,17 +295,18 @@ fn a_handshake_hold_before_any_socket_send_refreshes_standing_once() {
         assert!(socket.sent().is_empty());
         assert!(window.doc_sessions[&id].stopped().is_none());
         assert!(
-            window.standings[&workspace].refreshing,
+            window.standings[&workspace].notice.is_some(),
             "the handshake result never reached the workspace observer"
         );
-        window.standings.get_mut(&workspace).unwrap().refreshing = false;
+        window.standings.get_mut(&workspace).unwrap().notice = None;
         window.reconcile_publications();
         window.notice_stopped_rooms();
         assert!(
-            !window.standings[&workspace].refreshing,
+            window.standings[&workspace].notice.is_none(),
             "capture bookkeeping repeated the standing hint"
         );
-        window.standings.get_mut(&workspace).unwrap().refreshing = true;
+        // The probe installed above counts as asked after this notice.
+        window.standings.get_mut(&workspace).unwrap().notice = Some(0);
         send.send(Ok(reply)).unwrap();
         window.tick_standing(workspace);
         assert!(matches!(
@@ -868,15 +869,53 @@ fn unconfirmed_standing_keeps_its_own_timer_and_edit_attempts_can_schedule_one()
 
 // ------------------------------- a standing changed while a document is open
 
+type ProbeReply = Result<LocalPendingProbeReply, Error>;
+
+/// The Store's side of the standing probe, in memory. Each question the
+/// window starts (on the probe's real thread) waits here until the test
+/// answers it, so a question can be open across any number of turns.
+#[derive(Clone, Default)]
+struct Questions(
+    std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<mpsc::Sender<ProbeReply>>>>,
+);
+
+impl Questions {
+    fn prober(&self) -> Prober {
+        let waiting = self.0.clone();
+        std::sync::Arc::new(move |_, _, _| {
+            let (send, answer) = mpsc::channel();
+            waiting.lock().unwrap().push_back(send);
+            answer
+                .recv()
+                .unwrap_or_else(|_| Err(Error::new(Code::Internal, "the test ended")))
+        })
+    }
+
+    /// Answer the oldest question the window asked, once it has asked one.
+    fn answer(&self, reply: ProbeReply) {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(question) = self.0.lock().unwrap().pop_front() {
+                question.send(reply).unwrap();
+                return;
+            }
+            assert!(Instant::now() < until, "the window never asked the Store");
+            std::thread::yield_now();
+        }
+    }
+}
+
 /// One document of a shared workspace open as the active tab, opened the way
 /// `open_document_in` opens it under `stated`: a clean replica of its
 /// workspace, held and refusing edits at the source when the member may not
-/// write. Its room is a fake link; nothing here reaches HTTP or a disk.
+/// write. Its room is a fake link and its Store questions are [`Questions`];
+/// nothing here reaches HTTP or a disk.
 struct OpenTab {
     window: Workspace,
     workspace: WorkspaceId,
     id: koru_core::DocumentId,
     link: std::sync::Arc<store::link::fake::FakeLink>,
+    questions: Questions,
 }
 
 fn open_under(workspace: WorkspaceId, stated: &SharedStanding) -> OpenTab {
@@ -887,6 +926,8 @@ fn open_under(workspace: WorkspaceId, stated: &SharedStanding) -> OpenTab {
     let client = session.client().clone();
     let mut window = Workspace::new(WorkspaceDoc::create(home, "open page").unwrap());
     window.current = Some(home);
+    let questions = Questions::default();
+    window.probe_for_tests = Some(questions.prober());
     window.record_standing(
         workspace,
         Some(Shared {
@@ -911,6 +952,7 @@ fn open_under(workspace: WorkspaceId, stated: &SharedStanding) -> OpenTab {
         workspace,
         id,
         link,
+        questions,
     }
 }
 
@@ -958,22 +1000,43 @@ impl OpenTab {
         self.window.tick();
     }
 
-    /// The window asks the Store again at once, and `reply` is its answer.
-    /// What `start_probe` does, with the reply supplied here instead of over
-    /// HTTP; then the turn that collects it.
-    fn answer_the_question(&mut self, reply: Result<LocalPendingProbeReply, Error>) {
+    /// The window asks the Store again, and `reply` is its answer. A probe
+    /// the window already started is answered through [`Questions`]; one it
+    /// has only scheduled is started here as `start_probe` would (its
+    /// numbering included), with the reply supplied instead of a thread.
+    /// Then the turns that collect it.
+    fn answer_the_question(&mut self, reply: ProbeReply) {
         self.window.notice_stopped_rooms();
+        if self.window.standings[&self.workspace].probe.is_some() {
+            self.answer_started(reply);
+            return;
+        }
         let standing = self.window.standings.get_mut(&self.workspace).unwrap();
         assert!(
-            standing.probe.is_none() && standing.next_probe.is_some_and(|at| at <= Instant::now()),
+            standing.next_probe.is_some(),
             "the window did not ask the Store again"
         );
-        standing.next_probe = None;
-        standing.last_probe = Some(Instant::now());
         let (send, answer) = mpsc::channel();
-        standing.probe = Some(answer);
+        standing.begin_probe(answer);
         send.send(reply).unwrap();
         self.window.tick();
+    }
+
+    /// Answer the probe the window started itself, and turn until the
+    /// window has collected that answer.
+    fn answer_started(&mut self, reply: ProbeReply) {
+        let number = self.window.standings[&self.workspace].probe_number;
+        self.questions.answer(reply);
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.window.tick();
+            let standing = &self.window.standings[&self.workspace];
+            if standing.probe.is_none() || standing.probe_number != number {
+                return;
+            }
+            assert!(Instant::now() < until, "the answer was never collected");
+            std::thread::yield_now();
+        }
     }
 
     fn shows(&self, text: &str) -> bool {
@@ -1278,17 +1341,21 @@ impl OpenTab {
         }
     }
 
-    /// The Store's answer is on its way: the probe the next turn would start
-    /// is stood in for by one that has not answered, so the turns that pass
-    /// meanwhile run with the question open and start no HTTP.
-    fn question_outstanding(&mut self) -> mpsc::Sender<Result<LocalPendingProbeReply, Error>> {
+    /// A question in flight from now, started as `start_probe` starts one
+    /// (numbered, so whether it was asked after a notice is what it says),
+    /// whose answer the test sends.
+    fn question_outstanding(&mut self) -> mpsc::Sender<ProbeReply> {
         let (send, answer) = mpsc::channel();
         self.window
             .standings
             .get_mut(&self.workspace)
             .unwrap()
-            .probe = Some(answer);
+            .begin_probe(answer);
         send
+    }
+
+    fn asked_so_far(&self) -> u64 {
+        self.window.standings[&self.workspace].started
     }
 }
 
@@ -1305,16 +1372,17 @@ fn a_viewer_told_to_rejoin_with_the_standing_unchanged_rejoins_after_the_answer(
     tab.settle();
     let joins = tab.joins();
     tab.told_to_rejoin();
-    let answer = tab.question_outstanding();
+    // The next turn reads the notice and starts the question itself.
     tab.turns(3);
     assert!(tab.window.standings[&workspace].probe.is_some());
+    assert_eq!(tab.asked_so_far(), 1);
     assert_eq!(
         tab.joins(),
         joins,
         "a held room rejoined before the Store answered the notice"
     );
-    answer.send(stated(viewer)).unwrap();
-    tab.turns(2);
+    tab.answer_started(stated(viewer));
+    tab.turns(1);
     assert_eq!(
         tab.joins(),
         joins + 1,
@@ -1331,18 +1399,21 @@ fn a_viewer_told_to_rejoin_with_the_standing_unchanged_rejoins_after_the_answer(
 }
 
 /// **A Viewer keeps following after the socket comes back.** A new socket has
-/// joined nothing; the Viewer's room joins it again at once.
+/// joined nothing, and the membership may have ended while it was down: the
+/// window asks the Store, and the Viewer's room joins the new socket once it
+/// answers that this member still reads.
 #[test]
 fn a_viewer_rejoins_its_room_after_a_reconnect() {
     let workspace = WorkspaceId::new();
-    let mut tab = open_under(
-        workspace,
-        &standing(DocumentId::new(), FactId([7; 32]), false),
-    );
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    let mut tab = open_under(workspace, &viewer);
     tab.settle();
     let joins = tab.joins();
     tab.link.drops_and_returns();
     tab.turns(2);
+    assert_eq!(tab.joins(), joins, "joined before the Store was asked");
+    tab.answer_started(stated(viewer));
+    tab.turns(1);
     assert_eq!(
         tab.joins(),
         joins + 1,
@@ -1363,10 +1434,8 @@ fn a_removed_members_room_and_a_former_members_copy_never_rejoin() {
     tab.settle();
     let joins = tab.joins();
     tab.told_to_rejoin();
-    let answer = tab.question_outstanding();
     tab.turns(2);
-    answer.send(removed()).unwrap();
-    tab.turns(1);
+    tab.answer_started(removed());
     assert!(matches!(
         tab.window.shared().unwrap().state,
         SharedState::Refused { .. }
@@ -1417,4 +1486,477 @@ fn stranded_unsent_work_is_not_rejoined_over() {
     assert_eq!(tab.joins(), joins, "a rejoin was asked over stranded work");
     assert!(tab.shows("unsent before the demotion"));
     assert!(tab.window.doc_sessions[&tab.id].owes(&tab.window.ws));
+}
+
+// --------------------------------- a held reader rejoins only after an answer
+
+impl OpenTab {
+    fn asked(&self) -> bool {
+        let standing = &self.window.standings[&self.workspace];
+        standing.probe.is_some() || standing.next_probe.is_some()
+    }
+}
+
+/// The member was removed while the socket was down,
+/// and no notice reached this window (none can: the old subscription is gone
+/// with the socket). The window still believes ReadOnly. On the new socket the
+/// room must not be joined before the Store is asked whether this member
+/// still reads: a removed member's device must not join.
+#[test]
+fn a_reconnect_does_not_join_before_the_store_is_asked() {
+    let workspace = WorkspaceId::new();
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    let mut tab = open_under(workspace, &viewer);
+    tab.settle();
+    let joins = tab.joins();
+    tab.link.drops_and_returns();
+    tab.turns(2);
+    assert!(
+        tab.joins() == joins || tab.asked(),
+        "the room joined on the new socket and nothing asked the Store first: \
+         joins {} -> {}, asked: {}",
+        joins,
+        tab.joins(),
+        tab.asked()
+    );
+    assert_eq!(
+        tab.joins(),
+        joins,
+        "a join went out before any answer about this member's standing"
+    );
+}
+
+/// A probe was already in flight when the
+/// notice arrived (any earlier hint, an `Unconfirmed` retry, a recheck). Its
+/// answer was computed before the notice, so it cannot say whether the
+/// notice was a removal. The window takes it as the answer to the notice,
+/// undefers and rejoins, and never asks again.
+#[test]
+fn an_answer_to_an_older_question_does_not_release_a_notice() {
+    let workspace = WorkspaceId::new();
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    let mut tab = open_under(workspace, &viewer);
+    tab.settle();
+    let joins = tab.joins();
+    // Asked before the notice arrived.
+    let older = tab.question_outstanding();
+    tab.told_to_rejoin();
+    tab.turns(1);
+    // Answered as the Store stood before the notice.
+    older.send(stated(viewer)).unwrap();
+    tab.turns(2);
+    assert!(
+        tab.asked() || tab.joins() == joins,
+        "the answer to a question asked before the notice released the room: \
+         joins {} -> {}, asked again: {}",
+        joins,
+        tab.joins(),
+        tab.asked()
+    );
+}
+
+/// `follow` documents that a notice is followed only
+/// once "the Store's answer" says the member still reads. A probe that did not
+/// answer says nothing, yet it undefers the workspace and the room rejoins.
+#[test]
+fn an_unanswered_question_does_not_rejoin_a_notified_room() {
+    let workspace = WorkspaceId::new();
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    let mut tab = open_under(workspace, &viewer);
+    tab.settle();
+    let joins = tab.joins();
+    tab.told_to_rejoin();
+    tab.answer_the_question(Err(Error::new(Code::Internal, "the store did not answer")));
+    tab.turns(1);
+    assert_eq!(
+        tab.joins(),
+        joins,
+        "a room told to rejoin rejoined on a failed answer, before the Store said \
+         this member still reads"
+    );
+}
+
+/// A notice and a reconnect arriving in the same drain: no
+/// join while the question is open, in that turn or any after.
+#[test]
+fn a_notice_with_a_reconnect_does_not_join_while_the_question_is_open() {
+    let workspace = WorkspaceId::new();
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    let mut tab = open_under(workspace, &viewer);
+    tab.settle();
+    let joins = tab.joins();
+    let room = tab.window.doc_sessions[&tab.id].room().to_owned();
+    tab.link.push(koru_api_client::Event::RoomProblem {
+        room,
+        code: loro_protocol::RoomErrorCode::RejoinSuggested,
+        message: "room read authority changed; join again".into(),
+    });
+    tab.link.drops_and_returns();
+    tab.turns(1);
+    let answer = tab.question_outstanding();
+    tab.turns(1);
+    tab.window.standings.get_mut(&workspace).unwrap().next_probe = None;
+    tab.link.drops_and_returns();
+    tab.turns(4);
+    assert_eq!(tab.joins(), joins, "joined while the question was open");
+    answer.send(removed()).unwrap();
+    tab.turns(4);
+    assert!(matches!(
+        tab.window.shared().unwrap().state,
+        SharedState::Refused { .. }
+    ));
+    tab.link.drops_and_returns();
+    tab.turns(4);
+    assert_eq!(tab.joins(), joins, "a removed member joined");
+}
+
+/// A demoted Editor with nothing unsent rejoins on a new socket, once the
+/// Store has answered that it still reads: once, naming the replica, and the
+/// join carries no branch authority.
+#[test]
+fn a_demoted_editors_follow_join_carries_no_authority() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let mut tab = open_under(
+        workspace,
+        &with_basis(standing(governance, genesis, true), workspace),
+    );
+    tab.settle_writer();
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.answer_the_question(stated(standing(governance, genesis, false)));
+    assert_eq!(tab.window.shared().unwrap().state, SharedState::ReadOnly);
+    assert!(!tab.window.doc_sessions[&tab.id].is_stranded());
+    let joins = tab.joins();
+    tab.link.drops_and_returns();
+    tab.turns(2);
+    assert_eq!(tab.joins(), joins, "joined before the Store was asked");
+    tab.answer_the_question(stated(standing(governance, genesis, false)));
+    tab.turns(5);
+    assert_eq!(tab.joins(), joins + 1);
+    assert!(tab.last_join_names_the_replica());
+    assert!(
+        tab.link.join_auth().last().unwrap().is_empty(),
+        "a held reader's rejoin carried branch authority"
+    );
+}
+
+/// A Viewer whose rejoin is refused (not a member on this
+/// device) stops, is asked about once, and nothing joins or asks again.
+#[test]
+fn a_viewers_refused_rejoin_asks_once_and_stops() {
+    let workspace = WorkspaceId::new();
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    let mut tab = open_under(workspace, &viewer);
+    tab.settle();
+    tab.link.drops_and_returns();
+    // One turn drains the reconnect, the next one's reconciliation follows.
+    tab.turns(2);
+    let joins = tab.joins();
+    let room = tab.window.doc_sessions[&tab.id].room().to_owned();
+    tab.link.push(koru_api_client::Event::JoinRefused {
+        room,
+        code: loro_protocol::protocol::JoinErrorCode::AppError,
+        app_code: Some("forbidden".into()),
+        message: "not a member".into(),
+    });
+    tab.turns(1);
+    assert!(tab.window.doc_sessions[&tab.id].stopped().is_some());
+    tab.answer_the_question(removed());
+    assert!(matches!(
+        tab.window.shared().unwrap().state,
+        SharedState::Refused { .. }
+    ));
+    for _ in 0..5 {
+        tab.link.drops_and_returns();
+        tab.turns(1);
+        assert!(!tab.asked(), "one stop asked the Store more than once");
+    }
+    assert_eq!(tab.joins(), joins, "a refused room joined again");
+}
+
+/// After a restore swaps in the Store's copy for a demoted
+/// Editor's stranded work, `swap_in` rejoins at the copy, but
+/// `accept_restored` left `rejoin` owed, so `follow` joins a second time on
+/// the next turn. Bounded, but a third join of the same room.
+#[test]
+fn a_restored_held_replica_joins_once() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let mut tab = open_under(
+        workspace,
+        &with_basis(standing(governance, genesis, true), workspace),
+    );
+    tab.settle_writer();
+    tab.settle();
+    let before = WorkspaceDoc::from_snapshot(&tab.window.ws.export_snapshot().unwrap()).unwrap();
+    tab.told_to_rejoin();
+    tab.type_line("unsent before the demotion").unwrap();
+    tab.answer_the_question(stated(standing(governance, genesis, false)));
+    assert!(tab.window.doc_sessions[&tab.id].is_stranded());
+    let (restored, answer) = mpsc::channel();
+    tab.window.restores.push(Restore {
+        document: Some(tab.id),
+        workspace,
+        release: false,
+        answer,
+        copy: None,
+    });
+    preserved_and_held(
+        tab.window.doc_sessions.get_mut(&tab.id).unwrap(),
+        &tab.window.ws,
+    );
+    let joins = tab.joins();
+    let mut copy = before;
+    copy.set_read_only(true);
+    restored.send(Some(Restored::Document(copy))).unwrap();
+    tab.turns(4);
+    assert!(!tab.window.doc_sessions[&tab.id].is_stranded());
+    assert_eq!(
+        tab.joins(),
+        joins + 1,
+        "the restored replica joined its room more than once"
+    );
+}
+
+// ------------------------------------- asking the Store: spacing and the seam
+
+/// **A member removed while the socket was down ends in the access-loss
+/// state after the reconnect, and its room never joins.** No notice could
+/// reach it; the new socket is the question, and the answer is the removal.
+#[test]
+fn a_member_removed_while_disconnected_ends_refused_and_never_joins() {
+    let workspace = WorkspaceId::new();
+    let mut tab = open_under(
+        workspace,
+        &standing(DocumentId::new(), FactId([7; 32]), false),
+    );
+    tab.settle();
+    let joins = tab.joins();
+    tab.link.drops_and_returns();
+    tab.turns(2);
+    tab.answer_started(removed());
+    assert!(matches!(
+        tab.window.shared().unwrap().state,
+        SharedState::Refused { ended: true, .. }
+    ));
+    assert!(!tab.window.may_edit_quietly(tab.id));
+    assert!(tab.window.ws.is_read_only());
+    tab.turns(3);
+    tab.link.drops_and_returns();
+    tab.turns(3);
+    assert_eq!(tab.joins(), joins, "a member removed while away joined");
+}
+
+/// **A failed answer is retried, and the retry settles the notice.** The room
+/// told to rejoin stays deferred through the failure, the bounded retry is
+/// scheduled, and when it runs (here at once, as if its second had passed)
+/// and the Store answers, the Viewer follows again.
+#[test]
+fn a_failed_answer_is_retried_and_the_retry_settles_the_notice() {
+    let workspace = WorkspaceId::new();
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    let mut tab = open_under(workspace, &viewer);
+    tab.settle();
+    let joins = tab.joins();
+    tab.told_to_rejoin();
+    tab.answer_the_question(Err(Error::new(
+        Code::StoreUnreachable,
+        "the store did not answer",
+    )));
+    let retry = tab.window.standings[&workspace].next_probe;
+    assert!(
+        retry.is_some_and(|at| at > Instant::now()),
+        "a failed answer scheduled no retry"
+    );
+    assert_eq!(tab.joins(), joins);
+    tab.window.standings.get_mut(&workspace).unwrap().next_probe = Some(Instant::now());
+    tab.turns(1);
+    assert_eq!(tab.asked_so_far(), 2, "the retry was not started");
+    tab.answer_started(stated(viewer));
+    tab.turns(1);
+    assert_eq!(
+        tab.joins(),
+        joins + 1,
+        "the retry's answer released nothing"
+    );
+}
+
+/// **The turn itself starts the probe and applies its reply.** No probe is
+/// installed by the test: `tick_standing` starts the one the notice made
+/// due, on its own thread, through the probe function; the reply it maps is
+/// what changes the standing.
+#[test]
+fn a_due_probe_is_started_by_the_turn_and_its_reply_applied() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let mut tab = open_under(workspace, &standing(governance, genesis, false));
+    tab.settle();
+    assert_eq!(tab.asked_so_far(), 0);
+    tab.told_to_rejoin();
+    tab.turns(1);
+    assert_eq!(tab.asked_so_far(), 1, "the due probe was not started");
+    tab.answer_started(stated(with_basis(
+        standing(governance, genesis, true),
+        workspace,
+    )));
+    assert_eq!(
+        tab.window.shared().unwrap(),
+        &Shared {
+            role: MemberRole::Editor,
+            state: SharedState::Writable,
+        }
+    );
+}
+
+/// **A repeating notice is asked about at most once per spacing.** A Store
+/// that answered every join with another notice would otherwise be probed on
+/// every turn: the first notice asks at once, the ones that follow within
+/// the spacing wait for it.
+#[test]
+fn a_repeating_notice_does_not_probe_on_every_turn() {
+    let workspace = WorkspaceId::new();
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    let mut tab = open_under(workspace, &viewer);
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.turns(1);
+    tab.answer_started(stated(viewer));
+    assert_eq!(tab.asked_so_far(), 1);
+    for _ in 0..20 {
+        tab.told_to_rejoin();
+        tab.turns(1);
+    }
+    assert_eq!(
+        tab.asked_so_far(),
+        1,
+        "a notice within the spacing started another probe"
+    );
+    let due = tab.window.standings[&workspace].next_probe;
+    assert!(
+        due.is_some_and(|at| at > Instant::now()),
+        "the notices were not asked about at all"
+    );
+}
+
+/// **A Viewer's freshly opened document does not join its room again.** The
+/// open joined it; configuring a held replica's branch owes no rejoin.
+#[test]
+fn a_viewers_opened_document_is_not_joined_twice() {
+    let mut tab = open_under(
+        WorkspaceId::new(),
+        &standing(DocumentId::new(), FactId([7; 32]), false),
+    );
+    tab.settle();
+    assert_eq!(tab.joins(), 0, "the opened Viewer's room joined again");
+}
+
+/// **A Viewer's tags and task lists keep following after a reconnect.** The
+/// system document's held room rejoins under the same rule as a document's:
+/// not before the Store is asked, once after it answers that the member
+/// still reads.
+#[test]
+fn a_viewers_system_room_rejoins_after_a_reconnect_once_the_store_answers() {
+    let workspace = WorkspaceId::new();
+    let home = koru_core::WorkspaceId::from_uuid(workspace.as_uuid());
+    let (mut manifest_session, _) =
+        store::StoreSession::for_system_test(workspace, DocumentId::new());
+    manifest_session.set_read_only();
+    let mut manifest = Manifest::create(workspace, "list", Timestamp::from_millis(1)).unwrap();
+    let system = DocumentId::new();
+    manifest
+        .add_document(system, "System", koru_core::explore::KIND_SYSTEM, None)
+        .unwrap();
+    let client = manifest_session.client().clone();
+    let mut window = Workspace::new(WorkspaceDoc::create(home, "window").unwrap());
+    window.current = Some(home);
+    window.manifest = Some(manifest);
+    window.manifest_session = Some(manifest_session);
+    let questions = Questions::default();
+    window.probe_for_tests = Some(questions.prober());
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    window.record_standing(
+        workspace,
+        Some(Shared {
+            role: viewer.role,
+            state: SharedState::ReadOnly,
+        }),
+        Some(&viewer),
+        &client,
+    );
+    let store = std::sync::Arc::new(
+        crate::system::tests::FakeStore::new([(
+            explore::koru_document(system),
+            koru_core::SystemDoc::create().unwrap(),
+        )])
+        .reading_in(workspace),
+    );
+    window.system_store_for_tests = Some(store.clone());
+    let until = Instant::now() + Duration::from_secs(5);
+    while !window.ensure_system(false) {
+        assert!(Instant::now() < until, "fake system open did not finish");
+        std::thread::yield_now();
+    }
+    // A turn of the parts that service the system room: the shared rules
+    // and the system's own publish and drain.
+    let turn = |window: &mut Workspace| {
+        window.tick_shared();
+        window.system.as_mut().unwrap().tick();
+    };
+    for _ in 0..3 {
+        turn(&mut window);
+    }
+    let link = store.link(explore::koru_document(system));
+    let joins = link.joins().len();
+    assert_eq!(joins, 0, "the opened system room joined again");
+    link.drops_and_returns();
+    turn(&mut window);
+    turn(&mut window);
+    assert_eq!(
+        link.joins().len(),
+        joins,
+        "joined before the Store was asked"
+    );
+    questions.answer(stated(viewer));
+    let until = Instant::now() + Duration::from_secs(5);
+    while window.standings[&workspace].probe.is_some() {
+        assert!(Instant::now() < until, "the answer was never collected");
+        turn(&mut window);
+        std::thread::yield_now();
+    }
+    turn(&mut window);
+    turn(&mut window);
+    assert_eq!(
+        link.joins().len(),
+        joins + 1,
+        "a Viewer's system room did not rejoin the new socket"
+    );
+}
+
+/// **An answer to a question asked before a notice asks again**, and the
+/// answer to that later question is what lets the room follow.
+#[test]
+fn an_answer_to_an_older_question_asks_again_and_the_newer_answer_settles() {
+    let workspace = WorkspaceId::new();
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    let mut tab = open_under(workspace, &viewer);
+    tab.settle();
+    let joins = tab.joins();
+    let older = tab.question_outstanding();
+    tab.told_to_rejoin();
+    tab.turns(1);
+    older.send(stated(viewer.clone())).unwrap();
+    tab.turns(1);
+    assert!(
+        tab.asked(),
+        "an answer asked before the notice did not ask again"
+    );
+    assert_eq!(tab.joins(), joins);
+    if tab.window.standings[&workspace].probe.is_none() {
+        tab.window.standings.get_mut(&workspace).unwrap().next_probe = Some(Instant::now());
+        tab.turns(1);
+    }
+    tab.answer_started(stated(viewer));
+    tab.turns(1);
+    assert_eq!(tab.joins(), joins + 1, "the newer answer released nothing");
 }

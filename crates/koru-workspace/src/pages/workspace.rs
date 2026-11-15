@@ -1292,6 +1292,18 @@ impl Workspace {
         }
     }
 
+    /// Rejoin every held parked page room of `workspace` told to rejoin, for
+    /// a member the Store has just stated still reads (`StoreSession::follow`).
+    pub(crate) fn follow_pages_in(&mut self, workspace: koru_store_core::ids::WorkspaceId) {
+        for entry in self.pages.entries.values_mut() {
+            if explore::store_workspace(entry.workspace) == workspace
+                && let (Some(session), Some(doc)) = (&mut entry.session, &entry.held)
+            {
+                session.follow(doc);
+            }
+        }
+    }
+
     /// Let every deferred parked page room of `workspace` send.
     pub(crate) fn undefer_pages_in(&mut self, workspace: koru_store_core::ids::WorkspaceId) {
         for entry in self.pages.entries.values_mut() {
