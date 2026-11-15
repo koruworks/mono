@@ -257,6 +257,16 @@ pub(super) async fn run(
     let allocation = if reuse_ready {
         job.phase.allocation().ok_or_else(refused)?
     } else {
+        // Every attempt that is not resuming a Ready stage takes a FRESH
+        // allocation nonce, so a new `.adoption/<operation>-<nonce>` stage.
+        // Nothing reuses or removes the previous one: no cleanup of a stage
+        // exists anywhere in the Store (only a workspace's own directory is
+        // ever deleted). Every refused or interrupted Join therefore keeps a
+        // whole private copy on disk, history included. Removing it belongs
+        // to the adoption job's lifecycle: when the job durably moves to a
+        // new nonce, is cancelled or superseded, the backend must delete the
+        // previous stage directory and its lease, after the journal records
+        // that the job no longer owns that nonce.
         let mut nonce = [0; 32];
         rand_core::OsRng
             .try_fill_bytes(&mut nonce)
@@ -382,10 +392,7 @@ pub(super) async fn run(
                 authority.as_ref(),
                 &crate::daemon::shared_blobs::KoruReferences,
             )
-            .inspect_err(|_error| {
-                #[cfg(test)]
-                eprintln!("Join bootstrap: resource refused: {_error}");
-            })?;
+            .map_err(refused_data)?;
             // The Store's global mutex is held across this job check AND the
             // whole `install_resource` transaction below, for every resource.
             // Saved history multiplies those: each version and each marker is
@@ -440,10 +447,7 @@ pub(super) async fn run(
                     &objects,
                     &mut || seal_check(),
                 )
-                .inspect_err(|_error| {
-                    #[cfg(test)]
-                    eprintln!("Join bootstrap: seal refused: {_error}");
-                })
+                .map_err(refused_data)
         })
         .await
         .map_err(|_| refused())??,
@@ -661,4 +665,24 @@ async fn publish_installation(
     })
     .await
     .map_err(|_| refused())?
+}
+
+/// A refusal of what the sharer SENT (a resource or the installation seal
+/// rejecting the bytes), as opposed to this device failing: carried as
+/// `CrdtRejected`, which the Join status reports as `ResourceUnavailable`
+/// rather than `LocalUnavailable`. Other codes (storage, authority, a local
+/// fence) pass through unchanged.
+fn refused_data(error: Error) -> Error {
+    #[cfg(test)]
+    eprintln!("Join bootstrap: refused: {error}");
+    match error.code() {
+        Code::InvalidRequest | Code::CorruptState => {
+            #[cfg(test)]
+            if let Ok(mut last) = super::LAST_BOOTSTRAP_REFUSAL.lock() {
+                *last = Some(error.message().to_owned());
+            }
+            Error::new(Code::CrdtRejected, error.message())
+        }
+        _ => error,
+    }
 }

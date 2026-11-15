@@ -5,6 +5,11 @@
 mod connection;
 mod host;
 mod transfer;
+/// The developer detail of the last bootstrap refusal of a sharer's data, so
+/// a native test asserts the reason and not only the coarse Join status.
+#[cfg(test)]
+pub(in crate::daemon) static LAST_BOOTSTRAP_REFUSAL: std::sync::Mutex<Option<String>> =
+    std::sync::Mutex::new(None);
 #[cfg(test)]
 pub(in crate::daemon) use host::CompletionObserver;
 pub(super) use host::{Queue, Work, execute};

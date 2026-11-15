@@ -1076,6 +1076,11 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
     let b = JoinNode::start(root_b.path()).await;
     let af = &a.fixture;
     let bf = &b.fixture;
+    if hostile {
+        *crate::daemon::invitations::join::LAST_BOOTSTRAP_REFUSAL
+            .lock()
+            .unwrap() = None;
+    }
     let history = if include_history {
         use koru_store_core::ports::HistoryReason;
         let mut store = af.state.store.lock().unwrap();
@@ -1327,6 +1332,27 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
             }
             _ => {}
         }
+        // Refused for exactly this reason, and reported as the sharer's data
+        // being unusable rather than this device being unavailable.
+        assert!(
+            matches!(
+                status.state,
+                WorkspaceJoinState::RetryLocal {
+                    step: koru_store_wire::WorkspaceJoinStep::Bootstrap,
+                    reason: koru_store_wire::WorkspaceJoinProblem::ResourceUnavailable,
+                    ..
+                }
+            ),
+            "{:?}",
+            status.state
+        );
+        assert_eq!(
+            crate::daemon::invitations::join::LAST_BOOTSTRAP_REFUSAL
+                .lock()
+                .unwrap()
+                .as_deref(),
+            Some("a saved version's capture time is not the recorded time of a marker naming it")
+        );
         // Nothing became visible on B: no catalog workspace, no published
         // directory. (The private stage keeps what it received, by design.)
         assert!(
@@ -1360,10 +1386,35 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
             repo.history_entry(second.id).unwrap().as_ref(),
             Some(second)
         );
+        // Every original field is kept except the snapshot bytes: B stores
+        // Loro's own rebuild of the same changes (the bootstrap snapshot
+        // gate), with the checksum of those bytes and the sender's clocks.
+        let held = repo.document_version(version.id).unwrap().unwrap();
         assert_eq!(
-            repo.document_version(version.id).unwrap().as_ref(),
-            Some(version)
+            (
+                held.id,
+                held.document,
+                held.captured_at,
+                &held.version_vector,
+                &held.frontiers
+            ),
+            (
+                version.id,
+                version.document,
+                version.captured_at,
+                &version.version_vector,
+                &version.frontiers
+            )
         );
+        assert_eq!(
+            held.checksum,
+            koru_store_core::lifecycle::checksum(&held.snapshot)
+        );
+        let (sent, kept) = (loro::LoroDoc::new(), loro::LoroDoc::new());
+        sent.import(&version.snapshot).unwrap();
+        kept.import(&held.snapshot).unwrap();
+        assert_eq!(kept.get_deep_value(), sent.get_deep_value());
+        assert_eq!(kept.oplog_vv(), sent.oplog_vv());
         assert_eq!(repo.history_entries(*document, None, 200).unwrap().len(), 2);
         let manifest_id = af.receipt().genesis.body.manifest;
         let source_manifest = koru_store_core::Manifest::from_snapshot(
