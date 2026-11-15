@@ -7,6 +7,9 @@ use super::*;
 use crate::{ViewState, layout_readiness::Inputs};
 use std::collections::HashMap;
 
+#[cfg(test)]
+mod tests;
+
 pub struct PeerPresentation {
     pub key: [u8; 32],
     pub public_name: Option<String>,
@@ -28,6 +31,9 @@ pub struct Layer {
     prepared: Option<Inputs>,
     version: Option<Vec<u8>>,
     changed: bool,
+    /// How many times projected geometry was recomputed. Frame tests read it
+    /// the way they read `ViewState::reflows`: a settled frame adds nothing.
+    refreshes: u64,
 }
 impl Layer {
     /// Complete presentation replacement, never a merge with a stale caret.
@@ -105,6 +111,15 @@ impl Layer {
             peer.dirty = true;
         }
     }
+    /// The projected geometry a peer painted with on the last frame, if any.
+    /// Read-only: a host may use it to describe or follow a peer, never to
+    /// move the local caret.
+    pub fn geometry(&self, key: [u8; 32]) -> Option<&Geometry> {
+        self.peers
+            .iter()
+            .find(|peer| peer.value.key == key)
+            .map(|peer| &peer.geometry)
+    }
     pub fn clear(&mut self) {
         self.scope = None;
         self.peers.clear();
@@ -115,7 +130,9 @@ impl Layer {
 
     /// This never prepares layout, mutates a local selection or invokes undo.
     /// A stationary peer is reprojected after existing body/layout changes;
-    /// settled frames paint only cached geometry and name layouts.
+    /// settled frames paint only cached geometry and name layouts. `unnamed`
+    /// labels a peer whose signed appearance carries no public name: its
+    /// caret still shows, under a host-supplied, translated placeholder.
     pub fn draw(
         &mut self,
         canvas: &mut vello::Scene,
@@ -123,6 +140,7 @@ impl Layer {
         doc: &WorkspaceDoc,
         body: &Body,
         view: &mut ViewState,
+        unnamed: &str,
     ) {
         let Some(scope) = self.scope else {
             return;
@@ -144,9 +162,7 @@ impl Layer {
         let root = root * vello::kurbo::Affine::translate((view.content_x as f64, 0.0));
         let palette = koru_draw::theme::p();
         for peer in &mut self.peers {
-            let Some(name) = &peer.value.public_name else {
-                continue;
-            };
+            let name = peer.value.public_name.as_deref().unwrap_or(unnamed);
             let color = match peer.value.color.as_deref() {
                 None => palette.text,
                 Some(name) => palette
@@ -178,6 +194,7 @@ impl Layer {
         view: &ViewState,
         all: bool,
     ) {
+        self.refreshes += 1;
         let index = BodyIndex::new(scope, body);
         let visible = rowlayout::visible_range(body, view.scroll, view.content_viewport_h());
         let width = view.view_mode.effective_w(view.viewport.0);

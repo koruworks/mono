@@ -19,6 +19,8 @@ use std::{collections::HashMap, sync::Arc};
 mod avatars;
 pub(crate) use avatars::AvatarStrip;
 pub use avatars::header_slot;
+#[cfg(test)]
+mod tests;
 
 /// No source admission or publisher is carried into a tab.
 #[derive(Clone)]
@@ -60,6 +62,13 @@ pub(super) struct PresenceView {
     cached: HashMap<PeerKey, CachedPeer>,
     pub(super) avatars: AvatarStrip,
     pub(super) header: bool,
+    /// The document a standalone window was opened on. A pop-out shares the
+    /// container's workspace, whose selected document can be another one, so
+    /// the window resolves its own through `Workspace::document`.
+    pub(super) standalone: Option<DocumentId>,
+    /// How many peer payloads were decoded into positions. Frame tests read
+    /// it as they read `reflows`: an unchanged peer is never decoded again.
+    decoded: u64,
 }
 impl PresenceView {
     pub(super) fn document(&self) -> Option<DocumentId> {
@@ -86,6 +95,15 @@ impl PresenceView {
             self.dirty = true;
         }
     }
+    /// Nothing to paint this frame: keep no projected position either, so a
+    /// stale or foreign context can never leave a caret to reappear later.
+    pub(super) fn forget(&mut self) {
+        self.layer.clear();
+        self.cached.clear();
+        self.cached_scope = None;
+        self.version = None;
+        self.dirty = true;
+    }
     pub(super) fn paint(
         &mut self,
         scene: &mut vello::Scene,
@@ -99,10 +117,7 @@ impl PresenceView {
             .as_ref()
             .filter(|context| context.witness.is_current())
         else {
-            self.layer.clear();
-            self.cached.clear();
-            self.cached_scope = None;
-            self.version = None;
+            self.forget();
             return;
         };
         let scope = DocumentScope {
@@ -110,10 +125,7 @@ impl PresenceView {
             document: DocumentId::from_uuid(context.scope.document),
         };
         if doc.id() != Some(scope.workspace) || doc.own_document_id() != Some(scope.document) {
-            self.layer.clear();
-            self.cached.clear();
-            self.cached_scope = None;
-            self.version = None;
+            self.forget();
             return;
         }
         if self.dirty || self.version.as_ref() != body.synced_version.as_ref() {
@@ -153,6 +165,7 @@ impl PresenceView {
                 }
                 let mut retry_text = old.is_some_and(|old| old.retry_text);
                 if state_changed || retry {
+                    self.decoded += 1;
                     let selection = match peer.state() {
                         PresenceV1::Text { anchor, focus } => (|| {
                             Some(RemoteSelection::Text(StableTextRange {
@@ -191,7 +204,11 @@ impl PresenceView {
             self.version = body.synced_version.clone();
             self.dirty = false;
         }
-        self.layer.draw(scene, root, doc, body, view);
+        let unnamed = koru_i18n::t(
+            crate::caption::lang(),
+            koru_i18n::Key::PresenceNameUnavailable,
+        );
+        self.layer.draw(scene, root, doc, body, view, unnamed);
     }
 }
 
@@ -208,19 +225,24 @@ impl BuiltInDocument {
         let Some(owner) = &mut self.presence.owner else {
             return;
         };
-        let doc = &workspace.ws;
-        let document = doc.own_document_id();
+        // This window's own document, resolved by id. A document that is no
+        // longer open has no scope, which clears this window's location.
+        let actual = self
+            .presence
+            .standalone
+            .and_then(|document| workspace.document(document));
+        let document = actual.and(self.presence.standalone);
         let _ = owner.reconcile(workspace, document);
         let scope = document.and_then(|document| workspace.presence_scope_for_document(document));
-        self.presence.header = scope.is_some();
         owner.focus(
             0,
             self.editor.body.root,
             scope,
-            scope.map(|_| doc.peer_id()),
+            scope.and(actual).map(|doc| doc.peer_id()),
             disposition,
         );
         if disposition == ViewDisposition::AcceptedDocument
+            && let Some(doc) = actual
             && let Some(version) = &self.editor.body.synced_version
         {
             owner.capture(
@@ -235,6 +257,10 @@ impl BuiltInDocument {
             owner.clear_location();
         }
         let context = scope.and_then(|scope| Context::from_window(owner, scope));
+        // The caption reserves the strip only once this window holds a
+        // positive presence join, never for a shared document whose
+        // presence is not up.
+        self.presence.header = context.is_some();
         self.presence.apply(context);
     }
     /// Used only by concrete container leaves. It installs no worker and can

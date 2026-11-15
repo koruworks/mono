@@ -74,6 +74,10 @@ koru-dictation = { path = "../../crates/koru-dictation", features = ["no-engine"
 # here — a dependency is never compiled with it. Without this a test that
 # clicks a link opens a real browser window on whoever runs the suite.
 koru-editor = { path = "../../crates/koru-editor", features = ["no-browser"] }
+# **The same crate, with its host-test fixtures.** The presence tests hand a
+# document received-peer snapshots built from named values; the product build
+# cannot construct one, because only the window controller's worker does.
+koru-workspace = { path = "../../crates/koru-workspace", features = ["test-support"] }
 
 # **The UI Automation *client*, and only in the interactive text proof.**
 # Koru's accessibility bridge is a UIA *provider*;

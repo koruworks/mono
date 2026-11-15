@@ -1239,11 +1239,11 @@ impl View for BuiltInDocument {
         };
         let mut presence = std::mem::take(&mut self.presence);
         let mut avatars = std::mem::take(&mut presence.avatars);
-        let presence_document = presence.document().and_then(|document| {
-            workspace.document(document).or_else(|| {
-                (workspace.ws.own_document_id() == Some(document)).then_some(&workspace.ws)
-            })
-        });
+        // The tab's own document, never the container's selected one: a split
+        // or a pop-out can show a document that is not `workspace.ws`.
+        let presence_document = presence
+            .document()
+            .and_then(|document| workspace.document(document));
         frame_with_content(
             scene,
             root,
@@ -1258,10 +1258,9 @@ impl View for BuiltInDocument {
                 // for other editor projections, but its height is zero here.
                 status: ("", ""),
             },
-            |scene, root, body, view| {
-                if let Some(actual) = presence_document {
-                    presence.paint(scene, root, actual, body, view);
-                }
+            |scene, root, body, view| match presence_document {
+                Some(actual) => presence.paint(scene, root, actual, body, view),
+                None => presence.forget(),
             },
             |scene, root, body, view| {
                 draw_chrome(

@@ -63,6 +63,24 @@ impl DocumentSnapshot {
             peers: vec![],
         })
     }
+    /// Host-test fixture only; see `crate::testing::presence_snapshot`.
+    #[allow(clippy::type_complexity)]
+    #[cfg(feature = "test-support")]
+    pub(crate) fn fixture(
+        scope: PresenceScope,
+        peers: Vec<(PresenceId, PresenceId, Arc<SourceMeta>, Arc<PresenceV1>)>,
+    ) -> Arc<Self> {
+        let mut peers: Vec<_> = peers
+            .into_iter()
+            .map(|(owner, subscription, metadata, state)| PeerView {
+                key: PeerKey::new(owner, subscription),
+                metadata,
+                state,
+            })
+            .collect();
+        peers.sort_unstable_by_key(|peer| peer.key.0);
+        Arc::new(Self { scope, peers })
+    }
 }
 
 struct Peer {

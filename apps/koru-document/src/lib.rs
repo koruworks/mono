@@ -628,6 +628,10 @@ impl BuiltInDocument {
     /// [ADR-25]: ../../../docs/decisions/README.md
     pub fn owns_the_window(mut self, ws: &WorkspaceDoc) -> Self {
         self.window_chrome = true;
+        // Presence resolves this window's document by id on every frame: a
+        // popped-out window shares the container's workspace, whose selected
+        // document moves with the container's tabs.
+        self.presence.standalone = ws.own_document_id();
         self.editor.view.chrome_h = self.chrome_h();
         // **The title moves to the title bar.** As a tab the document's name is
         // row 0 of its own body ([ADR-50-ondemand]) — an ordinary row you can

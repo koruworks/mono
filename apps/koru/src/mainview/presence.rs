@@ -13,6 +13,9 @@ use koru_editor::Editing;
 use koru_workspace::{Workspace, presence::ViewDisposition};
 use koru_workspace_host::routing::Blockers;
 
+#[cfg(test)]
+mod tests;
+
 fn disposition(tab: &Tab) -> ViewDisposition {
     if tab.draft.is_some() || tab.whats_new.is_some() {
         ViewDisposition::PrivateRecovery
@@ -39,6 +42,10 @@ impl MainView {
     }
 
     pub(super) fn refresh_presence(&mut self, workspace: &Workspace) {
+        self.steer_presence(workspace);
+        // A strip only where this window holds a positive presence join for
+        // the leaf's document: a shared workspace whose presence is not up
+        // (or a Store that does not offer it) reserves no empty space.
         self.presence_headers = if self.profile_wait_visible() {
             Default::default()
         } else {
@@ -46,16 +53,13 @@ impl MainView {
                 .leaf_rects(self.content())
                 .into_iter()
                 .filter(|(_, rect)| rect.w > 0.0 && rect.h > 0.0)
-                .filter_map(|(path, _)| {
-                    let tab = self.panes.group(&path)?.active_tab();
-                    (disposition(tab) == ViewDisposition::AcceptedDocument
-                        && workspace
-                            .presence_scope_for_document(tab.document?)
-                            .is_some())
-                    .then_some(path)
-                })
+                .filter(|(path, _)| self.presence_context(workspace, path).is_some())
+                .map(|(path, _)| path)
                 .collect()
         };
+    }
+
+    fn steer_presence(&mut self, workspace: &Workspace) {
         let documents = if self.profile_wait_visible() {
             Vec::new()
         } else {
