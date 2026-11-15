@@ -10054,6 +10054,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 event_loop.exit();
             }
             PaneRequest::ExportWorkspace(id) => self.export_workspace(id),
+            PaneRequest::RecheckSharing(id) => self.runtime.workspace.recheck_sharing(id),
             PaneRequest::ExportDocuments { ids, format } => {
                 self.export_documents(ids, format);
             }

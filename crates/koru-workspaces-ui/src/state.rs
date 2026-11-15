@@ -372,6 +372,10 @@ pub(crate) enum Answer {
     Authorization(Authorization),
     /// The same probe, for `workspace.migrate`. Two probes because two scopes.
     MigrationAuthorization(Authorization),
+    /// And for `workspace.sharing`, so a `forbidden` from a sharing mutation
+    /// can be told apart: a missing scope, which retrying cannot fix, from a
+    /// refusal the host made.
+    SharingAuthorization(Authorization),
     /// A consequence to present.
     Consequence(Consequence),
     /// A move's consequence to present.

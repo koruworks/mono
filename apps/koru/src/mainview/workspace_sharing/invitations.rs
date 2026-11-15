@@ -65,7 +65,7 @@ pub(super) fn may_invite(share: &ShareDraft) -> bool {
         })
         && matches!(actor(share), Some(MemberRole::Owner | MemberRole::Admin))
 }
-fn status(draft: &InviteDraft, copied: bool) -> Words {
+fn status(draft: &InviteDraft, copied: bool, scope_refused: bool) -> Words {
     if draft.context_mismatch {
         return Words::SharingProfileChanged;
     }
@@ -78,6 +78,7 @@ fn status(draft: &InviteDraft, copied: bool) -> Words {
     if let Some(error) = draft.error {
         return match error {
             koru_store_core::Code::ProfileIdentityConflict => Words::SharingProfileChanged,
+            koru_store_core::Code::Forbidden if scope_refused => Words::SharingNotAllowedHere,
             koru_store_core::Code::Forbidden
             | koru_store_core::Code::ReadOnly
             | koru_store_core::Code::CreationUnavailable => Words::SharingAuthorityPending,
@@ -296,7 +297,7 @@ impl SharePanel {
             body = body.child(text(expiry).role(roles::HINT).wrap());
         }
         body = body
-            .child(label(status(draft, self.invite_copied)))
+            .child(label(status(draft, self.invite_copied, self.scope_refused)))
             .child(label(Words::InvitationKeepCode));
         if self.invite_retained > 0 {
             body = body.child(label(Words::InvitationRetained));
@@ -489,7 +490,11 @@ impl MainView {
             words(Words::InvitationForwarding),
             words(cloud),
             words(Words::InvitationSyncUnchanged),
-            words(status(draft, panel.invite_copied))
+            words(status(
+                draft,
+                panel.invite_copied,
+                self.sharing_scope_refused()
+            ))
         );
         label.push_str(words(Words::InvitationKeepCode));
         label.push_str(&format!(" {}.", attempt_label(draft)));
@@ -548,7 +553,11 @@ impl MainView {
                     .u64(draft.options.role as u64)
                     .u64(draft.options.mode as u64)
                     .u64(draft.options.lifetime as u64)
-                    .str(words(status(draft, panel.invite_copied)));
+                    .str(words(status(
+                        draft,
+                        panel.invite_copied,
+                        self.sharing_scope_refused(),
+                    )));
             }
         }
     }

@@ -60,6 +60,29 @@ pub fn share_documents(
     }
 }
 
+/// The Store has stated that this member has no standing in `workspace` any
+/// more (removed, or left), as a probe answer would: the standing becomes
+/// refused, with no standing pass run.
+/// The workspace's documents must have been opened with [`share_documents`].
+pub fn lose_sharing(owner: &mut Workspace, workspace: koru_core::WorkspaceId) {
+    let client = owner
+        .doc_sessions
+        .values()
+        .find(|session| session.workspace() == explore::store_workspace(workspace))
+        .map(|session| session.client().clone())
+        .expect("share_documents opened this workspace's documents");
+    owner.hold_standing_for_tests(
+        explore::store_workspace(workspace),
+        crate::shared::Shared {
+            role: koru_api_client::MemberRole::Editor,
+            state: crate::shared::SharedState::Refused {
+                reason: "no_longer_a_member".into(),
+            },
+        },
+        client,
+    );
+}
+
 /// Give `window` a received room for `scope`, as a positive join would, with
 /// this window's `own` metadata and the peers in `snapshot`. There is no
 /// publication source behind it: capture refuses, nothing is published, and

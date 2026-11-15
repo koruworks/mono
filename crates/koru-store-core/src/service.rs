@@ -2493,7 +2493,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// opening anything.
     pub fn documents(&mut self, workspace: WorkspaceId) -> Result<Vec<DocumentEntry>> {
         if self
-            .ensure_member_open(workspace, shared_local::Access::Read)?
+            .ensure_member_open(workspace, shared_local::Access::OwnCopy)?
             .is_some()
         {
             // A shared workspace's index is rebuilt only by manifest commits,
@@ -3487,7 +3487,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// The manifest's document id, which is what a client joins to see the
     /// workspace's contents.
     pub fn manifest_id(&mut self, workspace: WorkspaceId) -> Result<DocumentId> {
-        self.ensure_member_open(workspace, shared_local::Access::Read)?;
+        self.ensure_member_open(workspace, shared_local::Access::OwnCopy)?;
         Ok(self.open[&workspace].manifest_id)
     }
 
@@ -3497,7 +3497,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// delta from a non-empty version names ancestors it cannot obtain — Loro
     /// would park it as pending and apply nothing, with no error to notice.
     pub fn snapshot(&mut self, workspace: WorkspaceId, document: DocumentId) -> Result<Vec<u8>> {
-        self.ensure_document_with(workspace, document, Some(shared_local::Access::Read))?;
+        self.ensure_document_with(workspace, document, Some(shared_local::Access::OwnCopy))?;
         let open = &self.open[&workspace];
         let manifest = open.is_manifest(document);
         let bytes = if manifest {
@@ -3729,7 +3729,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         document: DocumentId,
         from: &loro::VersionVector,
     ) -> Result<Vec<u8>> {
-        self.ensure_document_with(workspace, document, Some(shared_local::Access::Read))?;
+        self.ensure_document_with(workspace, document, Some(shared_local::Access::OwnCopy))?;
         let open = &self.open[&workspace];
         if open.is_manifest(document) {
             return open.manifest.export_updates_since(from);
@@ -3742,7 +3742,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         document: DocumentId,
     ) -> Result<loro::VersionVector> {
-        self.ensure_document_with(workspace, document, Some(shared_local::Access::Read))?;
+        self.ensure_document_with(workspace, document, Some(shared_local::Access::OwnCopy))?;
         let open = &self.open[&workspace];
         if open.is_manifest(document) {
             return Ok(open.manifest.version());

@@ -1408,6 +1408,19 @@ impl Client {
         )
     }
 
+    /// Change a member's role, remove a member, or leave, as the local member.
+    /// A refusal is an answer, not an error: it names the rule.
+    pub fn change_member(
+        &self,
+        workspace: WorkspaceId,
+        change: &koru_store_wire::ChangeMember,
+    ) -> Result<koru_store_wire::MemberChanged> {
+        self.post(
+            &format!("/v1/workspaces/{}/sharing/members", workspace.to_storage()),
+            change,
+        )
+    }
+
     /// Document and byte totals for a profile's complete workspace table.
     pub fn workspace_usage(&self, profile: ProfileId) -> Result<Vec<WorkspaceUsage>> {
         self.get(&format!(

@@ -3,7 +3,9 @@
 //! First-share intent survives a closed panel, uncertain POST and catalog switch.
 //! GET only observes; a retained attempt is resumed by an explicit action.
 
-use koru_api_client::{ShareWorkspace, WorkspaceSharing};
+use koru_api_client::{
+    ChangeMember, MemberAction, MemberChangeOutcome, ShareWorkspace, WorkspaceSharing,
+};
 use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
 use std::collections::BTreeMap;
 
@@ -18,6 +20,9 @@ pub struct ShareDraft {
     pub busy: bool,
     pub error: Option<Code>,
     pub attempt: Option<ShareWorkspace>,
+    /// The last member change this panel asked for, and what the Store
+    /// answered. Cleared by the next read or change.
+    pub change: Option<(MemberAction, MemberChangeOutcome)>,
     ticket: u64,
 }
 
@@ -72,6 +77,11 @@ pub(crate) enum Command {
         name: Option<String>,
         expected_name: String,
     },
+    Change {
+        ticket: u64,
+        workspace: WorkspaceId,
+        change: ChangeMember,
+    },
 }
 
 #[derive(Debug)]
@@ -87,6 +97,8 @@ pub(crate) struct Observation {
     pub name: Option<String>,
     pub color: Option<String>,
     pub capable: bool,
+    /// A member change's own answer, with the action it answers.
+    pub change: Option<(MemberAction, MemberChangeOutcome)>,
 }
 
 #[derive(Default)]
@@ -129,6 +141,7 @@ impl Sharing {
             busy: false,
             error: None,
             attempt: None,
+            change: None,
             ticket: 0,
         });
         draft.busy = true;
@@ -196,6 +209,30 @@ impl Sharing {
         })
     }
 
+    /// Ask the Store for a member change as the active draft's member.
+    /// Nothing is asked while a request is in flight, outside a shared
+    /// workspace, or for a Profile the draft does not pin. The Store decides
+    /// whether the change is allowed; the panel offers only what it allows.
+    pub(crate) fn change(&mut self, action: MemberAction) -> Option<Command> {
+        let draft = self.drafts.get_mut(&self.active?)?;
+        if draft.busy || !draft.status.as_ref().is_some_and(|status| status.shared) {
+            return None;
+        }
+        self.next_ticket += 1;
+        draft.ticket = self.next_ticket;
+        draft.busy = true;
+        draft.error = None;
+        draft.change = None;
+        Some(Command::Change {
+            ticket: draft.ticket,
+            workspace: draft.workspace,
+            change: ChangeMember {
+                expected_profile: draft.profile,
+                action,
+            },
+        })
+    }
+
     pub(crate) fn receive(&mut self, reply: Reply) -> bool {
         let Some(draft) = self.drafts.get_mut(&reply.workspace) else {
             return false;
@@ -229,6 +266,7 @@ impl Sharing {
                 draft.capable = observation.capable;
                 draft.status = Some(observation.status);
                 draft.error = None;
+                draft.change = observation.change;
             }
         }
         true
@@ -258,7 +296,26 @@ pub(crate) fn run(client: &koru_api_client::Client, command: Command) -> Reply {
             attempt,
             ..
         } => (*ticket, *workspace, attempt.expected_profile),
+        Command::Change {
+            ticket,
+            workspace,
+            change,
+        } => (*ticket, *workspace, change.expected_profile),
     };
+    if let Command::Change { change, .. } = command {
+        let result = client
+            .store()
+            .change_member(workspace, &change)
+            .map(|changed| Observation {
+                change: Some((change.action, changed.outcome)),
+                ..observation(&changed.sharing, profile, true)
+            });
+        return Reply {
+            ticket,
+            workspace,
+            result,
+        };
+    }
     let result = (|| {
         let capable = client
             .store()
@@ -288,6 +345,7 @@ pub(crate) fn run(client: &koru_api_client::Client, command: Command) -> Reply {
                     name: None,
                     color: None,
                     capable,
+                    change: None,
                 });
             }
             // Never republish a name during completed/incomplete exact retry.
@@ -332,12 +390,27 @@ pub(crate) fn run(client: &koru_api_client::Client, command: Command) -> Reply {
             name,
             color,
             capable,
+            change: None,
         })
     })();
     Reply {
         ticket,
         workspace,
         result,
+    }
+}
+
+/// What a member change's reply tells the draft: the shared identity comes
+/// from the Store's verified member projection, as for a read.
+fn observation(status: &WorkspaceSharing, profile: ProfileId, capable: bool) -> Observation {
+    let (name, color) =
+        public_identity(status, profile, || Ok(PublicIdentity::default())).unwrap_or_default();
+    Observation {
+        status: status.clone(),
+        name,
+        color,
+        capable,
+        change: None,
     }
 }
 

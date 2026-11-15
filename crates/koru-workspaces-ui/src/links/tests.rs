@@ -380,6 +380,31 @@ fn the_manager_names_the_destructive_scope_and_the_ordinary_ones_beside_it() {
         koru_api_client::WORKSPACE_DESTROY_SCOPE,
         "one scope cannot stand for both"
     );
+    // Every sharing mutation (share, invitations, Joins, member changes)
+    // goes through this window too, and the Store routes take their own
+    // scope for them.
+    assert!(
+        MANAGER_SCOPES.contains(&koru_api_client::WORKSPACE_SHARING_SCOPE),
+        "a manager that did not ask could never share, invite, join or change a member"
+    );
+}
+
+/// **The sharing probe is asked when the controller opens, and its answer is
+/// kept** for the sharing surfaces, which read a `forbidden` from a sharing
+/// mutation as a missing scope only in a window whose probe said no.
+#[test]
+fn the_sharing_probe_is_asked_at_construction_and_its_answer_kept() {
+    for (granted, expected) in [
+        (false, Authorization::Refused),
+        (true, Authorization::Vouched),
+    ] {
+        let (links, fixture) = WorkspaceLinks::fixture(Arc::new(|| {}));
+        let mut controller = WorkspacesController::with_links(links);
+        assert_eq!(controller.sharing_authorization(), Authorization::Unknown);
+        fixture.settle_sharing_probe(granted);
+        controller.poll();
+        assert_eq!(controller.sharing_authorization(), expected);
+    }
 }
 
 /// **The move's refusals, classified in the worker's language-blind

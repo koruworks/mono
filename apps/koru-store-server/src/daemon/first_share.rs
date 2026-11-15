@@ -7,7 +7,7 @@ use super::{StoreWorkerClient, WorkerCommand, WorkerError, map_admission_error};
 use koru_device::collaboration::TrustedBindings;
 use koru_store_api::{
     AppState,
-    routes::workspaces::sharing::{SharingFuture, SharingService},
+    routes::workspaces::sharing::{MemberFuture, SharingFuture, SharingService},
 };
 use koru_store_core::admission::{self, Change, Coordinator, Outcome, Request, Status, Target};
 use koru_store_core::collaboration::*;
@@ -33,6 +33,18 @@ fn signing(error: koru_store_api::signer::SigningError) -> Error {
     match error {
         koru_store_api::signer::SigningError::Store(error) => error,
         _ => Error::new(Code::StorageFailed, "collaboration signer unavailable"),
+    }
+}
+/// The wire's spelling of a refusal; each is a rule a person is told.
+fn refusal_on_wire(reason: MemberRefusal) -> koru_store_wire::MemberRefusal {
+    use koru_store_wire::MemberRefusal as Wire;
+    match reason {
+        MemberRefusal::NotMember => Wire::NotMember,
+        MemberRefusal::NotPermitted => Wire::NotPermitted,
+        MemberRefusal::OwnerProtected => Wire::OwnerProtected,
+        MemberRefusal::OwnerCannotLeave => Wire::OwnerCannotLeave,
+        MemberRefusal::TargetNotMember => Wire::TargetNotMember,
+        MemberRefusal::MembershipFull => Wire::MembershipFull,
     }
 }
 fn role(role: Role) -> MemberRole {
@@ -778,7 +790,88 @@ impl Host {
         Ok(status)
     }
 }
+impl Host {
+    /// Plan against governance as it stands (whichever device wrote it),
+    /// sign through the Agent with no Store lock held, and apply through the
+    /// governance path, which checks everything again. A refusal is planned
+    /// before anything is signed, so nothing is ever half-applied: a failed
+    /// signature or commit leaves governance as it was, and a retry plans
+    /// again from the current state (a change that did apply is then
+    /// already in effect and signs nothing).
+    async fn change(
+        &self,
+        workspace: WorkspaceId,
+        change: koru_store_wire::ChangeMember,
+    ) -> Result<koru_store_wire::MemberChanged> {
+        use koru_store_wire::{MemberAction, MemberChangeOutcome as Outcome};
+        let context = self.inspect(workspace).await?;
+        let refused = |reason, sharing| {
+            Ok(koru_store_wire::MemberChanged {
+                outcome: Outcome::Refused { reason },
+                sharing,
+            })
+        };
+        let Some(actor) = context.actor.clone() else {
+            return refused(koru_store_wire::MemberRefusal::NotMember, context.status);
+        };
+        if actor.profile != change.expected_profile {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        // A Leave by someone whose membership has ended still goes to the
+        // plan: if it ended by their own Leave, the retry is already in
+        // effect; any other way, the plan refuses it as not a member.
+        if !context.status.shared
+            || (context.status.eligibility == Eligibility::NotMember
+                && change.action != MemberAction::Leave)
+        {
+            return refused(koru_store_wire::MemberRefusal::NotMember, context.status);
+        }
+        let request = match change.action {
+            MemberAction::Leave => MemberChange::Leave,
+            MemberAction::Remove { target } => MemberChange::Remove { target },
+            MemberAction::ChangeRole { target, role } => MemberChange::SetRole {
+                target,
+                role: match role {
+                    MemberRole::Owner => Role::Owner,
+                    MemberRole::Admin => Role::Admin,
+                    MemberRole::Editor => Role::Editor,
+                    MemberRole::Viewer => Role::Viewer,
+                    MemberRole::Unknown => return Err(Error::bare(Code::InvalidRequest)),
+                },
+            },
+        };
+        let state = self.state.upgrade().ok_or_else(forbidden)?;
+        let authority = state.collaboration_authority().ok_or_else(forbidden)?;
+        let plan = state
+            .store
+            .lock()
+            .map_err(|_| Error::bare(Code::Internal))?
+            .plan_member_change(workspace, &actor, request, authority.as_ref())?;
+        let outcome = match plan {
+            Err(reason) => Outcome::Refused {
+                reason: refusal_on_wire(reason),
+            },
+            Ok(MemberPlan::AlreadyInEffect) => Outcome::AlreadyInEffect,
+            Ok(MemberPlan::Sign(body)) => {
+                state.sign_and_commit_fact(body).await.map_err(signing)?;
+                Outcome::Applied
+            }
+        };
+        Ok(koru_store_wire::MemberChanged {
+            outcome,
+            sharing: self.inspect(workspace).await?.status,
+        })
+    }
+}
+
 impl SharingService for Host {
+    fn change_member(
+        &self,
+        workspace: WorkspaceId,
+        change: koru_store_wire::ChangeMember,
+    ) -> MemberFuture<'_> {
+        Box::pin(self.change(workspace, change))
+    }
     fn status(&self, workspace: WorkspaceId) -> SharingFuture<'_> {
         Box::pin(async move {
             let context = self.inspect(workspace).await?;

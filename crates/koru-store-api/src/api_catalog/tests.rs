@@ -3,6 +3,9 @@
 use super::*;
 use std::collections::HashSet;
 
+/// The one write a credential of any scope may make: see the two rule tests.
+const LOCAL_PENDING_PROBE: &str = "/v1/workspaces/{id}/local-pending/probe";
+
 #[test]
 fn explicit_success_media_are_unique_registered_and_do_not_change_other_routes() {
     let mut seen = HashSet::new();
@@ -229,7 +232,8 @@ fn a_mutation_never_requires_only_a_read_scope() {
                 Scope::EditDocuments
                 | Scope::ManageWorkspaces
                 | Scope::DestroyWorkspaces
-                | Scope::MigrateWorkspaces,
+                | Scope::MigrateWorkspaces
+                | Scope::ManageSharing,
             ) => {}
             // **POSTs that only read.** They are a POST because they are
             // *work* — opening a document, walking a whole workspace into a
@@ -262,6 +266,10 @@ fn a_mutation_never_requires_only_a_read_scope() {
             // Reminder category queries carry explicit device time context in
             // the body; they are reads despite using POST.
             _ if route.path == "/v1/profiles/{id}/reminders/query" => {}
+            // The local pending probe must answer any credential so that a
+            // branch it owns can be held; only a credential that may edit
+            // advances anything, which the handler decides, not a scope.
+            _ if route.path == LOCAL_PENDING_PROBE => {}
             other => panic!(
                 "{} {} writes but requires {other:?}",
                 route.method, route.path
@@ -322,6 +330,50 @@ fn only_workspace_move_routes_take_the_migration_scope() {
     }
 }
 
+/// **Sharing is its own permission, held by exactly the sharing mutations.**
+/// Not `manage_workspaces`, which every ordinary token holds, so a credential
+/// that may rename a workspace may not share it, invite or admit a person,
+/// accept a Join, or remove a member. The reads stay on `read_documents`.
+#[test]
+fn exactly_the_sharing_mutations_take_the_sharing_scope() {
+    let mut sharing: Vec<(&str, &str)> = ROUTES
+        .iter()
+        .filter(|route| route.scope == Some(Scope::ManageSharing))
+        .map(|route| (route.method, route.path))
+        .collect();
+    sharing.sort_unstable();
+    assert_eq!(
+        sharing,
+        [
+            ("POST", "/v1/profiles/{profile}/workspace-joins/preview"),
+            (
+                "POST",
+                "/v1/profiles/{profile}/workspace-joins/{operation}/accept"
+            ),
+            (
+                "POST",
+                "/v1/profiles/{profile}/workspace-joins/{operation}/supersede"
+            ),
+            ("POST", "/v1/workspaces/{id}/invitations/commit"),
+            ("POST", "/v1/workspaces/{id}/invitations/prepare"),
+            ("POST", "/v1/workspaces/{id}/sharing"),
+            ("POST", "/v1/workspaces/{id}/sharing/members"),
+        ]
+    );
+    for (method, path) in [
+        ("GET", "/v1/workspaces/{id}/sharing"),
+        ("GET", "/v1/workspaces/{id}/invitations/{instance}"),
+        ("GET", "/v1/profiles/{profile}/workspace-joins"),
+        ("GET", "/v1/profiles/{profile}/workspace-joins/{operation}"),
+    ] {
+        let read = ROUTES
+            .iter()
+            .find(|route| route.method == method && route.path == path)
+            .unwrap_or_else(|| panic!("{method} {path} is not in the table"));
+        assert_eq!(read.scope, Some(Scope::ReadDocuments), "{method} {path}");
+    }
+}
+
 #[test]
 fn only_the_public_facts_are_scope_free() {
     // A scope-free route still requires a token — it is "any authenticated
@@ -331,8 +383,18 @@ fn only_the_public_facts_are_scope_free() {
         .iter()
         .filter(|r| r.scope.is_none())
         .map(|r| r.path)
+        // The local pending probe must answer any credential so that a branch
+        // it owns can be held; only a credential that may edit advances
+        // anything, which the handler decides, not a scope.
+        .filter(|path| *path != LOCAL_PENDING_PROBE)
         .collect();
     assert_eq!(free, ["/v1/status", "/v1/openapi.json"], "{free:?}");
+    assert!(
+        ROUTES
+            .iter()
+            .any(|r| r.path == LOCAL_PENDING_PROBE && r.method == "POST" && r.scope.is_none()),
+        "the probe's exception names a route that is not there"
+    );
 }
 
 /// **No path is spelled anywhere but this table.**
@@ -395,8 +457,13 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // (D256, D258, rung 2's space reclaim), as is the Welcome page's
     // installation-local progress (a query path and a per-row path). Creation
     // custody adds its authenticated context and two protected issued paths.
-    assert_eq!(ROUTES.len(), 118, "a row was added or removed");
-    assert_eq!(paths.len(), 95, "a path was added or removed");
+    // Collaboration adds twelve public rows over eleven paths: the five local
+    // Join routes (list, preview, accept, observe, supersede), the three
+    // invitation routes (prepare, commit, read), sharing's read and first
+    // share (one path), member changes, and the local pending probe — 130
+    // rows over 106 paths.
+    assert_eq!(ROUTES.len(), 130, "a row was added or removed");
+    assert_eq!(paths.len(), 106, "a path was added or removed");
 }
 
 #[test]

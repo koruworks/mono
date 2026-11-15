@@ -673,6 +673,23 @@ pub enum Scope {
     /// able to cause. Its own variant, so a credential can be given exactly one
     /// of the three.
     MigrateWorkspaces,
+    /// **Sharing: changing who may reach a workspace, or what reaches this
+    /// device.** Sharing a workspace, preparing and committing an invitation
+    /// (issuing or cancelling one), previewing, accepting and superseding a
+    /// Join, and changing a member's role, removing a member or leaving.
+    ///
+    /// Not `manage_workspaces`, which every ordinary token holds: sharing and
+    /// an invitation let another person in, accepting a Join signs a claim
+    /// with this person's identity and brings another person's documents onto
+    /// this device, a removal takes a person's access away and a Leave gives
+    /// up the caller's own. None of it is something a note-filing tool should
+    /// be able to do because it may rename a workspace. Introduced the way the
+    /// two above were — no
+    /// ordinary token holds it, and the Gateway grants it only to a window the
+    /// Agent vouches for. Added after both, so an older build reading a stored
+    /// credential skips the name it does not know (`read_scopes` parses each
+    /// name on its own) rather than refusing the row.
+    ManageSharing,
 }
 
 impl Scope {
@@ -684,6 +701,7 @@ impl Scope {
             Self::ManageWorkspaces => "manage_workspaces",
             Self::DestroyWorkspaces => "destroy_workspaces",
             Self::MigrateWorkspaces => "migrate_workspaces",
+            Self::ManageSharing => "manage_sharing",
         }
     }
 
@@ -695,6 +713,7 @@ impl Scope {
             "manage_workspaces" => Some(Self::ManageWorkspaces),
             "destroy_workspaces" => Some(Self::DestroyWorkspaces),
             "migrate_workspaces" => Some(Self::MigrateWorkspaces),
+            "manage_sharing" => Some(Self::ManageSharing),
             _ => None,
         }
     }
@@ -706,6 +725,7 @@ impl Scope {
         Self::ManageWorkspaces,
         Self::DestroyWorkspaces,
         Self::MigrateWorkspaces,
+        Self::ManageSharing,
     ];
 }
 

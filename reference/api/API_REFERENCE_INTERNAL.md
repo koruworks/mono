@@ -12,6 +12,7 @@ Generated from the route catalog. Do not edit.
 - GET `/v1/workspaces/{id}/invitations/{instance}` — Read retained invitation definitions as a current workspace member (Public)
 - GET `/v1/workspaces/{id}/sharing` — Read local sharing eligibility and current authorized members (Public)
 - POST `/v1/workspaces/{id}/sharing` — Share a creation-sealed workspace as its current local Owner (Public)
+- POST `/v1/workspaces/{id}/sharing/members` — Change a member's role, remove a member, or leave, as the local member (Public)
 - GET `/v1/status` — What this store is and what it can do (Public)
 - GET `/v1/openapi.json` — This document (Public)
 - POST `/v1/shutdown` — Ask the store to stop; ?only_if_idle=true stops only when nothing is connected (Public)

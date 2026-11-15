@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Planning member changes at the unit: who may change, remove or leave,
+//! checked against a table written from the amendment's rules rather than
+//! from the model, and every planned fact signed and applied.
+
+use super::*;
+
+const OWNER: u128 = 1;
+const ADMIN: u128 = 2;
+const EDITOR: u128 = 3;
+const VIEWER: u128 = 4;
+const OTHER_ADMIN: u128 = 5;
+const STRANGER: u128 = 6;
+
+fn grant(target: u128, role: Role) -> Action {
+    Action::Grant {
+        target: actor(target).profile,
+        expected: None,
+        role,
+        pin: None,
+    }
+}
+
+/// Owner 1 admits Admin 2, Editor 3, Viewer 4 and Admin 5.
+fn crew(x: &Fx) -> Governance {
+    let mut unit = x.create(7);
+    for (n, role) in [
+        (ADMIN, Role::Admin),
+        (EDITOR, Role::Editor),
+        (VIEWER, Role::Viewer),
+        (OTHER_ADMIN, Role::Admin),
+    ] {
+        let fact = x.fact(OWNER, Generation::Initial, &[], grant(n, role));
+        unit = x.add(&unit, &fact).unwrap();
+    }
+    unit
+}
+
+fn role_of(unit: &Governance, n: u128) -> Option<Role> {
+    unit.project(&Evidence)
+        .unwrap()
+        .members
+        .get(&actor(n).profile)
+        .and_then(|member| member.2)
+}
+
+fn sign(body: FactBody, n: u128) -> SignedFact {
+    SignedFact {
+        signature: ed_sign(n as u8, &SignedFact::signing_bytes(&body).unwrap()),
+        body,
+    }
+}
+
+fn plan(
+    unit: &Governance,
+    n: u128,
+    change: MemberChange,
+) -> std::result::Result<MemberPlan, MemberRefusal> {
+    unit.plan_member_change(&pinned(n), change, &Evidence)
+        .unwrap()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    SetRole(Role),
+    Remove,
+}
+
+/// The amendment's rules, written out: the Owner manages Admins, Editors
+/// and Viewers and gives any role but Owner; an Admin manages Editors and
+/// Viewers and gives only those; Editors and Viewers manage nobody; nobody
+/// changes or removes the Owner.
+fn table(actor: Role, kind: Kind, target: Role) -> std::result::Result<(), MemberRefusal> {
+    if target == Role::Owner {
+        return Err(MemberRefusal::OwnerProtected);
+    }
+    let manages = match actor {
+        Role::Owner => true,
+        Role::Admin => matches!(target, Role::Editor | Role::Viewer),
+        Role::Editor | Role::Viewer => false,
+    };
+    if !manages {
+        return Err(MemberRefusal::NotPermitted);
+    }
+    if let Kind::SetRole(given) = kind {
+        let gives = match actor {
+            Role::Owner => given != Role::Owner,
+            Role::Admin => matches!(given, Role::Editor | Role::Viewer),
+            Role::Editor | Role::Viewer => false,
+        };
+        if !gives {
+            return Err(MemberRefusal::NotPermitted);
+        }
+    }
+    Ok(())
+}
+
+/// Every actor role against every target role and action: each refusal is
+/// the table's, the unit never changes on a refusal, and each allowed change
+/// is exactly one fact that, signed by the actor's own key, applies and is
+/// what the projection then shows.
+#[test]
+fn every_role_change_and_removal_is_planned_or_refused_as_the_rules_say() {
+    let x = Fx::pinned();
+    let unit = crew(&x);
+    let roles = [Role::Owner, Role::Admin, Role::Editor, Role::Viewer];
+    let members = [
+        (OWNER, Role::Owner),
+        (ADMIN, Role::Admin),
+        (EDITOR, Role::Editor),
+        (VIEWER, Role::Viewer),
+    ];
+    let mut kinds: Vec<Kind> = roles.iter().map(|role| Kind::SetRole(*role)).collect();
+    kinds.push(Kind::Remove);
+    let mut applied = 0;
+    for (who, actor_role) in members {
+        for (target, target_role) in [
+            (OWNER, Role::Owner),
+            (OTHER_ADMIN, Role::Admin),
+            (EDITOR, Role::Editor),
+            (VIEWER, Role::Viewer),
+        ] {
+            for kind in &kinds {
+                let change = match kind {
+                    Kind::SetRole(role) => MemberChange::SetRole {
+                        target: actor(target).profile,
+                        role: *role,
+                    },
+                    Kind::Remove => MemberChange::Remove {
+                        target: actor(target).profile,
+                    },
+                };
+                let what = format!("{actor_role:?} {kind:?} on {target_role:?}");
+                let before = unit.snapshot().unwrap();
+                let got = plan(&unit, who, change);
+                assert_eq!(unit.snapshot().unwrap(), before, "{what}: planning wrote");
+                match (table(actor_role, *kind, target_role), got) {
+                    (Err(want), Err(got)) => assert_eq!(got, want, "{what}"),
+                    (Ok(()), Ok(MemberPlan::AlreadyInEffect)) => {
+                        assert!(
+                            matches!(kind, Kind::SetRole(role) if *role == target_role),
+                            "{what}: nothing to do only when the role is held"
+                        );
+                    }
+                    (Ok(()), Ok(MemberPlan::Sign(body))) => {
+                        assert_eq!(body.actor, pinned(who), "{what}");
+                        let fact = sign(body, who);
+                        let after = x.add(&unit, &fact).expect(&what);
+                        assert_eq!(
+                            after.facts().unwrap().len(),
+                            unit.facts().unwrap().len() + 1,
+                            "{what}: exactly one fact"
+                        );
+                        let want = match kind {
+                            Kind::SetRole(role) => Some(*role),
+                            Kind::Remove => None,
+                        };
+                        assert_eq!(role_of(&after, target), want, "{what}");
+                        applied += 1;
+                    }
+                    (want, got) => panic!("{what}: wanted {want:?}, planned {got:?}"),
+                }
+            }
+        }
+    }
+    assert!(applied >= 8, "only {applied} changes applied");
+}
+
+#[test]
+fn everyone_but_the_owner_leaves_and_leaving_changes_only_the_leaver() {
+    let x = Fx::pinned();
+    let unit = crew(&x);
+    assert_eq!(
+        plan(&unit, OWNER, MemberChange::Leave),
+        Err(MemberRefusal::OwnerCannotLeave)
+    );
+    for who in [ADMIN, EDITOR, VIEWER] {
+        let Ok(MemberPlan::Sign(body)) = plan(&unit, who, MemberChange::Leave) else {
+            panic!("member {who} could not plan Leave");
+        };
+        let after = x.add(&unit, &sign(body, who)).unwrap();
+        assert_eq!(role_of(&after, who), None, "{who} left");
+        // The retry of that Leave is the lost reply, not a refusal; anything
+        // else the leaver asks is a non-member's.
+        assert_eq!(
+            plan(&after, who, MemberChange::Leave),
+            Ok(MemberPlan::AlreadyInEffect),
+            "{who}'s retried Leave"
+        );
+        assert_eq!(
+            plan(
+                &after,
+                who,
+                MemberChange::Remove {
+                    target: actor(VIEWER).profile
+                }
+            ),
+            Err(MemberRefusal::NotMember),
+            "{who} acted after leaving"
+        );
+        for other in [OWNER, ADMIN, EDITOR, VIEWER, OTHER_ADMIN] {
+            if other != who {
+                assert_eq!(role_of(&after, other), role_of(&unit, other), "{other}");
+            }
+        }
+    }
+}
+
+/// A member whose membership ended, however the ending arrived, and a
+/// stranger, act on nothing; a target who was never a member is named as
+/// such; a removal already in effect, and a role already held, plan nothing.
+#[test]
+fn non_members_act_on_nothing_and_changes_in_effect_plan_nothing() {
+    let x = Fx::pinned();
+    let unit = crew(&x);
+    let editor = actor(EDITOR).profile;
+    assert_eq!(
+        plan(
+            &unit,
+            STRANGER,
+            MemberChange::Remove {
+                target: actor(VIEWER).profile
+            }
+        ),
+        Err(MemberRefusal::NotMember)
+    );
+    assert_eq!(
+        plan(
+            &unit,
+            OWNER,
+            MemberChange::Remove {
+                target: actor(STRANGER).profile
+            }
+        ),
+        Err(MemberRefusal::TargetNotMember)
+    );
+    assert_eq!(
+        plan(
+            &unit,
+            ADMIN,
+            MemberChange::SetRole {
+                target: editor,
+                role: Role::Editor
+            }
+        ),
+        Ok(MemberPlan::AlreadyInEffect)
+    );
+    // The Owner removes the Editor. The fact could have come from any of the
+    // Owner's devices; the plan reads only the unit.
+    let Ok(MemberPlan::Sign(body)) = plan(&unit, OWNER, MemberChange::Remove { target: editor })
+    else {
+        panic!("the Owner could not plan the removal");
+    };
+    let unit = x.add(&unit, &sign(body, OWNER)).unwrap();
+    assert_eq!(
+        plan(&unit, EDITOR, MemberChange::Leave),
+        Err(MemberRefusal::NotMember)
+    );
+    assert_eq!(
+        plan(
+            &unit,
+            EDITOR,
+            MemberChange::Remove {
+                target: actor(VIEWER).profile
+            }
+        ),
+        Err(MemberRefusal::NotMember)
+    );
+    assert_eq!(
+        plan(&unit, OWNER, MemberChange::Remove { target: editor }),
+        Ok(MemberPlan::AlreadyInEffect),
+        "a retry of an applied removal signs nothing"
+    );
+    assert_eq!(
+        plan(
+            &unit,
+            OWNER,
+            MemberChange::SetRole {
+                target: editor,
+                role: Role::Viewer
+            }
+        ),
+        Err(MemberRefusal::TargetNotMember)
+    );
+}
+
+/// At this device's write watermark a change is refused as a full
+/// membership record, not as a generic failure, and nothing is signed.
+#[test]
+fn a_full_membership_record_refuses_by_name() {
+    let x = Fx::pinned();
+    let unit = crew(&x);
+    let viewer_grant = unit
+        .project(&Evidence)
+        .unwrap()
+        .members
+        .get(&actor(VIEWER).profile)
+        .unwrap()
+        .0;
+    let Generation::Granted(v) = viewer_grant else {
+        panic!("the Viewer was granted");
+    };
+    let doc = raw(&unit);
+    let mut last = v;
+    for i in 0..FACT_WATERMARK {
+        let junk = x.fact(
+            VIEWER,
+            Generation::Granted(v),
+            &[last],
+            Action::SetAppearance(appearance(&format!("junk {i}"))),
+        );
+        last = junk.id().unwrap();
+        doc.get_map("facts")
+            .insert(&last.key(), serde_json::to_string(&junk).unwrap())
+            .unwrap();
+    }
+    doc.commit();
+    let full = Governance::from_snapshot(
+        &doc.export(ExportMode::Snapshot).unwrap(),
+        &receipt(&x.g),
+        &Evidence,
+    )
+    .unwrap();
+    assert_eq!(
+        plan(
+            &full,
+            OWNER,
+            MemberChange::Remove {
+                target: actor(VIEWER).profile
+            }
+        ),
+        Err(MemberRefusal::MembershipFull)
+    );
+}

@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use koru_store_core::ProfileId;
+
+fn status(local: MemberRole, members: &[(ProfileId, MemberRole)]) -> WorkspaceSharing {
+    WorkspaceSharing {
+        eligibility: SharingEligibility::Shared,
+        shared: true,
+        local_profile: Some(members[0].0),
+        local_role: Some(local),
+        may_manage: matches!(local, MemberRole::Owner | MemberRole::Admin),
+        complete: true,
+        pending_attempt: None,
+        members: members
+            .iter()
+            .map(|(profile, role)| WorkspaceMember {
+                profile: *profile,
+                role: *role,
+                display_name: None,
+                color: None,
+            })
+            .collect(),
+    }
+}
+
+/// The panel offers exactly what the person's role allows, row by row:
+/// written out here from the amendment's rules, not from the functions the
+/// panel calls.
+#[test]
+fn the_panel_offers_only_the_actions_the_acting_person_may_take() {
+    use MemberAction::*;
+    use MemberRole::*;
+    let [me, owner, admin, editor, viewer] = std::array::from_fn(|_| ProfileId::new());
+    let others = [
+        (owner, Owner),
+        (admin, Admin),
+        (editor, Editor),
+        (viewer, Viewer),
+    ];
+    let change = |target, role| ChangeRole { target, role };
+    for (acting, expected) in [
+        (
+            Owner,
+            vec![
+                (owner, vec![]),
+                (
+                    admin,
+                    vec![
+                        change(admin, Editor),
+                        change(admin, Viewer),
+                        Remove { target: admin },
+                    ],
+                ),
+                (
+                    editor,
+                    vec![
+                        change(editor, Admin),
+                        change(editor, Viewer),
+                        Remove { target: editor },
+                    ],
+                ),
+                (
+                    viewer,
+                    vec![
+                        change(viewer, Admin),
+                        change(viewer, Editor),
+                        Remove { target: viewer },
+                    ],
+                ),
+            ],
+        ),
+        (
+            Admin,
+            vec![
+                (owner, vec![]),
+                (admin, vec![]),
+                (
+                    editor,
+                    vec![change(editor, Viewer), Remove { target: editor }],
+                ),
+                (
+                    viewer,
+                    vec![change(viewer, Editor), Remove { target: viewer }],
+                ),
+            ],
+        ),
+        (Editor, others.iter().map(|(p, _)| (*p, vec![])).collect()),
+        (Viewer, others.iter().map(|(p, _)| (*p, vec![])).collect()),
+    ] {
+        let mut members = vec![(me, acting)];
+        members.extend(others.iter().copied());
+        let status = status(acting, &members);
+        let own = offered(&status, &status.members[0]);
+        if acting == Owner {
+            assert!(own.is_empty(), "the Owner is offered Leave");
+        } else {
+            assert_eq!(own, vec![Leave], "{acting:?} cannot leave");
+        }
+        for (target, want) in expected {
+            let member = status.members.iter().find(|m| m.profile == target).unwrap();
+            assert_eq!(
+                offered(&status, member),
+                want,
+                "{acting:?} on {:?}",
+                member.role
+            );
+        }
+    }
+}
+
+#[test]
+fn nothing_is_offered_outside_a_complete_shared_membership() {
+    let [me, other] = std::array::from_fn(|_| ProfileId::new());
+    let full = status(
+        MemberRole::Owner,
+        &[(me, MemberRole::Owner), (other, MemberRole::Editor)],
+    );
+    assert!(!offered(&full, &full.members[1]).is_empty());
+    for broken in [
+        WorkspaceSharing {
+            complete: false,
+            ..full.clone()
+        },
+        WorkspaceSharing {
+            eligibility: SharingEligibility::NotMember,
+            ..full.clone()
+        },
+        WorkspaceSharing {
+            local_role: Some(MemberRole::Unknown),
+            ..full.clone()
+        },
+    ] {
+        assert!(offered(&broken, &broken.members[1]).is_empty());
+        assert!(offered(&broken, &broken.members[0]).is_empty());
+    }
+}
+
+#[test]
+fn every_refusal_has_its_own_words_and_a_change_that_applied_says_nothing() {
+    use koru_i18n::Lang;
+    let reasons = [
+        MemberRefusal::NotMember,
+        MemberRefusal::NotPermitted,
+        MemberRefusal::OwnerProtected,
+        MemberRefusal::OwnerCannotLeave,
+        MemberRefusal::TargetNotMember,
+        MemberRefusal::MembershipFull,
+    ];
+    let words: std::collections::BTreeSet<_> = reasons
+        .iter()
+        .map(|reason| {
+            koru_i18n::t(
+                Lang::En,
+                answer(MemberChangeOutcome::Refused { reason: *reason }).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(words.len(), reasons.len());
+    assert_eq!(answer(MemberChangeOutcome::Applied), None);
+    assert_eq!(answer(MemberChangeOutcome::AlreadyInEffect), None);
+}
+
+/// The copy is rechecked when the answer says the local member's standing
+/// may have ended: their own Leave applied or was already in effect, or any
+/// change was refused as not a member (a retried Leave from an older Store,
+/// a removal that arrived meanwhile). A role change or removal of somebody
+/// else that applied, and every other refusal, leave the standing alone.
+#[test]
+fn the_copy_is_rechecked_when_the_answer_says_the_membership_ended() {
+    let target = ProfileId::new();
+    let leave = MemberAction::Leave;
+    let remove = MemberAction::Remove { target };
+    let promote = MemberAction::ChangeRole {
+        target,
+        role: MemberRole::Editor,
+    };
+    let refused = |reason| MemberChangeOutcome::Refused { reason };
+    for outcome in [
+        MemberChangeOutcome::Applied,
+        MemberChangeOutcome::AlreadyInEffect,
+        refused(MemberRefusal::NotMember),
+    ] {
+        assert!(standing_may_have_ended(leave, outcome), "{outcome:?}");
+    }
+    for action in [remove, promote] {
+        assert!(standing_may_have_ended(
+            action,
+            refused(MemberRefusal::NotMember)
+        ));
+        assert!(!standing_may_have_ended(
+            action,
+            MemberChangeOutcome::Applied
+        ));
+        assert!(!standing_may_have_ended(
+            action,
+            MemberChangeOutcome::AlreadyInEffect
+        ));
+    }
+    for reason in [
+        MemberRefusal::NotPermitted,
+        MemberRefusal::OwnerProtected,
+        MemberRefusal::OwnerCannotLeave,
+        MemberRefusal::TargetNotMember,
+        MemberRefusal::MembershipFull,
+    ] {
+        for action in [leave, remove, promote] {
+            assert!(
+                !standing_may_have_ended(action, refused(reason)),
+                "{reason:?}"
+            );
+        }
+    }
+}

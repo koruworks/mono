@@ -59,6 +59,11 @@ pub const MANAGER_SCOPES: &[&str] = &[
     // not vouch for gets neither and draws both rows dimmed with their own
     // reasons.
     koru_api_client::WORKSPACE_MIGRATE_SCOPE,
+    // **And the third, for sharing.** The Share panel (first share and its
+    // member rows), the Invite dialog and the Join dialog, saved Joins
+    // included, all send through this window's client, and the Store refuses
+    // each of their mutations to anything without it.
+    koru_api_client::WORKSPACE_SHARING_SCOPE,
     koru_api_client::EVENTS_READ_SCOPE,
 ];
 
@@ -87,6 +92,8 @@ enum Command {
     /// The same question about moving one. Two probes, because a window can
     /// hold either scope without the other.
     ProbeMigration,
+    /// And about sharing: whether this session holds `workspace.sharing`.
+    ProbeSharing,
     /// Compute what an action would do, and issue the token for it.
     Consequence(WorkspaceId, WorkspaceLifecycleAction),
     /// Perform it, with the token that was accepted.
@@ -398,6 +405,7 @@ impl WorkspaceLinks {
     pub(crate) fn probe_authorization(&self) {
         self.send(Command::Probe);
         self.send(Command::ProbeMigration);
+        self.send(Command::ProbeSharing);
     }
 
     pub(crate) fn ask_move_consequence(
@@ -608,6 +616,28 @@ fn publish_answer(answers: &Sender<Answer>, wake: &dyn Fn(), answer: Answer) -> 
     delivered
 }
 
+/// **Whether this session may change sharing**, asked the way
+/// `may_destroy` asks: about a workspace that cannot exist.
+///
+/// The Store checks a route's scopes before it looks anything up, so a
+/// session without `workspace.sharing` is told `forbidden` and one with it
+/// gets past the check to the host, which answers that there is no such
+/// workspace. Nothing is planned or signed either way: the host reads the
+/// workspace before anything else and it is not there. A member change is
+/// the probe because its host path reads nothing but that workspace first.
+fn may_share(client: &Client) -> Authorization {
+    const NOBODY: &str = "00000000-0000-4000-8000-000000000000";
+    let nobody = WorkspaceId::parse(NOBODY).expect("a valid workspace id");
+    let probe = koru_api_client::ChangeMember {
+        expected_profile: ProfileId::from_uuid(nobody.as_uuid()),
+        action: koru_api_client::MemberAction::Leave,
+    };
+    match client.store().change_member(nobody, &probe) {
+        Err(error) if error.code() == koru_store_core::Code::Forbidden => Authorization::Refused,
+        _ => Authorization::Vouched,
+    }
+}
+
 fn invalidate_and_wake(flags: &CatalogFlags, wake: &dyn Fn(), change: CatalogChange) {
     flags.invalidate(change);
     wake();
@@ -686,6 +716,7 @@ fn run(client: &Client, command: Command) -> Answer {
                 false => Authorization::Refused,
             })
         }
+        Command::ProbeSharing => Answer::SharingAuthorization(may_share(client)),
         Command::Consequence(workspace, action) => {
             match client
                 .catalog()

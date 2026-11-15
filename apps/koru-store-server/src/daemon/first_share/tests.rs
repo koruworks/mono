@@ -26,6 +26,7 @@ mod invitation_admin;
 mod invitation_network;
 mod invitation_runtime;
 mod live_session;
+mod members;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bootstrap_capture_detaches_complete_cut_and_checks_original_genesis_proof() {

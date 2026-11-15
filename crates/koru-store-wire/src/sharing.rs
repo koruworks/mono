@@ -74,3 +74,72 @@ pub struct WorkspaceSharing {
     pub pending_attempt: Option<ShareWorkspace>,
     pub members: Vec<WorkspaceMember>,
 }
+
+/// What a member asks of another member, or of their own membership.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemberAction {
+    /// Give `target` the role `role`. Nobody gives Owner.
+    ChangeRole { target: ProfileId, role: MemberRole },
+    /// End `target`'s membership.
+    Remove { target: ProfileId },
+    /// End the acting member's own membership. The Owner cannot Leave.
+    Leave,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeMember {
+    /// Compare-only context, never authority: the change is refused if this
+    /// workspace's local member is now someone else.
+    pub expected_profile: ProfileId,
+    pub action: MemberAction,
+}
+
+/// Why the Store refused a member change: each is a rule a person is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberRefusal {
+    /// The acting person is not a member of this workspace now.
+    NotMember,
+    /// The acting person's role may not do this to this member, or give
+    /// this role.
+    NotPermitted,
+    /// Nobody changes or removes the Owner.
+    OwnerProtected,
+    /// The Owner cannot Leave.
+    OwnerCannotLeave,
+    /// The person named was never a member of this workspace.
+    TargetNotMember,
+    /// The workspace's membership record is full on this device; membership
+    /// can change again only in a copy of the workspace.
+    MembershipFull,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemberChangeOutcome {
+    /// One signed fact was applied.
+    Applied,
+    /// Nothing to apply: the role is already held, or the member already
+    /// gone. A retry of a change that applied answers this.
+    AlreadyInEffect,
+    Refused {
+        reason: MemberRefusal,
+    },
+}
+
+/// The outcome, and sharing as it stands after it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemberChanged {
+    pub outcome: MemberChangeOutcome,
+    pub sharing: WorkspaceSharing,
+}
+impl std::fmt::Debug for MemberChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemberChanged")
+            .field("outcome", &self.outcome)
+            .finish_non_exhaustive()
+    }
+}

@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! What the Share panel offers for each member, and the words for it.
+//!
+//! The offer comes from the same rule functions the Store's membership model
+//! uses (`koru_store_core::collaboration`), applied to the roles the Store
+//! stated in this panel's sharing status, so the panel never offers what the
+//! Store would refuse for these roles. The Store still decides: a role that
+//! changed since the status was read is refused there, with its rule.
+use koru_api_client::{
+    MemberAction, MemberChangeOutcome, MemberRefusal, MemberRole, SharingEligibility,
+    WorkspaceMember, WorkspaceSharing,
+};
+use koru_i18n::Key as Words;
+use koru_store_core::collaboration::{Role, can_leave, can_manage_member, can_offer_role};
+
+#[cfg(test)]
+mod tests;
+
+fn core(role: MemberRole) -> Option<Role> {
+    match role {
+        MemberRole::Owner => Some(Role::Owner),
+        MemberRole::Admin => Some(Role::Admin),
+        MemberRole::Editor => Some(Role::Editor),
+        MemberRole::Viewer => Some(Role::Viewer),
+        MemberRole::Unknown => None,
+    }
+}
+
+/// The actions this panel offers on `member`, in display order: for the
+/// local member, Leave unless they are the Owner; for anyone else, each role
+/// the local member may give that `member` does not hold, then Remove. Only
+/// in a complete shared workspace whose local member is a member now.
+pub(super) fn offered(status: &WorkspaceSharing, member: &WorkspaceMember) -> Vec<MemberAction> {
+    let mut offered = Vec::new();
+    if !status.shared || !status.complete || status.eligibility != SharingEligibility::Shared {
+        return offered;
+    }
+    let (Some(local), Some(acting)) = (status.local_profile, status.local_role.and_then(core))
+    else {
+        return offered;
+    };
+    if member.profile == local {
+        if can_leave(acting) {
+            offered.push(MemberAction::Leave);
+        }
+        return offered;
+    }
+    let Some(held) = core(member.role) else {
+        return offered;
+    };
+    if !can_manage_member(acting, held) {
+        return offered;
+    }
+    for (role, wire) in [
+        (Role::Admin, MemberRole::Admin),
+        (Role::Editor, MemberRole::Editor),
+        (Role::Viewer, MemberRole::Viewer),
+    ] {
+        if role != held && can_offer_role(acting, role) {
+            offered.push(MemberAction::ChangeRole {
+                target: member.profile,
+                role: wire,
+            });
+        }
+    }
+    offered.push(MemberAction::Remove {
+        target: member.profile,
+    });
+    offered
+}
+
+/// The button for an action.
+pub(super) fn label(action: MemberAction) -> Words {
+    match action {
+        MemberAction::ChangeRole { role, .. } => match role {
+            MemberRole::Admin => Words::MembersMakeAdmin,
+            MemberRole::Editor => Words::MembersMakeEditor,
+            _ => Words::MembersMakeViewer,
+        },
+        MemberAction::Remove { .. } => Words::MembersRemove,
+        MemberAction::Leave => Words::MembersLeave,
+    }
+}
+
+/// The confirmation the person reads before the action is sent.
+pub(super) fn confirmation(action: MemberAction) -> Words {
+    match action {
+        MemberAction::ChangeRole { .. } => Words::MembersConfirmRole,
+        MemberAction::Remove { .. } => Words::MembersConfirmRemove,
+        MemberAction::Leave => Words::MembersConfirmLeave,
+    }
+}
+
+/// What the person is told about the Store's answer; nothing for a change
+/// that applied or was already in effect, whose result the list shows.
+pub(super) fn answer(outcome: MemberChangeOutcome) -> Option<Words> {
+    let MemberChangeOutcome::Refused { reason } = outcome else {
+        return None;
+    };
+    Some(match reason {
+        MemberRefusal::NotMember => Words::MembersRefusedNotMember,
+        MemberRefusal::NotPermitted => Words::MembersRefusedNotPermitted,
+        MemberRefusal::OwnerProtected => Words::MembersRefusedOwnerProtected,
+        MemberRefusal::OwnerCannotLeave => Words::MembersRefusedOwnerCannotLeave,
+        MemberRefusal::TargetNotMember => Words::MembersRefusedTargetNotMember,
+        MemberRefusal::MembershipFull => Words::MembersRefusedFull,
+    })
+}
+
+/// Whether the Store's answer says the local member's own standing may have
+/// ended, so the copy should be rechecked now rather than at the next refused
+/// write: their Leave applied (or the retry found it applied), or any change
+/// was refused because they are not a member any more.
+pub(super) fn standing_may_have_ended(action: MemberAction, outcome: MemberChangeOutcome) -> bool {
+    match outcome {
+        MemberChangeOutcome::Applied | MemberChangeOutcome::AlreadyInEffect => {
+            action == MemberAction::Leave
+        }
+        MemberChangeOutcome::Refused { reason } => reason == MemberRefusal::NotMember,
+    }
+}
+
+/// The stable control part for an action's button. Static, so the panel's
+/// accessibility occurrences stay stable; the member it acts on is the
+/// panel's selected member.
+pub(super) fn part(action: MemberAction) -> &'static str {
+    match action {
+        MemberAction::ChangeRole { role, .. } => match role {
+            MemberRole::Admin => "member-make-admin",
+            MemberRole::Editor => "member-make-editor",
+            _ => "member-make-viewer",
+        },
+        MemberAction::Remove { .. } => "member-remove",
+        MemberAction::Leave => "member-leave",
+    }
+}

@@ -92,6 +92,17 @@ pub const WORKSPACE_DESTROY_SCOPE: &str = "workspace.destroy";
 /// `the_migration_scope_literals_agree` pins the two copies together.
 pub const WORKSPACE_MIGRATE_SCOPE: &str = "workspace.migrate";
 
+/// The scope that gates sharing: sharing a workspace, issuing or cancelling
+/// an invitation, previewing, accepting or superseding a Join, and changing a
+/// member's role, removing a member or leaving.
+///
+/// **In neither set, like the two above**, and vouched for the same way: an
+/// ordinary token may rename a workspace, and that is no licence to let a
+/// person in, take one out, or sign a claim with this person's identity. Spelled again in `koru-api-gateway-core`, which this
+/// crate deliberately does not link; `the_sharing_scope_literals_agree` pins
+/// the two copies together.
+pub const WORKSPACE_SHARING_SCOPE: &str = "workspace.sharing";
+
 /// Explicit lifecycle authority. Ordinary API clients intentionally omit it.
 /// Spelled again in `koru-api-gateway-core` — this crate deliberately does
 /// not link it; `the_control_scope_literals_agree` in the gateway's tests
@@ -130,6 +141,10 @@ pub use koru_store_client::{
     WorkspaceAppearance, WorkspaceAuthority, WorkspaceAuthorityState, WorkspaceAvailabilityIssue,
     WorkspaceCreationContext,
 };
+pub use koru_store_client::{
+    ChangeMember, MemberAction, MemberChangeOutcome, MemberChanged, MemberRefusal, ShareWorkspace,
+    SharingEligibility, WorkspaceMember, WorkspaceSharing,
+};
 /// A shared workspace as the Store states it, and the closed-feature refusal.
 pub use koru_store_client::{
     ClosedFeature, MemberRole, SharedStanding, SharedWorkspaceUnsupported, accept_stated_sharing,
@@ -143,9 +158,6 @@ pub use koru_store_client::{
     LocalPendingAuthV1, LocalPendingBranchId, LocalPendingBranchState, LocalPendingHoldReason,
     LocalPendingProbeReply, LocalPendingProbeRequest, LocalPendingRegistration,
     LocalPendingResourceKind, LocalPendingStatus, LocalPublicationBasisV1, LocalPublicationV1,
-};
-pub use koru_store_client::{
-    ShareWorkspace, SharingEligibility, WorkspaceMember, WorkspaceSharing,
 };
 pub use koru_store_client::{debug, store_session_debug, sync, sync_debug};
 

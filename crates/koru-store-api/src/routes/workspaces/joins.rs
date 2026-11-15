@@ -49,7 +49,9 @@ pub async fn preview(
     Path(profile): Path<ProfileId>,
     Json(request): Json<PreviewWorkspaceJoin>,
 ) -> ApiResult<Json<WorkspaceJoinPreview>> {
-    caller.require(Scope::ManageWorkspaces)?;
+    // The sharing scope, which no ordinary token holds: a preview redeems an
+    // invitation's secret against another person's device.
+    caller.require(Scope::ManageSharing)?;
     caller.require(Scope::ReadDocuments)?;
     if request.expected_profile != profile {
         return Err(Error::bare(Code::Forbidden).into());
@@ -67,6 +69,11 @@ pub async fn accept(
     Path((profile, operation)): Path<(ProfileId, WorkspaceAdoptionId)>,
     Json(request): Json<AcceptWorkspaceJoin>,
 ) -> ApiResult<Json<WorkspaceJoinStatus>> {
+    // Accepting signs a claim with this person's identity and brings another
+    // person's documents onto this device: the sharing scope. It also adds a
+    // workspace to this device's catalog, which is what `manage_workspaces`
+    // is about, so it keeps that too.
+    caller.require(Scope::ManageSharing)?;
     caller.require(Scope::ManageWorkspaces)?;
     caller.require(Scope::ReadDocuments)?;
     if request.expected_profile() != profile {
@@ -106,7 +113,7 @@ pub async fn supersede(
     Path((profile, operation)): Path<(ProfileId, WorkspaceAdoptionId)>,
     Json(request): Json<SupersedeWorkspaceJoin>,
 ) -> ApiResult<Json<WorkspaceJoinStatus>> {
-    caller.require(Scope::ManageWorkspaces)?;
+    caller.require(Scope::ManageSharing)?;
     caller.require(Scope::ReadDocuments)?;
     if request.expected_profile != profile {
         return Err(Error::bare(Code::Forbidden).into());

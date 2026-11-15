@@ -3241,6 +3241,27 @@
         ],
         "type": "string"
       },
+      "ChangeMember": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/MemberAction"
+          },
+          "expected_profile": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProfileId"
+              }
+            ],
+            "description": "Compare-only context, never authority: the change is refused if this\nworkspace's local member is now someone else."
+          }
+        },
+        "required": [
+          "expected_profile",
+          "action"
+        ],
+        "type": "object"
+      },
       "Chat": {
         "properties": {
           "agent_fast": {
@@ -8718,6 +8739,143 @@
         "description": "A `type/subtype` media type, ASCII and lowercased, as the blob store\nrecords it. Not content: it prints in full.",
         "type": "string"
       },
+      "MemberAction": {
+        "description": "What a member asks of another member, or of their own membership.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Give `target` the role `role`. Nobody gives Owner.",
+            "properties": {
+              "action": {
+                "enum": [
+                  "change_role"
+                ],
+                "type": "string"
+              },
+              "role": {
+                "$ref": "#/components/schemas/MemberRole"
+              },
+              "target": {
+                "$ref": "#/components/schemas/ProfileId"
+              }
+            },
+            "required": [
+              "action",
+              "target",
+              "role"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "End `target`'s membership.",
+            "properties": {
+              "action": {
+                "enum": [
+                  "remove"
+                ],
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/components/schemas/ProfileId"
+              }
+            },
+            "required": [
+              "action",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "End the acting member's own membership. The Owner cannot Leave.",
+            "properties": {
+              "action": {
+                "enum": [
+                  "leave"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MemberChangeOutcome": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "One signed fact was applied.",
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "applied"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Nothing to apply: the role is already held, or the member already\ngone. A retry of a change that applied answers this.",
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "already_in_effect"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "refused"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/MemberRefusal"
+              }
+            },
+            "required": [
+              "outcome",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MemberChanged": {
+        "additionalProperties": false,
+        "description": "The outcome, and sharing as it stands after it.",
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/MemberChangeOutcome"
+          },
+          "sharing": {
+            "$ref": "#/components/schemas/WorkspaceSharing"
+          }
+        },
+        "required": [
+          "outcome",
+          "sharing"
+        ],
+        "type": "object"
+      },
       "MemberProfile": {
         "additionalProperties": false,
         "description": "What a member states about themselves to the other members: the confirmed\nperson name and the Profile's color token, exactly what\n`Store::profile_public_identity` projects, and nothing else of the Profile\n(no picture, no organizational label). Governance format 3 only.",
@@ -8734,6 +8892,53 @@
           "name"
         ],
         "type": "object"
+      },
+      "MemberRefusal": {
+        "description": "Why the Store refused a member change: each is a rule a person is told.",
+        "oneOf": [
+          {
+            "description": "The acting person is not a member of this workspace now.",
+            "enum": [
+              "not_member"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The acting person's role may not do this to this member, or give\nthis role.",
+            "enum": [
+              "not_permitted"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nobody changes or removes the Owner.",
+            "enum": [
+              "owner_protected"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The Owner cannot Leave.",
+            "enum": [
+              "owner_cannot_leave"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person named was never a member of this workspace.",
+            "enum": [
+              "target_not_member"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The workspace's membership record is full on this device; membership\ncan change again only in a copy of the workspace.",
+            "enum": [
+              "membership_full"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "MemberRole": {
         "description": "A member's role in a shared workspace, as the wire spells it.\n\n**Read leniently**: a role this build has not heard of reads as\n[`MemberRole::Unknown`] rather than failing the answer it is part of. The\nStore never states `Unknown`; a client treats it as read-only.",
@@ -31561,7 +31766,7 @@
     },
     "/v1/profiles/{profile}/workspace-joins/preview": {
       "post": {
-        "description": "secret-authorized summary only; also requires read_documents and the current local Profile actor; no admission or durable Join job",
+        "description": "secret-authorized summary only. Takes manage_sharing, which no ordinary token holds, and read_documents with the current local Profile actor; no admission or durable Join job",
         "parameters": [
           {
             "in": "path",
@@ -31591,7 +31796,7 @@
                 }
               }
             },
-            "description": "secret-authorized summary only; also requires read_documents and the current local Profile actor; no admission or durable Join job"
+            "description": "secret-authorized summary only. Takes manage_sharing, which no ordinary token holds, and read_documents with the current local Profile actor; no admission or durable Join job"
           },
           "401": {
             "content": {
@@ -31617,7 +31822,7 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_workspaces"
+              "manage_sharing"
             ]
           }
         ],
@@ -31689,7 +31894,7 @@
     },
     "/v1/profiles/{profile}/workspace-joins/{operation}/accept": {
       "post": {
-        "description": "typed retained progress or final result; also requires read_documents and current pinned local actor; no adopted workspace before atomic publication",
+        "description": "typed retained progress or final result. Takes manage_sharing, which no ordinary token holds, and also manage_workspaces (it adds a workspace to this device) and read_documents, with the current pinned local actor; no adopted workspace before atomic publication",
         "parameters": [
           {
             "in": "path",
@@ -31727,7 +31932,7 @@
                 }
               }
             },
-            "description": "typed retained progress or final result; also requires read_documents and current pinned local actor; no adopted workspace before atomic publication"
+            "description": "typed retained progress or final result. Takes manage_sharing, which no ordinary token holds, and also manage_workspaces (it adds a workspace to this device) and read_documents, with the current pinned local actor; no adopted workspace before atomic publication"
           },
           "401": {
             "content": {
@@ -31753,7 +31958,7 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_workspaces"
+              "manage_sharing"
             ]
           }
         ],
@@ -31762,7 +31967,7 @@
     },
     "/v1/profiles/{profile}/workspace-joins/{operation}/supersede": {
       "post": {
-        "description": "also requires read_documents/current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership",
+        "description": "Takes manage_sharing, which no ordinary token holds, and read_documents with the current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership",
         "parameters": [
           {
             "in": "path",
@@ -31800,7 +32005,7 @@
                 }
               }
             },
-            "description": "also requires read_documents/current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership"
+            "description": "Takes manage_sharing, which no ordinary token holds, and read_documents with the current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership"
           },
           "401": {
             "content": {
@@ -31826,7 +32031,7 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_workspaces"
+              "manage_sharing"
             ]
           }
         ],
@@ -38977,7 +39182,7 @@
     },
     "/v1/workspaces/{id}/invitations/commit": {
       "post": {
-        "description": "durable invitation state, never bearer text; also requires read_documents and current invitation-management rights",
+        "description": "durable invitation state, never bearer text. Takes manage_sharing, which no ordinary token holds, and read_documents, and current invitation-management rights",
         "parameters": [
           {
             "in": "path",
@@ -39007,7 +39212,7 @@
                 }
               }
             },
-            "description": "durable invitation state, never bearer text; also requires read_documents and current invitation-management rights"
+            "description": "durable invitation state, never bearer text. Takes manage_sharing, which no ordinary token holds, and read_documents, and current invitation-management rights"
           },
           "401": {
             "content": {
@@ -39033,7 +39238,7 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_workspaces"
+              "manage_sharing"
             ]
           }
         ],
@@ -39042,7 +39247,7 @@
     },
     "/v1/workspaces/{id}/invitations/prepare": {
       "post": {
-        "description": "caller-retained exact attempt and redeemer availability; also requires read_documents and current invitation-management rights",
+        "description": "caller-retained exact attempt and redeemer availability. Takes manage_sharing, which no ordinary token holds, and read_documents, and current invitation-management rights",
         "parameters": [
           {
             "in": "path",
@@ -39072,7 +39277,7 @@
                 }
               }
             },
-            "description": "caller-retained exact attempt and redeemer availability; also requires read_documents and current invitation-management rights"
+            "description": "caller-retained exact attempt and redeemer availability. Takes manage_sharing, which no ordinary token holds, and read_documents, and current invitation-management rights"
           },
           "401": {
             "content": {
@@ -39098,7 +39303,7 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_workspaces"
+              "manage_sharing"
             ]
           }
         ],
@@ -39300,7 +39505,7 @@
     },
     "/v1/workspaces/{id}/local-pending/probe": {
       "post": {
-        "description": "scoped durable branch states; denial is data only after persistence",
+        "description": "scoped durable branch states; denial is data only after persistence. A branch advances only for a credential holding edit_documents and read_documents; a narrower one is still answered, so a branch it already owns can be stopped, and every branch it names is held as scope_denied",
         "parameters": [
           {
             "in": "path",
@@ -39330,7 +39535,7 @@
                 }
               }
             },
-            "description": "scoped durable branch states; denial is data only after persistence"
+            "description": "scoped durable branch states; denial is data only after persistence. A branch advances only for a credential holding edit_documents and read_documents; a narrower one is still answered, so a branch it already owns can be stopped, and every branch it names is held as scope_denied"
           },
           "401": {
             "content": {
@@ -39786,7 +39991,7 @@
         "summary": "Read local sharing eligibility and current authorized members"
       },
       "post": {
-        "description": "completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies; also requires read_documents",
+        "description": "completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies. Takes manage_sharing, which no ordinary token holds, and read_documents",
         "parameters": [
           {
             "in": "path",
@@ -39816,7 +40021,7 @@
                 }
               }
             },
-            "description": "completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies; also requires read_documents"
+            "description": "completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies. Takes manage_sharing, which no ordinary token holds, and read_documents"
           },
           "401": {
             "content": {
@@ -39842,11 +40047,76 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_workspaces"
+              "manage_sharing"
             ]
           }
         ],
         "summary": "Share a creation-sealed workspace as its current local Owner"
+      }
+    },
+    "/v1/workspaces/{id}/sharing/members": {
+      "post": {
+        "description": "applied (one signed governance fact), already in effect, or refused with the rule (not a member, not permitted, Owner protected, Owner cannot leave, never a member, membership record full), and sharing as it stands. Takes manage_sharing, which no ordinary token holds, and read_documents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeMember"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberChanged"
+                }
+              }
+            },
+            "description": "applied (one signed governance fact), already in effect, or refused with the rule (not a member, not permitted, Owner protected, Owner cannot leave, never a member, membership record full), and sharing as it stands. Takes manage_sharing, which no ordinary token holds, and read_documents"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "manage_sharing"
+            ]
+          }
+        ],
+        "summary": "Change a member's role, remove a member, or leave, as the local member"
       }
     },
     "/v1/workspaces/{id}/snapshot/{document}": {

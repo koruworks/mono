@@ -126,12 +126,16 @@ impl WorkspaceFixture {
                 attempt,
                 ..
             } => (ticket, workspace, Some(attempt)),
+            crate::sharing::Command::Change {
+                ticket, workspace, ..
+            } => (ticket, workspace, None),
         };
         let result = result.map(|status| crate::sharing::Observation {
             status,
             name,
             color,
             capable,
+            change: None,
         });
         assert!(publish_answer(
             &self.answers,
@@ -143,6 +147,61 @@ impl WorkspaceFixture {
             })
         ));
         attempt
+    }
+    /// Answer the pending member change with `outcome` and the sharing that
+    /// follows it, as the Store would; returns the action that was asked.
+    pub fn settle_member_change(
+        &self,
+        outcome: koru_api_client::MemberChangeOutcome,
+        sharing: koru_api_client::WorkspaceSharing,
+    ) -> koru_api_client::MemberAction {
+        let (ticket, workspace, change) = self
+            .orders
+            .try_iter()
+            .find_map(|command| match command {
+                Command::Sharing(crate::sharing::Command::Change {
+                    ticket,
+                    workspace,
+                    change,
+                }) => Some((ticket, workspace, change)),
+                _ => None,
+            })
+            .expect("a member change");
+        assert!(publish_answer(
+            &self.answers,
+            &*self.wake,
+            Answer::Sharing(crate::sharing::Reply {
+                ticket,
+                workspace,
+                result: Ok(crate::sharing::Observation {
+                    status: sharing,
+                    name: None,
+                    color: None,
+                    capable: true,
+                    change: Some((change.action, outcome)),
+                }),
+            })
+        ));
+        change.action
+    }
+    /// Answer the sharing probe this link asked at construction: `granted`
+    /// says whether the session holds `workspace.sharing`.
+    pub fn settle_sharing_probe(&self, granted: bool) {
+        assert!(
+            self.orders
+                .try_iter()
+                .any(|command| matches!(command, Command::ProbeSharing)),
+            "the sharing probe was never asked"
+        );
+        assert!(publish_answer(
+            &self.answers,
+            &*self.wake,
+            Answer::SharingAuthorization(if granted {
+                Authorization::Vouched
+            } else {
+                Authorization::Refused
+            })
+        ));
     }
     pub fn settle_availability(
         &self,
