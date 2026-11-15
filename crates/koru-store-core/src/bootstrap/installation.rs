@@ -92,7 +92,7 @@ pub fn verify_installation<R: WorkspaceRepo>(
                     .map_err(|_| invalid())?;
                 match descriptor.kind {
                     ResourceKind::Manifest => {
-                        let manifest = verify_manifest_snapshot(&bytes, entry, receipt)?;
+                        let manifest = verify_own_manifest_snapshot(&bytes, entry, receipt)?;
                         let mut ids =
                             BTreeSet::from([index.index().manifest, index.index().governance]);
                         for item in manifest.entries() {
@@ -125,7 +125,7 @@ pub fn verify_installation<R: WorkspaceRepo>(
                         )?);
                     }
                     ResourceKind::Content => {
-                        for hash in verify_content_snapshot(&bytes, entry, extractor)? {
+                        for hash in verify_own_content_snapshot(&bytes, entry, extractor)? {
                             if !grants
                                 .get(document)
                                 .is_some_and(|allowed| allowed.contains(&hash))
@@ -184,15 +184,10 @@ pub fn verify_installation<R: WorkspaceRepo>(
                 // different snapshot encoding, or other content under the same
                 // op ids) and this seal still passes. Binding the bytes would
                 // need the index to carry their digest: a format change.
-                // The stage holds the rebuilt export this Store wrote at receive, so the
-                // structural gate suffices; a rebuild per saved version here would
-                // spend the sharer's 25-second wait for the joiner's name.
-                super::history::validate_history_version(
-                    &row,
-                    entry,
-                    extractor,
-                    super::snapshot::Depth::Structural,
-                )?;
+                // The stage holds the rebuilt export this Store wrote at receive, so
+                // the own-bytes gate (read_own) suffices; a rebuild per saved version
+                // here would spend the sharer's 25-second wait for the joiner's name.
+                super::history::validate_own_version(&row, entry, extractor)?;
                 captured.insert((row.document, row.id), row.captured_at);
             }
             Identity::HistoryMarker {

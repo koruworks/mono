@@ -262,13 +262,13 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
             .map_err(|_| Error::bare(Code::CorruptState))?;
         match descriptor.kind {
             ResourceKind::Manifest => {
-                verify_manifest_snapshot(&snapshot, &entry, receipt)?;
+                verify_own_manifest_snapshot(&snapshot, &entry, receipt)?;
             }
             ResourceKind::Governance => {
-                verify_governance_snapshot(&snapshot, &entry, receipt, authority)?;
+                verify_own_governance_snapshot(&snapshot, &entry, receipt, authority)?;
             }
             ResourceKind::Content => {
-                for hash in verify_content_snapshot(&snapshot, &entry, extractor)? {
+                for hash in verify_own_content_snapshot(&snapshot, &entry, extractor)? {
                     if !grants.get(&id).is_some_and(|set| set.contains(&hash)) {
                         return Err(Error::bare(Code::Forbidden));
                     }
@@ -308,13 +308,16 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
                         {
                             return Err(invalid());
                         }
-                        // This Store's own rows, but one may come from an imported
-                        // bundle: the structural gate first, never a raw import.
-                        let historic = super::snapshot::admit_snapshot(
-                            &version.snapshot,
-                            super::snapshot::Depth::Structural,
-                        )?
-                        .doc;
+                        // This Store's own rows, but one may come from an earlier
+                        // bundle import, whose snapshots were only probe-imported.
+                        // The own-bytes gate decodes the whole state inside its
+                        // guard, so a malformed row refuses this capture cleanly
+                        // (and leaks at most a bounded document) instead of
+                        // panicking the sharer's process on a later read. It is
+                        // not rebuilt: this document is only read here, never
+                        // made live, and a rebuild per saved version would cost
+                        // O(history) before the index is even sent.
+                        let historic = super::snapshot::read_own(&version.snapshot)?;
                         let vv = loro::VersionVector::decode(&version.version_vector)
                             .map_err(|_| invalid())?;
                         if !super::snapshot::same_entries(&historic.oplog_vv(), &vv) {

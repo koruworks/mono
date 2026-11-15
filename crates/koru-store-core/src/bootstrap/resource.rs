@@ -127,21 +127,16 @@ pub fn prepare_resource(
             // The sender's bytes are rebuilt once, here; everything after this
             // reads and installs only the rebuilt export, which becomes the
             // joiner's live document.
-            let rebuilt = current_snapshot(
-                &bytes,
-                entry,
-                descriptor.kind,
-                super::snapshot::Depth::Rebuild,
-            )?;
+            let rebuilt = received_current(&bytes, entry, descriptor.kind)?;
             match descriptor.kind {
                 ResourceKind::Manifest => {
-                    verify_manifest_snapshot(&rebuilt.snapshot, entry, receipt)?;
+                    verify_own_manifest_snapshot(&rebuilt.snapshot, entry, receipt)?;
                 }
                 ResourceKind::Governance => {
-                    verify_governance_snapshot(&rebuilt.snapshot, entry, receipt, authority)?;
+                    verify_own_governance_snapshot(&rebuilt.snapshot, entry, receipt, authority)?;
                 }
                 ResourceKind::Content => {
-                    verify_content_snapshot(&rebuilt.snapshot, entry, extractor)?;
+                    verify_own_content_snapshot(&rebuilt.snapshot, entry, extractor)?;
                 }
             }
             let version = rebuilt.doc.oplog_vv().encode();

@@ -79,7 +79,7 @@ pub(super) fn installed_governance(
     }
     let name = job.member_name.as_ref().ok_or_else(invalid)?;
     let base =
-        verify_governance_snapshot(original.ok_or_else(invalid)?, entry, receipt, authority)?;
+        verify_own_governance_snapshot(original.ok_or_else(invalid)?, entry, receipt, authority)?;
     let mut expected = base.facts()?;
     let facts = current.facts()?;
     let fact = facts.get(&name.fact_id()?).ok_or_else(invalid)?;

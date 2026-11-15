@@ -150,29 +150,53 @@ pub fn semantic_position(version: &SemanticVersion) -> Result<Digest> {
     Ok(Digest(*blake3::hash(&bytes).as_bytes()))
 }
 
-/// Decode one complete current resource after its exact stream/media digest
-/// was checked. No partial update, shallow state or latest-position substitute
-/// can stand in for the selected semantic cut.
-fn current_snapshot(
-    bytes: &[u8],
-    entry: &Entry,
-    kind: ResourceKind,
-    depth: snapshot::Depth,
-) -> Result<snapshot::Admitted> {
+fn current_entry(entry: &Entry, kind: ResourceKind) -> Result<()> {
     let descriptor = entry.descriptor.as_ref().ok_or_else(invalid)?;
     if !matches!(entry.identity,Identity::Current {document} if document==descriptor.resource)
         || descriptor.kind != kind
     {
         return Err(invalid());
     }
-    let admitted = snapshot::admit_snapshot(bytes, depth)?;
-    if semantic_position(&SemanticVersion::of(&admitted.doc.oplog_vv()))? != entry.position {
+    Ok(())
+}
+fn at_position(doc: &loro::LoroDoc, entry: &Entry) -> Result<()> {
+    if semantic_position(&SemanticVersion::of(&doc.oplog_vv()))? != entry.position {
         return Err(Error::bare(Code::VersionUnavailable));
     }
+    Ok(())
+}
+
+/// One complete current resource ANOTHER DEVICE SENT, after its exact
+/// stream/media digest was checked: rebuilt by the snapshot gate, at the
+/// selected semantic cut. The returned export is what may be installed.
+fn received_current(bytes: &[u8], entry: &Entry, kind: ResourceKind) -> Result<snapshot::Admitted> {
+    current_entry(entry, kind)?;
+    let admitted = snapshot::admit_received(bytes)?;
+    at_position(&admitted.doc, entry)?;
     Ok(admitted)
 }
 
-pub fn verify_manifest_snapshot(
+/// One complete current resource whose bytes THIS STORE holds or rebuilt,
+/// read for comparison only. No partial update, shallow state or
+/// latest-position substitute can stand in for the selected semantic cut.
+fn own_current(bytes: &[u8], entry: &Entry, kind: ResourceKind) -> Result<loro::LoroDoc> {
+    current_entry(entry, kind)?;
+    let doc = snapshot::read_own(bytes)?;
+    at_position(&doc, entry)?;
+    Ok(doc)
+}
+
+/// The snapshot gate for bytes another device sent, for a caller outside the
+/// bootstrap (the Join's admission decodes the sharer's governance unit):
+/// returns Loro's own rebuild of the same changes, safe to decode, or a
+/// `CrdtRejected` refusal. Never decode the input bytes themselves.
+pub fn rebuild_received_snapshot(bytes: &[u8]) -> Result<Vec<u8>> {
+    Ok(snapshot::admit_received(bytes)?.snapshot)
+}
+
+/// Bytes this Store holds, or a rebuild the gate produced; never bytes
+/// another device sent.
+pub fn verify_own_manifest_snapshot(
     bytes: &[u8],
     entry: &Entry,
     receipt: &crate::collaboration::ActivationReceipt,
@@ -185,35 +209,20 @@ pub fn verify_manifest_snapshot(
     {
         return Err(invalid());
     }
-    // Callers pass bytes this Store wrote or a gate already rebuilt (receive
-    // passes the rebuilt export), so the structural checks suffice here.
-    crate::Manifest::from_bootstrap_doc(
-        current_snapshot(
-            bytes,
-            entry,
-            ResourceKind::Manifest,
-            snapshot::Depth::Structural,
-        )?
-        .doc,
-        receipt,
-    )
+    crate::Manifest::from_bootstrap_doc(own_current(bytes, entry, ResourceKind::Manifest)?, receipt)
 }
 
 /// The application auditor rejects Run/Schedule/Social/AI and unknown retained
 /// roots. Returned references still need the original signed grant proof;
 /// current snapshot bytes alone never establish blob disclosure authority.
-pub fn verify_content_snapshot(
+/// Bytes this Store holds, or a rebuild the gate produced; never bytes
+/// another device sent.
+pub fn verify_own_content_snapshot(
     bytes: &[u8],
     entry: &Entry,
     extractor: &dyn crate::shared_blobs::ReferenceExtractor,
 ) -> Result<Vec<String>> {
-    let doc = current_snapshot(
-        bytes,
-        entry,
-        ResourceKind::Content,
-        snapshot::Depth::Structural,
-    )?
-    .doc;
+    let doc = own_current(bytes, entry, ResourceKind::Content)?;
     let mut hashes =
         extractor.extract(entry.application_kind.as_deref().ok_or_else(invalid)?, doc)?;
     for hash in &hashes {
@@ -224,14 +233,16 @@ pub fn verify_content_snapshot(
     Ok(hashes)
 }
 
-pub fn verify_governance_snapshot(
+/// Bytes this Store holds, or a rebuild the gate produced; never bytes
+/// another device sent.
+pub fn verify_own_governance_snapshot(
     bytes: &[u8],
     entry: &Entry,
     receipt: &crate::collaboration::ActivationReceipt,
     authority: &dyn crate::collaboration::Authority,
 ) -> Result<crate::collaboration::Governance> {
-    // Governance decodes its own bytes; the header checks run first.
-    snapshot::admit_snapshot(bytes, snapshot::Depth::Structural)?;
+    // Governance decodes its own bytes; the gate's checks run first.
+    snapshot::read_own(bytes)?;
     let held = crate::collaboration::Governance::from_snapshot(bytes, receipt, authority)?;
     verify_governance_position(held, entry, receipt)
 }

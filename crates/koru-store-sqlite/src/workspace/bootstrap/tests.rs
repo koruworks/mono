@@ -243,7 +243,19 @@ fn bootstrap_history_seal_refuses_extra_unnamed_misattributed_retimed_and_repinn
     let exact = history_index(document, &[indexed_version.clone(), indexed_marker.clone()]);
     let refusal = |index: &koru_store_core::bootstrap::VerifiedIndex| {
         let error = validate_history_set(&workspace.connection, index).unwrap_err();
-        assert_eq!(error.code(), Code::CorruptState);
+        // A set mismatch is this stage's own state; a content rule judges
+        // what the sender sent.
+        let local = [VERSIONS_DIFFER, MARKERS_DIFFER].contains(&error.message());
+        assert_eq!(
+            error.code(),
+            if local {
+                Code::CorruptState
+            } else {
+                Code::CrdtRejected
+            },
+            "{}",
+            error.message()
+        );
         error.message().to_owned()
     };
     let sql = |statement: &str, id: String| {
@@ -430,7 +442,7 @@ fn a_respelled_frontier_never_installs_a_second_row_for_one_state() {
     second.id = DocumentVersionId::new();
     second.frontiers = respelled;
     let refused = install_version(&workspace.connection, &second).unwrap_err();
-    assert_eq!(refused.code(), Code::InvalidRequest);
+    assert_eq!(refused.code(), Code::CrdtRejected);
     assert_eq!(
         refused.message(),
         "a saved version's clock is not Loro's own spelling"

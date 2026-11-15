@@ -93,7 +93,11 @@ pub(super) fn validate_history_set(
 ) -> Result<()> {
     use koru_store_core::bootstrap::Identity;
     use std::collections::{BTreeMap, BTreeSet};
+    // Set mismatches are this stage's own state (what was installed against
+    // the index): local. Rules about a row's content judge what the sender
+    // sent, installed verbatim: the sender's (`CrdtRejected`).
     let corrupt = |detail: &'static str| Error::new(Code::CorruptState, detail);
+    let sent = |detail: &'static str| Error::new(Code::CrdtRejected, detail);
     let mut expected_versions = BTreeSet::new();
     let mut expected_markers = BTreeSet::new();
     for entry in &index.index().entries {
@@ -167,20 +171,20 @@ pub(super) fn validate_history_set(
             .get(version)
             .is_none_or(|(owner, _)| owner != document)
         {
-            return Err(corrupt(MARKER_VERSION));
+            return Err(sent(MARKER_VERSION));
         }
-        let reason = HistoryReason::parse(reason).ok_or_else(|| corrupt(PINNED))?;
+        let reason = HistoryReason::parse(reason).ok_or_else(|| sent(PINNED))?;
         if (*pinned != 0) != reason.pinned() {
-            return Err(corrupt(PINNED));
+            return Err(sent(PINNED));
         }
         named.entry(version).or_default().insert(*recorded_at);
     }
     for (id, (_, captured_at)) in &versions {
         let Some(times) = named.get(id.as_str()) else {
-            return Err(corrupt(UNNAMED_VERSION));
+            return Err(sent(UNNAMED_VERSION));
         };
         if !times.contains(captured_at) {
-            return Err(corrupt(CAPTURE_TIME));
+            return Err(sent(CAPTURE_TIME));
         }
     }
     Ok(())

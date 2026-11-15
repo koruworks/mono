@@ -583,7 +583,7 @@ fn reserved_and_foreign_peers_in_a_hostile_clock_refuse_cleanly() {
             }
             assert_eq!(
                 encode_history_version(&forged).unwrap_err().code(),
-                Code::InvalidRequest
+                Code::CrdtRejected
             );
             // The same row through the receiver's decoder, bytes built by hand.
             let mut honest = encode_history_version(&value).unwrap();
@@ -720,17 +720,23 @@ fn seal_cost_per_saved_version_of_a_working_document() {
         });
     }
     let total: usize = checkpoints.iter().map(|v| v.snapshot.len()).sum();
-    for depth in [
-        super::super::snapshot::Depth::Structural,
-        super::super::snapshot::Depth::Rebuild,
-    ] {
+    for received in [false, true] {
         let started = Instant::now();
         for version in &checkpoints {
-            clocks(version, depth).unwrap();
+            if received {
+                received_clocks(version).map(|_| ()).unwrap();
+            } else {
+                own_clocks(version).map(|_| ()).unwrap();
+            }
         }
         let elapsed = started.elapsed();
         eprintln!(
-            "40 saved versions, {total} snapshot bytes: clocks({depth:?}) took {elapsed:?}, {:?} per version",
+            "40 saved versions, {total} snapshot bytes: {} took {elapsed:?}, {:?} per version",
+            if received {
+                "received (rebuild)"
+            } else {
+                "own (read)"
+            },
             elapsed / 40
         );
     }
@@ -840,15 +846,7 @@ fn a_saved_version_with_a_non_normal_snapshot_header_is_refused_without_panickin
     let receive = std::panic::catch_unwind(|| {
         verify_history_version(&bytes, &entry, &NoReferences).map(|_| ())
     });
-    let seal = std::panic::catch_unwind(|| {
-        validate_history_version(
-            &value,
-            &entry,
-            &NoReferences,
-            super::super::snapshot::Depth::Structural,
-        )
-        .map(|_| ())
-    });
+    let seal = std::panic::catch_unwind(|| validate_own_version(&value, &entry, &NoReferences));
     let sender = std::panic::catch_unwind(|| encode_history_version(&value).map(|_| ()));
     for (path, outcome) in [("receive", receive), ("seal", seal), ("sender", sender)] {
         let error = outcome
@@ -883,23 +881,18 @@ fn a_current_snapshot_with_a_non_normal_header_is_refused_before_install() {
         .clone();
     let vv = loro::VersionVector::decode(&value.version_vector).unwrap();
     current.position = semantic_position(&SemanticVersion::of(&vv)).unwrap();
-    for depth in [
-        super::super::snapshot::Depth::Rebuild,
-        super::super::snapshot::Depth::Structural,
-    ] {
-        let refused = current_snapshot(&CRAFTED, &current, ResourceKind::Content, depth)
-            .err()
-            .unwrap();
-        assert_eq!(refused.message(), super::super::snapshot::NON_NORMAL);
-    }
+    let received = received_current(&CRAFTED, &current, ResourceKind::Content)
+        .err()
+        .unwrap();
+    assert_eq!(received.code(), Code::CrdtRejected);
+    assert_eq!(received.message(), super::super::snapshot::NON_NORMAL);
+    let own = own_current(&CRAFTED, &current, ResourceKind::Content)
+        .err()
+        .unwrap();
+    assert_eq!(own.code(), Code::CorruptState);
+    assert_eq!(own.message(), super::super::snapshot::NON_NORMAL);
     // The honest document of the same clocks passes and is rebuilt.
-    let admitted = current_snapshot(
-        &value.snapshot,
-        &current,
-        ResourceKind::Content,
-        super::super::snapshot::Depth::Rebuild,
-    )
-    .unwrap();
+    let admitted = received_current(&value.snapshot, &current, ResourceKind::Content).unwrap();
     assert_eq!(
         admitted.doc.get_text("text").to_string(),
         "original history"

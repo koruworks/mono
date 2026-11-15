@@ -14,35 +14,98 @@
 //! the next remote update panics inside `update_frontiers_on_new_change`,
 //! poisons Loro's mutex, and `LoroDoc::drop` panics again: the process aborts.
 //!
-//! So a sender's snapshot is imported, its header is checked against what
-//! Loro itself would hold, and then the document is REBUILT: its changes are
-//! exported and imported into a fresh document, so Loro computes the version
-//! vector, frontier and state from the changes, and the bytes that are
-//! installed are that fresh document's own export. Nothing of the sender's
-//! header or state section survives into a live document. Snapshots this
-//! Store produced itself (an installed stage read back at the seal, a
-//! sender's own rows) take the same checks without the rebuild.
+//! Two entry points, named for whose bytes they take:
+//! - [`admit_received`]: bytes another device sent. Imported, bounded,
+//!   checked, then REBUILT: the changes are imported into a fresh document so
+//!   Loro computes the clocks and state itself, and only that fresh export is
+//!   returned to be installed. The only source of bytes that may become live.
+//! - [`read_own`]: bytes this Store holds (a stage it installed, its own rows,
+//!   including rows an earlier bundle import wrote). Imported, bounded,
+//!   checked and fully decoded inside the guard, so a malformed state section
+//!   is refused here instead of panicking on a later read. Read-only: it
+//!   returns a document, never bytes to install.
+//!
+//! Both run on a thread with a known, generous stack, under `catch_unwind`,
+//! holding documents that are leaked rather than dropped while unwinding.
 use super::*;
-use loro::{ExportMode, Frontiers, ID, LoroDoc, VersionVector};
+use loro::{ContainerID, ExportMode, Frontiers, ID, LoroDoc, LoroValue, VersionVector};
+use std::collections::{HashMap, HashSet};
 
 pub(crate) const NON_NORMAL: &str =
     "a snapshot's header holds a frontier or clock no Loro document holds";
 pub(crate) const STATE_DISAGREES: &str =
     "a snapshot's state section disagrees with the state its changes produce";
 pub(crate) const LORO_PANIC: &str = "Loro panicked while reading a snapshot";
+pub(crate) const TOO_MANY_PEERS: &str = "a document has more editing replicas than a Join accepts";
+pub(crate) const TOO_MANY_CHANGES: &str = "a document has more changes than a Join accepts";
+pub(crate) const TOO_MANY_OPS: &str = "a document has more operations than a Join accepts";
+pub(crate) const TOO_LARGE: &str = "a document decodes to more content than a Join accepts";
+pub(crate) const TOO_DEEP: &str =
+    "a document nests containers or values deeper than a Join accepts";
 
-/// How much of the gate a snapshot takes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Depth {
-    /// Bytes another device supplied: check, then rebuild from the changes.
-    Rebuild,
-    /// Bytes this Store wrote (its own export, or a stage it installed):
-    /// the structural checks only, O(state) rather than O(history).
-    Structural,
+/// Bounds on what one received document may make the gate hold and do,
+/// checked on the imported header before the rebuild (peers, operations,
+/// changes) and on the decoded state before any comparison (size, nesting).
+///
+/// Measured on Loro 1.13.9 through the gate's own steps, each in a fresh
+/// process (time; peak working set; the times at the peer and change bounds
+/// are this gate's own, from received_gate_at_each_real_bound):
+///
+/// | Document | Peers | Ops | Changes | Decoded | Nesting | Gate |
+/// | --- | --- | --- | --- | --- | --- | --- |
+/// | page, 200,000 keystrokes by 4 people, interleaved, new peer per session | 104 | 200 k | 10 k | 0.15 MB | 2 | 0.11 s, 52 MiB |
+/// | table, 5,000 rows x 8 text cells | 1 | 801 k | 399 | 12 MB | 2 | 1.1 s, 342 MiB |
+/// | canvas, 2,000 shapes moved 50 times | 1 | 204 k | 156 | 0.5 MB | 1 | 0.11 s, 55 MiB |
+/// | 2,000 editing sessions | 2,000 | 40 k | 2,000 | 40 kB | 0 | 0.06 s, 17 MiB |
+///
+/// And at each bound, built to be as costly as the bound allows:
+///
+/// | At the bound | Gate |
+/// | --- | --- |
+/// | 16,384 peers, one change each (cost grows with peers squared) | 3.1 s, 92 MiB |
+/// | 100,000 one-character changes from 1,000 alternating peers | 2.7 s, 270 MiB |
+/// | 1.95 M operations as a 12,000-row table (container-heavy) | 2.8 s, 792 MiB |
+/// | 2 M operations as one insert | 0.02 s, 25 MiB |
+/// | one map write decoding to 32 MiB | 0.17 s, 264 MiB |
+///
+/// The honest margins are not all wide: a table of about 12,500 rows of 8
+/// cells reaches the operation bound, and one of about 13,000 the size bound.
+/// Peers accrue one per editing session of the app (its editor replica has no
+/// durable peer), which is why that bound is the widest.
+pub(crate) struct Limits {
+    pub peers: usize,
+    pub changes: usize,
+    pub ops: u64,
+    /// Decoded state, counted as string and binary bytes plus 16 bytes per
+    /// value and per collection entry.
+    pub decoded: u64,
+    /// Container nesting (a container inside a container) and value nesting
+    /// (a list or map value inside another), each bounded before anything
+    /// walks the document recursively.
+    pub nesting: usize,
+    /// Tree depth (a node under a node). Loro builds a tree's value and
+    /// exports a tree by recursing once per level, in the gate and whenever
+    /// the Store later checkpoints the document on an ordinary thread.
+    pub tree_depth: usize,
 }
+pub(crate) const LIMITS: Limits = Limits {
+    peers: 16_384,
+    changes: 100_000,
+    ops: 2_000_000,
+    decoded: 32 << 20,
+    // Koru's own documents nest two levels (tree, node metadata, text) and
+    // their values five; see the server's nesting measurement test.
+    nesting: 64,
+    // A page outlined 40 levels deep measures 40; see the server's test.
+    tree_depth: 1_024,
+};
+/// The gate's own thread stack. Loro recurses per nesting level in places
+/// this Store does not control (deep values, value drops); far below the
+/// bound above that needs well under 1 MiB, and this leaves ample margin.
+const GATE_STACK: usize = 64 << 20;
 
-/// A document safe to compare and to keep live, with the bytes to install:
-/// the fresh export after a rebuild, the input bytes otherwise.
+/// A received document made safe: the fresh rebuild, and its export, which
+/// is the only thing installed.
 pub(crate) struct Admitted {
     pub doc: LoroDoc,
     pub snapshot: Vec<u8>,
@@ -51,6 +114,11 @@ pub(crate) struct Admitted {
 /// Owns a document until every check has passed. A Loro panic can leave its
 /// internal mutexes poisoned, and dropping such a document while unwinding
 /// panics again, which aborts the process; leaking it is the safe failure.
+/// A panic after the bounds leaks documents inside them: about 150 MiB at
+/// worst (a container-heavy table at the operation and size bounds, imported
+/// and decoded). The one exception is a panic inside the first import itself,
+/// before the bounds can be read: it leaks a document holding about the
+/// snapshot's own bytes, which Loro decodes lazily.
 struct Guarded(Option<LoroDoc>);
 impl Guarded {
     fn new() -> Self {
@@ -61,6 +129,11 @@ impl Guarded {
     }
     fn take(mut self) -> LoroDoc {
         self.0.take().expect("held until taken")
+    }
+    /// Refusals for nesting keep the document rather than drop it: dropping a
+    /// deeply nested value recurses, and the refusal is what found it deep.
+    fn leak(mut self) {
+        std::mem::forget(self.0.take());
     }
 }
 impl Drop for Guarded {
@@ -89,26 +162,122 @@ pub(crate) fn same_entries(a: &VersionVector, b: &VersionVector) -> bool {
     a.len() == b.len() && a.iter().all(|(peer, counter)| b.get(peer) == Some(counter))
 }
 
-pub(crate) fn admit_snapshot(bytes: &[u8], depth: Depth) -> Result<Admitted> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| admit(bytes, depth)))
-        .unwrap_or_else(|_| Err(Error::new(Code::CorruptState, LORO_PANIC)))
+/// Bytes another device sent. Returns the rebuilt document and its export.
+pub(crate) fn admit_received(bytes: &[u8]) -> Result<Admitted> {
+    on_gate_thread(|| received(bytes, &LIMITS)).map_err(sender_refusal)
 }
 
-fn non_normal() -> Error {
-    Error::new(Code::CorruptState, NON_NORMAL)
+/// Bytes this Store holds, for reading and comparing only. Never bytes another
+/// device sent: those take [`admit_received`], whose rebuild is what makes a
+/// document safe to keep live.
+pub(crate) fn read_own(bytes: &[u8]) -> Result<LoroDoc> {
+    on_gate_thread(|| {
+        let raw = checked_import(bytes, &LIMITS)?;
+        if let Err(refusal) = state_of(raw.doc(), &LIMITS) {
+            return Err(refusal.leaking(raw));
+        }
+        // Reading every root type registers the absent ones in that
+        // document; hand back an unprobed import of the same checked bytes.
+        drop(raw);
+        let clean = Guarded::new();
+        clean.doc().import(bytes).map_err(corrupt)?;
+        Ok(clean.take())
+    })
+    .map_err(Refusal::into_error)
+}
+
+/// A refusal judged on the sender's bytes is the sender's: `CrdtRejected`,
+/// which the Join reports as the sharer's data being unusable.
+fn sender_refusal(refusal: Refusal) -> Error {
+    Error::new(Code::CrdtRejected, refusal.into_error().message())
+}
+
+/// A gate refusal; a nesting refusal has already leaked its document.
+struct Refusal(Error);
+impl Refusal {
+    fn into_error(self) -> Error {
+        self.0
+    }
+    fn leaking(self, doc: Guarded) -> Self {
+        if self.0.message() == TOO_DEEP {
+            doc.leak();
+        }
+        self
+    }
+}
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        Self(error)
+    }
+}
+fn refuse(detail: &'static str) -> Refusal {
+    Refusal(Error::new(Code::CorruptState, detail))
+}
+
+fn on_gate_thread<T: Send>(
+    gate: impl FnOnce() -> std::result::Result<T, Refusal> + Send,
+) -> std::result::Result<T, Refusal> {
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .name("koru-snapshot-gate".into())
+            .stack_size(GATE_STACK)
+            .spawn_scoped(scope, || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(gate))
+                    .unwrap_or_else(|_| Err(refuse(LORO_PANIC)))
+            })
+            .map_err(|_| Refusal(Error::bare(Code::StorageFailed)))?;
+        worker.join().unwrap_or_else(|_| Err(refuse(LORO_PANIC)))
+    })
+}
+
+fn corrupt<E>(_: E) -> Refusal {
+    Refusal(Error::bare(Code::CorruptState))
+}
+
+/// Import, then the bounds, then what a fast import trusts from the header.
+/// Nothing here allocates in proportion to the document's history or state.
+fn checked_import(bytes: &[u8], limits: &Limits) -> std::result::Result<Guarded, Refusal> {
+    let raw = Guarded::new();
+    let status = raw.doc().import(bytes).map_err(corrupt)?;
+    if status.pending.is_some() || raw.doc().is_shallow() {
+        return Err(Refusal(Error::bare(Code::VersionUnavailable)));
+    }
+    bounds(raw.doc(), limits)?;
+    structural(raw.doc())?;
+    Ok(raw)
+}
+
+fn bounds(doc: &LoroDoc, limits: &Limits) -> std::result::Result<(), Refusal> {
+    let vv = doc.oplog_vv();
+    if vv.len() > limits.peers {
+        return Err(refuse(TOO_MANY_PEERS));
+    }
+    let mut ops = 0u64;
+    for (_, end) in vv.iter() {
+        ops = ops.saturating_add(u64::try_from(*end).unwrap_or(u64::MAX));
+    }
+    if ops > limits.ops {
+        return Err(refuse(TOO_MANY_OPS));
+    }
+    // Counted from the change blocks themselves, including any the header
+    // clock does not claim.
+    if doc.len_changes() > limits.changes {
+        return Err(refuse(TOO_MANY_CHANGES));
+    }
+    Ok(())
 }
 
 /// What a fast import trusts from the header, checked against the document.
-fn structural(doc: &LoroDoc) -> Result<()> {
+fn structural(doc: &LoroDoc) -> std::result::Result<(), Refusal> {
     let oplog = doc.oplog_frontiers();
     let state = doc.state_frontiers();
     if !normal_frontier(&oplog) || !normal_frontier(&state) {
-        return Err(non_normal());
+        return Err(refuse(NON_NORMAL));
     }
     let vv = doc.oplog_vv();
     // An exported snapshot is never detached: its state is at its oplog head.
     if oplog.encode() != state.encode() || !same_entries(&vv, &doc.state_vv()) {
-        return Err(non_normal());
+        return Err(refuse(NON_NORMAL));
     }
     // Every header clock entry is backed by its last change and claims
     // nothing past it. Loro writes no zero-counter entry (none appears in
@@ -118,57 +287,216 @@ fn structural(doc: &LoroDoc) -> Result<()> {
             || doc.get_change(ID::new(*peer, *end - 1)).is_none()
             || doc.get_change(ID::new(*peer, *end)).is_some()
         {
-            return Err(non_normal());
+            return Err(refuse(NON_NORMAL));
         }
     }
-    // The header frontier is exactly the heads of those changes.
-    if doc.vv_to_frontiers(&vv).encode() != oplog.encode() {
-        return Err(non_normal());
+    // Every header frontier id is a change. (That it is exactly the heads is
+    // what the rebuild establishes for received bytes: the fresh document's
+    // own frontier must equal it. Loro's `vv_to_frontiers` would say so here
+    // too, but costs the square of the peers: 10 s at the peer bound.)
+    for id in oplog.iter() {
+        if doc.get_change(id).is_none() {
+            return Err(refuse(NON_NORMAL));
+        }
     }
     Ok(())
 }
 
-fn corrupt<E>(_: E) -> Error {
-    Error::bare(Code::CorruptState)
+/// The document's state as per-container values (each container's shallow
+/// value, child containers as references; a tree as its flat node list),
+/// for every container reachable from a root of any type, after bounding
+/// container nesting, value nesting, tree depth and decoded size. Nothing
+/// here asks Loro for a recursive value: Loro builds a tree's value, and
+/// exports a tree, by recursing once per tree level, and a deep value once
+/// per container level. Reading every container here, inside the guard, is
+/// also what refuses a truncated or mistyped state section instead of
+/// panicking on a later read.
+fn state_of(
+    doc: &LoroDoc,
+    limits: &Limits,
+) -> std::result::Result<HashMap<String, LoroValue>, Refusal> {
+    use loro::ContainerType;
+    let LoroValue::Map(roots) = doc.get_value() else {
+        return Err(refuse(STATE_DISAGREES));
+    };
+    // Every type under every root name: Loro shows one preferred container
+    // per name and hides the others, which still exist.
+    let mut queue: Vec<(ContainerID, usize)> = Vec::new();
+    for name in roots.keys() {
+        for kind in [
+            ContainerType::Map,
+            ContainerType::List,
+            ContainerType::MovableList,
+            ContainerType::Text,
+            ContainerType::Tree,
+        ] {
+            queue.push((ContainerID::new_root(name, kind), 0));
+        }
+    }
+    let mut state = HashMap::new();
+    let mut decoded = 0u64;
+    while let Some((id, nesting)) = queue.pop() {
+        if nesting > limits.nesting {
+            return Err(refuse(TOO_DEEP));
+        }
+        let key = id.to_string();
+        if state.contains_key(&key) {
+            continue;
+        }
+        let value = match id.container_type() {
+            ContainerType::Map => doc.get_map(id.clone()).get_value(),
+            ContainerType::List => doc.get_list(id.clone()).get_value(),
+            ContainerType::MovableList => doc.get_movable_list(id.clone()).get_value(),
+            ContainerType::Text => doc.get_text(id.clone()).get_richtext_value(),
+            ContainerType::Tree => {
+                let tree = doc.get_tree(id.clone());
+                tree_depth(&tree, limits)?;
+                let mut nodes = Vec::new();
+                for node in tree.get_nodes(false) {
+                    let meta = tree.get_meta(node.id).map_err(corrupt)?;
+                    queue.push((loro::ContainerTrait::id(&meta), nesting + 1));
+                    let mut entry = loro::LoroMapValue::default();
+                    let fields = entry.make_mut();
+                    fields.insert("id".into(), node.id.to_string().into());
+                    fields.insert("parent".into(), format!("{:?}", node.parent).into());
+                    fields.insert("index".into(), (node.index as i64).into());
+                    fields.insert("position".into(), node.fractional_index.to_string().into());
+                    nodes.push(LoroValue::Map(entry));
+                }
+                LoroValue::List(nodes.into())
+            }
+            _ => return Err(refuse(STATE_DISAGREES)),
+        };
+        let mut stack = vec![(&value, 1usize)];
+        while let Some((value, depth)) = stack.pop() {
+            if depth > limits.nesting {
+                return Err(refuse(TOO_DEEP));
+            }
+            decoded = decoded.saturating_add(16);
+            match value {
+                LoroValue::String(text) => decoded = decoded.saturating_add(text.len() as u64),
+                LoroValue::Binary(bytes) => decoded = decoded.saturating_add(bytes.len() as u64),
+                LoroValue::List(items) => stack.extend(items.iter().map(|item| (item, depth + 1))),
+                LoroValue::Map(entries) => {
+                    for (key, item) in entries.iter() {
+                        decoded = decoded.saturating_add(key.len() as u64);
+                        stack.push((item, depth + 1));
+                    }
+                }
+                LoroValue::Container(child) => queue.push((child.clone(), nesting + 1)),
+                _ => {}
+            }
+            if decoded > limits.decoded {
+                return Err(refuse(TOO_LARGE));
+            }
+        }
+        state.insert(key, value);
+    }
+    Ok(state)
 }
 
-fn admit(bytes: &[u8], depth: Depth) -> Result<Admitted> {
-    let raw = Guarded::new();
-    let status = raw.doc().import(bytes).map_err(corrupt)?;
-    if status.pending.is_some() || raw.doc().is_shallow() {
-        return Err(Error::bare(Code::VersionUnavailable));
+/// A tree's depth, from its flat node list (Loro lists nodes breadth-first,
+/// without recursion), deleted nodes included since an export carries them.
+fn tree_depth(tree: &loro::LoroTree, limits: &Limits) -> std::result::Result<(), Refusal> {
+    let nodes = tree.get_nodes(true);
+    let parent: HashMap<loro::TreeID, loro::TreeID> = nodes
+        .iter()
+        .filter_map(|node| match node.parent {
+            loro::TreeParentId::Node(parent) => Some((node.id, parent)),
+            _ => None,
+        })
+        .collect();
+    let mut known: HashMap<loro::TreeID, usize> = HashMap::new();
+    for node in &nodes {
+        let mut chain = Vec::new();
+        let mut at = node.id;
+        let base = loop {
+            if let Some(depth) = known.get(&at) {
+                break *depth;
+            }
+            chain.push(at);
+            if chain.len() > limits.tree_depth {
+                return Err(refuse(TOO_DEEP));
+            }
+            match parent.get(&at) {
+                Some(up) => at = *up,
+                None => break 0,
+            }
+        };
+        for (offset, id) in chain.iter().rev().enumerate() {
+            let depth = base + offset + 1;
+            if depth > limits.tree_depth {
+                return Err(refuse(TOO_DEEP));
+            }
+            known.insert(*id, depth);
+        }
     }
-    structural(raw.doc())?;
-    if depth == Depth::Structural {
-        return Ok(Admitted {
-            doc: raw.take(),
-            snapshot: bytes.to_vec(),
-        });
+    Ok(())
+}
+
+/// Every tree any change touched, depth-bounded before Loro exports the
+/// document (its snapshot encoder recurses once per tree level). Read from
+/// the changes, so it covers trees no root reaches.
+fn trees_bounded(doc: &LoroDoc, limits: &Limits) -> std::result::Result<(), Refusal> {
+    let mut containers = HashSet::new();
+    for (peer, end) in doc.oplog_vv().iter() {
+        let len = usize::try_from(*end).map_err(corrupt)?;
+        containers.extend(doc.get_changed_containers_in(ID::new(*peer, 0), len));
     }
+    for id in containers {
+        if id.container_type() == loro::ContainerType::Tree {
+            tree_depth(&doc.get_tree(id), limits)?;
+        }
+    }
+    Ok(())
+}
+
+fn received(bytes: &[u8], limits: &Limits) -> std::result::Result<Admitted, Refusal> {
+    let raw = checked_import(bytes, limits)?;
+    let sent_state = match state_of(raw.doc(), limits) {
+        Ok(state) => state,
+        Err(refusal) => return Err(refusal.leaking(raw)),
+    };
     let updates = raw
         .doc()
         .export(ExportMode::all_updates())
         .map_err(corrupt)?;
     let fresh = Guarded::new();
     let status = fresh.doc().import(&updates).map_err(corrupt)?;
+    drop(updates);
     if status.pending.is_some()
         || !normal_frontier(&fresh.doc().oplog_frontiers())
         || !same_entries(&fresh.doc().oplog_vv(), &raw.doc().oplog_vv())
         || fresh.doc().oplog_frontiers().encode() != raw.doc().oplog_frontiers().encode()
     {
-        return Err(non_normal());
+        return Err(refuse(NON_NORMAL));
     }
     // The state section is trusted by a fast import; the rebuilt state comes
-    // from the changes. A difference visible in the values is a forgery and
-    // refuses. (A difference only in rich-text marks is not visible here; the
-    // rebuild discards it either way, since only the fresh export is kept.)
-    if fresh.doc().get_deep_value() != raw.doc().get_deep_value() {
-        return Err(Error::new(Code::CorruptState, STATE_DISAGREES));
-    }
+    // from the changes. Per-container flat values, compared without
+    // recursion beyond the value-nesting bound. A difference visible in the
+    // values is a forgery and refuses. (A difference only in rich-text marks
+    // is not visible here; the rebuild discards it either way, since only
+    // the fresh export is kept.)
+    trees_bounded(fresh.doc(), limits)?;
+    // Exported before the state is read: reading every root type registers
+    // the absent ones, which must not reach the installed bytes.
     let snapshot = fresh.doc().export(ExportMode::Snapshot).map_err(corrupt)?;
+    let rebuilt_state = match state_of(fresh.doc(), limits) {
+        Ok(state) => state,
+        Err(refusal) => return Err(refusal.leaking(fresh)),
+    };
+    if rebuilt_state != sent_state {
+        return Err(refuse(STATE_DISAGREES));
+    }
+    drop(sent_state);
+    drop(rebuilt_state);
     drop(raw);
+    drop(fresh);
+    // The document handed back is the installed bytes, imported unprobed.
+    let installed = Guarded::new();
+    installed.doc().import(&snapshot).map_err(corrupt)?;
     Ok(Admitted {
-        doc: fresh.take(),
+        doc: installed.take(),
         snapshot,
     })
 }
