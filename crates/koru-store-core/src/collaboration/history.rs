@@ -30,6 +30,15 @@
 //! - **Names.** One member signing 512 member-profile facts stops everyone
 //!   from stating a name.
 //!
+//! What a Store accepts narrows the first and the last: every write path
+//! (its own, and another member's device over a live session) appends only
+//! facts the model applies, leaves [`OWNER_RESERVE`] of the watermark to the
+//! Owner's own facts, removals and Leaves when they come from another
+//! member's device, and takes at most [`NAMES_PER_MEMBER`] name statements
+//! per member key. These are rules at acceptance only: a unit holding more
+//! still verifies, so history relayed by other means is bounded only by the
+//! bounds above.
+//!
 //! These are why governance from another person's device is accepted only in
 //! internal builds until an incremental projection, or a per-signer bound
 //! enforced at ingress, replaces these bounds.
@@ -57,6 +66,52 @@ pub const MAX_UNIT_BYTES: usize = 4 * 1024 * 1024;
 pub const FACT_WATERMARK: usize = MAX_FACTS / 2;
 /// Where they stop adding member-profile facts.
 pub const MEMBER_PROFILE_WATERMARK: usize = MAX_MEMBER_PROFILES / 2;
+
+/// How many times one member may state its own name in a workspace, on
+/// every write path (its own device's, and another device's acceptance of
+/// it over a live session). Counted per member key (Profile and pinned
+/// binding), so facts signed under another key spend nothing of a member's
+/// own. A rule at acceptance only: a unit holding more still verifies.
+/// Eight is plenty for a person and leaves the shared member-profile room
+/// (512) to everyone: 64 members at their cap.
+pub const NAMES_PER_MEMBER: usize = 8;
+
+/// Of the write watermark, what only the Owner's own facts, a removal and a
+/// Leave may use when they arrive from another member's device: room for the
+/// Owner to remove a dozen members after an Admin filled the rest.
+pub const OWNER_RESERVE: usize = 16;
+
+/// Whether every member that states its name in `adding` stays within
+/// [`NAMES_PER_MEMBER`], counting what `held` already holds. The one rule
+/// both the local write path and live acceptance use.
+pub fn names_fit<'a>(held: impl Iterator<Item = &'a SignedFact>, adding: &[&SignedFact]) -> bool {
+    let key = |fact: &SignedFact| (fact.body.actor.profile, fact.body.actor.binding);
+    let mut counts = BTreeMap::new();
+    for fact in adding {
+        if fact.body.action.is_member_profile() {
+            *counts.entry(key(fact)).or_insert(0usize) += 1;
+        }
+    }
+    if counts.is_empty() {
+        return true;
+    }
+    for fact in held {
+        if fact.body.action.is_member_profile()
+            && let Some(count) = counts.get_mut(&key(fact))
+        {
+            *count += 1;
+        }
+    }
+    counts.values().all(|count| *count <= NAMES_PER_MEMBER)
+}
+
+/// A name statement past [`NAMES_PER_MEMBER`].
+pub fn names_full() -> Error {
+    Error::new(
+        Code::PayloadTooLarge,
+        format!("a member can state its name at most {NAMES_PER_MEMBER} times in a workspace"),
+    )
+}
 
 /// The Store's write paths refuse a fact beyond the watermark. The unit is
 /// full; the workspace's membership can change again only in a copy.

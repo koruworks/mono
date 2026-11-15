@@ -16,9 +16,22 @@
 //!   state;
 //! - a reference the unit does not hold arrives with the Grant in the same
 //!   transfer that pins it, and that Grant passes the rule above;
+//! - a Grant only from the Owner (see below);
+//! - every new fact is applied by the membership model in the candidate,
+//!   exactly as the local write path requires (`applied_all`);
 //! - the candidate (this unit plus everything new) satisfies every rule a
-//!   unit must (structure, pins, signatures), and stays under the Store's
-//!   write watermark.
+//!   unit must (structure, pins, signatures), stays under the Store's write
+//!   watermark, leaves the Owner's reserve (`OWNER_RESERVE`) to the Owner's
+//!   own facts, removals and Leaves, and keeps every member within its name
+//!   statements (`NAMES_PER_MEMBER`), the rule its own device applies.
+//!
+//! **Narrower than the model, on purpose: a Grant only from the Owner.** The
+//! model lets an Admin grant, but no write path of a Store lets an Admin
+//! write a Grant: every admission is redeemed at the Owner's device, the
+//! workspace's redemption authority, which signs the Grant itself. Over a
+//! live session an Admin's bare Grant could bind any Profile (a member the
+//! Owner removed included) to a key the Admin holds, with no invitation and
+//! no claim; it is refused.
 //!
 //! A fact already held is idempotent only if it is byte-identical. Nothing
 //! here writes: the caller persists the candidate with a compare-and-swap on
@@ -36,13 +49,16 @@ pub enum ForeignRefusal {
     /// A dependency neither held nor in the transfer.
     MissingAncestors,
     /// The peer's current role does not permit the action on its target, a
-    /// reference arrived without its authorized Grant, the genesis differs,
-    /// or a structural, pin or signature rule fails.
+    /// reference arrived without its authorized Grant, a Grant not from the
+    /// Owner, or the model would not apply a new fact.
     NotPermitted,
-    /// The candidate would pass the Store's write watermark or a bound.
+    /// The candidate would pass the Store's write watermark, the Owner's
+    /// reserve, a member's name statements or a bound.
     HistoryFull,
-    /// A held fact id with different bytes.
-    Conflict,
+    /// Something an honest device never sends: a genesis that is not this
+    /// unit's, a held fact id with different bytes, a fact outside this
+    /// unit's scope, or a structural, pin or signature failure.
+    Invalid,
 }
 
 /// What a foreign transfer adds: the candidate unit, the facts that are new,
@@ -119,16 +135,17 @@ impl Governance {
         authority: &dyn Authority,
     ) -> std::result::Result<Option<ForeignCandidate>, ForeignRefusal> {
         let not_permitted = |_| ForeignRefusal::NotPermitted;
+        let invalid = |_| ForeignRefusal::Invalid;
         if !self.is_pinned() || self.genesis().map_err(not_permitted)? != *genesis {
-            return Err(ForeignRefusal::NotPermitted);
+            return Err(ForeignRefusal::Invalid);
         }
         let held = self.facts().map_err(not_permitted)?;
         let mut new = Vec::new();
         for fact in facts {
-            let id = fact.id().map_err(not_permitted)?;
+            let id = fact.id().map_err(invalid)?;
             match held.get(&id) {
                 Some(known) if known == fact => {}
-                Some(_) => return Err(ForeignRefusal::Conflict),
+                Some(_) => return Err(ForeignRefusal::Invalid),
                 None => new.push((id, fact)),
             }
         }
@@ -148,7 +165,7 @@ impl Governance {
             if fact.body.actor != *peer || fact.body.issuer_generation != generation {
                 return Err(ForeignRefusal::NoCurrentWitness);
             }
-            self.inner.unit.check_fact(fact).map_err(not_permitted)?;
+            self.inner.unit.check_fact(fact).map_err(invalid)?;
             if fact
                 .body
                 .dependencies
@@ -161,6 +178,13 @@ impl Governance {
         // Judged against the unit before the candidate, every fact alike.
         let before = self.project(authority).map_err(not_permitted)?;
         if !new.iter().all(|(_, fact)| permits_now(&before, fact)) {
+            return Err(ForeignRefusal::NotPermitted);
+        }
+        // A Grant only from the Owner (see the module documentation).
+        let owner = before.owner();
+        if new.iter().any(|(_, fact)| {
+            matches!(fact.body.action, Action::Grant { .. }) && fact.body.actor.profile != owner
+        }) {
             return Err(ForeignRefusal::NotPermitted);
         }
         // A new reference only with its authorized Grant in this transfer.
@@ -201,6 +225,24 @@ impl Governance {
         if membership > history::FACT_WATERMARK || profile > history::MEMBER_PROFILE_WATERMARK {
             return Err(ForeignRefusal::HistoryFull);
         }
+        // The Owner's reserve: past the watermark minus it, only the Owner's
+        // own facts, a removal and a Leave.
+        let reserved = peer.profile != owner
+            && new.iter().any(|(_, fact)| {
+                !fact.body.action.is_member_profile()
+                    && !matches!(
+                        fact.body.action,
+                        Action::Remove { .. } | Action::Leave { .. }
+                    )
+            });
+        if reserved && membership > history::FACT_WATERMARK - history::OWNER_RESERVE {
+            return Err(ForeignRefusal::HistoryFull);
+        }
+        // Each member's name statements, the rule its own device applies.
+        let stated: Vec<&SignedFact> = new.iter().map(|(_, fact)| *fact).collect();
+        if !history::names_fit(held.values(), &stated) {
+            return Err(ForeignRefusal::HistoryFull);
+        }
         let receipt = ActivationReceipt {
             genesis: genesis.clone(),
             genesis_id: self.inner.unit.genesis,
@@ -229,7 +271,15 @@ impl Governance {
         if candidate.snapshot().map_err(not_permitted)?.len() > history::MAX_UNIT_BYTES {
             return Err(ForeignRefusal::HistoryFull);
         }
-        candidate.verify(authority).map_err(not_permitted)?;
+        candidate.verify(authority).map_err(invalid)?;
+        // Every new fact applied, exactly as the local write path requires.
+        if !candidate
+            .project(authority)
+            .map_err(not_permitted)?
+            .applied_all(new_ids.iter().copied())
+        {
+            return Err(ForeignRefusal::NotPermitted);
+        }
         Ok(Some(ForeignCandidate {
             unit: candidate,
             added: new_ids.into_iter().collect(),

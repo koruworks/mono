@@ -105,6 +105,15 @@ impl GovernanceProjection {
             .ok_or(koru_collab_governance::Refusal::InvitationUnknown)
     }
     /// Current active role, if any. A tombstone keeps its generation.
+    /// Whether the membership model applied every one of `facts`: what
+    /// every write path requires of what it adds, the local one and live
+    /// acceptance alike.
+    pub fn applied_all(&self, facts: impl IntoIterator<Item = FactId>) -> bool {
+        facts
+            .into_iter()
+            .all(|id| self.outcomes.get(&id) == Some(&Outcome::Applied))
+    }
+
     pub fn active_role(&self, profile: ProfileId) -> Option<Role> {
         self.members.get(&profile).and_then(|member| member.2)
     }

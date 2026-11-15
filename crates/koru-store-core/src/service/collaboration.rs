@@ -860,7 +860,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 Some(reference) => held.with_grant(fact, reference, authority)?,
                 None => held.with_fact(fact, authority)?,
             };
-            if candidate.project(authority)?.outcomes.get(&fact.id()?) != Some(&Outcome::Applied) {
+            if !candidate.project(authority)?.applied_all([fact.id()?]) {
                 return Err(Error::bare(Code::Forbidden));
             }
             Some(authority_batch(

@@ -627,11 +627,9 @@ impl Governance {
             ));
         }
         let candidate = self.appended(&trial, reference, authority, true)?;
-        if candidate
+        if !candidate
             .project_except(authority, Some(id))?
-            .outcomes
-            .get(&id)
-            != Some(&crate::collaboration::Outcome::Applied)
+            .applied_all([id])
         {
             return Err(refusal());
         }
@@ -681,6 +679,9 @@ impl Governance {
                 };
                 if held >= watermark {
                     return Err(HistoryFull.into());
+                }
+                if !history::names_fit(facts.values(), &[fact]) {
+                    return Err(history::names_full());
                 }
             }
         } else if !unsigned {

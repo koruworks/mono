@@ -631,6 +631,10 @@ pub(in crate::daemon) async fn respond(
     let remote = *transport.remote_endpoint().as_bytes();
     let early = || {
         let peer = actor_of(&reference)?;
+        // A member whose session misbehaved is refused for a while.
+        if shared.barred(&(workspace, peer.profile)) {
+            return Err(refused());
+        }
         koru_store_core::service::check_claimant_endpoint(&reference, &remote)?;
         shared.admissible(workspace, genesis, generation, &reference)?;
         let place = shared
@@ -1125,6 +1129,8 @@ pub(in crate::daemon) struct Shared {
     serial: AtomicU64,
     idle_ms: AtomicU64,
     silence_ms: AtomicU64,
+    /// Each pair's judgement back-off and bar ([`Strike`]).
+    strikes: Mutex<HashMap<Key, Strike>>,
     #[cfg(test)]
     pub(in crate::daemon) hooks: Hooks,
 }
@@ -1150,6 +1156,7 @@ impl Default for Shared {
             serial: AtomicU64::new(0),
             idle_ms: AtomicU64::new(IDLE.as_millis() as u64),
             silence_ms: AtomicU64::new(SILENCE.as_millis() as u64),
+            strikes: Mutex::default(),
             #[cfg(test)]
             hooks: Hooks::default(),
         }
@@ -1230,6 +1237,62 @@ impl Shared {
             sessions
                 .get(key)
                 .is_some_and(|entry| entry.main.serial == serial)
+        })
+    }
+
+    /// `key`'s session sent something an honest device never sends: its
+    /// Begins are refused for [`MISBEHAVED_WAIT`].
+    fn misbehaved(&self, key: &Key) {
+        let wait = MISBEHAVED_WAIT;
+        #[cfg(test)]
+        let wait = self.hooks.longest_backoff.lock().unwrap().unwrap_or(wait);
+        if let Ok(mut strikes) = self.strikes.lock() {
+            strikes.entry(*key).or_default().barred_until = Some(Instant::now() + wait);
+        }
+    }
+
+    /// Whether `key` is barred for misbehaving.
+    fn barred(&self, key: &Key) -> bool {
+        self.strikes.lock().map_or(true, |strikes| {
+            strikes
+                .get(key)
+                .and_then(|strike| strike.barred_until)
+                .is_some_and(|until| Instant::now() < until)
+        })
+    }
+
+    /// A judgement of `key`'s transfer refused: the next waits longer.
+    fn judge_refused(&self, key: &Key) {
+        if let Ok(mut strikes) = self.strikes.lock() {
+            let strike = strikes.entry(*key).or_default();
+            strike.delay = grown(strike.delay, JUDGE_BACKOFF);
+            strike.judge_after = Some(Instant::now() + strike.delay);
+        }
+    }
+
+    /// A transfer of `key`'s accepted or already held: no back-off.
+    fn judge_accepted(&self, key: &Key) {
+        if let Ok(mut strikes) = self.strikes.lock() {
+            let now = Instant::now();
+            if strikes
+                .get(key)
+                .is_some_and(|strike| strike.barred_until.is_none_or(|until| until <= now))
+            {
+                strikes.remove(key);
+            } else if let Some(strike) = strikes.get_mut(key) {
+                strike.delay = Duration::ZERO;
+                strike.judge_after = None;
+            }
+        }
+    }
+
+    /// Whether `key`'s next transfer must wait before it is judged.
+    fn judge_waiting(&self, key: &Key) -> bool {
+        self.strikes.lock().map_or(true, |strikes| {
+            strikes
+                .get(key)
+                .and_then(|strike| strike.judge_after)
+                .is_some_and(|after| Instant::now() < after)
         })
     }
 
@@ -1989,7 +2052,9 @@ enum End {
     Gone,
     /// Nothing complete and valid arrived within the silence deadline.
     Silent,
-    /// The peer sent something this build does not accept after Ready.
+    /// The peer sent something an honest device never sends after Ready (or
+    /// the build gate is closed): it is refused a Begin, and not dialed, for
+    /// the longest back-off.
     Refused,
     /// A fence refused: this side or the session is no longer current.
     Fenced,
@@ -2048,6 +2113,23 @@ fn well_formed_have(facts: &[FactId]) -> bool {
     facts.iter().all(|fact| fact.0 != [0; 32]) && facts.windows(2).all(|pair| pair[0] < pair[1])
 }
 
+/// A frame a held session takes after Ready: a well-formed Have, a
+/// governance header or chunk, an answer to a transfer, or a session-level
+/// Unavailable. `None` for anything else (a handshake frame, bytes that do
+/// not decode exactly, trailing bytes included, a Have whose ids are not
+/// nonzero and strictly increasing): the session ends.
+fn after_ready(bytes: &[u8]) -> Option<Frame> {
+    match Frame::decode(bytes).ok()? {
+        Frame::GovernanceHave { ref facts, .. } if !well_formed_have(facts) => None,
+        frame @ (Frame::GovernanceHave { .. }
+        | Frame::GovernanceHeader { .. }
+        | Frame::Chunk { .. }
+        | Frame::Accepted { .. }
+        | Frame::Unavailable { .. }) => Some(frame),
+        _ => None,
+    }
+}
+
 /// Finish this side and wait, bounded, for the other side's end, so the
 /// last frame is not overtaken by a reset; then let go.
 async fn linger(transport: &mut CollaboratorSession, lifetime: &authority::Lifetime) {
@@ -2076,6 +2158,8 @@ enum Judged {
     Held(TransferId, AcceptedKind),
     /// Not accepted: say why, no acknowledgement.
     Refused(TransferId, UnavailableReason),
+    /// Something an honest device never sends: the session ends.
+    Malformed,
     /// Persisted. A normal transfer comes with this side's read and capture
     /// at the new cut, to acknowledge under and carry on with.
     Committed(TransferId, Option<(Arc<CollaboratorRead>, Own)>),
@@ -2092,6 +2176,56 @@ const SEND_WAIT: Duration = Duration::from_secs(60);
 /// Small control frames waiting to go out at once; a peer that makes more
 /// pile up is misbehaving.
 const OUTBOX: usize = 8;
+
+/// How long an outgoing transfer waits for its answer once its last frame
+/// went out. The receiver's wait for its one verification place
+/// ([`VERIFY_WAIT`]), the judgement and the answer's publication fit well
+/// inside it. Past it the transfer is given up, as if refused.
+const ANSWER_WAIT: Duration = Duration::from_secs(30);
+
+/// The send back-off, per session: after a `GovernancePending`, a refusal, a
+/// lost answer or a transfer that did not go out, the next transfer waits
+/// the first step, then twice the last, up to the most. Only an `Accepted`
+/// resets it; a new cut from the peer does not.
+const SEND_BACKOFF: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
+
+/// The receiver's back-off, per pair and across sessions: after a judgement
+/// that refused (a role, the reserve, a name budget, no witness, a missing
+/// ancestor, an assembly past its deadline), this pair's next transfer is
+/// judged only after the first step, then twice the last, up to the most;
+/// until then its header is answered `GovernancePending` and nothing is
+/// assembled. An accepted (or already held) transfer resets it.
+const JUDGE_BACKOFF: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
+
+/// How long a member whose session sent something an honest device never
+/// sends (a frame that does not decode, a malformed header, payload or
+/// assembly, a structural, pin or signature failure) is refused a Begin by
+/// this side. The runtime waits the longest back-off (also 60 s) before
+/// dialing it again, so the pair is apart that long both ways.
+const MISBEHAVED_WAIT: Duration = Duration::from_secs(60);
+
+/// How long a reply the fences refused for a reason that passes (the cut
+/// moved, the local authority between control sessions) waits before it is
+/// tried again, unless the read is replaced sooner. It is never dropped.
+const REPLY_RETRY: Duration = Duration::from_secs(1);
+
+/// The next step of a back-off of `(first, most)` after `current`.
+fn grown(current: Duration, (first, most): (Duration, Duration)) -> Duration {
+    if current.is_zero() {
+        first
+    } else {
+        (current * 2).min(most)
+    }
+}
+
+/// A pair's standing with this side's receiver: its judgement back-off and
+/// whether it is barred for misbehaving.
+#[derive(Default)]
+struct Strike {
+    delay: Duration,
+    judge_after: Option<Instant>,
+    barred_until: Option<Instant>,
+}
 
 /// Judge a complete incoming transfer outside every fence and the Store
 /// mutex, then persist it in one fenced turn with a compare-and-swap on the
@@ -2116,6 +2250,7 @@ fn judging(
         authority.clone(),
     );
     Box::pin(async move {
+        let key = (workspace, parties.peer.profile);
         let transfer = inbound.id;
         let kind = exchange::accepted_kind(&inbound.terminal);
         let terminal = inbound.terminal.is_some();
@@ -2138,14 +2273,26 @@ fn judging(
         })
         .await;
         let candidate = match verdict {
-            Ok(exchange::Verdict::Held) => return Judged::Held(transfer, kind),
+            Ok(exchange::Verdict::Held) => {
+                shared.judge_accepted(&key);
+                return Judged::Held(transfer, kind);
+            }
             Ok(exchange::Verdict::Refused(reason)) => {
                 #[cfg(test)]
                 shared
                     .hooks
                     .transfers_refused
                     .fetch_add(1, Ordering::SeqCst);
+                shared.judge_refused(&key);
                 return Judged::Refused(transfer, reason);
+            }
+            Ok(exchange::Verdict::Malformed) => {
+                #[cfg(test)]
+                shared
+                    .hooks
+                    .transfers_refused
+                    .fetch_add(1, Ordering::SeqCst);
+                return Judged::Malformed;
             }
             Ok(exchange::Verdict::Candidate(candidate)) => candidate,
             Err(_) => return Judged::Refused(transfer, UnavailableReason::PayloadRefused),
@@ -2180,8 +2327,12 @@ fn judging(
             .hooks
             .transfers_accepted
             .fetch_add(1, Ordering::SeqCst);
-        // Everything that follows the cut follows now: the roster (and with
-        // it every session's recheck and role), then the known endpoints.
+        shared.judge_accepted(&key);
+        // Everything that follows the cut follows now: the catalog's watchers
+        // (the appearance was reconciled with the commit), the roster (and
+        // with it every session's recheck and role), then the known
+        // endpoints.
+        state.notify_catalog_change();
         shared.wake.notify_one();
         if terminal {
             return Judged::Ended(transfer);
@@ -2262,6 +2413,15 @@ async fn answered(transport: &mut CollaboratorSession, transfer: TransferId) -> 
 ///   bounds), judged outside every fence, persisted under them, and answered:
 ///   `Accepted` only once persisted or already held, `Unavailable` otherwise.
 ///   The build gate is checked before any frame after Ready is decoded.
+/// - **Bounds on what a peer can make this side do.** Sends are spaced by
+///   [`SEND_BACKOFF`], which only an `Accepted` resets; an answer not back
+///   within [`ANSWER_WAIT`] gives the transfer up. An incoming transfer has
+///   one deadline from its header (the silence time), and its chunks renew
+///   nothing until it is complete. A refused judgement delays this pair's
+///   next one ([`JUDGE_BACKOFF`], across sessions); anything an honest
+///   device never sends ends the session and bars the pair
+///   ([`MISBEHAVED_WAIT`]). An answer is never dropped: one the fences refuse
+///   for a reason that passes waits for the next read.
 /// - **Governance.** Each new roster of the workspace is a new cut: this side
 ///   captured again there; the peer must still be the member the proofs
 ///   covered (Profile, generation, pin). Then the session reads at the new
@@ -2308,11 +2468,30 @@ async fn hold(
     let mut checking: Option<Pending<Recheck>> = None;
     let mut outbox: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
     let mut replying: Option<Pending<Result<()>>> = None;
+    // The reply in flight, kept so a refusal that passes holds it, and when
+    // held replies are tried again.
+    let mut in_reply: Option<Vec<u8>> = None;
+    let mut replies_after: Option<Instant> = None;
     let mut peer_have: Option<(GovernanceCut, BTreeSet<FactId>)> = None;
     let mut attempted: Option<(GovernanceCut, GovernanceCut)> = None;
     let mut sending: Option<Pending<Result<()>>> = None;
     let mut outbound: Option<TransferId> = None;
+    let mut outbound_until = Instant::now();
+    let mut send_delay = Duration::ZERO;
+    let mut send_after = Instant::now();
+    // The facts of the transfer in flight, and of the last one the peer
+    // accepted until its next new cut shows it holds them: only then is the
+    // back-off reset. A peer that accepts and then claims to lack them again
+    // grows it instead.
+    let mut sent_ids: BTreeSet<FactId> = BTreeSet::new();
+    let mut unconfirmed: Option<(GovernanceCut, BTreeSet<FactId>)> = None;
     let mut inbound: Option<exchange::Inbound> = None;
+    // One deadline per incoming transfer, from its header; and a transfer
+    // whose chunks are passed over (answered at its header, or dropped at
+    // its deadline), with the bytes its header allowed still to come.
+    let mut inbound_until = Instant::now();
+    let mut inbound_total = 0usize;
+    let mut skipping: Option<(TransferId, usize)> = None;
     let mut judged: Option<Pending<Judged>> = None;
     let parties = |own: &Own| exchange::Parties {
         own: own.identity.actor.clone(),
@@ -2322,9 +2501,10 @@ async fn hold(
     };
     let end = loop {
         // Send what the peer lacks, once per pair of cuts, on the session in
-        // use only.
+        // use only, spaced by the send back-off.
         if sending.is_none()
             && outbound.is_none()
+            && Instant::now() >= send_after
             && let Some((peer_cut, peer_ids)) = &peer_have
             && *peer_cut != own.cut
             && attempted != Some((own.cut, *peer_cut))
@@ -2351,6 +2531,11 @@ async fn hold(
                 && let Some(state) = state.upgrade()
             {
                 outbound = Some(transfer);
+                sent_ids = material
+                    .facts
+                    .iter()
+                    .filter_map(|fact| fact.id().ok())
+                    .collect();
                 #[cfg(test)]
                 shared.hooks.transfers_sent.fetch_add(1, Ordering::SeqCst);
                 let (read, authority, sender, control) = (
@@ -2380,9 +2565,12 @@ async fn hold(
             }
         }
         if replying.is_none()
-            && let Some(frame) = outbox.pop_front()
+            && replies_after.is_none_or(|after| Instant::now() >= after)
             && let Some(state) = state.upgrade()
+            && let Some(frame) = outbox.pop_front()
         {
+            replies_after = None;
+            in_reply = Some(frame.clone());
             let (read, authority, sender, control) = (
                 read.clone(),
                 authority.clone(),
@@ -2409,33 +2597,66 @@ async fn hold(
                     }
                     #[cfg(test)]
                     shared.hooks.decoded.fetch_add(1, Ordering::SeqCst);
-                    let Ok(frame) = Frame::decode(&bytes) else {
+                    let Some(frame) = after_ready(&bytes) else {
                         break End::Refused;
                     };
                     match frame {
-                        Frame::GovernanceHave { cut, facts } if well_formed_have(&facts) => {
+                        Frame::GovernanceHave { cut, facts } => {
                             quiet_until = Instant::now() + silence;
-                            peer_have = Some((cut, facts.into_iter().collect()));
-                        }
-                        Frame::GovernanceHeader { transfer, .. } => {
-                            quiet_until = Instant::now() + silence;
-                            if inbound.is_some() || judged.is_some() {
-                                outbox.push_back(unavailable(UnavailableReason::GovernancePending, transfer));
-                            } else {
-                                match exchange::inbound(&frame) {
-                                    Ok(started) => inbound = Some(started),
-                                    Err(_) => outbox.push_back(unavailable(UnavailableReason::PayloadRefused, transfer)),
+                            let held: BTreeSet<FactId> = facts.into_iter().collect();
+                            // The first new cut after an Accepted settles it.
+                            if let Some((before, accepted)) = unconfirmed.take() {
+                                if cut == before {
+                                    unconfirmed = Some((before, accepted));
+                                } else if accepted.is_subset(&held) {
+                                    send_delay = Duration::ZERO;
+                                } else {
+                                    send_delay = grown(send_delay, SEND_BACKOFF);
+                                    send_after = Instant::now() + send_delay;
                                 }
                             }
+                            peer_have = Some((cut, held));
                         }
-                        frame @ Frame::Chunk { .. } => {
+                        Frame::GovernanceHeader { transfer, total, .. } => {
                             quiet_until = Instant::now() + silence;
+                            if inbound.is_some() || judged.is_some() || shared.judge_waiting(&key) {
+                                // Busy, or this pair's judgement back-off:
+                                // nothing is assembled, its chunks are
+                                // passed over.
+                                skipping = Some((transfer, total as usize));
+                                outbox.push_back(unavailable(UnavailableReason::GovernancePending, transfer));
+                            } else {
+                                // A header past governance's bounds is not
+                                // something an honest device sends.
+                                let Ok(started) = exchange::inbound(&frame) else {
+                                    break End::Refused;
+                                };
+                                inbound = Some(started);
+                                inbound_until = Instant::now() + silence;
+                                inbound_total = total as usize;
+                            }
+                        }
+                        // Chunks renew nothing until their transfer is
+                        // complete: a peer cannot keep a half-sent transfer
+                        // (or the session) alive with them.
+                        frame @ Frame::Chunk { transfer: id, .. } => {
                             let Some(mut current) = inbound.take() else {
-                                break End::Refused;
+                                // Passed over, within what its header allowed.
+                                let Frame::Chunk { bytes: ref chunk, .. } = frame else {
+                                    break End::Refused;
+                                };
+                                match &mut skipping {
+                                    Some((skipped, left)) if *skipped == id && chunk.len() <= *left => {
+                                        *left -= chunk.len();
+                                        continue;
+                                    }
+                                    _ => break End::Refused,
+                                }
                             };
                             match current.assembly.push(frame) {
                                 Ok(None) => inbound = Some(current),
                                 Ok(Some(payload)) => {
+                                    quiet_until = Instant::now() + silence;
                                     judged = Some(judging(
                                         &state,
                                         &local,
@@ -2448,20 +2669,28 @@ async fn hold(
                                         workspace,
                                     ));
                                 }
-                                Err(_) => outbox.push_back(unavailable(UnavailableReason::PayloadRefused, current.id)),
+                                // An assembly an honest device never makes.
+                                Err(_) => break End::Refused,
                             }
                         }
                         Frame::Accepted { transfer, .. } => {
                             quiet_until = Instant::now() + silence;
                             if outbound == Some(transfer) {
                                 outbound = None;
+                                send_after = Instant::now();
+                                if let Some((cut, _)) = &peer_have {
+                                    unconfirmed = Some((*cut, std::mem::take(&mut sent_ids)));
+                                }
                             }
                         }
                         Frame::Unavailable { reason, transfer: Some(transfer) } => {
                             quiet_until = Instant::now() + silence;
                             if outbound == Some(transfer) {
                                 outbound = None;
-                                // Busy is not a refusal: try again on the next Have.
+                                send_delay = grown(send_delay, SEND_BACKOFF);
+                                send_after = Instant::now() + send_delay;
+                                // Busy is not a refusal: try again once the
+                                // back-off has passed.
                                 if reason == UnavailableReason::GovernancePending {
                                     attempted = None;
                                 }
@@ -2513,19 +2742,53 @@ async fn hold(
             }
             replied = async { replying.as_mut().expect("guarded").await }, if replying.is_some() => {
                 replying = None;
-                if let Err(error) = replied
-                    && !passing(&error, &local)
-                {
-                    break End::Fenced;
+                let frame = in_reply.take();
+                if let Err(error) = replied {
+                    if !passing(&error, &local) {
+                        break End::Fenced;
+                    }
+                    // Never dropped: an answer the peer waits for is held
+                    // until the read is replaced (the next roster) or the
+                    // local authority is back, and tried again meanwhile.
+                    if let Some(frame) = frame {
+                        outbox.push_front(frame);
+                    }
+                    replies_after = Some(Instant::now() + REPLY_RETRY);
                 }
+            }
+            () = tokio::time::sleep_until(replies_after.unwrap_or(quiet_until)), if replying.is_none() && replies_after.is_some() && !outbox.is_empty() => {
+                replies_after = None;
             }
             sent = async { sending.as_mut().expect("guarded").await }, if sending.is_some() => {
                 sending = None;
                 if sent.is_err() {
                     // Not all of it went out: nothing to wait for; try again
-                    // at the next cut (a stale read) or not at all.
+                    // after the back-off, at the next cut (a stale read) or
+                    // not at all.
                     outbound = None;
                     attempted = None;
+                    send_delay = grown(send_delay, SEND_BACKOFF);
+                    send_after = Instant::now() + send_delay;
+                } else {
+                    outbound_until = Instant::now() + ANSWER_WAIT;
+                }
+            }
+            // No answer in time: given up, as a refusal would be.
+            () = tokio::time::sleep_until(outbound_until), if outbound.is_some() && sending.is_none() => {
+                outbound = None;
+                attempted = None;
+                send_delay = grown(send_delay, SEND_BACKOFF);
+                send_after = Instant::now() + send_delay;
+            }
+            // Wakes the loop when the send back-off has passed.
+            () = tokio::time::sleep_until(send_after), if sending.is_none() && outbound.is_none() && peer_have.is_some() && send_after > Instant::now() => {}
+            // A transfer not complete one silence time after its header is
+            // dropped and refused; what is left of it is passed over.
+            () = tokio::time::sleep_until(inbound_until), if inbound.is_some() => {
+                if let Some(current) = inbound.take() {
+                    skipping = Some((current.id, inbound_total));
+                    shared.judge_refused(&key);
+                    outbox.push_back(unavailable(UnavailableReason::PayloadRefused, current.id));
                 }
             }
             outcome = async { judged.as_mut().expect("guarded").await }, if judged.is_some() => {
@@ -2533,17 +2796,22 @@ async fn hold(
                 match outcome {
                     Judged::Held(transfer, kind) => outbox.push_back(accepted(kind, transfer)),
                     Judged::Refused(transfer, reason) => outbox.push_back(unavailable(reason, transfer)),
+                    Judged::Malformed => break End::Refused,
                     Judged::Committed(transfer, Some((fresh, fresh_own))) => {
                         shared.set_role(&key, serial, fresh.role());
                         read = fresh;
                         own = fresh_own;
+                        replies_after = None;
                         outbox.push_back(accepted(AcceptedKind::Governance, transfer));
                         beat_at = Instant::now();
                     }
                     // Persisted, but this side cannot read at the new cut: a
-                    // blip waits for the next roster; anything else ends.
+                    // blip waits for the next roster, the answer held until
+                    // then; anything else ends.
                     Judged::Committed(_, None) if local.is_live() => break End::Fenced,
-                    Judged::Committed(_, None) => {}
+                    Judged::Committed(transfer, None) => {
+                        outbox.push_back(accepted(AcceptedKind::Governance, transfer));
+                    }
                     Judged::Ended(transfer) => {
                         let _ = publish_control(
                             &local,
@@ -2589,6 +2857,7 @@ async fn hold(
                         if fresh_own.cut != own.cut {
                             beat_at = Instant::now();
                         }
+                        replies_after = None;
                         read = fresh;
                         own = fresh_own;
                     }
@@ -2604,7 +2873,13 @@ async fn hold(
     drop(replying);
     drop(sending);
     drop(judged);
-    let told = matches!(end, End::Final);
+    // The peer said the membership is over, or misbehaved: the runtime waits
+    // the longest back-off before dialing it again; a misbehaving one is
+    // also refused a Begin that long.
+    let told = matches!(end, End::Final | End::Refused);
+    if matches!(end, End::Refused) {
+        shared.misbehaved(&key);
+    }
     match end {
         End::Removed(fresh_own) => {
             // Captured again at the new cut, the placed local reader is still

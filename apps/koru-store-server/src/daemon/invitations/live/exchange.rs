@@ -216,16 +216,68 @@ pub(super) enum Verdict {
     Candidate(ForeignCandidate),
     /// Not accepted, and why: no acknowledgement.
     Refused(UnavailableReason),
+    /// Something an honest device never sends: a purpose, terminal fields or
+    /// counts other than the header's, material that does not decode, a
+    /// terminal whose loss or material is not exactly what its mode allows,
+    /// or a structural, pin or signature failure. The session ends.
+    Malformed,
 }
 
-fn refusal(reason: ForeignRefusal) -> UnavailableReason {
-    match reason {
+fn refusal(reason: ForeignRefusal) -> Verdict {
+    Verdict::Refused(match reason {
         ForeignRefusal::NoCurrentWitness => UnavailableReason::NoCurrentWitness,
         ForeignRefusal::MissingAncestors => UnavailableReason::MissingAncestors,
-        ForeignRefusal::NotPermitted | ForeignRefusal::HistoryFull | ForeignRefusal::Conflict => {
+        ForeignRefusal::NotPermitted | ForeignRefusal::HistoryFull => {
             UnavailableReason::PayloadRefused
         }
+        ForeignRefusal::Invalid => return Verdict::Malformed,
+    })
+}
+
+/// Whether `material` is exactly what a terminal for `loss` carries: the loss
+/// fact and its whole dependency closure, each once and nothing else, and
+/// exactly the references the closure's Grants pin with the genesis pin's,
+/// each once ([`Governance::loss_closure`]).
+pub(super) fn exactly_the_loss_closure(material: &Material, loss: FactId) -> bool {
+    let mut by_id = BTreeMap::new();
+    for fact in &material.facts {
+        let Ok(id) = fact.id() else {
+            return false;
+        };
+        if by_id.insert(id, fact).is_some() {
+            return false;
+        }
     }
+    let mut reached = BTreeSet::new();
+    let mut pending = vec![loss];
+    while let Some(id) = pending.pop() {
+        if !reached.insert(id) {
+            continue;
+        }
+        let Some(fact) = by_id.get(&id) else {
+            return false;
+        };
+        pending.extend(fact.body.dependencies.iter().copied());
+    }
+    if reached.len() != by_id.len() {
+        return false;
+    }
+    let mut pins: BTreeSet<_> = by_id
+        .values()
+        .filter_map(|fact| match &fact.body.action {
+            Action::Grant { pin: Some(pin), .. } => Some(*pin),
+            _ => None,
+        })
+        .collect();
+    pins.insert(material.genesis.body.basis.actor.binding);
+    let mut sent = BTreeSet::new();
+    for reference in &material.references {
+        match reference.id() {
+            Ok(id) if sent.insert(id) => {}
+            _ => return false,
+        }
+    }
+    sent == pins
 }
 
 /// Who the session is between, as the proofs established it.
@@ -248,33 +300,36 @@ pub(super) fn judge(
     parties: &Parties,
     authority: &dyn Authority,
 ) -> Verdict {
-    let refused = Verdict::Refused(UnavailableReason::PayloadRefused);
+    let malformed = Verdict::Malformed;
     let rest = match (&promised.terminal, payload.first()) {
         (None, Some(1)) => &payload[1..],
         (Some(terminal), Some(2)) => {
             let fields = terminal_fields(terminal);
             if payload.get(1..1 + TERMINAL_FIELDS) != Some(&fields[..]) {
-                return refused;
+                return malformed;
             }
             &payload[1 + TERMINAL_FIELDS..]
         }
-        _ => return refused,
+        _ => return malformed,
     };
     let Ok(material) = Material::decode(rest) else {
-        return refused;
+        return malformed;
     };
     if material.facts.len() != promised.facts || material.references.len() != promised.references {
-        return refused;
+        return malformed;
     }
     let target = match &promised.terminal {
         None => None,
         Some(terminal) => {
+            if !exactly_the_loss_closure(&material, terminal.loss) {
+                return malformed;
+            }
             let Some(loss) = material
                 .facts
                 .iter()
                 .find(|fact| fact.id().is_ok_and(|id| id == terminal.loss))
             else {
-                return refused;
+                return malformed;
             };
             let by_peer = loss.body.actor == parties.peer
                 && loss.body.issuer_generation == parties.peer_generation;
@@ -293,7 +348,7 @@ pub(super) fn judge(
                 _ => false,
             };
             if !by_peer || !exact {
-                return refused;
+                return malformed;
             }
             Some(terminal.profile)
         }
@@ -311,12 +366,12 @@ pub(super) fn judge(
                         .is_none_or(|(_, _, role)| role.is_none())
                 });
                 if !effective {
-                    return refused;
+                    return Verdict::Refused(UnavailableReason::PayloadRefused);
                 }
             }
             Verdict::Candidate(candidate)
         }
-        Err(reason) => Verdict::Refused(refusal(reason)),
+        Err(reason) => refusal(reason),
     }
 }
 

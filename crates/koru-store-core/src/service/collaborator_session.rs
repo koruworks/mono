@@ -329,7 +329,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 repo.commit_governance(&batch, &candidate.expected)
                     .map(|_| ())
             })
-        })
+        })?;
+        // What the local apply path does after its commit: the catalog's
+        // name, icon and colour follow the governance appearance.
+        self.shared_governance_projection(read.identity.workspace, authority)
+            .map(|_| ())
     }
 
     /// Whether an identity captured earlier can still publish: its original
