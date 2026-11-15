@@ -507,7 +507,15 @@ fn received(bytes: &[u8], limits: &Limits) -> std::result::Result<Admitted, Refu
 pub(crate) struct AdmittedUpdates {
     pub doc: LoroDoc,
     pub updates: Vec<u8>,
+    /// The most text the change added to any one container: what predicts
+    /// the Store's cost to commit it (a million characters in one paragraph
+    /// costs seconds, in a thousand paragraphs milliseconds).
+    pub growth: u64,
 }
+
+/// A change that would take a peer past its content budget (see the live
+/// session): not refused, it waits until the budget allows.
+pub(crate) const OVER_BUDGET: &str = "this change waits for the peer's content budget";
 
 /// Bytes another device sent as edits to a document this Store trusts
 /// (`trusted`, a fork the caller owns and gets back merged). The third entry
@@ -535,8 +543,9 @@ pub(crate) struct AdmittedUpdates {
 pub(crate) fn admit_received_updates(
     trusted: LoroDoc,
     frames: Vec<Vec<u8>>,
+    budget: u64,
 ) -> Result<AdmittedUpdates> {
-    on_gate_thread(move || received_updates(trusted, &frames, &LIMITS, &CHANGE_LIMITS))
+    on_gate_thread(move || received_updates(trusted, &frames, &LIMITS, &CHANGE_LIMITS, budget))
         .map_err(update_refusal)
 }
 
@@ -553,6 +562,10 @@ pub(crate) struct ChangeLimits {
     pub changes: usize,
     pub peers: usize,
 }
+///
+/// With bounds per change, a document can grow past the Join's
+/// whole-document bounds. After that nobody new can join through it, and a
+/// whole-document retry to a peer refuses too.
 pub(crate) const CHANGE_LIMITS: ChangeLimits = ChangeLimits {
     ops: 2_000_000,
     changes: 10_000,
@@ -571,6 +584,7 @@ fn update_refusal(refusal: Refusal) -> Error {
             Error::new(Code::CrdtRejected, error.message())
         }
         _ if error.code() == Code::VersionUnavailable => error,
+        OVER_BUDGET => Error::new(Code::PayloadTooLarge, OVER_BUDGET),
         message => Error::new(Code::CorruptState, message),
     }
 }
@@ -580,6 +594,7 @@ fn received_updates(
     frames: &[Vec<u8>],
     limits: &Limits,
     change: &ChangeLimits,
+    budget: u64,
 ) -> std::result::Result<AdmittedUpdates, Refusal> {
     let trusted = Guarded(Some(trusted));
     let known = trusted.doc().oplog_vv();
@@ -639,6 +654,32 @@ fn received_updates(
         return Err(refuse(TOO_MANY_CHANGES));
     }
     structural(scratch.doc())?;
+    // The most text added to one container, judged against the budget
+    // before anything is exported or merged into the trusted fork.
+    let mut growth = 0u64;
+    for (peer, end) in vv.iter() {
+        let start = known.get(peer).copied().unwrap_or(0);
+        if *end > start
+            && let Ok(len) = usize::try_from(*end - start)
+        {
+            for id in scratch
+                .doc()
+                .get_changed_containers_in(ID::new(*peer, start), len)
+            {
+                // A container new in this change does not exist in the
+                // trusted copy: looked up, never assumed (Loro panics on a
+                // missing container).
+                let length = |doc: &LoroDoc| match doc.get_container(id.clone()) {
+                    Some(loro::Container::Text(text)) => text.len_unicode() as u64,
+                    _ => 0,
+                };
+                growth = growth.max(length(scratch.doc()).saturating_sub(length(trusted.doc())));
+            }
+        }
+    }
+    if growth > budget {
+        return Err(Refusal(Error::new(Code::PayloadTooLarge, OVER_BUDGET)));
+    }
     if let Err(refusal) = changed_bounded(scratch.doc(), &known, limits) {
         // Dropped unless nested so deep that dropping it could exhaust even
         // this thread's stack.
@@ -664,6 +705,7 @@ fn received_updates(
     Ok(AdmittedUpdates {
         doc: trusted.take(),
         updates,
+        growth,
     })
 }
 

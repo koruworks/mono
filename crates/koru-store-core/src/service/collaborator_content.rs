@@ -84,6 +84,7 @@ pub struct PreparedCollaboratorImport {
 }
 
 pub struct StagedCollaboratorImport {
+    growth: u64,
     scope: Scope,
     source_version: loro::VersionVector,
     cache_version: loro::VersionVector,
@@ -123,9 +124,16 @@ impl PreparedCollaboratorImport {
             .includes_vv(&self.source_version)
     }
 
+    /// [`Self::stage_within`] with no content budget.
+    pub fn stage(self) -> Result<StagedCollaboratorImport> {
+        self.stage_within(u64::MAX)
+    }
+
     /// Worker-only causal import against the exact accepted captured frontier.
     /// A concurrent Store edit makes final commit retryable, not overwritten.
-    pub fn stage(self) -> Result<StagedCollaboratorImport> {
+    /// A change adding more than `budget` characters to one container waits
+    /// (`PayloadTooLarge` with the gate's budget message).
+    pub fn stage_within(self, budget: u64) -> Result<StagedCollaboratorImport> {
         let staged = self
             .source
             .fork_at(&self.frontiers)
@@ -138,7 +146,9 @@ impl PreparedCollaboratorImport {
         // back is the trusted fork with them merged and the bytes Loro
         // computed for what they added. Those, never the raw frames, are
         // committed and handed on.
-        let admitted = crate::bootstrap::admit_received_updates(staged, self.request.frames)?;
+        let admitted =
+            crate::bootstrap::admit_received_updates(staged, self.request.frames, budget)?;
+        let growth = admitted.growth;
         let staged = admitted.doc;
         // Nothing past the declared source position, and all of it present.
         let added = staged.oplog_vv();
@@ -179,11 +189,19 @@ impl PreparedCollaboratorImport {
             .export(loro::ExportMode::updates(&known))
             .map_err(|_| Error::bare(Code::CrdtRejected))?;
         Ok(StagedCollaboratorImport {
+            growth,
             scope,
             source_version: self.source_version,
             cache_version: self.cache_version,
             cache_update,
         })
+    }
+}
+
+impl StagedCollaboratorImport {
+    /// The most text this change adds to one container.
+    pub fn growth(&self) -> u64 {
+        self.growth
     }
 }
 

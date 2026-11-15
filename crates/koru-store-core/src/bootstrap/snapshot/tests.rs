@@ -591,7 +591,7 @@ fn child_crafted_and_unbounded_edits_against_a_live_document() {
                 cases
                     .into_iter()
                     .map(|(what, bytes)| {
-                        let outcome = admit_received_updates(live.fork(), vec![bytes]);
+                        let outcome = admit_received_updates(live.fork(), vec![bytes], u64::MAX);
                         (what, outcome.err().map(|error| error.message().to_owned()))
                     })
                     .collect::<Vec<_>>()
@@ -607,10 +607,10 @@ fn child_crafted_and_unbounded_edits_against_a_live_document() {
     // An honest snapshot of an unrelated document merges like any concurrent
     // edit (its roots sit beside this document's): honest bytes, admitted
     // as Loro's own export, as a writer's ordinary edits could add the same.
-    assert!(admit_received_updates(live.fork(), vec![UNIT_HONEST.to_vec()]).is_ok());
+    assert!(admit_received_updates(live.fork(), vec![UNIT_HONEST.to_vec()], u64::MAX).is_ok());
     // An honest edit lands, as computed bytes, and the live document keeps
     // taking edits from both sides.
-    let admitted = admit_received_updates(live.fork(), vec![honest.clone()]).unwrap();
+    let admitted = admit_received_updates(live.fork(), vec![honest.clone()], u64::MAX).unwrap();
     let doc = admitted.doc;
     live.import(&admitted.updates).unwrap();
     assert_eq!(live.oplog_vv(), doc.oplog_vv());
@@ -627,7 +627,7 @@ fn child_crafted_and_unbounded_edits_against_a_live_document() {
     other.get_text("text").insert(0, "from a snapshot").unwrap();
     other.commit();
     let whole = other.export(ExportMode::Snapshot).unwrap();
-    let admitted = admit_received_updates(live.fork(), vec![whole]).unwrap();
+    let admitted = admit_received_updates(live.fork(), vec![whole], u64::MAX).unwrap();
     live.import(&admitted.updates).unwrap();
     assert!(live.oplog_vv().includes_vv(&other.oplog_vv()));
     println!("child: every crafted edit refused; honest edits still land");

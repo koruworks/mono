@@ -157,6 +157,14 @@ pub(in crate::daemon) const CANDIDATE_GRACE: Duration = Duration::from_secs(3);
 /// other side's end before it lets go.
 const NOTICE_WAIT: Duration = Duration::from_secs(3);
 
+/// How long the side that sends a terminal (a removal, its own Leave) waits
+/// for its answer: an honest receiver's judgement of it, which waits at
+/// most `VERIFY_WAIT` (10 s) for membership's own place, then verifies and
+/// commits a closure within governance's bounds; doubled for margin. A
+/// terminal is never behind content: the receiver judges each kind in its
+/// own slot and place.
+const TERMINAL_WAIT: Duration = Duration::from_secs(20);
+
 /// How long an opener waits for a free handshake place, within its deadline.
 const HANDSHAKE_POLL: Duration = Duration::from_millis(50);
 
@@ -1150,6 +1158,11 @@ pub(in crate::daemon) struct Shared {
     silence_ms: AtomicU64,
     /// Each pair's judgement back-off and bar ([`Strike`]).
     strikes: Mutex<HashMap<Key, Strike>>,
+    /// Each pair's content budget: characters it may add to one container,
+    /// refilling over a minute; survives reconnects.
+    budgets: Mutex<HashMap<Key, (f64, Instant)>>,
+    /// When each pair last had a whole snapshot judged; survives reconnects.
+    snapshots: Mutex<HashMap<Key, Instant>>,
     /// Content's own judging place: a membership transfer never waits
     /// behind a content judgement.
     content_verifying: Arc<tokio::sync::Semaphore>,
@@ -1186,6 +1199,8 @@ impl Default for Shared {
             silence_ms: AtomicU64::new(SILENCE.as_millis() as u64),
             strikes: Mutex::default(),
             content_verifying: Arc::new(tokio::sync::Semaphore::new(1)),
+            budgets: Mutex::default(),
+            snapshots: Mutex::default(),
             content_status: Mutex::default(),
             reauthorize: Mutex::default(),
             #[cfg(test)]
@@ -1280,6 +1295,46 @@ impl Shared {
         if let Ok(mut strikes) = self.strikes.lock() {
             strikes.entry(*key).or_default().barred_until = Some(Instant::now() + wait);
         }
+    }
+
+    /// What `key` may add to one container now (its budget, refilled).
+    fn content_budget(&self, key: &Key) -> u64 {
+        let Ok(mut budgets) = self.budgets.lock() else {
+            return 0;
+        };
+        let now = Instant::now();
+        let (tokens, at) = budgets.entry(*key).or_insert((CONTENT_BUDGET as f64, now));
+        let refill = now.duration_since(*at).as_secs_f64() / 60.0 * CONTENT_BUDGET as f64;
+        *tokens = (*tokens + refill).min(CONTENT_BUDGET as f64);
+        *at = now;
+        *tokens as u64
+    }
+
+    /// Charge `key` for what an accepted change added; an acceptance never
+    /// resets the budget.
+    fn charge_content(&self, key: &Key, growth: u64) {
+        if let Ok(mut budgets) = self.budgets.lock()
+            && let Some((tokens, _)) = budgets.get_mut(key)
+        {
+            *tokens = (*tokens - growth as f64).max(0.0);
+        }
+    }
+
+    /// Whether `key` may have a whole snapshot judged now (at most once a
+    /// minute per pair), recording it if so.
+    fn snapshot_due(&self, key: &Key) -> bool {
+        let Ok(mut snapshots) = self.snapshots.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        if snapshots
+            .get(key)
+            .is_some_and(|at| now.duration_since(*at) < SNAPSHOT_EVERY)
+        {
+            return false;
+        }
+        snapshots.insert(*key, now);
+        true
     }
 
     /// Workspaces whose access moved since the last call.
@@ -2346,6 +2401,7 @@ fn judging_content(
         else {
             return refused(UnavailableReason::GovernancePending);
         };
+        let budget = shared.content_budget(&(peer.workspace, peer.actor.profile));
         let verdict = tokio::task::spawn_blocking(move || {
             content::judge(
                 &state,
@@ -2355,6 +2411,7 @@ fn judging_content(
                 document,
                 cut,
                 peer_ahead,
+                budget,
                 &payload,
             )
         })
@@ -2421,7 +2478,16 @@ const CONTENT_ANSWERS: usize = 8;
 const CONTENT_ANSWER_WINDOW: Duration = Duration::from_secs(10);
 
 /// A whole-snapshot frame costs the Join's full gate: judged at most once
-/// in this long per session; others wait.
+/// in this long per pair, across reconnects; others wait.
+///
+/// Each pair's content budget: characters added to one container per
+/// minute (the measured predictor of the Store's commit cost: one
+/// paragraph of 500,000 characters held the lock 1.1 s, of 1,000,000
+/// characters 5 s, while a thousand paragraphs of a kilobyte took 27 ms).
+/// Typing and pastes of many paragraphs never meet it; a peer repeating a
+/// worst-shape paste costs each receiver at most about 5 s of lock a minute.
+const CONTENT_BUDGET: u64 = 1_000_000;
+
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(60);
 
 /// Why a document is not syncing with a peer, as a status screen reads it.
@@ -2671,7 +2737,7 @@ async fn publish_control(
 
 /// After a terminal went out, wait (bounded) for the peer's answer to it.
 async fn answered(transport: &mut CollaboratorSession, transfer: TransferId) -> bool {
-    tokio::time::timeout(NOTICE_WAIT, async {
+    tokio::time::timeout(TERMINAL_WAIT, async {
         loop {
             match transport.recv_frame().await {
                 Ok(Some(bytes)) => match Frame::decode(&bytes) {
@@ -2791,6 +2857,15 @@ async fn hold(
     let mut replaced = 0usize;
     let mut unproductive = 0usize;
     let mut judged: Option<Pending<Judged>> = None;
+    // Content's own judging slot: a membership transfer is assembled and
+    // judged whatever content judgement runs; a finished content outcome
+    // passes through `judged` when that slot is free.
+    let mut content_judged: Option<Pending<Judged>> = None;
+    let mut content_done: Option<Judged> = None;
+    // A role refusal answered pending once (the peer's roles may be about
+    // to arrive); after that, refusals, until something of this peer's is
+    // accepted. Nothing is relaxed again because of what its Have claims.
+    let mut role_pending_used = false;
     let parties = |own: &Own| exchange::Parties {
         own: own.identity.actor.clone(),
         own_generation: own.identity.generation,
@@ -2844,7 +2919,6 @@ async fn hold(
     let mut content_after = Instant::now();
     let mut content_answered: std::collections::VecDeque<Instant> =
         std::collections::VecDeque::new();
-    let mut last_snapshot: Option<Instant> = None;
     let mut stuck: BTreeSet<koru_store_core::DocumentId> = BTreeSet::new();
     // What the peer holds of each document, as far as this side knows: its
     // last ResourceHave, merged with what it acknowledged (`None`: it asked
@@ -2930,6 +3004,11 @@ async fn hold(
                     .map_err(|_| refused())?
                 }));
             }
+        }
+        if judged.is_none()
+            && let Some(done) = content_done.take()
+        {
+            judged = Some(Box::pin(std::future::ready(done)));
         }
         // This side's ResourceHave for every document, after Ready and after
         // every new cut, one Store turn per document on a blocking thread.
@@ -3050,9 +3129,18 @@ async fn hold(
                                 if abandoned.id() != transfer {
                                     skipping.add(abandoned.id(), inbound_left);
                                 }
-                                shared.judge_refused(&key);
-                                replaced += 1;
-                                outbox.push_back(unavailable(UnavailableReason::PayloadRefused, abandoned.id()));
+                                match abandoned {
+                                    // Membership goes first: a content
+                                    // assembly gives way, answered pending.
+                                    Incoming::Content { id, .. } => {
+                                        outbox.push_back(unavailable(UnavailableReason::GovernancePending, id));
+                                    }
+                                    Incoming::Governance(abandoned) => {
+                                        shared.judge_refused(&key);
+                                        replaced += 1;
+                                        outbox.push_back(unavailable(UnavailableReason::PayloadRefused, abandoned.id));
+                                    }
+                                }
                             }
                             if waiting {
                                 // Busy, or this pair's judgement back-off:
@@ -3117,7 +3205,9 @@ async fn hold(
                             // declared cut is information, not a gate: each
                             // side judges by the governance it holds.
                             let _ = cut;
-                            let waiting = judged.is_some() || Instant::now() < content_after;
+                            let waiting = content_judged.is_some()
+                                || content_done.is_some()
+                                || Instant::now() < content_after;
                             if let Some(abandoned) = inbound.take() {
                                 if abandoned.id() != transfer {
                                     skipping.add(abandoned.id(), inbound_left);
@@ -3207,7 +3297,8 @@ async fn hold(
                                     // headers that never did starts again.
                                     replaced = 0;
                                     unproductive = 0;
-                                    judged = Some(match current {
+                                    let is_content = matches!(current, Incoming::Content { .. });
+                                    let pending = Some(match current {
                                         Incoming::Governance(current) => judging(
                                             &state,
                                             &local,
@@ -3222,21 +3313,17 @@ async fn hold(
                                         Incoming::Content { id, document, cut, .. } => {
                                             // A whole snapshot costs the Join's
                                             // full gate: at most one a minute.
-                                            if payload.get(1) == Some(&2)
-                                                && last_snapshot.is_some_and(|at| at.elapsed() < SNAPSHOT_EVERY)
-                                            {
+                                            if payload.get(1) == Some(&2) && !shared.snapshot_due(&key) {
                                                 outbox.push_back(unavailable(UnavailableReason::GovernancePending, id));
                                                 continue;
-                                            }
-                                            if payload.get(1) == Some(&2) {
-                                                last_snapshot = Some(Instant::now());
                                             }
                                             // The peer holds facts this side
                                             // lacks: a role refusal waits for
                                             // them instead.
                                             let peer_ahead = peer_have
                                                 .as_ref()
-                                                .is_some_and(|(_, ids)| !ids.is_subset(own.ids.as_ref()));
+                                                .is_some_and(|(_, ids)| !ids.is_subset(own.ids.as_ref()))
+                                                && !role_pending_used;
                                             judging_content(
                                                 &state,
                                                 &shared,
@@ -3251,6 +3338,11 @@ async fn hold(
                                             )
                                         }
                                     });
+                                    if is_content {
+                                        content_judged = pending;
+                                    } else {
+                                        judged = pending;
+                                    }
                                 }
                                 // An assembly an honest device never makes.
                                 Err(_) => break End::Refused,
@@ -3467,6 +3559,10 @@ async fn hold(
                     outbox.push_back(unavailable(UnavailableReason::PayloadRefused, current.id()));
                 }
             }
+            done = async { content_judged.as_mut().expect("guarded").await }, if content_judged.is_some() && content_done.is_none() => {
+                content_judged = None;
+                content_done = Some(done);
+            }
             outcome = async { judged.as_mut().expect("guarded").await }, if judged.is_some() => {
                 judged = None;
                 match outcome {
@@ -3509,6 +3605,15 @@ async fn hold(
                                 }
                                 outbox.push_back(unavailable(reason, transfer));
                             }
+                            content::Verdict::PendingForRole => {
+                                role_pending_used = true;
+                                content_delay = grown(content_delay, JUDGE_BACKOFF);
+                                content_after = Instant::now() + content_delay;
+                                outbox.push_back(unavailable(UnavailableReason::GovernancePending, transfer));
+                            }
+                            content::Verdict::OverBudget => {
+                                outbox.push_back(unavailable(UnavailableReason::GovernancePending, transfer));
+                            }
                             content::Verdict::RefusedBound => {
                                 #[cfg(test)]
                                 shared.hooks.content_refused.fetch_add(1, Ordering::SeqCst);
@@ -3518,12 +3623,15 @@ async fn hold(
                                 outbox.push_back(unavailable(UnavailableReason::PayloadRefused, transfer));
                             }
                             content::Verdict::Held(source) => {
+                                role_pending_used = false;
                                 content_delay = Duration::ZERO;
                                 shared.content_status(&key, document, None);
                                 held(&mut documents, &source);
                                 outbox.push_back(accepted(AcceptedKind::Resource, transfer));
                             }
-                            content::Verdict::Committed(source, updates) => {
+                            content::Verdict::Committed(source, updates, growth) => {
+                                role_pending_used = false;
+                                shared.charge_content(&key, growth);
                                 content_delay = Duration::ZERO;
                                 shared.content_status(&key, document, None);
                                 // What the peer holds first, so the wake this

@@ -291,11 +291,18 @@ pub(super) enum Verdict {
     /// Refused for a bound an honest change can pass (a very large paste):
     /// recorded as not syncing.
     RefusedBound,
+    /// The peer is not a writer here yet, while its Have names facts this
+    /// side lacks: answered pending, at the cost of a refusal's back-off.
+    PendingForRole,
+    /// Over the peer's content budget: answered pending, lands when the
+    /// budget allows; no back-off.
+    OverBudget,
     /// Everything it declares was already held.
     Held(loro::VersionVector),
-    /// Committed: the declared source, and the bytes Loro computed for what
-    /// it added, for this device's Rooms.
-    Committed(loro::VersionVector, Vec<Vec<u8>>),
+    /// Committed: the declared source, the bytes Loro computed for what it
+    /// added (for this device's Rooms), and the most text it added to one
+    /// container (charged to the peer's budget).
+    Committed(loro::VersionVector, Vec<Vec<u8>>, u64),
 }
 
 /// Judge and persist a complete content payload, announced for `document`
@@ -311,6 +318,7 @@ pub(super) fn judge(
     document: DocumentId,
     cut: GovernanceCut,
     peer_ahead: bool,
+    budget: u64,
     payload: &[u8],
 ) -> Verdict {
     // Whatever an honest sender's header and payload say alike.
@@ -331,7 +339,6 @@ pub(super) fn judge(
         Verdict::Refused(match error.code() {
             Code::IdempotencyConflict => UnavailableReason::GovernancePending,
             Code::VersionUnavailable => UnavailableReason::MissingAncestors,
-            Code::Forbidden if peer_ahead => UnavailableReason::GovernancePending,
             _ => UnavailableReason::PayloadRefused,
         })
     };
@@ -352,6 +359,9 @@ pub(super) fn judge(
     };
     let prepared = match prepared {
         Ok(prepared) => prepared,
+        Err(error) if error.code() == Code::Forbidden && peer_ahead => {
+            return Verdict::PendingForRole;
+        }
         Err(error) => return refusal(error),
     };
     if prepared.holds_source() {
@@ -359,8 +369,9 @@ pub(super) fn judge(
     }
     #[cfg(test)]
     let started = std::time::Instant::now();
-    let staged = match prepared.stage() {
+    let staged = match prepared.stage_within(budget) {
         Ok(staged) => staged,
+        Err(error) if error.code() == Code::PayloadTooLarge => return Verdict::OverBudget,
         // What no honest device sends (crafted or unparsable bytes, nesting
         // no Koru document has, a Loro panic): the session ends.
         Err(error) if error.code() == Code::CorruptState => return Verdict::Malformed,
@@ -370,6 +381,7 @@ pub(super) fn judge(
     };
     #[cfg(test)]
     let staged_in = started.elapsed();
+    let growth = staged.growth();
     let committed: Result<CommittedCollaboratorImport> = match state.store.lock() {
         Ok(mut store) => store.commit_collaborator_import(staged, authority, &mut || {
             control.check_current().map_err(|_| refused())
@@ -382,7 +394,7 @@ pub(super) fn judge(
         started.elapsed() - staged_in
     );
     match committed {
-        Ok(committed) => Verdict::Committed(source, committed.updates().to_vec()),
+        Ok(committed) => Verdict::Committed(source, committed.updates().to_vec(), growth),
         Err(error) => refusal(error),
     }
 }

@@ -6411,3 +6411,102 @@ async fn review_measure_the_store_lock_while_edits_cross() {
     b.stop().await;
     a.stop().await;
 }
+
+// ---------------------------------------------------------------------------
+// Review attacks on the content fix round (8e7f387f, 8dc395d3).
+// ---------------------------------------------------------------------------
+
+/// Honest case. A session has one judging slot for both kinds: while the
+/// member's device judges the Owner's large paste, the terminal transfer of
+/// the member's removal is answered pending at its header, the Owner waits
+/// three seconds for an answer and ends the session, and the removed member's
+/// device never learns it was removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review attack: content round 2"]
+async fn live_a_removal_right_after_a_large_paste_reaches_the_removed_member() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let accepted = b.hooks().transfers_accepted.load(Ordering::SeqCst);
+    paste_on(&a, workspace, document, 1, 1_000_000);
+    // The Owner's prepare and send take a moment; the member is then judging.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    remove(&a, b.profile()).await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !(a.held().is_empty() && b.held().is_empty()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the removal did not end the session");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let learned = b.hooks().transfers_accepted.load(Ordering::SeqCst) > accepted;
+    let still = role_in(&b, workspace, b.profile());
+    eprintln!(
+        "ATTACK behind a paste: the member accepted its removal {learned}; its own copy says it is {still:?}; terminals the Owner saw accepted {}",
+        a.hooks().terminals_accepted.load(Ordering::SeqCst)
+    );
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        still, None,
+        "the removed member's device never learned of its removal"
+    );
+}
+
+/// A Viewer whose `GovernanceHave` names one fact id that exists nowhere is
+/// "ahead" by the new rule, so every content transfer it sends, refused for
+/// its role, is answered pending instead: no refusal, no back-off, no
+/// count toward any limit. Ten seconds of transfers, counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review attack: content round 2"]
+async fn live_a_viewer_claiming_an_unknown_fact_is_slowed_by_the_back_off() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 121).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    let have = Frame::GovernanceHave {
+        cut: GovernanceCut::from_bytes([0xEE; 32]).unwrap(),
+        facts: vec![FactId([0xEE; 32])],
+    };
+    transport.send_frame(&have.encode().unwrap()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (bytes, source) = honest_edit(&a, document, "a Viewer's words");
+    let padded = vec![bytes];
+    let started = Instant::now();
+    let mut answers: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut sent = 0;
+    while started.elapsed() < Duration::from_secs(10) {
+        let (transfer, frames) =
+            content_transfer(&a, document, cut, source.clone(), padded.clone());
+        let answer = transfer_answer(&mut transport, frames, transfer).await;
+        sent += 1;
+        *answers.entry(describe(&answer)).or_default() += 1;
+        if answer.is_none() {
+            break;
+        }
+    }
+    eprintln!(
+        "ATTACK ahead: {sent} transfers in {:?}; answers {answers:?}; session held {}",
+        started.elapsed(),
+        a.held().len()
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        answers
+            .keys()
+            .any(|answer| answer.contains("PayloadRefused")),
+        "a Viewer's writes were never refused, only kept pending: {answers:?}"
+    );
+}
