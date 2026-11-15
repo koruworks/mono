@@ -133,22 +133,39 @@ const TURN_GAP: std::time::Duration = std::time::Duration::from_millis(1);
 /// holds and may read with this peer: each document's accepted clock, or a
 /// request for a whole snapshot when the clock does not fit a frame. One
 /// Store turn per document, a moment apart. Blocking.
+///
+/// The state is taken for each turn only, and not at all once the session is
+/// over (its access fence invalidated): a listing left running by a session
+/// that ended stops at its next turn and keeps nothing alive.
 pub(super) fn haves(
-    state: &AppState,
+    state: &std::sync::Weak<AppState>,
     peer: &Peer,
     authority: &dyn Authority,
 ) -> Vec<(DocumentId, Vec<u8>)> {
-    let documents = match state.store.lock() {
+    let current = || {
+        peer.fence
+            .with_current(|| Ok(()))
+            .ok()
+            .and_then(|()| state.upgrade())
+    };
+    let Some(strong) = current() else {
+        return Vec::new();
+    };
+    let documents = match strong.store.lock() {
         Ok(mut store) => store
             .collaborator_content_resources(peer.workspace)
             .unwrap_or_default(),
         Err(_) => return Vec::new(),
     };
+    drop(strong);
     let mut out = Vec::new();
     for document in documents {
         std::thread::sleep(TURN_GAP);
+        let Some(strong) = current() else {
+            break;
+        };
         let version = {
-            let Ok(mut store) = state.store.lock() else {
+            let Ok(mut store) = strong.store.lock() else {
                 break;
             };
             match store.prepare_collaborator_have(
@@ -192,9 +209,10 @@ pub(super) struct Outgoing {
 /// knows), or a whole snapshot when the peer asked for one (`known` is
 /// `None`). `Ok(None)`: nothing the peer lacks. `Err`: this side's local
 /// member may not send (not a current writer), or the peer may not read.
-/// Blocking: one Store turn, then the export outside it.
+/// Blocking: one Store turn, then the export outside it. The state is taken
+/// only for the Store turns, and not at all once the session is over.
 pub(super) fn outgoing(
-    state: &AppState,
+    state: &std::sync::Weak<AppState>,
     peer: &Peer,
     authority: &dyn Authority,
     document: DocumentId,
@@ -203,6 +221,8 @@ pub(super) fn outgoing(
 ) -> Result<Option<Outgoing>> {
     #[cfg(test)]
     let started = std::time::Instant::now();
+    peer.fence.with_current(|| Ok(()))?;
+    let state = state.upgrade().ok_or_else(refused)?;
     // First the accepted clock alone (no document loaded): a peer that holds
     // it already, the usual case after this side accepted the peer's own
     // change, costs one short Store turn, not an export.
@@ -223,6 +243,7 @@ pub(super) fn outgoing(
         .lock()
         .map_err(|_| refused())?
         .prepare_collaborator_snapshot(peer.target(document), &peer.context(document), authority)?;
+    drop(state);
     #[cfg(test)]
     let prepared_in = started.elapsed();
     let snapshot = prepared.export_since(known)?;
@@ -455,12 +476,16 @@ pub(super) async fn publish(
 ) -> Result<()> {
     let reserved = sender.reserve_frame(frame).await.map_err(|_| refused())?;
     let (state, prepared, authority, control) = (
-        state.clone(),
+        Arc::downgrade(state),
         prepared.clone(),
         authority.clone(),
         control.clone(),
     );
+    // The state is taken when the job runs, and not at all once the session
+    // is over: a frame left queued by a session that ended keeps nothing alive.
     tokio::task::spawn_blocking(move || {
+        control.check_current().map_err(|_| refused())?;
+        let state = state.upgrade().ok_or_else(refused)?;
         let mut store = state.store.lock().map_err(|_| refused())?;
         let mut reserved = Some(reserved);
         store.publish_collaborator_snapshot(

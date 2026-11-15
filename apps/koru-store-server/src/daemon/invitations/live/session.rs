@@ -347,9 +347,10 @@ async fn capture(
     shared.hooks.captures.fetch_add(1, Ordering::SeqCst);
     #[cfg(not(test))]
     let _ = shared;
-    let state = state.clone();
+    let state = Arc::downgrade(state);
     let local = local.clone();
     tokio::task::spawn_blocking(move || {
+        let state = state.upgrade().ok_or_else(refused)?;
         let authority = state.collaboration_authority().ok_or_else(refused)?;
         let identity = state
             .store
@@ -417,9 +418,10 @@ async fn current_roster(
     workspace: WorkspaceId,
 ) -> Result<Arc<Roster>> {
     let current = shared.roster(workspace);
-    let look_state = state.clone();
+    let look_state = Arc::downgrade(state);
     let look_roster = current.clone();
     let (version, fresh) = tokio::task::spawn_blocking(move || {
+        let look_state = look_state.upgrade().ok_or_else(refused)?;
         let mut store = look_state.store.lock().map_err(|_| refused())?;
         let version = store.collaborator_version(workspace)?;
         let fresh = look_roster.is_some_and(|roster| {
@@ -465,11 +467,13 @@ async fn publish_identity(
     frame: &[u8],
 ) -> Result<()> {
     let reserved = sender.reserve_frame(frame).await.map_err(|_| refused())?;
-    let state = state.clone();
+    let state = Arc::downgrade(state);
     let identity = identity.clone();
     let lifetime = lifetime.clone();
     let control = control.clone();
     tokio::task::spawn_blocking(move || {
+        control.check_current().map_err(|_| refused())?;
+        let state = state.upgrade().ok_or_else(refused)?;
         let mut store = state.store.lock().map_err(|_| refused())?;
         let mut reserved = Some(reserved);
         lifetime.with_current(&mut || {
@@ -503,11 +507,13 @@ async fn publish_read(
         Some(frame) => Some(sender.reserve_frame(frame).await.map_err(|_| refused())?),
         None => None,
     };
-    let state = state.clone();
+    let state = Arc::downgrade(state);
     let read = read.clone();
     let authority = authority.clone();
     let control = control.clone();
     tokio::task::spawn_blocking(move || {
+        control.check_current().map_err(|_| refused())?;
+        let state = state.upgrade().ok_or_else(refused)?;
         let mut store = state.store.lock().map_err(|_| refused())?;
         let mut reserved = reserved;
         store.publish_collaborator_read(&read, authority.as_ref(), &mut || {
@@ -532,11 +538,12 @@ async fn prepare_read(
     generation: Generation,
     authority: &Arc<PeerAuthority>,
 ) -> Result<Arc<CollaboratorRead>> {
-    let state = state.clone();
+    let state = Arc::downgrade(state);
     let identity = identity.clone();
     let peer = peer.clone();
     let authority = authority.clone();
     tokio::task::spawn_blocking(move || {
+        let state = state.upgrade().ok_or_else(refused)?;
         Ok(Arc::new(
             state
                 .store
@@ -2825,11 +2832,18 @@ fn judging(
             Ok(exchange::Verdict::Candidate(candidate)) => candidate,
             Err(_) => return Judged::Refused(transfer, UnavailableReason::PayloadRefused),
         };
-        let commit_state = state.clone();
+        // The commit job takes the state only when it runs, and not at all
+        // once the session is over: a job left behind by a session that
+        // ended keeps nothing alive.
+        let commit_state = Arc::downgrade(&state);
         let commit_read = read.clone();
         let commit_authority = authority.clone();
+        let commit_peer = peer.clone();
         let committed = tokio::task::spawn_blocking(move || {
+            commit_authority.check_current(workspace, &commit_peer)?;
             commit_state
+                .upgrade()
+                .ok_or_else(refused)?
                 .store
                 .lock()
                 .map_err(|_| refused())?
@@ -3246,12 +3260,13 @@ async fn hold(
         }
         // This side's ResourceHave for every document, after Ready and after
         // every new cut, one Store turn per document on a blocking thread.
-        if haves_due
-            && listing.is_none()
-            && let Some(state) = state.upgrade()
-        {
+        if haves_due && listing.is_none() && state.strong_count() > 0 {
             haves_due = false;
-            let (peer_info, authority) = (content_peer.clone(), content_authority.clone());
+            let (peer_info, authority, state) = (
+                content_peer.clone(),
+                content_authority.clone(),
+                state.clone(),
+            );
             listing = Some(Box::pin(async move {
                 tokio::task::spawn_blocking(move || {
                     content::haves(&state, &peer_info, authority.as_ref())
@@ -3273,12 +3288,16 @@ async fn hold(
                 .iter()
                 .copied()
                 .find(|document| documents.contains_key(document) && !stuck.contains(document))
-            && let Some(state) = state.upgrade()
+            && state.strong_count() > 0
         {
             dirty.remove(&document);
             let known = documents.get(&document).cloned().flatten();
-            let (peer_info, authority, cut) =
-                (content_peer.clone(), content_authority.clone(), own.cut);
+            let (peer_info, authority, cut, state) = (
+                content_peer.clone(),
+                content_authority.clone(),
+                own.cut,
+                state.clone(),
+            );
             preparing = Some(Box::pin(async move {
                 let outgoing = tokio::task::spawn_blocking(move || {
                     content::outgoing(
