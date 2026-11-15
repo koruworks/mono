@@ -48,6 +48,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         {
             return Err(Error::bare(Code::Forbidden));
         }
+        if write {
+            // Bytes delivered into this device's copy are accepted only while
+            // this device's own member is still a member: a former member's
+            // copy stops at the moment access ended, whoever sends.
+            self.refuse_into_an_ended_copy(target.workspace, &projection)?;
+        }
         let open = &self.open[&target.workspace];
         let receipt = open
             .repo

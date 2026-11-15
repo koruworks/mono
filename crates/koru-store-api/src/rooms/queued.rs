@@ -101,6 +101,14 @@ pub(super) struct Subscriber {
     pub(super) subscription: Arc<Subscription>,
 }
 
+impl Subscriber {
+    /// Whether this subscription keeps its room live for the Store: every one
+    /// but a former member's own-copy read.
+    pub(super) fn is_live_interest(&self) -> bool {
+        !self.subscription.is_own_copy()
+    }
+}
+
 impl Drop for Subscriber {
     fn drop(&mut self) {
         self.subscription.retire();

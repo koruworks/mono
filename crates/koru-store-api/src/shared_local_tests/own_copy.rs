@@ -376,3 +376,174 @@ async fn the_manifest_states_a_removed_members_ending() {
     assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["standing"], Standing::NOT_A_MEMBER);
 }
+
+/// **An own-copy room is nobody's live interest.** Relays skip it, and so
+/// do the Store's other readers of "who is watching this document": the
+/// Cloud driver's live interests and `watching` (`rooms.documents()`,
+/// `rooms.subscribers(..) > 0`) and blob hydration. A former member's open
+/// copy never makes the Store keep a document live.
+#[test]
+fn an_own_copy_room_is_nobodys_live_interest() {
+    let f = Fixture::new();
+    removed_editor(&f);
+    let room = Room::Document(f.page);
+    let who = f.state.rooms.next_connection();
+    let (outgoing, mut received) = tokio::sync::mpsc::unbounded_channel();
+    handle_and_register(
+        &f.state,
+        &caller(),
+        join(&room),
+        who,
+        &outgoing,
+        &mut HashMap::new(),
+    )
+    .unwrap();
+    assert!(matches!(
+        decoded(&received.try_recv().expect("a join answer")),
+        ProtocolMessage::JoinResponseOk { .. }
+    ));
+    assert!(
+        !f.state.rooms.documents().contains(&f.page),
+        "the own-copy room is listed as a live document interest"
+    );
+    assert_eq!(
+        f.state.rooms.subscribers(&room),
+        0,
+        "the own-copy room counts as someone watching the document"
+    );
+}
+
+/// **An ordinary subscriber beside an own-copy one still counts.** The
+/// exclusion is per subscription: a room the Owner also watches stays a live
+/// interest, counted once.
+#[test]
+fn an_ordinary_subscriber_beside_an_own_copy_one_still_counts() {
+    let f = Fixture::new();
+    removed_editor(&f);
+    let room = Room::Document(f.page);
+    let former = f.state.rooms.next_connection();
+    let (former_out, _former_in) = tokio::sync::mpsc::unbounded_channel();
+    handle_and_register(
+        &f.state,
+        &caller(),
+        join(&room),
+        former,
+        &former_out,
+        &mut HashMap::new(),
+    )
+    .unwrap();
+    f.act_as(f.owner.profile);
+    let owner = f.state.rooms.next_connection();
+    let (owner_out, _owner_in) = tokio::sync::mpsc::unbounded_channel();
+    handle_and_register(
+        &f.state,
+        &caller(),
+        join(&room),
+        owner,
+        &owner_out,
+        &mut HashMap::new(),
+    )
+    .unwrap();
+    assert!(f.state.rooms.documents().contains(&f.page));
+    assert_eq!(f.state.rooms.subscribers(&room), 1);
+}
+
+/// **A join carrying a branch from before the loss still opens the copy,
+/// and the branch's work stays preserved.** The Editor's window registered a
+/// branch while a member; after the removal it rejoins with that branch's
+/// auth. The join is served read-only as the person's own copy instead of
+/// failing, and the branch is held: its work is kept, never published.
+#[test]
+fn a_join_carrying_an_old_branch_opens_the_copy_and_holds_the_branch() {
+    use koru_store_core::local_pending::*;
+    let f = Fixture::new();
+    let (editor, grant) = f.member(Role::Editor);
+    f.act_as(editor);
+    let basis = f
+        .store()
+        .local_client()
+        .local_sharing(f.workspace)
+        .unwrap()
+        .unwrap()
+        .publication_basis
+        .expect("an Editor writes");
+    let publication = LocalPublicationV1 {
+        branch_id: LocalPendingBranchId::new(),
+        basis,
+    };
+    f.store()
+        .local_client()
+        .admit_local_pending_room(&publication, Some(f.page), true, true)
+        .expect("registered while a member");
+    let remove = f.sign(
+        &[grant],
+        Action::Remove {
+            target: editor,
+            expected: Expected {
+                generation: Generation::Granted(grant),
+                predecessor: Some(grant),
+            },
+        },
+    );
+    f.store()
+        .apply_governance_fact(&remove, f.keys.as_ref(), at())
+        .unwrap();
+    let auth = serde_json::to_vec(&LocalPendingAuthV1 {
+        version: AUTH_VERSION,
+        publication: publication.clone(),
+    })
+    .unwrap();
+    let room = Room::Document(f.page);
+    let who = f.state.rooms.next_connection();
+    let (outgoing, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let mut publications = HashMap::new();
+    handle_and_register(
+        &f.state,
+        &caller(),
+        ProtocolMessage::JoinRequest {
+            crdt: CrdtType::Loro,
+            room_id: room.to_id(),
+            auth,
+            version: vec![],
+        },
+        who,
+        &outgoing,
+        &mut publications,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            decoded(&received.try_recv().expect("a join answer")),
+            ProtocolMessage::JoinResponseOk {
+                permission: Permission::Read,
+                ..
+            }
+        ),
+        "the copy did not open"
+    );
+    assert!(
+        publications.is_empty(),
+        "the old branch was kept as a write context"
+    );
+    let (_, states, _) = f
+        .store()
+        .local_client()
+        .probe_local_pending(
+            f.workspace,
+            &[LocalPendingRegistration {
+                branch_id: publication.branch_id,
+                document: f.page,
+                kind: LocalPendingResourceKind::Content,
+                basis: Some(publication.basis.clone()),
+                observed_held: false,
+            }],
+            true,
+            true,
+        )
+        .unwrap();
+    assert!(
+        matches!(states[0].status, LocalPendingStatus::Held(_)),
+        "the old branch is not held: {:?}",
+        states[0].status
+    );
+}

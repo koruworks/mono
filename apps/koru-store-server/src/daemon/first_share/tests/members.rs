@@ -946,3 +946,98 @@ async fn a_left_members_statement_says_left_with_the_role_held() {
     assert_eq!(after.genesis, before.genesis);
     c.f.stop().await;
 }
+
+/// **Nothing writes into a former member's copy, whoever sends.** A content
+/// delivery from a current member (the Owner) into this device is taken
+/// while this device's member is a member; after this member leaves, the
+/// same delivery is refused with the standing, and the copy is unchanged.
+/// The check is the Store's, at the delivery's own admission, not the room
+/// filter's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delivery_into_a_former_members_copy_is_refused() {
+    use koru_store_core::scoped_content::{
+        AccessFence, Carrier, Ceiling, ContentBatch, Context, Target,
+    };
+    let c = crew(Role::Editor).await;
+    let workspace = c.f.workspace;
+    let (document, _) =
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .create_document(workspace, "Shared page", "page", None, None, at())
+            .unwrap();
+    let snapshot =
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(workspace, document)
+            .unwrap();
+    let source = loro::LoroDoc::new();
+    source.set_peer_id(777).unwrap();
+    source.import(&snapshot).unwrap();
+    let frame = |text: &str| {
+        let before = source.oplog_vv();
+        source.get_text("delivered").insert(0, text).unwrap();
+        source.commit();
+        source.export(loro::ExportMode::updates(&before)).unwrap()
+    };
+    let target = Target {
+        workspace,
+        resource: document,
+        genesis: c.receipt.genesis_id,
+    };
+    let context = Context {
+        target,
+        actor: c.receipt.genesis.body.basis.actor.clone(),
+        generation: Generation::Initial,
+        ceiling: Ceiling::Write,
+        carrier: Carrier::Store {},
+        fence: AccessFence::default(),
+    };
+    // The sender's own authority is the replica's: this device vouches for
+    // nobody else's current key.
+    let deliver = |bytes: Vec<u8>| {
+        c.f.state.store.lock().unwrap().commit_shared_content(
+            target,
+            &context,
+            ContentBatch {
+                frames: vec![bytes],
+                reported_author: None,
+            },
+            &Replica,
+            at(),
+        )
+    };
+    deliver(frame("while a member ")).expect("a delivery while a member is taken");
+    assert_eq!(
+        c.change(MemberAction::Leave).await.unwrap().outcome,
+        MemberChangeOutcome::Applied
+    );
+    let before =
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(workspace, document)
+            .unwrap();
+    let refused = deliver(frame("after leaving ")).expect_err("a delivery into the copy");
+    assert_eq!(
+        refused.standing(),
+        Some(koru_store_core::shared_local::Standing::NO_LONGER_A_MEMBER)
+    );
+    let after =
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(workspace, document)
+            .unwrap();
+    assert_eq!(before, after, "the former member's copy changed");
+    c.f.stop().await;
+}

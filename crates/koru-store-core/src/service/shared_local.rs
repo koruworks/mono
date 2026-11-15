@@ -149,6 +149,35 @@ fn not_a_writer() -> Error {
     crate::local_pending::authoritative_denial("this member cannot write here")
 }
 
+impl<C: Catalog, B: Backend> Store<C, B> {
+    /// Refuse a write into `workspace` from anyone once this device's own
+    /// member (the placement Profile's acting member) has a membership that
+    /// ended. Without a local member installed, or for a member this device
+    /// never had, nothing changes: other checks decide.
+    pub(super) fn refuse_into_an_ended_copy(
+        &self,
+        workspace: WorkspaceId,
+        projection: &crate::collaboration::GovernanceProjection,
+    ) -> Result<()> {
+        let Some(local) = self.local_access.as_ref() else {
+            return Ok(());
+        };
+        let Some(row) = self.catalog.workspace(workspace)? else {
+            return Ok(());
+        };
+        let Ok(actor) = local.member.acting(workspace, row.owner) else {
+            return Ok(());
+        };
+        if matches!(projection.members.get(&actor.profile), Some((_, _, None))) {
+            return Err(crate::shared_local::no_standing(
+                crate::shared_local::NO_LONGER_A_MEMBER,
+                crate::shared_local::Standing::NO_LONGER_A_MEMBER,
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Admitted {
     /// Whether this admission is a former member's read of their own copy:
     /// admitted through [`Access::OwnCopy`] with no role.

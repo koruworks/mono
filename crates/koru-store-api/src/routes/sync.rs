@@ -372,6 +372,14 @@ pub(crate) fn handle_and_register(
             })();
             match checked {
                 Ok(value) => publication = Some(value),
+                // A former member's window may still carry the branch it wrote
+                // under before the membership ended. The check above has just
+                // held that branch, so its work stays preserved and never
+                // publishes; the join itself goes on without it and is served
+                // as the person's own copy, read-only.
+                Err(error)
+                    if error.standing()
+                        == Some(koru_store_core::shared_local::Standing::NO_LONGER_A_MEMBER) => {}
                 Err(error) => {
                     return Ok(protocol::Outcome {
                         reply: Some(ProtocolMessage::JoinError {
