@@ -3286,6 +3286,11 @@ async fn hold(
     // declared source and whether it is a whole snapshot; the last one
     // acknowledged waits for the peer's next Have for it to show it.
     let mut content_ready: Option<(koru_store_core::DocumentId, content::Outgoing)> = None;
+    // Membership's next transfer, worked out and waiting for a content
+    // transfer to give way: the cut it was worked out at, its id, its frames
+    // and the facts it carries.
+    let mut membership_ready: Option<(GovernanceCut, TransferId, Vec<Vec<u8>>, BTreeSet<FactId>)> =
+        None;
     let mut content_sending: Option<Pending<Result<bool>>> = None;
     let mut content_yield = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut content_outbound: Option<(
@@ -3297,26 +3302,29 @@ async fn hold(
     let mut content_outbound_until = Instant::now();
     let mut content_send_delay = Duration::ZERO;
     let mut content_send_after = Instant::now();
+    // A content transfer that gave way to membership: the receiver answers
+    // the part it saw as pending, and that answer may reach this side after
+    // the same transfer (same id) went out again. It is not the answer to the
+    // one sent again, and is ignored once.
+    let mut content_gave_way: Option<TransferId> = None;
     let mut content_unconfirmed: Option<(koru_store_core::DocumentId, loro::VersionVector)> = None;
     let end = loop {
         // Send what the peer lacks, once per pair of cuts, on the session in
-        // use only, spaced by membership's own send back-off. Whatever content
-        // transfer is outstanding, membership goes now; one being published
-        // gives way at its next frame.
+        // use only, spaced by membership's own send back-off. Its frames are
+        // worked out first: only when there is something to send does a
+        // content transfer being published give way (at its next frame), and
+        // the frames wait in `membership_ready` until it has; a Have naming a
+        // new cut with nothing for this side to send (honest or made up)
+        // costs content nothing.
         let membership_due = sending.is_none()
             && outbound.is_none()
+            && membership_ready.is_none()
             && Instant::now() >= send_after
             && peer_have.as_ref().is_some_and(|(peer_cut, _)| {
                 *peer_cut != own.cut && attempted != Some((own.cut, *peer_cut))
             })
             && shared.is_main(&key, serial);
-        if membership_due && content_sending.is_some() {
-            content_yield.store(true, Ordering::SeqCst);
-        }
-        if membership_due
-            && content_sending.is_none()
-            && let Some((peer_cut, peer_ids)) = &peer_have
-        {
+        if membership_due && let Some((peer_cut, peer_ids)) = &peer_have {
             attempted = Some((own.cut, *peer_cut));
             if own.ids.as_ref() == peer_ids {
                 // Equal fact ids, different cuts: nothing either can send.
@@ -3335,41 +3343,48 @@ async fn hold(
                 peer_ids,
             ) && let Ok(payload) = exchange::normal_payload(&material)
                 && let Ok((transfer, frames)) = exchange::frames(&payload, &material, None)
-                && let Some(state) = state.upgrade()
             {
-                outbound = Some(transfer);
-                sent_ids = material
+                let ids = material
                     .facts
                     .iter()
                     .filter_map(|fact| fact.id().ok())
                     .collect();
-                #[cfg(test)]
-                shared.hooks.transfers_sent.fetch_add(1, Ordering::SeqCst);
-                let (read, authority, sender, control) = (
-                    read.clone(),
-                    authority.clone(),
-                    sender.clone(),
-                    control.clone(),
-                );
-                sending = Some(Box::pin(async move {
-                    tokio::time::timeout(SEND_WAIT, async {
-                        for frame in frames {
-                            publish_read(
-                                &state,
-                                &read,
-                                &authority,
-                                &sender,
-                                &control,
-                                Some(&frame),
-                            )
-                            .await?;
-                        }
-                        Ok(())
-                    })
-                    .await
-                    .map_err(|_| refused())?
-                }));
+                membership_ready = Some((own.cut, transfer, frames, ids));
             }
+        }
+        // Frames to send: a content transfer being published gives way first.
+        if membership_ready.is_some() && content_sending.is_some() {
+            content_yield.store(true, Ordering::SeqCst);
+        }
+        if content_sending.is_none()
+            && sending.is_none()
+            && let Some((cut, transfer, frames, ids)) = membership_ready.take()
+            // Worked out at a cut this side no longer stands at: worked out
+            // again (the attempt is for the old pair of cuts).
+            && cut == own.cut
+            && let Some(state) = state.upgrade()
+        {
+            outbound = Some(transfer);
+            sent_ids = ids;
+            #[cfg(test)]
+            shared.hooks.transfers_sent.fetch_add(1, Ordering::SeqCst);
+            let (read, authority, sender, control) = (
+                read.clone(),
+                authority.clone(),
+                sender.clone(),
+                control.clone(),
+            );
+            sending = Some(Box::pin(async move {
+                tokio::time::timeout(SEND_WAIT, async {
+                    for frame in frames {
+                        publish_read(&state, &read, &authority, &sender, &control, Some(&frame))
+                            .await?;
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|_| refused())?
+            }));
         }
         // A complete terminal waiting for membership's slot goes first once
         // the slot is free, judged at this side's read as it stands then.
@@ -3399,8 +3414,8 @@ async fn hold(
             ));
         }
         // A prepared content transfer goes out when membership's frames are
-        // not going out and membership is not about to send.
-        if !membership_due
+        // not going out and none are waiting to.
+        if membership_ready.is_none()
             && sending.is_none()
             && content_sending.is_none()
             && content_outbound.is_none()
@@ -3420,11 +3435,17 @@ async fn hold(
                 control.clone(),
                 content_yield.clone(),
             );
+            #[cfg(test)]
+            let pause_between = *shared.hooks.content_frame_pause.lock().unwrap();
             content_sending = Some(Box::pin(async move {
                 tokio::time::timeout(SEND_WAIT, async {
                     for frame in &out.frames {
                         if give_way.load(Ordering::SeqCst) {
                             return Ok(false);
+                        }
+                        #[cfg(test)]
+                        if let Some(pause) = pause_between {
+                            tokio::time::sleep(pause).await;
                         }
                         content::publish(
                             &state,
@@ -3693,6 +3714,17 @@ async fn hold(
                                 || backing_off
                                 || membership_assembling
                                 || shared.budget_waiting(&key);
+                            // The same transfer again from its header, while
+                            // its assembly is unfinished: a sender that gave
+                            // way to membership (or lost its place) starting
+                            // over. A restart, without penalty: the old
+                            // assembly is dropped, nothing is answered for it,
+                            // nothing counts toward any limit.
+                            if inbound.as_ref().is_some_and(|current| {
+                                matches!(current, Incoming::Content { .. }) && current.id() == transfer
+                            }) {
+                                inbound = None;
+                            }
                             if !membership_assembling && let Some(abandoned) = inbound.take() {
                                 if abandoned.id() != transfer {
                                     skipping.add(abandoned.id(), inbound_left);
@@ -3882,6 +3914,11 @@ async fn hold(
                                 if reason == UnavailableReason::GovernancePending {
                                     attempted = None;
                                 }
+                            } else if reason == UnavailableReason::GovernancePending
+                                && content_gave_way.take_if(|id| *id == transfer).is_some()
+                            {
+                                // The answer to the part that gave way, not to
+                                // the transfer sent again: ignored.
                             } else if let Some((_, document, _, whole)) =
                                 content_outbound.take_if(|(id, ..)| *id == transfer)
                             {
@@ -4005,9 +4042,12 @@ async fn hold(
                     // peer answers the part it saw as pending, which is
                     // ignored, the transfer being no longer outstanding).
                     Ok(false) => {
-                        if let Some((_, document, _, _)) = content_outbound.take() {
+                        if let Some((transfer, document, _, _)) = content_outbound.take() {
+                            content_gave_way = Some(transfer);
                             dirty.insert(document);
                         }
+                        #[cfg(test)]
+                        shared.hooks.content_gave_way.fetch_add(1, Ordering::SeqCst);
                     }
                     Err(_) => {
                         if let Some((_, document, _, _)) = content_outbound.take() {
@@ -4573,6 +4613,10 @@ pub(in crate::daemon) struct Hooks {
     pub(in crate::daemon) content_budget: Mutex<Option<(u64, Duration)>>,
     /// A shorter role wait.
     pub(in crate::daemon) role_wait: Mutex<Option<Duration>>,
+    /// Content transfers that gave way to membership between two frames.
+    pub(in crate::daemon) content_gave_way: std::sync::atomic::AtomicUsize,
+    /// A pause before each frame of an outgoing content transfer.
+    pub(in crate::daemon) content_frame_pause: Mutex<Option<Duration>>,
     /// Terminal commits to fail as if the stored position had moved.
     pub(in crate::daemon) terminal_conflicts: std::sync::atomic::AtomicUsize,
     /// The last known-endpoint set supplied to the channel.

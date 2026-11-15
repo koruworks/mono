@@ -8197,3 +8197,235 @@ async fn review_measure_the_content_budget_worst_case() {
     b.stop().await;
     a.stop().await;
 }
+
+/// A membership change made while a large paste is being published, between
+/// two real Stores (a pause between the paste's frames keeps it on the wire
+/// for a few seconds): the membership change crosses promptly and the paste
+/// lands once. The change moves the sender's own position, which ends the
+/// paste's in-flight transfer at its next frame (it was prepared at the old
+/// position); it is prepared again and sent again from its header, and the
+/// receiver takes that as a restart: it backs nobody off, refuses nothing,
+/// and the sender never falls back to a whole document. (The give-way path,
+/// membership due while the sender's position stands still, is the test
+/// after this one.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_membership_change_during_an_outgoing_paste_crosses_and_the_paste_lands_once() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    *a.hooks().content_frame_pause.lock().unwrap() = Some(Duration::from_millis(150));
+    let count = |node: &LiveNode| {
+        let hooks = node.hooks();
+        (
+            hooks.content_sent.load(Ordering::SeqCst),
+            hooks.content_accepted.load(Ordering::SeqCst),
+            hooks.content_backoffs.load(Ordering::SeqCst),
+            hooks.content_refused.load(Ordering::SeqCst),
+            hooks.snapshots_judged.load(Ordering::SeqCst),
+        )
+    };
+    let (before_a, before_b) = (count(&a), count(&b));
+    let pasted = paste_on(&a, workspace, document, 1_000, 1_000);
+    eventually_within(
+        Duration::from_secs(15),
+        || a.hooks().content_sent.load(Ordering::SeqCst) > before_a.0,
+        "the paste was never sent",
+    )
+    .await;
+    // A few of its frames are out.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let started = Instant::now();
+    let renamed = rename(&a, workspace, "Renamed during a send").await;
+    let crossed = tokio::time::timeout(Duration::from_secs(8), async {
+        while !ids_of(&b, workspace).contains(&renamed) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok();
+    let crossed_in = started.elapsed();
+    let landed = tokio::time::timeout(Duration::from_secs(60), async {
+        while !document_of(&b, workspace, document).0.includes_vv(&pasted) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (after_a, after_b) = (count(&a), count(&b));
+    let gave_way = a.hooks().content_gave_way.load(Ordering::SeqCst);
+    let status = a
+        .host
+        .live()
+        .not_syncing(&(workspace, b.profile()), document);
+    eprintln!(
+        "Live content: a rename during an outgoing paste crossed {crossed} in {crossed_in:?}; the paste gave way {gave_way} times and landed {landed}; the Owner sent {} content transfers; the member committed {}, backed off {}, refused {}, judged {} whole documents; the Owner's status {status:?}",
+        after_a.0 - before_a.0,
+        after_b.1 - before_b.1,
+        after_b.2 - before_b.2,
+        after_b.3 - before_b.3,
+        after_b.4 - before_b.4
+    );
+    b.stop().await;
+    a.stop().await;
+    let _ = gave_way;
+    assert!(
+        after_a.0 - before_a.0 >= 2,
+        "the paste was not interrupted: this run shows nothing"
+    );
+    assert!(
+        crossed,
+        "the membership change did not cross during the paste"
+    );
+    assert!(
+        crossed_in < Duration::from_secs(5),
+        "the membership change took {crossed_in:?}"
+    );
+    assert!(landed, "the paste never landed");
+    assert_eq!(
+        after_b.1 - before_b.1,
+        1,
+        "the paste was committed more than once, or not at all"
+    );
+    assert_eq!(
+        after_b.2 - before_b.2,
+        0,
+        "the receiver backed the sender off"
+    );
+    assert_eq!(after_b.3 - before_b.3, 0, "the receiver refused something");
+    assert_eq!(
+        after_b.4 - before_b.4,
+        0,
+        "the sender fell back to a whole document"
+    );
+    assert_eq!(status, None, "the document is recorded as not syncing");
+}
+
+/// The give-way path, with membership frames to send while this side's own
+/// position stands still: a large paste is being published to a member (by
+/// hand) when the member states a Have lacking one of the Owner's own facts.
+/// The paste gives way at its next frame, the membership transfer goes out,
+/// and the paste goes out again from its header after it: never restarted
+/// inside its own assembly with nothing between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_paste_gives_way_only_to_membership_frames_and_starts_again_after_them() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let named = rename(&a, workspace, "The Owner, named").await;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 128).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    // The member holds everything the Owner does, and states its document.
+    send(
+        &transport,
+        Frame::GovernanceHave {
+            cut,
+            facts: ids_of(&a, workspace).into_iter().collect(),
+        },
+    )
+    .await;
+    send(
+        &transport,
+        Frame::ResourceHave {
+            document,
+            version: Some(document_of(&b, workspace, document).0),
+        },
+    )
+    .await;
+    while next(&mut transport, Duration::from_millis(500))
+        .await
+        .is_some()
+    {}
+    *a.hooks().content_frame_pause.lock().unwrap() = Some(Duration::from_millis(150));
+    paste_on(&a, workspace, document, 1_000, 1_000);
+    let mut sequence = Vec::new();
+    let mut current: Option<(TransferId, u16, u16)> = None;
+    let mut restarted_inside = 0;
+    let mut stated = false;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        let Some(frame) = next(&mut transport, Duration::from_secs(5)).await else {
+            break;
+        };
+        match frame {
+            Frame::ResourceHeader {
+                transfer, frames, ..
+            } => {
+                if current.is_some_and(|(_, expected, seen)| seen < expected) {
+                    restarted_inside += 1;
+                }
+                sequence.push("content header".to_owned());
+                current = Some((transfer, frames, 0));
+            }
+            Frame::GovernanceHeader { .. } => {
+                current = None;
+                sequence.push("membership header".to_owned());
+            }
+            Frame::Chunk { transfer, .. } => {
+                if let Some((id, expected, seen)) = current.as_mut()
+                    && *id == transfer
+                {
+                    *seen += 1;
+                    // A few chunks out: the member now lacks one fact.
+                    if *seen == 3 && !stated {
+                        stated = true;
+                        let mut held = ids_of(&a, workspace);
+                        held.remove(&named);
+                        send(
+                            &transport,
+                            Frame::GovernanceHave {
+                                cut: GovernanceCut::from_bytes([0x5B; 32]).unwrap(),
+                                facts: held.into_iter().collect(),
+                            },
+                        )
+                        .await;
+                    }
+                    if *seen == *expected {
+                        sequence.push("content complete".to_owned());
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let gave_way = a.hooks().content_gave_way.load(Ordering::SeqCst);
+    eprintln!(
+        "Live content: a paste with membership due mid-send: {sequence:?}; gave way {gave_way}; restarted inside its own assembly {restarted_inside}"
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        gave_way, 1,
+        "the paste did not give way to the membership transfer"
+    );
+    assert_eq!(
+        restarted_inside, 0,
+        "the paste was restarted inside its own assembly"
+    );
+    let at = |what: &str| sequence.iter().position(|line| line == what);
+    assert!(
+        at("membership header").is_some_and(|membership| {
+            sequence[membership + 1..]
+                .first()
+                .is_some_and(|line| line == "content header")
+        }),
+        "the paste did not go out again right after the membership transfer: {sequence:?}"
+    );
+    assert_eq!(
+        sequence.last().map(String::as_str),
+        Some("content complete")
+    );
+}
