@@ -7,6 +7,8 @@ use crate::{Editing, Editor, draw};
 use koru_core::{Node, Parent};
 
 const PEER: [u8; 32] = [7; 32];
+/// The host's bound on peers per document.
+const CAP: usize = 128;
 
 fn shared() -> (WorkspaceDoc, DocumentScope, [NodeId; 2]) {
     let scope = DocumentScope {
@@ -73,8 +75,8 @@ fn a_remote_caret_paints_from_cached_geometry_and_never_reflows_the_document() {
     paint(&mut editor, &mut layer, &doc);
     let settled = editor.view.reflows;
 
-    assert!(layer.retain(scope, &[PEER]));
-    assert!(layer.set_peer(peer(Some(caret_at(&doc, a, 5)), Some("Ada"))));
+    assert!(layer.retain(scope, &[PEER], CAP));
+    assert!(layer.set_peer(peer(Some(caret_at(&doc, a, 5)), Some("Ada")), CAP));
     for _ in 0..6 {
         paint(&mut editor, &mut layer, &doc);
     }
@@ -102,8 +104,8 @@ fn a_stationary_caret_follows_its_text_when_the_body_changes() {
     let mut editor = Editor::over(&doc);
     editor.set_viewport(600., 400.);
     let mut layer = Layer::default();
-    assert!(layer.retain(scope, &[PEER]));
-    assert!(layer.set_peer(peer(Some(caret_at(&doc, a, 5)), Some("Ada"))));
+    assert!(layer.retain(scope, &[PEER], CAP));
+    assert!(layer.set_peer(peer(Some(caret_at(&doc, a, 5)), Some("Ada")), CAP));
     paint(&mut editor, &mut layer, &doc);
     let before = caret(&layer).expect("projected");
     let refreshed = layer.refreshes;
@@ -128,8 +130,8 @@ fn a_peer_with_no_signed_name_keeps_its_caret_and_a_cleared_peer_keeps_nothing()
     let mut editor = Editor::over(&doc);
     editor.set_viewport(600., 400.);
     let mut layer = Layer::default();
-    assert!(layer.retain(scope, &[PEER]));
-    assert!(layer.set_peer(peer(Some(caret_at(&doc, b, 3)), None)));
+    assert!(layer.retain(scope, &[PEER], CAP));
+    assert!(layer.set_peer(peer(Some(caret_at(&doc, b, 3)), None), CAP));
     paint(&mut editor, &mut layer, &doc);
     assert!(
         caret(&layer).is_some(),
@@ -140,7 +142,7 @@ fn a_peer_with_no_signed_name_keeps_its_caret_and_a_cleared_peer_keeps_nothing()
     paint(&mut editor, &mut layer, &doc);
     assert_eq!(layer.geometry(PEER), Some(&Geometry::default()));
 
-    assert!(layer.retain(scope, &[]));
+    assert!(layer.retain(scope, &[], CAP));
     assert_eq!(layer.geometry(PEER), None, "a departed peer is removed");
 }
 
@@ -151,9 +153,9 @@ fn a_layer_for_another_document_paints_nothing_over_this_one() {
     let mut editor = Editor::over(&doc);
     editor.set_viewport(600., 400.);
     let mut layer = Layer::default();
-    assert!(layer.retain(other_scope, &[PEER]));
+    assert!(layer.retain(other_scope, &[PEER], CAP));
     // A selection captured in this document, under the other one's scope.
-    assert!(layer.set_peer(peer(Some(caret_at(&doc, a, 2)), Some("Ada"))));
+    assert!(layer.set_peer(peer(Some(caret_at(&doc, a, 2)), Some("Ada")), CAP));
     paint(&mut editor, &mut layer, &doc);
     assert_eq!(layer.refreshes, 0, "a foreign scope is never projected");
     assert_eq!(caret(&layer), None);
@@ -162,4 +164,34 @@ fn a_layer_for_another_document_paints_nothing_over_this_one() {
     foreign.set_viewport(600., 400.);
     paint(&mut foreign, &mut layer, &other);
     assert_eq!(caret(&layer), None);
+}
+
+/// Rows move in two places: a counted reflow, and shaping one off-band row
+/// on demand (navigation), which re-positions the rows after it without a
+/// reflow. Both count as a new placement, which is what the layer keys on.
+#[test]
+fn shaping_one_row_on_demand_counts_as_a_new_placement() {
+    let mut doc = WorkspaceDoc::create(WorkspaceId::new(), "long").unwrap();
+    for i in 0..400 {
+        doc.insert(
+            Parent::Root,
+            Node::paragraph(&format!(
+                "row {i}, with enough words in it to wrap twice over"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    let mut editor = Editor::over(&doc);
+    editor.set_viewport(300., 200.);
+    let last = editor.body.rows.len() - 1;
+    assert!(
+        editor.body.rows[last].dirty,
+        "an off-band row is an estimate"
+    );
+    let (reflows, positioned) = (editor.view.reflows, editor.view.positioned);
+    editor.shape_row_now(last);
+    assert!(!editor.body.rows[last].dirty);
+    assert_eq!(editor.view.reflows, reflows, "not a counted reflow");
+    assert!(editor.view.positioned > positioned, "but a new placement");
 }

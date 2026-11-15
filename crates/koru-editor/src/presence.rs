@@ -34,26 +34,50 @@ pub fn public_name(value: &str) -> String {
     format!("\u{2068}{clean}\u{2069}")
 }
 
+/// The local selection as this editor holds it, in its own terms: the host
+/// converts it to whatever its transport carries. Byte offsets are the
+/// editor's UTF-8 offsets into the row's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorSelection {
+    Text {
+        anchor: (NodeId, usize),
+        focus: (NodeId, usize),
+    },
+    Blocks {
+        nodes: Vec<NodeId>,
+        focus: Option<NodeId>,
+    },
+    /// A selection that names no position: composition in progress, or more
+    /// blocks than the host's `block_limit`.
+    Unavailable,
+}
+
 /// Snapshot only bounded local selection intent. Provisional composition is
 /// not accepted document text and must never become a transmitted position.
-pub fn local_selection(body: &Body) -> koru_workspace::presence::LocalSelection {
-    use koru_workspace::presence::LocalSelection;
+/// `block_limit` is the host's bound on a block selection.
+pub fn local_selection(body: &Body, block_limit: usize) -> EditorSelection {
     if body.composition().is_some() {
-        return LocalSelection::Unavailable;
+        return EditorSelection::Unavailable;
     }
-    if let Some(blocks) = body.presence_block_selection() {
+    if let Some(blocks) = body.presence_block_selection(block_limit) {
         return blocks;
     }
     let Some(row) = body.focused() else {
-        return LocalSelection::blocks([], None);
+        return EditorSelection::Blocks {
+            nodes: Vec::new(),
+            focus: None,
+        };
     };
     if row.composition.is_some() {
-        return LocalSelection::Unavailable;
+        return EditorSelection::Unavailable;
     }
     if !text_visible(row) {
-        return LocalSelection::blocks([row.id], Some(row.id));
+        return EditorSelection::Blocks {
+            nodes: vec![row.id],
+            focus: Some(row.id),
+        };
     }
-    LocalSelection::Text {
+    EditorSelection::Text {
         anchor: (row.id, row.selection.anchor().index().min(row.text.len())),
         focus: (row.id, row.selection.focus().index().min(row.text.len())),
     }

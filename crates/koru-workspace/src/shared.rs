@@ -377,6 +377,18 @@ impl Workspace {
 
     /// The standing in any workspace this window holds documents of, or
     /// `None` for a private workspace or one not yet known.
+    /// See `crate::testing::share_documents`.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn hold_standing_for_tests(
+        &mut self,
+        workspace: StoreWorkspaceId,
+        shared: Shared,
+        client: koru_api_client::Client,
+    ) {
+        self.standings
+            .insert(workspace, Standing::new(Known::Shared(shared), client));
+    }
+
     pub fn shared_in(&self, workspace: koru_core::WorkspaceId) -> Option<&Shared> {
         self.standings
             .get(&explore::store_workspace(workspace))
@@ -682,9 +694,14 @@ impl Workspace {
                 session.hold(doc);
                 doc.set_read_only(true);
             }
-            if session.needs_clean_restore()
-                && (shared.state.is_writable() || session.is_stranded())
-            {
+            // A readable replica whose positions were retired (a writer
+            // demoted to Viewer while the document is open) is restored too:
+            // the trusted clean restore is what lets it show a caret again,
+            // without the person reopening the document.
+            if session.clean_restore_due(
+                shared.state.is_writable(),
+                matches!(shared.state, SharedState::ReadOnly),
+            ) {
                 restore.push((Some(*id), workspace, shared.state.is_writable()));
             }
         }

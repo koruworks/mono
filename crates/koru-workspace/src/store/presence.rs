@@ -93,6 +93,7 @@ impl StoreSession {
         if source.workspace != self.workspace || source.document != self.document {
             return;
         }
+        self.presence_epoch = self.presence_epoch.wrapping_add(1);
         self.accepted_source
             .get_or_insert_with(loro::VersionVector::default)
             .merge(&source.version);
@@ -101,7 +102,19 @@ impl StoreSession {
     /// Existing snapshot-install/replay and Pending capture paths own the
     /// replica; merely asking a query never binds or replaces that identity.
     pub(super) fn bind_source_replica<T: super::Synced + ?Sized>(&mut self, doc: &T) {
-        self.source_replica.get_or_insert_with(|| doc.peer_id());
+        if self.source_replica.is_none() {
+            self.source_replica = Some(doc.peer_id());
+            self.presence_epoch = self.presence_epoch.wrapping_add(1);
+        }
+    }
+
+    /// A cheap stamp of everything `accepted_replica` reads apart from the
+    /// document: equal stamps (with equal document inputs) mean an equal
+    /// answer. Reading it does no vector work.
+    pub(crate) fn presence_stamp(&self) -> u64 {
+        (self.presence_epoch << 2)
+            | (u64::from(self.live.load(Ordering::Acquire)) << 1)
+            | u64::from(self.position.load(Ordering::Acquire))
     }
 
     /// Header-only work. A caller supplies only actual Store-returned bytes;

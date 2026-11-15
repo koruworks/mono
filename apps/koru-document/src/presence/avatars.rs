@@ -21,16 +21,28 @@ fn gap() -> f32 {
     Space::S1.px(Profile::Desktop)
 }
 
+/// Room for the overflow count: wider than "+128", the most a document's
+/// session cap can leave over, at the hint size the count is set in.
+fn count_reserve() -> f32 {
+    Space::S8.px(Profile::Desktop)
+}
+
+/// The narrowest strip worth reserving: one avatar and the count beside it.
+fn minimum() -> f32 {
+    tile() + gap() + count_reserve() + gap() * 2.0
+}
+
 /// Fixed slot independent of participant count or motion. The caller supplies
 /// the already excluded header band and its existing controls' minimum width.
+/// A band that cannot spare one avatar and the count gets no slot at all, and
+/// its tabs keep the space.
 pub fn header_slot(band: Rect, enabled: bool, remaining: f32) -> Option<Rect> {
     if !enabled {
         return None;
     }
     let maximum = tile() * 4.0 + gap() * 3.0 + gap() * 2.0;
     let width = (band.w - remaining).min(maximum).max(0.0);
-    (width >= tile() + gap() * 2.0)
-        .then(|| Rect::new(band.x + band.w - width, band.y, width, band.h))
+    (width >= minimum()).then(|| Rect::new(band.x + band.w - width, band.y, width, band.h))
 }
 
 struct Person {
@@ -47,6 +59,10 @@ pub(crate) struct AvatarStrip {
     cache: el::TextCache,
     language: Option<Lang>,
     summary: String,
+    /// How many avatars the last width showed and how wide their count was,
+    /// keyed by (people, width bits): the count is measured only when either
+    /// changes, never on a settled frame.
+    fit: Option<((usize, u32), (usize, f32))>,
 }
 impl AvatarStrip {
     pub(super) fn update(&mut self, context: Option<&Context>) {
@@ -74,6 +90,7 @@ impl AvatarStrip {
         }
         self.people.clear();
         self.language = None;
+        self.fit = None;
         let Some(context) = context else {
             self.summary.clear();
             return;
@@ -153,16 +170,7 @@ impl AvatarStrip {
             );
             self.language = Some(language);
         }
-        let slots =
-            (((bounds.w - gap() * 2.0).max(0.0) + gap()) / (tile() + gap())).floor() as usize;
-        if slots == 0 {
-            return None;
-        }
-        let shown = if self.people.len() > slots {
-            slots.saturating_sub(1)
-        } else {
-            self.people.len()
-        };
+        let (shown, count_w) = self.fit(engine, bounds.w)?;
         let mut tree = row("Online members")
             .items_center()
             .gap(Space::S1)
@@ -188,12 +196,53 @@ impl AvatarStrip {
             tree = tree.child(
                 text(format!("+{}", self.people.len() - shown))
                     .role(theme::roles::HINT)
-                    .w(metrics::PROFILE_TILE)
+                    .w(el::Length::Runtime(count_w, "measured overflow count"))
                     .truncate(),
             );
         }
         let frame = tree.layout(engine, &mut self.cache, bounds, FrameCx::root());
         Some((tree, frame, shown))
+    }
+
+    /// How many avatars fit in `width`, and the measured width of the count
+    /// that follows them when not everyone does. At least one avatar shows
+    /// whenever one fits at all: the slot's minimum leaves room for it and
+    /// the count.
+    fn fit(&mut self, engine: &mut TextEngine, width: f32) -> Option<(usize, f32)> {
+        let people = self.people.len();
+        let key = (people, width.to_bits());
+        if let Some((cached, fit)) = self.fit
+            && cached == key
+        {
+            return Some(fit);
+        }
+        let inner = (width - gap() * 2.0).max(0.0);
+        if people == 0 || inner < tile() {
+            return None;
+        }
+        let row = |n: usize| n as f32 * tile() + n.saturating_sub(1) as f32 * gap();
+        let fit = if row(people) <= inner {
+            (people, 0.0)
+        } else {
+            let count = |n: usize, engine: &mut TextEngine| {
+                engine
+                    .simple_layout(&format!("+{}", people - n), theme::role::hint())
+                    .width()
+                    .ceil()
+            };
+            let mut shown = ((inner + gap()) / (tile() + gap())).floor() as usize;
+            shown = shown.clamp(1, people - 1);
+            let mut count_w = count(shown, engine);
+            while shown > 1 && row(shown) + gap() + count_w > inner {
+                shown -= 1;
+                count_w = count(shown, engine);
+            }
+            // Should a font ever set the count wider than the reserve, it
+            // takes what is left: truncated, never over the avatar.
+            (shown, count_w.min((inner - row(shown) - gap()).max(0.0)))
+        };
+        self.fit = Some((key, fit));
+        Some(fit)
     }
 
     fn paint_frame(

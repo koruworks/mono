@@ -1347,6 +1347,9 @@ pub struct MainView {
     /// Header geometry only, from current readable shown leaves; never a
     /// content-acceptance or source-admission decision.
     presence_headers: Vec<panes::PanePath>,
+    /// Tabs handed a presence context on the last frame. A tab that is not
+    /// handed one on the next (hidden, moved, closed) has it withdrawn.
+    presence_fed: Vec<u64>,
     support_only: bool,
     /// The floating support icon (D17), a container in icon-only mode.
     fab: Option<crate::support::FabView>,
@@ -2070,6 +2073,7 @@ impl MainView {
             support: None,
             presence: None,
             presence_headers: Default::default(),
+            presence_fed: Vec::new(),
             support_only: false,
             fab: None,
             fab_only: false,

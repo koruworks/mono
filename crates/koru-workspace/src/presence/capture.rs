@@ -79,6 +79,17 @@ impl Workspace {
         })
     }
 
+    /// The owning session's acceptance stamp for `actual`; see
+    /// `StoreSession::presence_stamp`. `None` when no session owns it.
+    pub(super) fn presence_stamp(&self, actual: &WorkspaceDoc) -> Option<u64> {
+        let document = actual.own_document_id()?;
+        let session = self
+            .doc_sessions
+            .get(&document)
+            .or_else(|| self.pages.session(document))?;
+        Some(session.presence_stamp())
+    }
+
     /// Provenance capture only. The window controller additionally requires
     /// its current, positive typed allocation before queuing this payload.
     pub(super) fn capture_presence_location(

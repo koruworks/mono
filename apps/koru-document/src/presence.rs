@@ -6,12 +6,14 @@
 //! remain outside this first consumer and clear location when focused.
 use super::*;
 use koru_core::{DocumentId, StableTextRange, WorkspaceId};
-use koru_editor::presence::{DocumentScope, Layer, PeerPresentation, RemoteSelection};
+use koru_editor::presence::{
+    DocumentScope, EditorSelection, Layer, PeerPresentation, RemoteSelection,
+};
 use koru_workspace::{
     Workspace,
     presence::{
-        DocumentSnapshot, OwnerWitness, PeerKey, PeerView, PresenceScope, PresenceV1, SourceMeta,
-        ViewDisposition, WindowPresence,
+        DocumentSnapshot, LocalSelection, MAX_BLOCKS, MAX_SESSIONS_PER_DOCUMENT, OwnerWitness,
+        PeerKey, PeerView, PresenceScope, PresenceV1, SourceMeta, ViewDisposition, WindowPresence,
     },
 };
 use std::{collections::HashMap, sync::Arc};
@@ -136,7 +138,11 @@ impl PresenceView {
             }
             let peers = context.snapshot.peers();
             let keys: Vec<_> = peers.iter().map(|peer| peer.key().bytes()).collect();
-            if !self.layer.retain(scope, &keys) {
+            if !self.layer.retain(scope, &keys, MAX_SESSIONS_PER_DOCUMENT) {
+                // Above the cap the layer cleared itself. The decode cache
+                // goes with it, or a peer whose payload allocation is
+                // unchanged would never be handed to the layer again.
+                self.forget();
                 return;
             }
             self.cached.retain(|key, _| keys.contains(&key.bytes()));
@@ -153,12 +159,15 @@ impl PresenceView {
                     let name = member.map(|member| member.name.clone());
                     let color = member.and_then(|member| member.color.clone());
                     if fresh {
-                        self.layer.set_peer(PeerPresentation {
-                            key: peer.key().bytes(),
-                            public_name: name,
-                            color,
-                            selection: None,
-                        });
+                        self.layer.set_peer(
+                            PeerPresentation {
+                                key: peer.key().bytes(),
+                                public_name: name,
+                                color,
+                                selection: None,
+                            },
+                            MAX_SESSIONS_PER_DOCUMENT,
+                        );
                     } else {
                         self.layer.set_appearance(peer.key().bytes(), name, color);
                     }
@@ -212,6 +221,16 @@ impl PresenceView {
     }
 }
 
+/// The editor's selection, converted to what the window controller captures.
+/// The editor knows nothing of the transport; the block bound is the wire's.
+pub fn local_selection(body: &Body) -> LocalSelection {
+    match koru_editor::presence::local_selection(body, MAX_BLOCKS) {
+        EditorSelection::Text { anchor, focus } => LocalSelection::Text { anchor, focus },
+        EditorSelection::Blocks { nodes, focus } => LocalSelection::blocks(nodes, focus),
+        EditorSelection::Unavailable => LocalSelection::Unavailable,
+    }
+}
+
 impl BuiltInDocument {
     pub(super) fn refresh_owned_presence(&mut self, workspace: &Workspace) {
         if !self.window_chrome {
@@ -250,7 +269,7 @@ impl BuiltInDocument {
                 workspace,
                 doc,
                 disposition,
-                koru_editor::presence::local_selection(&self.editor.body),
+                local_selection(&self.editor.body),
                 version,
             );
         } else {
@@ -262,6 +281,10 @@ impl BuiltInDocument {
         // presence is not up.
         self.presence.header = context.is_some();
         self.presence.apply(context);
+    }
+    /// Whether a received presence context is held. Read-only.
+    pub fn has_presence_context(&self) -> bool {
+        self.presence.context.is_some()
     }
     /// Used only by concrete container leaves. It installs no worker and can
     /// never convert an unsupported/private view into a position publisher.

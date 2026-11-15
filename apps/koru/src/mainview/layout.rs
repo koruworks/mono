@@ -159,18 +159,26 @@ impl MainView {
     /// Every other pane's lane is the top of its own rect, untouched.
     pub(super) fn lane_rect_for(&self, path: &panes::PanePath) -> Option<Rect> {
         let lane = self.full_lane_rect_for(path)?;
-        Some(match self.presence_header_rect(path) {
+        // A pane with no avatar strip (every pane of a window that never
+        // shares) pays for one lane, not two.
+        if !self.presence_headers.contains(path) {
+            return Some(lane);
+        }
+        Some(match Self::presence_slot_in(lane) {
             Some(slot) => Rect::new(lane.x, lane.y, (slot.x - lane.x).max(0.0), lane.h),
             None => lane,
         })
     }
 
     pub(super) fn presence_header_rect(&self, path: &panes::PanePath) -> Option<Rect> {
-        koru_document::presence::header_slot(
-            self.full_lane_rect_for(path)?,
-            self.presence_headers.contains(path),
-            theme::TAB_MIN_W + theme::TAB_NEW_W,
-        )
+        if !self.presence_headers.contains(path) {
+            return None;
+        }
+        Self::presence_slot_in(self.full_lane_rect_for(path)?)
+    }
+
+    fn presence_slot_in(lane: Rect) -> Option<Rect> {
+        koru_document::presence::header_slot(lane, true, theme::TAB_MIN_W + theme::TAB_NEW_W)
     }
 
     fn full_lane_rect_for(&self, path: &panes::PanePath) -> Option<Rect> {

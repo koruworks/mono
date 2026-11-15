@@ -570,3 +570,103 @@ fn unprovenanced_creation_and_a_recovered_held_branch_start_retired() {
         "the candidate's token is its own"
     );
 }
+
+#[test]
+fn the_acceptance_stamp_moves_with_every_input_but_not_with_a_query() {
+    let (mut session, _, mut doc, node) = fixture();
+    fn moved(stamp: &mut u64, session: &StoreSession, what: &str) {
+        let now = session.presence_stamp();
+        assert_ne!(now, *stamp, "{what} left the stamp unchanged");
+        *stamp = now;
+    }
+    let mut stamp = session.presence_stamp();
+    install_snapshot(&mut session, &doc);
+    moved(
+        &mut stamp,
+        &session,
+        "a snapshot frontier and a bound replica",
+    );
+    let basis = writer_basis(&session);
+    session.configure_shared(Some(&basis), true);
+    moved(&mut stamp, &session, "configuring the branch");
+    let before = session.presence_stamp();
+    let _ = session.accepted_replica(&doc);
+    let _ = session.clean_restore_due(true, true);
+    assert_eq!(session.presence_stamp(), before, "asking changes nothing");
+
+    doc.insert_text(node, 0, "typed ").unwrap();
+    session
+        .pending
+        .as_mut()
+        .unwrap()
+        .observe_status(koru_store_core::local_pending::LocalPendingStatus::Pending);
+    let batch = session.publish(&doc).unwrap().unwrap();
+    let stamp_before_ack = session.presence_stamp();
+    session.record(koru_api_client::Ack {
+        batch,
+        durable: true,
+        status: UpdateStatusCode::Ok,
+    });
+    assert_ne!(
+        session.presence_stamp(),
+        stamp_before_ack,
+        "an ACK that accepts the replica must invalidate a refusal"
+    );
+    stamp = session.presence_stamp();
+    session.observe_denied();
+    moved(&mut stamp, &session, "a denial");
+    let clean = WorkspaceDoc::from_snapshot(&doc.export_snapshot().unwrap()).unwrap();
+    session.accept_restored_snapshot(&clean);
+    moved(&mut stamp, &session, "a clean restore");
+}
+
+/// A writer demoted to Viewer while the document is open, with nothing
+/// unconfirmed, is restored from the Store; the restore is what lets it show
+/// a caret again. A clean Viewer is never restored for its own held branch,
+/// and a member who may not read is never restored this way.
+#[test]
+fn a_writer_demoted_to_viewer_is_restored_and_gets_its_positions_back() {
+    let (mut session, link, doc, _) = fixture();
+    let snapshot = doc.export_snapshot().unwrap();
+    session.bind_source_replica(&doc);
+    // Joined from the Store's copy: accepted, and confirmed up to it.
+    let mut joined = SeededCandidate::for_test(link, Some(doc.version()));
+    joined.accepted_source = Some(AcceptedFrontier {
+        workspace: session.workspace,
+        document: session.document,
+        version: doc.version(),
+    });
+    session.seed_accepted(joined);
+    let basis = writer_basis(&session);
+    session.configure_shared(Some(&basis), true);
+    let writer = session.accepted_replica(&doc).unwrap().lease();
+    assert!(!session.clean_restore_due(true, true), "nothing held yet");
+
+    // The standing pass after the role change: a Viewer's statement carries
+    // no basis, and ReadOnly is a stated denial.
+    session.configure_shared(None, false);
+    session.observe_denied();
+    session.hold(&doc);
+    assert!(!session.is_stranded(), "the replica is clean");
+    assert!(!current(&session, &writer));
+    assert!(
+        session.clean_restore_due(false, true),
+        "a clean demoted replica asks for the restore that rotates its token"
+    );
+    assert!(!session.clean_restore_due(false, false), "not without read");
+
+    let clean = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
+    session.accept_restored_snapshot(&clean);
+    session.hold(&clean);
+    let viewer = session
+        .accepted_replica(&clean)
+        .expect("the restored replica vouches for positions")
+        .lease();
+    assert!(current(&session, &viewer));
+    // The next standing passes leave it alone: no restore loop.
+    session.configure_shared(None, false);
+    session.observe_denied();
+    assert!(session.needs_clean_restore(), "a Viewer's branch is held");
+    assert!(!session.clean_restore_due(false, true));
+    assert!(current(&session, &viewer));
+}

@@ -111,6 +111,26 @@ impl MainView {
         Context::from_window(self.presence.as_ref()?, scope)
     }
 
+    /// A tab handed a context last frame and not this one keeps nothing: its
+    /// snapshot and received peers go with the frame it stopped being shown.
+    /// Walks the tabs only on a frame where some tab went stale.
+    pub(super) fn withdraw_stale_presence(&mut self, fed: Vec<u64>) {
+        if self.presence_fed.iter().any(|id| !fed.contains(id)) {
+            let stale = std::mem::take(&mut self.presence_fed);
+            for (_, group) in self.panes.iter_groups_mut() {
+                for tab in group.iter_tabs_mut() {
+                    if stale.contains(&tab.id)
+                        && !fed.contains(&tab.id)
+                        && let TabView::Leaf(leaf) = &mut tab.view
+                    {
+                        leaf.set_presence_context(None, false);
+                    }
+                }
+            }
+        }
+        self.presence_fed = fed;
+    }
+
     pub(super) fn capture_focused_presence(&mut self, workspace: &Workspace) {
         if self.profile_wait_visible() || self.blockers() != Blockers::None {
             if let Some(owner) = &mut self.presence {
@@ -152,7 +172,7 @@ impl MainView {
             workspace,
             actual,
             ViewDisposition::AcceptedDocument,
-            koru_editor::presence::local_selection(leaf.body()),
+            koru_document::presence::local_selection(leaf.body()),
             version,
         );
     }

@@ -62,7 +62,9 @@ pub enum ManagerView {
 /// as a tab in the container it came from.
 pub struct DocumentPane {
     doc: BuiltInDocument,
-    presence_window: Option<koru_workspace_host::native_surface::PresenceWindowId>,
+    /// This window's host context, kept so a document reseated into the
+    /// window is attached to it too (and so owns its presence controller).
+    surface_host: Option<koru_workspace_host::native_surface::SurfaceHost>,
     /// The document node, remembered so "restore as a tab" can name it without
     /// re-asking the editor for its root.
     node: NodeId,
@@ -114,7 +116,7 @@ impl DocumentPane {
     pub fn open(ws: &WorkspaceDoc, doc: NodeId, popout_close: PopoutClose) -> Self {
         Self {
             doc: BuiltInDocument::open(ws, doc).owns_the_window(ws),
-            presence_window: None,
+            surface_host: None,
             node: doc,
             close: None,
             support_toast: None,
@@ -158,7 +160,7 @@ impl DocumentPane {
 
 impl View for DocumentPane {
     fn attach_surface_host(&mut self, host: koru_workspace_host::native_surface::SurfaceHost) {
-        self.presence_window = Some(host.presence_window());
+        self.surface_host = Some(host.clone());
         self.doc.attach_surface_host(host);
     }
     /// **Straight through to the document, which draws its own caption.**
@@ -177,8 +179,14 @@ impl View for DocumentPane {
     fn reseat(&mut self, ws: &WorkspaceDoc) {
         // The node this window was showing lived in the closed document, so
         // there is no id left to reopen at — `first` lands on whatever the new
-        // workspace's library offers, the same as a cold start.
-        self.doc = BuiltInDocument::first(ws);
+        // workspace's library offers, the same as a cold start. It is still
+        // this window's document: it draws the window's chrome, and it is
+        // attached to the window, which gives it the window's presence
+        // controller (the old one went with the old view).
+        self.doc = BuiltInDocument::first(ws).owns_the_window(ws);
+        if let Some(host) = &self.surface_host {
+            self.doc.attach_surface_host(host.clone());
+        }
     }
 
     fn key(

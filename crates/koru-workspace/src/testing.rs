@@ -30,6 +30,49 @@ pub fn begin_shared_import_activity(
 /// another's is new, the way the worker's snapshots share unchanged peers.
 /// No source is admitted, no controller or worker is involved, and nothing
 /// here can reach a product build: the feature is off outside host tests.
+/// Open `documents` of `workspace` in `owner` as documents of a shared,
+/// writable workspace: each gets a session over the fake link, and the
+/// workspace a stated standing. No standing pass runs, so nothing is
+/// restored, probed or published, and no transport is opened.
+pub fn share_documents(
+    owner: &mut Workspace,
+    workspace: koru_core::WorkspaceId,
+    documents: &[koru_core::DocumentId],
+) {
+    let mut client = None;
+    for document in documents {
+        let (session, _link) = store::StoreSession::for_system_test(
+            explore::store_workspace(workspace),
+            explore::store_document(*document),
+        );
+        client.get_or_insert_with(|| session.client().clone());
+        owner.doc_sessions.insert(*document, session);
+    }
+    if let Some(client) = client {
+        owner.hold_standing_for_tests(
+            explore::store_workspace(workspace),
+            crate::shared::Shared {
+                role: koru_api_client::MemberRole::Editor,
+                state: crate::shared::SharedState::Writable,
+            },
+            client,
+        );
+    }
+}
+
+/// Give `window` a received room for `scope`, as a positive join would, with
+/// this window's `own` metadata and the peers in `snapshot`. There is no
+/// publication source behind it: capture refuses, nothing is published, and
+/// no worker exists unless the test made one.
+pub fn presence_room(
+    window: &mut crate::presence::WindowPresence,
+    scope: crate::presence::PresenceScope,
+    own: std::sync::Arc<crate::presence::SourceMeta>,
+    snapshot: std::sync::Arc<crate::presence::DocumentSnapshot>,
+) {
+    window.install_fixture_room(scope, own, snapshot);
+}
+
 /// Peers are `(owner, subscription, metadata, state)`; the first two form the
 /// peer's key.
 pub fn presence_snapshot(

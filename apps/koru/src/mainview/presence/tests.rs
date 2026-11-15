@@ -112,3 +112,78 @@ fn the_avatar_strip_takes_its_slot_from_the_tab_lane_not_the_document() {
         assert!(lane.w >= theme::TAB_MIN_W + theme::TAB_NEW_W);
     }
 }
+
+/// With a controller attached, a drawn frame steers it: the visible leaf's
+/// document gets a context and the lane reserves the strip; once another tab
+/// covers it, the hidden tab's context is withdrawn and the new one gets its
+/// own. The rooms are host-test fixtures with no source, so nothing is sent.
+#[test]
+fn an_attached_controller_feeds_the_visible_leaf_and_withdraws_from_a_hidden_tab() {
+    use koru_workspace::presence::WindowPresence;
+    use koru_workspace::testing::{
+        presence_member, presence_room, presence_snapshot, share_documents,
+    };
+    let paint = |view: &mut MainView, workspace: &koru_workspace::Workspace| {
+        view.draw_frame(
+            &mut vello::Scene::new(),
+            workspace,
+            &koru_draw::ImageCache::new(),
+            vello::kurbo::Affine::IDENTITY,
+            false,
+            (-1.0, -1.0),
+        );
+    };
+    let leaf_context = |view: &MainView, label: &str| {
+        view.panes
+            .iter_groups()
+            .flat_map(|(_, group)| group.iter_tabs())
+            .find(|tab| tab.label == label)
+            .and_then(|tab| match &tab.view {
+                TabView::Leaf(leaf) => Some(leaf.has_presence_context()),
+                _ => None,
+            })
+            .expect("a document leaf")
+    };
+
+    let (mut v, mut w) = on_document();
+    let stamped = stamp_documents(&mut v);
+    let notes = labelled(&stamped, "Notes");
+    let workspace_id = w.ws.id().expect("a workspace id");
+    share_documents(&mut w, workspace_id, &[notes]);
+    let notes_scope = w.presence_scope_for_document(notes).expect("shared");
+    let mut owner = WindowPresence::new(uuid::Uuid::new_v4(), std::sync::Arc::new(|| {}));
+    presence_room(
+        &mut owner,
+        notes_scope,
+        presence_member(notes_scope, 1, 10, Some(("Me", None))),
+        presence_snapshot(notes_scope, Vec::new()),
+    );
+    v.presence = Some(owner);
+    paint(&mut v, &w);
+    assert!(leaf_context(&v, "Notes"), "the visible leaf has a context");
+    assert_eq!(
+        v.presence_headers,
+        [PanePath::root()],
+        "and its lane has a strip"
+    );
+
+    // A second document covers Notes.
+    let second = a_document(&mut w.ws, "Second");
+    v.open_node(&w.ws, second);
+    let stamped = stamp_documents(&mut v);
+    let second = labelled(&stamped, "Second");
+    share_documents(&mut w, workspace_id, &[second]);
+    let second_scope = w.presence_scope_for_document(second).expect("shared");
+    presence_room(
+        v.presence.as_mut().unwrap(),
+        second_scope,
+        presence_member(second_scope, 1, 10, Some(("Me", None))),
+        presence_snapshot(second_scope, Vec::new()),
+    );
+    paint(&mut v, &w);
+    assert!(leaf_context(&v, "Second"), "the newly shown leaf has one");
+    assert!(
+        !leaf_context(&v, "Notes"),
+        "the hidden tab's context was withdrawn"
+    );
+}

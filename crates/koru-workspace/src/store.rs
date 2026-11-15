@@ -302,6 +302,11 @@ pub struct StoreSession {
     /// session has its own (templates and candidates included), and only
     /// `accept_restored` replaces it.
     position: Arc<std::sync::atomic::AtomicBool>,
+    /// Bumped whenever an input to `accepted_replica` other than the two
+    /// atomics may have changed: source frontier, bound replica, branch
+    /// status, a restore. A window that was refused a position for equal
+    /// inputs and an equal stamp is refused again without vector work.
+    presence_epoch: u64,
     recovery_sink: Option<recovery::Sink>,
 }
 
@@ -453,6 +458,7 @@ impl StoreSession {
             live: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             owns_live: true,
             position: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            presence_epoch: 0,
             recovery_sink: None,
         }
     }
@@ -548,6 +554,7 @@ impl StoreSession {
         clean: bool,
     ) {
         use koru_store_core::local_pending::LocalPendingResourceKind;
+        self.presence_epoch = self.presence_epoch.wrapping_add(1);
         self.current_basis = basis.cloned();
         let kind = if self.room == manifest_room(self.workspace) {
             LocalPendingResourceKind::Manifest
@@ -575,6 +582,7 @@ impl StoreSession {
 
     /// A stated denial applies to this original branch, including queued work.
     pub(crate) fn observe_denied(&mut self) {
+        self.presence_epoch = self.presence_epoch.wrapping_add(1);
         if self.pending.is_none() {
             self.configure_shared(None, false);
         }
@@ -606,6 +614,9 @@ impl StoreSession {
             return false;
         };
         let changed = pending.poll();
+        if changed {
+            self.presence_epoch = self.presence_epoch.wrapping_add(1);
+        }
         if pending.take_standing_refresh() {
             self.standing_hint.set(true);
         }
@@ -656,6 +667,19 @@ impl StoreSession {
 
     pub(crate) fn needs_clean_restore(&self) -> bool {
         self.pending.as_ref().is_some_and(pending::Pending::is_held)
+    }
+
+    /// Whether a held replica should be put back to the Store's copy now: a
+    /// writer always may, a replica with unconfirmed work must, and a
+    /// readable one whose positions were retired (a writer demoted to
+    /// Viewer, or work found unprovenanced) gets the trusted clean restore
+    /// that is the only way to vouch for positions again. A clean Viewer's
+    /// own held branch retires nothing, so it never asks.
+    pub(crate) fn clean_restore_due(&self, writable: bool, readable: bool) -> bool {
+        self.needs_clean_restore()
+            && (writable
+                || self.is_stranded()
+                || (readable && !self.position.load(std::sync::atomic::Ordering::Acquire)))
     }
 
     pub(crate) fn take_standing_hint(&self) -> bool {
@@ -857,6 +881,7 @@ impl StoreSession {
                 .find(|state| state.branch_id == pending.registration.branch_id)
         {
             pending.observe_status(state.status.clone());
+            self.presence_epoch = self.presence_epoch.wrapping_add(1);
         }
     }
 
@@ -875,6 +900,7 @@ impl StoreSession {
     /// its terminal hold is acknowledged. The clean accepted copy gets a new
     /// editing session; the original branch metadata and files stay retained.
     pub(crate) fn accept_restored(&mut self) {
+        self.presence_epoch = self.presence_epoch.wrapping_add(1);
         self.accepted_source = None;
         self.source_replica = None;
         self.live.store(false, std::sync::atomic::Ordering::Release);

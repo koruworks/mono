@@ -250,3 +250,337 @@ fn the_window_chrome_carries_the_slot_only_while_the_document_is_shared() {
     );
     assert!(slot.is_some());
 }
+
+// ------------------------------------------- moving rows, caps and departures
+
+fn row_y(view: &BuiltInDocument, node: NodeId) -> f32 {
+    view.editor
+        .body
+        .rows
+        .iter()
+        .find(|row| row.id == node)
+        .expect("the row")
+        .y
+}
+
+fn caret_of(view: &BuiltInDocument, key: [u8; 32]) -> Option<Rect> {
+    geometry(view, key).and_then(|geometry| geometry.caret)
+}
+
+/// Rows can move while the body's preparation stamp comes back identical: an
+/// image still loading opens room above them. The layer keys its geometry on
+/// the rows' positions, so a remote caret below the room moves with its row.
+#[test]
+fn a_remote_caret_moves_with_its_row_when_an_image_placeholder_opens_above_it() {
+    let (workspace, mut view, scope, [a, b]) = shared();
+    let owner = window();
+    let me = presence_member(scope, 1, 10, Some(("Me", None)));
+    let ada = presence_member(scope, 2, 20, Some(("Ada Lovelace", Some("blue"))));
+    let snapshot = presence_snapshot(
+        scope,
+        vec![(1, 1, ada, presence_text(&workspace.ws, (b, 3), (b, 3)))],
+    );
+    let ada_key = key(&snapshot, 0);
+    let feed = |view: &mut BuiltInDocument| {
+        view.set_presence_context(
+            Some(context(&owner, scope, me.clone(), snapshot.clone())),
+            true,
+        )
+    };
+    feed(&mut view);
+    draw(&mut view, &workspace, true);
+    let row_before = row_y(&view, b);
+    let caret_before = caret_of(&view, ada_key).expect("projected");
+
+    Editing::begin_image_placeholder(
+        &mut view,
+        &workspace.ws,
+        7,
+        koru_editor::pending_image::Place::After(a),
+        std::time::Instant::now(),
+    );
+    feed(&mut view);
+    draw(&mut view, &workspace, true);
+    let moved = row_y(&view, b) - row_before;
+    assert!(moved > 40.0, "the placeholder opened room above b: {moved}");
+    let caret_after = caret_of(&view, ada_key).expect("still projected");
+    assert_eq!(
+        caret_after.y - caret_before.y,
+        moved,
+        "the remote caret stayed {} px above its row",
+        moved - (caret_after.y - caret_before.y)
+    );
+}
+
+/// Above the session cap the renderer clears itself, and the host's decode
+/// cache goes with it: when the count falls back, a peer whose payload
+/// allocation never changed is decoded and drawn again.
+#[test]
+fn a_peers_caret_comes_back_once_a_snapshot_is_under_the_cap_again() {
+    let (workspace, mut view, scope, [a, _]) = shared();
+    let owner = window();
+    let me = presence_member(scope, 1, 10, None);
+    let ada = presence_member(scope, 2, 20, Some(("Ada Lovelace", None)));
+    let ada_at = presence_text(&workspace.ws, (a, 2), (a, 2));
+    let small = presence_snapshot(scope, vec![(1, 1, ada.clone(), ada_at.clone())]);
+    let ada_key = key(&small, 0);
+    view.set_presence_context(Some(context(&owner, scope, me.clone(), small)), true);
+    draw(&mut view, &workspace, true);
+    assert!(caret_of(&view, ada_key).is_some());
+
+    let cap = koru_workspace::presence::MAX_SESSIONS_PER_DOCUMENT as u128;
+    let crowd = std::iter::once((1, 1, ada.clone(), ada_at.clone()))
+        .chain((2..=cap + 1).map(|i| {
+            (
+                i,
+                i,
+                presence_member(scope, 100 + i, 1000 + i, None),
+                Arc::new(PresenceV1::OnlineOnly),
+            )
+        }))
+        .collect();
+    view.set_presence_context(
+        Some(context(
+            &owner,
+            scope,
+            me.clone(),
+            presence_snapshot(scope, crowd),
+        )),
+        true,
+    );
+    draw(&mut view, &workspace, true);
+    assert_eq!(geometry(&view, ada_key), None, "cleared above the cap");
+
+    // Back under the cap, with Ada's payload the same allocation, the way the
+    // worker shares an unchanged peer between snapshots.
+    let back = presence_snapshot(scope, vec![(1, 1, ada, ada_at)]);
+    view.set_presence_context(Some(context(&owner, scope, me, back)), true);
+    draw(&mut view, &workspace, true);
+    assert!(
+        caret_of(&view, ada_key).is_some(),
+        "Ada is online, under the cap, and has no caret"
+    );
+}
+
+/// A peer's edit merged into this replica moves a stationary remote caret.
+#[test]
+fn a_merged_edit_before_a_remote_caret_moves_it_in_the_document_frame() {
+    let (mut workspace, mut view, scope, [a, _]) = shared();
+    let owner = window();
+    let me = presence_member(scope, 1, 10, None);
+    let ada = presence_member(scope, 2, 20, Some(("Ada Lovelace", None)));
+    let snapshot = presence_snapshot(
+        scope,
+        vec![(1, 1, ada, presence_text(&workspace.ws, (a, 10), (a, 10)))],
+    );
+    let ada_key = key(&snapshot, 0);
+    view.set_presence_context(
+        Some(context(&owner, scope, me.clone(), snapshot.clone())),
+        true,
+    );
+    draw(&mut view, &workspace, true);
+    let before = caret_of(&view, ada_key).expect("projected");
+    workspace.ws.insert_text(a, 0, "MERGED ").unwrap();
+    View::adopt(&mut view, &workspace.ws);
+    view.set_presence_context(Some(context(&owner, scope, me, snapshot)), true);
+    draw(&mut view, &workspace, true);
+    let after = caret_of(&view, ada_key).expect("still projected");
+    assert!(
+        after.x > before.x,
+        "{after:?} should be right of {before:?}"
+    );
+}
+
+/// Hostile and awkward positions from another device: none may panic, and a
+/// position that no longer exists draws nothing.
+#[test]
+fn awkward_and_hostile_peer_positions_never_panic_and_deleted_rows_draw_nothing() {
+    let (mut workspace, mut view, scope, [a, b]) = shared();
+    let owner = window();
+    let me = presence_member(scope, 1, 10, None);
+    let end_of_a = "first shared row of words".len();
+    let long_bidi = format!(
+        "\u{202e}{}\u{2066}\u{0007}",
+        "W".repeat(790) // the signed-name cap is 800 bytes
+    );
+    let peers = vec![
+        // At the very end of a line.
+        (
+            1,
+            1,
+            presence_member(
+                scope,
+                2,
+                20,
+                Some((long_bidi.as_str(), Some("no-such-colour"))),
+            ),
+            presence_text(&workspace.ws, (a, end_of_a), (a, end_of_a)),
+        ),
+        // Reversed, across two rows.
+        (
+            2,
+            2,
+            presence_member(scope, 3, 30, Some(("Grace", Some("blue")))),
+            presence_text(&workspace.ws, (b, 4), (a, 3)),
+        ),
+        // The same position as the first, from the same Profile's other window.
+        (
+            3,
+            3,
+            presence_member(scope, 2, 21, Some(("Ada", None))),
+            presence_text(&workspace.ws, (a, end_of_a), (a, end_of_a)),
+        ),
+        // Blocks naming a node this document does not have, and duplicates.
+        (
+            4,
+            4,
+            presence_member(scope, 4, 40, None),
+            Arc::new(PresenceV1::Blocks {
+                nodes: vec![a.as_uuid(), a.as_uuid(), NodeId::new().as_uuid()],
+                focus: Some(NodeId::new().as_uuid()),
+            }),
+        ),
+    ];
+    let snapshot = presence_snapshot(scope, peers);
+    let keys: Vec<_> = (0..4).map(|i| key(&snapshot, i)).collect();
+    view.set_presence_context(
+        Some(context(&owner, scope, me.clone(), snapshot.clone())),
+        true,
+    );
+    draw(&mut view, &workspace, true);
+    let grace = snapshot
+        .peers()
+        .iter()
+        .position(|peer| peer.metadata().actor.profile.as_uuid().as_u128() == 3)
+        .unwrap();
+    let grace = geometry(&view, keys[grace]).expect("Grace");
+    assert!(grace.selection.len() >= 2, "a reversed range over two rows");
+    assert!(grace.caret.is_some());
+
+    // The rows the peers point into are deleted by a merged edit.
+    workspace.ws.delete(a).unwrap();
+    View::adopt(&mut view, &workspace.ws);
+    view.set_presence_context(Some(context(&owner, scope, me, snapshot)), true);
+    draw(&mut view, &workspace, true);
+    for key in keys {
+        let geometry = geometry(&view, key).unwrap_or_default();
+        assert!(
+            geometry.caret.is_none() && geometry.selection.is_empty(),
+            "a position in a deleted row draws as if it existed: {geometry:?}"
+        );
+    }
+}
+
+/// A peer missing from the next snapshot loses its caret on that frame.
+#[test]
+fn a_departed_peer_loses_its_caret_on_the_next_frame() {
+    let (workspace, mut view, scope, [a, b]) = shared();
+    let owner = window();
+    let me = presence_member(scope, 1, 10, None);
+    let ada = presence_member(scope, 2, 20, Some(("Ada", None)));
+    let grace = presence_member(scope, 3, 30, Some(("Grace", None)));
+    let ada_at = presence_text(&workspace.ws, (a, 1), (a, 1));
+    let grace_at = presence_text(&workspace.ws, (b, 1), (b, 1));
+    let both = presence_snapshot(
+        scope,
+        vec![(1, 1, ada.clone(), ada_at.clone()), (2, 2, grace, grace_at)],
+    );
+    let grace_key = key(&both, 1);
+    view.set_presence_context(Some(context(&owner, scope, me.clone(), both)), true);
+    draw(&mut view, &workspace, true);
+    assert!(caret_of(&view, grace_key).is_some());
+    let alone = presence_snapshot(scope, vec![(1, 1, ada, ada_at)]);
+    view.set_presence_context(Some(context(&owner, scope, me, alone)), true);
+    draw(&mut view, &workspace, true);
+    assert_eq!(geometry(&view, grace_key), None);
+}
+
+/// An image above a remote caret is being resized: each pointer move lays the
+/// rows out again to the same preparation inputs, and the caret must follow
+/// its row all the same.
+#[test]
+fn a_remote_caret_moves_with_its_row_while_an_image_above_is_resized() {
+    use koru_editor::view_state::{Handle, ImageResize};
+    let scope = self::scope();
+    let document = DocumentId::from_uuid(scope.document);
+    let mut ws = WorkspaceDoc::create(WorkspaceId::from_uuid(scope.workspace), "t").unwrap();
+    ws.stamp_document_id(document).unwrap();
+    let root = ws
+        .insert(Parent::Root, Node::document("spec.md").unwrap())
+        .unwrap();
+    let above = ws
+        .insert(Parent::Node(root), Node::paragraph("above").unwrap())
+        .unwrap();
+    let image = ws
+        .insert(
+            Parent::Node(root),
+            Node::image(
+                koru_core::node::BlobHash("b3-picture".into()),
+                "image/png",
+                Some(200),
+                Some(100),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let below = ws
+        .insert(
+            Parent::Node(root),
+            Node::paragraph("below the picture").unwrap(),
+        )
+        .unwrap();
+    let _ = above;
+    let mut view = BuiltInDocument::open(&ws, root);
+    Editing::set_viewport(&mut view, 900.0, 560.0);
+    view.reflow();
+    let workspace = Workspace::holding_for_tests(ws, document);
+
+    let owner = window();
+    let me = presence_member(scope, 1, 10, None);
+    let ada = presence_member(scope, 2, 20, Some(("Ada", None)));
+    let snapshot = presence_snapshot(
+        scope,
+        vec![(
+            1,
+            1,
+            ada,
+            presence_text(&workspace.ws, (below, 3), (below, 3)),
+        )],
+    );
+    let ada_key = key(&snapshot, 0);
+    let feed = |view: &mut BuiltInDocument| {
+        view.set_presence_context(
+            Some(context(&owner, scope, me.clone(), snapshot.clone())),
+            true,
+        )
+    };
+    feed(&mut view);
+    draw(&mut view, &workspace, true);
+    let row_before = row_y(&view, below);
+    let caret_before = caret_of(&view, ada_key).expect("projected");
+
+    // The picture is selected and its bottom handle is being dragged down.
+    let index = view
+        .editor
+        .body
+        .rows
+        .iter()
+        .position(|row| row.id == image)
+        .expect("the image row");
+    view.editor.body.focus = index;
+    view.editor.view.image_resize = Some(ImageResize {
+        node: image,
+        handle: Handle::Bottom,
+        start: (200.0, 100.0),
+        anchor: (300.0, 300.0),
+        aspect: 2.0,
+        column_w: 800.0,
+    });
+    assert!(Editing::mouse_move(&mut view, 300.0, 420.0));
+    feed(&mut view);
+    draw(&mut view, &workspace, true);
+    let moved = row_y(&view, below) - row_before;
+    assert!(moved > 40.0, "the picture grew above the row: {moved}");
+    let caret_after = caret_of(&view, ada_key).expect("still projected");
+    assert_eq!(caret_after.y - caret_before.y, moved);
+}

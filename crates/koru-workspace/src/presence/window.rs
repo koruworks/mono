@@ -47,6 +47,11 @@ struct Focus {
 struct Room {
     ready: Option<Ready>,
     snapshot: Arc<DocumentSnapshot>,
+    /// Host-test fixture only: this window's own metadata for a room no
+    /// worker joined, so a host test can hand its tabs a context. It never
+    /// supplies a publication source, so nothing is ever published from it.
+    #[cfg(feature = "test-support")]
+    fixture_own: Option<Arc<super::SourceMeta>>,
 }
 /// What the last queued location was captured from. Generic over the source
 /// only so its decision can be tested without an authenticated allocation.
@@ -94,6 +99,68 @@ impl<S: PartialEq> CaptureKey<S> {
     }
 }
 
+/// Inputs that were refused a position, with the replica's acceptance stamp
+/// at the time. Equal inputs under an equal stamp are refused again without
+/// decoding a version or asking the replica. Generic over the source only so
+/// the decision can be tested without an authenticated allocation.
+struct Refusal<S = PublicationSource> {
+    source: S,
+    privacy: u64,
+    version: Vec<u8>,
+    selection: LocalSelection,
+    stamp: Option<u64>,
+}
+impl<S: PartialEq> Refusal<S> {
+    fn holds(
+        &self,
+        source: &S,
+        privacy: u64,
+        version: &[u8],
+        selection: &LocalSelection,
+        stamp: Option<u64>,
+    ) -> bool {
+        self.source == *source
+            && self.privacy == privacy
+            && self.version == version
+            && self.selection == *selection
+            && self.stamp == stamp
+    }
+}
+
+/// How often a window looks again at a worker told to stop that has not yet
+/// finished. The first look is soon, because a finishing worker's last wake
+/// can arrive before its thread is done; after that the looks back off and
+/// stop altogether, so a worker stuck in a system call cannot keep the
+/// window waking forever. Ordinary maintenance still polls it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StopRecheck {
+    since: std::time::Instant,
+    interval: std::time::Duration,
+    next: std::time::Instant,
+}
+impl StopRecheck {
+    const FIRST: std::time::Duration = std::time::Duration::from_millis(50);
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(2);
+    const GIVE_UP: std::time::Duration = std::time::Duration::from_secs(30);
+    fn start(now: std::time::Instant) -> Self {
+        Self {
+            since: now,
+            interval: Self::FIRST,
+            next: now + Self::FIRST,
+        }
+    }
+    /// The look that came due has happened; schedule the next, doubling.
+    fn advance(&mut self, now: std::time::Instant) {
+        if now >= self.next {
+            self.interval = (self.interval * 2).min(Self::LONGEST);
+            self.next = now + self.interval;
+        }
+    }
+    fn deadline(&self) -> Option<std::time::Instant> {
+        (self.next.saturating_duration_since(self.since) <= Self::GIVE_UP).then_some(self.next)
+    }
+}
+
 pub struct WindowPresence {
     window: PresenceId,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -104,10 +171,15 @@ pub struct WindowPresence {
     desired: HashSet<PresenceScope>,
     focus: Option<Focus>,
     captured: Option<CaptureKey>,
+    refused: Option<Refusal>,
     has_location: bool,
     deferred: HashMap<PresenceScope, worker::PendingRoom>,
     desired_dirty: bool,
     demand_reentered: HashSet<PresenceScope>,
+    /// The `Workspace::store_client_epoch` of the client the running worker
+    /// was started with; `None` while no worker of this owner runs.
+    client_epoch: Option<u64>,
+    stop_recheck: Option<StopRecheck>,
 }
 
 impl WindowPresence {
@@ -122,10 +194,13 @@ impl WindowPresence {
             desired: HashSet::new(),
             focus: None,
             captured: None,
+            refused: None,
             has_location: false,
             deferred: HashMap::new(),
             desired_dirty: false,
             demand_reentered: HashSet::new(),
+            client_epoch: None,
+            stop_recheck: None,
         }
     }
     pub fn attach(slot: &mut Option<Self>, window: PresenceId, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -137,13 +212,28 @@ impl WindowPresence {
         }
         if let Some(mut old) = slot.take() {
             old.retire();
-            let predecessor = old.worker.take();
             let mut next = Self::new(window, wake);
-            next.worker = predecessor;
+            next.inherit_stopping(&mut old);
             *slot = Some(next);
             return;
         }
         *slot = Some(Self::new(window, wake));
+    }
+    /// Take over a retired owner's stopping worker, so no new one starts
+    /// until it has finished.
+    fn inherit_stopping(&mut self, old: &mut Self) {
+        self.worker = old.worker.take();
+        self.stop_recheck = old.stop_recheck.take();
+    }
+    /// The window's Store client changed (another workspace or Profile in
+    /// the same window). Everything the old connection carried is retired
+    /// with its owner, and a new owner waits for the old worker to finish
+    /// before connecting with the new client.
+    fn replace_owner(&mut self) {
+        self.retire();
+        let mut next = Self::new(self.window, self.wake.clone());
+        next.inherit_stopping(self);
+        *self = next;
     }
     pub fn window(&self) -> PresenceId {
         self.window
@@ -158,18 +248,23 @@ impl WindowPresence {
         self.worker
             .as_ref()
             .filter(|worker| worker.stopping())
-            .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(50))
+            .and(self.stop_recheck)
+            .and_then(|recheck| recheck.deadline())
     }
     pub fn retire(&mut self) {
         self.closed.store(true, Ordering::Release);
         if let Some(worker) = &self.worker {
             worker.stop();
+            self.stop_recheck
+                .get_or_insert_with(|| StopRecheck::start(std::time::Instant::now()));
         }
+        self.client_epoch = None;
         self.rooms.clear();
         self.desired.clear();
         self.demand_reentered.clear();
         self.deferred.clear();
         self.captured = None;
+        self.refused = None;
         self.has_location = false;
     }
 
@@ -182,6 +277,12 @@ impl WindowPresence {
     ) -> Result<(), Refused> {
         if !self.witness().is_current() {
             return Err(Refused::UnknownSource);
+        }
+        if self
+            .client_epoch
+            .is_some_and(|epoch| epoch != workspace.store_client_epoch())
+        {
+            self.replace_owner();
         }
         let mut desired = HashSet::new();
         for scope in documents
@@ -203,6 +304,8 @@ impl WindowPresence {
                 self.rooms.entry(*scope).or_insert_with(|| Room {
                     ready: None,
                     snapshot: DocumentSnapshot::empty(*scope),
+                    #[cfg(feature = "test-support")]
+                    fixture_own: None,
                 });
             }
             self.desired = desired;
@@ -223,6 +326,10 @@ impl WindowPresence {
                 self.wake.clone(),
             )
             .ok();
+            self.client_epoch = self
+                .worker
+                .is_some()
+                .then(|| workspace.store_client_epoch());
             self.desired_dirty = true;
         }
         self.flush();
@@ -297,17 +404,30 @@ impl WindowPresence {
             Some(Reuse::Retired) => self.clear_location(),
             Some(Reuse::Changed) | None => {}
         }
-        // Raw editor byte indices describe its prepared body, not an arbitrary
-        // newer replica. Validate only when the captured input changes; equal
-        // cached frames never decode vectors or walk text again.
-        if !actual.matches_version(prepared_version) {
-            self.clear_location();
+        let stamp = workspace.presence_stamp(actual);
+        let privacy = self.privacy.load(Ordering::Acquire);
+        if self.refused.as_ref().is_some_and(|refusal| {
+            refusal.holds(&ready.source, privacy, prepared_version, &selection, stamp)
+        }) {
             return;
         }
-        let Some(location) =
-            workspace.capture_presence_location(actual, disposition, selection.clone())
-        else {
+        // Raw editor byte indices describe its prepared body, not an arbitrary
+        // newer replica. Validate only when the captured input changes; equal
+        // cached frames never decode vectors or walk text again, and neither
+        // do equal frames that were refused under the same acceptance stamp.
+        let location = actual
+            .matches_version(prepared_version)
+            .then(|| workspace.capture_presence_location(actual, disposition, selection.clone()))
+            .flatten();
+        let Some(location) = location else {
             self.clear_location();
+            self.refused = Some(Refusal {
+                source: ready.source,
+                privacy: self.privacy.load(Ordering::Acquire),
+                version: prepared_version.to_vec(),
+                selection,
+                stamp,
+            });
             return;
         };
         let has_location = matches!(
@@ -353,6 +473,7 @@ impl WindowPresence {
         };
         let privacy = previous + 1;
         self.captured = None;
+        self.refused = None;
         self.has_location = false;
         let sources: Vec<_> = self
             .rooms
@@ -393,6 +514,12 @@ impl WindowPresence {
             return false;
         };
         let stopped = worker.stopped();
+        if !stopped
+            && worker.stopping()
+            && let Some(recheck) = &mut self.stop_recheck
+        {
+            recheck.advance(std::time::Instant::now());
+        }
         let mut batch = worker.poll().unwrap_or_default();
         if stopped {
             batch.reset = true;
@@ -407,6 +534,7 @@ impl WindowPresence {
                 room.snapshot = DocumentSnapshot::empty(*scope);
             }
             self.captured = None;
+            self.refused = None;
             self.has_location = false;
             self.deferred.clear();
             changed = true;
@@ -431,6 +559,8 @@ impl WindowPresence {
         }
         if stopped {
             self.worker.take();
+            self.stop_recheck = None;
+            self.client_epoch = None;
             self.desired_dirty = true;
         }
         let privacy = self.privacy.load(Ordering::Acquire);
@@ -455,7 +585,29 @@ impl WindowPresence {
         Some(&self.rooms.get(&scope)?.ready.as_ref()?.metadata)
     }
     pub fn own_metadata_shared(&self, scope: PresenceScope) -> Option<Arc<super::SourceMeta>> {
-        Some(self.rooms.get(&scope)?.ready.as_ref()?.metadata.clone())
+        let room = self.rooms.get(&scope)?;
+        #[cfg(feature = "test-support")]
+        if room.ready.is_none() {
+            return room.fixture_own.clone();
+        }
+        Some(room.ready.as_ref()?.metadata.clone())
+    }
+    /// See `crate::testing::presence_room`.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn install_fixture_room(
+        &mut self,
+        scope: PresenceScope,
+        own: Arc<super::SourceMeta>,
+        snapshot: Arc<DocumentSnapshot>,
+    ) {
+        self.rooms.insert(
+            scope,
+            Room {
+                ready: None,
+                snapshot,
+                fixture_own: Some(own),
+            },
+        );
     }
 }
 impl Drop for WindowPresence {

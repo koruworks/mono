@@ -87,3 +87,61 @@ fn a_dropped_editor_retires_the_capture_as_well() {
         Reuse::Retired
     );
 }
+
+fn refusal(stamp: Option<u64>) -> Refusal<u8> {
+    Refusal {
+        source: 1,
+        privacy: 4,
+        version: vec![1, 2, 3],
+        selection: LocalSelection::Unavailable,
+        stamp,
+    }
+}
+
+#[test]
+fn a_refused_capture_is_not_retried_until_its_inputs_or_the_replica_change() {
+    let (mut session, _, _) = writer();
+    let stamp = Some(session.presence_stamp());
+    let refused = refusal(stamp);
+    let holds = |refused: &Refusal<u8>, stamp| {
+        refused.holds(&1, 4, &[1, 2, 3], &LocalSelection::Unavailable, stamp)
+    };
+    // Every later frame with the same inputs is refused without vector work.
+    assert!(holds(&refused, stamp));
+    assert!(!refused.holds(&1, 4, &[9], &LocalSelection::Unavailable, stamp));
+    assert!(!refused.holds(&2, 4, &[1, 2, 3], &LocalSelection::Unavailable, stamp));
+    // A writer's hold changes what the replica answers: try again.
+    session.observe_denied();
+    assert!(!holds(&refused, Some(session.presence_stamp())));
+    // A document no session owns stays refused under the same inputs.
+    assert!(refusal(None).holds(&1, 4, &[1, 2, 3], &LocalSelection::Unavailable, None));
+}
+
+#[test]
+fn a_stopping_worker_is_rechecked_less_and_less_often_and_then_not_at_all() {
+    let start = std::time::Instant::now();
+    let mut recheck = StopRecheck::start(start);
+    assert_eq!(recheck.deadline(), Some(start + StopRecheck::FIRST));
+    // Advancing before the look is due changes nothing.
+    recheck.advance(start);
+    assert_eq!(recheck.next, start + StopRecheck::FIRST);
+    let mut now = start;
+    let mut intervals = Vec::new();
+    while let Some(next) = recheck.deadline() {
+        now = next;
+        recheck.advance(now);
+        intervals.push(recheck.interval);
+        assert!(intervals.len() < 100, "rechecks never stopped");
+    }
+    assert!(
+        intervals.windows(2).all(|pair| pair[0] <= pair[1]),
+        "{intervals:?}"
+    );
+    assert_eq!(*intervals.last().unwrap(), StopRecheck::LONGEST);
+    assert!(now.duration_since(start) <= StopRecheck::GIVE_UP + StopRecheck::LONGEST);
+    assert!(
+        intervals.len() < 30,
+        "{} wakes for one stuck worker",
+        intervals.len()
+    );
+}

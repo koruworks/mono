@@ -4,8 +4,7 @@
 //! The app's sealed received-snapshot adapter supplies these presentation
 //! values; this layer admits no source and grants no transport authority.
 use super::*;
-use crate::{ViewState, layout_readiness::Inputs};
-use std::collections::HashMap;
+use crate::ViewState;
 
 #[cfg(test)]
 mod tests;
@@ -24,11 +23,20 @@ struct Peer {
     dirty: bool,
 }
 
+/// What the cached geometry was projected against: the rows' positions (see
+/// `ViewState::positioned`), the scroll offset and the viewport.
+#[derive(Clone, Copy, PartialEq)]
+struct Placed {
+    positioned: u64,
+    scroll: f32,
+    viewport: (f32, f32),
+}
+
 #[derive(Default)]
 pub struct Layer {
     scope: Option<DocumentScope>,
     peers: Vec<Peer>,
-    prepared: Option<Inputs>,
+    placed: Option<Placed>,
     version: Option<Vec<u8>>,
     changed: bool,
     /// How many times projected geometry was recomputed. Frame tests read it
@@ -36,35 +44,11 @@ pub struct Layer {
     refreshes: u64,
 }
 impl Layer {
-    /// Complete presentation replacement, never a merge with a stale caret.
-    /// The finite carrier cap also bounds source-agnostic renderer inputs.
-    pub fn replace(&mut self, scope: DocumentScope, peers: Vec<PeerPresentation>) -> bool {
-        if peers.len() > koru_workspace::presence::MAX_SESSIONS_PER_DOCUMENT {
-            self.clear();
-            return false;
-        }
-        let mut previous: HashMap<_, _> = std::mem::take(&mut self.peers)
-            .into_iter()
-            .map(|peer| (peer.value.key, peer.caret))
-            .collect();
-        self.peers = peers
-            .into_iter()
-            .map(|value| {
-                let caret = previous.remove(&value.key).unwrap_or_default();
-                Peer {
-                    value,
-                    geometry: Geometry::default(),
-                    caret,
-                    dirty: true,
-                }
-            })
-            .collect();
-        self.scope = Some(scope);
-        self.changed = true;
-        true
-    }
-    pub fn retain(&mut self, scope: DocumentScope, keys: &[[u8; 32]]) -> bool {
-        if keys.len() > koru_workspace::presence::MAX_SESSIONS_PER_DOCUMENT {
+    /// Keep only `keys` (the peers present now) in `scope`. `cap` is the
+    /// host's bound on peers per document: above it the layer clears itself
+    /// and answers `false`, so a flood can never grow renderer state.
+    pub fn retain(&mut self, scope: DocumentScope, keys: &[[u8; 32]], cap: usize) -> bool {
+        if keys.len() > cap {
             self.clear();
             return false;
         }
@@ -77,7 +61,7 @@ impl Layer {
         self.peers.retain(|peer| keys.contains(&peer.value.key));
         true
     }
-    pub fn set_peer(&mut self, value: PeerPresentation) -> bool {
+    pub fn set_peer(&mut self, value: PeerPresentation, cap: usize) -> bool {
         if let Some(peer) = self
             .peers
             .iter_mut()
@@ -86,7 +70,7 @@ impl Layer {
             peer.value = value;
             peer.dirty = true;
         } else {
-            if self.peers.len() == koru_workspace::presence::MAX_SESSIONS_PER_DOCUMENT {
+            if self.peers.len() >= cap {
                 return false;
             }
             self.peers.push(Peer {
@@ -123,7 +107,7 @@ impl Layer {
     pub fn clear(&mut self) {
         self.scope = None;
         self.peers.clear();
-        self.prepared = None;
+        self.placed = None;
         self.version = None;
         self.changed = false;
     }
@@ -148,14 +132,22 @@ impl Layer {
         if doc.id() != Some(scope.workspace) || doc.own_document_id() != Some(scope.document) {
             return;
         }
-        let Some(prepared) = &view.prepared_layout else {
+        // An unprepared band (a clamped scroll, an exhausted shaping pass)
+        // paints nothing rather than geometry from rows still moving.
+        if view.prepared_layout.is_none() {
             return;
+        }
+        let placed = Placed {
+            positioned: view.positioned,
+            scroll: view.scroll,
+            viewport: view.viewport,
         };
         let all = self.changed
-            || self.prepared.as_ref() != Some(prepared)
+            || self.placed != Some(placed)
             || self.version.as_ref() != body.synced_version.as_ref();
         if all || self.peers.iter().any(|peer| peer.dirty) {
             self.refresh(scope, doc, body, view, all);
+            self.placed = Some(placed);
         }
         let clip = view.content_clip();
         let viewport = Rect::new(clip.x - view.content_x, clip.y, clip.w, clip.h);
@@ -221,7 +213,6 @@ impl Layer {
                 .unwrap_or_default();
             peer.dirty = false;
         }
-        self.prepared = view.prepared_layout.clone();
         self.version = body.synced_version.clone();
         self.changed = false;
     }

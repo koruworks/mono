@@ -191,6 +191,7 @@ impl MainView {
             })
             .collect();
         self.refresh_presence(workspace);
+        let mut presence_fed = Vec::new();
         if self.profile_wait_visible() {
             self.draw_profile_wait(scene, root);
         } else {
@@ -217,10 +218,14 @@ impl MainView {
 
                 let presence_context = self.presence_context(workspace, &path);
                 let header = self.presence_headers.contains(&path);
-                if let Some(group) = self.panes.group_mut(&path)
-                    && let TabView::Leaf(leaf) = &mut group.active_mut().view
-                {
-                    leaf.set_presence_context(presence_context, header);
+                if let Some(group) = self.panes.group_mut(&path) {
+                    let tab = group.active_mut();
+                    if let TabView::Leaf(leaf) = &mut tab.view {
+                        if presence_context.is_some() {
+                            presence_fed.push(tab.id);
+                        }
+                        leaf.set_presence_context(presence_context, header);
+                    }
                 }
 
                 // A top-row lane is in the title bar — outside the content clip —
@@ -307,6 +312,7 @@ impl MainView {
                 }
             }
         }
+        self.withdraw_stale_presence(presence_fed);
         self.capture_focused_presence(workspace);
         // Active split preview: drawn over the target pane inside the content clip.
         if let Some(intent) = self.split_intent.as_ref() {

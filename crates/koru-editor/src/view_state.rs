@@ -745,6 +745,14 @@ pub struct ViewState {
     /// because a counter the shipping build does not have is a counter that
     /// stops being true.
     pub reflows: u64,
+    /// How many times rows were given positions: every [`reflows`] and every
+    /// single-row shaping that re-positions the rows after it. A painter that
+    /// caches geometry over rows (remote presence) keys on this; the
+    /// preparation stamp is not enough, because several paths clear it and
+    /// lay out back to identical inputs with rows moved.
+    ///
+    /// [`reflows`]: Self::reflows
+    pub positioned: u64,
     pub(crate) prepared_layout: Option<crate::layout_readiness::Inputs>,
     pub(crate) calendar_context: Option<(chrono::NaiveDate, koru_core::time::TimeZoneName)>,
     pub hover: Option<Hover>,
@@ -1235,6 +1243,7 @@ impl Default for ViewState {
             scroll_anim: None,
             content_h: 0.0,
             reflows: 0,
+            positioned: 0,
             prepared_layout: None,
             calendar_context: None,
             hover: None,

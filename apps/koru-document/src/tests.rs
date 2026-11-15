@@ -3208,53 +3208,165 @@ fn a_frame_with_every_menu_and_the_bubble_draws_without_panicking() {
     );
 }
 
+// -------------------------------------------- the frame lays out what it draws
+
+/// Typing and a resize lay out in their own handlers, before any frame. A
+/// reflow count after them therefore says nothing about the draw path, which
+/// is why the test below checks the drawn layout itself.
 #[test]
-fn actual_document_draw_reuses_preparation_but_edits_and_resize_still_prepare() {
-    use koru_draw::ImageCache;
-    use koru_workspace::Workspace;
-    use vello::{Scene, kurbo::Affine};
+fn typing_and_a_resize_lay_out_in_their_handlers_before_any_frame() {
+    let (mut ws, mut view) = laid_out();
+    let before = view.editor.view.reflows;
+    assert!(view.key(&mut ws, &ch("x"), Some("x"), ModifiersState::empty()));
+    assert!(
+        view.editor.view.reflows > before,
+        "typing laid out, undrawn"
+    );
+    let edited = view.editor.view.reflows;
+    View::set_viewport(&mut view, 640.0, 420.0);
+    assert!(
+        view.editor.view.reflows > edited,
+        "resizing laid out, undrawn"
+    );
+}
+
+fn layout_snapshot(view: &BuiltInDocument) -> (Vec<(NodeId, f32, f32)>, f32, f32) {
+    (
+        view.editor
+            .body
+            .rows
+            .iter()
+            .map(|row| (row.id, row.y, row.height))
+            .collect(),
+        view.editor.view.content_h,
+        view.editor.view.scroll,
+    )
+}
+
+/// The oracle for dropping the unconditional reflow: after a draw, laying
+/// the document out again must change nothing. Anything it changes is a
+/// position the frame (and the selection bubble) used stale.
+fn assert_drawn_layout_is_current(
+    view: &mut BuiltInDocument,
+    workspace: &koru_workspace::Workspace,
+    what: &str,
+) {
+    View::draw(
+        view,
+        &mut vello::Scene::new(),
+        workspace,
+        &koru_draw::ImageCache::new(),
+        vello::kurbo::Affine::IDENTITY,
+        true,
+        (0.0, 0.0),
+    );
+    let drawn = layout_snapshot(view);
+    Editing::reflow(view);
+    assert_eq!(
+        layout_snapshot(view),
+        drawn,
+        "{what}: the drawn frame used stale layout"
+    );
+}
+
+/// The draw prepares instead of reflowing unconditionally. After each
+/// ordinary change, the frame that draws it must have used current layout:
+/// laying the document out again afterwards changes nothing.
+#[test]
+fn every_ordinary_change_is_laid_out_by_the_frame_that_draws_it() {
     let (ws, mut view) = laid_out();
-    let mut workspace = Workspace::new(ws);
-    let images = ImageCache::new();
-    let draw = |view: &mut BuiltInDocument, workspace: &Workspace, caret_on| {
-        let mut scene = Scene::new();
-        View::draw(
-            view,
-            &mut scene,
-            workspace,
-            &images,
-            Affine::IDENTITY,
-            caret_on,
-            (0.0, 0.0),
-        );
-    };
-    draw(&mut view, &workspace, true);
-    let prepared = view.editor.view.reflows;
-    for caret_on in [false, true, false] {
-        draw(&mut view, &workspace, caret_on);
-        assert_eq!(view.editor.view.reflows, prepared);
-    }
+    let mut workspace = koru_workspace::Workspace::new(ws);
+    assert_drawn_layout_is_current(&mut view, &workspace, "first frame");
+
     assert!(view.key(
         &mut workspace.ws,
         &ch("x"),
         Some("x"),
         ModifiersState::empty()
     ));
-    draw(&mut view, &workspace, true);
-    assert!(
-        view.editor.view.reflows > prepared,
-        "a real edit still prepares changed text"
+    assert_drawn_layout_is_current(&mut view, &workspace, "typing");
+    assert!(view.key(
+        &mut workspace.ws,
+        &named(NamedKey::Enter),
+        None,
+        ModifiersState::empty()
+    ));
+    assert_drawn_layout_is_current(&mut view, &workspace, "Enter");
+    for _ in 0..3 {
+        assert!(view.key(
+            &mut workspace.ws,
+            &ch("y"),
+            Some("y"),
+            ModifiersState::empty()
+        ));
+    }
+    assert_drawn_layout_is_current(&mut view, &workspace, "typing a line");
+    view.key(&mut workspace.ws, &ch("z"), Some("z"), koru_keys::PRIMARY);
+    assert_drawn_layout_is_current(&mut view, &workspace, "Undo");
+
+    // A peer's edit, merged.
+    let mut peer = a_peer(&workspace.ws);
+    let root = view.editor.body.root.expect("a root");
+    for i in 0..60 {
+        peer.insert(
+            koru_core::schema::Parent::Node(root),
+            koru_core::node::Node::paragraph(&format!(
+                "from a peer {i}, and long enough to wrap at a narrow width"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    receive(&mut workspace.ws, &peer);
+    View::adopt(&mut view, &workspace.ws);
+    assert_drawn_layout_is_current(&mut view, &workspace, "a merged peer edit");
+    View::scroll_by(
+        &mut view,
+        winit::event::MouseScrollDelta::LineDelta(0.0, -12.0),
     );
-    let edited = view.editor.view.reflows;
-    View::set_viewport(&mut view, 640.0, 420.0);
-    draw(&mut view, &workspace, true);
-    assert!(
-        view.editor.view.reflows > edited,
-        "resize still prepares the new band"
+    assert_drawn_layout_is_current(&mut view, &workspace, "a scroll");
+    View::scroll_by(
+        &mut view,
+        winit::event::MouseScrollDelta::LineDelta(0.0, -400.0),
     );
-    let resized = view.editor.view.reflows;
-    draw(&mut view, &workspace, false);
-    assert_eq!(view.editor.view.reflows, resized);
+    assert_drawn_layout_is_current(&mut view, &workspace, "a scroll to the end");
+
+    View::set_viewport(&mut view, 300.0, 560.0);
+    assert_drawn_layout_is_current(&mut view, &workspace, "a narrow pane");
+    View::set_viewport(&mut view, 300.0, 200.0);
+    assert_drawn_layout_is_current(&mut view, &workspace, "a short pane");
+    view.key(
+        &mut workspace.ws,
+        &named(NamedKey::F7),
+        None,
+        ModifiersState::empty(),
+    );
+    assert_drawn_layout_is_current(&mut view, &workspace, "view mode");
+    View::set_viewport(&mut view, 900.0, 560.0);
+    assert_drawn_layout_is_current(&mut view, &workspace, "wide again");
+    let first = view.editor.body.rows[1].id;
+    Editing::begin_image_placeholder(
+        &mut view,
+        &workspace.ws,
+        9,
+        koru_editor::pending_image::Place::After(first),
+        std::time::Instant::now(),
+    );
+    assert_drawn_layout_is_current(&mut view, &workspace, "an image loading");
+    Editing::end_image_placeholder(&mut view, 9);
+    assert_drawn_layout_is_current(&mut view, &workspace, "the image gone");
+    View::invalidate(&mut view);
+    assert_drawn_layout_is_current(&mut view, &workspace, "a theme change");
+
+    // A diagram's drawing landing replaces its placeholder's height without
+    // an edit: the frame after it must lay that out.
+    let (ws, mut view, node) = diagram_document();
+    let workspace = koru_workspace::Workspace::new(ws);
+    assert_drawn_layout_is_current(&mut view, &workspace, "a diagram placeholder");
+    let asked = view.take_diagram_requests();
+    let request = asked.first().expect("the diagram asked to be drawn");
+    assert!(view.diagram_result(node, request.text_hash, Ok(prepared_drawing(480.0, 900.0))));
+    assert_drawn_layout_is_current(&mut view, &workspace, "a diagram drawing landing");
 }
 
 /// The bubble waits for the drag that is making the selection to finish.

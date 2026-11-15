@@ -1124,14 +1124,27 @@ impl Body {
 
     /// Presence reads the canonical set with a bounded collector instead of
     /// scanning all projected rows to restore document order on every frame.
+    /// More than `limit` blocks is no position at all.
     pub(crate) fn presence_block_selection(
         &self,
-    ) -> Option<koru_workspace::presence::LocalSelection> {
+        limit: usize,
+    ) -> Option<crate::presence::EditorSelection> {
+        use crate::presence::EditorSelection;
         (!self.selected.is_empty()).then(|| {
-            koru_workspace::presence::LocalSelection::blocks(
-                self.selected.iter().copied(),
-                self.focused_id(),
-            )
+            let nodes: Vec<_> = self
+                .selected
+                .iter()
+                .copied()
+                .take(limit.saturating_add(1))
+                .collect();
+            if nodes.len() > limit {
+                EditorSelection::Unavailable
+            } else {
+                EditorSelection::Blocks {
+                    nodes,
+                    focus: self.focused_id(),
+                }
+            }
         })
     }
 

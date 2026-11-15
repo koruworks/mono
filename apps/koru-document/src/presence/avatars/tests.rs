@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::presence::tests::{context, scope, window};
-use koru_workspace::presence::PresenceV1;
+use koru_workspace::presence::{PresenceV1, WindowPresence};
 use koru_workspace::testing::{presence_member, presence_snapshot};
 use std::sync::Arc;
 
@@ -30,10 +30,13 @@ fn the_slot_is_bounded_and_sits_at_the_end_of_its_band() {
     );
     assert_eq!((slot.y, slot.h), (band.y, band.h), "the band's own row");
     // A band with less room keeps the remaining controls' minimum.
-    let tight = Rect::new(0.0, 0.0, 100.0 + tile() * 2.0, 32.0);
-    let slot = header_slot(tight, true, 100.0).expect("one tile fits");
-    assert_eq!(slot.w, tile() * 2.0);
+    let tight = Rect::new(0.0, 0.0, 100.0 + minimum(), 32.0);
+    let slot = header_slot(tight, true, 100.0).expect("one avatar and a count fit");
+    assert_eq!(slot.w, minimum());
     assert_eq!(slot.x, 100.0);
+    // One pixel less and the tabs keep the space.
+    let short = Rect::new(0.0, 0.0, 100.0 + minimum() - 1.0, 32.0);
+    assert_eq!(header_slot(short, true, 100.0), None);
 }
 
 #[test]
@@ -205,4 +208,80 @@ fn an_unchanged_snapshot_does_not_rebuild_the_strip() {
 
     strip.update(None);
     assert!(strip.people.is_empty());
+}
+
+// --------------------------------------------------- the count and the minimum
+
+fn crowd(people: u128) -> (WindowPresence, Context) {
+    let scope = scope();
+    let owner = window();
+    let me = presence_member(scope, 1, 10, Some(("Me", None)));
+    let peers = (2..=people)
+        .map(|profile| {
+            (
+                profile,
+                profile,
+                presence_member(scope, profile, profile * 10, Some(("Someone Else", None))),
+                Arc::new(PresenceV1::OnlineOnly),
+            )
+        })
+        .collect();
+    let context = context(&owner, scope, me, presence_snapshot(scope, peers));
+    (owner, context)
+}
+
+/// At the session cap the count has three digits. It is laid out at its
+/// measured width, inside the slot, and the reserve covers the widest one.
+#[test]
+fn a_three_digit_count_gets_its_measured_width_inside_the_slot() {
+    let mut engine = TextEngine::new();
+    let widest_count = engine.simple_layout("+128", theme::role::hint()).width();
+    assert!(
+        widest_count <= count_reserve(),
+        "{widest_count} > {}",
+        count_reserve()
+    );
+
+    let (_owner, context) = crowd(129);
+    let mut strip = AvatarStrip::default();
+    strip.update(Some(&context));
+    let bounds = Rect::new(10.0, 0.0, widest(), 32.0);
+    let (_, frame, shown) = strip.layout(&mut engine, bounds, Lang::En).unwrap();
+    assert!(shown >= 1);
+    let label = format!("+{}", 129 - shown);
+    let measured = engine.simple_layout(&label, theme::role::hint()).width();
+    let count = frame
+        .nodes
+        .iter()
+        .find(|node| node.name == "Text")
+        .expect("the count");
+    assert!(
+        count.rect.w + 0.01 >= measured,
+        "{label}: {} < {measured}",
+        count.rect.w
+    );
+    assert!(count.rect.x + count.rect.w <= bounds.x + bounds.w + 0.01);
+}
+
+/// The narrowest slot the lane reserves shows this window's own avatar and
+/// the count, never the count alone.
+#[test]
+fn the_narrowest_slot_shows_an_avatar_and_the_count() {
+    let narrowest =
+        header_slot(Rect::new(0.0, 0.0, minimum(), 32.0), true, 0.0).expect("the narrowest slot");
+    let mut engine = TextEngine::new();
+    for people in [2, 3, 129] {
+        let (_owner, context) = crowd(people);
+        let mut strip = AvatarStrip::default();
+        strip.update(Some(&context));
+        let (_, frame, shown) = strip.layout(&mut engine, narrowest, Lang::En).unwrap();
+        assert!(shown >= 1, "{people} people: no avatar");
+        for node in &frame.nodes {
+            assert!(
+                node.rect.x + node.rect.w <= narrowest.x + narrowest.w + 0.01,
+                "{people} people: {} escapes the slot",
+                node.name
+            );
+        }
+    }
 }

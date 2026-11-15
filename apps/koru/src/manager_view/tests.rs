@@ -366,3 +366,26 @@ fn every_view_method_the_container_implements_is_forwarded() {
 }
 
 mod accessibility;
+
+/// A popped-out window whose document is replaced (a workspace or Profile
+/// switch reseats every view) is still that window: the new view draws the
+/// window's own chrome. Attaching it to the window's host, which gives it a
+/// presence controller, needs a real window and is not exercised here.
+#[test]
+fn a_reseated_pop_out_still_owns_its_window() {
+    let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
+    let doc = koru_workspace::document(&mut ws, "spec.md").unwrap();
+    let mut pane = DocumentPane::open(&ws, doc, PopoutClose::default());
+    let chrome = pane.doc.editor.view.chrome_h;
+    assert!(chrome > 0.0, "a pop-out draws a title bar");
+    assert!(!pane.doc.editor.body.title_row);
+
+    let mut other = WorkspaceDoc::create(WorkspaceId::new(), "other").unwrap();
+    koru_workspace::document(&mut other, "another.md").unwrap();
+    View::reseat(&mut pane, &other);
+    assert_eq!(pane.doc.editor.view.chrome_h, chrome, "still a title bar");
+    assert!(
+        !pane.doc.editor.body.title_row,
+        "the name is in the title bar"
+    );
+}
