@@ -888,17 +888,20 @@ async fn unknown_kinds_and_shapes_are_refused_as_before() {
     assert_eq!(Kind::parse(13).unwrap(), Kind::CollaboratorCredit);
     assert_eq!(Kind::parse(14).unwrap(), Kind::CollaboratorEnded);
     assert_eq!(Kind::parse(15).unwrap(), Kind::CollaboratorKnown);
-    // 16 and 17 are the signer family's; 18 is the first kind nobody knows.
+    // 16 and 17 are the signer family's; 18 and 19 ask the Agent for this
+    // device's collaborator address; 20 is the first kind nobody knows.
     assert_eq!(Kind::parse(16).unwrap(), Kind::SignerRequest);
     assert_eq!(Kind::parse(17).unwrap(), Kind::SignerReply);
-    assert!(Kind::parse(18).is_err());
+    assert_eq!(Kind::parse(18).unwrap(), Kind::CollaboratorAddressRequest);
+    assert_eq!(Kind::parse(19).unwrap(), Kind::CollaboratorAddressReply);
+    assert!(Kind::parse(20).is_err());
 
     let (mut raw, gateway_stream) = tokio::io::duplex(DATA_CHUNK * 2);
     let gateway = Link::attach(gateway_stream, Side::Gateway, None).unwrap();
     let mut header = [0u8; HEADER_LEN];
     header[..4].copy_from_slice(&MAGIC);
     header[4] = WIRE_VERSION;
-    header[5] = 18;
+    header[5] = 20;
     raw.write_all(&header).await.unwrap();
     eventually(|| gateway.is_closed()).await;
 
