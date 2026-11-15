@@ -1050,7 +1050,23 @@ async fn join_two_native_stores_preserve_history_ids_times_and_trashed_resources
     join_two_native_stores_with_history(true).await;
 }
 
+/// Review W9, item 3, over the real transport: A's database holds history rows
+/// no honest Store writes (planted before it shares) and that A's own sender
+/// still sends, because each row is well formed on its own: a version whose
+/// capture time is no naming marker's recorded time (one at i64::MIN under a
+/// 1 MiB label, one carrying another document's content at i64::MAX). B must
+/// refuse the bootstrap before anything becomes visible.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable native gate: a hostile sender's history is refused"]
+async fn join_from_a_sender_holding_history_no_store_writes_is_refused_before_publication() {
+    join_two_native_stores_with_history_mode(true, true).await;
+}
+
 async fn join_two_native_stores_with_history(include_history: bool) {
+    join_two_native_stores_with_history_mode(include_history, false).await;
+}
+
+async fn join_two_native_stores_with_history_mode(include_history: bool, hostile: bool) {
     use koru_store_wire::{
         AcceptWorkspaceJoin, PreviewWorkspaceJoin, WorkspaceJoinPreview, WorkspaceJoinState,
     };
@@ -1151,6 +1167,57 @@ async fn join_two_native_stores_with_history(include_history: bool) {
             )
             .unwrap()
             .0;
+        if hostile {
+            // Rows planted straight into A's database. Clocks are Loro's own
+            // bytes and each marker's pinned flag matches its reason, so A's
+            // own sender sends them; only the capture-time rule is broken.
+            let live_snapshot = store.local_client().snapshot(af.workspace, live).unwrap();
+            let forged = koru_core::schema::WorkspaceDoc::from_snapshot(&empty).unwrap();
+            forged.doc().set_peer_id(424242).unwrap();
+            let mut forged = forged;
+            forged
+                .insert(
+                    koru_core::schema::Parent::Root,
+                    koru_core::node::Node::paragraph("FORGED: nobody ever wrote this").unwrap(),
+                )
+                .unwrap();
+            forged.doc().commit();
+            let other = loro::LoroDoc::new();
+            other.import(&live_snapshot).unwrap();
+            let rows = [
+                // (snapshot, vv, frontiers, captured_at, reason, pinned,
+                //  recorded_at, label)
+                (
+                    forged.doc().export(loro::ExportMode::Snapshot).unwrap(),
+                    forged.doc().oplog_vv().encode(),
+                    forged.doc().oplog_frontiers().encode(),
+                    i64::MIN,
+                    "manual",
+                    1i64,
+                    4_102_444_800_000i64,
+                    Some("L".repeat(1 << 20)),
+                ),
+                (
+                    live_snapshot,
+                    other.oplog_vv().encode(),
+                    other.oplog_frontiers().encode(),
+                    i64::MAX,
+                    "automatic_idle",
+                    0,
+                    0,
+                    None,
+                ),
+            ];
+            let connection = rusqlite::Connection::open(
+                SqliteBackend::new(root_a.path()).workspace_db(af.workspace),
+            )
+            .unwrap();
+            for row in &rows {
+                let version = koru_store_core::ids::DocumentVersionId::new();
+                connection.execute("INSERT INTO document_versions(id,document_id,snapshot,version_vector,frontiers,checksum,captured_at) VALUES(?1,?2,?3,?4,?5,?6,?7)", rusqlite::params![version.to_storage(), document.to_storage(), row.0, row.1, row.2, koru_store_core::lifecycle::checksum(&row.0), row.3]).unwrap();
+                connection.execute("INSERT INTO document_history(id,document_id,version_id,reason,recorded_at,label,pinned) VALUES(?1,?2,?3,?4,?5,?6,?7)", rusqlite::params![koru_store_core::ids::HistoryEntryId::new().to_storage(), document.to_storage(), version.to_storage(), row.4, row.6, row.7, row.5]).unwrap();
+            }
+        }
         Some((document, first, second, version, live))
     } else {
         None
@@ -1238,12 +1305,47 @@ async fn join_two_native_stores_with_history(include_history: bool) {
                     tokio::time::sleep(Duration::from_millis(10)).await
                 }
                 WorkspaceJoinState::Complete { .. } => break status,
+                _ if hostile => break status,
                 other => panic!("Join stopped before publication: {other:?}"),
             }
         }
     })
     .await
     .unwrap();
+    if hostile {
+        eprintln!("hostile history: Join ended in {:?}", status.state);
+        match &status.state {
+            WorkspaceJoinState::RetryLocal {
+                step: koru_store_wire::WorkspaceJoinStep::Admission,
+                ..
+            } => panic!(
+                "the known transient admission failure, not this slice's refusal: rerun ({:?})",
+                status.state
+            ),
+            WorkspaceJoinState::Complete { .. } => {
+                panic!("a bootstrap with history no Store writes was published")
+            }
+            _ => {}
+        }
+        // Nothing became visible on B: no catalog workspace, no published
+        // directory. (The private stage keeps what it received, by design.)
+        assert!(
+            bf.state
+                .store
+                .lock()
+                .unwrap()
+                .workspaces()
+                .unwrap()
+                .iter()
+                .all(|workspace| workspace.id != af.workspace)
+        );
+        assert!(
+            !SqliteBackend::new(root_b.path())
+                .workspace_dir(af.workspace)
+                .exists()
+        );
+        return;
+    }
     assert!(
         matches!(status.state, WorkspaceJoinState::Complete { workspace } if workspace == af.workspace)
     );
@@ -1385,7 +1487,10 @@ async fn join_two_native_stores_with_history(include_history: bool) {
         let connection = rusqlite::Connection::open(backend.workspace_db(af.workspace)).unwrap();
         let extra_marker = koru_store_core::ids::HistoryEntryId::new();
         connection.execute("INSERT INTO document_history(id,document_id,version_id,reason,recorded_at,pinned) VALUES(?1,?2,?3,'manual',99999,1)", rusqlite::params![extra_marker.to_storage(),document.to_storage(),version.id.to_storage()]).unwrap();
-        assert_eq!(seal().err().unwrap().code(), Code::CorruptState);
+        assert_eq!(
+            seal().err().unwrap().message(),
+            "installed markers differ from the index"
+        );
         connection
             .execute(
                 "DELETE FROM document_history WHERE id=?1",
@@ -1404,7 +1509,10 @@ async fn join_two_native_stores_with_history(include_history: bool) {
         let snapshot = extra.export(loro::ExportMode::Snapshot).unwrap();
         let unindexed = koru_store_core::ids::DocumentVersionId::new();
         connection.execute("INSERT INTO document_versions(id,document_id,snapshot,version_vector,frontiers,checksum,captured_at) VALUES(?1,?2,?3,?4,?5,?6,99999)", rusqlite::params![unindexed.to_storage(),document.to_storage(),snapshot,extra.oplog_vv().encode(),extra.oplog_frontiers().encode(),koru_store_core::lifecycle::checksum(&snapshot)]).unwrap();
-        assert_eq!(seal().err().unwrap().code(), Code::CorruptState);
+        assert_eq!(
+            seal().err().unwrap().message(),
+            "installed saved versions differ from the index"
+        );
         connection
             .execute(
                 "DELETE FROM document_versions WHERE id=?1",
@@ -1413,8 +1521,9 @@ async fn join_two_native_stores_with_history(include_history: bool) {
             .unwrap();
         seal().unwrap();
 
-        // A version the index DOES list but no marker names. The SQL set check
-        // alone would accept it; the seal must still refuse it as extra.
+        // A version the index DOES list but no marker names: the index and the
+        // database agree on it, so only the "every version is named" rule can
+        // refuse it.
         use koru_store_core::bootstrap::{Entry, Identity, VerifiedIndex};
         let empty = loro::LoroDoc::new();
         let empty_snapshot = empty.export(loro::ExportMode::Snapshot).unwrap();
@@ -1474,13 +1583,17 @@ async fn join_two_native_stores_with_history(include_history: bool) {
                 &objects,
             )
         };
-        // The repository's set check refuses first (CorruptState); the core
-        // seal's own reference rule would refuse it too (InvalidRequest).
-        assert_eq!(seal_at(&listed).err().unwrap().code(), Code::CorruptState);
-        // Control: once a marker names that version, the same version is
-        // accepted, so the refusal above was the reference rule and nothing else.
+        // The repository's set check runs first in the seal and refuses it for
+        // exactly that reason. (The core seal's own copy of the rule,
+        // check_version_references, is asserted in the core history tests.)
+        let refused = seal_at(&listed).err().unwrap();
+        assert_eq!(refused.code(), Code::CorruptState);
+        assert_eq!(refused.message(), "a saved version no marker names");
+        // Control: add one marker naming that version, as a row and as the
+        // index entry B's own capture derives for it (an exact index must list
+        // every installed marker). Nothing else changes, and the seal passes.
         let named = koru_store_core::ids::HistoryEntryId::new();
-        connection.execute("INSERT INTO document_history(id,document_id,version_id,reason,recorded_at,pinned) VALUES(?1,?2,?3,'manual',99998,0)", rusqlite::params![named.to_storage(),document.to_storage(),unreferenced.to_storage()]).unwrap();
+        connection.execute("INSERT INTO document_history(id,document_id,version_id,reason,recorded_at,pinned) VALUES(?1,?2,?3,'manual',99998,1)", rusqlite::params![named.to_storage(),document.to_storage(),unreferenced.to_storage()]).unwrap();
         let named_entry = repo
             .capture_bootstrap_cut(
                 &af.receipt(),

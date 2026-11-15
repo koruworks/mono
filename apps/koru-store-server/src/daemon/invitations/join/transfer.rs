@@ -381,7 +381,16 @@ pub(super) async fn run(
                 &write_receipt,
                 authority.as_ref(),
                 &crate::daemon::shared_blobs::KoruReferences,
-            )?;
+            )
+            .inspect_err(|_error| {
+                #[cfg(test)]
+                eprintln!("Join bootstrap: resource refused: {_error}");
+            })?;
+            // The Store's global mutex is held across this job check AND the
+            // whole `install_resource` transaction below, for every resource.
+            // Saved history multiplies those: each version and each marker is
+            // its own resource, so a large history holds the Store lock once
+            // per row while the joiner's own app waits on the same Store.
             let store = write_state.store.lock().map_err(|_| refused())?;
             if store
                 .adoption_job(write_job.intent.expected_profile, write_job.intent.id)?
@@ -419,15 +428,22 @@ pub(super) async fn run(
                     .map_err(|_| refused())?
                     .adoption_objects(&seal_job)?,
             );
-            seal_stage.lock().map_err(|_| refused())?.seal_bootstrap(
-                &seal_job,
-                &seal_index,
-                &seal_receipt,
-                authority.as_ref(),
-                &crate::daemon::shared_blobs::KoruReferences,
-                &objects,
-                &mut || seal_check(),
-            )
+            seal_stage
+                .lock()
+                .map_err(|_| refused())?
+                .seal_bootstrap(
+                    &seal_job,
+                    &seal_index,
+                    &seal_receipt,
+                    authority.as_ref(),
+                    &crate::daemon::shared_blobs::KoruReferences,
+                    &objects,
+                    &mut || seal_check(),
+                )
+                .inspect_err(|_error| {
+                    #[cfg(test)]
+                    eprintln!("Join bootstrap: seal refused: {_error}");
+                })
         })
         .await
         .map_err(|_| refused())??,
