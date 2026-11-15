@@ -18,6 +18,59 @@ pub struct CapturedCut {
     seal: FactId,
 }
 impl CapturedCut {
+    /// Reproduce an immutable indexed history row; a missing retained version
+    /// refuses rather than substituting a newer document or capture time.
+    pub fn history<R: WorkspaceRepo>(
+        &self,
+        repo: &R,
+        ordinal: u64,
+    ) -> Result<(ResourceHeader, Vec<u8>)> {
+        let entry = self
+            .index
+            .index()
+            .entries
+            .get(usize::try_from(ordinal).map_err(|_| invalid())?)
+            .ok_or_else(invalid)?;
+        let bytes = match entry.identity {
+            Identity::HistoryVersion { document, version } => {
+                let row = repo
+                    .document_version(version)?
+                    .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
+                if row.document != document || row.id != version {
+                    return Err(invalid());
+                }
+                let bytes = super::history::encode_history_version(&row)?;
+                let vv = loro::VersionVector::decode(&row.version_vector).map_err(|_| invalid())?;
+                if semantic_position(&SemanticVersion::of(&vv))? != entry.position {
+                    return Err(invalid());
+                }
+                bytes
+            }
+            Identity::HistoryMarker {
+                document,
+                entry: id,
+            } => {
+                let row = repo
+                    .history_entry(id)?
+                    .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
+                if row.document != document || row.id != id {
+                    return Err(invalid());
+                }
+                let bytes = marker_bytes(&row)?;
+                super::history::verify_history_marker(&bytes, entry)?;
+                bytes
+            }
+            _ => return Err(invalid()),
+        };
+        let header = ResourceHeader {
+            cut: self.index.digest(),
+            ordinal,
+            length: bytes.len().try_into().map_err(|_| invalid())?,
+            digest: Digest(*blake3::hash(&bytes).as_bytes()),
+        };
+        header.check(&self.index)?;
+        Ok((header, bytes))
+    }
     pub fn reads(&self, start: usize, length: usize) -> Result<Vec<ReadResource>> {
         let end = start.checked_add(length).ok_or_else(invalid)?;
         let entries = self
@@ -209,13 +262,13 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
             .map_err(|_| Error::bare(Code::CorruptState))?;
         match descriptor.kind {
             ResourceKind::Manifest => {
-                verify_manifest_snapshot(&snapshot, &entry, receipt)?;
+                verify_own_manifest_snapshot(&snapshot, &entry, receipt)?;
             }
             ResourceKind::Governance => {
-                verify_governance_snapshot(&snapshot, &entry, receipt, authority)?;
+                verify_own_governance_snapshot(&snapshot, &entry, receipt, authority)?;
             }
             ResourceKind::Content => {
-                for hash in verify_content_snapshot(&snapshot, &entry, extractor)? {
+                for hash in verify_own_content_snapshot(&snapshot, &entry, extractor)? {
                     if !grants.get(&id).is_some_and(|set| set.contains(&hash)) {
                         return Err(Error::bare(Code::Forbidden));
                     }
@@ -228,6 +281,14 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
                         .entry(parsed.as_str().to_owned())
                         .or_insert_with(|| descriptor.clone());
                 }
+                // `history_entries` starts below the cursor (i64::MAX, all-ones
+                // id), so a marker with exactly that time and id is never listed
+                // and never sent from here. No honest Store mints one (ids are
+                // random v4), but the receiver still installs one a hostile
+                // sender indexes, and B's own listing then hides it. The fix
+                // belongs in that starting cursor (make it inclusive of the
+                // largest key), not in a bootstrap rule: neither recorded_at nor
+                // the id has a local validity rule a bootstrap could enforce.
                 let mut before = None;
                 loop {
                     let markers = repo.history_entries(id, before, 128)?;
@@ -247,16 +308,19 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
                         {
                             return Err(invalid());
                         }
-                        let historic = loro::LoroDoc::new();
-                        let imported = historic
-                            .import(&version.snapshot)
-                            .map_err(|_| Error::bare(Code::CorruptState))?;
+                        // This Store's own rows, but one may come from an earlier
+                        // bundle import, whose snapshots were only probe-imported.
+                        // The own-bytes gate decodes the whole state inside its
+                        // guard, so a malformed row refuses this capture cleanly
+                        // (and leaks at most a bounded document) instead of
+                        // panicking the sharer's process on a later read. It is
+                        // not rebuilt: this document is only read here, never
+                        // made live, and a rebuild per saved version would cost
+                        // O(history) before the index is even sent.
+                        let historic = super::snapshot::read_own(&version.snapshot)?;
                         let vv = loro::VersionVector::decode(&version.version_vector)
                             .map_err(|_| invalid())?;
-                        if imported.pending.is_some()
-                            || historic.is_shallow()
-                            || historic.oplog_vv() != vv
-                        {
+                        if !super::snapshot::same_entries(&historic.oplog_vv(), &vv) {
                             return Err(Error::bare(Code::VersionUnavailable));
                         }
                         // Historical-only references do not authorize exporting

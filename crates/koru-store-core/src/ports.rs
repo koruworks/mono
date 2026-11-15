@@ -1274,6 +1274,12 @@ pub trait WorkspaceRepo {
     ) -> Result<crate::bootstrap::CapturedCut> {
         Err(crate::Error::bare(crate::Code::SharedWorkspaceUnsupported))
     }
+    /// Independent full-stage seal check: immutable versions and markers must
+    /// be exactly the indexed sets, including versions with no marker. This
+    /// is read-only and does not authorize importing or publishing a resource.
+    fn validate_bootstrap_history(&self, _index: &crate::bootstrap::VerifiedIndex) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::SharedWorkspaceUnsupported))
+    }
     /// Typed internal shared-content effect; all guards and both version CASes
     /// belong to this same transaction. No generic UpdateBatch bypass.
     fn commit_shared_content(&mut self, _commit: &crate::scoped_content::Commit) -> Result<u64> {

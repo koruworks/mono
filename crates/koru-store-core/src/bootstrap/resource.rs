@@ -13,6 +13,8 @@ pub struct PreparedResource {
     body: Body,
 }
 enum Body {
+    HistoryVersion(crate::ports::DocumentVersion),
+    HistoryMarker(crate::ports::HistoryEntry),
     Current {
         descriptor: ResourceDescriptor,
         snapshot: Vec<u8>,
@@ -27,6 +29,8 @@ enum Body {
     },
 }
 pub enum ResourceView<'a> {
+    HistoryVersion(&'a crate::ports::DocumentVersion),
+    HistoryMarker(&'a crate::ports::HistoryEntry),
     Current {
         descriptor: &'a ResourceDescriptor,
         snapshot: &'a [u8],
@@ -49,6 +53,8 @@ impl PreparedResource {
     }
     pub fn view(&self) -> ResourceView<'_> {
         match &self.body {
+            Body::HistoryVersion(version) => ResourceView::HistoryVersion(version),
+            Body::HistoryMarker(marker) => ResourceView::HistoryMarker(marker),
             Body::Current {
                 descriptor,
                 snapshot,
@@ -110,25 +116,36 @@ pub fn prepare_resource(
         .get(usize::try_from(header.ordinal).map_err(|_| invalid())?)
         .ok_or_else(invalid)?;
     let body = match entry.identity {
+        Identity::HistoryVersion { .. } => Body::HistoryVersion(
+            super::history::verify_history_version(&bytes, entry, extractor)?,
+        ),
+        Identity::HistoryMarker { .. } => Body::HistoryMarker(
+            super::history::verify_indexed_marker(&bytes, entry, index.index())?,
+        ),
         Identity::Current { .. } => {
             let descriptor = entry.descriptor.as_ref().ok_or_else(invalid)?.clone();
+            // The sender's bytes are rebuilt once, here; everything after this
+            // reads and installs only the rebuilt export, which becomes the
+            // joiner's live document.
+            let rebuilt = received_current(&bytes, entry, descriptor.kind)?;
             match descriptor.kind {
                 ResourceKind::Manifest => {
-                    verify_manifest_snapshot(&bytes, entry, receipt)?;
+                    verify_own_manifest_snapshot(&rebuilt.snapshot, entry, receipt)?;
                 }
                 ResourceKind::Governance => {
-                    verify_governance_snapshot(&bytes, entry, receipt, authority)?;
+                    verify_own_governance_snapshot(&rebuilt.snapshot, entry, receipt, authority)?;
                 }
                 ResourceKind::Content => {
-                    verify_content_snapshot(&bytes, entry, extractor)?;
+                    verify_own_content_snapshot(&rebuilt.snapshot, entry, extractor)?;
                 }
             }
-            let doc = current_snapshot(&bytes, entry, descriptor.kind)?;
+            let version = rebuilt.doc.oplog_vv().encode();
+            let frontiers = rebuilt.doc.oplog_frontiers().encode();
             Body::Current {
                 descriptor,
-                snapshot: bytes,
-                version: doc.oplog_vv().encode(),
-                frontiers: doc.oplog_frontiers().encode(),
+                snapshot: rebuilt.snapshot,
+                version,
+                frontiers,
             }
         }
         Identity::BlobAuthority => {

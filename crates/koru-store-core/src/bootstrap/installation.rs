@@ -53,6 +53,7 @@ pub fn verify_installation<R: WorkspaceRepo>(
         return Err(invalid());
     }
     repo.validate_attachment_seal(receipt, None)?;
+    repo.validate_bootstrap_history(index)?;
     let proof = InitialCut::decode(&repo.initial_attachment_cut(receipt)?)?;
     if !proof.matches(&receipt.genesis.body)? {
         return Err(invalid());
@@ -69,6 +70,8 @@ pub fn verify_installation<R: WorkspaceRepo>(
     let mut manifest_resources = None;
     let mut governance = None;
     let mut proof_seen = false;
+    let mut captured = BTreeMap::new();
+    let mut named: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for entry in &index.index().entries {
         match &entry.identity {
             Identity::Current { document } => {
@@ -89,7 +92,7 @@ pub fn verify_installation<R: WorkspaceRepo>(
                     .map_err(|_| invalid())?;
                 match descriptor.kind {
                     ResourceKind::Manifest => {
-                        let manifest = verify_manifest_snapshot(&bytes, entry, receipt)?;
+                        let manifest = verify_own_manifest_snapshot(&bytes, entry, receipt)?;
                         let mut ids =
                             BTreeSet::from([index.index().manifest, index.index().governance]);
                         for item in manifest.entries() {
@@ -122,7 +125,7 @@ pub fn verify_installation<R: WorkspaceRepo>(
                         )?);
                     }
                     ResourceKind::Content => {
-                        for hash in verify_content_snapshot(&bytes, entry, extractor)? {
+                        for hash in verify_own_content_snapshot(&bytes, entry, extractor)? {
                             if !grants
                                 .get(document)
                                 .is_some_and(|allowed| allowed.contains(&hash))
@@ -167,13 +170,53 @@ pub fn verify_installation<R: WorkspaceRepo>(
                     return Err(Error::bare(Code::CorruptState));
                 }
             }
-            // Never claim Complete while an eligible history resource has not
-            // passed its exact metadata/causal persistence implementation.
-            Identity::HistoryVersion { .. } | Identity::HistoryMarker { .. } => {
-                return Err(Error::bare(Code::SharedWorkspaceUnsupported));
+            Identity::HistoryVersion { document, version } => {
+                let row = repo
+                    .document_version(*version)?
+                    .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
+                if row.document != *document || row.id != *version {
+                    return Err(invalid());
+                }
+                // What this proves is limited: a version's index position is
+                // only its semantic version vector. After install, its snapshot,
+                // vector, frontier and checksum bytes can be swapped for any
+                // self-consistent alternative at the same semantic version (a
+                // different snapshot encoding, or other content under the same
+                // op ids) and this seal still passes. Binding the bytes would
+                // need the index to carry their digest: a format change.
+                // The stage holds the rebuilt export this Store wrote at receive, so
+                // the own-bytes gate (read_own) suffices; a rebuild per saved version
+                // here would spend the sharer's 25-second wait for the joiner's name.
+                super::history::validate_own_version(&row, entry, extractor)?;
+                captured.insert((row.document, row.id), row.captured_at);
+            }
+            Identity::HistoryMarker {
+                document,
+                entry: id,
+            } => {
+                let row = repo
+                    .history_entry(*id)?
+                    .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
+                if row.document != *document || row.id != *id {
+                    return Err(invalid());
+                }
+                super::history::verify_indexed_marker(
+                    &super::capture::marker_bytes(&row)?,
+                    entry,
+                    index.index(),
+                )?;
+                named
+                    .entry((row.document, row.version))
+                    .or_default()
+                    .insert(row.recorded_at);
             }
         }
     }
+    // Capture only sends versions its markers name: an indexed version no
+    // installed marker names is extra state, and one whose capture time no
+    // naming marker recorded is not a row any Store wrote. Checked here on the
+    // rows themselves, independently of the repository's own set check above.
+    super::history::check_version_references(index.index(), &captured, &named)?;
     if !proof_seen
         || manifest_resources.as_ref() != Some(&current)
         || expected_blobs != present_blobs

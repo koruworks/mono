@@ -681,9 +681,12 @@ pub(in crate::daemon::invitations) async fn execute(
                 Code::StorageFailed | Code::IdempotencyConflict | Code::WorkspaceExists => {
                     WorkspaceJoinProblem::StorageConflict
                 }
+                // CrdtRejected: the sharer's bootstrap data was refused
+                // (transfer.rs `refused_data`), not this device failing.
                 Code::SharedWorkspaceUnsupported
                 | Code::BlobNotFound
-                | Code::VersionUnavailable => WorkspaceJoinProblem::ResourceUnavailable,
+                | Code::VersionUnavailable
+                | Code::CrdtRejected => WorkspaceJoinProblem::ResourceUnavailable,
                 _ => WorkspaceJoinProblem::LocalUnavailable,
             };
             // An authenticated early refusal is only an explanation. Keep it

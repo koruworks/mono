@@ -575,6 +575,12 @@ impl WorkspaceRepo for SqliteWorkspace {
         tx.rollback().map_err(sql_failed)?;
         Ok(cut)
     }
+    fn validate_bootstrap_history(
+        &self,
+        index: &koru_store_core::bootstrap::VerifiedIndex,
+    ) -> Result<()> {
+        bootstrap::validate_history_set(&self.connection, index)
+    }
     fn commit_shared_content(
         &mut self,
         commit: &koru_store_core::scoped_content::Commit,
