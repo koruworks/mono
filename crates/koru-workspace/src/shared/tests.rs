@@ -966,7 +966,7 @@ impl OpenTab {
         let standing = self.window.standings.get_mut(&self.workspace).unwrap();
         assert!(
             standing.probe.is_none() && standing.next_probe.is_some_and(|at| at <= Instant::now()),
-            "the rejoin notice did not make the window ask the Store again"
+            "the window did not ask the Store again"
         );
         standing.next_probe = None;
         standing.last_probe = Some(Instant::now());
@@ -1209,4 +1209,52 @@ fn an_unanswered_question_after_a_rejoin_notice_leaves_the_open_document_as_it_w
         tab.sent_reaches("typed while the store was away"),
         "an unanswered question left the writer's room deferred"
     );
+}
+
+// ------------------------------- a refusal after a rejoin notice
+
+fn removed() -> Result<LocalPendingProbeReply, Error> {
+    Err(Error::new(Code::Forbidden, "membership removed")
+        .with_standing(Some("no_longer_a_member".into())))
+}
+
+/// **A refusal after a rejoin notice is still asked about**, and only once.
+/// The notice is not a stop, so it does not use up the room's one question:
+/// the Editor's next update is refused, the window asks the Store, and the
+/// standing follows the answer; the stopped room then asks nothing more.
+#[test]
+fn a_refusal_after_a_rejoin_notice_is_asked_about_once() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let editor = with_basis(standing(governance, genesis, true), workspace);
+    let mut tab = open_under(workspace, &editor);
+    tab.settle_writer();
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.answer_the_question(stated(editor));
+    assert_eq!(tab.window.shared().unwrap().state, SharedState::Writable);
+
+    tab.type_line("refused by the Store").unwrap();
+    let session = tab.window.doc_sessions.get_mut(&tab.id).unwrap();
+    let batch = session.publish(&tab.window.ws).unwrap().unwrap();
+    tab.link
+        .acks(batch, loro_protocol::UpdateStatusCode::PermissionDenied);
+    tab.window.tick();
+    assert!(tab.window.doc_sessions[&tab.id].stopped().is_some());
+
+    tab.answer_the_question(removed());
+    assert!(matches!(
+        tab.window.shared().unwrap().state,
+        SharedState::Refused { .. }
+    ));
+    assert!(!tab.window.may_edit_quietly(tab.id));
+    assert!(tab.window.ws.is_read_only());
+    for _ in 0..5 {
+        tab.window.notice_stopped_rooms();
+        let standing = &tab.window.standings[&workspace];
+        assert!(
+            standing.probe.is_none() && standing.next_probe.is_none(),
+            "one stop asked the Store more than once"
+        );
+    }
 }

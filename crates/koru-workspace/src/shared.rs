@@ -923,14 +923,25 @@ impl Workspace {
                             standing.known != Known::Pending
                                 && !standing.asked.contains(session.room())
                         });
-                (hint || unseen_stop)
-                    .then(|| (session.workspace(), session.room().to_owned(), hint))
+                (hint || unseen_stop).then(|| {
+                    (
+                        session.workspace(),
+                        session.room().to_owned(),
+                        hint,
+                        unseen_stop,
+                    )
+                })
             })
             .collect();
         let mut defer = HashSet::new();
-        for (workspace, room, hint) in stopped {
+        for (workspace, room, hint, unseen_stop) in stopped {
             if let Some(standing) = self.standings.get_mut(&workspace) {
-                standing.asked.insert(room);
+                // Only a stop is asked about once. A hint is not a stop: were
+                // it recorded, this room's later refusal would never be asked
+                // about, and the window would stay writable over a stopped room.
+                if unseen_stop {
+                    standing.asked.insert(room);
+                }
                 if hint {
                     standing.refreshing = true;
                     defer.insert(workspace);
