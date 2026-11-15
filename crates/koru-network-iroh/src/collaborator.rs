@@ -140,11 +140,12 @@ pub(crate) struct Limits {
     /// Sessions this Store dialed, alive or being dialed.
     pub(crate) outgoing: usize,
     /// Sessions that have ended (both directions finished, in either pool or
-    /// dialed) and are only waiting, at most [`Self::write`], for the remote
-    /// to acknowledge their end before the connection closes. They hold no
-    /// slot in any pool or in the per-endpoint count; at most this many wait
-    /// at once, and at most [`Self::per_endpoint`] of one remote endpoint's.
-    /// One that finds no room closes at once instead of waiting.
+    /// dialed) and wait, at most [`Self::write`], for the remote to
+    /// acknowledge their end in a closing place instead of their pool slot
+    /// and per-endpoint share: at most this many at once, and at most
+    /// [`Self::per_endpoint`] of one remote endpoint's. One that finds no
+    /// closing place keeps its slot and waits there; it never closes before
+    /// its end is acknowledged for want of a place.
     pub(crate) closing: usize,
     /// Newcomers that may wait at once for a slot their eviction freed.
     pub(crate) eviction_waiters: usize,
@@ -734,19 +735,20 @@ fn drain(state: &mut HubState) -> Vec<iroh::endpoint::Connection> {
         .collect()
 }
 
-/// One connection's place in the pool. [`Live::release`] gives its slots
-/// back as soon as the session has ended; dropping it — the session's task
-/// ending, however it ends — gives back whatever it still holds, exactly
-/// once.
+/// One connection's place in the pool. [`Live::release_early`] trades its
+/// slots for a closing place as soon as the session has ended, when one is
+/// free; dropping it — the session's task ending, however it ends — gives
+/// back whatever it still holds, exactly once.
 struct Live {
     hub: Arc<CollaboratorHub>,
     key: Option<u64>,
     remote: Option<EndpointId>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     pending: Option<tokio::sync::OwnedSemaphorePermit>,
-    /// The closing place it took on release, if there was room.
+    /// The closing place it took on an early release.
     closing: Option<tokio::sync::OwnedSemaphorePermit>,
-    /// Its pool slot and its share of the per-endpoint count are given back.
+    /// Released early: its pool slot and its share of the per-endpoint count
+    /// are given back and it holds a closing place instead.
     released: bool,
 }
 
@@ -780,25 +782,19 @@ impl Live {
 
     /// Both directions of the session have ended: nothing can travel on it
     /// any more, and all that is left is to wait for the remote to
-    /// acknowledge the end before closing the connection. Give back its pool
-    /// slot and its share of the per-endpoint count now, not when that wait
-    /// is over, and take a closing place instead. Answers whether one was
-    /// free: if not, the caller closes at once. Exactly once; later calls
-    /// change nothing.
-    fn release(&mut self) -> bool {
+    /// acknowledge the end before closing the connection. If a closing place
+    /// is free (in all, and for this remote endpoint), take it and give back
+    /// the pool slot and the share of the per-endpoint count now, not when
+    /// that wait is over. If none is free, change nothing: the session keeps
+    /// its slot and waits for the acknowledgement exactly as before the
+    /// early release existed. Running out of closing places only ever costs
+    /// the early release, never the session's last bytes. Answers whether it
+    /// released. Exactly once; later calls change nothing.
+    fn release_early(&mut self) -> bool {
         if self.released {
-            return self.closing.is_some();
+            return true;
         }
-        self.released = true;
         let mut state = self.hub.state();
-        if let Some(remote) = self.remote {
-            decrement(&mut state.per_endpoint, remote);
-        }
-        if let Some(key) = self.key
-            && let Some(entry) = state.live.get_mut(&key)
-        {
-            entry.closing = true;
-        }
         let room = self.remote.is_none_or(|remote| {
             state
                 .closing_per_endpoint
@@ -807,16 +803,27 @@ impl Live {
                 .unwrap_or(0)
                 < self.hub.limits.per_endpoint
         });
-        if room && let Ok(permit) = Arc::clone(&self.hub.closing).try_acquire_owned() {
-            if let Some(remote) = self.remote {
-                *state.closing_per_endpoint.entry(remote).or_default() += 1;
-            }
-            self.closing = Some(permit);
+        if !room {
+            return false;
+        }
+        let Ok(permit) = Arc::clone(&self.hub.closing).try_acquire_owned() else {
+            return false;
+        };
+        self.released = true;
+        self.closing = Some(permit);
+        if let Some(remote) = self.remote {
+            decrement(&mut state.per_endpoint, remote);
+            *state.closing_per_endpoint.entry(remote).or_default() += 1;
+        }
+        if let Some(key) = self.key
+            && let Some(entry) = state.live.get_mut(&key)
+        {
+            entry.closing = true;
         }
         drop(state);
         self.permit = None;
         self.pending = None;
-        self.closing.is_some()
+        true
     }
 
     /// Reset at the admission deadline after the Store took it, or broke the
@@ -1177,14 +1184,19 @@ const ADMITTED: u8 = 2;
 /// direction, the stream watch, the admission clock and the connection's own
 /// end are raced in this one task, so nothing it started outlives it.
 ///
-/// A session that ends cleanly (the remote finished and the local side
-/// finished) gives its slots back at that moment ([`Live::release`]), then
-/// waits, bounded, for the remote to acknowledge its end before closing, so
-/// the close cannot drop the last frames; one that is cut off closes at once
-/// and gives its slots back as its task ends.
+/// A clean end is both directions ended (the remote finished, the local side
+/// finished) and then the remote's acknowledgement of the local end, waited
+/// for at most [`Limits::write`] so the close cannot drop the last bytes.
+/// From the moment both directions have ended, the session trades its slot
+/// for a closing place if one is free ([`Live::release_early`]); if none is,
+/// it keeps its slot. Either way it waits for the acknowledgement under every
+/// rule of the live session: another stream is still a protocol violation,
+/// withdrawal and a cleared runtime still end it, the admission clock still
+/// runs. A session cut off closes at once and gives its slots back as its
+/// task ends.
 async fn run_session(
     connection: &iroh::endpoint::Connection,
-    mut send: iroh::endpoint::SendStream,
+    send: iroh::endpoint::SendStream,
     mut recv: iroh::endpoint::RecvStream,
     pump: TransportSession,
     limits: Limits,
@@ -1204,14 +1216,21 @@ async fn run_session(
     let (marks, mut marks_rx) = watch::channel(if incoming { UNTAKEN } else { ADMITTED });
     let mut phase = *marks_rx.borrow();
     let mut violation = false;
-    // The pumps borrow the stream halves; they end with this block.
+    #[cfg(test)]
+    let hub = Arc::clone(&live.hub);
     let ended: std::result::Result<(), &'static [u8]> = {
         let deadline = tokio::time::sleep(limits.queue);
         let receive = receive_loop(&mut recv, to_local, control.clone(), limits);
-        let transmit = send_loop(&mut send, from_local, limits, marks);
+        let transmit = send_loop(send, from_local, limits, marks);
         tokio::pin!(receive, transmit, deadline);
+        // The wait for the remote to acknowledge the local end, once there is
+        // one: `Ok` when acknowledged, else why not.
+        let mut acknowledged: Option<
+            std::pin::Pin<Box<dyn Future<Output = std::result::Result<(), &'static [u8]>> + Send>>,
+        > = None;
         let mut received = false;
         let mut transmitted = false;
+        let mut tried_release = false;
         loop {
             tokio::select! {
                 ended = &mut receive, if !received => match ended {
@@ -1223,9 +1242,30 @@ async fn run_session(
                     }
                 },
                 ended = &mut transmit, if !transmitted => match ended {
-                    Ended::Clean => transmitted = true,
-                    Ended::Cut(reason) | Ended::Violation(reason) => break Err(reason),
+                    (Ended::Clean, Some(send)) => {
+                        transmitted = true;
+                        #[cfg(test)]
+                        let hub = Arc::clone(&hub);
+                        acknowledged = Some(Box::pin(async move {
+                            // Tests stand a slow acknowledgement in for here.
+                            #[cfg(test)]
+                            hub.held_closing().await;
+                            match tokio::time::timeout(limits.write, send.stopped()).await {
+                                Ok(Ok(None)) => Ok(()),
+                                Ok(_) => Err(b"collaborator stream stopped".as_slice()),
+                                Err(_) => Err(b"collaborator write stalled".as_slice()),
+                            }
+                        }));
+                    }
+                    (Ended::Cut(reason) | Ended::Violation(reason), _) => break Err(reason),
+                    (Ended::Clean, None) => break Err(b"collaborator stream failed"),
                 },
+                outcome = async {
+                    match acknowledged.as_mut() {
+                        Some(wait) => wait.await,
+                        None => std::future::pending().await,
+                    }
+                }, if received && acknowledged.is_some() => break outcome,
                 changed = marks_rx.changed(), if phase != ADMITTED => {
                     let mark = *marks_rx.borrow();
                     if changed.is_ok() && mark > phase {
@@ -1255,32 +1295,15 @@ async fn run_session(
                     break Err(b"collaborator connection lost");
                 }
             }
-            if received && transmitted {
-                break Ok(());
+            if received && transmitted && !tried_release {
+                // Both directions have ended: nothing can travel any more.
+                tried_release = true;
+                live.release_early();
             }
         }
     };
     match ended {
-        Ok(()) => {
-            // Both directions have ended: nothing can travel any more.
-            let linger = live.release();
-            if linger {
-                // Tests stand a slow acknowledgement in for here.
-                #[cfg(test)]
-                tokio::select! {
-                    () = live.hub.held_closing() => {}
-                    _ = connection.closed() => {}
-                }
-                // The FIN is queued; wait (bounded) until the remote has
-                // everything, or the close below could drop it. Withdrawal or
-                // a cleared runtime closes the connection and ends this wait.
-                tokio::select! {
-                    _ = tokio::time::timeout(limits.write, send.stopped()) => {}
-                    _ = connection.closed() => {}
-                }
-            }
-            connection.close(0u32.into(), b"collaborator session ended");
-        }
+        Ok(()) => connection.close(0u32.into(), b"collaborator session ended"),
         Err(reason) => {
             control.reset(1);
             // Closed with its own reason first; the back-off then ends the
@@ -1368,6 +1391,19 @@ async fn receive_loop(
 /// nothing malformed reaches the remote, takes out the Store's admission
 /// marker, and bounds every write.
 async fn send_loop(
+    mut send: iroh::endpoint::SendStream,
+    from_local: koru_network_edge::ByteReceiver,
+    limits: Limits,
+    marks: watch::Sender<u8>,
+) -> (Ended, Option<iroh::endpoint::SendStream>) {
+    match send_frames(&mut send, from_local, limits, marks).await {
+        Ended::Clean => (Ended::Clean, Some(send)),
+        ended => (ended, None),
+    }
+}
+
+/// [`send_loop`]'s frames, up to the local end (`finish` queued) or a cut.
+async fn send_frames(
     send: &mut iroh::endpoint::SendStream,
     mut from_local: koru_network_edge::ByteReceiver,
     limits: Limits,
@@ -1423,9 +1459,9 @@ async fn send_loop(
                     return Ended::Cut(b"collaborator frame truncated");
                 }
                 // `finish` queues the FIN. The local side has finished: this
-                // direction carries nothing more. Waiting for the remote to
-                // acknowledge it is the session's closing, after its slots
-                // are given back ([`run_session`]).
+                // direction carries nothing more. [`run_session`] then waits
+                // for the remote to acknowledge it, still enforcing every
+                // other rule of the session.
                 if send.finish().is_err() {
                     return Ended::Cut(b"collaborator stream failed");
                 }

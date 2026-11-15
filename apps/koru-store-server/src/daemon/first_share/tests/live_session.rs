@@ -1062,8 +1062,9 @@ async fn join_without_resume(
 /// milliseconds (the explicit preview, the preview Accept repeats, the
 /// claim). This failed about once in twenty-five Joins while the Owner's
 /// Agent still counted the two finished previews against the per-endpoint
-/// cap of two during their teardown; an ended session now gives its slot
-/// back at once (`koru-network-iroh` `collaborator.rs`, `Live::release`).
+/// cap of two during their teardown; an ended session now trades its slot
+/// for a closing place at once (`koru-network-iroh` `collaborator.rs`,
+/// `Live::release_early`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable native Join census: twenty sequential Joins"]
 async fn twenty_sequential_joins_complete_without_a_resume() {
