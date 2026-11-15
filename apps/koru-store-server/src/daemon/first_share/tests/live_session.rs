@@ -5716,3 +5716,37 @@ async fn live_a_demotion_and_a_removal_reach_the_open_document_and_stop_its_edit
     b.stop().await;
     a.stop().await;
 }
+
+/// A change accepted from a peer is never sent back to it: the member takes
+/// the Owner's typing and sends nothing in return, however its own sessions
+/// are woken by that change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_echo_free_a_received_edit_is_not_sent_back() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let sent = b.hooks().content_sent.load(Ordering::SeqCst);
+    for round in 0..3 {
+        let typed = type_on(&a, workspace, document, &format!("echo test {round}"));
+        eventually_within(
+            Duration::from_secs(15),
+            || document_of(&b, workspace, document).0.includes_vv(&typed),
+            "the member never received the Owner's typing",
+        )
+        .await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let echoed = b.hooks().content_sent.load(Ordering::SeqCst) - sent;
+    eprintln!("Live content: the member sent {echoed} transfers back after three received edits");
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(echoed, 0, "received edits were sent back to their sender");
+}
