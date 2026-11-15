@@ -30,19 +30,19 @@ Returns: bounded status-only page under current actual Profile actor; no mutatio
 
 Retain and supersede an unfinished admitted local Join
 
-Returns: also requires read_documents/current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership
+Returns: Takes manage_sharing, which no ordinary token holds, and read_documents with the current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership
 
 ## POST `/v1/profiles/{profile}/workspace-joins/preview`
 
 Preview a workspace invitation before explicit Accept
 
-Returns: secret-authorized summary only; also requires read_documents and the current local Profile actor; no admission or durable Join job
+Returns: secret-authorized summary only. Takes manage_sharing, which no ordinary token holds, and read_documents with the current local Profile actor; no admission or durable Join job
 
 ## POST `/v1/profiles/{profile}/workspace-joins/{operation}/accept`
 
 Accept or resume one exact retained workspace Join
 
-Returns: typed retained progress or final result; also requires read_documents and current pinned local actor; no adopted workspace before atomic publication
+Returns: typed retained progress or final result. Takes manage_sharing, which no ordinary token holds, and also manage_workspaces (it adds a workspace to this device) and read_documents, with the current pinned local actor; no adopted workspace before atomic publication
 
 ## GET `/v1/profiles/{profile}/workspace-joins/{operation}`
 
@@ -54,13 +54,13 @@ Returns: current actor-authorized status only; no raw Request/result, bearer cod
 
 Prepare an exact local Issue or Cancel without signing
 
-Returns: caller-retained exact attempt and redeemer availability; also requires read_documents and current invitation-management rights
+Returns: caller-retained exact attempt and redeemer availability. Takes manage_sharing, which no ordinary token holds, and read_documents, and current invitation-management rights
 
 ## POST `/v1/workspaces/{id}/invitations/commit`
 
 Commit or replay the exact prepared Issue or Cancel
 
-Returns: durable invitation state, never bearer text; also requires read_documents and current invitation-management rights
+Returns: durable invitation state, never bearer text. Takes manage_sharing, which no ordinary token holds, and read_documents, and current invitation-management rights
 
 ## GET `/v1/workspaces/{id}/invitations/{instance}`
 
@@ -78,13 +78,13 @@ Returns: typed eligibility, local role, completion state and members; an incompl
 
 Share a creation-sealed workspace as its current local Owner
 
-Returns: completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies; also requires read_documents
+Returns: completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies. Takes manage_sharing, which no ordinary token holds, and read_documents
 
 ## POST `/v1/workspaces/{id}/sharing/members`
 
 Change a member's role, remove a member, or leave, as the local member
 
-Returns: applied (one signed governance fact), already in effect, or refused with the rule (not a member, not permitted, Owner protected, Owner cannot leave, never a member, membership record full), and sharing as it stands. Takes manage_members, which no ordinary token holds, and read_documents
+Returns: applied (one signed governance fact), already in effect, or refused with the rule (not a member, not permitted, Owner protected, Owner cannot leave, never a member, membership record full), and sharing as it stands. Takes manage_sharing, which no ordinary token holds, and read_documents
 
 ## GET `/v1/status`
 

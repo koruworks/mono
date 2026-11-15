@@ -40,7 +40,9 @@ pub async fn share(
     Path(workspace): Path<WorkspaceId>,
     Json(attempt): Json<ShareWorkspace>,
 ) -> ApiResult<Json<WorkspaceSharing>> {
-    caller.require(Scope::ManageWorkspaces)?;
+    // Sharing takes its own scope, which no ordinary token holds: it lets
+    // another person reach this workspace.
+    caller.require(Scope::ManageSharing)?;
     caller.require(Scope::ReadDocuments)?;
     let service = state
         .sharing_service()
@@ -54,9 +56,10 @@ pub async fn change_member(
     Path(workspace): Path<WorkspaceId>,
     Json(change): Json<ChangeMember>,
 ) -> ApiResult<Json<MemberChanged>> {
-    // Its own scope, which no ordinary token holds: taking a person's access
-    // away, or giving up one's own, is not what renaming a workspace licenses.
-    caller.require(Scope::ManageMembers)?;
+    // The sharing scope, which no ordinary token holds: taking a person's
+    // access away, or giving up one's own, is not what renaming a workspace
+    // licenses.
+    caller.require(Scope::ManageSharing)?;
     caller.require(Scope::ReadDocuments)?;
     let service = state
         .sharing_service()

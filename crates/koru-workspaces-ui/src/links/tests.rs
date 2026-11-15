@@ -380,11 +380,12 @@ fn the_manager_names_the_destructive_scope_and_the_ordinary_ones_beside_it() {
         koru_api_client::WORKSPACE_DESTROY_SCOPE,
         "one scope cannot stand for both"
     );
-    // The Share panel's member changes go through this window too, and the
-    // Store route takes its own scope for them.
+    // Every sharing mutation (share, invitations, Joins, member changes)
+    // goes through this window too, and the Store routes take their own
+    // scope for them.
     assert!(
-        MANAGER_SCOPES.contains(&koru_api_client::WORKSPACE_MEMBERS_SCOPE),
-        "a manager that did not ask could never change a member"
+        MANAGER_SCOPES.contains(&koru_api_client::WORKSPACE_SHARING_SCOPE),
+        "a manager that did not ask could never share, invite, join or change a member"
     );
 }
 

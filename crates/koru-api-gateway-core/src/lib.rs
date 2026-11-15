@@ -100,19 +100,21 @@ pub const WORKSPACE_DESTROY_SCOPE: &str = "workspace.destroy";
 /// [`koru_store_core::model::Scope::MigrateWorkspaces`], and
 /// `the_migration_scope_has_one_spelling_on_both_sides` pins the pair.
 pub const WORKSPACE_MIGRATE_SCOPE: &str = "workspace.migrate";
-/// **Changing who belongs to a shared workspace.**
+/// **Sharing: who may reach a workspace, and what reaches this device.**
 ///
 /// The third scope outside both sets, introduced exactly as the two above
-/// were: a role change, a removal and a Leave take somebody's access away (or
-/// the caller's own), and `store.manage_workspaces`, which every ordinary
-/// token holds, is far too wide a licence for that. Reachable only by naming it
+/// were. Sharing a workspace and issuing an invitation let another person in;
+/// accepting a Join signs a claim with this person's identity and brings
+/// another person's documents onto this device; a removal or a Leave takes
+/// access away. `store.manage_workspaces`, which every ordinary token holds,
+/// is far too wide a licence for any of that. Reachable only by naming it
 /// and being vouched for by the Agent.
 ///
 /// **No `store.` prefix**, for the same reason as its two siblings and so the
 /// three read as one family; [`store_caller`] maps it by hand into
-/// [`koru_store_core::model::Scope::ManageMembers`], and
-/// `the_members_scope_has_one_spelling_on_both_sides` pins the pair.
-pub const WORKSPACE_MEMBERS_SCOPE: &str = "workspace.members";
+/// [`koru_store_core::model::Scope::ManageSharing`], and
+/// `the_sharing_scope_has_one_spelling_on_both_sides` pins the pair.
+pub const WORKSPACE_SHARING_SCOPE: &str = "workspace.sharing";
 /// **Reading what the app looks like.** An ordinary scope, in the default set:
 /// every local caller may ask what the theme is.
 ///
@@ -270,7 +272,7 @@ fn effective_scopes(requested: &[String], admission: Admission) -> Vec<String> {
         koru_delegate_api::DelegateScope::Read.as_str(),
         koru_delegate_api::DelegateScope::Write.as_str(),
     ];
-    // **`workspace.destroy`, `workspace.migrate` and `workspace.members` are
+    // **`workspace.destroy`, `workspace.migrate` and `workspace.sharing` are
     // in neither list, and that is the split.** Every other narrow scope is
     // reachable by naming it; these three are reachable only by naming one
     // *and* having been vouched for. A caller that asks without a grant is
@@ -294,7 +296,7 @@ fn effective_scopes(requested: &[String], admission: Admission) -> Vec<String> {
                 || (vouched
                     && matches!(
                         scope.as_str(),
-                        WORKSPACE_DESTROY_SCOPE | WORKSPACE_MIGRATE_SCOPE | WORKSPACE_MEMBERS_SCOPE
+                        WORKSPACE_DESTROY_SCOPE | WORKSPACE_MIGRATE_SCOPE | WORKSPACE_SHARING_SCOPE
                     ))
         })
         .cloned()
@@ -2033,13 +2035,13 @@ fn store_caller(principal: &GatewayPrincipal) -> koru_store_api::auth::Caller {
         scopes.push(koru_store_core::model::Scope::MigrateWorkspaces);
     }
     // And the third, by hand for the same reason. Pinned by
-    // `the_members_scope_has_one_spelling_on_both_sides`.
+    // `the_sharing_scope_has_one_spelling_on_both_sides`.
     if principal
         .scopes
         .iter()
-        .any(|scope| scope == WORKSPACE_MEMBERS_SCOPE)
+        .any(|scope| scope == WORKSPACE_SHARING_SCOPE)
     {
-        scopes.push(koru_store_core::model::Scope::ManageMembers);
+        scopes.push(koru_store_core::model::Scope::ManageSharing);
     }
     koru_store_api::auth::Caller {
         label: principal.label.clone(),
@@ -4414,27 +4416,27 @@ mod tests {
         );
     }
 
-    /// **The members scope, pinned as the other two are.** No `store.` prefix,
+    /// **The sharing scope, pinned as the other two are.** No `store.` prefix,
     /// so the strip in [`store_caller`] cannot carry it; a version that let it
-    /// fall through would leave `POST /v1/workspaces/{id}/sharing/members`
-    /// unreachable for the app's own window, and one that mapped it from
+    /// fall through would leave every sharing mutation unreachable for the
+    /// app's own window, and one that mapped it from
     /// `store.manage_workspaces` would hand it to every ordinary token.
     #[test]
-    fn the_members_scope_has_one_spelling_on_both_sides() {
-        assert_eq!(WORKSPACE_MEMBERS_SCOPE, "workspace.members");
-        assert!(WORKSPACE_MEMBERS_SCOPE.strip_prefix("store.").is_none());
+    fn the_sharing_scope_has_one_spelling_on_both_sides() {
+        assert_eq!(WORKSPACE_SHARING_SCOPE, "workspace.sharing");
+        assert!(WORKSPACE_SHARING_SCOPE.strip_prefix("store.").is_none());
         assert_eq!(
-            koru_store_core::model::Scope::parse("manage_members"),
-            Some(koru_store_core::model::Scope::ManageMembers)
+            koru_store_core::model::Scope::parse("manage_sharing"),
+            Some(koru_store_core::model::Scope::ManageSharing)
         );
         let caller = store_caller(&GatewayPrincipal {
             label: "test".into(),
-            scopes: vec![WORKSPACE_MEMBERS_SCOPE.to_owned()],
+            scopes: vec![WORKSPACE_SHARING_SCOPE.to_owned()],
         });
         assert_eq!(
             caller.scopes,
-            vec![koru_store_core::model::Scope::ManageMembers],
-            "the members scope did not reach the Store caller"
+            vec![koru_store_core::model::Scope::ManageSharing],
+            "the sharing scope did not reach the Store caller"
         );
         // An ordinary session's whole default set carries no part of it.
         let ordinary = store_caller(&GatewayPrincipal {
@@ -4444,36 +4446,36 @@ mod tests {
         assert!(
             !ordinary
                 .scopes
-                .contains(&koru_store_core::model::Scope::ManageMembers),
-            "an ordinary token may change members"
+                .contains(&koru_store_core::model::Scope::ManageSharing),
+            "an ordinary token may share"
         );
     }
 
-    /// **The same matrix for the members scope**: not by default, not by
+    /// **The same matrix for the sharing scope**: not by default, not by
     /// asking, only by asking while vouched — and alone, carrying neither
     /// sibling.
     #[test]
-    fn the_members_scope_is_grantable_only_to_a_vouched_caller() {
+    fn the_sharing_scope_is_grantable_only_to_a_vouched_caller() {
         for admission in [Admission::Ordinary, Admission::Vouched] {
             assert!(
-                !effective_scopes(&[], admission).contains(&WORKSPACE_MEMBERS_SCOPE.to_owned()),
-                "a members permission was granted to a caller that named nothing"
+                !effective_scopes(&[], admission).contains(&WORKSPACE_SHARING_SCOPE.to_owned()),
+                "a sharing permission was granted to a caller that named nothing"
             );
         }
         assert_eq!(
             effective_scopes(
                 &[
-                    WORKSPACE_MEMBERS_SCOPE.into(),
+                    WORKSPACE_SHARING_SCOPE.into(),
                     MANAGE_WORKSPACES_SCOPE.into()
                 ],
                 Admission::Ordinary,
             ),
             vec![MANAGE_WORKSPACES_SCOPE.to_owned()],
-            "an unvouched caller was granted the members scope by asking"
+            "an unvouched caller was granted the sharing scope by asking"
         );
         assert_eq!(
-            effective_scopes(&[WORKSPACE_MEMBERS_SCOPE.into()], Admission::Vouched),
-            vec![WORKSPACE_MEMBERS_SCOPE.to_owned()],
+            effective_scopes(&[WORKSPACE_SHARING_SCOPE.into()], Admission::Vouched),
+            vec![WORKSPACE_SHARING_SCOPE.to_owned()],
         );
     }
 

@@ -31766,7 +31766,7 @@
     },
     "/v1/profiles/{profile}/workspace-joins/preview": {
       "post": {
-        "description": "secret-authorized summary only; also requires read_documents and the current local Profile actor; no admission or durable Join job",
+        "description": "secret-authorized summary only. Takes manage_sharing, which no ordinary token holds, and read_documents with the current local Profile actor; no admission or durable Join job",
         "parameters": [
           {
             "in": "path",
@@ -31796,7 +31796,7 @@
                 }
               }
             },
-            "description": "secret-authorized summary only; also requires read_documents and the current local Profile actor; no admission or durable Join job"
+            "description": "secret-authorized summary only. Takes manage_sharing, which no ordinary token holds, and read_documents with the current local Profile actor; no admission or durable Join job"
           },
           "401": {
             "content": {
@@ -31822,7 +31822,7 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_workspaces"
+              "manage_sharing"
             ]
           }
         ],
@@ -31894,7 +31894,7 @@
     },
     "/v1/profiles/{profile}/workspace-joins/{operation}/accept": {
       "post": {
-        "description": "typed retained progress or final result; also requires read_documents and current pinned local actor; no adopted workspace before atomic publication",
+        "description": "typed retained progress or final result. Takes manage_sharing, which no ordinary token holds, and also manage_workspaces (it adds a workspace to this device) and read_documents, with the current pinned local actor; no adopted workspace before atomic publication",
         "parameters": [
           {
             "in": "path",
@@ -31932,7 +31932,7 @@
                 }
               }
             },
-            "description": "typed retained progress or final result; also requires read_documents and current pinned local actor; no adopted workspace before atomic publication"
+            "description": "typed retained progress or final result. Takes manage_sharing, which no ordinary token holds, and also manage_workspaces (it adds a workspace to this device) and read_documents, with the current pinned local actor; no adopted workspace before atomic publication"
           },
           "401": {
             "content": {
@@ -31958,7 +31958,7 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_workspaces"
+              "manage_sharing"
             ]
           }
         ],
@@ -31967,7 +31967,7 @@
     },
     "/v1/profiles/{profile}/workspace-joins/{operation}/supersede": {
       "post": {
-        "description": "also requires read_documents/current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership",
+        "description": "Takes manage_sharing, which no ordinary token holds, and read_documents with the current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership",
         "parameters": [
           {
             "in": "path",
@@ -32005,7 +32005,7 @@
                 }
               }
             },
-            "description": "also requires read_documents/current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership"
+            "description": "Takes manage_sharing, which no ordinary token holds, and read_documents with the current local actor; uncertain admission or any published root refuses; never remotely leaves or changes membership"
           },
           "401": {
             "content": {
@@ -32031,7 +32031,7 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_workspaces"
+              "manage_sharing"
             ]
           }
         ],
@@ -39182,7 +39182,7 @@
     },
     "/v1/workspaces/{id}/invitations/commit": {
       "post": {
-        "description": "durable invitation state, never bearer text; also requires read_documents and current invitation-management rights",
+        "description": "durable invitation state, never bearer text. Takes manage_sharing, which no ordinary token holds, and read_documents, and current invitation-management rights",
         "parameters": [
           {
             "in": "path",
@@ -39212,7 +39212,7 @@
                 }
               }
             },
-            "description": "durable invitation state, never bearer text; also requires read_documents and current invitation-management rights"
+            "description": "durable invitation state, never bearer text. Takes manage_sharing, which no ordinary token holds, and read_documents, and current invitation-management rights"
           },
           "401": {
             "content": {
@@ -39238,7 +39238,7 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_workspaces"
+              "manage_sharing"
             ]
           }
         ],
@@ -39247,7 +39247,7 @@
     },
     "/v1/workspaces/{id}/invitations/prepare": {
       "post": {
-        "description": "caller-retained exact attempt and redeemer availability; also requires read_documents and current invitation-management rights",
+        "description": "caller-retained exact attempt and redeemer availability. Takes manage_sharing, which no ordinary token holds, and read_documents, and current invitation-management rights",
         "parameters": [
           {
             "in": "path",
@@ -39277,7 +39277,7 @@
                 }
               }
             },
-            "description": "caller-retained exact attempt and redeemer availability; also requires read_documents and current invitation-management rights"
+            "description": "caller-retained exact attempt and redeemer availability. Takes manage_sharing, which no ordinary token holds, and read_documents, and current invitation-management rights"
           },
           "401": {
             "content": {
@@ -39303,7 +39303,7 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_workspaces"
+              "manage_sharing"
             ]
           }
         ],
@@ -39993,7 +39993,7 @@
         "summary": "Read local sharing eligibility and current authorized members"
       },
       "post": {
-        "description": "completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies; also requires read_documents",
+        "description": "completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies. Takes manage_sharing, which no ordinary token holds, and read_documents",
         "parameters": [
           {
             "in": "path",
@@ -40023,7 +40023,7 @@
                 }
               }
             },
-            "description": "completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies; also requires read_documents"
+            "description": "completed sharing or typed ineligibility; retain the exact request and governance ids across uncertain replies. Takes manage_sharing, which no ordinary token holds, and read_documents"
           },
           "401": {
             "content": {
@@ -40049,7 +40049,7 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_workspaces"
+              "manage_sharing"
             ]
           }
         ],
@@ -40058,7 +40058,7 @@
     },
     "/v1/workspaces/{id}/sharing/members": {
       "post": {
-        "description": "applied (one signed governance fact), already in effect, or refused with the rule (not a member, not permitted, Owner protected, Owner cannot leave, never a member, membership record full), and sharing as it stands. Takes manage_members, which no ordinary token holds, and read_documents",
+        "description": "applied (one signed governance fact), already in effect, or refused with the rule (not a member, not permitted, Owner protected, Owner cannot leave, never a member, membership record full), and sharing as it stands. Takes manage_sharing, which no ordinary token holds, and read_documents",
         "parameters": [
           {
             "in": "path",
@@ -40088,7 +40088,7 @@
                 }
               }
             },
-            "description": "applied (one signed governance fact), already in effect, or refused with the rule (not a member, not permitted, Owner protected, Owner cannot leave, never a member, membership record full), and sharing as it stands. Takes manage_members, which no ordinary token holds, and read_documents"
+            "description": "applied (one signed governance fact), already in effect, or refused with the rule (not a member, not permitted, Owner protected, Owner cannot leave, never a member, membership record full), and sharing as it stands. Takes manage_sharing, which no ordinary token holds, and read_documents"
           },
           "401": {
             "content": {
@@ -40114,7 +40114,7 @@
         "security": [
           {
             "bearerAuth": [
-              "manage_members"
+              "manage_sharing"
             ]
           }
         ],

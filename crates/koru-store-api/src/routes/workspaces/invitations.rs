@@ -38,7 +38,9 @@ pub async fn prepare(
     Path(workspace): Path<WorkspaceId>,
     Json(request): Json<PrepareInvitation>,
 ) -> ApiResult<Json<PreparedInvitation>> {
-    caller.require(Scope::ManageWorkspaces)?;
+    // The sharing scope, which no ordinary token holds: an invitation lets
+    // another person in, and a cancellation is the same authority.
+    caller.require(Scope::ManageSharing)?;
     caller.require(Scope::ReadDocuments)?;
     let service = state
         .invitation_service()
@@ -51,7 +53,7 @@ pub async fn commit(
     Path(workspace): Path<WorkspaceId>,
     Json(request): Json<CommitInvitation>,
 ) -> ApiResult<Json<WorkspaceInvitation>> {
-    caller.require(Scope::ManageWorkspaces)?;
+    caller.require(Scope::ManageSharing)?;
     caller.require(Scope::ReadDocuments)?;
     let service = state
         .invitation_service()
@@ -69,3 +71,6 @@ pub async fn read(
         .ok_or_else(|| Error::bare(Code::Forbidden))?;
     Ok(Json(service.read(workspace, instance).await?))
 }
+
+#[cfg(test)]
+mod tests;

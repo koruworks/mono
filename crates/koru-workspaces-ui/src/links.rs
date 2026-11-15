@@ -59,10 +59,11 @@ pub const MANAGER_SCOPES: &[&str] = &[
     // not vouch for gets neither and draws both rows dimmed with their own
     // reasons.
     koru_api_client::WORKSPACE_MIGRATE_SCOPE,
-    // **And the third, for the Share panel's member rows.** Changing a role,
-    // removing a member and leaving travel through this window's client, and
-    // the Store refuses them to anything without it.
-    koru_api_client::WORKSPACE_MEMBERS_SCOPE,
+    // **And the third, for sharing.** The Share panel (first share and its
+    // member rows), the Invite dialog and the Join dialog, saved Joins
+    // included, all send through this window's client, and the Store refuses
+    // each of their mutations to anything without it.
+    koru_api_client::WORKSPACE_SHARING_SCOPE,
     koru_api_client::EVENTS_READ_SCOPE,
 ];
 

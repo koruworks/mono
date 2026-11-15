@@ -230,7 +230,7 @@ fn a_mutation_never_requires_only_a_read_scope() {
                 | Scope::ManageWorkspaces
                 | Scope::DestroyWorkspaces
                 | Scope::MigrateWorkspaces
-                | Scope::ManageMembers,
+                | Scope::ManageSharing,
             ) => {}
             // **POSTs that only read.** They are a POST because they are
             // *work* — opening a document, walking a whole workspace into a
@@ -323,17 +323,48 @@ fn only_workspace_move_routes_take_the_migration_scope() {
     }
 }
 
-/// **Changing who belongs is its own permission, held by one route.** Not
-/// `manage_workspaces`, which every ordinary token holds, so a credential
-/// that may rename a workspace may not remove a person from it.
+/// **Sharing is its own permission, held by exactly the sharing mutations.**
+/// Not `manage_workspaces`, which every ordinary token holds, so a credential
+/// that may rename a workspace may not share it, invite or admit a person,
+/// accept a Join, or remove a member. The reads stay on `read_documents`.
 #[test]
-fn only_the_member_change_route_takes_the_members_scope() {
-    let members: Vec<(&str, &str)> = ROUTES
+fn exactly_the_sharing_mutations_take_the_sharing_scope() {
+    let mut sharing: Vec<(&str, &str)> = ROUTES
         .iter()
-        .filter(|route| route.scope == Some(Scope::ManageMembers))
+        .filter(|route| route.scope == Some(Scope::ManageSharing))
         .map(|route| (route.method, route.path))
         .collect();
-    assert_eq!(members, [("POST", "/v1/workspaces/{id}/sharing/members")]);
+    sharing.sort_unstable();
+    assert_eq!(
+        sharing,
+        [
+            ("POST", "/v1/profiles/{profile}/workspace-joins/preview"),
+            (
+                "POST",
+                "/v1/profiles/{profile}/workspace-joins/{operation}/accept"
+            ),
+            (
+                "POST",
+                "/v1/profiles/{profile}/workspace-joins/{operation}/supersede"
+            ),
+            ("POST", "/v1/workspaces/{id}/invitations/commit"),
+            ("POST", "/v1/workspaces/{id}/invitations/prepare"),
+            ("POST", "/v1/workspaces/{id}/sharing"),
+            ("POST", "/v1/workspaces/{id}/sharing/members"),
+        ]
+    );
+    for (method, path) in [
+        ("GET", "/v1/workspaces/{id}/sharing"),
+        ("GET", "/v1/workspaces/{id}/invitations/{instance}"),
+        ("GET", "/v1/profiles/{profile}/workspace-joins"),
+        ("GET", "/v1/profiles/{profile}/workspace-joins/{operation}"),
+    ] {
+        let read = ROUTES
+            .iter()
+            .find(|route| route.method == method && route.path == path)
+            .unwrap_or_else(|| panic!("{method} {path} is not in the table"));
+        assert_eq!(read.scope, Some(Scope::ReadDocuments), "{method} {path}");
+    }
 }
 
 #[test]

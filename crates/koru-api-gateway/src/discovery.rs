@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use koru_api_discovery::{ClientHello, GatewayHello, GatewayResponse, SessionCredential};
 use koru_api_gateway_core::{
-    Admission, GatewayState, WORKSPACE_DESTROY_SCOPE, WORKSPACE_MEMBERS_SCOPE,
-    WORKSPACE_MIGRATE_SCOPE, now_millis,
+    Admission, GatewayState, WORKSPACE_DESTROY_SCOPE, WORKSPACE_MIGRATE_SCOPE,
+    WORKSPACE_SHARING_SCOPE, now_millis,
 };
 
 /// **Ordering (2): claim the root before Store opens.**
@@ -94,7 +94,7 @@ impl Policy {
         let asks = hello.requested_scopes.iter().any(|scope| {
             scope == WORKSPACE_DESTROY_SCOPE
                 || scope == WORKSPACE_MIGRATE_SCOPE
-                || scope == WORKSPACE_MEMBERS_SCOPE
+                || scope == WORKSPACE_SHARING_SCOPE
         });
         let (Some(agent), Some(grant), true) = (self.agent.as_ref(), hello.grant.clone(), asks)
         else {

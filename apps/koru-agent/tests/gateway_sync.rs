@@ -77,14 +77,14 @@ fn the_migration_scope_literals_agree() {
     );
 }
 
-/// And for the members one: a drifted literal would leave the app's window
-/// asking for a name the Gateway never grants, and every member change would
-/// be refused with nothing to say why.
+/// And for the sharing one: a drifted literal would leave the app's window
+/// asking for a name the Gateway never grants, and every share, invitation,
+/// Join and member change would be refused with nothing to say why.
 #[test]
-fn the_members_scope_literals_agree() {
+fn the_sharing_scope_literals_agree() {
     assert_eq!(
-        koru_api_client::WORKSPACE_MEMBERS_SCOPE,
-        koru_api_gateway_core::WORKSPACE_MEMBERS_SCOPE
+        koru_api_client::WORKSPACE_SHARING_SCOPE,
+        koru_api_gateway_core::WORKSPACE_SHARING_SCOPE
     );
 }
 

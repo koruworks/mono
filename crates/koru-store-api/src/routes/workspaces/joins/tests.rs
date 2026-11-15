@@ -113,7 +113,11 @@ async fn local_scope_and_profile_comparison_precede_host_evidence_and_get_never_
             .is_err()
         );
     }
-    let allowed = vec![Scope::ReadDocuments, Scope::ManageWorkspaces];
+    let allowed = vec![
+        Scope::ReadDocuments,
+        Scope::ManageWorkspaces,
+        Scope::ManageSharing,
+    ];
     assert!(
         preview(
             State(state.clone()),
@@ -143,7 +147,7 @@ async fn local_scope_and_profile_comparison_precede_host_evidence_and_get_never_
     assert!(
         supersede(
             State(state.clone()),
-            Extension(caller(vec![Scope::ReadDocuments, Scope::ManageWorkspaces])),
+            Extension(caller(vec![Scope::ReadDocuments, Scope::ManageSharing])),
             Path((profile, operation)),
             Json(SupersedeWorkspaceJoin {
                 expected_profile: ProfileId::new()
@@ -213,7 +217,7 @@ async fn an_uninstalled_join_consumer_is_unavailable_without_claiming_a_profile_
     let Json(view) = preview(
         State(state),
         Extension(Caller {
-            scopes: vec![Scope::ReadDocuments, Scope::ManageWorkspaces],
+            scopes: vec![Scope::ReadDocuments, Scope::ManageSharing],
             label: "fixture".into(),
         }),
         Path(profile),
@@ -230,4 +234,106 @@ async fn an_uninstalled_join_consumer_is_unavailable_without_claiming_a_profile_
             reason: koru_store_wire::WorkspaceJoinProblem::LocalUnavailable
         }
     ));
+}
+
+/// **Previewing, accepting and superseding a Join take the sharing scope.**
+/// None reaches the host for everything an ordinary token carries in the
+/// Store, for that set with both vouched workspace scopes besides, or for
+/// the sharing scope without the read scope. Accepting also adds a workspace
+/// to this device, so it keeps `manage_workspaces` and refuses the sharing
+/// and read scopes without it. With what each needs, each reaches the host.
+#[tokio::test]
+async fn joins_take_a_scope_no_ordinary_token_holds() {
+    let store = Store::open(
+        SqliteCatalog::in_memory().unwrap(),
+        SqliteBackend::in_memory(),
+    )
+    .unwrap();
+    let state = Arc::new(AppState::new(store, "memory".into(), "Join".into(), 1));
+    let calls = Arc::new(Unreachable {
+        reads: AtomicUsize::new(0),
+        commands: AtomicUsize::new(0),
+    });
+    assert!(state.set_join_service(calls.clone()));
+    let caller = |scopes: Vec<Scope>| {
+        Extension(Caller {
+            scopes,
+            label: "Join fixture".into(),
+        })
+    };
+    let (profile, operation) = (ProfileId::new(), WorkspaceAdoptionId::new());
+    let ask_preview = |scopes: Vec<Scope>| {
+        preview(
+            State(state.clone()),
+            caller(scopes),
+            Path(profile),
+            Json(PreviewWorkspaceJoin {
+                expected_profile: profile,
+                code: code(),
+            }),
+        )
+    };
+    let ask_accept = |scopes: Vec<Scope>| {
+        accept(
+            State(state.clone()),
+            caller(scopes),
+            Path((profile, operation)),
+            Json(AcceptWorkspaceJoin::Resume {
+                expected_profile: profile,
+                code: code(),
+            }),
+        )
+    };
+    let ask_supersede = |scopes: Vec<Scope>| {
+        supersede(
+            State(state.clone()),
+            caller(scopes),
+            Path((profile, operation)),
+            Json(SupersedeWorkspaceJoin {
+                expected_profile: profile,
+            }),
+        )
+    };
+    let forbidden = |error: Option<ApiError>| error.is_some_and(|e| e.0.code == Code::Forbidden);
+    let ordinary = vec![
+        Scope::ReadDocuments,
+        Scope::EditDocuments,
+        Scope::ReadTasks,
+        Scope::ManageWorkspaces,
+    ];
+    let mut wider = ordinary.clone();
+    wider.extend([Scope::DestroyWorkspaces, Scope::MigrateWorkspaces]);
+    for scopes in [ordinary, wider, vec![Scope::ManageSharing]] {
+        assert!(
+            forbidden(ask_preview(scopes.clone()).await.err()),
+            "preview: {scopes:?}"
+        );
+        assert!(
+            forbidden(ask_accept(scopes.clone()).await.err()),
+            "accept: {scopes:?}"
+        );
+        assert!(
+            forbidden(ask_supersede(scopes.clone()).await.err()),
+            "supersede: {scopes:?}"
+        );
+    }
+    let sharing = vec![Scope::ManageSharing, Scope::ReadDocuments];
+    assert!(
+        forbidden(ask_accept(sharing.clone()).await.err()),
+        "accept without manage_workspaces"
+    );
+    assert_eq!(
+        calls.commands.load(Ordering::SeqCst),
+        0,
+        "a caller without what the route needs reached the host"
+    );
+    // The fixture host refuses every command as forbidden too, so reaching
+    // it is counted rather than read from the answer.
+    let _ = ask_preview(sharing.clone()).await;
+    let _ = ask_supersede(sharing.clone()).await;
+    let mut accepting = sharing;
+    accepting.push(Scope::ManageWorkspaces);
+    let _ = ask_accept(accepting).await;
+    assert_eq!(calls.commands.load(Ordering::SeqCst), 3);
+    assert_eq!(calls.reads.load(Ordering::SeqCst), 0);
 }
