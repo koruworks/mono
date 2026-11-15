@@ -160,3 +160,55 @@ fn every_refusal_has_its_own_words_and_a_change_that_applied_says_nothing() {
     assert_eq!(answer(MemberChangeOutcome::Applied), None);
     assert_eq!(answer(MemberChangeOutcome::AlreadyInEffect), None);
 }
+
+/// The copy is rechecked when the answer says the local member's standing
+/// may have ended: their own Leave applied or was already in effect, or any
+/// change was refused as not a member (a retried Leave from an older Store,
+/// a removal that arrived meanwhile). A role change or removal of somebody
+/// else that applied, and every other refusal, leave the standing alone.
+#[test]
+fn the_copy_is_rechecked_when_the_answer_says_the_membership_ended() {
+    let target = ProfileId::new();
+    let leave = MemberAction::Leave;
+    let remove = MemberAction::Remove { target };
+    let promote = MemberAction::ChangeRole {
+        target,
+        role: MemberRole::Editor,
+    };
+    let refused = |reason| MemberChangeOutcome::Refused { reason };
+    for outcome in [
+        MemberChangeOutcome::Applied,
+        MemberChangeOutcome::AlreadyInEffect,
+        refused(MemberRefusal::NotMember),
+    ] {
+        assert!(standing_may_have_ended(leave, outcome), "{outcome:?}");
+    }
+    for action in [remove, promote] {
+        assert!(standing_may_have_ended(
+            action,
+            refused(MemberRefusal::NotMember)
+        ));
+        assert!(!standing_may_have_ended(
+            action,
+            MemberChangeOutcome::Applied
+        ));
+        assert!(!standing_may_have_ended(
+            action,
+            MemberChangeOutcome::AlreadyInEffect
+        ));
+    }
+    for reason in [
+        MemberRefusal::NotPermitted,
+        MemberRefusal::OwnerProtected,
+        MemberRefusal::OwnerCannotLeave,
+        MemberRefusal::TargetNotMember,
+        MemberRefusal::MembershipFull,
+    ] {
+        for action in [leave, remove, promote] {
+            assert!(
+                !standing_may_have_ended(action, refused(reason)),
+                "{reason:?}"
+            );
+        }
+    }
+}

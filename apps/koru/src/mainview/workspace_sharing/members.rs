@@ -108,6 +108,19 @@ pub(super) fn answer(outcome: MemberChangeOutcome) -> Option<Words> {
     })
 }
 
+/// Whether the Store's answer says the local member's own standing may have
+/// ended, so the copy should be rechecked now rather than at the next refused
+/// write: their Leave applied (or the retry found it applied), or any change
+/// was refused because they are not a member any more.
+pub(super) fn standing_may_have_ended(action: MemberAction, outcome: MemberChangeOutcome) -> bool {
+    match outcome {
+        MemberChangeOutcome::Applied | MemberChangeOutcome::AlreadyInEffect => {
+            action == MemberAction::Leave
+        }
+        MemberChangeOutcome::Refused { reason } => reason == MemberRefusal::NotMember,
+    }
+}
+
 /// The stable control part for an action's button. Static, so the panel's
 /// accessibility occurrences stay stable; the member it acts on is the
 /// panel's selected member.

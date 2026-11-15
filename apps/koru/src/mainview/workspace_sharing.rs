@@ -1286,9 +1286,10 @@ impl MainView {
         true
     }
 
-    /// After this member's own Leave is answered, ask the host to recheck
-    /// their standing once, so the copy goes read-only without waiting for
-    /// a refused write.
+    /// After this member's own Leave is answered, or a change is refused
+    /// because they are no longer a member, ask the host to recheck their
+    /// standing once, so the copy goes read-only without waiting for a
+    /// refused write.
     fn recheck_after_leave(&mut self) {
         let left = self
             .workspace_controller
@@ -1296,15 +1297,12 @@ impl MainView {
             .sharing
             .active()
             .and_then(|draft| {
-                matches!(
-                    draft.change,
-                    Some((
-                        koru_api_client::MemberAction::Leave,
-                        koru_api_client::MemberChangeOutcome::Applied
-                            | koru_api_client::MemberChangeOutcome::AlreadyInEffect
-                    ))
-                )
-                .then_some(draft.workspace)
+                draft
+                    .change
+                    .is_some_and(|(action, outcome)| {
+                        members::standing_may_have_ended(action, outcome)
+                    })
+                    .then_some(draft.workspace)
             });
         let Some(panel) = self.workspace_share.as_mut() else {
             return;
