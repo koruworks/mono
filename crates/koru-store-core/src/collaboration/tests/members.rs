@@ -333,3 +333,64 @@ fn a_full_membership_record_refuses_by_name() {
         Err(MemberRefusal::MembershipFull)
     );
 }
+
+/// **How a membership ended, and the role held then, read from the unit.**
+/// A Leave reads as left with the leaver's role; a removal after a role
+/// change reads as removed with the changed role; the fact that ended
+/// someone else's membership, or a fact that ends nobody's, reads as
+/// nothing for this actor.
+#[test]
+fn an_ended_membership_names_how_it_ended_and_the_role_held() {
+    use crate::shared_local::MembershipEnded;
+    let x = Fx::pinned();
+    let unit = crew(&x);
+    let Ok(MemberPlan::Sign(leave)) = plan(&unit, EDITOR, MemberChange::Leave) else {
+        panic!("the Editor could not plan Leave");
+    };
+    let left = x.add(&unit, &sign(leave, EDITOR)).unwrap();
+    let ended_by = left.project(&Evidence).unwrap().members[&actor(EDITOR).profile]
+        .1
+        .unwrap();
+    assert_eq!(
+        left.ended_membership(ended_by, &pinned(EDITOR)).unwrap(),
+        Some((MembershipEnded::Left, Role::Editor))
+    );
+    assert_eq!(
+        left.ended_membership(ended_by, &pinned(VIEWER)).unwrap(),
+        None
+    );
+
+    let viewer = actor(VIEWER).profile;
+    let Ok(MemberPlan::Sign(promote)) = plan(
+        &unit,
+        OWNER,
+        MemberChange::SetRole {
+            target: viewer,
+            role: Role::Editor,
+        },
+    ) else {
+        panic!("the Owner could not plan the role change");
+    };
+    let promoted = x.add(&unit, &sign(promote, OWNER)).unwrap();
+    let Ok(MemberPlan::Sign(remove)) =
+        plan(&promoted, OWNER, MemberChange::Remove { target: viewer })
+    else {
+        panic!("the Owner could not plan the removal");
+    };
+    let removed = x.add(&promoted, &sign(remove, OWNER)).unwrap();
+    let ended_by = removed.project(&Evidence).unwrap().members[&viewer]
+        .1
+        .unwrap();
+    assert_eq!(
+        removed.ended_membership(ended_by, &pinned(VIEWER)).unwrap(),
+        Some((MembershipEnded::Removed, Role::Editor))
+    );
+    // A Grant ends nobody's membership.
+    let granted = unit.project(&Evidence).unwrap().members[&actor(ADMIN).profile]
+        .1
+        .unwrap();
+    assert_eq!(
+        removed.ended_membership(granted, &pinned(ADMIN)).unwrap(),
+        None
+    );
+}

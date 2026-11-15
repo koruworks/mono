@@ -120,6 +120,19 @@ pub struct LocalSharing {
     /// Whether that role may write content and the manifest
     /// ([`can_write_content`](crate::collaboration::can_write_content)).
     pub may_write: bool,
+    /// Present only for a former member reading their own copy: how the
+    /// membership ended. `role` is then the role held when it ended, and
+    /// `may_write` is false with no publication basis.
+    pub ended: Option<MembershipEnded>,
+}
+
+/// How a membership this device acted for came to an end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MembershipEnded {
+    /// The member's own Leave.
+    Left,
+    /// Removed by someone who manages members.
+    Removed,
 }
 
 /// An operation that stays closed for shared workspaces, by name.

@@ -160,9 +160,17 @@ pub fn adopt(manifest: &mut Manifest, stated: Option<&SharedStanding>) -> Option
 }
 
 /// What a readable statement allows, apart from the manifest.
+///
+/// A statement that the membership ended is a former member opening their
+/// own copy: [`SharedState::Refused`], read-only, with the notice that it is
+/// no longer shared, exactly as when the standing is lost while open.
 fn standing_of(stated: &SharedStanding) -> SharedState {
     if stated.genesis_id().is_none() {
         SharedState::IdentityMismatch
+    } else if let Some(ended) = stated.ended {
+        SharedState::Refused {
+            reason: format!("no longer a member: {ended:?}").to_lowercase(),
+        }
     } else if stated.may_write && stated.role != MemberRole::Unknown {
         SharedState::Writable
     } else {
@@ -1448,6 +1456,7 @@ impl Workspace {
                                         role: MemberRole::Unknown,
                                         may_write: false,
                                         publication_basis: None,
+                                        ended: None,
                                     };
                                     koru_api_client::accept_stated_sharing(&mut manifest, &stated)
                                         .ok()?;

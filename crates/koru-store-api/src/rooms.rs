@@ -295,7 +295,9 @@ impl Rooms {
         let mut gone = Vec::new();
         let mut reached = 0;
         for (who, subscriber) in members.iter() {
-            if *who == except {
+            // A former member's own-copy room receives nothing after its
+            // join's catch-up: no other connection's update reaches it.
+            if *who == except || subscriber.subscription.is_own_copy() {
                 continue;
             }
             if frames.iter().all(|frame| {

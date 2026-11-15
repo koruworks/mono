@@ -16,6 +16,14 @@ impl LocalReadPublication {
     pub(super) fn actor(&self) -> Option<&Actor> {
         self.0.actor.as_ref()
     }
+
+    /// Whether this permit is a former member's read of their own copy
+    /// ([`Store::prepare_own_copy_read`]). Such a room is served its join's
+    /// catch-up and nothing else: it is never sent another connection's
+    /// update, and it has no actor, so no collaborator path can use it.
+    pub fn is_own_copy(&self) -> bool {
+        self.0.own_copy
+    }
 }
 
 pub(super) struct ReadBasis {
@@ -24,6 +32,9 @@ pub(super) struct ReadBasis {
     placement: ProfileId,
     member: Option<Arc<dyn crate::shared_local::LocalMember>>,
     authority: Option<Arc<dyn Authority + Send + Sync>>,
+    /// A former member's own-copy read: no actor, never reused for an
+    /// ordinary read, and an ordinary permit is never reused for it.
+    own_copy: bool,
     epoch: u64,
     catalog: Vec<u8>,
     state: Mutex<ReadState>,
@@ -82,8 +93,48 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         document: DocumentId,
     ) -> Result<LocalReadPublication> {
+        self.prepare_read_permit(workspace, document, false)
+    }
+
+    /// **A former member's room read of their own copy**, and nothing more.
+    ///
+    /// Admitted through [`shared_local::Access::OwnCopy`] and only for a
+    /// former member: a current member, a private workspace, a never-member,
+    /// another device and a non-local caller are all refused. The permit has
+    /// no actor, so the collaborator content paths (which refuse a permit
+    /// without one) cannot use it, and the cache never hands it to an
+    /// ordinary read or the reverse. Its shared basis pins the governance
+    /// position it was taken at: a later fact (being admitted again) makes
+    /// it stale, and the room's next frame asks the client to rejoin, which
+    /// then takes the ordinary path. Only the sync route's JoinRequest asks
+    /// for it, after the ordinary permit refused as no longer a member.
+    pub fn prepare_own_copy_read(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<LocalReadPublication> {
+        self.prepare_read_permit(workspace, document, true)
+    }
+
+    fn prepare_read_permit(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        own_copy: bool,
+    ) -> Result<LocalReadPublication> {
         let before = self.catalog.local_read_observation()?;
-        let admitted = self.ensure_member_open(workspace, shared_local::Access::Read)?;
+        let admitted = if own_copy {
+            let admitted = self.ensure_member_open(workspace, shared_local::Access::OwnCopy)?;
+            if !admitted
+                .as_ref()
+                .is_some_and(shared_local::Admitted::is_former_member)
+            {
+                return Err(Error::bare(Code::Forbidden));
+            }
+            admitted
+        } else {
+            self.ensure_member_open(workspace, shared_local::Access::Read)?
+        };
         let placement = self.catalog.workspace(workspace)?.ok_or_else(stale)?.owner;
         let repo = &self.open[&workspace].repo;
         let shared = match &admitted {
@@ -131,7 +182,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if observation != before {
             return Err(stale());
         }
-        let actor = admitted.as_ref().map(|admitted| admitted.actor.clone());
+        let actor = admitted
+            .as_ref()
+            .filter(|_| !own_copy)
+            .map(|admitted| admitted.actor.clone());
         let key = (workspace, document);
         if let Some(old) = self
             .local_read_permits
@@ -142,6 +196,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             if !state.retired
                 && old.repository == repository
                 && old.epoch == self.local_epoch
+                && old.own_copy == own_copy
                 && old.actor == actor
                 && old.catalog == catalog
                 && state.observation.incarnation == observation.incarnation
@@ -161,8 +216,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             placement,
             member: admitted
                 .as_ref()
+                .filter(|_| !own_copy)
                 .and_then(|_| self.local_access.as_ref().map(|local| local.member.clone())),
-            authority: admitted.map(|admitted| admitted.authority),
+            authority: admitted
+                .filter(|_| !own_copy)
+                .map(|admitted| admitted.authority),
+            own_copy,
             epoch: self.local_epoch,
             catalog,
             state: Mutex::new(ReadState {

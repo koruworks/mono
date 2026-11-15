@@ -450,9 +450,26 @@ pub(crate) fn handle_and_register(
                         protocol::resolve(&mut store.local_client(), &room)?.ok_or_else(|| {
                             koru_store_core::Error::bare(koru_store_core::Code::DocumentNotFound)
                         })?;
-                    store
+                    let ordinary = store
                         .local_client()
-                        .prepare_local_read_publication(target.workspace, target.document)
+                        .prepare_local_read_publication(target.workspace, target.document);
+                    match ordinary {
+                        // A former member's own copy: only after the ordinary
+                        // permit refused with exactly that standing, and only
+                        // here. The room is served its catch-up and nothing
+                        // else (`Rooms::broadcast_many` skips it).
+                        Err(error)
+                            if error.standing()
+                                == Some(
+                                    koru_store_core::shared_local::Standing::NO_LONGER_A_MEMBER,
+                                ) =>
+                        {
+                            store
+                                .local_client()
+                                .prepare_own_copy_read(target.workspace, target.document)
+                        }
+                        other => other,
+                    }
                 })();
                 match prepared {
                     Ok(permit) => Some(permit),

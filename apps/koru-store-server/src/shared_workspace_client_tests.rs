@@ -1414,6 +1414,7 @@ fn the_sharing_identity_comes_only_from_the_stores_statement() {
             role: MemberRole::Owner,
             may_write: true,
             publication_basis: stated.publication_basis.clone(),
+            ended: None,
         }
     );
     assert!(stated.publication_basis.is_some());
@@ -1675,8 +1676,10 @@ fn closed_features_answer_the_typed_client_error_and_private_ones_work() {
 // ------------------------------------------------------------------ 7
 
 /// Only a member admitted to read is told the identity or a standing: not a
-/// local Profile that is not a member, not a removed member, not a Store
-/// with no local member installed, and not an internal reader.
+/// local Profile that is not a member, not a Store with no local member
+/// installed, and not an internal reader. A removed member on the device its
+/// membership was pinned to is told the identity with the ending, so its own
+/// copy opens read-only, and nothing that would let it write.
 #[test]
 fn only_an_admitted_member_is_told_the_sharing_identity() {
     let mut f = Fixture::new();
@@ -1717,18 +1720,22 @@ fn only_an_admitted_member_is_told_the_sharing_identity() {
     f.act_as(removed);
     assert!(manifest_route(&f.state, f.shared).0.is_success());
     f.remove(removed, grant);
-    let refused = manifest_route(&f.state, f.shared);
-    let body: serde_json::Value = serde_json::from_slice(&refused.1).unwrap();
-    assert_eq!(body["standing"], "no_longer_a_member", "{body}");
+    let (status, body) = manifest_route(&f.state, f.shared);
+    assert!(status.is_success());
+    let told: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(told["sharing"]["genesis"], genesis.as_str());
+    assert_eq!(told["sharing"]["ended"], "removed", "{told}");
+    assert_eq!(told["sharing"]["role"], "editor");
+    assert_eq!(told["sharing"]["may_write"], false);
+    assert!(told["sharing"].get("publication_basis").is_none(), "{told}");
+    // And through the client, as a typed field.
+    let reference = f.client().manifest_ref(f.shared).unwrap();
+    let stated = reference.sharing.expect("the ending is stated");
     assert_eq!(
-        body["message"], "no longer a member",
-        "the text is unchanged"
+        stated.ended,
+        Some(koru_store_wire::MembershipEnded::Removed)
     );
-    // And through the client, as a typed field, never parsed from text.
-    let error = f.client().manifest_ref(f.shared).unwrap_err();
-    assert_eq!(error.standing(), Some("no_longer_a_member"));
-    assert!(koru_store_core::shared_local::states_no_standing(&error));
-    untold("a removed member", refused);
+    assert!(!stated.may_write);
 
     // An internal reader of the same Store never states a local client.
     f.act_as(f.profile);

@@ -908,3 +908,41 @@ async fn a_member_change_in_no_workspace_is_not_found_rather_than_forbidden() {
     assert_eq!((c.facts(), c.signed_facts()), (facts, signed));
     c.f.stop().await;
 }
+
+/// After Leave, the manifest's sharing statement for this device's member is
+/// the ending: left, the role held (Editor), no write permission and no
+/// publication basis. A current member's statement carries no ending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_left_members_statement_says_left_with_the_role_held() {
+    use koru_store_core::shared_local::MembershipEnded;
+    let c = crew(Role::Editor).await;
+    let before =
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .local_sharing_or_ended(c.f.workspace)
+            .unwrap()
+            .unwrap();
+    assert_eq!(before.ended, None);
+    assert!(before.may_write);
+    assert_eq!(
+        c.change(MemberAction::Leave).await.unwrap().outcome,
+        MemberChangeOutcome::Applied
+    );
+    let after =
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .local_sharing_or_ended(c.f.workspace)
+            .unwrap()
+            .unwrap();
+    assert_eq!(after.ended, Some(MembershipEnded::Left));
+    assert_eq!(after.role, Role::Editor);
+    assert!(!after.may_write && after.publication_basis.is_none());
+    assert_eq!(after.genesis, before.genesis);
+    c.f.stop().await;
+}

@@ -147,8 +147,8 @@ pub use koru_store_client::{
 };
 /// A shared workspace as the Store states it, and the closed-feature refusal.
 pub use koru_store_client::{
-    ClosedFeature, MemberRole, SharedStanding, SharedWorkspaceUnsupported, accept_stated_sharing,
-    shared_workspace_unsupported,
+    ClosedFeature, MemberRole, MembershipEnded, SharedStanding, SharedWorkspaceUnsupported,
+    accept_stated_sharing, shared_workspace_unsupported,
 };
 pub use koru_store_client::{
     CommitInvitation, InvitationMode, InvitationRedeemer, PrepareInvitation, PreparedInvitation,

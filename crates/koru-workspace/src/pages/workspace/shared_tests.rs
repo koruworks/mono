@@ -32,6 +32,7 @@ fn recorded(
         role: MemberRole::Editor,
         may_write: state.is_writable(),
         publication_basis: None,
+        ended: None,
     };
     let mut ws = ws;
     ws.record_standing(

@@ -149,6 +149,14 @@ fn not_a_writer() -> Error {
     crate::local_pending::authoritative_denial("this member cannot write here")
 }
 
+impl Admitted {
+    /// Whether this admission is a former member's read of their own copy:
+    /// admitted through [`Access::OwnCopy`] with no role.
+    pub(super) fn is_former_member(&self) -> bool {
+        self.role.is_none()
+    }
+}
+
 impl<C: Catalog, B: Backend> Store<C, B> {
     /// **State that this call serves a local client** — the app's sync rooms,
     /// its document routes. Shared workspaces admit the local member only
@@ -250,6 +258,44 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             genesis: receipt.genesis_id,
             role,
             may_write: can_write_content(role),
+            ended: None,
+        }))
+    }
+
+    /// [`Self::local_sharing`], and for a former member reading their own
+    /// copy (the [`Access::OwnCopy`] widening) the statement that the
+    /// membership ended: how, the role held when it ended, no write
+    /// permission and no publication basis. Everyone else is refused exactly
+    /// as `local_sharing` refuses them. Only the manifest route asks this.
+    pub fn local_sharing_or_ended(
+        &mut self,
+        workspace: WorkspaceId,
+    ) -> Result<Option<LocalSharing>> {
+        let Some(admitted) = self.ensure_member_open(workspace, Access::OwnCopy)? else {
+            return Ok(None);
+        };
+        if admitted.role.is_some() {
+            return self.local_sharing(workspace);
+        }
+        let (governance, genesis) = {
+            let receipt = self.open[&workspace]
+                .shared
+                .as_ref()
+                .ok_or_else(no_local_member)?;
+            (receipt.genesis.body.governance, receipt.genesis_id)
+        };
+        let ended_by = admitted.predecessor.ok_or_else(no_local_member)?;
+        let unit = self.load_governance(workspace, admitted.authority.as_ref())?;
+        let (ended, role) = unit
+            .ended_membership(ended_by, &admitted.actor)?
+            .ok_or_else(no_local_member)?;
+        Ok(Some(LocalSharing {
+            publication_basis: None,
+            governance,
+            genesis,
+            role,
+            may_write: false,
+            ended: Some(ended),
         }))
     }
 

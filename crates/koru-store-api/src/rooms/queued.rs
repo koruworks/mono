@@ -11,6 +11,13 @@ pub(crate) struct Subscription {
 }
 
 impl Subscription {
+    /// Joined with a former member's own-copy permit.
+    pub(crate) fn is_own_copy(&self) -> bool {
+        self.permit
+            .as_ref()
+            .is_some_and(LocalReadPublication::is_own_copy)
+    }
+
     pub(crate) fn is_current(&self) -> bool {
         self.current.lock().map(|current| *current).unwrap_or(false)
     }
