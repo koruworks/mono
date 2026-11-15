@@ -1350,6 +1350,8 @@ impl StoreSession {
                     // the membership may have ended while it was down, and
                     // no notice can say so (the old subscription went with
                     // the socket). It rejoins only once the Store answers.
+                    // This covers held readers only: a writer's reconnect
+                    // still rejoins on its next publish without asking.
                     if self.read_only
                         && self.stopped.is_none()
                         && self.refused.is_none()

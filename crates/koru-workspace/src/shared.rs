@@ -1276,11 +1276,15 @@ impl Workspace {
             // bounded number of times (always, while unconfirmed).
             Err(_) => {
                 standing.retries += 1;
-                let unconfirmed = matches!(leaving, Some(SharedState::Unconfirmed { .. }));
+                // A held workspace's open notice keeps asking too: its rooms
+                // wait deferred and unjoined for an answer, and no later
+                // notice can reach a room that is not joined.
+                let keeps_asking = matches!(leaving, Some(SharedState::Unconfirmed { .. }))
+                    || (standing.notice.is_some() && !standing.writable());
                 standing.next_probe = if standing.retries <= PROBE_RETRIES {
                     Some(Instant::now() + Duration::from_secs(1 << (standing.retries - 1)))
                 } else {
-                    unconfirmed.then(|| Instant::now() + UNCONFIRMED_EVERY)
+                    keeps_asking.then(|| Instant::now() + UNCONFIRMED_EVERY)
                 };
                 None
             }

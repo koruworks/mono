@@ -1649,10 +1649,15 @@ fn a_viewers_refused_rejoin_asks_once_and_stops() {
     let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
     let mut tab = open_under(workspace, &viewer);
     tab.settle();
+    let before = tab.joins();
     tab.link.drops_and_returns();
-    // One turn drains the reconnect, the next one's reconciliation follows.
+    // One turn drains the reconnect and the next asks the Store; once it
+    // answers that this member reads, the room rejoins the new socket.
     tab.turns(2);
+    tab.answer_started(stated(viewer.clone()));
+    tab.turns(1);
     let joins = tab.joins();
+    assert_eq!(joins, before + 1, "the rejoin to be refused never went out");
     let room = tab.window.doc_sessions[&tab.id].room().to_owned();
     tab.link.push(koru_api_client::Event::JoinRefused {
         room,
@@ -1959,4 +1964,354 @@ fn an_answer_to_an_older_question_asks_again_and_the_newer_answer_settles() {
     tab.answer_started(stated(viewer));
     tab.turns(1);
     assert_eq!(tab.joins(), joins + 1, "the newer answer released nothing");
+}
+
+// ------------------------------- held and released, and a long outage
+
+impl OpenTab {
+    /// Joins that carried branch authority: a writer's.
+    fn authorised_joins(&self) -> usize {
+        self.link
+            .join_auth()
+            .iter()
+            .filter(|auth| !auth.is_empty())
+            .count()
+    }
+
+    /// The Store's answer to a question the test starts now, numbered as
+    /// `start_probe` numbers it, collected by the next turn. No notice is
+    /// involved unless the test opened one.
+    fn answer_now(&mut self, reply: ProbeReply) {
+        let send = self.question_outstanding();
+        send.send(reply).unwrap();
+        self.window.tick();
+    }
+
+    fn unconfirmed() -> ProbeReply {
+        Err(Error::new(Code::Forbidden, "vouching is not current"))
+    }
+}
+
+/// A Viewer is told to rejoin, and the
+/// Store keeps failing to answer. A failed answer settles nothing, so the
+/// room stays deferred and unfollowed. Something must keep asking while the
+/// notice is open, or the document stops following for good with nothing
+/// shown: the room is not joined, so no later notice can arrive.
+#[test]
+fn a_held_reader_keeps_asking_while_its_notice_is_open() {
+    let workspace = WorkspaceId::new();
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    let mut tab = open_under(workspace, &viewer);
+    tab.settle();
+    let joins = tab.joins();
+    tab.told_to_rejoin();
+    for failed in 0..8 {
+        tab.window.notice_stopped_rooms();
+        let standing = &tab.window.standings[&workspace];
+        assert!(
+            standing.probe.is_some() || standing.next_probe.is_some(),
+            "after {failed} failed answers nothing asks the Store again; the notice \
+             is open: {}, the room is deferred and has not rejoined (joins {} -> {})",
+            standing.notice.is_some(),
+            joins,
+            tab.joins()
+        );
+        // As if the retry's wait had passed.
+        if standing.probe.is_none() {
+            tab.window.standings.get_mut(&workspace).unwrap().next_probe = Some(Instant::now());
+            tab.turns(1);
+        }
+        tab.answer_started(Err(Error::new(
+            Code::StoreUnreachable,
+            "the store did not answer",
+        )));
+        assert_eq!(tab.joins(), joins, "joined on a failed answer");
+    }
+}
+
+/// An Editor held while its standing is
+/// unconfirmed and let go again, three times: each release owes one rejoin,
+/// carrying the branch's authority, and nothing joins on the turns between.
+#[test]
+fn a_writer_held_and_released_rejoins_with_authority_once_per_release() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let editor = with_basis(standing(governance, genesis, true), workspace);
+    let mut tab = open_under(workspace, &editor);
+    tab.settle_writer();
+    tab.settle();
+    let authorised = tab.authorised_joins();
+    let joins = tab.joins();
+    assert_eq!(
+        authorised, 1,
+        "the writer's first publish joined with authority"
+    );
+    for round in 1..=3usize {
+        tab.answer_now(OpenTab::unconfirmed());
+        assert!(matches!(
+            tab.window.shared().unwrap().state,
+            SharedState::Unconfirmed { .. }
+        ));
+        assert!(tab.window.doc_sessions[&tab.id].is_held());
+        tab.turns(3);
+        assert_eq!(tab.joins(), joins + round - 1, "a held writer joined");
+        tab.answer_now(stated(editor.clone()));
+        assert_eq!(tab.window.shared().unwrap().state, SharedState::Writable);
+        tab.turns(5);
+        assert_eq!(
+            tab.joins(),
+            joins + round,
+            "round {round}: a release did not rejoin exactly once"
+        );
+        assert_eq!(tab.authorised_joins(), authorised + round);
+        let line = format!("written after release {round}");
+        tab.type_line(&line).unwrap();
+        tab.turns(1);
+        assert!(
+            tab.sent_reaches(&line),
+            "round {round}: the writer did not send"
+        );
+        assert_eq!(tab.joins(), joins + round, "typing joined again");
+    }
+}
+
+/// `release` on a room that is not held (as a recovery's turns
+/// call it) owes nothing: no join on any turn.
+#[test]
+fn releasing_a_room_that_is_not_held_never_joins() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let mut tab = open_under(
+        workspace,
+        &with_basis(standing(governance, genesis, true), workspace),
+    );
+    tab.settle_writer();
+    tab.settle();
+    let joins = tab.joins();
+    for _ in 0..10 {
+        tab.window.doc_sessions.get_mut(&tab.id).unwrap().release();
+        tab.turns(1);
+    }
+    assert_eq!(tab.joins(), joins, "a release of an unheld room joined");
+    tab.type_line("still writes").unwrap();
+    tab.turns(1);
+    assert!(tab.sent_reaches("still writes"));
+    assert_eq!(tab.joins(), joins);
+}
+
+/// A Viewer promoted while the document is
+/// open: the restored replica is joined at the copy without authority, the
+/// release owes the writer's rejoin, the publish waits for the new branch to
+/// be registered, then joins with its authority exactly once and sends.
+#[test]
+fn a_promoted_viewer_joins_with_its_new_branch_once_it_is_registered() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let mut tab = open_under(workspace, &standing(governance, genesis, false));
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.answer_the_question(stated(with_basis(
+        standing(governance, genesis, true),
+        workspace,
+    )));
+    assert_eq!(tab.window.shared().unwrap().state, SharedState::Writable);
+    let copy = WorkspaceDoc::from_snapshot(&tab.window.ws.export_snapshot().unwrap()).unwrap();
+    let (restored, answer) = mpsc::channel();
+    tab.window.restores.push(Restore {
+        document: Some(tab.id),
+        workspace,
+        release: true,
+        answer,
+        copy: None,
+    });
+    preserved_and_held(
+        tab.window.doc_sessions.get_mut(&tab.id).unwrap(),
+        &tab.window.ws,
+    );
+    let joins = tab.joins();
+    let mut copy = copy;
+    copy.set_read_only(true);
+    restored.send(Some(Restored::Document(copy))).unwrap();
+    tab.turns(1);
+    assert!(!tab.window.doc_sessions[&tab.id].is_held());
+    assert_eq!(
+        tab.joins(),
+        joins + 1,
+        "the restored copy was not joined once"
+    );
+    assert_eq!(tab.authorised_joins(), 0);
+    // Not registered yet: nothing joins, however many turns pass.
+    tab.type_line("the promoted member writes").unwrap();
+    tab.turns(5);
+    assert_eq!(
+        tab.joins(),
+        joins + 1,
+        "joined before the branch was registered"
+    );
+    assert!(tab.window.doc_sessions[&tab.id].owes(&tab.window.ws));
+    // The handshake registers the new branch.
+    let session = tab.window.doc_sessions.get_mut(&tab.id).unwrap();
+    let branch = session.pending_registration().unwrap().branch_id;
+    session.inject_pending_handshake_reply(LocalPendingProbeReply {
+        sharing: None,
+        branches: vec![koru_store_core::local_pending::LocalPendingBranchState {
+            branch_id: branch,
+            status: koru_store_core::local_pending::LocalPendingStatus::Pending,
+        }],
+        refusal: None,
+    });
+    tab.turns(5);
+    assert_eq!(
+        tab.joins(),
+        joins + 2,
+        "the registered writer did not join once"
+    );
+    assert_eq!(
+        tab.authorised_joins(),
+        1,
+        "the writer's join carried no authority"
+    );
+    assert!(tab.sent_reaches("the promoted member writes"));
+}
+
+/// An Editor
+/// removed while the socket was down. The new socket is a question only for a
+/// held reader, so the writer's next publish rejoins at once, with its
+/// branch's authority, before anything asks the Store. The Store answers such
+/// a join (`no_longer_a_member` on the authority) by serving the person's own
+/// copy: no refusal, so the window stays writable over a room that stopped
+/// receiving, until the person types and is refused.
+#[test]
+#[ignore = "owed: a writer's reconnect is not yet a question to the Store (reconnect package)"]
+fn a_writer_reconnected_does_not_join_before_the_store_is_asked() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let mut tab = open_under(
+        workspace,
+        &with_basis(standing(governance, genesis, true), workspace),
+    );
+    tab.settle_writer();
+    tab.settle();
+    let joins = tab.joins();
+    tab.link.drops_and_returns();
+    tab.turns(2);
+    assert!(
+        tab.joins() == joins || tab.asked(),
+        "a writer's room joined the new socket before anything asked the Store: \
+         joins {} -> {}, asked: {}",
+        joins,
+        tab.joins(),
+        tab.asked()
+    );
+}
+
+/// A writer told to rejoin while an older question is in
+/// flight is deferred until a newer answer; when that newer question fails,
+/// the writer is let go and what it typed meanwhile is sent, not stuck.
+#[test]
+fn a_deferred_writer_is_let_go_when_the_newer_question_fails() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let editor = with_basis(standing(governance, genesis, true), workspace);
+    let mut tab = open_under(workspace, &editor);
+    tab.settle_writer();
+    tab.settle();
+    let older = tab.question_outstanding();
+    tab.told_to_rejoin();
+    tab.turns(1);
+    tab.type_line("typed while deferred").unwrap();
+    older.send(stated(editor.clone())).unwrap();
+    tab.turns(2);
+    assert!(
+        !tab.sent_reaches("typed while deferred"),
+        "an older answer let the writer send (the author's stated cost says it waits)"
+    );
+    assert!(tab.window.doc_sessions[&tab.id].owes(&tab.window.ws));
+    tab.answer_the_question(Err(Error::new(Code::StoreUnreachable, "no answer")));
+    tab.turns(2);
+    assert!(
+        tab.sent_reaches("typed while deferred"),
+        "a writer stayed deferred after the newer question failed"
+    );
+}
+
+/// **After a long outage the Store's answer still settles the notice.** A
+/// Viewer told to rejoin, and the Store failing to answer through every
+/// bounded retry and beyond: the window keeps asking at the unconfirmed
+/// pace, and when the Store answers, the Viewer follows again; when it
+/// answers that the member was removed, the workspace turns Refused and
+/// nothing joins.
+#[test]
+fn after_a_long_outage_the_stores_answer_settles_the_notice() {
+    for answer_removed in [false, true] {
+        let workspace = WorkspaceId::new();
+        let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+        let mut tab = open_under(workspace, &viewer);
+        tab.settle();
+        let joins = tab.joins();
+        tab.told_to_rejoin();
+        tab.turns(1);
+        for _ in 0..PROBE_RETRIES + 2 {
+            tab.answer_started(Err(Error::new(
+                Code::StoreUnreachable,
+                "the store did not answer",
+            )));
+            let next = tab.window.standings[&workspace].next_probe;
+            assert!(next.is_some(), "the window stopped asking");
+            tab.window.standings.get_mut(&workspace).unwrap().next_probe = Some(Instant::now());
+            tab.turns(1);
+        }
+        let paced = tab.window.standings[&workspace].last_probe;
+        assert!(paced.is_some());
+        if answer_removed {
+            tab.answer_started(removed());
+            tab.turns(2);
+            assert!(matches!(
+                tab.window.shared().unwrap().state,
+                SharedState::Refused { .. }
+            ));
+            assert_eq!(tab.joins(), joins, "a removed member joined");
+        } else {
+            tab.answer_started(stated(viewer));
+            tab.turns(1);
+            assert_eq!(tab.joins(), joins + 1, "the Viewer did not follow again");
+            assert!(tab.window.ws.is_read_only());
+        }
+    }
+}
+
+/// **The unconfirmed pace, not every turn.** Once the bounded retries are
+/// spent, the next question waits [`UNCONFIRMED_EVERY`].
+#[test]
+fn a_held_reader_past_its_retries_is_asked_at_the_unconfirmed_pace() {
+    let workspace = WorkspaceId::new();
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    let mut tab = open_under(workspace, &viewer);
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.turns(1);
+    for _ in 0..=PROBE_RETRIES {
+        tab.answer_started(Err(Error::new(
+            Code::StoreUnreachable,
+            "the store did not answer",
+        )));
+        if tab.window.standings[&workspace].retries > PROBE_RETRIES {
+            break;
+        }
+        tab.window.standings.get_mut(&workspace).unwrap().next_probe = Some(Instant::now());
+        tab.turns(1);
+    }
+    let due = tab.window.standings[&workspace].next_probe.unwrap();
+    let wait = due.saturating_duration_since(Instant::now());
+    assert!(
+        wait > UNCONFIRMED_EVERY - Duration::from_secs(2) && wait <= UNCONFIRMED_EVERY,
+        "past its retries the next question is due in {wait:?}"
+    );
+    let asked = tab.asked_so_far();
+    tab.turns(10);
+    assert_eq!(
+        tab.asked_so_far(),
+        asked,
+        "asked again before the pace allows"
+    );
 }
