@@ -319,3 +319,34 @@ fn a_member_change_is_offered_confirmed_sent_and_its_refusal_told() {
     );
     let _ = MemberRole::Editor;
 }
+
+/// **A missing sharing scope is told as one, and only then.** In a window
+/// whose sharing probe said no, a `forbidden` reads as this window not being
+/// allowed to change sharing, with restarting Koru as the remedy; anywhere
+/// else, and for every other refusal, the authority is still being confirmed.
+#[test]
+fn a_missing_sharing_scope_is_told_apart_from_a_pending_authority() {
+    let (view, _fixture) = share_preview(false);
+    let mut draft = view
+        .workspace_controller
+        .borrow()
+        .sharing
+        .active()
+        .cloned()
+        .expect("an open Share panel");
+    draft.error = Some(koru_store_core::Code::Forbidden);
+    assert_eq!(status_key(&draft, true), Words::SharingNotAllowedHere);
+    assert_eq!(status_key(&draft, false), Words::SharingAuthorityPending);
+    draft.error = Some(koru_store_core::Code::ReadOnly);
+    assert_eq!(status_key(&draft, true), Words::SharingAuthorityPending);
+    // The view reads the controller's probe answer.
+    assert!(!view.sharing_scope_refused());
+    view.workspace_controller
+        .borrow_mut()
+        .set_sharing_authorization(koru_workspaces_ui::Authorization::Refused);
+    assert!(view.sharing_scope_refused());
+    assert_ne!(
+        words(Words::SharingNotAllowedHere),
+        words(Words::SharingAuthorityPending)
+    );
+}

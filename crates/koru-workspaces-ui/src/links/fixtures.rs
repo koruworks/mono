@@ -184,6 +184,25 @@ impl WorkspaceFixture {
         ));
         change.action
     }
+    /// Answer the sharing probe this link asked at construction: `granted`
+    /// says whether the session holds `workspace.sharing`.
+    pub fn settle_sharing_probe(&self, granted: bool) {
+        assert!(
+            self.orders
+                .try_iter()
+                .any(|command| matches!(command, Command::ProbeSharing)),
+            "the sharing probe was never asked"
+        );
+        assert!(publish_answer(
+            &self.answers,
+            &*self.wake,
+            Answer::SharingAuthorization(if granted {
+                Authorization::Vouched
+            } else {
+                Authorization::Refused
+            })
+        ));
+    }
     pub fn settle_availability(
         &self,
         result: koru_store_core::errors::Result<koru_api_client::EnsuredWorkspace>,

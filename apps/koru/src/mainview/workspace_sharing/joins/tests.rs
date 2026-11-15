@@ -365,3 +365,19 @@ fn ready_and_name_confirmation_keep_actions_reachable_in_short_viewport() {
         }
     }
 }
+
+/// The Join panel showed "not confirmed, retry" for every refusal, a 403
+/// included. A `forbidden` in a window whose sharing probe said no now says
+/// this window may not change sharing; elsewhere it is still unconfirmed.
+#[test]
+fn a_join_refused_for_a_missing_scope_says_so() {
+    let (mut view, fixture, _profile) = panel();
+    settle_preview(&mut view, &fixture, ready(false));
+    let (attempt, _, _) = view.join_snapshot();
+    let mut attempt = attempt.expect("a Join attempt");
+    attempt.error = Some(koru_store_core::Code::Forbidden);
+    assert_eq!(status(Some(&attempt), true), Words::SharingNotAllowedHere);
+    assert_eq!(status(Some(&attempt), false), Words::JoinUnknown);
+    attempt.error = Some(koru_store_core::Code::StorageFailed);
+    assert_eq!(status(Some(&attempt), true), Words::JoinUnknown);
+}

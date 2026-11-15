@@ -39560,9 +39560,7 @@
         },
         "security": [
           {
-            "bearerAuth": [
-              "edit_documents"
-            ]
+            "bearerAuth": []
           }
         ],
         "summary": "Register or durably hold local pending branches and observe current standing"

@@ -97,6 +97,9 @@ pub struct WorkspacesController {
     /// The same three-valued probe about `workspace.migrate`. Two, because the
     /// two scopes are two (ADR-268) and a window can hold either alone.
     migration: Authorization,
+    /// And about `workspace.sharing`, so the sharing surfaces can tell a
+    /// missing scope from the host's refusal when both answer `forbidden`.
+    sharing_authorization: Authorization,
 
     /// An id rather than an index: a selection must survive the list moving
     /// under it, and a workspace that has left the list is no selection at all.
@@ -241,6 +244,7 @@ impl WorkspacesController {
             availability: Availability::default(),
             authorization: Authorization::default(),
             migration: Authorization::default(),
+            sharing_authorization: Authorization::default(),
             selected: None,
             show_archived: false,
             show_trash: false,
@@ -446,6 +450,18 @@ impl WorkspacesController {
 
     pub fn migration_authorization(&self) -> Authorization {
         self.migration
+    }
+
+    /// The same, for `workspace.sharing`.
+    pub fn set_sharing_authorization(&mut self, authorization: Authorization) {
+        self.sharing_authorization = authorization;
+    }
+
+    /// Whether this window may change sharing. A `forbidden` from a sharing
+    /// mutation in a window that was `Refused` here is a missing scope, which
+    /// retrying cannot fix; in any other window it is the host's refusal.
+    pub fn sharing_authorization(&self) -> Authorization {
+        self.sharing_authorization
     }
 
     pub fn set_availability(&mut self, availability: Availability) {
@@ -918,6 +934,11 @@ impl WorkspacesController {
             Answer::MigrationAuthorization(authorization) => {
                 let moved = self.migration != authorization;
                 self.migration = authorization;
+                moved
+            }
+            Answer::SharingAuthorization(authorization) => {
+                let moved = self.sharing_authorization != authorization;
+                self.sharing_authorization = authorization;
                 moved
             }
             // **Acted on only while something is waiting for it.** A

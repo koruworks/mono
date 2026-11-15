@@ -3,6 +3,9 @@
 use super::*;
 use std::collections::HashSet;
 
+/// The one write a credential of any scope may make: see the two rule tests.
+const LOCAL_PENDING_PROBE: &str = "/v1/workspaces/{id}/local-pending/probe";
+
 #[test]
 fn explicit_success_media_are_unique_registered_and_do_not_change_other_routes() {
     let mut seen = HashSet::new();
@@ -263,6 +266,10 @@ fn a_mutation_never_requires_only_a_read_scope() {
             // Reminder category queries carry explicit device time context in
             // the body; they are reads despite using POST.
             _ if route.path == "/v1/profiles/{id}/reminders/query" => {}
+            // The local pending probe must answer any credential so that a
+            // branch it owns can be held; only a credential that may edit
+            // advances anything, which the handler decides, not a scope.
+            _ if route.path == LOCAL_PENDING_PROBE => {}
             other => panic!(
                 "{} {} writes but requires {other:?}",
                 route.method, route.path
@@ -376,8 +383,18 @@ fn only_the_public_facts_are_scope_free() {
         .iter()
         .filter(|r| r.scope.is_none())
         .map(|r| r.path)
+        // The local pending probe must answer any credential so that a branch
+        // it owns can be held; only a credential that may edit advances
+        // anything, which the handler decides, not a scope.
+        .filter(|path| *path != LOCAL_PENDING_PROBE)
         .collect();
     assert_eq!(free, ["/v1/status", "/v1/openapi.json"], "{free:?}");
+    assert!(
+        ROUTES
+            .iter()
+            .any(|r| r.path == LOCAL_PENDING_PROBE && r.method == "POST" && r.scope.is_none()),
+        "the probe's exception names a route that is not there"
+    );
 }
 
 /// **No path is spelled anywhere but this table.**

@@ -850,3 +850,61 @@ async fn a_never_member_still_reads_nothing_of_a_shared_workspace() {
     drop(store);
     c.f.stop().await;
 }
+
+/// The widening is for the device's own local client only. The same readers,
+/// asked by the Store itself (the replication and collaborator paths call
+/// them on the raw Store, not through `local_client`), still refuse a former
+/// member's copy while the local client reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_local_client_reads_a_former_members_copy() {
+    let c = crew(Role::Editor).await;
+    let workspace = c.f.workspace;
+    assert_eq!(
+        c.change(MemberAction::Leave).await.unwrap().outcome,
+        MemberChangeOutcome::Applied
+    );
+    assert!(c.read_copy().is_ok(), "the local client reads the copy");
+    let mut store = c.f.state.store.lock().unwrap();
+    let manifest = store.local_client().manifest_id(workspace).unwrap();
+    assert!(store.documents(workspace).is_err(), "raw list");
+    assert!(store.manifest_id(workspace).is_err(), "raw manifest id");
+    assert!(store.snapshot(workspace, manifest).is_err(), "raw snapshot");
+    assert!(store.version(workspace, manifest).is_err(), "raw version");
+    assert!(
+        store
+            .updates_since(workspace, manifest, &loro::VersionVector::default())
+            .is_err(),
+        "raw updates since"
+    );
+    drop(store);
+    c.f.stop().await;
+}
+
+/// The app's sharing probe asks for a member change in a workspace that
+/// cannot exist, and reads `forbidden` as a missing scope. That holds only if
+/// the host, once the scopes pass, never answers such a request `forbidden`
+/// itself: it answers that there is no such workspace, and signs nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_change_in_no_workspace_is_not_found_rather_than_forbidden() {
+    let c = crew(Role::Owner).await;
+    let (facts, signed) = (c.facts(), c.signed_facts());
+    let nobody = WorkspaceId::parse("00000000-0000-4000-8000-000000000000").unwrap();
+    let answer = tokio::time::timeout(
+        BOUND,
+        c.f.state.sharing_service().unwrap().change_member(
+            nobody,
+            ChangeMember {
+                expected_profile: ProfileId::from_uuid(nobody.as_uuid()),
+                action: MemberAction::Leave,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        answer.err().map(|error| error.code()),
+        Some(Code::WorkspaceNotFound)
+    );
+    assert_eq!((c.facts(), c.signed_facts()), (facts, signed));
+    c.f.stop().await;
+}

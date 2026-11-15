@@ -1340,7 +1340,7 @@ pub const ROUTES: &[Route] = &[
         handler: || post(routes::workspaces::probe_local_pending),
         request: Some(|g| g.subschema_for::<koru_store_wire::LocalPendingProbeRequest>()),
         response: Some(|g| g.subschema_for::<koru_store_wire::LocalPendingProbeReply>()),
-        scope: Some(Scope::EditDocuments),
+        scope: None,
         summary: "Register or durably hold local pending branches and observe current standing",
         returns: "scoped durable branch states; denial is data only after persistence. A branch advances only for a credential holding edit_documents and read_documents; a narrower one is still answered, so a branch it already owns can be stopped, and every branch it names is held as scope_denied",
     },

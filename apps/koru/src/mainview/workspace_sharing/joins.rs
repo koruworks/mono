@@ -36,7 +36,9 @@ impl JoinPanel {
         }
     }
 }
-fn status(attempt: Option<&Attempt>) -> Words {
+/// `scope_refused`: this window's sharing probe answered no, so a
+/// `forbidden` is a missing scope rather than an unconfirmed result.
+fn status(attempt: Option<&Attempt>, scope_refused: bool) -> Words {
     let Some(a) = attempt else {
         return Words::JoinCode;
     };
@@ -48,6 +50,9 @@ fn status(attempt: Option<&Attempt>) -> Words {
         };
     }
     if let Some(error) = a.error {
+        if scope_refused && error == koru_store_core::Code::Forbidden {
+            return Words::SharingNotAllowedHere;
+        }
         return if matches!(
             error,
             koru_store_core::Code::SchemaTooNew | koru_store_core::Code::SharedWorkspaceUnsupported
@@ -265,7 +270,9 @@ impl MainView {
         let (attempt, name, matching) = self.join_snapshot();
         let pinned = self.join_pinned_label(attempt.as_ref());
         let retained = self.join_retained_count();
+        let scope_refused = self.sharing_scope_refused();
         let panel = self.workspace_share.as_mut().unwrap();
+        panel.scope_refused = scope_refused;
         let join = panel.joining.as_mut().unwrap();
         let needs_name = attempt.as_ref().is_some_and(|a| {
             !a.sent()
@@ -843,7 +850,7 @@ impl MainView {
                     Words::JoinInvalidCode
                 }
             } else if matching || attempt.is_none() {
-                status(attempt.as_ref())
+                status(attempt.as_ref(), self.sharing_scope_refused())
             } else {
                 Words::SharingProfileChanged
             })
@@ -912,9 +919,10 @@ impl MainView {
             if let Some(pinned) = self.join_pinned_label(attempt.as_ref()) {
                 rev.str(&pinned);
             }
-            rev.str(&name)
-                .bool(matching)
-                .str(words(status(attempt.as_ref())));
+            rev.str(&name).bool(matching).str(words(status(
+                attempt.as_ref(),
+                self.sharing_scope_refused(),
+            )));
             if let Some(a) = attempt {
                 rev.bool(a.busy)
                     .u64(a.matches.len() as u64)
@@ -1129,7 +1137,7 @@ impl SharePanel {
                     Words::JoinInvalidCode
                 }
             } else if matching || a.is_none() {
-                status(a)
+                status(a, self.scope_refused)
             } else {
                 Words::SharingProfileChanged
             }))

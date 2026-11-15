@@ -253,3 +253,18 @@ fn ready_retained_and_busy_pending_actions_fit_the_short_viewport() {
         }
     }
 }
+
+/// The Invite panel tells a missing sharing scope apart the same way: only a
+/// `forbidden` in a window whose probe said no.
+#[test]
+fn an_invitation_refused_for_a_missing_scope_says_so() {
+    let (_view, _share, mut invite, _fixture) = preview(MemberRole::Admin);
+    invite.error = Some(koru_store_core::Code::Forbidden);
+    assert_eq!(status(&invite, false, true), Words::SharingNotAllowedHere);
+    assert_eq!(
+        status(&invite, false, false),
+        Words::SharingAuthorityPending
+    );
+    invite.error = Some(koru_store_core::Code::CreationUnavailable);
+    assert_eq!(status(&invite, false, true), Words::SharingAuthorityPending);
+}

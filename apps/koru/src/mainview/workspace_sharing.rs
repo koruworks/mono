@@ -60,6 +60,9 @@ pub(super) struct SharePanel {
     /// The Leave whose answer has already asked the host to recheck this
     /// member's standing, so it is asked once.
     leave_rechecked: bool,
+    /// This window's sharing probe answered no, set before each draw: a
+    /// `forbidden` then reads as a missing scope.
+    scope_refused: bool,
 }
 
 /// The accessibility id of a member row: the Profile's two halves folded.
@@ -98,7 +101,10 @@ fn may_publish(draft: &ShareDraft) -> bool {
         })
 }
 
-fn status_key(draft: &ShareDraft) -> Words {
+/// The words for this panel's state. `scope_refused` is this window's
+/// sharing probe answering no: then a `forbidden` is a missing scope, which
+/// retrying cannot fix, rather than an authority still being confirmed.
+fn status_key(draft: &ShareDraft, scope_refused: bool) -> Words {
     use koru_api_client::SharingEligibility as E;
     if draft.busy {
         return if draft.attempt.is_some() {
@@ -120,6 +126,7 @@ fn status_key(draft: &ShareDraft) -> Words {
             Code::IdempotencyConflict | Code::ProfileIdentityConflict => {
                 Words::SharingProfileChanged
             }
+            Code::Forbidden if scope_refused => Words::SharingNotAllowedHere,
             Code::Forbidden | Code::ReadOnly | Code::CreationUnavailable => {
                 Words::SharingAuthorityPending
             }
@@ -202,6 +209,7 @@ impl SharePanel {
             selected: None,
             confirming: None,
             leave_rechecked: false,
+            scope_refused: false,
         }
     }
 
@@ -287,7 +295,11 @@ impl SharePanel {
                     .role(roles::HINT)
                     .wrap(),
             )
-            .child(text(words(status_key(draft))).role(roles::HINT).wrap());
+            .child(
+                text(words(status_key(draft, self.scope_refused)))
+                    .role(roles::HINT)
+                    .wrap(),
+            );
         let action = |name, part, label, disabled| {
             boxed(name)
                 .fill()
@@ -828,7 +840,7 @@ impl MainView {
             words(Words::SharingTitle),
             public_text(&panel.workspace_name),
             words(Words::SharingDisclosure),
-            words(status_key(&draft))
+            words(status_key(&draft, self.sharing_scope_refused()))
         );
         if let Some(answer) = draft
             .change
@@ -911,7 +923,8 @@ impl MainView {
                         .map_or(0, |frame| frame.nodes.len() as u64),
                 );
             if let Some(draft) = self.workspace_controller.borrow().sharing.active() {
-                rev.bool(draft.busy).str(words(status_key(draft)));
+                rev.bool(draft.busy)
+                    .str(words(status_key(draft, self.sharing_scope_refused())));
                 rev.u64(panel.selected.map_or(0, member_id))
                     .str(panel.confirming.map_or("", members::part));
                 if let Some(status) = &draft.status {
@@ -1180,6 +1193,13 @@ impl MainView {
         }
     }
 
+    /// Whether this window's sharing probe answered no: a `forbidden` from a
+    /// sharing mutation is then a missing scope, not the host's refusal.
+    pub(super) fn sharing_scope_refused(&self) -> bool {
+        self.workspace_controller.borrow().sharing_authorization()
+            == koru_workspaces_ui::Authorization::Refused
+    }
+
     pub(super) fn draw_workspace_sharing(&mut self, canvas: &mut Scene, root: Affine) {
         if self
             .workspace_share
@@ -1203,7 +1223,9 @@ impl MainView {
             .borrow()
             .invitations
             .retained_count();
+        let scope_refused = self.sharing_scope_refused();
         if let (Some(panel), Some(draft)) = (self.workspace_share.as_mut(), draft) {
+            panel.scope_refused = scope_refused;
             if panel.inviting {
                 panel.invite_retained = retained;
                 if let Some(invite) = invite {
