@@ -214,6 +214,12 @@ pub struct StoreSession {
     /// connection died was simply lost. The version is what makes an
     /// acknowledgement mean something: it is the point `acked` advances to.
     inflight: std::collections::VecDeque<(BatchId, loro::VersionVector)>,
+    /// Local work this session will send but may not yet: its room is
+    /// deferred until the Store states the workspace's standing, or its
+    /// branch is waiting for the Store to register it. Set by each publish
+    /// that holds work back, cleared by the publish that sends it and by a
+    /// hold. Reported by [`holds_back`](Self::holds_back).
+    awaiting: bool,
     /// The room needs joining again before the next publish. Set by a
     /// `RejoinSuggested`, which is the one room error that means *recover*.
     rejoin: bool,
@@ -439,6 +445,7 @@ impl StoreSession {
             acked: None,
             durable: HashSet::new(),
             inflight: std::collections::VecDeque::new(),
+            awaiting: false,
             rejoin: false,
             stopped: None,
             refusals: 0,
@@ -1002,6 +1009,7 @@ impl StoreSession {
         self.read_only = true;
         self.retry_send_at = None;
         self.inflight.clear();
+        self.awaiting = false;
     }
 
     /// Hold a replica that may already have local work: as
@@ -1022,6 +1030,7 @@ impl StoreSession {
         // with a room error rather than an acknowledgement (the manifest room,
         // for a removed member) would otherwise count it unconfirmed for ever.
         self.inflight.clear();
+        self.awaiting = false;
         self.advance_pending(doc, true);
     }
 
@@ -1156,6 +1165,7 @@ impl StoreSession {
         }
         // Not refused, not sent: the answer that decides is on its way.
         if self.deferred {
+            self.awaiting = self.sent.as_ref() != Some(&doc.version());
             return Ok(None);
         }
         // The Store has to acknowledge this exact original branch before any
@@ -1167,6 +1177,10 @@ impl StoreSession {
                 .and_then(pending::Pending::auth)
                 .is_none()
         {
+            // A held branch sends nothing ever (its work is preserved, not
+            // owed); one still waiting for its registration will.
+            self.awaiting = !self.pending.as_ref().is_some_and(pending::Pending::is_held)
+                && self.sent.as_ref() != Some(&doc.version());
             return Ok(None);
         }
         if self
@@ -1188,6 +1202,7 @@ impl StoreSession {
         }
         let now = doc.version();
         if self.sent.as_ref() == Some(&now) {
+            self.awaiting = false;
             return Ok(None);
         }
         let update = match &self.sent {
@@ -1213,6 +1228,7 @@ impl StoreSession {
         crate::syncstats::published(size);
         self.sent = Some(now.clone());
         self.inflight.push_back((batch, now));
+        self.awaiting = false;
         Ok(Some(batch))
     }
 
@@ -1744,6 +1760,16 @@ impl StoreSession {
     /// died now.
     pub fn unacknowledged(&self) -> usize {
         self.inflight.len()
+    }
+
+    /// Whether the last publish held local work back for the Store's answer:
+    /// a deferred room, or a branch the Store has not registered yet. That
+    /// work has not reached the Store, so [`Workspace::owed`] counts it for
+    /// the sessions it publishes on every turn.
+    ///
+    /// [`Workspace::owed`]: crate::Workspace::owed
+    pub fn holds_back(&self) -> bool {
+        self.awaiting && !self.read_only
     }
 
     /// Leave the room, on the way out.

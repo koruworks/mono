@@ -1797,6 +1797,13 @@ impl Workspace {
     /// It is also what a test has to wait on. Waiting on a local read passes
     /// while the bytes are still in a channel — see the rule in `AGENTS.md`
     /// about asserting on acknowledgements rather than on what was sent.
+    ///
+    /// **Work held back counts too.** A shared document's first edit waits
+    /// for the Store to register its branch, and a room of a workspace not yet
+    /// stated waits for that answer; nothing is in flight then, but nothing
+    /// has reached the Store either. The active document and the manifest,
+    /// the two sessions published on every turn, each count one while they
+    /// hold work back.
     pub fn owed(&self) -> usize {
         let ordinary: usize = self
             .doc_sessions
@@ -1804,7 +1811,15 @@ impl Workspace {
             .chain(self.manifest_session.as_ref())
             .map(store::StoreSession::unacknowledged)
             .sum();
+        let held_back = self
+            .active
+            .and_then(|active| self.doc_sessions.get(&active))
+            .into_iter()
+            .chain(self.manifest_session.as_ref())
+            .filter(|session| session.holds_back())
+            .count();
         ordinary
+            + held_back
             + self
                 .system
                 .as_ref()
