@@ -782,6 +782,13 @@ impl LocalAuthority {
         self.load()?.inputs
     }
 
+    /// Whether a local authority is installed and live right now. When it is
+    /// not (between control sessions, before an identity is installed), its
+    /// refusals say nothing about membership.
+    pub(in crate::daemon) fn is_live(&self) -> bool {
+        self.live().is_some()
+    }
+
     /// The current check, without the barrier: an installed identity for
     /// exactly this device, and the bindings' verdict on these inputs.
     fn admits(&self, actor: &Actor) -> bool {

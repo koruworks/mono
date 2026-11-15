@@ -1087,6 +1087,10 @@ pub(in crate::daemon) struct Shared {
     /// Whether each workspace not held open by the Store is shared, from the
     /// last look at its file, and when.
     shared_flags: Mutex<HashMap<WorkspaceId, (bool, Instant)>>,
+    /// The last hint that a workspace may have become shared (a local
+    /// authority change, a finished Join): the next listing looks again at
+    /// every workspace it has not looked at since.
+    hinted: Mutex<Option<Instant>>,
     serial: AtomicU64,
     idle_ms: AtomicU64,
     silence_ms: AtomicU64,
@@ -1109,6 +1113,7 @@ impl Default for Shared {
             signing: Arc::new(tokio::sync::Semaphore::new(SIGNING)),
             failing: Mutex::default(),
             shared_flags: Mutex::default(),
+            hinted: Mutex::default(),
             serial: AtomicU64::new(0),
             idle_ms: AtomicU64::new(IDLE.as_millis() as u64),
             silence_ms: AtomicU64::new(SILENCE.as_millis() as u64),
@@ -1586,6 +1591,14 @@ impl Shared {
         CollaboratorAddress::new(koru_device::ReplicationEndpointId::from_bytes(endpoint))
     }
 
+    /// A workspace may have become shared: the next listing looks at every
+    /// file again that it has not looked at since now.
+    pub(in crate::daemon) fn hint(&self) {
+        if let Ok(mut hinted) = self.hinted.lock() {
+            *hinted = Some(Instant::now());
+        }
+    }
+
     /// Reading `workspace`'s roster works again.
     fn recovered(&self, workspace: WorkspaceId) {
         if let Ok(mut failing) = self.failing.lock() {
@@ -1690,6 +1703,8 @@ pub(in crate::daemon) async fn scan(
         .lock()
         .map(|flags| flags.clone())
         .unwrap_or_default();
+    let hinted = shared.hinted.lock().ok().and_then(|hinted| *hinted);
+    let live_before = local.is_live();
     let look_shared = shared.clone();
     let looked = tokio::task::spawn_blocking(move || {
         #[cfg(not(test))]
@@ -1699,6 +1714,9 @@ pub(in crate::daemon) async fn scan(
             #[cfg(test)]
             {
                 let took = started.elapsed();
+                if _what == "file" {
+                    look_shared.hooks.file_turns.fetch_add(1, Ordering::SeqCst);
+                }
                 let mut longest = look_shared.hooks.longest_turn.lock().unwrap();
                 if took > *longest {
                     *longest = took;
@@ -1722,10 +1740,17 @@ pub(in crate::daemon) async fn scan(
             let now = Instant::now();
             let mut shared_ones = Vec::new();
             for (workspace, open) in catalog {
+                // Whether this answer is a fresh look (the Store's own open
+                // state, or the file just read), which renews the cache.
+                let mut fresh_look = true;
                 let is_shared = match open {
                     Some(is_shared) => is_shared,
                     None => match flags.get(&workspace) {
-                        Some((is_shared, at)) if now.duration_since(*at) < SHARED_FLAG_AGE => {
+                        Some((is_shared, at))
+                            if now.duration_since(*at) < SHARED_FLAG_AGE
+                                && hinted.is_none_or(|hinted| *at >= hinted) =>
+                        {
+                            fresh_look = false;
                             *is_shared
                         }
                         cached => {
@@ -1737,14 +1762,17 @@ pub(in crate::daemon) async fn scan(
                             match inspected {
                                 Ok(is_shared) => is_shared,
                                 // A failed look keeps what was known.
-                                Err(_) => cached
-                                    .map(|(is_shared, _)| *is_shared)
-                                    .unwrap_or_else(|| rostered.contains_key(&workspace)),
+                                Err(_) => {
+                                    fresh_look = false;
+                                    cached
+                                        .map(|(is_shared, _)| *is_shared)
+                                        .unwrap_or_else(|| rostered.contains_key(&workspace))
+                                }
                             }
                         }
                     },
                 };
-                looked_at.push((workspace, is_shared));
+                looked_at.push((workspace, is_shared, fresh_look));
                 if is_shared {
                     shared_ones.push(workspace);
                 }
@@ -1777,17 +1805,17 @@ pub(in crate::daemon) async fn scan(
     };
     if list && let Ok(mut flags) = shared.shared_flags.lock() {
         let now = Instant::now();
-        let listed: Vec<WorkspaceId> = looked_at.iter().map(|(workspace, _)| *workspace).collect();
+        let listed: Vec<WorkspaceId> = looked_at
+            .iter()
+            .map(|(workspace, _, _)| *workspace)
+            .collect();
         flags.retain(|workspace, _| listed.contains(workspace));
-        for (workspace, is_shared) in looked_at {
-            flags
-                .entry(workspace)
-                .and_modify(|flag| {
-                    if flag.0 != is_shared {
-                        *flag = (is_shared, now);
-                    }
-                })
-                .or_insert((is_shared, now));
+        // Every answer looked at again now is kept from now; one taken from
+        // the cache keeps its time.
+        for (workspace, is_shared, fresh_look) in looked_at {
+            if fresh_look {
+                flags.insert(workspace, (is_shared, now));
+            }
         }
     }
     let mut changes = Vec::new();
@@ -1818,9 +1846,10 @@ pub(in crate::daemon) async fn scan(
                 }
             }
         };
+        let live = live_before && local.is_live();
         if let Some(error) = failure
             && current.is_some()
-            && (definitive(&error) || shared.failing_past_grace(workspace))
+            && ((live && definitive(&error)) || shared.failing_past_grace(workspace))
         {
             changes.push(Change {
                 workspace,
@@ -2211,6 +2240,8 @@ pub(in crate::daemon) struct Hooks {
     /// The longest single Store turn a scan took, and the turns it took.
     pub(in crate::daemon) longest_turn: Mutex<Duration>,
     pub(in crate::daemon) longest_turn_kind: Mutex<&'static str>,
+    /// Store turns that looked at one workspace's file.
+    pub(in crate::daemon) file_turns: std::sync::atomic::AtomicUsize,
     pub(in crate::daemon) refused_early: std::sync::atomic::AtomicUsize,
     /// Heartbeats sent, final notices sent, sessions ended for silence.
     pub(in crate::daemon) beats: std::sync::atomic::AtomicUsize,

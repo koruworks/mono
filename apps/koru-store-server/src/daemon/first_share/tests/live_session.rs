@@ -1889,13 +1889,10 @@ fn four_roots() -> [tempfile::TempDir; 4] {
 }
 
 /// Honest case, no attacker: two members whose machines are off. The
-/// Owner's dials to them (as its own scan makes them, here by hand) each take
-/// one of the two global handshake places *before* the channel open, and an
-/// open to a device that does not answer waits out the open. Meanwhile a third
-/// member, online and current, is refused before its Challenge: no Live
-/// session can start with anyone. In production the scan dials every
-/// unreachable member again after each back-off, so a workspace with two
-/// people offline keeps this side's live handshakes starved most of the time.
+/// Owner's dials to them (as its own scan makes them, here by hand) wait out
+/// an open to a device that does not answer, holding no signing place and no
+/// incoming handshake place meanwhile, so a third member, online and current,
+/// is challenged at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
 async fn live_offline_members_do_not_keep_an_online_member_from_a_handshake() {
@@ -1939,10 +1936,9 @@ async fn live_offline_members_do_not_keep_an_online_member_from_a_handshake() {
 }
 
 /// Two current members (or one member's two devices) that each send an
-/// honest Begin and never the Proof hold both global handshake places for the
-/// whole 25 s deadline, and can do it again at once: every other member's
-/// Live session with this device, in every workspace, is refused before its
-/// Challenge, and this side's own dials wait for a place until they fail.
+/// honest Begin and never the Proof hold two of the four incoming handshake
+/// places until the Proof deadline, and no signing place at all: a third
+/// member is still challenged at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
 async fn live_members_that_never_prove_do_not_keep_a_third_member_from_a_handshake() {
@@ -1975,14 +1971,12 @@ async fn live_members_that_never_prove_do_not_keep_a_third_member_from_a_handsha
     );
 }
 
-/// The channel allows two sessions per remote endpoint, counted on the
-/// answering side for as long as each lives, and a live session is now held
-/// for good. Control: with no live session the lower-endpoint member can
-/// keep one connection open (a Join's preview, say) and still be served on a
-/// second. With its live session held it cannot: one connection in flight is
-/// all that pair has left for invitations, previews, claims, Joins and a
-/// replacement candidate; with a second shared workspace (one more live
-/// session the same side opened) it has none.
+/// The channel allows two sessions per remote endpoint awaiting admission,
+/// and counts admitted ones (held live sessions) apart. So a pair with a
+/// live session held still has both places for invitations, previews,
+/// claims, Joins and a replacement candidate: with one connection already
+/// open beside the held session, a second is served. Control: the same with
+/// no live session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
 async fn live_a_held_session_leaves_the_pair_its_channel_places() {
@@ -2048,10 +2042,10 @@ async fn live_a_held_session_leaves_the_pair_its_channel_places() {
     );
 }
 
-/// The final notice is honoured from any current member at any time after
-/// Ready, with no cut behind it: a member that sends it makes the receiver
-/// stop dialing that member until the receiver restarts, though the member
-/// is still current and the receiver keeps sessions on its own.
+/// The final notice, from any current member at any time after Ready, only
+/// sets the receiver's longest back-off for that member (shortened here):
+/// after it the receiver's own roster decides, and the member is still in
+/// it, so the receiver dials it again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
 async fn live_a_current_members_notice_only_backs_the_receiver_off() {
@@ -2093,8 +2087,8 @@ async fn live_a_current_members_notice_only_backs_the_receiver_off() {
     );
 }
 
-/// Control for the notice attack: the same session ended by the member
-/// without the notice, and the receiver dials the member again on its own.
+/// Control for the notice: the same session ended by the member without
+/// the notice, and the receiver dials the member again on its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
 async fn live_without_a_notice_the_receiver_dials_again() {
@@ -2120,9 +2114,11 @@ async fn live_without_a_notice_the_receiver_dials_again() {
 
 /// Cost for a person who shares nothing: every 10 s (and at once on any
 /// catalog change, local authority change or finished Join) the live scan
-/// lists every workspace and opens each one's SQLite file to ask whether it
-/// is shared, all in one turn of the Store mutex. Measured with 200 private
-/// workspaces on disk; prints the time, asserts a budget of 20 ms.
+/// lists every workspace. It asks the Store about those it holds open and
+/// reads any other's file at most once in a turn of its own: measured with
+/// 200 private workspaces, each listing under 20 ms while they are held
+/// open, and after a restart each file looked at once in a turn of its own
+/// and every listing after the first under 20 ms.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
 async fn live_listing_does_not_hold_the_store_mutex_across_workspace_files() {
@@ -2182,13 +2178,114 @@ async fn live_listing_does_not_hold_the_store_mutex_across_workspace_files() {
         shared.hooks.longest_turn_kind.lock().unwrap()
     );
     a.stop().await;
+    // Each file in a turn of its own (the first listing looks at all 200,
+    // and the node's own workspace, once), so no turn is more than a small
+    // part of the listing: opening one cold file under a loaded disk varies,
+    // the structure does not.
+    assert!(shared.hooks.file_turns.load(Ordering::SeqCst) >= 200);
     assert!(
-        longest < Duration::from_millis(20),
-        "one Store turn took {longest:?}"
+        longest * 4 < cold[0],
+        "one Store turn took {longest:?} of a {:?} listing",
+        cold[0]
     );
     assert!(
         cold[1..]
             .iter()
             .all(|time| *time < Duration::from_millis(20))
     );
+}
+
+// ---------------------------------------------------------------------------
+// From the second lifecycle review.
+// ---------------------------------------------------------------------------
+
+/// Whether a workspace the Store does not hold open is shared is kept for
+/// 10 minutes from the last look at its file, renewed by every look, and a
+/// hint (a local authority change, a finished Join) makes the next listing
+/// look again at every file it has not looked at since. 200 private
+/// workspaces on disk, none held open; the clock is paused and moved past the
+/// age by hand. Rounds: first look, cached, after the age (looked at again),
+/// right after that (cached again), after a hint (looked at again), right
+/// after that (cached again). Totals, not only the longest turn.
+#[tokio::test(start_paused = true)]
+#[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
+async fn live_the_shared_flag_cache_is_renewed_by_every_look_and_by_a_hint() {
+    let root = tempfile::tempdir().unwrap();
+    {
+        let f = Fixture::with_store(open_store(root.path())).await;
+        {
+            let mut store = f.state.store.lock().unwrap();
+            for index in 0..200 {
+                store
+                    .create_workspace(f.profile, &format!("Private {index}"), at())
+                    .unwrap();
+            }
+        }
+        drop(f.stop().await);
+    }
+    let f = Fixture::with_store(open_store(root.path())).await;
+    let shared = Arc::new(Shared::default());
+    let mut times = Vec::new();
+    for round in 0..6 {
+        if round == 2 {
+            tokio::time::advance(Duration::from_secs(601)).await;
+        }
+        if round == 4 {
+            tokio::time::advance(Duration::from_millis(1)).await;
+            shared.hint();
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+        let started = Instant::now();
+        let scan = crate::daemon::invitations::live::session::scan(
+            f.state.clone(),
+            f.local.clone(),
+            shared.clone(),
+            Vec::new(),
+            true,
+        )
+        .await;
+        times.push(started.elapsed());
+        assert_eq!(scan.listed.map(|listed| listed.len()), Some(0));
+    }
+    eprintln!(
+        "Live lifecycle: shared flags: list scans took {times:?} (first, cached, aged, right after, hinted, right after)"
+    );
+    drop(f.stop().await);
+    assert!(
+        times[1] * 3 < times[0],
+        "setup: the cache should make the second listing cheap"
+    );
+    assert!(
+        times[3] * 3 < times[2],
+        "after the first 10 minutes the cache is never renewed: every listing looks at every file again"
+    );
+    assert!(
+        times[3] * 3 < times[4],
+        "a hint did not make the next listing look again"
+    );
+    assert!(
+        times[5] * 3 < times[4],
+        "the cache was not renewed after the hint"
+    );
+}
+
+/// A local authority that is momentarily not live (a new control session,
+/// before its identity is installed) refuses without saying anything about
+/// membership: the rosters are kept for the grace, so held sessions do not
+/// end on such a blip. A real denial still ends them at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
+async fn live_a_local_authority_blip_does_not_end_held_sessions() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    b.host
+        .start_live(a.fixture.workspace, a.profile(), a.address().await)
+        .unwrap();
+    let held = wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    a.fixture.local.begin(ControlSessionId::new());
+    a.settle(3).await;
+    assert_eq!(a.held(), held, "an authority blip ended a held session");
+    b.stop().await;
+    a.stop().await;
 }

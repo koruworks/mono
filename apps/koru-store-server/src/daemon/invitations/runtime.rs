@@ -274,6 +274,7 @@ pub(super) async fn serve(
                 for lifetime in outgoing_live.values() { lifetime.cancel(); }
                 recover_everything = true; if listener.is_none() { register = true; }
                 list_due = true;
+                live.hint();
             }
             retried = retries.changed() => {
                 if retried.is_err() { break; }
@@ -422,6 +423,7 @@ pub(super) async fn serve(
                 }
                 // A finished Join may have added a shared workspace.
                 list_due = true;
+                live.hint();
             }
         }
     }
