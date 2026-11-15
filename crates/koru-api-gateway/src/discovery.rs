@@ -14,7 +14,8 @@ use std::sync::Arc;
 
 use koru_api_discovery::{ClientHello, GatewayHello, GatewayResponse, SessionCredential};
 use koru_api_gateway_core::{
-    Admission, GatewayState, WORKSPACE_DESTROY_SCOPE, WORKSPACE_MIGRATE_SCOPE, now_millis,
+    Admission, GatewayState, WORKSPACE_DESTROY_SCOPE, WORKSPACE_MEMBERS_SCOPE,
+    WORKSPACE_MIGRATE_SCOPE, now_millis,
 };
 
 /// **Ordering (2): claim the root before Store opens.**
@@ -90,10 +91,11 @@ impl Policy {
         // ordinary and lost the scope it asked for, silently. A third scope made
         // that a bug waiting rather than a latent one, so the predicate now
         // names the set `effective_scopes` gates on.
-        let asks = hello
-            .requested_scopes
-            .iter()
-            .any(|scope| scope == WORKSPACE_DESTROY_SCOPE || scope == WORKSPACE_MIGRATE_SCOPE);
+        let asks = hello.requested_scopes.iter().any(|scope| {
+            scope == WORKSPACE_DESTROY_SCOPE
+                || scope == WORKSPACE_MIGRATE_SCOPE
+                || scope == WORKSPACE_MEMBERS_SCOPE
+        });
         let (Some(agent), Some(grant), true) = (self.agent.as_ref(), hello.grant.clone(), asks)
         else {
             return Admission::Ordinary;

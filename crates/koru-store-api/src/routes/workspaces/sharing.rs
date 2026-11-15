@@ -54,7 +54,9 @@ pub async fn change_member(
     Path(workspace): Path<WorkspaceId>,
     Json(change): Json<ChangeMember>,
 ) -> ApiResult<Json<MemberChanged>> {
-    caller.require(Scope::ManageWorkspaces)?;
+    // Its own scope, which no ordinary token holds: taking a person's access
+    // away, or giving up one's own, is not what renaming a workspace licenses.
+    caller.require(Scope::ManageMembers)?;
     caller.require(Scope::ReadDocuments)?;
     let service = state
         .sharing_service()

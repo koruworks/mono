@@ -229,7 +229,8 @@ fn a_mutation_never_requires_only_a_read_scope() {
                 Scope::EditDocuments
                 | Scope::ManageWorkspaces
                 | Scope::DestroyWorkspaces
-                | Scope::MigrateWorkspaces,
+                | Scope::MigrateWorkspaces
+                | Scope::ManageMembers,
             ) => {}
             // **POSTs that only read.** They are a POST because they are
             // *work* — opening a document, walking a whole workspace into a
@@ -320,6 +321,19 @@ fn only_workspace_move_routes_take_the_migration_scope() {
         assert_ne!(move_route.scope, Some(Scope::ManageWorkspaces));
         assert_ne!(move_route.scope, Some(Scope::DestroyWorkspaces));
     }
+}
+
+/// **Changing who belongs is its own permission, held by one route.** Not
+/// `manage_workspaces`, which every ordinary token holds, so a credential
+/// that may rename a workspace may not remove a person from it.
+#[test]
+fn only_the_member_change_route_takes_the_members_scope() {
+    let members: Vec<(&str, &str)> = ROUTES
+        .iter()
+        .filter(|route| route.scope == Some(Scope::ManageMembers))
+        .map(|route| (route.method, route.path))
+        .collect();
+    assert_eq!(members, [("POST", "/v1/workspaces/{id}/sharing/members")]);
 }
 
 #[test]

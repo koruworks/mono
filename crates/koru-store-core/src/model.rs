@@ -673,6 +673,18 @@ pub enum Scope {
     /// able to cause. Its own variant, so a credential can be given exactly one
     /// of the three.
     MigrateWorkspaces,
+    /// **Changing who belongs to a shared workspace**: a role change, a
+    /// removal, the local member's own Leave.
+    ///
+    /// Not `manage_workspaces`, which every ordinary token holds: a removal
+    /// takes a person's access away and a Leave gives up the caller's own, and
+    /// neither is something a note-filing tool should be able to do because it
+    /// may rename a workspace. Introduced the way the two above were — no
+    /// ordinary token holds it, and the Gateway grants it only to a window the
+    /// Agent vouches for. Added after both, so an older build reading a stored
+    /// credential skips the name it does not know (`read_scopes` parses each
+    /// name on its own) rather than refusing the row.
+    ManageMembers,
 }
 
 impl Scope {
@@ -684,6 +696,7 @@ impl Scope {
             Self::ManageWorkspaces => "manage_workspaces",
             Self::DestroyWorkspaces => "destroy_workspaces",
             Self::MigrateWorkspaces => "migrate_workspaces",
+            Self::ManageMembers => "manage_members",
         }
     }
 
@@ -695,6 +708,7 @@ impl Scope {
             "manage_workspaces" => Some(Self::ManageWorkspaces),
             "destroy_workspaces" => Some(Self::DestroyWorkspaces),
             "migrate_workspaces" => Some(Self::MigrateWorkspaces),
+            "manage_members" => Some(Self::ManageMembers),
             _ => None,
         }
     }
@@ -706,6 +720,7 @@ impl Scope {
         Self::ManageWorkspaces,
         Self::DestroyWorkspaces,
         Self::MigrateWorkspaces,
+        Self::ManageMembers,
     ];
 }
 

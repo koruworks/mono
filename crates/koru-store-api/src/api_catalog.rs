@@ -381,9 +381,9 @@ pub const ROUTES: &[Route] = &[
         handler: || post(routes::workspaces::sharing::change_member),
         request: Some(|g| g.subschema_for::<koru_store_wire::ChangeMember>()),
         response: Some(|g| g.subschema_for::<koru_store_wire::MemberChanged>()),
-        scope: Some(Scope::ManageWorkspaces),
+        scope: Some(Scope::ManageMembers),
         summary: "Change a member's role, remove a member, or leave, as the local member",
-        returns: "applied (one signed governance fact), already in effect, or refused with the rule (not a member, not permitted, Owner protected, Owner cannot leave, never a member, membership record full), and sharing as it stands; also requires read_documents",
+        returns: "applied (one signed governance fact), already in effect, or refused with the rule (not a member, not permitted, Owner protected, Owner cannot leave, never a member, membership record full), and sharing as it stands. Takes manage_members, which no ordinary token holds, and read_documents",
     },
     Route {
         method: "GET",

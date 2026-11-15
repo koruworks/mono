@@ -92,6 +92,16 @@ pub const WORKSPACE_DESTROY_SCOPE: &str = "workspace.destroy";
 /// `the_migration_scope_literals_agree` pins the two copies together.
 pub const WORKSPACE_MIGRATE_SCOPE: &str = "workspace.migrate";
 
+/// The scope that gates changing who belongs to a shared workspace: a role
+/// change, a removal, the local member's Leave.
+///
+/// **In neither set, like the two above**, and vouched for the same way: an
+/// ordinary token may rename a workspace, and that is no licence to take a
+/// person's access away. Spelled again in `koru-api-gateway-core`, which this
+/// crate deliberately does not link; `the_members_scope_literals_agree` pins
+/// the two copies together.
+pub const WORKSPACE_MEMBERS_SCOPE: &str = "workspace.members";
+
 /// Explicit lifecycle authority. Ordinary API clients intentionally omit it.
 /// Spelled again in `koru-api-gateway-core` — this crate deliberately does
 /// not link it; `the_control_scope_literals_agree` in the gateway's tests
