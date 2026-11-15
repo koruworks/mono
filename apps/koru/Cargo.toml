@@ -230,6 +230,10 @@ tempfile.workspace = true
 # A drawn diagram for the leaf and container tests to open their viewer on.
 koru-diagram = { path = "../../crates/koru-diagram" }
 koru-workspace-host = { path = "../../crates/koru-workspace-host", features = ["no-model-reader"] }
+# **The same crate, with its host-test fixtures**: a shared standing and a
+# received presence room, so the container's presence path can be drawn with
+# a controller attached. No worker, Store or transport is involved.
+koru-workspace = { path = "../../crates/koru-workspace", features = ["test-support"] }
 koru-ai-core = { path = "../../crates/koru-ai-core" }
 koru-ai-ui = { path = "../../crates/koru-ai-ui", features = ["no-client", "test-support"] }
 koru-socials-ui = { path = "../../crates/koru-socials-ui", features = ["no-reader"] }

@@ -8,7 +8,7 @@ use koru_core::node::{Attr, AttrValue, BlobHash, Node};
 use koru_core::schema::{Parent, WorkspaceDoc};
 use koru_core::{ListStyle, Mark, NodeId};
 use koru_draw::ImageCache;
-use koru_editor::draw::{Frame, frame};
+use koru_editor::draw::{Frame, frame_with_content};
 use koru_editor::{Editing, OpenWhere, PasteBatch, PasteReplacement};
 use koru_workspace_host::settings::DocViewPrefs;
 use koru_workspace_host::{
@@ -188,8 +188,9 @@ impl View for BuiltInDocument {
     fn reseat(&mut self, ws: &WorkspaceDoc) {
         // The node this window was showing belongs to the document that has
         // just gone, so there is nothing to reopen it at: this rebuilds on
-        // whatever the new document offers, exactly as a cold start does.
-        *self = BuiltInDocument::first(ws);
+        // whatever the new document offers, exactly as a cold start does,
+        // keeping what belongs to the window.
+        self.reseat_keeping_window(ws);
     }
 
     fn key(
@@ -382,6 +383,16 @@ impl View for BuiltInDocument {
         Editing::set_viewport(self, w, h)
     }
 
+    fn attach_surface_host(&mut self, host: koru_workspace_host::native_surface::SurfaceHost) {
+        if self.window_chrome {
+            koru_workspace::presence::WindowPresence::attach(
+                &mut self.presence.owner,
+                host.presence_window().as_uuid(),
+                std::sync::Arc::new(host.waker()),
+            );
+        }
+    }
+
     fn set_mods(&mut self, mods: ModifiersState) {
         self.editor.view.mods = mods;
     }
@@ -418,6 +429,10 @@ impl View for BuiltInDocument {
 
     fn maintenance_deadline(&self) -> Option<Instant> {
         [
+            self.presence
+                .owner
+                .as_ref()
+                .and_then(koru_workspace::presence::WindowPresence::maintenance_deadline),
             self.editor.search_flash_deadline(),
             self.editor.table_controls_maintenance_deadline(),
             self.editor.copy_affordance_maintenance_deadline(),
@@ -434,6 +449,11 @@ impl View for BuiltInDocument {
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
+        let presence = self
+            .presence
+            .owner
+            .as_mut()
+            .is_some_and(koru_workspace::presence::WindowPresence::poll);
         // Embedded tabs receive the container's already sampled environment.
         // A standalone window has no container: use its existing maintenance
         // cadence, only while reminder flow needs calendar-dependent widths.
@@ -463,7 +483,8 @@ impl View for BuiltInDocument {
         // Suggestions that just landed belong in the open context menu's
         // placeholder, not behind a reopen.
         let filled = self.fill_context_suggestions();
-        calendar
+        presence
+            || calendar
             || search
             || table
             || copy
@@ -1189,11 +1210,11 @@ impl View for BuiltInDocument {
         // for the panes that did not make the edit). Free when nothing
         // changed: one tracker drain of an empty set.
         self.spelling.observe(&mut self.editor, ws);
-        // Laid out before the bubble is placed. `frame` reflows too — cheap
-        // when the rows are already clean — but the bubble is anchored to the
-        // *selection's* rects, and measuring those against a stale layout puts
-        // it a line away from the words it is about for one frame.
-        self.reflow();
+        // The bubble needs current geometry before placement. Reuse the same
+        // readiness guard as frame: caret/remote-overlay repaints must not
+        // reflow the entire document when its prepared inputs are unchanged.
+        self.prepare_frame();
+        self.refresh_owned_presence(workspace);
         // The bubble's place is decided once, here, and pinned — see
         // `place_bubble`.
         self.place_bubble();
@@ -1217,7 +1238,14 @@ impl View for BuiltInDocument {
                 koru_keys::show_hint(koru_keys::ShortcutId::Dictate, koru_keys::Section::Guide),
             ),
         };
-        frame(
+        let mut presence = std::mem::take(&mut self.presence);
+        let mut avatars = std::mem::take(&mut presence.avatars);
+        // The tab's own document, never the container's selected one: a split
+        // or a pop-out can show a document that is not `workspace.ws`.
+        let presence_document = presence
+            .document()
+            .and_then(|document| workspace.document(document));
+        frame_with_content(
             scene,
             root,
             self,
@@ -1231,10 +1259,26 @@ impl View for BuiltInDocument {
                 // for other editor projections, but its height is zero here.
                 status: ("", ""),
             },
+            |scene, root, body, view| match presence_document {
+                Some(actual) => presence.paint(scene, root, actual, body, view),
+                None => presence.forget(),
+            },
             |scene, root, body, view| {
-                draw_chrome(scene, root, body, view, ws, chrome, bubble, tooltip)
+                draw_chrome(
+                    scene,
+                    root,
+                    body,
+                    view,
+                    ws,
+                    chrome,
+                    bubble,
+                    tooltip,
+                    &mut avatars,
+                )
             },
         );
+        presence.avatars = avatars;
+        self.presence = presence;
 
         // Search is viewport furniture: above rows and document chrome, below
         // no other document-owned surface (opening it closes those surfaces).

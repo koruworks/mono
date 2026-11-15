@@ -15,7 +15,7 @@ fn fixture() -> (Workspace, NodeId) {
         StoreWorkspaceId::from_uuid(workspace.as_uuid()),
         StoreDocumentId::from_uuid(document.as_uuid()),
     );
-    session.accept_restored_snapshot(&doc);
+    session.accept_restored_snapshot(&doc, true);
     let mut host = Workspace::new(doc);
     host.doc_sessions.insert(document, session);
     (host, node)
@@ -87,7 +87,7 @@ fn restore_retires_captured_installation_and_new_actual_owner_can_capture() {
     host.doc_sessions
         .get_mut(&document)
         .unwrap()
-        .accept_restored_snapshot(&restored);
+        .accept_restored_snapshot(&restored, true);
     assert!(!old.is_current());
     assert!(
         host.capture_presence_location(&host.ws, ViewDisposition::AcceptedDocument, text(node))

@@ -15,8 +15,73 @@ use std::{
     rc::Rc,
 };
 
+mod layer;
 #[cfg(test)]
 mod tests;
+pub use layer::{Layer, PeerPresentation};
+
+pub fn public_name(value: &str) -> String {
+    let clean: String = value
+        .chars()
+        .map(|c| match c {
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' => {
+                '\u{fffd}'
+            }
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect();
+    format!("\u{2068}{clean}\u{2069}")
+}
+
+/// The local selection as this editor holds it, in its own terms: the host
+/// converts it to whatever its transport carries. Byte offsets are the
+/// editor's UTF-8 offsets into the row's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorSelection {
+    Text {
+        anchor: (NodeId, usize),
+        focus: (NodeId, usize),
+    },
+    Blocks {
+        nodes: Vec<NodeId>,
+        focus: Option<NodeId>,
+    },
+    /// A selection that names no position: composition in progress, or more
+    /// blocks than the host's `block_limit`.
+    Unavailable,
+}
+
+/// Snapshot only bounded local selection intent. Provisional composition is
+/// not accepted document text and must never become a transmitted position.
+/// `block_limit` is the host's bound on a block selection.
+pub fn local_selection(body: &Body, block_limit: usize) -> EditorSelection {
+    if body.composition().is_some() {
+        return EditorSelection::Unavailable;
+    }
+    if let Some(blocks) = body.presence_block_selection(block_limit) {
+        return blocks;
+    }
+    let Some(row) = body.focused() else {
+        return EditorSelection::Blocks {
+            nodes: Vec::new(),
+            focus: None,
+        };
+    };
+    if row.composition.is_some() {
+        return EditorSelection::Unavailable;
+    }
+    if !text_visible(row) {
+        return EditorSelection::Blocks {
+            nodes: vec![row.id],
+            focus: Some(row.id),
+        };
+    }
+    EditorSelection::Text {
+        anchor: (row.id, row.selection.anchor().index().min(row.text.len())),
+        focus: (row.id, row.selection.focus().index().min(row.text.len())),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentScope {
@@ -360,18 +425,7 @@ impl NamedCaret {
             .or(geometry.caret)
             .filter(|r| r.intersects(viewport));
         let result = anchor.map(|anchor| {
-            let name: String = appearance
-                .public_name
-                .chars()
-                .map(|c| match c {
-                    '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' => {
-                        '\u{fffd}'
-                    }
-                    c if c.is_control() => '\u{fffd}',
-                    c => c,
-                })
-                .collect();
-            let name = format!("\u{2068}{name}\u{2069}");
+            let name = public_name(appearance.public_name);
             let style = theme::role::hint();
             let font = theme::ui_font();
             if self

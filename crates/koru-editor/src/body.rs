@@ -1122,6 +1122,32 @@ impl Body {
         self.rows.iter().any(|r| r.selected)
     }
 
+    /// Presence reads the canonical set with a bounded collector instead of
+    /// scanning all projected rows to restore document order on every frame.
+    /// More than `limit` blocks is no position at all.
+    pub(crate) fn presence_block_selection(
+        &self,
+        limit: usize,
+    ) -> Option<crate::presence::EditorSelection> {
+        use crate::presence::EditorSelection;
+        (!self.selected.is_empty()).then(|| {
+            let nodes: Vec<_> = self
+                .selected
+                .iter()
+                .copied()
+                .take(limit.saturating_add(1))
+                .collect();
+            if nodes.len() > limit {
+                EditorSelection::Unavailable
+            } else {
+                EditorSelection::Blocks {
+                    nodes,
+                    focus: self.focused_id(),
+                }
+            }
+        })
+    }
+
     /// The selected rows, or just the focused one when nothing is selected.
     ///
     /// Callers get a list either way, so "delete the selection" and "delete this

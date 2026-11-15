@@ -148,9 +148,26 @@ pub fn window_menu_button(viewport_w: f32) -> Option<Rect> {
         .map(|control| control.rect)
 }
 
+pub(crate) fn presence_slot(viewport_w: f32, offline: bool, enabled: bool) -> Option<Rect> {
+    let cap = strip(viewport_w);
+    let end = offline_chip(viewport_w, offline)
+        .map(|chip| chip.x)
+        .unwrap_or_else(|| {
+            controls::controls(cap)
+                .first()
+                .map_or(cap.x + cap.w, |control| control.rect.x)
+        });
+    let x = title_x(cap);
+    crate::presence::header_slot(
+        Rect::new(x, cap.y, (end - theme::CAPTION_PAD_X - x).max(0.0), cap.h),
+        enabled,
+        theme::TAB_MIN_W,
+    )
+}
+
 /// Draw the row and its buttons.
 #[allow(clippy::too_many_arguments)]
-pub fn draw(
+pub(crate) fn draw(
     scene: &mut Scene,
     root: Affine,
     engine: &mut TextEngine,
@@ -164,6 +181,8 @@ pub fn draw(
     search: Option<&koru_editor::SearchHighlight>,
     bar_bg: vello::peniko::Color,
     offline: Option<(&str, bool)>,
+    presence_slot: Option<Rect>,
+    avatars: &mut crate::presence::AvatarStrip,
 ) {
     let p = theme::p();
     let cap = strip(viewport_w);
@@ -193,6 +212,7 @@ pub fn draw(
             },
             |c| c.x,
         );
+        let buttons_left = presence_slot.map_or(buttons_left, |slot| slot.x);
         let x = title_x(cap);
         let avail = (buttons_left - x - theme::CAPTION_PAD_X).max(0.0);
         if avail > 0.0 {
@@ -205,6 +225,9 @@ pub fn draw(
         }
     }
 
+    if let Some(slot) = presence_slot {
+        avatars.draw(scene, root, engine, slot);
+    }
     if let (Some(chip), Some((detail, open))) = (chip, offline) {
         // **The words are this window's, not the chip's** — see the container's
         // matching call in `apps/koru/src/mainview/draw.rs`. All three lines

@@ -156,3 +156,66 @@ fn ambiguous_authority_or_missing_seed_refusal_can_later_join() {
     refusals.refused(target, false, now);
     assert!(refusals.may_join(&target, now + Duration::from_secs(1)));
 }
+
+/// A window that switches workspace or Profile in place gets a new Store
+/// client. The owner whose worker connected with the old one is retired,
+/// every context it handed out goes stale, and nothing starts again until
+/// the old worker has finished.
+#[test]
+fn a_changed_store_client_retires_the_owner_and_waits_for_the_old_worker() {
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let (worker, release) = blocked_worker(wake.clone());
+    let shared = worker.shared.clone();
+    let workspace = crate::Workspace::new(
+        koru_core::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "window").unwrap(),
+    );
+    let mut owner = WindowPresence::new(PresenceId::new_v4(), wake);
+    owner.worker = Some(worker);
+
+    // The same client: nothing happens.
+    owner.client_epoch = Some(workspace.store_client_epoch());
+    let first = owner.witness();
+    owner.reconcile(&workspace, []).unwrap();
+    assert!(first.is_current());
+    assert!(!owner.worker.as_ref().unwrap().stopping());
+
+    // Another client (here: another Workspace value, as a Profile switch
+    // builds): the old owner is retired and its worker told to stop.
+    let switched = crate::Workspace::new(
+        koru_core::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "other").unwrap(),
+    );
+    assert_ne!(
+        switched.store_client_epoch(),
+        workspace.store_client_epoch()
+    );
+    owner.reconcile(&switched, []).unwrap();
+    assert!(
+        !first.is_current(),
+        "contexts from the old connection are stale"
+    );
+    assert!(owner.witness().is_current());
+    let predecessor = owner.worker.as_ref().expect("kept until it finishes");
+    assert!(Arc::ptr_eq(&predecessor.shared, &shared));
+    assert!(predecessor.stopping());
+    assert_eq!(owner.client_epoch, None);
+    assert!(owner.maintenance_deadline().is_some());
+    release.send(()).unwrap();
+}
+
+#[test]
+fn attaching_a_new_window_id_carries_the_stop_rechecks_over() {
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let (worker, release) = blocked_worker(wake.clone());
+    let mut slot = None;
+    WindowPresence::attach(&mut slot, PresenceId::new_v4(), wake.clone());
+    slot.as_mut().unwrap().worker = Some(worker);
+    WindowPresence::attach(&mut slot, PresenceId::new_v4(), wake.clone());
+    let first = slot.as_ref().unwrap().stop_recheck.expect("started");
+    WindowPresence::attach(&mut slot, PresenceId::new_v4(), wake);
+    assert_eq!(
+        slot.as_ref().unwrap().stop_recheck,
+        Some(first),
+        "a further replacement does not restart the backoff"
+    );
+    release.send(()).unwrap();
+}

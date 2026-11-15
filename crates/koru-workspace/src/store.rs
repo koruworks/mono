@@ -294,6 +294,21 @@ pub struct StoreSession {
     waker: link::WorkerWaker,
     live: Arc<std::sync::atomic::AtomicBool>,
     owns_live: bool,
+    /// The in-memory position-live token, paired with the physical `live`
+    /// in every `ReplicaLease`. `live` says the editor still exists, and a
+    /// recovery template shares it to learn exactly that; this says whether
+    /// that editor's replica may still vouch for positions. The current
+    /// branch observes it and retires it on a writer's first hold. Each
+    /// session has its own (templates and candidates included), and only
+    /// `accept_restored` replaces it.
+    position: Arc<std::sync::atomic::AtomicBool>,
+    /// Bumped whenever an input to `accepted_replica` other than the two
+    /// atomics changes: source frontier, bound replica, branch identity or
+    /// status, a restore. A window that was refused a position for equal
+    /// inputs and an equal stamp is refused again without vector work. It
+    /// starts in a range no other session in this process uses, so two
+    /// sessions never show the same stamp.
+    presence_epoch: u64,
     recovery_sink: Option<recovery::Sink>,
 }
 
@@ -325,6 +340,13 @@ const BUFFER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 /// infinite resend without this. Three, because one is a blip and two is bad
 /// luck; the same judgement `Session::write_failed` makes about disk writes.
 const REFUSALS_BEFORE_STOPPING: u32 = 3;
+
+/// The start of a new session's acceptance stamps: each session counts in a
+/// range of its own, so stamps from two sessions never compare equal.
+fn next_presence_epoch() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32
+}
 
 impl Drop for StoreSession {
     fn drop(&mut self) {
@@ -444,6 +466,8 @@ impl StoreSession {
             waker: Arc::new(std::sync::OnceLock::new()),
             live: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             owns_live: true,
+            position: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            presence_epoch: next_presence_epoch(),
             recovery_sink: None,
         }
     }
@@ -539,6 +563,7 @@ impl StoreSession {
         clean: bool,
     ) {
         use koru_store_core::local_pending::LocalPendingResourceKind;
+        let before = self.branch_state();
         self.current_basis = basis.cloned();
         let kind = if self.room == manifest_room(self.workspace) {
             LocalPendingResourceKind::Manifest
@@ -554,23 +579,64 @@ impl StoreSession {
                 pending.observe_held();
             }
         } else {
-            self.pending = Some(pending::Pending::new(
-                self.document,
-                kind,
-                clean.then(|| basis.cloned()).flatten(),
-            ));
+            let mut pending =
+                pending::Pending::new(self.document, kind, clean.then(|| basis.cloned()).flatten());
+            // A clean replica (a writer's, or a Viewer's with no basis at all)
+            // vouches for positions; unprovenanced work never does.
+            pending.bind_position(self.position.clone(), clean);
+            self.pending = Some(pending);
             self.rejoin = true;
+        }
+        // The standing pass runs this for every shared document twice a
+        // tick: an unchanged statement must not forget refused captures.
+        self.note_branch_change(before);
+    }
+
+    /// What `accepted_replica` reads of the current branch.
+    #[allow(clippy::type_complexity)]
+    fn branch_state(
+        &self,
+    ) -> Option<(
+        koru_store_core::local_pending::LocalPendingBranchId,
+        bool,
+        Option<koru_api_client::LocalPendingStatus>,
+        bool,
+    )> {
+        self.pending.as_ref().map(|pending| {
+            (
+                pending.registration.branch_id,
+                pending.is_held(),
+                pending.status.clone(),
+                pending.recovered,
+            )
+        })
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn note_branch_change(
+        &mut self,
+        before: Option<(
+            koru_store_core::local_pending::LocalPendingBranchId,
+            bool,
+            Option<koru_api_client::LocalPendingStatus>,
+            bool,
+        )>,
+    ) {
+        if self.branch_state() != before {
+            self.presence_epoch = self.presence_epoch.wrapping_add(1);
         }
     }
 
     /// A stated denial applies to this original branch, including queued work.
     pub(crate) fn observe_denied(&mut self) {
+        let before = self.branch_state();
         if self.pending.is_none() {
             self.configure_shared(None, false);
         }
         if let Some(pending) = &mut self.pending {
             pending.observe_held();
         }
+        self.note_branch_change(before);
     }
 
     fn advance_pending<T: Synced + ?Sized>(&mut self, doc: &T, preserve: bool) -> bool {
@@ -595,7 +661,11 @@ impl StoreSession {
         let Some(pending) = &mut self.pending else {
             return false;
         };
+        let before = (pending.is_held(), pending.status.clone());
         let changed = pending.poll();
+        if before != (pending.is_held(), pending.status.clone()) {
+            self.presence_epoch = self.presence_epoch.wrapping_add(1);
+        }
         if pending.take_standing_refresh() {
             self.standing_hint.set(true);
         }
@@ -648,6 +718,19 @@ impl StoreSession {
         self.pending.as_ref().is_some_and(pending::Pending::is_held)
     }
 
+    /// Whether a held replica should be put back to the Store's copy now: a
+    /// writer always may, a replica with unconfirmed work must, and a
+    /// readable one whose positions were retired (a writer demoted to
+    /// Viewer, or work found unprovenanced) gets the trusted clean restore
+    /// that is the only way to vouch for positions again. A clean Viewer's
+    /// own held branch retires nothing, so it never asks.
+    pub(crate) fn clean_restore_due(&self, writable: bool, readable: bool) -> bool {
+        self.needs_clean_restore()
+            && (writable
+                || self.is_stranded()
+                || (readable && !self.position.load(std::sync::atomic::Ordering::Acquire)))
+    }
+
     pub(crate) fn take_standing_hint(&self) -> bool {
         self.standing_hint.replace(false)
     }
@@ -677,11 +760,13 @@ impl StoreSession {
         let mut candidate = self.candidate_for(document, false);
         candidate.workspace = workspace;
         candidate.current_basis = None;
-        candidate.pending = Some(pending::Pending::new(
+        let mut pending = pending::Pending::new(
             document,
             koru_store_core::local_pending::LocalPendingResourceKind::Content,
             None,
-        ));
+        );
+        pending.bind_position(candidate.position.clone(), false);
+        candidate.pending = Some(pending);
         candidate
     }
 
@@ -701,6 +786,9 @@ impl StoreSession {
         template.waker = self.waker.clone();
         template.live = self.live.clone();
         template.owns_live = false;
+        // `position` stays the template's own from `over`: whatever the
+        // template's branches observe cannot retire the editor's positions,
+        // and the editor's hold does not change the shared `live` it reads.
         template
     }
 
@@ -730,7 +818,10 @@ impl StoreSession {
         let mut candidate = self.candidate_for(record.registration.document, false);
         candidate.live = Arc::new(std::sync::atomic::AtomicBool::new(false));
         candidate.recovery_sink = None;
-        candidate.pending = Some(pending::Pending::recovered(preserved)?);
+        let mut pending = pending::Pending::recovered(preserved)?;
+        let held = pending.is_held();
+        pending.bind_position(candidate.position.clone(), !held);
+        candidate.pending = Some(pending);
         if candidate
             .pending_registration()
             .is_some_and(|registration| {
@@ -838,8 +929,24 @@ impl StoreSession {
                 .iter()
                 .find(|state| state.branch_id == pending.registration.branch_id)
         {
+            let before = (pending.is_held(), pending.status.clone());
             pending.observe_status(state.status.clone());
+            if before != (pending.is_held(), pending.status.clone()) {
+                self.presence_epoch = self.presence_epoch.wrapping_add(1);
+            }
         }
+    }
+
+    /// Test seam: the original branch's exact frontier at `doc` is preserved,
+    /// as a completed revision capture records. The capture itself is proven
+    /// by the `store::revisions` and `store::pending` tests; restore tests
+    /// that run no revision worker use this instead.
+    #[cfg(test)]
+    pub(crate) fn assume_branch_preserved<T: Synced + ?Sized>(&mut self, doc: &T) {
+        self.pending
+            .as_mut()
+            .expect("the fixture configured its original branch")
+            .written = Some(doc.version());
     }
 
     #[cfg(test)]
@@ -856,7 +963,15 @@ impl StoreSession {
     /// Called only after the original branch's exact frontier is preserved and
     /// its terminal hold is acknowledged. The clean accepted copy gets a new
     /// editing session; the original branch metadata and files stay retained.
-    pub(crate) fn accept_restored(&mut self) {
+    ///
+    /// `writable`: whether the member may write now. Only then is the new
+    /// branch a writer's, under the current basis. A read-only restore gets
+    /// a clean branch with no basis, which is born held like a Viewer's: no
+    /// later denial can retire its positions, so a statement that is
+    /// read-only yet carries a writer's basis (role Unknown) cannot make the
+    /// restore due a second time.
+    pub(crate) fn accept_restored(&mut self, writable: bool) {
+        self.presence_epoch = self.presence_epoch.wrapping_add(1);
         self.accepted_source = None;
         self.source_replica = None;
         self.live.store(false, std::sync::atomic::Ordering::Release);
@@ -864,10 +979,13 @@ impl StoreSession {
             sink.changed();
         }
         self.live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        // The one place a position token is replaced. The retained branch
+        // keeps the old one, so nothing it observes reaches the new replica.
+        self.position = Arc::new(std::sync::atomic::AtomicBool::new(true));
         if let Some(pending) = self.pending.take() {
             self.retained.push(pending);
         }
-        let basis = self.current_basis.clone();
+        let basis = writable.then(|| self.current_basis.clone()).flatten();
         self.configure_shared(basis.as_ref(), true);
         self.buffered = None;
         // Old mutable paths are unprovenanced evidence. Shared cleanup must

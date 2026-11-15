@@ -58,6 +58,28 @@ pub enum Leaf {
 }
 
 impl Leaf {
+    pub fn set_presence_context(
+        &mut self,
+        context: Option<koru_document::presence::Context>,
+        shared_readable: bool,
+    ) {
+        match self {
+            Self::Document(document) => document.set_presence_context(context, shared_readable),
+        }
+    }
+    /// Whether this leaf currently holds a received presence context.
+    #[cfg(test)]
+    pub fn has_presence_context(&self) -> bool {
+        match self {
+            Self::Document(document) => document.has_presence_context(),
+        }
+    }
+    pub fn draw_presence_header(&mut self, scene: &mut Scene, root: Affine, bounds: Rect) {
+        match self {
+            Self::Document(document) => document.draw_presence_header(scene, root, bounds),
+        }
+    }
+
     pub fn document(ws: &WorkspaceDoc, doc: NodeId) -> Self {
         Self::Document(BuiltInDocument::open(ws, doc))
     }

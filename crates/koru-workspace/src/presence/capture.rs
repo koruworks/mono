@@ -31,6 +31,18 @@ pub enum LocalSelection {
     },
     Unavailable,
 }
+impl LocalSelection {
+    /// Collect only the protocol's bounded selection, never a whole body row
+    /// walk. The wire cap remains owned by StoreCore rather than each editor.
+    pub fn blocks(nodes: impl IntoIterator<Item = NodeId>, focus: Option<NodeId>) -> Self {
+        let nodes: Vec<_> = nodes.into_iter().take(MAX_BLOCKS + 1).collect();
+        if nodes.len() > MAX_BLOCKS {
+            Self::Unavailable
+        } else {
+            Self::Blocks { nodes, focus }
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct CapturedLocation {
@@ -65,6 +77,17 @@ impl Workspace {
             workspace: session.workspace().as_uuid(),
             document: session.document().as_uuid(),
         })
+    }
+
+    /// The owning session's acceptance stamp for `actual`; see
+    /// `StoreSession::presence_stamp`. `None` when no session owns it.
+    pub(super) fn presence_stamp(&self, actual: &WorkspaceDoc) -> Option<u64> {
+        let document = actual.own_document_id()?;
+        let session = self
+            .doc_sessions
+            .get(&document)
+            .or_else(|| self.pages.session(document))?;
+        Some(session.presence_stamp())
     }
 
     /// Provenance capture only. The window controller additionally requires

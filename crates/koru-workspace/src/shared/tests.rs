@@ -47,6 +47,48 @@ fn standing(governance: DocumentId, genesis: FactId, may_write: bool) -> SharedS
     }
 }
 
+/// The statement a writer gets from today's Store: write permission comes
+/// with the publication basis its new branches are written under. Without
+/// one, a branch is unprovenanced and held, and a writable restore would
+/// install a held replica.
+fn with_basis(mut stated: SharedStanding, workspace: WorkspaceId) -> SharedStanding {
+    use koru_store_core::collaboration::{Actor, BindingEvidenceId, Expected, Generation};
+    stated.publication_basis = Some(koru_store_core::local_pending::LocalPublicationBasisV1 {
+        workspace,
+        genesis: FactId([7; 32]),
+        actor: Actor {
+            profile: koru_store_core::ProfileId::new(),
+            device: [2; 16],
+            binding: BindingEvidenceId([3; 32]),
+        },
+        membership: Expected {
+            generation: Generation::Initial,
+            predecessor: None,
+        },
+    });
+    stated
+}
+
+/// What a restore waits for since refused branches are preserved first
+/// (02dfdd07): the original branch's exact frontier at `doc` preserved, and
+/// the Store's Held answer for that branch. A real window gets the first from
+/// its revision worker and the second from the branch handshake; these tests
+/// run neither, so they supply both here.
+fn preserved_and_held<T: store::Synced + ?Sized>(session: &mut store::StoreSession, doc: &T) {
+    use koru_store_core::local_pending::{
+        LocalPendingBranchState, LocalPendingHoldReason, LocalPendingStatus,
+    };
+    let branch = session
+        .pending_registration()
+        .expect("the denial configured the original branch")
+        .branch_id;
+    session.observe_branch_states(&[LocalPendingBranchState {
+        branch_id: branch,
+        status: LocalPendingStatus::Held(LocalPendingHoldReason::ObservedDenied),
+    }]);
+    session.assume_branch_preserved(doc);
+}
+
 #[test]
 fn a_stamp_with_no_statement_behind_it_stays_too_new() {
     let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
@@ -503,7 +545,10 @@ fn an_initial_explicit_denial_survives_transient_answers_until_restore() {
             workspace,
             Ok(ManifestRef {
                 document: DocumentId::new(),
-                sharing: Some(standing(DocumentId::new(), FactId([7; 32]), true)),
+                sharing: Some(with_basis(
+                    standing(DocumentId::new(), FactId([7; 32]), true),
+                    workspace,
+                )),
             }),
         );
         assert!(
@@ -526,10 +571,13 @@ fn an_initial_explicit_denial_survives_transient_answers_until_restore() {
             workspace,
             Ok(ManifestRef {
                 document: DocumentId::new(),
-                sharing: Some(standing(
-                    window.standings[&workspace].identity.as_ref().unwrap().0,
-                    FactId([7; 32]),
-                    true,
+                sharing: Some(with_basis(
+                    standing(
+                        window.standings[&workspace].identity.as_ref().unwrap().0,
+                        FactId([7; 32]),
+                        true,
+                    ),
+                    workspace,
                 )),
             }),
         );
@@ -540,6 +588,14 @@ fn an_initial_explicit_denial_survives_transient_answers_until_restore() {
         let mut clean = clean;
         clean.set_read_only(true);
         assert!(restored.send(Some(Restored::Document(clean))).is_ok());
+        // The Store's copy has arrived, but the denied branch is neither
+        // preserved nor answered Held yet: the copy waits.
+        assert!(!window.poll_restores());
+        assert!(
+            !window.may_edit(id),
+            "the restore replaced work that was not preserved"
+        );
+        preserved_and_held(window.doc_sessions.get_mut(&id).unwrap(), &window.ws);
         assert!(window.poll_restores());
         assert!(window.may_edit(id));
         window.clear_completed_recoveries();
@@ -578,7 +634,10 @@ fn a_restated_standing_reconciles_kept_tabs_in_both_directions() {
         Workspace::new(WorkspaceDoc::create(koru_core::WorkspaceId::new(), "window").unwrap());
     window.others.insert(id, doc);
     window.doc_sessions.insert(id, session);
-    let stated = standing(DocumentId::new(), FactId([7; 32]), true);
+    let stated = with_basis(
+        standing(DocumentId::new(), FactId([7; 32]), true),
+        workspace,
+    );
     for state in [SharedState::Writable, SharedState::ReadOnly] {
         window.record_standing(
             workspace,
@@ -618,6 +677,14 @@ fn a_restated_standing_reconciles_kept_tabs_in_both_directions() {
         "reopen released a held tab before restore"
     );
     assert!(restored.send(Some(Restored::Document(copy))).is_ok());
+    assert!(
+        !window.poll_restores(),
+        "the copy replaced a branch that was not preserved"
+    );
+    preserved_and_held(
+        window.doc_sessions.get_mut(&id).unwrap(),
+        &window.others[&id],
+    );
     assert!(window.poll_restores());
     assert!(
         window.may_edit(id),
@@ -650,7 +717,10 @@ fn workspace_writes_wait_for_a_pending_manifest_restore() {
     window.manifest = Some(manifest);
     let client = session.client().clone();
     window.manifest_session = Some(session);
-    let stated = standing(DocumentId::new(), FactId([7; 32]), true);
+    let stated = with_basis(
+        standing(DocumentId::new(), FactId([7; 32]), true),
+        workspace,
+    );
     window.record_standing(
         workspace,
         Some(Shared {
@@ -665,13 +735,15 @@ fn workspace_writes_wait_for_a_pending_manifest_restore() {
         .get_mut(&workspace)
         .unwrap()
         .discard_on_recovery = true;
-    window.system_store_for_tests =
-        Some(std::sync::Arc::new(crate::system::tests::FakeStore::new([
-            (
-                explore::koru_document(system),
-                koru_core::SystemDoc::create().unwrap(),
-            ),
-        ])));
+    // The system opens as the real opener opens it in a shared workspace:
+    // a clean replica under the stated basis.
+    window.system_store_for_tests = Some(std::sync::Arc::new(
+        crate::system::tests::FakeStore::new([(
+            explore::koru_document(system),
+            koru_core::SystemDoc::create().unwrap(),
+        )])
+        .opening_clean_under(stated.publication_basis.clone().unwrap()),
+    ));
     let until = Instant::now() + Duration::from_secs(5);
     while !window.ensure_system(false) {
         assert!(Instant::now() < until, "fake system open did not finish");
@@ -683,7 +755,39 @@ fn workspace_writes_wait_for_a_pending_manifest_restore() {
         window.require_writable().unwrap_err().code(),
         Code::Forbidden
     );
-    window.manifest_session.as_mut().unwrap().release();
+    // The standing pass gives the held manifest its branch and asks for the
+    // restore. The restore completes the way the window completes one: the
+    // Store's copy is swapped in once the held branch is preserved and the
+    // Store has answered Held. A bare release no longer counts as recovery.
+    window.tick_shared();
+    assert!(!window.may_write());
+    let copy =
+        Manifest::from_snapshot(&window.manifest.as_ref().unwrap().export_snapshot().unwrap())
+            .unwrap();
+    let (_restored, answer) = mpsc::channel();
+    window.restores.push(Restore {
+        document: None,
+        workspace,
+        release: true,
+        answer,
+        copy: Some(Restored::Manifest(copy)),
+    });
+    window.poll_restores();
+    assert_eq!(
+        window.restores.len(),
+        1,
+        "the copy waits for the held branch"
+    );
+    assert!(
+        !window.may_write(),
+        "a restore that has not landed releases nothing"
+    );
+    preserved_and_held(
+        window.manifest_session.as_mut().unwrap(),
+        window.manifest.as_ref().unwrap(),
+    );
+    window.poll_restores();
+    assert!(window.restores.is_empty(), "the restore landed");
     window.tick_shared();
     assert!(window.may_write());
     window.require_writable().unwrap();

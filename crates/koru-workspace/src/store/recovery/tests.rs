@@ -336,7 +336,7 @@ fn templates_do_not_retire_the_owner_but_drop_and_restore_do() {
     let observer = owner.recovery_template();
     drop(owner.recovery_template());
     assert!(observer.live.load(Ordering::Acquire));
-    owner.accept_restored();
+    owner.accept_restored(true);
     assert!(!observer.live.load(Ordering::Acquire));
     let restored = owner.recovery_template();
     assert!(restored.live.load(Ordering::Acquire));

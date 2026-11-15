@@ -24,6 +24,129 @@ pub fn begin_shared_import_activity(
     })
 }
 
+/// A received-peer snapshot for host rendering tests, built from the values a
+/// test names. Each `Arc` is kept as given, so a test can hand the host a
+/// second snapshot in which one peer's payload is the same allocation and
+/// another's is new, the way the worker's snapshots share unchanged peers.
+/// No source is admitted, no controller or worker is involved, and nothing
+/// here can reach a product build: the feature is off outside host tests.
+/// Open `documents` of `workspace` in `owner` as documents of a shared,
+/// writable workspace: each gets a session over the fake link, and the
+/// workspace a stated standing. No standing pass runs, so nothing is
+/// restored, probed or published, and no transport is opened.
+pub fn share_documents(
+    owner: &mut Workspace,
+    workspace: koru_core::WorkspaceId,
+    documents: &[koru_core::DocumentId],
+) {
+    let mut client = None;
+    for document in documents {
+        let (session, _link) = store::StoreSession::for_system_test(
+            explore::store_workspace(workspace),
+            explore::store_document(*document),
+        );
+        client.get_or_insert_with(|| session.client().clone());
+        owner.doc_sessions.insert(*document, session);
+    }
+    if let Some(client) = client {
+        owner.hold_standing_for_tests(
+            explore::store_workspace(workspace),
+            crate::shared::Shared {
+                role: koru_api_client::MemberRole::Editor,
+                state: crate::shared::SharedState::Writable,
+            },
+            client,
+        );
+    }
+}
+
+/// Give `window` a received room for `scope`, as a positive join would, with
+/// this window's `own` metadata and the peers in `snapshot`. There is no
+/// publication source behind it: capture refuses, nothing is published, and
+/// no worker exists unless the test made one.
+pub fn presence_room(
+    window: &mut crate::presence::WindowPresence,
+    scope: crate::presence::PresenceScope,
+    own: std::sync::Arc<crate::presence::SourceMeta>,
+    snapshot: std::sync::Arc<crate::presence::DocumentSnapshot>,
+) {
+    window.install_fixture_room(scope, own, snapshot);
+}
+
+/// Peers are `(owner, subscription, metadata, state)`; the first two form the
+/// peer's key.
+pub fn presence_snapshot(
+    scope: crate::presence::PresenceScope,
+    peers: Vec<(
+        u128,
+        u128,
+        std::sync::Arc<crate::presence::SourceMeta>,
+        std::sync::Arc<crate::presence::PresenceV1>,
+    )>,
+) -> std::sync::Arc<crate::presence::DocumentSnapshot> {
+    use koru_store_core::presence::PresenceId;
+    crate::presence::DocumentSnapshot::fixture(
+        scope,
+        peers
+            .into_iter()
+            .map(|(owner, subscription, metadata, state)| {
+                (
+                    PresenceId::from_u128(owner),
+                    PresenceId::from_u128(subscription),
+                    metadata,
+                    state,
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Source metadata for one window of one Profile in `scope`, with the signed
+/// member appearance a test names (or none).
+pub fn presence_member(
+    scope: crate::presence::PresenceScope,
+    profile: u128,
+    window: u128,
+    appearance: Option<(&str, Option<&str>)>,
+) -> std::sync::Arc<crate::presence::SourceMeta> {
+    use koru_store_core::collaboration::{Actor, BindingEvidenceId, Generation, MemberProfile};
+    use koru_store_core::presence::PresenceId;
+    std::sync::Arc::new(crate::presence::SourceMeta {
+        workspace: koru_store_core::WorkspaceId::from_uuid(scope.workspace),
+        document: koru_store_core::DocumentId::from_uuid(scope.document),
+        window: PresenceId::from_u128(window),
+        actor: Actor {
+            profile: koru_store_core::ProfileId::from_uuid(PresenceId::from_u128(profile)),
+            device: [1; 16],
+            binding: BindingEvidenceId([2; 32]),
+        },
+        generation: Generation::Initial,
+        endpoint: [3; 32],
+        member: appearance.map(|(name, color)| MemberProfile {
+            name: name.into(),
+            color: color.map(Into::into),
+        }),
+    })
+}
+
+/// A peer's text selection from `anchor` to `focus`, each a `(node, byte)`
+/// in `doc`, encoded exactly as the capture path encodes a local one.
+pub fn presence_text(
+    doc: &WorkspaceDoc,
+    anchor: (koru_core::NodeId, usize),
+    focus: (koru_core::NodeId, usize),
+) -> std::sync::Arc<crate::presence::PresenceV1> {
+    let endpoint = |(node, byte): (koru_core::NodeId, usize)| {
+        let position = doc.capture_existing_text_position(node, byte).unwrap();
+        koru_store_core::presence::TextEndpoint::new(node.as_uuid(), &position.encoded_cursor())
+            .unwrap()
+    };
+    std::sync::Arc::new(crate::presence::PresenceV1::Text {
+        anchor: endpoint(anchor),
+        focus: endpoint(focus),
+    })
+}
+
 pub fn pending_capture_fixture(
     doc: WorkspaceDoc,
     virtual_root: &Path,

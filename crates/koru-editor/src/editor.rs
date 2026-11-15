@@ -1555,6 +1555,7 @@ pub trait Editing {
         // this is called, and nothing else this function leaves behind records
         // that.
         view.reflows = view.reflows.saturating_add(1);
+        view.positioned = view.positioned.saturating_add(1);
         for row in &mut body.rows {
             row.table_source_visible = row.kind == Kind::Table
                 && (view.table_source == Some(row.id)
@@ -1706,6 +1707,8 @@ pub trait Editing {
         rowlayout::build_row(&mut view.engine, row, layout_w);
         crate::pending_image::reserve(body, &view.pending_images, layout_w);
         let (scroll, viewport_h) = (view.scroll, view.viewport.1);
+        // Rows after this one move without a counted reflow.
+        view.positioned = view.positioned.saturating_add(1);
         rowlayout::reflow(&mut view.engine, body, layout_w, inset, scroll, viewport_h);
         crate::draw::reserve_reminder_space(
             body,

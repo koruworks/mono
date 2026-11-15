@@ -377,6 +377,18 @@ impl Workspace {
 
     /// The standing in any workspace this window holds documents of, or
     /// `None` for a private workspace or one not yet known.
+    /// See `crate::testing::share_documents`.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn hold_standing_for_tests(
+        &mut self,
+        workspace: StoreWorkspaceId,
+        shared: Shared,
+        client: koru_api_client::Client,
+    ) {
+        self.standings
+            .insert(workspace, Standing::new(Known::Shared(shared), client));
+    }
+
     pub fn shared_in(&self, workspace: koru_core::WorkspaceId) -> Option<&Shared> {
         self.standings
             .get(&explore::store_workspace(workspace))
@@ -682,9 +694,14 @@ impl Workspace {
                 session.hold(doc);
                 doc.set_read_only(true);
             }
-            if session.needs_clean_restore()
-                && (shared.state.is_writable() || session.is_stranded())
-            {
+            // A readable replica whose positions were retired (a writer
+            // demoted to Viewer while the document is open) is restored too:
+            // the trusted clean restore is what lets it show a caret again,
+            // without the person reopening the document.
+            if session.clean_restore_due(
+                shared.state.is_writable(),
+                matches!(shared.state, SharedState::ReadOnly),
+            ) {
                 restore.push((Some(*id), workspace, shared.state.is_writable()));
             }
         }
@@ -1505,6 +1522,7 @@ impl Workspace {
     fn swap_in(&mut self, restore: Restore, copy: Restored) -> bool {
         match (restore.document, copy) {
             (Some(document), Restored::Document(mut copy)) => {
+                let writable = self.writable_in(restore.workspace);
                 let Some(session) = self.doc_sessions.get_mut(&document) else {
                     return false;
                 };
@@ -1512,7 +1530,7 @@ impl Workspace {
                     return false;
                 }
                 copy.enable_undo();
-                session.accept_restored_snapshot(&copy);
+                session.accept_restored_snapshot(&copy, writable);
                 let _ = session.rejoin_at(&copy);
                 session.release_stranded();
                 if self.active == Some(document) {
@@ -1529,13 +1547,14 @@ impl Workspace {
             }
             (None, Restored::Manifest(manifest)) => {
                 let current = self.current.map(explore::store_workspace) == Some(restore.workspace);
+                let writable = self.writable_in(restore.workspace);
                 let Some(session) = self.manifest_session.as_mut() else {
                     return false;
                 };
                 if !current || !session.is_held() {
                     return false;
                 }
-                session.accept_restored_snapshot(&manifest);
+                session.accept_restored_snapshot(&manifest, writable);
                 let _ = session.rejoin_at(&manifest);
                 session.release_stranded();
                 self.manifest = Some(manifest);

@@ -39,6 +39,7 @@ pub mod docview;
 pub mod draw;
 pub mod menu;
 pub mod page_menu;
+pub mod presence;
 pub mod search;
 pub mod spelling;
 mod structure;
@@ -64,6 +65,7 @@ use koru_workspace_host::routing::{Blockers, EditableTarget, FieldId, ModalKind,
 
 pub struct BuiltInDocument {
     pub editor: Editor,
+    presence: presence::PresenceView,
     intrinsic_read_only: bool,
     shared_read_only: bool,
     /// Whether this document *is* the window, and so draws its own title bar.
@@ -421,6 +423,7 @@ impl BuiltInDocument {
                 let search = search::LocalSearch::new(&mut editor.view.engine);
                 Self {
                     editor,
+                    presence: Default::default(),
                     window_chrome: false,
                     intrinsic_read_only: false,
                     shared_read_only: false,
@@ -503,6 +506,7 @@ impl BuiltInDocument {
         let search = search::LocalSearch::new(&mut editor.view.engine);
         Self {
             editor,
+            presence: Default::default(),
             window_chrome: false,
             intrinsic_read_only: false,
             shared_read_only: false,
@@ -554,6 +558,7 @@ impl BuiltInDocument {
         let search = search::LocalSearch::new(&mut editor.view.engine);
         Self {
             editor,
+            presence: Default::default(),
             window_chrome: false,
             intrinsic_read_only: false,
             shared_read_only: false,
@@ -623,6 +628,10 @@ impl BuiltInDocument {
     /// [ADR-25]: ../../../docs/decisions/README.md
     pub fn owns_the_window(mut self, ws: &WorkspaceDoc) -> Self {
         self.window_chrome = true;
+        // Presence resolves this window's document by id on every frame: a
+        // popped-out window shares the container's workspace, whose selected
+        // document moves with the container's tabs.
+        self.presence.standalone = ws.own_document_id();
         self.editor.view.chrome_h = self.chrome_h();
         // **The title moves to the title bar.** As a tab the document's name is
         // row 0 of its own body ([ADR-50-ondemand]) — an ordinary row you can
@@ -647,6 +656,28 @@ impl BuiltInDocument {
         self.search
             .set_standalone_title(self.editor.body.root.map(|root| (root, self.title.clone())));
         self
+    }
+
+    /// Rebuild over a replaced document (a workspace or Profile switch) and
+    /// keep what belongs to the window rather than to the document: whether
+    /// it draws the window's chrome, its size, its pinned and maximized state
+    /// and the store trouble (the host sends those only when they change),
+    /// and its presence controller with any worker it is still stopping, so
+    /// a second worker never starts for the same window while one stops.
+    pub fn reseat_keeping_window(&mut self, ws: &WorkspaceDoc) {
+        let mut next = Self::first(ws);
+        if self.window_chrome {
+            next = next.owns_the_window(ws);
+        }
+        next.presence.owner = self.presence.owner.take();
+        next.maximized = self.maximized;
+        next.pinned = self.pinned;
+        next.store_trouble = self.store_trouble.take();
+        let (w, h) = self.editor.view.viewport;
+        if w > 0.0 && h > 0.0 {
+            Editing::set_viewport(&mut next, w, h);
+        }
+        *self = next;
     }
 
     /// How often the three pieces of work `adopt` arranges have actually run.
@@ -982,6 +1013,11 @@ impl BuiltInDocument {
     /// What the renderer needs to know about this window's title bar.
     fn window_chrome(&self) -> Option<draw::WindowChrome> {
         self.window_chrome.then_some(draw::WindowChrome {
+            presence_slot: caption::presence_slot(
+                self.editor.view.viewport.0,
+                self.store_trouble.is_some(),
+                self.presence.header,
+            ),
             maximized: self.maximized,
             pinned: self.pinned,
             menu_morph: self.menu_morph.progress(),

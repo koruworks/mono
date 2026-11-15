@@ -200,6 +200,12 @@ pub struct Workspace {
     /// rename, and every time the blob store was asked for — dozens of live
     /// credentials for one window's work.
     client: Option<koru_api_client::Client>,
+    /// Which `client` this is: a value no other client of any `Workspace` in
+    /// this process ever had, renewed each time `client` is replaced. A
+    /// window's presence connection keys on it, so a window that switches
+    /// workspace or Profile in place never keeps publishing through the
+    /// previous client's connection.
+    client_epoch: u64,
     /// Disk and peer sync. `None` in tests and when no data directory could be
     /// found, in which case the workspace is an ordinary in-memory one.
     pub session: Option<Session>,
@@ -349,6 +355,12 @@ impl Unconfirmed {
     }
 }
 
+/// A process-wide sequence, so two `Workspace` values never share an epoch.
+fn next_client_epoch() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Workspace {
     pub fn new(ws: WorkspaceDoc) -> Self {
         Self {
@@ -357,6 +369,7 @@ impl Workspace {
             others: std::collections::HashMap::new(),
             active: None,
             client: None,
+            client_epoch: next_client_epoch(),
             manifest_session: None,
             waker: None,
             doc_sessions: std::collections::HashMap::new(),
@@ -407,6 +420,7 @@ impl Workspace {
             others: std::collections::HashMap::new(),
             active: None,
             client: None,
+            client_epoch: next_client_epoch(),
             manifest_session: None,
             waker: None,
             doc_sessions: std::collections::HashMap::new(),
@@ -500,6 +514,7 @@ impl Workspace {
         // Built here, once, so every later call — create, rename, blobs — reuses
         // one session rather than running the handshake again.
         self.client = Some(client.clone());
+        self.client_epoch = next_client_epoch();
         self.current = Some(workspace);
         self.others.clear();
         self.active = None;
@@ -569,6 +584,7 @@ impl Workspace {
         self.manifest_session = Some(session);
         self.store = Some((segment.to_owned(), root.map(|r| r.to_path_buf())));
         self.client = Some(client.clone());
+        self.client_epoch = next_client_epoch();
         self.current = Some(workspace);
         self.others.retain(|id, _| keep.contains(id));
         self.active = None;
@@ -1385,6 +1401,7 @@ impl Workspace {
             None => koru_api_client::Client::open(&segment),
         }?;
         self.client = Some(client.clone());
+        self.client_epoch = next_client_epoch();
         Ok(client)
     }
 
@@ -1422,6 +1439,13 @@ impl Workspace {
     /// performs no discovery and opens no document.
     pub fn store_client(&self) -> Option<koru_api_client::Client> {
         self.client.clone()
+    }
+
+    /// Identifies the current [`store_client`](Self::store_client): it changes
+    /// whenever that client is replaced or dropped, including across
+    /// different `Workspace` values (a Profile switch builds a new one).
+    pub fn store_client_epoch(&self) -> u64 {
+        self.client_epoch
     }
 
     /// Make `id` the active document, fetching it from the store if it is not
@@ -2321,6 +2345,7 @@ impl Workspace {
         self.active = None;
         self.manifest = None;
         self.client = None;
+        self.client_epoch = next_client_epoch();
         self.pending_documents.clear();
         self.session = Some(session);
         self.current = Some(id);
