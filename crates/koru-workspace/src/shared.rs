@@ -181,14 +181,25 @@ fn standing_of(stated: &SharedStanding) -> SharedState {
     } else if stated.may_write && stated.role != MemberRole::Unknown {
         SharedState::Writable
     } else {
-        // **A Viewer stays read-only here after a promotion.** `ReadOnly` is
-        // settled: nothing on this side asks the Store again (a wanted edit
-        // re-asks only an `Unconfirmed` or `Refused` standing), so a member
-        // promoted to Editor keeps reading until something refreshes the
-        // standing — reopening the workspace, or a room stopping. Whoever
-        // delivers membership changes to this device must refresh it.
+        // **`ReadOnly` is settled, not polled**: a wanted edit re-asks only an
+        // `Unconfirmed` or `Refused` standing. A promotion reaches an open
+        // document only through a room's `RejoinSuggested`, which the Store
+        // sends when it next writes a frame to that subscriber and the read
+        // permit the room was joined under no longer holds (as after a role
+        // change), not when the role changes. The session turns the notice
+        // into a standing hint, and `notice_stopped_rooms` asks the Store.
         SharedState::ReadOnly
     }
+}
+
+/// Whether a held room of this workspace may rejoin when told to: the Store
+/// states this member reads, and has said so in answer to a question asked
+/// after the last notice.
+fn follows(standing: &Standing) -> bool {
+    matches!(
+        standing.shared().map(|shared| &shared.state),
+        Some(SharedState::ReadOnly)
+    ) && standing.notice_settled()
 }
 
 /// Whether a refusal states that this member's membership ended, as a
@@ -225,6 +236,25 @@ const UNCONFIRMED_EVERY: Duration = Duration::from_secs(16);
 /// The least time between two probes a write attempt asks for.
 const PROBE_SPACING: Duration = Duration::from_secs(10);
 
+/// The least time between a probe and the next one a room's notice asks
+/// for (a rejoin notice, a new socket under a held reader, a branch the
+/// Store newly holds). The first notice after a quiet spell asks at once; a
+/// Store that answers every join with another notice is asked at most this
+/// often, not once per turn.
+const NOTICE_SPACING: Duration = Duration::from_secs(2);
+
+/// What asks the Store about a member's standing: `probe_pending` itself,
+/// or a test's stand-in for it. Runs on the probe's own thread.
+pub(crate) type Prober = std::sync::Arc<
+    dyn Fn(
+            &koru_api_client::Client,
+            StoreWorkspaceId,
+            Vec<koru_api_client::LocalPendingRegistration>,
+        ) -> Result<LocalPendingProbeReply, Error>
+        + Send
+        + Sync,
+>;
+
 /// What this window knows about a workspace it has documents of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Known {
@@ -255,10 +285,19 @@ pub(crate) struct Standing {
     /// that stops again is not restarted a second time.
     resumed: HashSet<String>,
     probe: Option<mpsc::Receiver<Result<LocalPendingProbeReply, Error>>>,
+    /// How many probes have been started, and which one is in flight: a
+    /// probe's number says whether it was asked after a notice.
+    started: u64,
+    probe_number: u64,
     retries: u32,
     next_probe: Option<Instant>,
     last_probe: Option<Instant>,
-    refreshing: bool,
+    /// **A room's notice is unanswered**: the number of the first probe
+    /// whose answer may settle it, one started after the notice. Until a
+    /// statement from such a probe arrives, the workspace's rooms stay
+    /// deferred (a writer's is let go on a failed answer) and no held room
+    /// rejoins: the notice may have been a removal.
+    notice: Option<u64>,
     adopting_manifest: bool,
     /// A view asked whether it may edit and was told no: ask the Store again
     /// at the next spacing, as a refused write would.
@@ -285,10 +324,12 @@ impl Standing {
             asked: HashSet::new(),
             resumed: HashSet::new(),
             probe: None,
+            started: 0,
+            probe_number: 0,
             retries: 0,
             next_probe: None,
             last_probe: None,
-            refreshing: false,
+            notice: None,
             adopting_manifest: false,
             edit_wanted: std::cell::Cell::new(false),
         }
@@ -317,6 +358,36 @@ impl Standing {
             self.last_probe
                 .map_or(now, |last| (last + PROBE_SPACING).max(now)),
         );
+    }
+
+    /// Ask for an unanswered notice: no sooner than [`NOTICE_SPACING`]
+    /// after the last probe started, and never later than a probe already
+    /// due. Nothing while one is in flight: its answer, if it was asked
+    /// before the notice, asks again.
+    fn ask_for_notice(&mut self) {
+        if self.probe.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        let at = self
+            .last_probe
+            .map_or(now, |last| (last + NOTICE_SPACING).max(now));
+        self.next_probe = Some(self.next_probe.map_or(at, |due| due.min(at)));
+    }
+
+    /// A probe is in flight from now: the bookkeeping `start_probe` keeps,
+    /// apart from the thread, so a test can stand in the answer.
+    fn begin_probe(&mut self, answer: mpsc::Receiver<Result<LocalPendingProbeReply, Error>>) {
+        self.started += 1;
+        self.probe_number = self.started;
+        self.last_probe = Some(Instant::now());
+        self.next_probe = None;
+        self.probe = Some(answer);
+    }
+
+    /// Whether held rooms may rejoin: no notice is waiting for its answer.
+    fn notice_settled(&self) -> bool {
+        self.notice.is_none()
     }
 }
 
@@ -669,6 +740,7 @@ impl Workspace {
     ) -> OpenAs {
         let waker = self.waker.clone();
         let branches = self.pending_registrations(workspace);
+        let prober = self.prober();
         let standing = self.standings.entry(workspace).or_insert_with(|| {
             let mut standing = Standing::new(Known::Pending, client.clone());
             standing.next_probe = Some(Instant::now());
@@ -676,7 +748,7 @@ impl Workspace {
         });
         if standing.known == Known::Pending {
             if standing.probe.is_none() && standing.next_probe.is_some() {
-                start_probe(workspace, standing, branches, waker);
+                start_probe(workspace, standing, branches, waker, prober);
             }
             return OpenAs::Deferred;
         }
@@ -755,6 +827,12 @@ impl Workspace {
                 session.hold(doc);
                 doc.set_read_only(true);
             }
+            // A member who reads keeps following when the room asks to be
+            // rejoined, once the Store has answered that it still reads; a
+            // refused, mismatched or unconfirmed one does not.
+            if follows(standing) {
+                session.follow(doc);
+            }
             // A readable replica whose positions were retired (a writer
             // demoted to Viewer while the document is open) is restored too:
             // the trusted clean restore is what lets it show a caret again,
@@ -782,6 +860,9 @@ impl Workspace {
                 }
                 if !shared.state.is_writable() || session.needs_clean_restore() {
                     session.hold(manifest);
+                }
+                if follows(standing) {
+                    session.follow(manifest);
                 }
                 if session.needs_clean_restore()
                     && (shared.state.is_writable() || session.is_stranded())
@@ -813,6 +894,18 @@ impl Workspace {
                 system.hold();
                 reopen_system = shared.state.is_writable() && system.ready_to_restore();
             }
+            if follows(standing) {
+                system.follow();
+            }
+        }
+        let reading: Vec<StoreWorkspaceId> = self
+            .standings
+            .iter()
+            .filter(|(_, standing)| follows(standing))
+            .map(|(workspace, _)| *workspace)
+            .collect();
+        for workspace in reading {
+            self.follow_pages_in(workspace);
         }
         if reopen_system {
             if let Some(system) = self.system.take() {
@@ -847,8 +940,12 @@ impl Workspace {
                 ))),
             });
         if let Some(answer) = answer {
+            let mut asked_after_notice = false;
             if let Some(standing) = self.standings.get_mut(&workspace) {
                 standing.probe = None;
+                asked_after_notice = standing
+                    .notice
+                    .is_some_and(|first| standing.probe_number >= first);
             }
             let statement = match answer {
                 Ok(reply) => {
@@ -860,7 +957,26 @@ impl Workspace {
                 }
                 Err(error) => Err(error),
             };
-            changed |= self.apply_statement(workspace, statement);
+            // A statement says something about the member; a failure to
+            // answer says nothing, and settles no notice.
+            let stated = match &statement {
+                Ok(_) => true,
+                Err(error) => {
+                    koru_store_core::local_pending::states_authoritative_denial(error)
+                        || matches!(error.code(), Code::Forbidden | Code::ReadOnly)
+                }
+            };
+            let settles = stated && asked_after_notice;
+            changed |= self.apply_statement(workspace, statement, settles);
+            if let Some(standing) = self.standings.get_mut(&workspace) {
+                if settles || standing.known == Known::Private {
+                    standing.notice = None;
+                } else if stated && standing.notice.is_some() {
+                    // Asked before the notice: it cannot say what the
+                    // notice was. Ask again.
+                    standing.ask_for_notice();
+                }
+            }
         }
         // A view told it may not edit asks the Store again, spaced.
         if let Some(standing) = self.standings.get_mut(&workspace)
@@ -895,10 +1011,23 @@ impl Workspace {
         });
         if due {
             let branches = self.pending_registrations(workspace);
+            let prober = self.prober();
             let standing = self.standings.get_mut(&workspace).unwrap();
-            start_probe(workspace, standing, branches, waker);
+            start_probe(workspace, standing, branches, waker, prober);
         }
         changed
+    }
+
+    /// The test's stand-in for asking the Store, if it installed one.
+    fn prober(&self) -> Option<Prober> {
+        #[cfg(test)]
+        {
+            self.probe_for_tests.clone()
+        }
+        #[cfg(not(test))]
+        {
+            None
+        }
     }
 
     /// A room stop invalidates even a cached private answer: another window
@@ -924,20 +1053,34 @@ impl Workspace {
                             standing.known != Known::Pending
                                 && !standing.asked.contains(session.room())
                         });
-                (hint || unseen_stop)
-                    .then(|| (session.workspace(), session.room().to_owned(), hint))
+                (hint || unseen_stop).then(|| {
+                    (
+                        session.workspace(),
+                        session.room().to_owned(),
+                        hint,
+                        unseen_stop,
+                    )
+                })
             })
             .collect();
         let mut defer = HashSet::new();
-        for (workspace, room, hint) in stopped {
+        for (workspace, room, hint, unseen_stop) in stopped {
             if let Some(standing) = self.standings.get_mut(&workspace) {
-                standing.asked.insert(room);
-                if hint {
-                    standing.refreshing = true;
-                    defer.insert(workspace);
+                // Only a stop is asked about once. A hint is not a stop: were
+                // it recorded, this room's later refusal would never be asked
+                // about, and the window would stay writable over a stopped room.
+                if unseen_stop {
+                    standing.asked.insert(room);
                 }
                 standing.retries = 0;
-                if standing.probe.is_none() {
+                if hint {
+                    // Settled only by a probe started after this point; one
+                    // in flight was asked before, and its answer asks again.
+                    standing.notice = Some(standing.started + 1);
+                    standing.ask_for_notice();
+                    defer.insert(workspace);
+                }
+                if unseen_stop && standing.probe.is_none() {
                     standing.next_probe = Some(Instant::now());
                 }
             }
@@ -1004,18 +1147,22 @@ impl Workspace {
         workspace: StoreWorkspaceId,
         answer: Result<ManifestRef, Error>,
     ) -> bool {
-        self.apply_statement(workspace, answer.map(|reference| reference.sharing))
+        self.apply_statement(workspace, answer.map(|reference| reference.sharing), false)
     }
 
+    /// `settles`: the answer is a statement from a probe started after the
+    /// workspace's unanswered notice, so the rooms the notice deferred may
+    /// send again. The caller clears the notice.
     fn apply_statement(
         &mut self,
         workspace: StoreWorkspaceId,
         answer: Result<Option<SharedStanding>, Error>,
+        settles: bool,
     ) -> bool {
         let Some(standing) = self.standings.get_mut(&workspace) else {
             return false;
         };
-        let refreshing = std::mem::take(&mut standing.refreshing);
+        let noticed = standing.notice.is_some();
         // A workspace not known yet, or believed private: the first answer
         // decides what it is.
         if standing.shared().is_none() {
@@ -1074,7 +1221,9 @@ impl Workspace {
                             Instant::now() + Duration::from_secs(1 << (standing.retries - 1))
                         });
                     }
-                    if was_pending || refreshing {
+                    // A private room is never held, so nothing waits on the
+                    // notice; it may send again.
+                    if was_pending || noticed {
                         self.undefer(workspace);
                     }
                     return false;
@@ -1127,22 +1276,36 @@ impl Workspace {
             // bounded number of times (always, while unconfirmed).
             Err(_) => {
                 standing.retries += 1;
-                let unconfirmed = matches!(leaving, Some(SharedState::Unconfirmed { .. }));
+                // A held workspace's open notice keeps asking too: its rooms
+                // wait deferred and unjoined for an answer, and no later
+                // notice can reach a room that is not joined.
+                let keeps_asking = matches!(leaving, Some(SharedState::Unconfirmed { .. }))
+                    || (standing.notice.is_some() && !standing.writable());
                 standing.next_probe = if standing.retries <= PROBE_RETRIES {
                     Some(Instant::now() + Duration::from_secs(1 << (standing.retries - 1)))
                 } else {
-                    unconfirmed.then(|| Instant::now() + UNCONFIRMED_EVERY)
+                    keeps_asking.then(|| Instant::now() + UNCONFIRMED_EVERY)
                 };
                 None
             }
         };
         let Some(next) = next else {
-            if refreshing {
+            // No answer about the member. A writer keeps writing; a held
+            // room stays deferred, its notice open, until a statement from
+            // the bounded retries above (or a later notice's probe).
+            if noticed
+                && self
+                    .standings
+                    .get(&workspace)
+                    .is_some_and(Standing::writable)
+            {
                 self.undefer(workspace);
             }
             return false;
         };
-        if refreshing {
+        // A statement asked before the notice cannot settle it: the rooms
+        // stay deferred until one asked after it arrives.
+        if settles {
             self.undefer(workspace);
         }
         if next.is_writable() {
@@ -1646,21 +1809,27 @@ fn start_probe(
     standing: &mut Standing,
     branches: Vec<koru_api_client::LocalPendingRegistration>,
     waker: Option<store::link::Waker>,
+    prober: Option<Prober>,
 ) {
     let client = standing.client.clone();
     let (send, receive) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("koru-shared-standing".into())
         .spawn(move || {
-            let _ = send.send(probe_pending(&client, workspace, branches));
+            let answer = match prober {
+                Some(prober) => prober(&client, workspace, branches),
+                None => probe_pending(&client, workspace, branches),
+            };
+            let _ = send.send(answer);
             if let Some(waker) = waker {
                 waker.wake_worker();
             }
         });
-    standing.last_probe = Some(Instant::now());
-    standing.next_probe = None;
     if spawned.is_ok() {
-        standing.probe = Some(receive);
+        standing.begin_probe(receive);
+    } else {
+        standing.last_probe = Some(Instant::now());
+        standing.next_probe = None;
     }
 }
 

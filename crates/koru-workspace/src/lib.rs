@@ -264,6 +264,11 @@ pub struct Workspace {
     /// installing a session past it.
     #[cfg(test)]
     pub(crate) system_store_for_tests: Option<std::sync::Arc<dyn system::SystemStore>>,
+    /// What a test wants the standing probe to ask in place of the Store.
+    /// `start_probe` still runs for real: its thread, its numbering and
+    /// the collection of its answer on a later turn.
+    #[cfg(test)]
+    pub(crate) probe_for_tests: Option<shared::Prober>,
 }
 
 /// The start of the message a failed open answers once the store has
@@ -391,6 +396,8 @@ impl Workspace {
             restores: Vec::new(),
             #[cfg(test)]
             system_store_for_tests: None,
+            #[cfg(test)]
+            probe_for_tests: None,
         }
     }
 
@@ -442,6 +449,8 @@ impl Workspace {
             restores: Vec::new(),
             #[cfg(test)]
             system_store_for_tests: None,
+            #[cfg(test)]
+            probe_for_tests: None,
         }
     }
 

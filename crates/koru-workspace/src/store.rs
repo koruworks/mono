@@ -601,7 +601,12 @@ impl StoreSession {
             // vouches for positions; unprovenanced work never does.
             pending.bind_position(self.position.clone(), clean);
             self.pending = Some(pending);
-            self.rejoin = true;
+            // A writer's next publish rejoins with the new branch's authority.
+            // A held replica has none to carry; it is joined already, and
+            // `release` owes the rejoin if it ever writes.
+            if !self.read_only {
+                self.rejoin = true;
+            }
         }
         // The standing pass runs this for every shared document twice a
         // tick: an unchanged statement must not forget refused captures.
@@ -1046,6 +1051,12 @@ impl StoreSession {
     /// Lift a hold, when the Store states this member may write again. The
     /// next publish re-exports everything since the last confirmed version.
     pub fn release(&mut self) {
+        // Joined as a reader, if at all: the first publish rejoins with the
+        // branch authority it now writes under. A release of a room that was
+        // not held (it runs each turn of a recovery) owes nothing.
+        if self.read_only {
+            self.rejoin = true;
+        }
         self.read_only = false;
         self.stranded = false;
         self.sent = self.acked.clone();
@@ -1096,7 +1107,50 @@ impl StoreSession {
                 .as_ref()
                 .and_then(pending::Pending::auth)
                 .unwrap_or_default(),
-        )
+        )?;
+        // A held replica's join is the whole of what it owes: nothing it
+        // could carry later would differ. A writer's caller decides.
+        if self.read_only {
+            self.rejoin = false;
+        }
+        Ok(())
+    }
+
+    /// **Rejoin a held room that was told to rejoin, for a member who still
+    /// reads it.** [`publish`](Self::publish) is where a writer rejoins, and a
+    /// held replica never gets that far, so without this a Viewer told to
+    /// rejoin (it fell behind, the room's read authority changed, a new
+    /// socket) silently stops following the document. The workspace calls
+    /// this only while the Store states that this member reads, in answer to
+    /// a question asked after the room's last notice; whether the room itself
+    /// may rejoin is decided here:
+    ///
+    /// - not while a standing hint is unread or the room is deferred: the
+    ///   notice (a new socket counts as one) may be a removal, and only the
+    ///   Store's answer can say;
+    /// - not a room that stopped or was refused, nor a document gone from
+    ///   the Store: those are final until the workspace resumes them;
+    /// - not a replica holding stranded work: a rejoin would merge the
+    ///   room's catch-up into the work that waits to be preserved, and the
+    ///   restore that follows rejoins at the Store's copy instead.
+    ///
+    /// The join carries no branch authority: a held branch has none.
+    pub(crate) fn follow<T: Synced + ?Sized>(&mut self, doc: &T) {
+        if !self.rejoin
+            || !self.read_only
+            || self.stranded
+            || self.deferred
+            || self.standing_hint.get()
+            || self.stopped.is_some()
+            || self.refused.is_some()
+            || self.gone
+        {
+            return;
+        }
+        // Kept for the next turn if the join could not be queued.
+        if self.rejoin_at(doc).is_ok() {
+            self.rejoin = false;
+        }
     }
 
     /// Whether the workspace holds this session: it sends, buffers and
@@ -1292,6 +1346,19 @@ impl StoreSession {
                 // flag and the document whose version the rejoin has to name.
                 Inbound::Ready => {
                     self.rejoin = true;
+                    // For a held reader the new socket is also a question:
+                    // the membership may have ended while it was down, and
+                    // no notice can say so (the old subscription went with
+                    // the socket). It rejoins only once the Store answers.
+                    // This covers held readers only: a writer's reconnect
+                    // still rejoins on its next publish without asking.
+                    if self.read_only
+                        && self.stopped.is_none()
+                        && self.refused.is_none()
+                        && !self.gone
+                    {
+                        self.standing_hint.set(true);
+                    }
                     continue;
                 }
             };
@@ -1347,6 +1414,15 @@ impl StoreSession {
                 // string and then swallowed by `tick_store`, so the one room
                 // error that is recoverable was indistinguishable from the ones
                 // that are not.
+                //
+                // The Store also sends it, without pushing anything on its
+                // own, when it next writes a frame to this subscriber and the
+                // read permit the room was joined under no longer holds (any
+                // governance fact since the join, a role change among them),
+                // and to every open room when a private workspace is first
+                // shared. The notice cannot say which, so it is also a
+                // standing hint: the workspace asks the Store what this member
+                // may do now, and only that answer changes anything.
                 Event::RoomProblem {
                     code: loro_protocol::RoomErrorCode::RejoinSuggested,
                     ..

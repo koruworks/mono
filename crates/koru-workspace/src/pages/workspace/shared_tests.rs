@@ -554,3 +554,74 @@ fn an_unpolled_capture_cannot_cover_a_replaced_dependency_path() {
     assert!(copies.contains(&b"original dependency".to_vec()));
     assert!(copies.contains(&b"replacement dependency".to_vec()));
 }
+
+/// **A Viewer's parked page keeps following after a reconnect.** The page
+/// registry's held room rejoins under the same rule as an open document's:
+/// not before the Store is asked, once after it answers that the member
+/// still reads.
+#[test]
+fn a_viewers_parked_page_rejoins_after_a_reconnect_once_the_store_answers() {
+    let workspace = WorkspaceId::new();
+    let document = DocumentId::new();
+    let mut ws = Workspace::new(WorkspaceDoc::create(workspace, "window").unwrap());
+    let (mut session, link) = StoreSession::for_system_test(
+        explore::store_workspace(workspace),
+        explore::store_document(document),
+    );
+    let viewer = SharedStanding {
+        governance: koru_store_core::DocumentId::new(),
+        genesis: "07".repeat(32),
+        role: MemberRole::Viewer,
+        may_write: false,
+        publication_basis: None,
+        ended: None,
+    };
+    ws.record_standing(
+        explore::store_workspace(workspace),
+        Some(Shared {
+            role: viewer.role,
+            state: SharedState::ReadOnly,
+        }),
+        Some(&viewer),
+        session.client(),
+    );
+    // The Store's answer, given by the probe the window starts itself.
+    let reply = koru_api_client::LocalPendingProbeReply {
+        sharing: Some(viewer),
+        branches: Vec::new(),
+        refusal: None,
+    };
+    ws.probe_for_tests = Some(Arc::new(move |_, _, _| Ok(reply.clone())));
+    session.set_read_only();
+    ws.configure_opened_session(&mut session);
+    let mut doc = WorkspaceDoc::create(workspace, "page").unwrap();
+    doc.set_read_only(true);
+    let mut parked = entry(workspace, document, doc);
+    parked.session = Some(session);
+    ws.pages.entries.insert(document, parked);
+    for _ in 0..3 {
+        ws.tick();
+    }
+    assert_eq!(link.joins().len(), 0, "the parked Viewer page joined again");
+    link.drops_and_returns();
+    // The turn that drains the new socket only notices it.
+    ws.tick();
+    assert_eq!(link.joins().len(), 0, "joined before the Store was asked");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while link.joins().is_empty() {
+        assert!(
+            std::time::Instant::now() < until,
+            "a Viewer's parked page did not rejoin the new socket"
+        );
+        ws.tick();
+        std::thread::yield_now();
+    }
+    for _ in 0..3 {
+        ws.tick();
+    }
+    assert_eq!(
+        link.joins().len(),
+        1,
+        "the parked page joined more than once"
+    );
+}

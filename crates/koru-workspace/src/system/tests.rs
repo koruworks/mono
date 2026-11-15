@@ -53,6 +53,14 @@ impl FakeStore {
         self
     }
 
+    /// Join sessions of `workspace` held, as the real opener does for a
+    /// member whose statement says it reads only.
+    pub(crate) fn reading_in(mut self, workspace: koru_store_core::ids::WorkspaceId) -> Self {
+        self.workspace = workspace;
+        self.read_only = true;
+        self
+    }
+
     fn put(&self, id: DocumentId, doc: &SystemDoc) {
         self.snapshots
             .lock()

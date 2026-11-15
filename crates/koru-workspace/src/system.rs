@@ -1573,6 +1573,14 @@ impl SystemSession {
         }
     }
 
+    /// Rejoin every held system room told to rejoin, for a member the Store
+    /// has just stated still reads (`StoreSession::follow`).
+    pub(super) fn follow(&mut self) {
+        for live in self.active.iter_mut().chain(self.losers.iter_mut()) {
+            live.session.follow(&live.doc);
+        }
+    }
+
     /// Lift [`hold`](Self::hold): the Store states this member may write
     /// again. A room that stopped is started once more, once.
     pub(super) fn release(&mut self) {
