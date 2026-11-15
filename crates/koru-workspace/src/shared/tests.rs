@@ -1258,3 +1258,163 @@ fn a_refusal_after_a_rejoin_notice_is_asked_about_once() {
         );
     }
 }
+
+// ------------------------------------------- a held room asked to rejoin
+
+impl OpenTab {
+    fn joins(&self) -> usize {
+        self.link.joins().len()
+    }
+
+    /// The version the last join named: what this replica holds, or the
+    /// Store hands over a catch-up that applies to nothing.
+    fn last_join_names_the_replica(&self) -> bool {
+        self.link.joins().last() == Some(&store::Synced::version(&self.window.ws))
+    }
+
+    fn turns(&mut self, n: usize) {
+        for _ in 0..n {
+            self.window.tick();
+        }
+    }
+
+    /// The Store's answer is on its way: the probe the next turn would start
+    /// is stood in for by one that has not answered, so the turns that pass
+    /// meanwhile run with the question open and start no HTTP.
+    fn question_outstanding(&mut self) -> mpsc::Sender<Result<LocalPendingProbeReply, Error>> {
+        let (send, answer) = mpsc::channel();
+        self.window
+            .standings
+            .get_mut(&self.workspace)
+            .unwrap()
+            .probe = Some(answer);
+        send
+    }
+}
+
+/// **A Viewer told to rejoin keeps following the document.** A held replica
+/// never reaches the rejoin in `publish`; for a member who reads, the turn
+/// rejoins the room, naming what the replica holds — but only once the
+/// Store has answered that the standing is unchanged, because the notice
+/// may as well have been a removal.
+#[test]
+fn a_viewer_told_to_rejoin_with_the_standing_unchanged_rejoins_after_the_answer() {
+    let workspace = WorkspaceId::new();
+    let viewer = standing(DocumentId::new(), FactId([7; 32]), false);
+    let mut tab = open_under(workspace, &viewer);
+    tab.settle();
+    let joins = tab.joins();
+    tab.told_to_rejoin();
+    let answer = tab.question_outstanding();
+    tab.turns(3);
+    assert!(tab.window.standings[&workspace].probe.is_some());
+    assert_eq!(
+        tab.joins(),
+        joins,
+        "a held room rejoined before the Store answered the notice"
+    );
+    answer.send(stated(viewer)).unwrap();
+    tab.turns(2);
+    assert_eq!(
+        tab.joins(),
+        joins + 1,
+        "a Viewer told to rejoin stopped following the document"
+    );
+    assert!(tab.last_join_names_the_replica());
+    tab.turns(3);
+    assert_eq!(
+        tab.joins(),
+        joins + 1,
+        "a held room rejoined more than once"
+    );
+    assert!(tab.window.ws.is_read_only());
+}
+
+/// **A Viewer keeps following after the socket comes back.** A new socket has
+/// joined nothing; the Viewer's room joins it again at once.
+#[test]
+fn a_viewer_rejoins_its_room_after_a_reconnect() {
+    let workspace = WorkspaceId::new();
+    let mut tab = open_under(
+        workspace,
+        &standing(DocumentId::new(), FactId([7; 32]), false),
+    );
+    tab.settle();
+    let joins = tab.joins();
+    tab.link.drops_and_returns();
+    tab.turns(2);
+    assert_eq!(
+        tab.joins(),
+        joins + 1,
+        "a Viewer's room was not joined on the new socket"
+    );
+    assert!(tab.last_join_names_the_replica());
+    assert!(tab.window.ws.is_read_only());
+}
+
+/// **A removed member's room and a former member's reopened copy never
+/// rejoin**, whether told to or reconnected: they must receive nothing more.
+#[test]
+fn a_removed_members_room_and_a_former_members_copy_never_rejoin() {
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+
+    let workspace = WorkspaceId::new();
+    let mut tab = open_under(workspace, &standing(governance, genesis, false));
+    tab.settle();
+    let joins = tab.joins();
+    tab.told_to_rejoin();
+    let answer = tab.question_outstanding();
+    tab.turns(2);
+    answer.send(removed()).unwrap();
+    tab.turns(1);
+    assert!(matches!(
+        tab.window.shared().unwrap().state,
+        SharedState::Refused { .. }
+    ));
+    tab.turns(3);
+    tab.link.drops_and_returns();
+    tab.turns(3);
+    assert_eq!(tab.joins(), joins, "a removed member's room rejoined");
+    assert!(tab.window.ws.is_read_only());
+
+    let workspace = WorkspaceId::new();
+    let former = SharedStanding {
+        ended: Some(koru_api_client::MembershipEnded::Removed),
+        ..standing(governance, genesis, false)
+    };
+    let mut tab = open_under(workspace, &former);
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.answer_the_question(stated(former));
+    tab.link.drops_and_returns();
+    tab.turns(3);
+    assert_eq!(tab.joins(), 0, "a former member's reopened copy joined");
+    assert!(tab.window.ws.is_read_only());
+}
+
+/// **Stranded work is not merged by a rejoin.** An Editor demoted with work
+/// the Store never confirmed is held as a reader, and its socket comes back:
+/// the room does not rejoin, so nothing arrives into the work waiting to be
+/// preserved; it stays in the replica, unsent and owed.
+#[test]
+fn stranded_unsent_work_is_not_rejoined_over() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let mut tab = open_under(
+        workspace,
+        &with_basis(standing(governance, genesis, true), workspace),
+    );
+    tab.settle_writer();
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.type_line("unsent before the demotion").unwrap();
+    tab.answer_the_question(stated(standing(governance, genesis, false)));
+    assert_eq!(tab.window.shared().unwrap().state, SharedState::ReadOnly);
+    assert!(tab.window.doc_sessions[&tab.id].is_stranded());
+    let joins = tab.joins();
+    tab.link.drops_and_returns();
+    tab.turns(3);
+    assert_eq!(tab.joins(), joins, "a rejoin was asked over stranded work");
+    assert!(tab.shows("unsent before the demotion"));
+    assert!(tab.window.doc_sessions[&tab.id].owes(&tab.window.ws));
+}

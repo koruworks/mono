@@ -1099,6 +1099,41 @@ impl StoreSession {
         )
     }
 
+    /// **Rejoin a held room that was told to rejoin, for a member who still
+    /// reads it.** [`publish`](Self::publish) is where a writer rejoins, and a
+    /// held replica never gets that far, so without this a Viewer told to
+    /// rejoin (it fell behind, the room's read authority changed, a new
+    /// socket) silently stops following the document. The workspace calls
+    /// this only for a workspace whose statement is that this member reads
+    /// it; whether the room itself may rejoin is decided here:
+    ///
+    /// - not while a standing hint is unread or the room is deferred: the
+    ///   notice may be a removal, and only the Store's answer can say;
+    /// - not a room that stopped or was refused, nor a document gone from
+    ///   the Store: those are final until the workspace resumes them;
+    /// - not a replica holding stranded work: a rejoin would merge the
+    ///   room's catch-up into the work that waits to be preserved, and the
+    ///   restore that follows rejoins at the Store's copy instead.
+    ///
+    /// The join carries no branch authority: a held branch has none.
+    pub(crate) fn follow<T: Synced + ?Sized>(&mut self, doc: &T) {
+        if !self.rejoin
+            || !self.read_only
+            || self.stranded
+            || self.deferred
+            || self.standing_hint.get()
+            || self.stopped.is_some()
+            || self.refused.is_some()
+            || self.gone
+        {
+            return;
+        }
+        // Kept for the next turn if the join could not be queued.
+        if self.rejoin_at(doc).is_ok() {
+            self.rejoin = false;
+        }
+    }
+
     /// Whether the workspace holds this session: it sends, buffers and
     /// replays nothing. A refusal alone stops the session but does not hold
     /// it — in a private workspace the refused work stays buffered on this

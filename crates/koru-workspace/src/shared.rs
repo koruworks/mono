@@ -754,6 +754,11 @@ impl Workspace {
                 session.hold(doc);
                 doc.set_read_only(true);
             }
+            // A member who reads keeps following when the room asks to be
+            // rejoined; a refused, mismatched or unconfirmed one does not.
+            if matches!(shared.state, SharedState::ReadOnly) {
+                session.follow(doc);
+            }
             // A readable replica whose positions were retired (a writer
             // demoted to Viewer while the document is open) is restored too:
             // the trusted clean restore is what lets it show a caret again,
@@ -781,6 +786,9 @@ impl Workspace {
                 }
                 if !shared.state.is_writable() || session.needs_clean_restore() {
                     session.hold(manifest);
+                }
+                if matches!(shared.state, SharedState::ReadOnly) {
+                    session.follow(manifest);
                 }
                 if session.needs_clean_restore()
                     && (shared.state.is_writable() || session.is_stranded())
