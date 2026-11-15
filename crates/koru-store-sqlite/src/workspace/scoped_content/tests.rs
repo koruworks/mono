@@ -7,6 +7,8 @@ use koru_store_core::service::{Backend, Store};
 use koru_store_core::{Locale, ProfileId, WorkspaceId};
 use std::cell::{Cell, RefCell};
 
+mod live;
+
 struct Memory(String);
 fn connect(uri: &str) -> Connection {
     Connection::open_with_flags(

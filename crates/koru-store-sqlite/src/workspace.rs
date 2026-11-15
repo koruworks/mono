@@ -348,6 +348,18 @@ mod inspection;
 
 impl SqliteWorkspace {
     /// Existing owned stage only: no schema creation or migration on reopen.
+    pub(crate) fn read_adoption(connection: Connection) -> Result<Self> {
+        // Admission/attachment tables used by this read already exist at17.
+        // A newer supported build may label an older owned stage without
+        // stamping its compatibility version or running forward migrations.
+        let version = db::user_version(&connection)?;
+        if !(17..=WORKSPACE_SCHEMA_VERSION).contains(&version) {
+            return Err(Error::bare(Code::SharedWorkspaceUnsupported));
+        }
+        Ok(Self { connection })
+    }
+
+    /// Existing owned effect/recovery only; no migration on reopen.
     pub(crate) fn reopen_adoption(connection: Connection) -> Result<Self> {
         if db::user_version(&connection)? != WORKSPACE_SCHEMA_VERSION {
             return Err(Error::bare(Code::SharedWorkspaceUnsupported));
@@ -563,6 +575,12 @@ impl WorkspaceRepo for SqliteWorkspace {
         tx.rollback().map_err(sql_failed)?;
         Ok(cut)
     }
+    fn validate_bootstrap_history(
+        &self,
+        index: &koru_store_core::bootstrap::VerifiedIndex,
+    ) -> Result<()> {
+        bootstrap::validate_history_set(&self.connection, index)
+    }
     fn commit_shared_content(
         &mut self,
         commit: &koru_store_core::scoped_content::Commit,
@@ -575,6 +593,22 @@ impl WorkspaceRepo for SqliteWorkspace {
         publish: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         self.publish_scoped_content(commit, publish)
+    }
+    fn publish_collaborator_content(
+        &mut self,
+        commit: &koru_store_core::scoped_content::Commit,
+        local: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_live_content(commit, local, publish)
+    }
+    fn commit_collaborator_content(
+        &mut self,
+        commit: &koru_store_core::scoped_content::Commit,
+        local: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<u64> {
+        self.commit_live_content(commit, local, reserve)
     }
     fn shared_activation(
         &self,

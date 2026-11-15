@@ -205,6 +205,33 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         Ok(())
     }
+    pub fn prepare_adoption_display(
+        &self,
+        job: &Job,
+    ) -> Result<Option<crate::bootstrap::PreparedAdoptionDisplay>> {
+        self.current_adoption(job)?;
+        if !matches!(job.phase, crate::adoption::Phase::Ready { cut, .. } | crate::adoption::Phase::Promoted { cut, .. }
+            if job.member_name.as_ref().is_some_and(|name| name.committed.is_some() && name.acknowledged_cut == Some(cut)))
+        {
+            return Ok(None);
+        }
+        self.backend.prepare_adoption_display(job)
+    }
+    /// Final display-only reply construction. The callback is synchronous and
+    /// must not await, perform I/O, or reenter Store. No journal write occurs.
+    pub fn publish_adoption_display(
+        &self,
+        job: &Job,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let local = self.local_access.as_ref().ok_or_else(forbidden)?;
+        local
+            .authority
+            .with_current(job.intent.consent.workspace, &job.intent.actor, &mut || {
+                self.current_adoption(job)?;
+                publish()
+            })
+    }
     /// The returned leased stage is owned work; reconstruction, streaming and
     /// media verification happen after the caller releases the Store guard.
     pub fn allocate_adoption(

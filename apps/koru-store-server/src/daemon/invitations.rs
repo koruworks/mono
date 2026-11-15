@@ -68,6 +68,8 @@ pub(super) struct Host {
     retry: tokio::sync::watch::Sender<u64>,
     stop: tokio::sync::watch::Sender<bool>,
     joins: join::Queue,
+    live: Arc<live::session::Shared>,
+    live_work: live::session::Queue,
 }
 impl Drop for Host {
     fn drop(&mut self) {
@@ -82,6 +84,38 @@ pub(super) fn install(
     local: Arc<LocalAuthority>,
     admission: Arc<crate::daemon::first_share::LocalAdmission>,
 ) {
+    let _ = install_host(state, client, local, admission);
+}
+
+/// The host itself, for tests that drive Live sessions.
+#[cfg(test)]
+pub(super) fn install_for_tests(
+    state: &Arc<AppState>,
+    client: crate::daemon::StoreWorkerClient,
+    local: Arc<LocalAuthority>,
+    admission: Arc<crate::daemon::first_share::LocalAdmission>,
+) -> Arc<Host> {
+    install_host(state, client, local, admission)
+}
+
+#[cfg(test)]
+pub(super) fn install_observed(
+    state: &Arc<AppState>,
+    client: crate::daemon::StoreWorkerClient,
+    local: Arc<LocalAuthority>,
+    admission: Arc<crate::daemon::first_share::LocalAdmission>,
+) -> join::CompletionObserver {
+    install_host(state, client, local, admission)
+        .joins
+        .completion_observer()
+}
+
+fn install_host(
+    state: &Arc<AppState>,
+    client: crate::daemon::StoreWorkerClient,
+    local: Arc<LocalAuthority>,
+    admission: Arc<crate::daemon::first_share::LocalAdmission>,
+) -> Arc<Host> {
     let host = Arc::new(Host {
         state: Arc::downgrade(state),
         local,
@@ -92,9 +126,12 @@ pub(super) fn install(
         retry: tokio::sync::watch::channel(0).0,
         stop: tokio::sync::watch::channel(false).0,
         joins: join::Queue::new(),
+        live: Arc::default(),
+        live_work: live::session::Queue::new(),
     });
     assert!(state.set_invitation_service(host.clone()));
-    assert!(state.set_join_service(host));
+    assert!(state.set_join_service(host.clone()));
+    host
 }
 fn refused() -> Error {
     Error::bare(Code::Forbidden)
@@ -420,6 +457,25 @@ impl Host {
     fn state(&self) -> Result<Arc<AppState>> {
         self.state.upgrade().ok_or_else(refused)
     }
+    /// Ask the session owner for a Live session to `peer`. Internal builds
+    /// only; nothing in production asks yet.
+    #[cfg(test)]
+    pub(in crate::daemon) fn start_live(
+        &self,
+        workspace: WorkspaceId,
+        peer: ProfileId,
+        address: koru_network_edge::CollaboratorAddress,
+    ) -> Result<()> {
+        self.live_work.request(live::session::Initiate {
+            workspace,
+            peer,
+            address,
+        })
+    }
+    #[cfg(test)]
+    pub(in crate::daemon) fn live(&self) -> &live::session::Shared {
+        &self.live
+    }
 }
 impl InvitationService for Host {
     fn start_listener(&self) -> Option<tokio::task::JoinHandle<()>> {
@@ -435,6 +491,8 @@ impl InvitationService for Host {
             self.retry.subscribe(),
             self.stop.subscribe(),
             self.joins.take()?,
+            self.live_work.take()?,
+            self.live.clone(),
         )))
     }
     fn stop_listener(&self) {

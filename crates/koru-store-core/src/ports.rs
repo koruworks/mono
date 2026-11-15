@@ -1274,6 +1274,12 @@ pub trait WorkspaceRepo {
     ) -> Result<crate::bootstrap::CapturedCut> {
         Err(crate::Error::bare(crate::Code::SharedWorkspaceUnsupported))
     }
+    /// Independent full-stage seal check: immutable versions and markers must
+    /// be exactly the indexed sets, including versions with no marker. This
+    /// is read-only and does not authorize importing or publishing a resource.
+    fn validate_bootstrap_history(&self, _index: &crate::bootstrap::VerifiedIndex) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::SharedWorkspaceUnsupported))
+    }
     /// Typed internal shared-content effect; all guards and both version CASes
     /// belong to this same transaction. No generic UpdateBatch bypass.
     fn commit_shared_content(&mut self, _commit: &crate::scoped_content::Commit) -> Result<u64> {
@@ -1285,6 +1291,31 @@ pub trait WorkspaceRepo {
         _commit: &crate::scoped_content::Commit,
         _publish: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    /// Final Live output: ONE workspace writer validates the original local
+    /// read and peer resource/governance authority, then the caller enters its
+    /// existing catalog reservation and fills one already-ready writer slot.
+    /// Later accepted content edits do not revoke earlier accepted bytes.
+    fn publish_collaborator_content(
+        &mut self,
+        _commit: &crate::scoped_content::Commit,
+        _local: &crate::local_read_publication::RepositoryReadBasis,
+        _publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    /// Final Live ingress. Reserve ONE workspace writer, validate both bases,
+    /// and pass a single-use append+commit effect to the catalog reservation.
+    /// The caller rechecks original session/control inside that reservation.
+    /// Error after the effect may mean durable work: never ACK or discard the
+    /// original request merely because an outer reservation returned error.
+    fn commit_collaborator_content(
+        &mut self,
+        _commit: &crate::scoped_content::Commit,
+        _local: &crate::local_read_publication::RepositoryReadBasis,
+        _reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<u64> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
     fn shared_activation(&self) -> Result<Option<crate::collaboration::ActivationReceipt>> {

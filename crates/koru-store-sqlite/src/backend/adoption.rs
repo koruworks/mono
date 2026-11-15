@@ -6,6 +6,25 @@
 use super::*;
 use koru_store_core::adoption::{Job, OwnedStage};
 
+pub(super) fn prepare_display(
+    backend: &SqliteBackend,
+    job: &Job,
+) -> Result<Option<koru_store_core::bootstrap::PreparedAdoptionDisplay>> {
+    job.validate()?;
+    if backend.is_memory() {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    {
+        native::prepare_display(backend, job).map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = job;
+        Ok(None)
+    }
+}
+
 pub(super) fn allocate(
     backend: &SqliteBackend,
     job: &Job,
@@ -110,6 +129,78 @@ mod native {
     const RECEIPT: &str = "adoption-owner.v1";
     const INDEX: &str = "bootstrap-index.v1";
     const STAGES: &str = ".adoption";
+    pub(super) fn prepare_display(
+        backend: &SqliteBackend,
+        job: &Job,
+    ) -> Result<koru_store_core::bootstrap::PreparedAdoptionDisplay> {
+        let receipt = AllocationReceipt::for_job(job)?;
+        receipt.check_job(job)?;
+        let source = source(backend, &receipt);
+        let destination = backend.workspace_dir(receipt.workspace);
+        let job = job.clone();
+        Ok(Box::new(move || {
+            let directory = match job.phase {
+                Phase::Ready { .. } if source.try_exists().map_err(storage)? => source,
+                Phase::Ready { .. } | Phase::Promoted { .. } => {
+                    if source.try_exists().map_err(storage)? {
+                        return Err(conflict());
+                    }
+                    destination
+                }
+                _ => return Err(conflict()),
+            };
+            // Unlike the effect/recovery lease, every open here is existing
+            // and read-only. Never call lease(), allocate(), or from_connection.
+            // SQLite itself may create an empty WAL/SHM or change SHM read
+            // coordination at this exact DB path; no application row is written.
+            let mut file = OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .open(directory.join(RECEIPT))
+                .map_err(storage)?;
+            let mut bytes = Vec::new();
+            (&mut file)
+                .take(4097)
+                .read_to_end(&mut bytes)
+                .map_err(storage)?;
+            if bytes != receipt.canonical()? {
+                return Err(conflict());
+            }
+            drop(file);
+            let index = koru_store_core::bootstrap::Index::decode(
+                &std::fs::read(directory.join(INDEX)).map_err(storage)?,
+            )?;
+            if !matches!(job.phase, Phase::Ready { cut, .. } | Phase::Promoted { cut, .. } if cut == index.digest())
+            {
+                return Err(conflict());
+            }
+            let connection = rusqlite::Connection::open_with_flags(
+                directory.join(WORKSPACE_FILE),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(crate::db::sql_failed)?;
+            connection
+                .execute_batch("BEGIN DEFERRED")
+                .map_err(crate::db::sql_failed)?;
+            let repo = SqliteWorkspace::read_adoption(connection)?;
+            let activation = repo.shared_activation()?.ok_or_else(conflict)?;
+            let id = index.index().governance;
+            let governance = repo.capture_activation_document(id)?;
+            let original_governance = repo
+                .updates_after(id, None)?
+                .first()
+                .ok_or_else(conflict)?
+                .bytes
+                .clone();
+            Ok(koru_store_core::bootstrap::CapturedAdoptionDisplay {
+                allocation: receipt,
+                index,
+                receipt: activation,
+                governance,
+                original_governance,
+            })
+        }))
+    }
     pub(super) fn open_published(backend: &SqliteBackend, job: &Job) -> Result<SqliteWorkspace> {
         if !matches!(job.phase, Phase::Complete { .. }) {
             return Err(conflict());

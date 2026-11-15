@@ -30,7 +30,11 @@ fn address(code: &InvitationCode) -> CollaboratorAddress {
 }
 pub(super) async fn open(state: &AppState, code: &InvitationCode) -> Result<CollaboratorSession> {
     let port = state.collaborator_port().ok_or_else(refused)?;
-    let transport = port.open(address(code)).await.map_err(|_| refused())?;
+    let transport = port.open(address(code)).await.map_err(|_error| {
+        #[cfg(test)]
+        eprintln!("Join open failed: {_error:?}");
+        refused()
+    })?;
     if !transport.is_outbound()
         || transport.remote_endpoint().as_bytes() != code.inviter().endpoint_id()
     {
@@ -44,8 +48,16 @@ async fn receive(transport: &mut CollaboratorSession) -> Result<Message> {
         transport
             .recv_frame()
             .await
-            .map_err(|_| refused())?
-            .ok_or_else(refused)?,
+            .map_err(|_error| {
+                #[cfg(test)]
+                eprintln!("Join receive failed: {_error:?}");
+                refused()
+            })?
+            .ok_or_else(|| {
+                #[cfg(test)]
+                eprintln!("Join receive failed: the provider ended its stream");
+                refused()
+            })?,
     );
     Message::decode(&bytes)
 }
@@ -53,14 +65,22 @@ async fn send(transport: &CollaboratorSession, message: Message) -> Result<()> {
     transport
         .send_frame(&message.encode()?)
         .await
-        .map_err(|_| refused())
+        .map_err(|_error| {
+            #[cfg(test)]
+            eprintln!("Join send failed: {_error:?}");
+            refused()
+        })
 }
 pub(super) async fn finish(transport: &mut CollaboratorSession) -> Result<()> {
     transport.finish();
     if transport
         .recv_frame()
         .await
-        .map_err(|_| refused())?
+        .map_err(|_error| {
+            #[cfg(test)]
+            eprintln!("Join finish: the provider did not end cleanly: {_error:?}");
+            refused()
+        })?
         .is_some()
     {
         return Err(refused());

@@ -3,6 +3,50 @@
 use super::*;
 
 #[test]
+fn raw_clock_guard_accepts_frontiers_and_does_not_extend_the_live_cap() {
+    // Loro reserves u64::MAX; one below it is the widest peer a real document
+    // can carry, so its frontier holds a full ten-byte peer varint.
+    let doc = loro::LoroDoc::new();
+    doc.set_peer_id(u64::MAX - 1).unwrap();
+    doc.get_text("clock").insert(0, "a").unwrap();
+    doc.commit();
+    let frontier = doc.oplog_frontiers().encode();
+    assert_eq!(frontier.len(), 1 + 10 + 1, "{frontier:?}");
+    preflight_raw_clock(&frontier).unwrap();
+    preflight_raw_clock(&doc.oplog_vv().encode()).unwrap();
+    // A concurrent edit makes a two-ID frontier: the guard walks the same
+    // count/peer/counter layout Loro's own decoder accepts.
+    let other = loro::LoroDoc::new();
+    other.set_peer_id(7).unwrap();
+    other.get_text("clock").insert(0, "b").unwrap();
+    other.commit();
+    doc.import(&other.export(loro::ExportMode::Snapshot).unwrap())
+        .unwrap();
+    let frontier = doc.oplog_frontiers().encode();
+    assert_eq!(frontier[0], 2);
+    preflight_raw_clock(&frontier).unwrap();
+    assert_eq!(
+        loro::Frontiers::decode(&frontier).unwrap(),
+        doc.oplog_frontiers()
+    );
+    for end in 0..frontier.len() {
+        assert!(preflight_raw_clock(&frontier[..end]).is_err());
+    }
+    // A negative frontier counter is an odd zigzag value.
+    assert!(preflight_raw_clock(&[1, 1, 1]).is_err());
+    //32767 pairs plus the three-byte count exceed Live's envelope but remain
+    // structurally bounded by bytes present for a stored history clock.
+    let mut stored = vec![0xff, 0xff, 1];
+    stored.resize(3 + 32767 * 2, 0);
+    assert!(preflight_raw_clock(&stored).is_ok());
+    assert_eq!(
+        preflight(&stored).unwrap_err().code(),
+        Code::PayloadTooLarge
+    );
+    assert!(preflight_raw_clock(&[127, 0, 0]).is_err());
+}
+
+#[test]
 fn hostile_map_count_never_reaches_the_allocating_dependency_decoder() {
     let mut count = vec![0xff; (usize::BITS / 7) as usize];
     count.push(if usize::BITS == 64 { 1 } else { 15 });

@@ -286,6 +286,18 @@ struct Control {
     device: DeviceId,
     session: Mutex<Option<ControlSessionId>>,
     sequence: AtomicU64,
+    /// The control loop hands every request the Cloud inspection hub. These
+    /// tests start no inspection; the hub only needs a runtime to exist on.
+    inspections: Arc<crate::cloud_inspection_host::InspectionHub>,
+    inspection_runtime: Option<tokio::runtime::Runtime>,
+}
+impl Drop for Control {
+    fn drop(&mut self) {
+        // Never block here: a harness may be dropped inside another runtime.
+        if let Some(runtime) = self.inspection_runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 impl Control {
     fn new(
@@ -308,6 +320,11 @@ impl Control {
                 ))),
                 Arc::new(NoEgress),
             ));
+        let inspection_runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let inspections =
+            crate::cloud_inspection_host::InspectionHub::new(inspection_runtime.handle().clone());
         Arc::new(Self {
             host: Arc::new(Mutex::new(ControlHost::default())),
             replication,
@@ -317,6 +334,8 @@ impl Control {
             device,
             session: Mutex::new(None),
             sequence: AtomicU64::new(0),
+            inspections,
+            inspection_runtime: Some(inspection_runtime),
         })
     }
     fn fence(&self) -> Option<&LocalAuthority> {
@@ -372,6 +391,7 @@ impl Control {
             &self.replication,
             &self.store,
             self.fence(),
+            &self.inspections,
             ControlRequest::ReplaceAuthorization {
                 snapshot: self.snapshot(session, sequence, fingerprint),
             },
@@ -411,6 +431,7 @@ impl Control {
             &self.replication,
             &self.store,
             self.fence(),
+            &self.inspections,
             ControlRequest::ReplaceLocalBindings {
                 snapshot: LocalBindingsSnapshot {
                     session_id: session,

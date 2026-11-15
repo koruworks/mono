@@ -1175,6 +1175,8 @@ fn closed_features_answer_their_typed_refusal() {
 }
 
 mod adversarial;
+mod live_content;
+mod live_session;
 mod local_pending;
 mod measure;
 mod pinned;

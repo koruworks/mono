@@ -120,6 +120,7 @@ fn ownership_receipt_binds_intent_and_nonce_without_claiming_memory_storage() {
     other.intent.id = WorkspaceAdoptionId::new();
     assert!(receipt.check_job(&other).is_err());
     let backend = SqliteBackend::in_memory();
+    assert!(backend.prepare_adoption_display(&job).unwrap().is_none());
     assert!(backend.allocate_adoption(&job).is_err());
     assert!(
         backend

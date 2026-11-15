@@ -85,6 +85,7 @@ fn one_paste_consumed_preview_can_explicitly_resume_saved_operation() {
                 target_workspace: code.workspace(),
                 invitation_instance: code.instance(),
                 may_resume_locally: false,
+                captured_workspace_name: None,
                 state: State::NeedsCode {
                     step: koru_api_client::WorkspaceJoinStep::Bootstrap,
                     progress: Default::default(),
@@ -279,6 +280,7 @@ fn changed_supersession_target_requires_a_new_confirmation_before_queueing() {
         target_workspace: code.workspace(),
         invitation_instance: code.instance(),
         may_resume_locally: false,
+        captured_workspace_name: None,
         state: State::NeedsSupersession {
             reason: Problem::StorageConflict,
             retained_operation: first,

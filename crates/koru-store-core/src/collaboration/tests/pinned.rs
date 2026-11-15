@@ -1177,15 +1177,13 @@ fn the_stores_write_paths_stop_at_half_the_bound_with_history_full() {
 /// every puppet's own Leave, which is lawful and so draws a line the model
 /// must judge. Prints verify and projection time per size. Run in a release
 /// build: `cargo test --release -p koru-store-core --lib projection_cost_of_one_admin
-/// -- --ignored --nocapture`. `KORU_MEASURE_SIZES` (comma-separated) sets
-/// the sizes.
+/// -- --ignored --nocapture`. Edit `sizes` below to measure other sizes.
 #[test]
 #[ignore = "measurement; run in release with --ignored --nocapture"]
 fn projection_cost_of_one_admin_acting_alone() {
-    let sizes: Vec<usize> = std::env::var("KORU_MEASURE_SIZES")
-        .ok()
-        .map(|v| v.split(',').filter_map(|s| s.parse().ok()).collect())
-        .unwrap_or_else(|| vec![128, 256, 512, 1024, MAX_FACTS - 4]);
+    // No environment variable: every variable the tree reads must be
+    // declared in koru-env, and a measurement knob does not belong there.
+    let sizes: Vec<usize> = vec![128, 256, 512, 1024, MAX_FACTS - 4];
     let x = Fx::pinned();
     let admin = x.fact(1, Generation::Initial, &[], grant(2, Role::Admin));
     let a = admin.id().unwrap();

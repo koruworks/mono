@@ -584,6 +584,14 @@ impl CollaboratorSession {
 
     /// Finish this side's stream: the remote reads `Ok(None)` after the last
     /// frame already sent.
+    ///
+    /// **A clean local end is not proof of delivery.** Once both sides have
+    /// finished, this side reads `Ok(None)` while the transport owner is
+    /// still waiting (bounded) for the remote to acknowledge the last bytes;
+    /// if the remote never does, or refuses them, nothing more reaches this
+    /// side, because its receiving half has already ended. A protocol that
+    /// needs to know the remote received something must have the remote say
+    /// so in a frame before it finishes.
     pub fn finish(&self) {
         *self.send.lock().unwrap_or_else(|error| error.into_inner()) = None;
     }

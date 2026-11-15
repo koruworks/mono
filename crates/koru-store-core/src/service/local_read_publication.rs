@@ -10,6 +10,14 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub struct LocalReadPublication(Arc<ReadBasis>);
 
+impl LocalReadPublication {
+    /// Only Store-owned adapters may derive the actual placed actor from this
+    /// original read. It is never an actor selected by an incoming payload.
+    pub(super) fn actor(&self) -> Option<&Actor> {
+        self.0.actor.as_ref()
+    }
+}
+
 pub(super) struct ReadBasis {
     repository: RepositoryReadBasis,
     actor: Option<Actor>,
@@ -214,6 +222,29 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         blob: Option<&crate::shared_blobs::BlobCheck>,
         publish: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
+        self.with_original_local_read(permit, |repo, catalog, repository, observation| {
+            let mut slot = || catalog.publish_local_read(observation, publish);
+            match blob {
+                Some(check) => repo.publish_local_blob(repository, check, &mut slot),
+                None => repo.publish_local_read(repository, &mut slot),
+            }
+        })
+    }
+
+    /// Keep the original local actor/root/placement barrier around one final
+    /// repository effect. The caller reserves ONE workspace writer before
+    /// entering the supplied catalog observation; it must not nest writers,
+    /// await, reenter Store, or replace this permit with fresh admission.
+    pub(super) fn with_original_local_read<T>(
+        &mut self,
+        permit: &LocalReadPublication,
+        effect: impl FnOnce(
+            &mut B::Workspace,
+            &mut C,
+            &RepositoryReadBasis,
+            CatalogObservation,
+        ) -> Result<T>,
+    ) -> Result<T> {
         let basis = &permit.0;
         let state = basis.state.lock().map_err(|_| stale())?;
         if state.retired || basis.epoch != self.local_epoch {
@@ -222,29 +253,36 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let workspace = basis.repository.workspace;
         let catalog = &mut self.catalog;
         let repo = &mut self.open.get_mut(&workspace).ok_or_else(stale)?.repo;
-        let mut effect = || {
-            let mut slot = || catalog.publish_local_read(state.observation, publish);
-            match blob {
-                Some(check) => repo.publish_local_blob(&basis.repository, check, &mut slot),
-                None => repo.publish_local_read(&basis.repository, &mut slot),
-            }
+        let mut effect = Some(effect);
+        let mut result = None;
+        let mut run = || {
+            result = Some(effect.take().ok_or_else(stale)?(
+                repo,
+                catalog,
+                &basis.repository,
+                state.observation,
+            )?);
+            Ok(())
         };
         match (&basis.actor, &basis.authority) {
-            (None, None) => effect(),
-            (Some(actor), Some(authority)) => authority.with_current(workspace, actor, &mut || {
-                authority.check_current(workspace, actor)?;
-                if basis
-                    .member
-                    .as_ref()
-                    .ok_or_else(stale)?
-                    .acting(workspace, basis.placement)?
-                    != *actor
-                {
-                    return Err(stale());
-                }
-                effect()
-            }),
-            _ => Err(stale()),
-        }
+            (None, None) => run()?,
+            (Some(actor), Some(authority)) => {
+                authority.with_current(workspace, actor, &mut || {
+                    authority.check_current(workspace, actor)?;
+                    if basis
+                        .member
+                        .as_ref()
+                        .ok_or_else(stale)?
+                        .acting(workspace, basis.placement)?
+                        != *actor
+                    {
+                        return Err(stale());
+                    }
+                    run()
+                })?
+            }
+            _ => return Err(stale()),
+        };
+        result.ok_or_else(stale)
     }
 }

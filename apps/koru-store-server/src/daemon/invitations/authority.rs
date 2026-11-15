@@ -80,6 +80,16 @@ impl Lifetime {
             control.cancel();
         }
     }
+    /// Withdraw after a clean end. Later effects refuse exactly as after
+    /// [`Self::cancel`], but the transport is not reset: its owner has
+    /// finished its side and read the remote's end of the stream, and a reset
+    /// now could only overtake frames still on their way through the bridge
+    /// and QUIC, so the remote would read an error where the exchange ends
+    /// cleanly. Every other end (failure, refusal, timeout, cancellation)
+    /// uses [`Self::cancel`].
+    pub(in crate::daemon) fn close(&self) {
+        self.active.store(false, Ordering::Release);
+    }
     /// Blocking drain only, outside Store. Never calls any effect/Store/waiter.
     pub(in crate::daemon) fn drain(&self) {
         drop(self.barrier.write());
@@ -178,6 +188,12 @@ impl ClaimSession {
     }
     pub(in crate::daemon) fn cancel(&self) {
         self.lifetime.cancel();
+    }
+    /// [`Lifetime::close`] after a claim exchange ended cleanly, then drain.
+    /// Blocking: call outside every Store turn, on a blocking task.
+    pub(in crate::daemon) fn close(&self) {
+        self.lifetime.close();
+        self.drain();
     }
     pub(in crate::daemon) fn drain(&self) {
         self.lifetime.drain();
