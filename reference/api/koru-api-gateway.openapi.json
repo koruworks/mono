@@ -39505,7 +39505,7 @@
     },
     "/v1/workspaces/{id}/local-pending/probe": {
       "post": {
-        "description": "scoped durable branch states; denial is data only after persistence",
+        "description": "scoped durable branch states; denial is data only after persistence. A branch advances only for a credential holding edit_documents and read_documents; a narrower one is still answered, so a branch it already owns can be stopped, and every branch it names is held as scope_denied",
         "parameters": [
           {
             "in": "path",
@@ -39535,7 +39535,7 @@
                 }
               }
             },
-            "description": "scoped durable branch states; denial is data only after persistence"
+            "description": "scoped durable branch states; denial is data only after persistence. A branch advances only for a credential holding edit_documents and read_documents; a narrower one is still answered, so a branch it already owns can be stopped, and every branch it names is held as scope_denied"
           },
           "401": {
             "content": {
@@ -39560,7 +39560,9 @@
         },
         "security": [
           {
-            "bearerAuth": []
+            "bearerAuth": [
+              "edit_documents"
+            ]
           }
         ],
         "summary": "Register or durably hold local pending branches and observe current standing"

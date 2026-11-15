@@ -558,7 +558,7 @@ Returns: a document id; for a shared workspace and a member that may read it, al
 
 Register or durably hold local pending branches and observe current standing
 
-Returns: scoped durable branch states; denial is data only after persistence
+Returns: scoped durable branch states; denial is data only after persistence. A branch advances only for a credential holding edit_documents and read_documents; a narrower one is still answered, so a branch it already owns can be stopped, and every branch it names is held as scope_denied
 
 ## GET `/v1/sync`
 

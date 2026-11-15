@@ -395,8 +395,13 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // (D256, D258, rung 2's space reclaim), as is the Welcome page's
     // installation-local progress (a query path and a per-row path). Creation
     // custody adds its authenticated context and two protected issued paths.
-    assert_eq!(ROUTES.len(), 118, "a row was added or removed");
-    assert_eq!(paths.len(), 95, "a path was added or removed");
+    // Collaboration adds twelve public rows over eleven paths: the five local
+    // Join routes (list, preview, accept, observe, supersede), the three
+    // invitation routes (prepare, commit, read), sharing's read and first
+    // share (one path), member changes, and the local pending probe — 130
+    // rows over 106 paths.
+    assert_eq!(ROUTES.len(), 130, "a row was added or removed");
+    assert_eq!(paths.len(), 106, "a path was added or removed");
 }
 
 #[test]
