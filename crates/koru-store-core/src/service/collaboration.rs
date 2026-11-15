@@ -489,6 +489,18 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.backend.inspect_workspace_authority(workspace)
     }
 
+    /// [`Self::has_shared_authority`], detached, for a workspace the caller
+    /// just listed from the catalog in the same turn: this only names the
+    /// storage; call the returned look outside every Store turn, so looking
+    /// at many files never holds the Store. A workspace without storage
+    /// fails when looked at, never here.
+    pub fn prepare_shared_authority_look(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<super::PreparedAuthorityLook> {
+        self.backend.prepare_workspace_authority_look(workspace)
+    }
+
     /// Legacy private event publication only. Preparation captures a noncreating
     /// backend handle; callers acquire the returned reservation outside Store.
     pub fn prepare_private_workspace_read(

@@ -18,17 +18,30 @@ async fn recover_all(
     };
     let read_state = state.clone();
     let workspaces = tokio::task::spawn_blocking(move || {
-        let store = read_state.store.lock().map_err(|_| refused())?;
-        Ok::<_, Error>(
+        // One turn names every workspace's storage; each file is looked at
+        // after it, outside the Store, so a restart with many workspaces the
+        // Store does not hold open keeps nobody else waiting.
+        let looks = {
+            let store = read_state.store.lock().map_err(|_| refused())?;
             store
                 .workspaces()?
                 .into_iter()
-                .filter_map(|workspace| {
-                    store
-                        .has_shared_authority(workspace.id)
+                .map(|workspace| {
+                    (
+                        workspace.id,
+                        store.prepare_shared_authority_look(workspace.id),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        Ok::<_, Error>(
+            looks
+                .into_iter()
+                .filter_map(|(workspace, look)| {
+                    look.and_then(|look| look())
                         .ok()
                         .filter(|shared| *shared)
-                        .map(|_| workspace.id)
+                        .map(|_| workspace)
                 })
                 .collect::<Vec<_>>(),
         )

@@ -224,7 +224,9 @@ fn limit_three_honest_writers_racing_to_the_watermark_cannot_merge() {
     }
     let base = reopen(&doc, &x.g).unwrap();
     let held = base.facts().unwrap().len();
-    let room = FACT_WATERMARK - held;
+    // Grants stop at the reserve's start (the rest is the Owner's removals
+    // and members' own Leaves); three writers there still cannot merge.
+    let room = RESERVE_LIMIT - held;
     // Each writer adds `room` honest Grants of new members (lawful).
     let writers: [(u128, Generation, u128); 3] = [
         (1, Generation::Initial, 1000),
@@ -357,6 +359,30 @@ fn a_members_names_past_the_budget_are_refused_on_write_and_the_latest_shows() {
         .name
         .clone();
     assert_eq!(shown, format!("Name {NAMES_PER_MEMBER}"));
+}
+
+/// The name budget is per membership: a member re-admitted under the same
+/// key (a new generation) states its name again, so old renames never keep
+/// a person from rejoining; within one membership the ninth is refused.
+#[test]
+fn a_re_admitted_members_name_budget_starts_again() {
+    let x = Fx::pinned();
+    let (_, first) = with_viewer(&x);
+    let second = FactId([0x5e; 32]);
+    let name = |generation: FactId, i: usize| {
+        x.fact(
+            4,
+            Generation::Granted(generation),
+            &[generation],
+            Action::SetMemberProfile(MemberProfile {
+                name: format!("Name {i}"),
+                color: None,
+            }),
+        )
+    };
+    let held: Vec<SignedFact> = (0..NAMES_PER_MEMBER).map(|i| name(first, i)).collect();
+    assert!(names_fit(held.iter(), &[&name(second, 0)]));
+    assert!(!names_fit(held.iter(), &[&name(first, NAMES_PER_MEMBER)]));
 }
 
 // ----------------------------------------------------- the model, every fact

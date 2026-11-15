@@ -142,6 +142,12 @@ pub(in crate::daemon) const ROSTER_GRACE: Duration = Duration::from_secs(30);
 /// its file, when the Store does not hold it open.
 const SHARED_FLAG_AGE: Duration = Duration::from_secs(600);
 
+/// Between two Store turns one thread takes back to back: the standard
+/// mutex wakes a waiter on release but does not hand it the lock, so a
+/// thread that retakes it at once can keep everyone else out for the whole
+/// loop. A millisecond lets the waiter in.
+const TURN_GAP: Duration = Duration::from_millis(1);
+
 /// How long a fresh session the peer opened waits beside the one this side
 /// opened before it replaces it (see [`Shared::install`]).
 pub(in crate::daemon) const CANDIDATE_GRACE: Duration = Duration::from_secs(3);
@@ -1251,6 +1257,12 @@ impl Shared {
         }
     }
 
+    /// Pairs the strikes table holds.
+    #[cfg(test)]
+    pub(in crate::daemon) fn strikes_held(&self) -> usize {
+        self.strikes.lock().map_or(0, |strikes| strikes.len())
+    }
+
     /// Whether `key` is barred for misbehaving.
     fn barred(&self, key: &Key) -> bool {
         self.strikes.lock().map_or(true, |strikes| {
@@ -1593,6 +1605,18 @@ impl Shared {
         if taken.is_empty() {
             return false;
         }
+        // A pair that left the roster (or whose workspace did) leaves the
+        // strikes table with it.
+        if let Ok(mut strikes) = self.strikes.lock() {
+            for (workspace, roster, _) in &taken {
+                strikes.retain(|key, _| {
+                    key.0 != *workspace
+                        || roster
+                            .as_ref()
+                            .is_some_and(|roster| roster.members.contains_key(&key.1))
+                });
+            }
+        }
         let mut ending = Vec::new();
         if let Ok(mut sessions) = self.sessions.lock() {
             for (workspace, roster, leaving) in &taken {
@@ -1834,10 +1858,11 @@ fn definitive(error: &Error) -> bool {
 /// workspace, no projection unless the position moved since the last local
 /// admission), and capture again where it differs from the roster.
 ///
-/// Listing never opens a workspace's file inside a turn that covers another:
-/// one turn lists the catalog and asks the Store about the workspaces it
-/// holds open; a workspace it does not hold open is looked at once, in a
-/// turn of its own, and the answer kept for [`SHARED_FLAG_AGE`].
+/// Listing never opens a workspace's file inside a Store turn: one turn
+/// lists the catalog, asks the Store about the workspaces it holds open and
+/// names the files of the others; each of those is looked at after it,
+/// outside the Store, and the answer kept for [`SHARED_FLAG_AGE`]. The
+/// per-workspace position turns that follow leave [`TURN_GAP`] between them.
 ///
 /// A roster whose workspace starts failing for a reason that may pass is
 /// kept for [`ROSTER_GRACE`]; one whose failure is definitive goes now.
@@ -1885,51 +1910,62 @@ pub(in crate::daemon) async fn scan(
         };
         let mut looked_at = Vec::new();
         let workspaces = if list {
-            let catalog: Vec<(WorkspaceId, Option<bool>)> = {
+            // One turn lists the catalog, answers from the Store's own open
+            // state or the cache, and names the files still to look at; the
+            // looks themselves run after it, outside the Store.
+            enum Answer {
+                Known(bool, bool),
+                Look(Result<koru_store_core::service::PreparedAuthorityLook>),
+            }
+            let now = Instant::now();
+            let catalog: Vec<(WorkspaceId, Answer)> = {
                 let store = read_state.store.lock().map_err(|_| refused())?;
                 let started = std::time::Instant::now();
                 let catalog = store
                     .workspaces()?
                     .into_iter()
-                    .map(|workspace| (workspace.id, store.shared_if_open(workspace.id)))
+                    .map(|workspace| {
+                        let id = workspace.id;
+                        // (answer, whether it is a fresh look, which renews
+                        // the cache)
+                        let answer = match store.shared_if_open(id) {
+                            Some(is_shared) => Answer::Known(is_shared, true),
+                            None => match flags.get(&id) {
+                                Some((is_shared, at))
+                                    if now.duration_since(*at) < SHARED_FLAG_AGE
+                                        && hinted.is_none_or(|hinted| *at >= hinted) =>
+                                {
+                                    Answer::Known(*is_shared, false)
+                                }
+                                _ => Answer::Look(store.prepare_shared_authority_look(id)),
+                            },
+                        };
+                        (id, answer)
+                    })
                     .collect();
                 turn(started, "catalog");
                 catalog
             };
-            let now = Instant::now();
             let mut shared_ones = Vec::new();
-            for (workspace, open) in catalog {
-                // Whether this answer is a fresh look (the Store's own open
-                // state, or the file just read), which renews the cache.
-                let mut fresh_look = true;
-                let is_shared = match open {
-                    Some(is_shared) => is_shared,
-                    None => match flags.get(&workspace) {
-                        Some((is_shared, at))
-                            if now.duration_since(*at) < SHARED_FLAG_AGE
-                                && hinted.is_none_or(|hinted| *at >= hinted) =>
-                        {
-                            fresh_look = false;
-                            *is_shared
+            for (workspace, answer) in catalog {
+                let (is_shared, fresh_look) = match answer {
+                    Answer::Known(is_shared, fresh) => (is_shared, fresh),
+                    Answer::Look(look) => {
+                        let started = std::time::Instant::now();
+                        let inspected = look.and_then(|look| look());
+                        turn(started, "file");
+                        match inspected {
+                            Ok(is_shared) => (is_shared, true),
+                            // A failed look keeps what was known.
+                            Err(_) => (
+                                flags
+                                    .get(&workspace)
+                                    .map(|(is_shared, _)| *is_shared)
+                                    .unwrap_or_else(|| rostered.contains_key(&workspace)),
+                                false,
+                            ),
                         }
-                        cached => {
-                            let store = read_state.store.lock().map_err(|_| refused())?;
-                            let started = std::time::Instant::now();
-                            let inspected = store.has_shared_authority(workspace);
-                            turn(started, "file");
-                            drop(store);
-                            match inspected {
-                                Ok(is_shared) => is_shared,
-                                // A failed look keeps what was known.
-                                Err(_) => {
-                                    fresh_look = false;
-                                    cached
-                                        .map(|(is_shared, _)| *is_shared)
-                                        .unwrap_or_else(|| rostered.contains_key(&workspace))
-                                }
-                            }
-                        }
-                    },
+                    }
                 };
                 looked_at.push((workspace, is_shared, fresh_look));
                 if is_shared {
@@ -1941,7 +1977,13 @@ pub(in crate::daemon) async fn scan(
             known
         };
         let mut versions = Vec::with_capacity(workspaces.len());
-        for workspace in &workspaces {
+        for (index, workspace) in workspaces.iter().enumerate() {
+            if index > 0 {
+                // The standard mutex does not hand the lock to a waiter (on
+                // Windows a thread that releases and retakes it at once keeps
+                // it): leave a moment between turns so anyone waiting gets in.
+                std::thread::sleep(TURN_GAP);
+            }
             let mut store = read_state.store.lock().map_err(|_| refused())?;
             let started = std::time::Instant::now();
             let version = store.collaborator_version(*workspace);
@@ -2173,9 +2215,48 @@ const VERIFY_WAIT: Duration = Duration::from_secs(10);
 /// How long one outgoing transfer may take to publish, frame by frame.
 const SEND_WAIT: Duration = Duration::from_secs(60);
 
-/// Small control frames waiting to go out at once; a peer that makes more
-/// pile up is misbehaving.
+/// Small control frames waiting to go out at once. An honest peer has one
+/// transfer outstanding, so beyond this the oldest answers are for
+/// transfers it already gave up on, and are let go.
 const OUTBOX: usize = 8;
+
+/// Transfers whose chunks are passed over: answered at their header (busy,
+/// or the judgement back-off), given up at their deadline, or replaced by a
+/// newer header. Each keeps the bytes its header still allows. An honest
+/// device's chunks follow their own header on the ordered stream, so the
+/// newest few are plenty.
+#[derive(Default)]
+struct Skipping(std::collections::VecDeque<(TransferId, usize)>);
+
+/// How many passed-over transfers a session remembers.
+const SKIPPED: usize = 4;
+
+impl Skipping {
+    fn add(&mut self, id: TransferId, left: usize) {
+        self.forget(id);
+        if self.0.len() == SKIPPED {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, left));
+    }
+
+    /// A transfer that is being assembled again is no longer passed over.
+    fn forget(&mut self, id: TransferId) {
+        self.0.retain(|(skipped, _)| *skipped != id);
+    }
+
+    /// Whether a chunk of `len` bytes for `id` is passed over, within what
+    /// its header allowed.
+    fn pass(&mut self, id: TransferId, len: usize) -> bool {
+        match self.0.iter_mut().find(|(skipped, _)| *skipped == id) {
+            Some((_, left)) if len <= *left => {
+                *left -= len;
+                true
+            }
+            _ => false,
+        }
+    }
+}
 
 /// How long an outgoing transfer waits for its answer once its last frame
 /// went out. The receiver's wait for its one verification place
@@ -2486,12 +2567,11 @@ async fn hold(
     let mut sent_ids: BTreeSet<FactId> = BTreeSet::new();
     let mut unconfirmed: Option<(GovernanceCut, BTreeSet<FactId>)> = None;
     let mut inbound: Option<exchange::Inbound> = None;
-    // One deadline per incoming transfer, from its header; and a transfer
-    // whose chunks are passed over (answered at its header, or dropped at
-    // its deadline), with the bytes its header allowed still to come.
+    // One deadline per incoming transfer, from its header, and the bytes its
+    // header still allows; and the transfers whose chunks are passed over.
     let mut inbound_until = Instant::now();
-    let mut inbound_total = 0usize;
-    let mut skipping: Option<(TransferId, usize)> = None;
+    let mut inbound_left = 0usize;
+    let mut skipping = Skipping::default();
     let mut judged: Option<Pending<Judged>> = None;
     let parties = |own: &Own| exchange::Parties {
         own: own.identity.actor.clone(),
@@ -2619,11 +2699,21 @@ async fn hold(
                         }
                         Frame::GovernanceHeader { transfer, total, .. } => {
                             quiet_until = Instant::now() + silence;
-                            if inbound.is_some() || judged.is_some() || shared.judge_waiting(&key) {
+                            // A newer header replaces an incomplete assembly:
+                            // an honest sender whose cut moved mid-transfer
+                            // stopped there and sends afresh. Refused, never
+                            // malformed; what is left of it is passed over.
+                            if let Some(abandoned) = inbound.take() {
+                                if abandoned.id != transfer {
+                                    skipping.add(abandoned.id, inbound_left);
+                                }
+                                outbox.push_back(unavailable(UnavailableReason::PayloadRefused, abandoned.id));
+                            }
+                            if judged.is_some() || shared.judge_waiting(&key) {
                                 // Busy, or this pair's judgement back-off:
                                 // nothing is assembled, its chunks are
                                 // passed over.
-                                skipping = Some((transfer, total as usize));
+                                skipping.add(transfer, total as usize);
                                 outbox.push_back(unavailable(UnavailableReason::GovernancePending, transfer));
                             } else {
                                 // A header past governance's bounds is not
@@ -2631,30 +2721,38 @@ async fn hold(
                                 let Ok(started) = exchange::inbound(&frame) else {
                                     break End::Refused;
                                 };
+                                skipping.forget(transfer);
                                 inbound = Some(started);
                                 inbound_until = Instant::now() + silence;
-                                inbound_total = total as usize;
+                                inbound_left = total as usize;
                             }
                         }
                         // Chunks renew nothing until their transfer is
                         // complete: a peer cannot keep a half-sent transfer
-                        // (or the session) alive with them.
+                        // (or the session) alive with them. A chunk goes to
+                        // the assembly of its own transfer, or is passed
+                        // over for one answered at its header, given up or
+                        // replaced; any other is not an honest device's.
                         frame @ Frame::Chunk { transfer: id, .. } => {
-                            let Some(mut current) = inbound.take() else {
-                                // Passed over, within what its header allowed.
-                                let Frame::Chunk { bytes: ref chunk, .. } = frame else {
-                                    break End::Refused;
-                                };
-                                match &mut skipping {
-                                    Some((skipped, left)) if *skipped == id && chunk.len() <= *left => {
-                                        *left -= chunk.len();
+                            let len = match &frame {
+                                Frame::Chunk { bytes, .. } => bytes.len(),
+                                _ => 0,
+                            };
+                            let mut current = match inbound.take() {
+                                Some(current) if current.id == id => current,
+                                other => {
+                                    inbound = other;
+                                    if skipping.pass(id, len) {
                                         continue;
                                     }
-                                    _ => break End::Refused,
+                                    break End::Refused;
                                 }
                             };
                             match current.assembly.push(frame) {
-                                Ok(None) => inbound = Some(current),
+                                Ok(None) => {
+                                    inbound_left = inbound_left.saturating_sub(len);
+                                    inbound = Some(current);
+                                }
                                 Ok(Some(payload)) => {
                                     quiet_until = Instant::now() + silence;
                                     judged = Some(judging(
@@ -2700,8 +2798,11 @@ async fn hold(
                         Frame::Unavailable { transfer: None, .. } => quiet_until = Instant::now() + silence,
                         _ => break End::Refused,
                     }
-                    if outbox.len() > OUTBOX {
-                        break End::Refused;
+                    // More answers waiting than a peer with one transfer
+                    // outstanding can still be waiting for: the oldest are
+                    // for transfers it gave up on (it sent newer ones).
+                    while outbox.len() > OUTBOX {
+                        outbox.pop_front();
                     }
                 }
                 Ok(_) => break End::Gone,
@@ -2786,7 +2887,7 @@ async fn hold(
             // dropped and refused; what is left of it is passed over.
             () = tokio::time::sleep_until(inbound_until), if inbound.is_some() => {
                 if let Some(current) = inbound.take() {
-                    skipping = Some((current.id, inbound_total));
+                    skipping.add(current.id, inbound_left);
                     shared.judge_refused(&key);
                     outbox.push_back(unavailable(UnavailableReason::PayloadRefused, current.id));
                 }

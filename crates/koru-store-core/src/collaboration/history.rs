@@ -32,12 +32,13 @@
 //!
 //! What a Store accepts narrows the first and the last: every write path
 //! (its own, and another member's device over a live session) appends only
-//! facts the model applies, leaves [`OWNER_RESERVE`] of the watermark to the
-//! Owner's own facts, removals and Leaves when they come from another
-//! member's device, and takes at most [`NAMES_PER_MEMBER`] name statements
-//! per member key. These are rules at acceptance only: a unit holding more
-//! still verifies, so history relayed by other means is bounded only by the
-//! bounds above.
+//! facts the model applies, keeps the last [`OWNER_RESERVE`] facts under the
+//! watermark for the Owner's removals and members' own Leaves
+//! ([`reserve_allows`]), and takes at most [`NAMES_PER_MEMBER`] name
+//! statements per member key. These are rules at acceptance only: a unit
+//! holding more still verifies, so history relayed by other means is bounded
+//! only by the bounds above. The reserve itself is finite: sixteen Leaves, or
+//! the Owner's own sixteen removals, still take the record to the watermark.
 //!
 //! These are why governance from another person's device is accepted only in
 //! internal builds until an incremental projection, or a per-signer bound
@@ -67,25 +68,54 @@ pub const FACT_WATERMARK: usize = MAX_FACTS / 2;
 /// Where they stop adding member-profile facts.
 pub const MEMBER_PROFILE_WATERMARK: usize = MAX_MEMBER_PROFILES / 2;
 
-/// How many times one member may state its own name in a workspace, on
+/// How many times one member may state its own name in one membership, on
 /// every write path (its own device's, and another device's acceptance of
-/// it over a live session). Counted per member key (Profile and pinned
-/// binding), so facts signed under another key spend nothing of a member's
-/// own. A rule at acceptance only: a unit holding more still verifies.
-/// Eight is plenty for a person and leaves the shared member-profile room
-/// (512) to everyone: 64 members at their cap.
+/// it over a live session). Counted per membership: Profile, pinned binding
+/// and generation. Facts signed under another key spend nothing of a
+/// member's own, and a member the Owner re-admits (a new generation) starts
+/// again, so old renames never keep a person from rejoining (a Join always
+/// states the newcomer's name). The Owner's generation never changes: eight
+/// in the workspace's life. A rule at acceptance only: a unit holding more
+/// still verifies. Eight is plenty for a person and leaves the shared
+/// member-profile room (512) to everyone: 64 members at their cap.
 pub const NAMES_PER_MEMBER: usize = 8;
 
-/// Of the write watermark, what only the Owner's own facts, a removal and a
-/// Leave may use when they arrive from another member's device: room for the
-/// Owner to remove a dozen members after an Admin filled the rest.
+/// The last membership facts under the write watermark, kept for the
+/// Owner's removals and each member's own Leave ([`reserve_allows`]), on
+/// every write path: room for the Owner to remove sixteen members after
+/// anyone filled the rest.
 pub const OWNER_RESERVE: usize = 16;
+
+/// Where the reserve starts: past this many membership facts (176), a write
+/// path takes only what [`reserve_allows`].
+pub const RESERVE_LIMIT: usize = FACT_WATERMARK - OWNER_RESERVE;
+
+/// Whether `fact` may go into the reserve, the record being past
+/// [`RESERVE_LIMIT`]: a removal the Owner (`owner`) authored, or a member's
+/// own Leave (a Leave always ends its author's own membership). A name
+/// statement is not a membership fact and counts elsewhere. Everything else
+/// (an admission, an invitation, a role change, another member's removal,
+/// the appearance) is refused as the record being full, on the Owner's own
+/// device as over a live session.
+pub fn reserve_allows(owner: crate::ProfileId, fact: &SignedFact) -> bool {
+    match fact.body.action {
+        Action::Remove { .. } => fact.body.actor.profile == owner,
+        Action::Leave { .. } => true,
+        _ => fact.body.action.is_member_profile(),
+    }
+}
 
 /// Whether every member that states its name in `adding` stays within
 /// [`NAMES_PER_MEMBER`], counting what `held` already holds. The one rule
 /// both the local write path and live acceptance use.
 pub fn names_fit<'a>(held: impl Iterator<Item = &'a SignedFact>, adding: &[&SignedFact]) -> bool {
-    let key = |fact: &SignedFact| (fact.body.actor.profile, fact.body.actor.binding);
+    let key = |fact: &SignedFact| {
+        let generation = match fact.body.issuer_generation {
+            Generation::Initial => None,
+            Generation::Granted(grant) => Some(grant),
+        };
+        (fact.body.actor.profile, fact.body.actor.binding, generation)
+    };
     let mut counts = BTreeMap::new();
     for fact in adding {
         if fact.body.action.is_member_profile() {

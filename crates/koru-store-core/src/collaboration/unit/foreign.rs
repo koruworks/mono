@@ -21,9 +21,10 @@
 //!   exactly as the local write path requires (`applied_all`);
 //! - the candidate (this unit plus everything new) satisfies every rule a
 //!   unit must (structure, pins, signatures), stays under the Store's write
-//!   watermark, leaves the Owner's reserve (`OWNER_RESERVE`) to the Owner's
-//!   own facts, removals and Leaves, and keeps every member within its name
-//!   statements (`NAMES_PER_MEMBER`), the rule its own device applies.
+//!   watermark, keeps the reserve past `RESERVE_LIMIT` for the Owner's
+//!   removals and members' own Leaves (`reserve_allows`), and keeps every
+//!   member within its name statements (`NAMES_PER_MEMBER`): the rules the
+//!   local write path applies.
 //!
 //! **Narrower than the model, on purpose: a Grant only from the Owner.** The
 //! model lets an Admin grant, but no write path of a Store lets an Admin
@@ -225,17 +226,14 @@ impl Governance {
         if membership > history::FACT_WATERMARK || profile > history::MEMBER_PROFILE_WATERMARK {
             return Err(ForeignRefusal::HistoryFull);
         }
-        // The Owner's reserve: past the watermark minus it, only the Owner's
-        // own facts, a removal and a Leave.
-        let reserved = peer.profile != owner
-            && new.iter().any(|(_, fact)| {
-                !fact.body.action.is_member_profile()
-                    && !matches!(
-                        fact.body.action,
-                        Action::Remove { .. } | Action::Leave { .. }
-                    )
-            });
-        if reserved && membership > history::FACT_WATERMARK - history::OWNER_RESERVE {
+        // The reserve, the same rule as the local write path: past its
+        // start, only the Owner's removals and members' own Leaves. From a
+        // member that is not the Owner, that is its own Leave alone.
+        if membership > history::RESERVE_LIMIT
+            && !new
+                .iter()
+                .all(|(_, fact)| history::reserve_allows(owner, fact))
+        {
             return Err(ForeignRefusal::HistoryFull);
         }
         // Each member's name statements, the rule its own device applies.

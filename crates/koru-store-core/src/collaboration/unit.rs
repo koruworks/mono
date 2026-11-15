@@ -680,6 +680,14 @@ impl Governance {
                 if held >= watermark {
                     return Err(HistoryFull.into());
                 }
+                // Past the reserve's start, only the Owner's removals and
+                // members' own Leaves (the same rule as live acceptance).
+                if !profile
+                    && held >= history::RESERVE_LIMIT
+                    && !history::reserve_allows(self.genesis()?.body.basis.actor.profile, fact)
+                {
+                    return Err(HistoryFull.into());
+                }
                 if !history::names_fit(facts.values(), &[fact]) {
                     return Err(history::names_full());
                 }

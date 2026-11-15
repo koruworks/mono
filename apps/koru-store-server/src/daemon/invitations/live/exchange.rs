@@ -216,10 +216,13 @@ pub(super) enum Verdict {
     Candidate(ForeignCandidate),
     /// Not accepted, and why: no acknowledgement.
     Refused(UnavailableReason),
-    /// Something an honest device never sends: a purpose, terminal fields or
-    /// counts other than the header's, material that does not decode, a
-    /// terminal whose loss or material is not exactly what its mode allows,
-    /// or a structural, pin or signature failure. The session ends.
+    /// Something an honest device never sends, whatever the timing: a
+    /// purpose, terminal fields or counts other than the header's (the
+    /// sender builds both from one payload), material that does not decode
+    /// (it encoded it), a terminal whose loss is missing from its material or
+    /// whose material is not exactly the loss closure (the closure is a
+    /// function of the material alone), or a structural, pin or signature
+    /// failure (`ForeignRefusal::Invalid`). The session ends.
     Malformed,
 }
 
@@ -347,8 +350,11 @@ pub(super) fn judge(
                 }
                 _ => false,
             };
+            // Who the loss is by and whom it ends depend on each side's view
+            // of the parties' generations, which can differ for a moment:
+            // a refusal, never malformed.
             if !by_peer || !exact {
-                return malformed;
+                return Verdict::Refused(UnavailableReason::PayloadRefused);
             }
             Some(terminal.profile)
         }
