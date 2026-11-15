@@ -149,20 +149,26 @@ pub(in crate::daemon) async fn handle(
     mut transport: CollaboratorSession,
     deadline: tokio::time::Instant,
     lifetime: Arc<authority::Lifetime>,
+    owner: live::session::Owner,
 ) -> Option<WorkspaceId> {
     if lifetime.bind_control(transport.control()).is_err() {
         return None;
     }
-    struct Lifetime(Arc<authority::Lifetime>);
+    /// Cancels the session's lifetime when this handler ends, unless a Ready
+    /// Live session was handed to the session owner, which then holds it.
+    struct Lifetime(Option<Arc<authority::Lifetime>>);
     impl Drop for Lifetime {
         fn drop(&mut self) {
-            self.0.cancel();
+            if let Some(lifetime) = &self.0 {
+                lifetime.cancel();
+            }
         }
     }
-    let _lifetime = Lifetime(lifetime.clone());
+    let mut guard = Lifetime(Some(lifetime.clone()));
     enum First {
         Invitation(Message),
         Bootstrap(protocol::bootstrap::Frame),
+        Live(live::protocol::Frame),
     }
     let first = tokio::time::timeout_at(deadline, async {
         let bytes = Zeroizing::new(
@@ -172,8 +178,12 @@ pub(in crate::daemon) async fn handle(
                 .map_err(|_| refused())?
                 .ok_or_else(refused)?,
         );
-        if bytes.get(1) == Some(&10) {
-            Ok::<_, Error>(First::Bootstrap(protocol::bootstrap::Frame::decode_for(
+        // A strict Begin is the only way into a Live session, and only in an
+        // internal build; anything else in that family refuses here.
+        if bytes.get(..live::session::BEGIN.len()) == Some(&live::session::BEGIN[..]) {
+            Ok::<_, Error>(First::Live(live::session::begin(&bytes)?))
+        } else if bytes.get(1) == Some(&10) {
+            Ok(First::Bootstrap(protocol::bootstrap::Frame::decode_for(
                 &bytes,
                 protocol::bootstrap::Direction::ToProvider,
             )?))
@@ -187,6 +197,32 @@ pub(in crate::daemon) async fn handle(
         _ => return None,
     };
     let first = match first {
+        First::Live(begin) => {
+            match live::session::respond(
+                state,
+                local,
+                &owner,
+                transport,
+                begin,
+                deadline,
+                lifetime.clone(),
+            )
+            .await
+            {
+                Ok(ready) => {
+                    guard.0 = None;
+                    owner.deliver(ready);
+                }
+                Err(_error) => {
+                    #[cfg(test)]
+                    eprintln!("Live session refused: {:?}", _error.code());
+                    lifetime.cancel();
+                    let held = lifetime.clone();
+                    let _ = tokio::task::spawn_blocking(move || held.drain()).await;
+                }
+            }
+            return None;
+        }
         First::Bootstrap(first) => {
             let result =
                 super::bootstrap::handle(state, transport, first, deadline, lifetime.clone()).await;
