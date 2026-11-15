@@ -376,8 +376,47 @@ fn a_join_refused_for_a_missing_scope_says_so() {
     let (attempt, _, _) = view.join_snapshot();
     let mut attempt = attempt.expect("a Join attempt");
     attempt.error = Some(koru_store_core::Code::Forbidden);
-    assert_eq!(status(Some(&attempt), true), Words::SharingNotAllowedHere);
-    assert_eq!(status(Some(&attempt), false), Words::JoinUnknown);
+    assert_eq!(
+        status(Some(&attempt), true, false),
+        Words::SharingNotAllowedHere
+    );
+    assert_eq!(status(Some(&attempt), false, false), Words::JoinUnknown);
     attempt.error = Some(koru_store_core::Code::StorageFailed);
-    assert_eq!(status(Some(&attempt), true), Words::JoinUnknown);
+    assert_eq!(status(Some(&attempt), true, false), Words::JoinUnknown);
+}
+
+/// **Joining again while the old copy is here says why it cannot.** The
+/// Join's catalog step refuses a workspace already in this device's catalog
+/// (a former member's copy), which the panel used to report as joining being
+/// unavailable on this device. With that workspace in the catalog, the
+/// panel names the copy instead; without it, nothing changes.
+#[test]
+fn joining_again_while_the_old_copy_is_here_names_the_copy() {
+    let (mut view, fixture, profile) = panel();
+    settle_preview(&mut view, &fixture, ready(false));
+    let (attempt, _, _) = view.join_snapshot();
+    assert!(!view.join_copy_present(attempt.as_ref()));
+    assert_eq!(status(attempt.as_ref(), false, false), Words::JoinAccept);
+    let code = koru_store_core::admission::code::InvitationCode::parse(CODE).unwrap();
+    view.workspace_controller
+        .borrow_mut()
+        .adopt_rows(&[koru_workspaces_ui::Row {
+            id: code.workspace(),
+            owner: profile,
+            name: "Former copy".into(),
+            icon: None,
+            color: None,
+            pinned: false,
+            archived: false,
+            deleted: false,
+            position: 0,
+            last_opened_at: None,
+            authority: koru_workspaces_ui::Authority::Verified,
+            listing_differs: false,
+        }]);
+    assert!(view.join_copy_present(attempt.as_ref()));
+    assert_eq!(
+        status(attempt.as_ref(), false, true),
+        Words::JoinCopyPresent
+    );
 }

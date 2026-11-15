@@ -63,6 +63,9 @@ pub(super) struct SharePanel {
     /// This window's sharing probe answered no, set before each draw: a
     /// `forbidden` then reads as a missing scope.
     scope_refused: bool,
+    /// The Join being reviewed names a workspace already in this device's
+    /// catalog (a former member's copy), set before each Join draw.
+    join_copy_present: bool,
 }
 
 /// The accessibility id of a member row: the Profile's two halves folded.
@@ -150,7 +153,10 @@ fn status_key(draft: &ShareDraft, scope_refused: bool) -> Words {
         Some(E::PendingAuthority) => Words::SharingAuthorityPending,
         Some(E::CreationSealMissing | E::NotLocalOrigin) => Words::SharingSealMissing,
         Some(E::UnsupportedContent) => Words::SharingUnsupported,
-        Some(E::NotMember) => Words::SharingNotMember,
+        // A Share panel opens only on a workspace in this device's catalog,
+        // which a shared workspace enters only once this device was admitted;
+        // not a member here means the membership on this device ended.
+        Some(E::NotMember) => Words::SharingNoLongerShared,
         Some(E::AdmissionRecoveryRequired) => Words::SharingRecovery,
         None => Words::SharingChecking,
     }
@@ -210,6 +216,7 @@ impl SharePanel {
             confirming: None,
             leave_rechecked: false,
             scope_refused: false,
+            join_copy_present: false,
         }
     }
 

@@ -350,3 +350,27 @@ fn a_missing_sharing_scope_is_told_apart_from_a_pending_authority() {
         words(Words::SharingAuthorityPending)
     );
 }
+
+/// **The Share panel says the membership ended.** For a workspace in this
+/// device's catalog, not a member any more means the membership on this
+/// device ended: the panel says it is no longer shared with you, and offers
+/// no member action.
+#[test]
+fn a_former_members_share_panel_says_no_longer_shared_and_offers_nothing() {
+    let (view, _fixture) = share_preview(true);
+    let mut draft = view
+        .workspace_controller
+        .borrow()
+        .sharing
+        .active()
+        .cloned()
+        .expect("an open Share panel");
+    let status = draft.status.as_mut().expect("a sharing status");
+    status.eligibility = koru_api_client::SharingEligibility::NotMember;
+    status.local_role = None;
+    let status = status.clone();
+    assert_eq!(status_key(&draft, false), Words::SharingNoLongerShared);
+    for member in &status.members {
+        assert!(members::offered(&status, member).is_empty());
+    }
+}
