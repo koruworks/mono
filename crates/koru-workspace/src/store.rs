@@ -1347,6 +1347,12 @@ impl StoreSession {
                 // string and then swallowed by `tick_store`, so the one room
                 // error that is recoverable was indistinguishable from the ones
                 // that are not.
+                //
+                // The Store also sends it when the room's read authority
+                // changed, which is how a promotion or a demotion reaches an
+                // open document. The notice cannot say which, so it is also a
+                // standing hint: the workspace asks the Store what this member
+                // may do now, and only that answer changes anything.
                 Event::RoomProblem {
                     code: loro_protocol::RoomErrorCode::RejoinSuggested,
                     ..

@@ -865,3 +865,348 @@ fn unconfirmed_standing_keeps_its_own_timer_and_edit_attempts_can_schedule_one()
         "a refused edit attempt never scheduled a probe"
     );
 }
+
+// ------------------------------- a standing changed while a document is open
+
+/// One document of a shared workspace open as the active tab, opened the way
+/// `open_document_in` opens it under `stated`: a clean replica of its
+/// workspace, held and refusing edits at the source when the member may not
+/// write. Its room is a fake link; nothing here reaches HTTP or a disk.
+struct OpenTab {
+    window: Workspace,
+    workspace: WorkspaceId,
+    id: koru_core::DocumentId,
+    link: std::sync::Arc<store::link::fake::FakeLink>,
+}
+
+fn open_under(workspace: WorkspaceId, stated: &SharedStanding) -> OpenTab {
+    let document = DocumentId::new();
+    let id = explore::koru_document(document);
+    let home = koru_core::WorkspaceId::from_uuid(workspace.as_uuid());
+    let (mut session, link) = store::StoreSession::for_system_test(workspace, document);
+    let client = session.client().clone();
+    let mut window = Workspace::new(WorkspaceDoc::create(home, "open page").unwrap());
+    window.current = Some(home);
+    window.record_standing(
+        workspace,
+        Some(Shared {
+            role: stated.role,
+            state: standing_of(stated),
+        }),
+        Some(stated),
+        &client,
+    );
+    let held = matches!(window.open_as(workspace, &client), OpenAs::Held);
+    if held {
+        session.set_read_only();
+    }
+    window.configure_opened_session(&mut session);
+    if held {
+        window.ws.set_read_only(true);
+    }
+    window.active = Some(id);
+    window.doc_sessions.insert(id, session);
+    OpenTab {
+        window,
+        workspace,
+        id,
+        link,
+    }
+}
+
+impl OpenTab {
+    /// A writer's branch registered, as the branch handshake answers it, and
+    /// everything the replica holds confirmed by the Store.
+    fn settle_writer(&mut self) {
+        let session = self.window.doc_sessions.get_mut(&self.id).unwrap();
+        let branch = session.pending_registration().unwrap().branch_id;
+        session.inject_pending_handshake_reply(LocalPendingProbeReply {
+            sharing: None,
+            branches: vec![koru_store_core::local_pending::LocalPendingBranchState {
+                branch_id: branch,
+                status: koru_store_core::local_pending::LocalPendingStatus::Pending,
+            }],
+            refusal: None,
+        });
+        let batch = session.publish(&self.window.ws).unwrap().unwrap();
+        self.link.acks(batch, loro_protocol::UpdateStatusCode::Ok);
+        self.window.tick();
+        assert!(!self.window.doc_sessions[&self.id].owes(&self.window.ws));
+    }
+
+    /// The window's turns before anything happens: nothing asks the Store.
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.window.tick();
+        }
+        let standing = &self.window.standings[&self.workspace];
+        assert!(
+            standing.probe.is_none() && standing.next_probe.is_none(),
+            "the fixture asked the Store before anything happened"
+        );
+    }
+
+    /// The Store tells the open room to rejoin, and the window's next turn
+    /// takes the notice in.
+    fn told_to_rejoin(&mut self) {
+        let room = self.window.doc_sessions[&self.id].room().to_owned();
+        self.link.push(koru_api_client::Event::RoomProblem {
+            room,
+            code: loro_protocol::RoomErrorCode::RejoinSuggested,
+            message: "room read authority changed; join again".into(),
+        });
+        self.window.tick();
+    }
+
+    /// The window asks the Store again at once, and `reply` is its answer.
+    /// What `start_probe` does, with the reply supplied here instead of over
+    /// HTTP; then the turn that collects it.
+    fn answer_the_question(&mut self, reply: Result<LocalPendingProbeReply, Error>) {
+        self.window.notice_stopped_rooms();
+        let standing = self.window.standings.get_mut(&self.workspace).unwrap();
+        assert!(
+            standing.probe.is_none() && standing.next_probe.is_some_and(|at| at <= Instant::now()),
+            "the rejoin notice did not make the window ask the Store again"
+        );
+        standing.next_probe = None;
+        standing.last_probe = Some(Instant::now());
+        let (send, answer) = mpsc::channel();
+        standing.probe = Some(answer);
+        send.send(reply).unwrap();
+        self.window.tick();
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        let ws = &self.window.ws;
+        ws.walk()
+            .unwrap()
+            .into_iter()
+            .any(|(id, _)| ws.read(id).unwrap().content.as_text() == Some(text))
+    }
+
+    fn sent_reaches(&self, text: &str) -> bool {
+        let mut received = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "received").unwrap();
+        received.import_frames(&self.link.sent()).unwrap();
+        received
+            .walk()
+            .unwrap()
+            .into_iter()
+            .any(|(id, _)| received.read(id).unwrap().content.as_text() == Some(text))
+    }
+
+    fn type_line(&mut self, text: &str) -> Result<(), koru_core::StoreError> {
+        self.window
+            .ws
+            .insert(
+                koru_core::schema::Parent::Root,
+                koru_core::Node::paragraph(text).unwrap(),
+            )
+            .map(|_| ())
+    }
+}
+
+fn stated(sharing: SharedStanding) -> Result<LocalPendingProbeReply, Error> {
+    Ok(LocalPendingProbeReply {
+        sharing: Some(sharing),
+        branches: Vec::new(),
+        refusal: None,
+    })
+}
+
+/// **A Viewer promoted while a document is open can edit it** without
+/// reopening the tab and without first being refused. The Store's rejoin
+/// notice makes the window ask the Store's standing again; the answer, not
+/// the notice, makes it writable; and the Viewer's replica is first put back
+/// to the Store's copy, which rejoins the room, so it keeps following.
+#[test]
+fn a_viewer_promoted_while_a_document_is_open_can_edit_it_without_reopening() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let mut tab = open_under(workspace, &standing(governance, genesis, false));
+    tab.settle();
+    assert!(!tab.window.may_edit_quietly(tab.id));
+    assert!(tab.window.ws.is_read_only());
+    assert!(tab.type_line("a Viewer types").is_err());
+
+    tab.told_to_rejoin();
+    tab.answer_the_question(stated(with_basis(
+        standing(governance, genesis, true),
+        workspace,
+    )));
+    assert_eq!(
+        tab.window.shared().unwrap(),
+        &Shared {
+            role: MemberRole::Editor,
+            state: SharedState::Writable,
+        }
+    );
+    // The way back to writable puts the Viewer's replica back to the Store's
+    // copy first. The copy is fetched off the event loop; here it is supplied
+    // through the restore seam, once the held branch is preserved as a
+    // revision worker and the branch handshake would report it.
+    let copy = WorkspaceDoc::from_snapshot(&tab.window.ws.export_snapshot().unwrap()).unwrap();
+    let (restored, answer) = mpsc::channel();
+    tab.window.restores.push(Restore {
+        document: Some(tab.id),
+        workspace,
+        release: true,
+        answer,
+        copy: None,
+    });
+    preserved_and_held(
+        tab.window.doc_sessions.get_mut(&tab.id).unwrap(),
+        &tab.window.ws,
+    );
+    let joins = tab.link.joins().len();
+    let mut copy = copy;
+    copy.set_read_only(true);
+    restored.send(Some(Restored::Document(copy))).unwrap();
+    tab.window.tick();
+
+    assert!(
+        tab.window.may_edit_quietly(tab.id),
+        "the promoted Viewer's open document stayed read-only"
+    );
+    assert!(!tab.window.ws.is_read_only());
+    assert!(!tab.window.doc_sessions[&tab.id].is_held());
+    tab.type_line("the promoted member writes").unwrap();
+    assert!(
+        tab.link.joins().len() > joins,
+        "the restored replica did not rejoin its room"
+    );
+}
+
+/// **An Editor demoted while a document is open turns read-only** without
+/// typing and being refused first. What was typed and not yet confirmed is
+/// not thrown away when the document flips: it stays in the replica, the
+/// window reports it unconfirmed, nothing of it is sent, and no restore
+/// replaces it before the held branch is preserved.
+#[test]
+fn an_editor_demoted_while_a_document_is_open_turns_read_only_and_keeps_unsent_work() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let editor = with_basis(standing(governance, genesis, true), workspace);
+    let mut tab = open_under(workspace, &editor);
+    tab.settle_writer();
+    tab.settle();
+    assert!(tab.window.may_edit_quietly(tab.id));
+
+    tab.told_to_rejoin();
+    // Typed after the Store's notice and before its answer.
+    tab.type_line("typed while the answer was on its way")
+        .unwrap();
+    let sent = tab.link.sent().len();
+    tab.answer_the_question(stated(standing(governance, genesis, false)));
+
+    assert_eq!(
+        tab.window.shared().unwrap(),
+        &Shared {
+            role: MemberRole::Viewer,
+            state: SharedState::ReadOnly,
+        }
+    );
+    assert!(
+        !tab.window.may_edit_quietly(tab.id),
+        "the demoted Editor's open document stayed editable"
+    );
+    assert!(tab.window.ws.is_read_only());
+    assert!(tab.type_line("after the demotion").is_err());
+    assert!(
+        tab.shows("typed while the answer was on its way"),
+        "unsent work was dropped when the document turned read-only"
+    );
+    assert!(tab.window.doc_sessions[&tab.id].owes(&tab.window.ws));
+    assert!(
+        tab.window.restores.is_empty(),
+        "a restore was started before the unsent work was preserved"
+    );
+    tab.window.tick();
+    assert_eq!(tab.link.sent().len(), sent, "a held replica sent work");
+}
+
+/// **A rejoin notice for the old reason changes nothing**: the member fell
+/// behind, the Store states the same standing, and the open document stays
+/// as it was. A writer keeps writing, and what it types reaches the room it
+/// has rejoined; a Viewer stays read-only and nothing is restored.
+#[test]
+fn a_rejoin_notice_with_the_standing_unchanged_leaves_the_open_document_as_it_was() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let editor = with_basis(standing(governance, genesis, true), workspace);
+    let mut tab = open_under(workspace, &editor);
+    tab.settle_writer();
+    tab.settle();
+    let joins = tab.link.joins().len();
+    tab.told_to_rejoin();
+    tab.answer_the_question(stated(editor));
+    assert_eq!(tab.window.shared().unwrap().state, SharedState::Writable);
+    assert!(tab.window.may_edit_quietly(tab.id));
+    assert!(!tab.window.ws.is_read_only());
+    assert!(!tab.window.doc_sessions[&tab.id].is_held());
+    assert!(tab.window.restores.is_empty());
+    tab.type_line("still writes after falling behind").unwrap();
+    tab.window.tick();
+    assert!(tab.link.joins().len() > joins, "the room was not rejoined");
+    assert!(
+        tab.sent_reaches("still writes after falling behind"),
+        "the writer's room stayed deferred after the Store's answer"
+    );
+
+    let workspace = WorkspaceId::new();
+    let viewer = standing(governance, genesis, false);
+    let mut tab = open_under(workspace, &viewer);
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.answer_the_question(stated(viewer));
+    assert_eq!(tab.window.shared().unwrap().state, SharedState::ReadOnly);
+    assert!(!tab.window.may_edit_quietly(tab.id));
+    assert!(tab.window.ws.is_read_only());
+    assert!(tab.window.restores.is_empty());
+}
+
+/// **A Store that does not answer when asked again leaves the open document
+/// as it was**: a Viewer's stays read-only (an unanswered question never
+/// makes anything writable), and a writer's keeps writing and sending.
+#[test]
+fn an_unanswered_question_after_a_rejoin_notice_leaves_the_open_document_as_it_was() {
+    let unreachable = || {
+        Err(Error::new(
+            Code::StoreUnreachable,
+            "the store did not answer",
+        ))
+    };
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+
+    let workspace = WorkspaceId::new();
+    let mut tab = open_under(workspace, &standing(governance, genesis, false));
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.answer_the_question(unreachable());
+    assert_eq!(tab.window.shared().unwrap().state, SharedState::ReadOnly);
+    assert!(
+        !tab.window.may_edit_quietly(tab.id),
+        "an unanswered question made a Viewer's document writable"
+    );
+    assert!(tab.window.ws.is_read_only());
+    assert!(tab.type_line("a Viewer types").is_err());
+    assert!(tab.window.restores.is_empty());
+
+    let workspace = WorkspaceId::new();
+    let mut tab = open_under(
+        workspace,
+        &with_basis(standing(governance, genesis, true), workspace),
+    );
+    tab.settle_writer();
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.answer_the_question(unreachable());
+    assert_eq!(tab.window.shared().unwrap().state, SharedState::Writable);
+    assert!(tab.window.may_edit_quietly(tab.id));
+    assert!(!tab.window.doc_sessions[&tab.id].is_held());
+    tab.type_line("typed while the store was away").unwrap();
+    tab.window.tick();
+    assert!(
+        tab.sent_reaches("typed while the store was away"),
+        "an unanswered question left the writer's room deferred"
+    );
+}
