@@ -7182,3 +7182,896 @@ async fn live_a_reconnect_does_not_earn_another_whole_document_retry() {
         "a reconnect earned another whole-document judgement within the minute"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Review of the last content round (review 3): attacks.
+// ---------------------------------------------------------------------------
+
+/// A thread asking for `node`'s Store lock every 2 ms; clear the flag and
+/// join it for the longest wait.
+fn review3_probe(
+    node: &LiveNode,
+) -> (
+    Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<Duration>,
+) {
+    let probing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let state = node.fixture.state.clone();
+    let flag = probing.clone();
+    let probe = std::thread::spawn(move || {
+        let mut longest = Duration::ZERO;
+        while flag.load(Ordering::SeqCst) {
+            let asked = std::time::Instant::now();
+            drop(state.store.lock().unwrap());
+            longest = longest.max(asked.elapsed());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        longest
+    });
+    (probing, probe)
+}
+
+/// An edit to `document` as `node` holds it: `paragraphs` paragraphs of
+/// `length` characters, then, in the same change, every one of them cut back
+/// to `keep` characters. Its bytes and the clock after it.
+fn review3_crafted(
+    node: &LiveNode,
+    workspace: WorkspaceId,
+    document: DocumentId,
+    paragraphs: usize,
+    length: usize,
+    keep: usize,
+) -> (Vec<u8>, loro::VersionVector) {
+    let current = node
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .snapshot(workspace, document)
+        .unwrap();
+    let mut content = koru_core::schema::WorkspaceDoc::from_snapshot(&current).unwrap();
+    let before = content.doc().oplog_vv();
+    for index in 0..paragraphs {
+        let mut words = format!("crafted {index} ");
+        words.push_str(&"y".repeat(length.saturating_sub(words.len())));
+        content
+            .insert(
+                koru_core::schema::Parent::Root,
+                koru_core::node::Node::paragraph(&words).unwrap(),
+            )
+            .unwrap();
+    }
+    if keep < length {
+        let doc = content.doc();
+        doc.commit();
+        let peer = doc.peer_id();
+        let start = before.get(&peer).copied().unwrap_or(0);
+        let end = doc.oplog_vv().get(&peer).copied().unwrap_or(0);
+        let mut cut = 0;
+        for id in doc.get_changed_containers_in(loro::ID::new(peer, start), (end - start) as usize)
+        {
+            if let Some(loro::Container::Text(text)) = doc.get_container(id) {
+                let len = text.len_unicode();
+                if len > keep {
+                    text.delete(keep, len - keep).unwrap();
+                    cut += 1;
+                }
+            }
+        }
+        doc.commit();
+        assert!(cut > 0, "no text container was found to cut back");
+    }
+    (
+        content.export_updates_since(&before).unwrap(),
+        content.doc().oplog_vv(),
+    )
+}
+
+/// The answer to a content transfer sent by hand, waiting up to `wait` for
+/// it (a large judgement takes longer than the fixtures' bound).
+async fn review3_answer(
+    transport: &mut CollaboratorSession,
+    frames: Vec<Frame>,
+    transfer: TransferId,
+    wait: Duration,
+) -> Option<Frame> {
+    for frame in frames {
+        if transport
+            .send_frame(&frame.encode().unwrap())
+            .await
+            .is_err()
+        {
+            return None;
+        }
+    }
+    tokio::time::timeout(wait, async {
+        loop {
+            match next(transport, wait).await? {
+                frame @ Frame::Accepted { transfer: id, .. } if id == transfer => {
+                    return Some(frame);
+                }
+                frame @ Frame::Unavailable {
+                    transfer: Some(id), ..
+                } if id == transfer => return Some(frame),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The content budget is meant to bound what one peer makes a receiver
+/// commit per minute. It is charged the *net* growth of a text container, so
+/// a change that inserts 700,000 characters and deletes them again in the
+/// same change is charged nothing, while the receiver imports all of it.
+/// Three such changes back to back: each should leave the budget owing (the
+/// second and third then wait); here every one is accepted and the budget
+/// stays full.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review 3: content budget"]
+async fn review3_a_paste_deleted_in_the_same_change_is_never_charged() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let key = (workspace, b.profile());
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 141).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    const LENGTH: usize = 700_000;
+    let (probing, probe) = review3_probe(&a);
+    let started = Instant::now();
+    let mut lines = Vec::new();
+    let mut accepted = 0;
+    for round in 0..3 {
+        let (bytes, source) = review3_crafted(&a, workspace, document, 1, LENGTH, 1);
+        let size = bytes.len();
+        let (transfer, frames) = content_transfer(&a, document, cut, source, vec![bytes]);
+        let sent = Instant::now();
+        let answer =
+            review3_answer(&mut transport, frames, transfer, Duration::from_secs(50)).await;
+        if matches!(answer, Some(Frame::Accepted { .. })) {
+            accepted += 1;
+        }
+        lines.push(format!(
+            "round {round}: {size} bytes, answered {} after {:?}; budget left {:.0}",
+            describe(&answer),
+            sent.elapsed(),
+            a.host.live().budget_left(&key)
+        ));
+    }
+    let elapsed = started.elapsed();
+    probing.store(false, Ordering::SeqCst);
+    let waited = probe.join().unwrap();
+    let left = a.host.live().budget_left(&key);
+    for line in &lines {
+        eprintln!("REVIEW3 net-zero {line}");
+    }
+    eprintln!(
+        "REVIEW3 net-zero: {accepted} of 3 accepted in {elapsed:?}; the receiver's lock longest wait {waited:?}; budget left {left:.0}"
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        accepted < 3 || left < 0.0,
+        "three changes importing {LENGTH} characters each were accepted back to back and the budget was charged nothing: {lines:?}"
+    );
+}
+
+/// The budget is charged the most a change added to *one* container, so a
+/// change of two paragraphs of 700,000 characters each, admitted from a full
+/// budget, is charged 700,000: it should leave the budget 400,000 in debt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review 3: content budget"]
+async fn review3_two_large_paragraphs_are_charged_as_one() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let key = (workspace, b.profile());
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 143).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    let (probing, probe) = review3_probe(&a);
+    let (bytes, source) = review3_crafted(&a, workspace, document, 2, 700_000, 700_000);
+    let (transfer, frames) = content_transfer(&a, document, cut, source, vec![bytes]);
+    let sent = Instant::now();
+    let answer = review3_answer(&mut transport, frames, transfer, Duration::from_secs(50)).await;
+    let took = sent.elapsed();
+    probing.store(false, Ordering::SeqCst);
+    let waited = probe.join().unwrap();
+    let left = a.host.live().budget_left(&key);
+    eprintln!(
+        "REVIEW3 two paragraphs: answered {} after {took:?}; the receiver's lock longest wait {waited:?}; budget left {left:.0}",
+        describe(&answer)
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        matches!(answer, Some(Frame::Accepted { .. })),
+        "{}",
+        describe(&answer)
+    );
+    assert!(
+        left < 0.0,
+        "1,400,000 characters committed from a full budget of 1,000,000 left {left:.0}: charged for one paragraph only"
+    );
+}
+
+/// An honest large paste, while the person on the receiving side keeps
+/// typing in the same document. The receiver's commit compares the stored
+/// content position, which its own typing moves during the seconds the paste
+/// is judged: the judgement is thrown away and done again, for as long as
+/// the typing goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review 3: honest content"]
+async fn review3_a_large_paste_does_not_land_while_the_receiver_types() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let judgements = b.hooks().content_judgements.load(Ordering::SeqCst);
+    let pasted = paste_on(&a, workspace, document, 1, 500_000);
+    let started = Instant::now();
+    let mut landed_typing = None;
+    let mut keystrokes = 0;
+    while started.elapsed() < Duration::from_secs(60) {
+        type_on(&b, workspace, document, "k");
+        keystrokes += 1;
+        if document_of(&b, workspace, document).0.includes_vv(&pasted) {
+            landed_typing = Some(started.elapsed());
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let judged_typing = b.hooks().content_judgements.load(Ordering::SeqCst) - judgements;
+    let stopped = Instant::now();
+    let landed_after = if landed_typing.is_none() {
+        tokio::time::timeout(Duration::from_secs(90), async {
+            while !document_of(&b, workspace, document).0.includes_vv(&pasted) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .ok()
+        .map(|()| stopped.elapsed())
+    } else {
+        None
+    };
+    eprintln!(
+        "REVIEW3 typing receiver: a 500,000-character paste, {keystrokes} keystrokes at the receiver one a second: landed while typing {landed_typing:?}; content judgements at the receiver meanwhile {judged_typing}; once the typing stopped it landed after {landed_after:?}; held {} {}",
+        a.held().len(),
+        b.held().len()
+    );
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        landed_typing.is_some(),
+        "an honest 500,000-character paste did not land in 60 s while the receiver typed ({judged_typing} judgements spent on it)"
+    );
+}
+
+/// The give-way path of the sending side, which the author never reached.
+/// A large content transfer is being published (the peer reads nothing, so
+/// its frames back up); the peer's Have then names a new cut with the same
+/// facts, so membership is due but has nothing to send. The content transfer
+/// gives way at its next frame and goes out again, from its header, with no
+/// membership transfer in between: on the receiver that header arrives while
+/// the first assembly is unfinished, which it answers as a replacement
+/// (`PayloadRefused` for that id, its content back-off grown, one towards
+/// ending the session). When the resent transfer has the same id, the sender
+/// takes that refusal as its answer and falls back to a whole document.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review 3: sending slots"]
+async fn review3_a_content_send_that_gives_way_starts_again_inside_its_own_assembly() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 142).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let _cut = owner_cut(&mut transport).await;
+    let held = document_of(&b, workspace, document).0;
+    send(
+        &transport,
+        Frame::ResourceHave {
+            document,
+            version: Some(held),
+        },
+    )
+    .await;
+    while next(&mut transport, Duration::from_millis(500))
+        .await
+        .is_some()
+    {}
+    let sent = a.hooks().content_sent.load(Ordering::SeqCst);
+    paste_on(&a, workspace, document, 12_000, 1_024);
+    eventually_within(
+        Duration::from_secs(30),
+        || a.hooks().content_sent.load(Ordering::SeqCst) > sent,
+        "the Owner never began sending the paste",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    send(
+        &transport,
+        Frame::GovernanceHave {
+            cut: GovernanceCut::from_bytes([0x5A; 32]).unwrap(),
+            facts: ids_of(&a, workspace).into_iter().collect(),
+        },
+    )
+    .await;
+    let short = |id: &TransferId| format!("{id:?}").chars().take(30).collect::<String>();
+    let mut current: Option<(TransferId, u16, u16)> = None;
+    let mut sequence = Vec::new();
+    let mut restarted_inside = Vec::new();
+    let mut gave_way_to_membership = 0;
+    let mut completed = 0;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while Instant::now() < deadline {
+        let Some(frame) = next(&mut transport, Duration::from_secs(5)).await else {
+            break;
+        };
+        match frame {
+            Frame::ResourceHeader {
+                transfer, frames, ..
+            } => {
+                if let Some((id, expected, seen)) = current.take()
+                    && seen < expected
+                {
+                    restarted_inside.push(format!(
+                        "{} after {seen} of {expected} chunks, then a header for {}",
+                        short(&id),
+                        if id == transfer {
+                            "the same id".to_owned()
+                        } else {
+                            short(&transfer)
+                        }
+                    ));
+                }
+                sequence.push(format!(
+                    "content header {} ({frames} chunks)",
+                    short(&transfer)
+                ));
+                current = Some((transfer, frames, 0));
+            }
+            Frame::GovernanceHeader { transfer, .. } => {
+                if current
+                    .take()
+                    .is_some_and(|(_, expected, seen)| seen < expected)
+                {
+                    gave_way_to_membership += 1;
+                }
+                sequence.push(format!("membership header {}", short(&transfer)));
+            }
+            Frame::Chunk { transfer, .. } => {
+                if let Some((id, expected, seen)) = current.as_mut()
+                    && *id == transfer
+                {
+                    *seen += 1;
+                    if *seen == *expected {
+                        completed += 1;
+                        sequence.push(format!("content {} complete", short(&transfer)));
+                    }
+                }
+            }
+            Frame::Unavailable { reason, transfer } => {
+                sequence.push(format!(
+                    "unavailable {reason:?} {:?}",
+                    transfer.as_ref().map(short)
+                ));
+            }
+            _ => {}
+        }
+    }
+    eprintln!(
+        "REVIEW3 give-way: sequence {sequence:?}; restarted inside its own assembly {restarted_inside:?}; gave way to membership {gave_way_to_membership}; completed {completed}"
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        sequence
+            .iter()
+            .filter(|line| line.starts_with("content header"))
+            .count()
+            >= 2,
+        "the content send never gave way: this run shows nothing ({sequence:?})"
+    );
+    assert!(
+        restarted_inside.is_empty(),
+        "a content transfer was sent again from its header inside its own unfinished assembly, with no membership transfer between (a receiver answers that as a replacement): {restarted_inside:?}"
+    );
+}
+
+/// What a receiver makes of the sequence the give-way produces (the test
+/// above): a content header, part of its chunks, then the same header again
+/// and all of its chunks. The first answer for that id is a refusal, which
+/// the sender (whose outstanding transfer has that id) takes as the answer to
+/// its resent transfer; the receiver's content back-off grows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review 3: sending slots"]
+async fn review3_a_receiver_answers_a_content_transfer_sent_again_from_its_header_as_refused() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 145).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    let (bytes, source) = honest_edit(&a, document, &"z".repeat(300_000));
+    let (transfer, frames) = content_transfer(&a, document, cut, source.clone(), vec![bytes]);
+    assert!(frames.len() > 4);
+    let backoffs = a.hooks().content_backoffs.load(Ordering::SeqCst);
+    for frame in frames.iter().take(3) {
+        send(&transport, clone_frame(frame)).await;
+    }
+    for frame in &frames {
+        send(&transport, clone_frame(frame)).await;
+    }
+    let mut answers = Vec::new();
+    while let Some(frame) = next(&mut transport, Duration::from_secs(15)).await {
+        match frame {
+            Frame::Accepted { transfer: id, .. } if id == transfer => {
+                answers.push("Accepted".to_owned());
+                break;
+            }
+            Frame::Unavailable {
+                reason,
+                transfer: Some(id),
+            } if id == transfer => answers.push(format!("Unavailable {reason:?}")),
+            _ => {}
+        }
+    }
+    let grew = a.hooks().content_backoffs.load(Ordering::SeqCst) - backoffs;
+    eprintln!(
+        "REVIEW3 restarted transfer: answers for its one id, in order: {answers:?}; the receiver's content back-off grew {grew} times"
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        answers.first().map(String::as_str),
+        Some("Accepted"),
+        "the first answer for a transfer an honest sender sent again from its header: {answers:?}"
+    );
+}
+
+/// The role wait's back-off is content's own and kept per session: a Viewer
+/// that opens a new session gets its first transfer of each session judged.
+/// Its role wait is over here (set to nothing), so each is refused outright.
+/// Counted over twenty seconds of reconnecting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review 3: role wait"]
+async fn review3_a_viewer_that_reconnects_is_judged_again_each_session() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    *a.hooks().role_wait.lock().unwrap() = Some(Duration::ZERO);
+    let before = a.document_clock(document);
+    let judgements = a.hooks().content_judgements.load(Ordering::SeqCst);
+    let started = Instant::now();
+    let mut sessions = 0;
+    let mut sent = 0;
+    let mut answers: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut nonce = 150u8;
+    while started.elapsed() < Duration::from_secs(20) && nonce < 250 {
+        nonce += 1;
+        let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, nonce).await;
+        if !matches!(reply, Some(Frame::Ready)) {
+            *answers
+                .entry(format!("no Ready: {}", describe(&reply)))
+                .or_default() += 1;
+            drop(transport);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
+        }
+        sessions += 1;
+        let cut = owner_cut(&mut transport).await;
+        let (bytes, source) = honest_edit(&a, document, "a Viewer's words");
+        for _ in 0..3 {
+            let (transfer, frames) =
+                content_transfer(&a, document, cut, source.clone(), vec![bytes.clone()]);
+            let answer = transfer_answer(&mut transport, frames, transfer).await;
+            sent += 1;
+            *answers.entry(describe(&answer)).or_default() += 1;
+        }
+        drop(transport);
+        wait_held(&a, 0).await;
+    }
+    let judged = a.hooks().content_judgements.load(Ordering::SeqCst) - judgements;
+    let elapsed = started.elapsed();
+    eprintln!(
+        "REVIEW3 reconnecting Viewer: {sessions} sessions, {sent} transfers in {elapsed:?}; judged {judged}; answers {answers:?}"
+    );
+    let after = a.document_clock(document);
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(before, after, "a Viewer's bytes were appended");
+    assert!(
+        judged <= 6,
+        "a Viewer had {judged} transfers judged in {elapsed:?} by reconnecting ({sessions} sessions): content's role back-off does not survive a reconnect"
+    );
+}
+
+/// The budget is charged only for a commit. An Editor that sends a large
+/// one-paragraph paste and ends its session while the receiver stages it has
+/// the whole staging done (the place is held to its end, by design) and is
+/// charged nothing; it reconnects and does it again. Three rounds: the
+/// receiver's judging place is busy throughout and the budget stays full.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review 3: content budget"]
+async fn review3_a_paste_abandoned_by_its_sender_mid_judgement_is_never_charged() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let key = (workspace, b.profile());
+    let judgements = a.hooks().content_judgements.load(Ordering::SeqCst);
+    let started = Instant::now();
+    let mut busy = Duration::ZERO;
+    for round in 0..3u8 {
+        let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 170 + round).await;
+        assert!(matches!(reply, Some(Frame::Ready)), "{}", describe(&reply));
+        let cut = owner_cut(&mut transport).await;
+        let (bytes, source) = review3_crafted(&a, workspace, document, 1, 700_000, 700_000);
+        let (_, frames) = content_transfer(&a, document, cut, source, vec![bytes]);
+        for frame in frames {
+            transport
+                .send_frame(&frame.encode().unwrap())
+                .await
+                .unwrap();
+        }
+        eventually_within(
+            Duration::from_secs(20),
+            || a.hooks().content_judging.load(Ordering::SeqCst) > 0,
+            "the receiver never began judging",
+        )
+        .await;
+        let judging = Instant::now();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        drop(transport);
+        wait_held(&a, 0).await;
+        // The place is held until the staging ends.
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while a.hooks().content_judging.load(Ordering::SeqCst) > 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the abandoned judgement never ended");
+        busy += judging.elapsed();
+    }
+    let judged = a.hooks().content_judgements.load(Ordering::SeqCst) - judgements;
+    let left = a.host.live().budget_left(&key);
+    let accepted = a.hooks().content_accepted.load(Ordering::SeqCst);
+    eprintln!(
+        "REVIEW3 abandoned mid-judgement: {judged} judgements of 700,000 characters in {:?}, the judging place busy {busy:?} of it; committed {accepted}; budget left {left:.0}",
+        started.elapsed()
+    );
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        left < 1_000_000.0 * 0.9,
+        "three 700,000-character judgements were spent on one peer's abandoned transfers and its budget was charged nothing (left {left:.0}, judging place busy {busy:?})"
+    );
+}
+
+/// A removal right after a role change, while the member's Store is busy for
+/// four seconds (as committing a worst-shaped paste keeps it): the role
+/// change's judgement is in membership's slot, waiting for the lock, when the
+/// removal's terminal arrives. The terminal is answered pending at its header
+/// (membership's slot is taken), the remover takes any answer as final and
+/// ends the session, and the member's copy still says it is a member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review 3: terminal"]
+async fn review3_a_removal_right_after_a_role_change_reaches_the_removed_member() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, _) = pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (taken, held) = std::sync::mpsc::channel();
+    let busy = {
+        let state = b.fixture.state.clone();
+        std::thread::spawn(move || {
+            let store = state.store.lock().unwrap();
+            taken.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(4));
+            drop(store);
+        })
+    };
+    held.recv().unwrap();
+    let sent = a.hooks().transfers_sent.load(Ordering::SeqCst);
+    set_role(&a, b.profile(), Role::Viewer).await;
+    eventually_within(
+        Duration::from_secs(3),
+        || a.hooks().transfers_sent.load(Ordering::SeqCst) > sent,
+        "the role change was never sent",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    eprintln!(
+        "REVIEW3 removal after a role change: role change sent; member accepted so far {}",
+        b.hooks().transfers_accepted.load(Ordering::SeqCst)
+    );
+    remove(&a, b.profile()).await;
+    tokio::time::timeout(Duration::from_secs(40), async {
+        while !(a.held().is_empty() && b.held().is_empty()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the removal did not end the session");
+    busy.join().unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let answered = a.hooks().terminals_accepted.load(Ordering::SeqCst);
+    let still = role_in(&b, workspace, b.profile());
+    eprintln!(
+        "REVIEW3 removal after a role change: terminals the Owner saw accepted {answered}; the member's copy says {still:?}"
+    );
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        still, None,
+        "the removed member's device never learned of its removal (the Owner saw {answered} terminals accepted)"
+    );
+}
+
+/// A Viewer (it may read, so the Owner sends to it) asks for the whole
+/// document, acknowledges it, states the clock it was sent, and asks again.
+/// Every round costs the Owner's device a whole export and its upload. Counted
+/// over twenty seconds, on a document of 2,000 paragraphs of a kilobyte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review 3: measurement"]
+async fn review3_a_viewer_makes_the_owner_send_the_whole_document_again_and_again() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    let workspace = a.fixture.workspace;
+    paste_on(&a, workspace, document, 2_000, 1_024);
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 144).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let _cut = owner_cut(&mut transport).await;
+    let sent = a.hooks().content_sent.load(Ordering::SeqCst);
+    let (probing, probe) = review3_probe(&a);
+    let started = Instant::now();
+    let mut wholes = 0usize;
+    let mut bytes_in = 0usize;
+    while started.elapsed() < Duration::from_secs(20) {
+        send(
+            &transport,
+            Frame::ResourceHave {
+                document,
+                version: None,
+            },
+        )
+        .await;
+        let mut current: Option<(TransferId, u16, u16)> = None;
+        let mut done = None;
+        while let Some(frame) = next(&mut transport, Duration::from_secs(10)).await {
+            match frame {
+                Frame::ResourceHeader {
+                    transfer, frames, ..
+                } => current = Some((transfer, frames, 0)),
+                Frame::Chunk {
+                    transfer, bytes, ..
+                } => {
+                    bytes_in += bytes.len();
+                    if let Some((id, expected, seen)) = current.as_mut()
+                        && *id == transfer
+                    {
+                        *seen += 1;
+                        if *seen == *expected {
+                            done = Some(transfer);
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(transfer) = done else {
+            break;
+        };
+        wholes += 1;
+        send(
+            &transport,
+            Frame::Accepted {
+                kind: AcceptedKind::Resource,
+                transfer,
+            },
+        )
+        .await;
+        send(
+            &transport,
+            Frame::ResourceHave {
+                document,
+                version: Some(a.document_clock(document)),
+            },
+        )
+        .await;
+    }
+    let elapsed = started.elapsed();
+    probing.store(false, Ordering::SeqCst);
+    let waited = probe.join().unwrap();
+    let transfers = a.hooks().content_sent.load(Ordering::SeqCst) - sent;
+    eprintln!(
+        "REVIEW3 whole-document pump: a Viewer had {wholes} whole documents ({bytes_in} bytes, {transfers} transfers) sent to it in {elapsed:?}; the Owner's lock longest wait {waited:?}"
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        wholes <= 3,
+        "a Viewer had the whole document exported and sent {wholes} times in {elapsed:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// After review 3: a removal arrives whatever the receiver is doing.
+// ---------------------------------------------------------------------------
+
+/// A removal reaches a member whose judgement back-off for the Owner runs
+/// longer than the remover waits for an answer (30 s, after refusals): a
+/// terminal is never told to wait for a back-off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_removal_reaches_a_member_whose_back_off_runs() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    b.host.live().refused_for_test(&(workspace, a.profile()), 6);
+    let started = Instant::now();
+    remove(&a, b.profile()).await;
+    tokio::time::timeout(Duration::from_secs(40), async {
+        while !(a.held().is_empty() && b.held().is_empty()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the removal did not end the session");
+    let ended_in = started.elapsed();
+    let answered = a.hooks().terminals_accepted.load(Ordering::SeqCst);
+    let still = role_in(&b, workspace, b.profile());
+    eprintln!(
+        "Live governance: a removal to a member backing off ended the session in {ended_in:?}; terminals accepted {answered}; the member's copy says {still:?}"
+    );
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(answered, 1, "the terminal was not accepted");
+    assert_eq!(
+        still, None,
+        "the removed member's device never learned of it"
+    );
+    assert!(
+        ended_in < Duration::from_secs(15),
+        "the terminal waited for the back-off: {ended_in:?}"
+    );
+}
+
+/// A terminal whose own commit loses its compare-and-swap (the stored
+/// position moved under it; forced here twice) is judged again rather than
+/// answered pending, and the removal arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_removal_whose_commit_conflicts_is_judged_again() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    b.hooks().terminal_conflicts.store(2, Ordering::SeqCst);
+    remove(&a, b.profile()).await;
+    tokio::time::timeout(Duration::from_secs(40), async {
+        while !(a.held().is_empty() && b.held().is_empty()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the removal did not end the session");
+    let answered = a.hooks().terminals_accepted.load(Ordering::SeqCst);
+    let still = role_in(&b, workspace, b.profile());
+    let left = b.hooks().terminal_conflicts.load(Ordering::SeqCst);
+    eprintln!(
+        "Live governance: a removal whose commit conflicted twice: terminals accepted {answered}; conflicts left {left}; the member's copy says {still:?}"
+    );
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        left, 0,
+        "the conflicts were never met: this run shows nothing"
+    );
+    assert_eq!(answered, 1, "the terminal was not accepted");
+    assert_eq!(
+        still, None,
+        "the removed member's device never learned of it"
+    );
+}
+
+/// The remover keeps waiting, and sends its terminal again, when the
+/// receiver tells it to wait (a receiver whose judgement of it could not
+/// finish, or one of an earlier build that answers a busy slot so): here a
+/// member, by hand, answers the first terminal pending and accepts the
+/// second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_a_remover_sends_its_terminal_again_when_told_to_wait() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 127).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let _cut = owner_cut(&mut transport).await;
+    remove(&a, b.profile()).await;
+    let mut headers = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && headers.len() < 2 {
+        let Some(frame) = next(&mut transport, Duration::from_secs(10)).await else {
+            break;
+        };
+        if let Frame::GovernanceHeader {
+            transfer,
+            terminal: Some(_),
+            ..
+        } = frame
+        {
+            headers.push(transfer);
+            let answer = if headers.len() == 1 {
+                Frame::Unavailable {
+                    reason: UnavailableReason::GovernancePending,
+                    transfer: Some(transfer),
+                }
+            } else {
+                Frame::Accepted {
+                    kind: AcceptedKind::Terminal,
+                    transfer,
+                }
+            };
+            send(&transport, answer).await;
+        }
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let answered = a.hooks().terminals_accepted.load(Ordering::SeqCst);
+    eprintln!(
+        "Live governance: a terminal told to wait was sent {} times; the Owner saw {answered} accepted",
+        headers.len()
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        headers.len(),
+        2,
+        "the terminal was not sent again after a pending answer"
+    );
+    assert_eq!(
+        headers[0], headers[1],
+        "the terminal sent again was another transfer"
+    );
+    assert_eq!(answered, 1, "the Owner did not take the second answer");
+}

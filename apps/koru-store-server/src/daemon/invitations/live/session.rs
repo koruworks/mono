@@ -165,6 +165,23 @@ const NOTICE_WAIT: Duration = Duration::from_secs(3);
 /// own slot and place.
 const TERMINAL_WAIT: Duration = Duration::from_secs(20);
 
+/// How many times a receiver judges a terminal again whose judgement could
+/// not finish (the stored position moved under its commit, or the device's
+/// membership place stayed busy), a moment ([`REPLY_RETRY`]) apart: about
+/// as long as its sender waits ([`TERMINAL_WAIT`]).
+const TERMINAL_TRIES: usize = 15;
+
+/// A session's first terminal, as received: its id, its header (to judge it
+/// again), its payload once complete, the judgements it has had, and whether
+/// it has had a final answer (after which it is an ordinary transfer).
+struct TerminalIn {
+    id: TransferId,
+    header: Vec<u8>,
+    payload: Option<Vec<u8>>,
+    tries: usize,
+    settled: bool,
+}
+
 /// How long an opener waits for a free handshake place, within its deadline.
 const HANDSHAKE_POLL: Duration = Duration::from_millis(50);
 
@@ -1470,6 +1487,14 @@ impl Shared {
             .lock()
             .ok()
             .and_then(|status| status.get(&(*key, document)).copied())
+    }
+
+    /// This pair's judgement back-off grown as after `times` refusals.
+    #[cfg(test)]
+    pub(in crate::daemon) fn refused_for_test(&self, key: &Key, times: usize) {
+        for _ in 0..times {
+            self.judge_refused(key);
+        }
     }
 
     /// Pairs the strikes table holds.
@@ -2832,6 +2857,15 @@ fn judging(
             Ok(exchange::Verdict::Candidate(candidate)) => candidate,
             Err(_) => return Judged::Refused(transfer, UnavailableReason::PayloadRefused),
         };
+        // Test only: a terminal's commit losing its compare-and-swap.
+        #[cfg(test)]
+        if terminal && shared.hooks.terminal_conflicts.load(Ordering::SeqCst) > 0 {
+            shared
+                .hooks
+                .terminal_conflicts
+                .fetch_sub(1, Ordering::SeqCst);
+            return Judged::Refused(transfer, UnavailableReason::GovernancePending);
+        }
         // The commit job takes the state only when it runs, and not at all
         // once the session is over: a job left behind by a session that
         // ended keeps nothing alive.
@@ -2917,24 +2951,103 @@ async fn publish_control(
     })
 }
 
-/// After a terminal went out, wait (bounded) for the peer's answer to it.
-async fn answered(transport: &mut CollaboratorSession, transfer: TransferId) -> bool {
-    tokio::time::timeout(TERMINAL_WAIT, async {
-        loop {
-            match transport.recv_frame().await {
-                Ok(Some(bytes)) => match Frame::decode(&bytes) {
-                    Ok(Frame::Accepted { transfer: id, .. }) if id == transfer => return true,
-                    Ok(Frame::Unavailable {
-                        transfer: Some(id), ..
-                    }) if id == transfer => return false,
-                    _ => {}
-                },
-                _ => return false,
+/// After a terminal went out, wait for the peer's answer to it, for at most
+/// [`TERMINAL_WAIT`] in all. Told to wait (`GovernancePending`: a receiver
+/// whose judgement of it could not finish, or one of an earlier build that
+/// answers a busy slot so), it sends the terminal again a moment later
+/// (`publish`, the same frames) and keeps waiting: only an acceptance, a real
+/// refusal, the session's end or the wait running out ends it.
+async fn answered(
+    transport: &mut CollaboratorSession,
+    transfer: TransferId,
+    frames: &[Vec<u8>],
+    publisher: &TerminalPublisher<'_>,
+) -> bool {
+    let deadline = Instant::now() + TERMINAL_WAIT;
+    loop {
+        let answer = tokio::time::timeout_at(deadline, async {
+            loop {
+                match transport.recv_frame().await {
+                    Ok(Some(bytes)) => match Frame::decode(&bytes) {
+                        Ok(Frame::Accepted { transfer: id, .. }) if id == transfer => {
+                            return Some(true);
+                        }
+                        Ok(Frame::Unavailable {
+                            reason: UnavailableReason::GovernancePending,
+                            transfer: Some(id),
+                        }) if id == transfer => return None,
+                        Ok(Frame::Unavailable {
+                            transfer: Some(id), ..
+                        }) if id == transfer => return Some(false),
+                        _ => {}
+                    },
+                    _ => return Some(false),
+                }
+            }
+        })
+        .await;
+        match answer {
+            Err(_) => return false,
+            Ok(Some(final_answer)) => return final_answer,
+            Ok(None) => {
+                tokio::time::sleep_until(deadline.min(Instant::now() + REPLY_RETRY)).await;
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                for frame in frames {
+                    if publisher.publish(frame).await.is_err() {
+                        return false;
+                    }
+                }
             }
         }
-    })
-    .await
-    .unwrap_or(false)
+    }
+}
+
+/// How a terminal's frames go out: a removal under this side's fresh
+/// capture (the state taken for each frame's turn only), or this side's own
+/// Leave under the local authority's verdict on its binding.
+enum TerminalPublisher<'a> {
+    Identity {
+        state: &'a Weak<AppState>,
+        identity: &'a Arc<CollaboratorIdentity>,
+        sender: &'a CollaboratorSender,
+        control: &'a SessionControl,
+        lifetime: &'a Arc<authority::Lifetime>,
+    },
+    Control {
+        local: &'a Arc<LocalAuthority>,
+        workspace: WorkspaceId,
+        own: &'a Actor,
+        sender: &'a CollaboratorSender,
+        control: &'a SessionControl,
+        lifetime: &'a Arc<authority::Lifetime>,
+    },
+}
+
+impl TerminalPublisher<'_> {
+    async fn publish(&self, frame: &[u8]) -> Result<()> {
+        match self {
+            Self::Identity {
+                state,
+                identity,
+                sender,
+                control,
+                lifetime,
+            } => {
+                let state = state.upgrade().ok_or_else(refused)?;
+                publish_identity(&state, identity, sender, control, lifetime, frame).await
+            }
+            Self::Control {
+                local,
+                workspace,
+                own,
+                sender,
+                control,
+                lifetime,
+            } => publish_control(local, *workspace, own, sender, control, lifetime, frame).await,
+        }
+    }
 }
 
 /// A held session after Ready.
@@ -3042,6 +3155,13 @@ async fn hold(
     // assembled, judged and answered whatever content judgement runs.
     let mut judged: Option<Pending<Judged>> = None;
     let mut content_judged: Option<Pending<Judged>> = None;
+    // This session's first terminal ([`TerminalIn`]); whether, complete, it
+    // waits for membership's slot; and when it is judged again after its own
+    // judgement could not finish (the stored position moved under its commit,
+    // or the device's membership place stayed busy).
+    let mut terminal_in: Option<TerminalIn> = None;
+    let mut terminal_queued = false;
+    let mut terminal_again: Option<Instant> = None;
     // Set when this session ends: a content judgement still running for it
     // starts no further phase (see `content::judge`).
     let session_over = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3214,6 +3334,33 @@ async fn hold(
                 }));
             }
         }
+        // A complete terminal waiting for membership's slot goes first once
+        // the slot is free, judged at this side's read as it stands then.
+        if terminal_queued
+            && judged.is_none()
+            && terminal_again.is_none()
+            && let Some(first) = terminal_in.as_ref()
+            && let Some(payload) = first.payload.clone()
+        {
+            terminal_queued = false;
+            let Ok(started) = Frame::decode(&first.header)
+                .map_err(|_| refused())
+                .and_then(|header| exchange::inbound(&header))
+            else {
+                break End::Refused;
+            };
+            judged = Some(judging(
+                &state,
+                &local,
+                &shared,
+                &read,
+                &authority,
+                started,
+                payload,
+                parties(&own),
+                workspace,
+            ));
+        }
         // A prepared content transfer goes out when membership's frames are
         // not going out and membership is not about to send.
         if !membership_due
@@ -3379,9 +3526,23 @@ async fn hold(
                         }
                         Frame::GovernanceHeader { transfer, total, .. } => {
                             quiet_until = Instant::now() + silence;
+                            // A terminal (a removal, the peer's Leave) is never
+                            // told to wait: it is assembled whatever membership
+                            // judgement runs and whatever this pair's back-off,
+                            // and once complete it waits behind that judgement
+                            // and goes first (queued, not displacing it: a
+                            // judgement already committing cannot be called
+                            // back). Only this session's first terminal, and
+                            // the same one sent again until it has a final
+                            // answer, is so treated: a peer cannot buy
+                            // judgements with terminal headers.
+                            let terminal = matches!(frame, Frame::GovernanceHeader { terminal: Some(_), .. })
+                                && terminal_in
+                                    .as_ref()
+                                    .is_none_or(|first| first.id == transfer && !first.settled);
                             // Decided before any replacement below, so a
                             // replacing header itself is still judged.
-                            let waiting = judged.is_some() || shared.judge_waiting(&key);
+                            let waiting = !terminal && (judged.is_some() || shared.judge_waiting(&key));
                             // A newer header replaces an incomplete assembly:
                             // an honest sender whose cut moved mid-transfer
                             // stopped there and sends afresh. Refused, never
@@ -3398,9 +3559,15 @@ async fn hold(
                                     Incoming::Content { id, .. } => {
                                         outbox.push_back(unavailable(UnavailableReason::GovernancePending, id));
                                     }
+                                    // A terminal that replaces is the sender's
+                                    // last transfer: it does not count toward
+                                    // the flood limit that would end the session
+                                    // before it is judged.
                                     Incoming::Governance(abandoned) => {
                                         shared.judge_refused(&key);
-                                        replaced += 1;
+                                        if !terminal {
+                                            replaced += 1;
+                                        }
                                         outbox.push_back(unavailable(UnavailableReason::PayloadRefused, abandoned.id));
                                     }
                                 }
@@ -3431,6 +3598,15 @@ async fn hold(
                                 inbound = Some(Incoming::Governance(started));
                                 inbound_until = Instant::now() + silence;
                                 inbound_left = total as usize;
+                                if terminal {
+                                    terminal_in = Some(TerminalIn {
+                                        id: transfer,
+                                        header: bytes.clone(),
+                                        payload: None,
+                                        tries: 0,
+                                        settled: false,
+                                    });
+                                }
                             }
                         }
                         // A peer's clock for a document: what to send it.
@@ -3572,6 +3748,19 @@ async fn hold(
                                     replaced = 0;
                                     unproductive = 0;
                                     let is_content = matches!(current, Incoming::Content { .. });
+                                    if let Incoming::Governance(current) = &current
+                                        && let Some(first) = terminal_in.as_mut()
+                                        && first.id == current.id
+                                    {
+                                        first.payload = Some(payload.clone());
+                                        // Membership's slot is busy (only a
+                                        // terminal is assembled then): it is
+                                        // judged as soon as that judgement ends.
+                                        if judged.is_some() {
+                                            terminal_queued = true;
+                                            continue;
+                                        }
+                                    }
                                     let pending = Some(match current {
                                         Incoming::Governance(current) => judging(
                                             &state,
@@ -3805,6 +3994,10 @@ async fn hold(
                 content_send_delay = grown(content_send_delay, SEND_BACKOFF);
                 content_send_after = Instant::now() + content_send_delay;
             }
+            // A terminal to judge again: its moment has come.
+            () = tokio::time::sleep_until(terminal_again.unwrap_or(quiet_until)), if terminal_again.is_some() => {
+                terminal_again = None;
+            }
             // Wake the loop when a send back-off has passed.
             () = tokio::time::sleep_until(send_after), if sending.is_none() && outbound.is_none() && peer_have.is_some() && send_after > Instant::now() => {}
             () = tokio::time::sleep_until(content_send_after), if content_sending.is_none() && content_outbound.is_none() && !dirty.is_empty() && content_send_after > Instant::now() => {}
@@ -3936,7 +4129,29 @@ async fn hold(
                 judged = None;
                 match outcome {
                     Judged::Held(transfer, kind) => outbox.push_back(accepted(kind, transfer)),
-                    Judged::Refused(transfer, reason) => outbox.push_back(unavailable(reason, transfer)),
+                    // A terminal whose judgement could not finish is not told
+                    // to wait (its sender would take that as final): it is
+                    // judged again a moment later, at the read the next
+                    // roster brings, for as long as its sender waits.
+                    Judged::Refused(transfer, UnavailableReason::GovernancePending)
+                        if terminal_in.as_ref().is_some_and(|first| {
+                            first.id == transfer && !first.settled && first.tries < TERMINAL_TRIES
+                        }) =>
+                    {
+                        if let Some(first) = terminal_in.as_mut() {
+                            first.tries += 1;
+                        }
+                        terminal_queued = true;
+                        terminal_again = Some(Instant::now() + REPLY_RETRY);
+                    }
+                    Judged::Refused(transfer, reason) => {
+                        if let Some(first) = terminal_in.as_mut()
+                            && first.id == transfer
+                        {
+                            first.settled = true;
+                        }
+                        outbox.push_back(unavailable(reason, transfer));
+                    }
                     Judged::Malformed => break End::Refused,
                     Judged::Committed(transfer, Some((fresh, fresh_own))) => {
                         shared.set_role(&key, serial, fresh.role());
@@ -4071,7 +4286,16 @@ async fn hold(
             .flatten()
             .is_some();
             let mut sent = false;
-            if let (Some(loss), Some(state)) = (removal, state.upgrade())
+            // Each frame takes the state for its own turn only: the wait for
+            // the answer (up to `TERMINAL_WAIT`) holds nothing of the Store.
+            let publisher = TerminalPublisher::Identity {
+                state: &state,
+                identity: &fresh_own.identity,
+                sender: &sender,
+                control: &control,
+                lifetime: &lifetime,
+            };
+            if let Some(loss) = removal
                 && let Ok((transfer, frames)) = exchange::terminal_frames(
                     governance,
                     TerminalMode::RecipientRemoved,
@@ -4082,24 +4306,14 @@ async fn hold(
             {
                 let mut published = true;
                 for frame in &frames {
-                    if publish_identity(
-                        &state,
-                        &fresh_own.identity,
-                        &sender,
-                        &control,
-                        &lifetime,
-                        frame,
-                    )
-                    .await
-                    .is_err()
-                    {
+                    if publisher.publish(frame).await.is_err() {
                         published = false;
                         break;
                     }
                 }
                 if published {
                     sent = true;
-                    let _answered = answered(&mut transport, transfer).await;
+                    let _answered = answered(&mut transport, transfer, &frames, &publisher).await;
                     #[cfg(test)]
                     if _answered {
                         shared
@@ -4109,23 +4323,13 @@ async fn hold(
                     }
                 }
             } else if !left
-                && let Some(state) = state.upgrade()
                 && let Ok(notice) = (Frame::Unavailable {
                     reason: UnavailableReason::AuthorityChanged,
                     transfer: None,
                 })
                 .encode()
             {
-                sent = publish_identity(
-                    &state,
-                    &fresh_own.identity,
-                    &sender,
-                    &control,
-                    &lifetime,
-                    &notice,
-                )
-                .await
-                .is_ok();
+                sent = publisher.publish(&notice).await.is_ok();
             }
             #[cfg(test)]
             if sent {
@@ -4149,26 +4353,23 @@ async fn hold(
                 original.1,
                 leaving.loss,
             ) {
+                let publisher = TerminalPublisher::Control {
+                    local: &local,
+                    workspace,
+                    own: &original.0,
+                    sender: &sender,
+                    control: &control,
+                    lifetime: &lifetime,
+                };
                 let mut published = true;
                 for frame in &frames {
-                    if publish_control(
-                        &local,
-                        workspace,
-                        &original.0,
-                        &sender,
-                        &control,
-                        &lifetime,
-                        frame,
-                    )
-                    .await
-                    .is_err()
-                    {
+                    if publisher.publish(frame).await.is_err() {
                         published = false;
                         break;
                     }
                 }
                 if published {
-                    let _answered = answered(&mut transport, transfer).await;
+                    let _answered = answered(&mut transport, transfer, &frames, &publisher).await;
                     #[cfg(test)]
                     if _answered {
                         shared
@@ -4334,6 +4535,8 @@ pub(in crate::daemon) struct Hooks {
     pub(in crate::daemon) content_budget: Mutex<Option<(u64, Duration)>>,
     /// A shorter role wait.
     pub(in crate::daemon) role_wait: Mutex<Option<Duration>>,
+    /// Terminal commits to fail as if the stored position had moved.
+    pub(in crate::daemon) terminal_conflicts: std::sync::atomic::AtomicUsize,
     /// The last known-endpoint set supplied to the channel.
     pub(in crate::daemon) known: Mutex<Option<Vec<koru_device::ReplicationEndpointId>>>,
     /// Never dial on this side's own: only requests by hand.
