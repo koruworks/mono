@@ -96,6 +96,7 @@ pub struct CommittedCollaboratorImport {
     scope: Scope,
     source_version: loro::VersionVector,
     sequence: u64,
+    updates: Vec<Vec<u8>>,
 }
 impl CommittedCollaboratorImport {
     pub fn sequence(&self) -> u64 {
@@ -104,9 +105,24 @@ impl CommittedCollaboratorImport {
     pub fn source_version(&self) -> &loro::VersionVector {
         &self.source_version
     }
+    /// What was committed: the bytes Loro computed for what the import
+    /// added (empty when everything was already held), for this device's
+    /// Rooms. Never the peer's raw bytes.
+    pub fn updates(&self) -> &[Vec<u8>] {
+        &self.updates
+    }
 }
 
 impl PreparedCollaboratorImport {
+    /// Whether this Store already holds everything the transfer declares:
+    /// a duplicate, acknowledged without staging anything.
+    pub fn holds_source(&self) -> bool {
+        self.scope
+            .check
+            .content_version
+            .includes_vv(&self.source_version)
+    }
+
     /// Worker-only causal import against the exact accepted captured frontier.
     /// A concurrent Store edit makes final commit retryable, not overwritten.
     pub fn stage(self) -> Result<StagedCollaboratorImport> {
@@ -448,10 +464,32 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         outcome?;
         Ok(CommittedCollaboratorImport {
+            updates: staged.scope.check.batch.updates.clone(),
             scope: staged.scope,
             source_version: staged.source_version,
             sequence: sequence.ok_or_else(|| Error::bare(Code::Internal))?,
         })
+    }
+
+    /// The content resources of a shared workspace this Store holds: what a
+    /// live session offers `ResourceHave` for. Kind 1 only; a managed
+    /// Manifest is not content.
+    pub fn collaborator_content_resources(
+        &mut self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<DocumentId>> {
+        self.workspace(workspace)?;
+        Ok(self.open[&workspace]
+            .repo
+            .resource_descriptors()?
+            .into_iter()
+            .filter(|descriptor| {
+                descriptor.workspace == workspace
+                    && descriptor.kind == crate::collaboration::ResourceKind::Content
+                    && descriptor.format == 1
+            })
+            .map(|descriptor| descriptor.resource)
+            .collect())
     }
 
     /// A Viewer may acknowledge accepted ingress; it still cannot publish

@@ -214,6 +214,12 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
         // reconciliation.
         if outcome.durable_change {
             state.notify_replication();
+            // The live collaborator sessions send it on to each peer.
+            if let Some(ProtocolMessage::DocUpdate { room_id, .. }) = &outcome.broadcast
+                && let Some(Room::Document(document)) = Room::parse(room_id)
+            {
+                state.notify_document_change(document);
+            }
         }
 
         if let Some(room) = outcome.joined.clone() {

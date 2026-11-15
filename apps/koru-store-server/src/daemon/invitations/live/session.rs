@@ -67,6 +67,7 @@
 //! await: signing, reserving a frame slot and admitting wait with nothing held,
 //! and each publication is one synchronous turn on a blocking task.
 use super::super::*;
+use super::content;
 use super::exchange;
 use super::protocol::{AcceptedKind, FAMILY, Frame, TerminalMode, UnavailableReason, VERSION};
 use koru_device::collaboration::member_read_proof::{Context, Scope};
@@ -2080,6 +2081,12 @@ pub(in crate::daemon) async fn scan(
             }
         }
     }
+    // The membership record moved, by a local or a foreign change, or this
+    // side's membership ended: every Room subscription of the workspace is
+    // re-authorized at the new position.
+    for change in &changes {
+        state.reauthorize_workspace_rooms(change.workspace);
+    }
     Scan {
         listed: list.then_some(workspaces),
         changes,
@@ -2165,6 +2172,8 @@ fn after_ready(bytes: &[u8]) -> Option<Frame> {
         Frame::GovernanceHave { ref facts, .. } if !well_formed_have(facts) => None,
         frame @ (Frame::GovernanceHave { .. }
         | Frame::GovernanceHeader { .. }
+        | Frame::ResourceHave { .. }
+        | Frame::ResourceHeader { .. }
         | Frame::Chunk { .. }
         | Frame::Accepted { .. }
         | Frame::Unavailable { .. }) => Some(frame),
@@ -2207,6 +2216,60 @@ enum Judged {
     Committed(TransferId, Option<(Arc<CollaboratorRead>, Own)>),
     /// A terminal persisted: this side's membership, or the peer's, ended.
     Ended(TransferId),
+    /// An incoming content transfer for a document, judged.
+    Content(TransferId, koru_store_core::DocumentId, content::Verdict),
+}
+
+/// Judge and persist a complete incoming content transfer, outside every
+/// fence and the Store mutex (the update gate runs on its own thread), on
+/// this device's one verification place.
+#[allow(clippy::too_many_arguments)]
+fn judging_content(
+    state: &Weak<AppState>,
+    shared: &Arc<Shared>,
+    peer: &content::Peer,
+    authority: &Arc<content::ContentAuthority>,
+    control: &SessionControl,
+    transfer: TransferId,
+    document: koru_store_core::DocumentId,
+    cut: GovernanceCut,
+    current: GovernanceCut,
+    payload: Vec<u8>,
+) -> Pending<Judged> {
+    let (state, shared, peer, authority, control) = (
+        state.clone(),
+        shared.clone(),
+        peer.clone(),
+        authority.clone(),
+        control.clone(),
+    );
+    Box::pin(async move {
+        let refused =
+            |reason| Judged::Content(transfer, document, content::Verdict::Refused(reason));
+        let Some(state) = state.upgrade() else {
+            return refused(UnavailableReason::Unsupported);
+        };
+        let Ok(Ok(_place)) =
+            tokio::time::timeout(VERIFY_WAIT, shared.verifying.clone().acquire_owned()).await
+        else {
+            return refused(UnavailableReason::GovernancePending);
+        };
+        let verdict = tokio::task::spawn_blocking(move || {
+            content::judge(
+                &state,
+                &peer,
+                authority.as_ref(),
+                &control,
+                document,
+                cut,
+                current,
+                &payload,
+            )
+        })
+        .await
+        .unwrap_or(content::Verdict::Refused(UnavailableReason::PayloadRefused));
+        Judged::Content(transfer, document, verdict)
+    })
 }
 
 /// How long a transfer waits for this device's one verification place.
@@ -2219,6 +2282,33 @@ const SEND_WAIT: Duration = Duration::from_secs(60);
 /// transfer outstanding, so beyond this the oldest answers are for
 /// transfers it already gave up on, and are let go.
 const OUTBOX: usize = 8;
+
+/// One incoming transfer being assembled: membership facts, or edits to a
+/// document both sides hold. One at a time per session, either kind.
+enum Incoming {
+    Governance(exchange::Inbound),
+    Content {
+        id: TransferId,
+        document: koru_store_core::DocumentId,
+        cut: GovernanceCut,
+        assembly: super::transfer::Transfer,
+    },
+}
+
+impl Incoming {
+    fn id(&self) -> TransferId {
+        match self {
+            Self::Governance(inbound) => inbound.id,
+            Self::Content { id, .. } => *id,
+        }
+    }
+    fn push(&mut self, frame: Frame) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Governance(inbound) => inbound.assembly.push(frame),
+            Self::Content { assembly, .. } => assembly.push(frame),
+        }
+    }
+}
 
 /// Transfers whose chunks are passed over: answered at their header (busy,
 /// or the judgement back-off), given up at their deadline, or replaced by a
@@ -2428,6 +2518,7 @@ fn judging(
         // with it every session's recheck and role), then the known
         // endpoints.
         state.notify_catalog_change();
+        state.reauthorize_workspace_rooms(workspace);
         shared.wake.notify_one();
         if terminal {
             return Judged::Ended(transfer);
@@ -2542,6 +2633,7 @@ async fn hold(
         workspace,
         peer,
         generation,
+        peer_endpoint,
         mut transport,
         lifetime,
         authority,
@@ -2580,7 +2672,7 @@ async fn hold(
     // grows it instead.
     let mut sent_ids: BTreeSet<FactId> = BTreeSet::new();
     let mut unconfirmed: Option<(GovernanceCut, BTreeSet<FactId>)> = None;
-    let mut inbound: Option<exchange::Inbound> = None;
+    let mut inbound: Option<Incoming> = None;
     // One deadline per incoming transfer, from its header, and the bytes its
     // header still allows; and the transfers whose chunks are passed over.
     let mut inbound_until = Instant::now();
@@ -2597,6 +2689,45 @@ async fn hold(
         peer: peer.clone(),
         peer_generation: generation,
     };
+    // Edits to documents both sides hold (`content`): who the peer is for the
+    // Store's scoped phases, and the two audiences' authority.
+    let content_peer = content::Peer {
+        workspace,
+        genesis: own.identity.genesis,
+        actor: peer.clone(),
+        generation,
+        endpoint: peer_endpoint,
+        fence: koru_store_core::scoped_content::AccessFence::default(),
+    };
+    let content_authority = Arc::new(content::ContentAuthority {
+        peer: authority.clone(),
+        peer_actor: peer.clone(),
+        local: local.clone(),
+        local_actor: own.identity.actor.clone(),
+    });
+    // Woken by every accepted change to a document on this device.
+    let mut changes = state
+        .upgrade()
+        .map(|state| state.subscribe_document_changes());
+    // What the peer holds of each document, as far as this side knows: its
+    // last ResourceHave, merged with what it acknowledged (`None`: it asked
+    // for a whole snapshot). Documents to look at, and this side's Haves.
+    let mut documents: BTreeMap<koru_store_core::DocumentId, Option<loro::VersionVector>> =
+        BTreeMap::new();
+    let mut dirty: BTreeSet<koru_store_core::DocumentId> = BTreeSet::new();
+    let mut haves_due = true;
+    let mut listing: Option<Pending<Vec<(koru_store_core::DocumentId, Vec<u8>)>>> = None;
+    let mut have_queue: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut preparing: Option<
+        Pending<(
+            koru_store_core::DocumentId,
+            Result<Option<content::Outgoing>>,
+        )>,
+    > = None;
+    // The content transfer in flight (its document and declared source), and
+    // the last one acknowledged until the peer's next Have for it shows it.
+    let mut outbound_content: Option<(koru_store_core::DocumentId, loro::VersionVector)> = None;
+    let mut content_unconfirmed: Option<(koru_store_core::DocumentId, loro::VersionVector)> = None;
     let end = loop {
         // Send what the peer lacks, once per pair of cuts, on the session in
         // use only, spaced by the send back-off.
@@ -2662,10 +2793,61 @@ async fn hold(
                 }));
             }
         }
+        // This side's ResourceHave for every document, after Ready and after
+        // every new cut, one Store turn per document on a blocking thread.
+        if haves_due
+            && listing.is_none()
+            && let Some(state) = state.upgrade()
+        {
+            haves_due = false;
+            let (peer_info, authority) = (content_peer.clone(), content_authority.clone());
+            listing = Some(Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    content::haves(&state, &peer_info, authority.as_ref())
+                })
+                .await
+                .unwrap_or_default()
+            }));
+        }
+        // Content: what the peer lacks of a document it stated a Have for and
+        // this side changed or was asked about, one transfer at a time,
+        // sharing the outgoing slot and the send back-off with governance,
+        // which goes first.
+        if sending.is_none()
+            && outbound.is_none()
+            && preparing.is_none()
+            && Instant::now() >= send_after
+            && shared.is_main(&key, serial)
+            && let Some(document) = dirty
+                .iter()
+                .copied()
+                .find(|document| documents.contains_key(document))
+            && let Some(state) = state.upgrade()
+        {
+            dirty.remove(&document);
+            let known = documents.get(&document).cloned().flatten();
+            let (peer_info, authority, cut) =
+                (content_peer.clone(), content_authority.clone(), own.cut);
+            preparing = Some(Box::pin(async move {
+                let outgoing = tokio::task::spawn_blocking(move || {
+                    content::outgoing(
+                        &state,
+                        &peer_info,
+                        authority.as_ref(),
+                        document,
+                        cut,
+                        known.as_ref(),
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| Err(refused()));
+                (document, outgoing)
+            }));
+        }
         if replying.is_none()
             && replies_after.is_none_or(|after| Instant::now() >= after)
             && let Some(state) = state.upgrade()
-            && let Some(frame) = outbox.pop_front()
+            && let Some(frame) = outbox.pop_front().or_else(|| have_queue.pop_front())
         {
             replies_after = None;
             in_reply = Some(frame.clone());
@@ -2727,12 +2909,12 @@ async fn hold(
                             // It counts as a refusal for this pair's back-off,
                             // so later headers wait without being assembled.
                             if let Some(abandoned) = inbound.take() {
-                                if abandoned.id != transfer {
-                                    skipping.add(abandoned.id, inbound_left);
+                                if abandoned.id() != transfer {
+                                    skipping.add(abandoned.id(), inbound_left);
                                 }
                                 shared.judge_refused(&key);
                                 replaced += 1;
-                                outbox.push_back(unavailable(UnavailableReason::PayloadRefused, abandoned.id));
+                                outbox.push_back(unavailable(UnavailableReason::PayloadRefused, abandoned.id()));
                             }
                             if waiting {
                                 // Busy, or this pair's judgement back-off:
@@ -2757,7 +2939,67 @@ async fn hold(
                                     break End::Refused;
                                 };
                                 skipping.forget(transfer);
-                                inbound = Some(started);
+                                inbound = Some(Incoming::Governance(started));
+                                inbound_until = Instant::now() + silence;
+                                inbound_left = total as usize;
+                            }
+                        }
+                        // A peer's clock for a document: what to send it.
+                        Frame::ResourceHave { document, version } => {
+                            quiet_until = Instant::now() + silence;
+                            // The first Have after an acknowledged transfer
+                            // settles it, as for governance.
+                            if let Some((acknowledged, source)) = content_unconfirmed.take() {
+                                if acknowledged != document {
+                                    content_unconfirmed = Some((acknowledged, source));
+                                } else if version.as_ref().is_some_and(|version| version.includes_vv(&source)) {
+                                    send_delay = Duration::ZERO;
+                                } else {
+                                    send_delay = grown(send_delay, SEND_BACKOFF);
+                                    send_after = Instant::now() + send_delay;
+                                }
+                            }
+                            documents.insert(document, version);
+                            dirty.insert(document);
+                        }
+                        // Edits to a document. Kind 2 (the managed Manifest
+                        // bundle), a cut this side does not hold now, or a
+                        // document it does not hold is answered before
+                        // anything is assembled.
+                        Frame::ResourceHeader { kind, transfer, cut, document, total, .. } => {
+                            quiet_until = Instant::now() + silence;
+                            let waiting = judged.is_some() || shared.judge_waiting(&key);
+                            if let Some(abandoned) = inbound.take() {
+                                if abandoned.id() != transfer {
+                                    skipping.add(abandoned.id(), inbound_left);
+                                }
+                                shared.judge_refused(&key);
+                                replaced += 1;
+                                outbox.push_back(unavailable(UnavailableReason::PayloadRefused, abandoned.id()));
+                            }
+                            let refusal = if kind != super::protocol::ResourceHeaderKind::Content {
+                                #[cfg(test)]
+                                shared.hooks.unsupported.fetch_add(1, Ordering::SeqCst);
+                                Some(UnavailableReason::Unsupported)
+                            } else if cut != own.cut || waiting {
+                                Some(UnavailableReason::GovernancePending)
+                            } else {
+                                None
+                            };
+                            if let Some(reason) = refusal {
+                                skipping.add(transfer, total as usize);
+                                unproductive += 1;
+                                outbox.push_back(unavailable(reason, transfer));
+                            }
+                            if replaced > MAX_REPLACED || replaced + unproductive > MAX_UNPRODUCTIVE {
+                                break End::Refused;
+                            }
+                            if refusal.is_none() {
+                                let Ok(assembly) = super::transfer::Transfer::from_header(&frame) else {
+                                    break End::Refused;
+                                };
+                                skipping.forget(transfer);
+                                inbound = Some(Incoming::Content { id: transfer, document, cut, assembly });
                                 inbound_until = Instant::now() + silence;
                                 inbound_left = total as usize;
                             }
@@ -2774,7 +3016,7 @@ async fn hold(
                                 _ => 0,
                             };
                             let mut current = match inbound.take() {
-                                Some(current) if current.id == id => current,
+                                Some(current) if current.id() == id => current,
                                 other => {
                                     inbound = other;
                                     if skipping.pass(id, len) {
@@ -2783,7 +3025,7 @@ async fn hold(
                                     break End::Refused;
                                 }
                             };
-                            match current.assembly.push(frame) {
+                            match current.push(frame) {
                                 Ok(None) => {
                                     inbound_left = inbound_left.saturating_sub(len);
                                     inbound = Some(current);
@@ -2794,17 +3036,31 @@ async fn hold(
                                     // headers that never did starts again.
                                     replaced = 0;
                                     unproductive = 0;
-                                    judged = Some(judging(
-                                        &state,
-                                        &local,
-                                        &shared,
-                                        &read,
-                                        &authority,
-                                        current,
-                                        payload,
-                                        parties(&own),
-                                        workspace,
-                                    ));
+                                    judged = Some(match current {
+                                        Incoming::Governance(current) => judging(
+                                            &state,
+                                            &local,
+                                            &shared,
+                                            &read,
+                                            &authority,
+                                            current,
+                                            payload,
+                                            parties(&own),
+                                            workspace,
+                                        ),
+                                        Incoming::Content { id, document, cut, .. } => judging_content(
+                                            &state,
+                                            &shared,
+                                            &content_peer,
+                                            &content_authority,
+                                            &control,
+                                            id,
+                                            document,
+                                            cut,
+                                            own.cut,
+                                            payload,
+                                        ),
+                                    });
                                 }
                                 // An assembly an honest device never makes.
                                 Err(_) => break End::Refused,
@@ -2815,7 +3071,14 @@ async fn hold(
                             if outbound == Some(transfer) {
                                 outbound = None;
                                 send_after = Instant::now();
-                                if let Some((cut, _)) = &peer_have {
+                                if let Some((document, source)) = outbound_content.take() {
+                                    // The peer holds what it acknowledged.
+                                    let entry = documents.entry(document).or_insert(None);
+                                    let mut held = entry.take().unwrap_or_default();
+                                    held.merge(&source);
+                                    *entry = Some(held);
+                                    content_unconfirmed = Some((document, source));
+                                } else if let Some((cut, _)) = &peer_have {
                                     unconfirmed = Some((*cut, std::mem::take(&mut sent_ids)));
                                 }
                             }
@@ -2830,6 +3093,18 @@ async fn hold(
                                 // back-off has passed.
                                 if reason == UnavailableReason::GovernancePending {
                                     attempted = None;
+                                }
+                                // A document: again after the back-off when
+                                // the peer may take it later; not until the
+                                // next change when it refused it.
+                                if let Some((document, _)) = outbound_content.take()
+                                    && matches!(
+                                        reason,
+                                        UnavailableReason::GovernancePending
+                                            | UnavailableReason::MissingAncestors
+                                    )
+                                {
+                                    dirty.insert(document);
                                 }
                             }
                         }
@@ -2911,6 +3186,9 @@ async fn hold(
                     // not at all.
                     outbound = None;
                     attempted = None;
+                    if let Some((document, _)) = outbound_content.take() {
+                        dirty.insert(document);
+                    }
                     send_delay = grown(send_delay, SEND_BACKOFF);
                     send_after = Instant::now() + send_delay;
                 } else {
@@ -2921,18 +3199,65 @@ async fn hold(
             () = tokio::time::sleep_until(outbound_until), if outbound.is_some() && sending.is_none() => {
                 outbound = None;
                 attempted = None;
+                if let Some((document, _)) = outbound_content.take() {
+                    dirty.insert(document);
+                }
                 send_delay = grown(send_delay, SEND_BACKOFF);
                 send_after = Instant::now() + send_delay;
             }
             // Wakes the loop when the send back-off has passed.
-            () = tokio::time::sleep_until(send_after), if sending.is_none() && outbound.is_none() && peer_have.is_some() && send_after > Instant::now() => {}
+            () = tokio::time::sleep_until(send_after), if sending.is_none() && outbound.is_none() && (peer_have.is_some() || !dirty.is_empty()) && send_after > Instant::now() => {}
+            // This side's Haves, listed: they go out behind the answers.
+            listed = async { listing.as_mut().expect("guarded").await }, if listing.is_some() => {
+                listing = None;
+                have_queue.extend(listed.into_iter().map(|(_, frame)| frame));
+            }
+            // A content transfer prepared: publish it frame by frame through
+            // the egress audiences (local writer, remote reader) per frame.
+            prepared = async { preparing.as_mut().expect("guarded").await }, if preparing.is_some() => {
+                preparing = None;
+                if let (document, Ok(Some(out))) = prepared
+                    && sending.is_none()
+                    && outbound.is_none()
+                    && let Some(state) = state.upgrade()
+                {
+                    outbound = Some(out.transfer);
+                    outbound_content = Some((document, out.source.clone()));
+                    #[cfg(test)]
+                    shared.hooks.content_sent.fetch_add(1, Ordering::SeqCst);
+                    let (authority, sender, control) =
+                        (content_authority.clone(), sender.clone(), control.clone());
+                    sending = Some(Box::pin(async move {
+                        tokio::time::timeout(SEND_WAIT, async {
+                            for frame in &out.frames {
+                                content::publish(&state, &out.prepared, &authority, &sender, &control, frame).await?;
+                            }
+                            Ok(())
+                        })
+                        .await
+                        .map_err(|_| refused())?
+                    }));
+                }
+            }
+            // An accepted change on this device: the documents to look at.
+            changed = async { changes.as_mut().expect("guarded").recv().await }, if changes.is_some() => {
+                match changed {
+                    Ok(document) => {
+                        dirty.insert(document);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        dirty.extend(documents.keys().copied());
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => changes = None,
+                }
+            }
             // A transfer not complete one silence time after its header is
             // dropped and refused; what is left of it is passed over.
             () = tokio::time::sleep_until(inbound_until), if inbound.is_some() => {
                 if let Some(current) = inbound.take() {
-                    skipping.add(current.id, inbound_left);
+                    skipping.add(current.id(), inbound_left);
                     shared.judge_refused(&key);
-                    outbox.push_back(unavailable(UnavailableReason::PayloadRefused, current.id));
+                    outbox.push_back(unavailable(UnavailableReason::PayloadRefused, current.id()));
                 }
             }
             outcome = async { judged.as_mut().expect("guarded").await }, if judged.is_some() => {
@@ -2943,6 +3268,7 @@ async fn hold(
                     Judged::Malformed => break End::Refused,
                     Judged::Committed(transfer, Some((fresh, fresh_own))) => {
                         shared.set_role(&key, serial, fresh.role());
+                        haves_due = true;
                         read = fresh;
                         own = fresh_own;
                         replies_after = None;
@@ -2955,6 +3281,46 @@ async fn hold(
                     Judged::Committed(_, None) if local.is_live() => break End::Fenced,
                     Judged::Committed(transfer, None) => {
                         outbox.push_back(accepted(AcceptedKind::Governance, transfer));
+                    }
+                    Judged::Content(transfer, document, verdict) => {
+                        let held = |documents: &mut BTreeMap<_, Option<loro::VersionVector>>, source: &loro::VersionVector| {
+                            let entry = documents.entry(document).or_insert(None);
+                            let mut held = entry.take().unwrap_or_default();
+                            held.merge(source);
+                            *entry = Some(held);
+                        };
+                        match verdict {
+                            content::Verdict::Malformed => break End::Refused,
+                            content::Verdict::Refused(reason) => {
+                                #[cfg(test)]
+                                shared.hooks.content_refused.fetch_add(1, Ordering::SeqCst);
+                                // This side's own lag is not the peer's fault.
+                                if reason != UnavailableReason::GovernancePending {
+                                    shared.judge_refused(&key);
+                                }
+                                outbox.push_back(unavailable(reason, transfer));
+                            }
+                            content::Verdict::Held(source) => {
+                                shared.judge_accepted(&key);
+                                held(&mut documents, &source);
+                                outbox.push_back(accepted(AcceptedKind::Resource, transfer));
+                            }
+                            content::Verdict::Committed(source, updates) => {
+                                shared.judge_accepted(&key);
+                                // What the peer holds first, so the wake this
+                                // change gives every session sends it back to
+                                // no one who has it.
+                                held(&mut documents, &source);
+                                outbox.push_back(accepted(AcceptedKind::Resource, transfer));
+                                #[cfg(test)]
+                                shared.hooks.content_accepted.fetch_add(1, Ordering::SeqCst);
+                                if let Some(state) = state.upgrade() {
+                                    for update in updates {
+                                        state.broadcast_document(document, update);
+                                    }
+                                }
+                            }
+                        }
                     }
                     Judged::Ended(transfer) => {
                         let _ = publish_control(
@@ -3000,6 +3366,7 @@ async fn hold(
                         shared.set_role(&key, serial, fresh.role());
                         if fresh_own.cut != own.cut {
                             beat_at = Instant::now();
+                            haves_due = true;
                         }
                         replies_after = None;
                         read = fresh;
@@ -3017,6 +3384,8 @@ async fn hold(
     drop(replying);
     drop(sending);
     drop(judged);
+    drop(preparing);
+    let _ = content_peer.fence.invalidate();
     // The peer said the membership is over, or misbehaved: the runtime waits
     // the longest back-off before dialing it again; a misbehaving one is
     // also refused a Begin that long.
@@ -3299,6 +3668,12 @@ pub(in crate::daemon) struct Hooks {
     pub(in crate::daemon) notices: std::sync::atomic::AtomicUsize,
     /// Answers published after Ready (each one Store turn).
     pub(in crate::daemon) replies: std::sync::atomic::AtomicUsize,
+    /// Content transfers sent, accepted (committed), refused; kind 2
+    /// headers answered unsupported.
+    pub(in crate::daemon) content_sent: std::sync::atomic::AtomicUsize,
+    pub(in crate::daemon) content_accepted: std::sync::atomic::AtomicUsize,
+    pub(in crate::daemon) content_refused: std::sync::atomic::AtomicUsize,
+    pub(in crate::daemon) unsupported: std::sync::atomic::AtomicUsize,
     pub(in crate::daemon) silenced: std::sync::atomic::AtomicUsize,
     /// The last known-endpoint set supplied to the channel.
     pub(in crate::daemon) known: Mutex<Option<Vec<koru_device::ReplicationEndpointId>>>,

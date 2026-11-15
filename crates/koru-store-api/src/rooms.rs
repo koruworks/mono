@@ -318,6 +318,42 @@ impl Rooms {
         reached
     }
 
+    /// Retire every subscription whose read permit belongs to `workspace`,
+    /// telling each connection, with `hint(room)`, to join again. The join
+    /// then authorizes it at the current membership. Returns how many were
+    /// retired.
+    pub fn retire_workspace(
+        &self,
+        workspace: WorkspaceId,
+        hint: impl Fn(&Room) -> Option<Frame>,
+    ) -> usize {
+        let Ok(mut inner) = self.inner.lock() else {
+            return 0;
+        };
+        let mut retired = 0;
+        for (room, members) in inner.members.iter_mut() {
+            members.retain(|_, subscriber| {
+                let ours = subscriber
+                    .subscription
+                    .permit
+                    .as_ref()
+                    .is_some_and(|permit| permit.workspace() == workspace);
+                if !ours {
+                    return true;
+                }
+                if subscriber.subscription.retire() {
+                    retired += 1;
+                    if let Some(frame) = hint(room) {
+                        let _ = subscriber.sender.send(QueuedFrame::control(frame));
+                    }
+                }
+                false
+            });
+        }
+        inner.members.retain(|_, members| !members.is_empty());
+        retired
+    }
+
     /// How many connections are in a room. For the debug routes.
     pub fn subscribers(&self, room: &Room) -> usize {
         self.inner

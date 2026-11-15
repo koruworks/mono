@@ -129,6 +129,7 @@ fn resource_requests_preserve_semantic_clocks_and_snapshot_is_explicit() {
         matches!(Frame::decode(&bytes).unwrap(),Frame::ResourceHave {version:Some(decoded),..} if decoded==clock)
     );
     let header = roundtrip(Frame::ResourceHeader {
+        kind: ResourceHeaderKind::Content,
         transfer: transfer(),
         cut: cut(),
         document,

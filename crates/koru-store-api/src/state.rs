@@ -379,6 +379,11 @@ pub struct AppState {
     /// registering after a commit cannot leave a reader waiting for some later
     /// workspace. Readers reconcile by listing the catalog again.
     catalog_changes: tokio::sync::watch::Sender<u64>,
+    /// Documents whose accepted content just changed (a local client's
+    /// commit, a typed worker command, or an edit a collaborator's device
+    /// sent), for the live collaborator sessions to send on. Carries only
+    /// the id; a slow receiver lags and looks again at everything.
+    document_changes: tokio::sync::broadcast::Sender<koru_store_core::ids::DocumentId>,
     /// Where a committed catalog fact goes. Empty in embedded API tests and in
     /// a build whose events journal would not open, and empty is a real state:
     /// the store serves every route, and the menus of every window refresh on
@@ -454,6 +459,7 @@ impl AppState {
             record_signer: std::sync::OnceLock::new(),
             replication_notifier: std::sync::OnceLock::new(),
             catalog_changes: tokio::sync::watch::channel(0).0,
+            document_changes: tokio::sync::broadcast::channel(256).0,
             catalog_events: std::sync::OnceLock::new(),
         }
     }
@@ -756,6 +762,43 @@ impl AppState {
             .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
 
+    /// A document's accepted content changed: wake the live collaborator
+    /// sessions, which send what each peer lacks. Call after the Store lock
+    /// has been released and the change is durable.
+    pub fn notify_document_change(&self, document: koru_store_core::ids::DocumentId) {
+        let _ = self.document_changes.send(document);
+    }
+
+    /// The live collaborator sessions' wake for [`Self::notify_document_change`].
+    pub fn subscribe_document_changes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<koru_store_core::ids::DocumentId> {
+        self.document_changes.subscribe()
+    }
+
+    /// The membership record of `workspace` moved, by a local or a foreign
+    /// change: every Room subscription of that workspace is re-authorized at
+    /// the new position. Each is retired and told to join again, so the
+    /// join authorizes it afresh: a removed person's open document stops
+    /// receiving, a demoted person's writes are refused, even when nothing
+    /// is sent to that connection. Holds only the rooms' own lock; no Store
+    /// turn per subscription. Answers how many subscriptions were retired.
+    pub fn reauthorize_workspace_rooms(
+        &self,
+        workspace: koru_store_core::ids::WorkspaceId,
+    ) -> usize {
+        use loro_protocol::protocol::{CrdtType, ProtocolMessage, RoomErrorCode};
+        self.rooms.retire_workspace(workspace, |room| {
+            loro_protocol::encoding::encode(&ProtocolMessage::RoomError {
+                crdt: CrdtType::Loro,
+                room_id: room.to_id(),
+                code: RoomErrorCode::RejoinSuggested,
+                message: "workspace membership changed; join again".into(),
+            })
+            .ok()
+        })
+    }
+
     /// Subscribe to the process-local generation used by the API watch route.
     ///
     /// Public for daemon-owned mutation adapters such as replication tests;
@@ -884,6 +927,9 @@ impl AppState {
         if let Ok(frame) = encoding::encode(&message) {
             self.rooms
                 .broadcast(&room, crate::rooms::ConnectionId(u64::MAX), frame);
+        }
+        if let crate::rooms::Room::Document(document) = room {
+            self.notify_document_change(document);
         }
     }
 }

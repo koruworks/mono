@@ -37,6 +37,16 @@ pub enum AcceptedKind {
     Terminal,
 }
 
+/// What a `ResourceHeader` announces. Kind 2, the managed Manifest and
+/// new-resource bundle, is decoded so a session can answer it unsupported
+/// before assembling anything; it is never encoded until its payload and
+/// transaction are reviewed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResourceHeaderKind {
+    Content,
+    ManagedManifest,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnavailableReason {
     Unsupported,
@@ -86,6 +96,7 @@ pub enum Frame {
         version: Option<loro::VersionVector>,
     },
     ResourceHeader {
+        kind: ResourceHeaderKind,
         transfer: TransferId,
         cut: GovernanceCut,
         document: DocumentId,
@@ -295,10 +306,13 @@ impl Frame {
                 Self::ResourceHave { document, version }
             }
             9 => {
-                if read.byte()? != 1 {
-                    return Err(invalid());
-                }
+                let kind = match read.byte()? {
+                    1 => ResourceHeaderKind::Content,
+                    2 => ResourceHeaderKind::ManagedManifest,
+                    _ => return Err(invalid()),
+                };
                 Self::ResourceHeader {
+                    kind,
                     transfer: read.transfer()?,
                     cut: read.cut()?,
                     document: DocumentId::from_uuid(uuid::Uuid::from_bytes(read.array()?)),
@@ -471,12 +485,17 @@ impl Frame {
                 }
             }
             Self::ResourceHeader {
+                kind,
                 transfer,
                 cut,
                 document,
                 total,
                 frames,
             } => {
+                // Managed manifest kind 2 is unsupported: never sent.
+                if *kind != ResourceHeaderKind::Content {
+                    return Err(invalid());
+                }
                 target(*document)?;
                 if *total == 0
                     || *total as usize > MAX_BATCH_BYTES
@@ -485,7 +504,7 @@ impl Frame {
                 {
                     return Err(oversized());
                 }
-                out.extend_from_slice(&[9, 1]); // Managed manifest kind2 is unsupported.
+                out.extend_from_slice(&[9, 1]);
                 out.extend_from_slice(&transfer.bytes());
                 out.extend_from_slice(&cut.bytes());
                 out.extend_from_slice(document.as_uuid().as_bytes());

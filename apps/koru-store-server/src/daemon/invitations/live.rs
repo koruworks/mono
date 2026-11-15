@@ -6,6 +6,7 @@
 //! the internal-build host gate and enforce both current source and reader
 //! authority.
 
+mod content;
 mod exchange;
 pub(in crate::daemon) mod protocol;
 pub(in crate::daemon) mod session;
