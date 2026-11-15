@@ -1912,9 +1912,15 @@ impl Workspace {
         };
         let removed = manifest.remove_document(explore::store_document(root))?;
         for id in removed {
-            self.pages
-                .pending_purges
-                .remove(&explore::koru_document(id));
+            let id = explore::koru_document(id);
+            self.pages.pending_purges.remove(&id);
+            // The document is gone from the Store: its open session has
+            // nothing left to send, and a rejoin would be refused as not
+            // found and stop it with its last batch counted as owed for ever.
+            // Hold it until its tab closes.
+            if let Some(session) = self.doc_sessions.get_mut(&id) {
+                session.set_read_only();
+            }
         }
         self.publish_manifest();
         self.entries_changed = true;
