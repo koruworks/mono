@@ -501,6 +501,168 @@ fn received(bytes: &[u8], limits: &Limits) -> std::result::Result<Admitted, Refu
     })
 }
 
+/// Updates another device sent for a document this Store holds, made safe:
+/// the trusted document with them merged, and the bytes Loro itself computed
+/// for what they added (the only bytes to commit or hand to Rooms).
+pub(crate) struct AdmittedUpdates {
+    pub doc: LoroDoc,
+    pub updates: Vec<u8>,
+}
+
+/// Bytes another device sent as edits to a document this Store trusts
+/// (`trusted`, a fork the caller owns and gets back merged). The third entry
+/// point, for a collaborator's live edits:
+///
+/// - each frame's header is read on this gate's thread, before any import:
+///   an updates blob is imported into a scratch fork of the trusted
+///   document; a full snapshot first passes [`admit_received`]'s whole
+///   rebuild and only its changes are taken; any other kind refuses;
+/// - the scratch document is bounded (peers, changes, operations: the Join's
+///   [`LIMITS`], on the whole document) and checked for what an import
+///   trusts (normal frontiers, every clock entry backed by its change);
+/// - REBUILT: Loro exports what the scratch document holds beyond the
+///   trusted clock, and only that export is imported into the trusted fork,
+///   whose clock and heads must then equal the scratch document's;
+/// - every container the new changes touched is bounded where the Join
+///   bounds a whole document (its path from a root, value nesting, decoded
+///   size, tree depth), so the cost follows the change, not the document.
+///
+/// The peer's raw bytes never reach the trusted document, the Store or a
+/// Room. Like the other entry points this runs under `catch_unwind` on a
+/// thread with a known stack, leaking documents rather than dropping them
+/// while unwinding. It narrows Q51; it does not close it: an abort or a stack
+/// overflow inside Loro still ends the process.
+pub(crate) fn admit_received_updates(
+    trusted: LoroDoc,
+    frames: Vec<Vec<u8>>,
+) -> Result<AdmittedUpdates> {
+    on_gate_thread(move || received_updates(trusted, &frames, &LIMITS)).map_err(sender_refusal)
+}
+
+fn received_updates(
+    trusted: LoroDoc,
+    frames: &[Vec<u8>],
+    limits: &Limits,
+) -> std::result::Result<AdmittedUpdates, Refusal> {
+    let trusted = Guarded(Some(trusted));
+    let known = trusted.doc().oplog_vv();
+    let scratch = Guarded(Some(trusted.doc().fork()));
+    for frame in frames {
+        let meta = LoroDoc::decode_import_blob_meta(frame, true).map_err(corrupt)?;
+        if meta.change_num as usize > limits.changes {
+            return Err(refuse(TOO_MANY_CHANGES));
+        }
+        match meta.mode {
+            loro::EncodedBlobMode::Updates => {
+                let status = scratch.doc().import(frame).map_err(corrupt)?;
+                if status.pending.is_some() || scratch.doc().is_shallow() {
+                    return Err(Refusal(Error::bare(Code::VersionUnavailable)));
+                }
+            }
+            loro::EncodedBlobMode::Snapshot => {
+                // The Join's whole gate, then only the changes it rebuilt.
+                let admitted = received(frame, limits)?;
+                let ours = admitted.doc.oplog_vv().intersection(&known);
+                let changes = admitted
+                    .doc
+                    .export(ExportMode::updates(&ours))
+                    .map_err(corrupt)?;
+                drop(admitted);
+                let status = scratch.doc().import(&changes).map_err(corrupt)?;
+                if status.pending.is_some() || scratch.doc().is_shallow() {
+                    return Err(Refusal(Error::bare(Code::VersionUnavailable)));
+                }
+            }
+            _ => return Err(refuse(NON_NORMAL)),
+        }
+    }
+    bounds(scratch.doc(), limits)?;
+    structural(scratch.doc())?;
+    let updates = scratch
+        .doc()
+        .export(ExportMode::updates(&known))
+        .map_err(corrupt)?;
+    let status = trusted.doc().import(&updates).map_err(corrupt)?;
+    if status.pending.is_some()
+        || trusted.doc().is_shallow()
+        || !normal_frontier(&trusted.doc().oplog_frontiers())
+        || !same_entries(&trusted.doc().oplog_vv(), &scratch.doc().oplog_vv())
+        || trusted.doc().oplog_frontiers().encode() != scratch.doc().oplog_frontiers().encode()
+    {
+        return Err(refuse(NON_NORMAL));
+    }
+    drop(scratch);
+    if let Err(refusal) = changed_bounded(trusted.doc(), &known, limits) {
+        return Err(refusal.leaking(trusted));
+    }
+    Ok(AdmittedUpdates {
+        doc: trusted.take(),
+        updates,
+    })
+}
+
+/// Every container the changes after `known` touched, bounded as the Join
+/// bounds a whole document: its depth from a root, value nesting and decoded
+/// size, and a tree's depth. Nothing here reads a container the new changes
+/// did not touch.
+fn changed_bounded(
+    doc: &LoroDoc,
+    known: &VersionVector,
+    limits: &Limits,
+) -> std::result::Result<(), Refusal> {
+    use loro::ContainerType;
+    let mut containers = HashSet::new();
+    for (peer, end) in doc.oplog_vv().iter() {
+        let start = known.get(peer).copied().unwrap_or(0);
+        if *end > start {
+            let len = usize::try_from(*end - start).map_err(corrupt)?;
+            containers.extend(doc.get_changed_containers_in(ID::new(*peer, start), len));
+        }
+    }
+    for id in containers {
+        if let Some(path) = doc.get_path_to_container(&id)
+            && path.len() > limits.nesting
+        {
+            return Err(refuse(TOO_DEEP));
+        }
+        let value = match id.container_type() {
+            ContainerType::Map => doc.get_map(id.clone()).get_value(),
+            ContainerType::List => doc.get_list(id.clone()).get_value(),
+            ContainerType::MovableList => doc.get_movable_list(id.clone()).get_value(),
+            ContainerType::Text => doc.get_text(id.clone()).get_richtext_value(),
+            ContainerType::Tree => {
+                tree_depth(&doc.get_tree(id.clone()), limits)?;
+                continue;
+            }
+            _ => return Err(refuse(STATE_DISAGREES)),
+        };
+        let mut decoded = 0u64;
+        let mut stack = vec![(&value, 1usize)];
+        while let Some((value, depth)) = stack.pop() {
+            if depth > limits.nesting {
+                return Err(refuse(TOO_DEEP));
+            }
+            decoded = decoded.saturating_add(16);
+            match value {
+                LoroValue::String(text) => decoded = decoded.saturating_add(text.len() as u64),
+                LoroValue::Binary(bytes) => decoded = decoded.saturating_add(bytes.len() as u64),
+                LoroValue::List(items) => stack.extend(items.iter().map(|item| (item, depth + 1))),
+                LoroValue::Map(entries) => {
+                    for (key, item) in entries.iter() {
+                        decoded = decoded.saturating_add(key.len() as u64);
+                        stack.push((item, depth + 1));
+                    }
+                }
+                _ => {}
+            }
+            if decoded > limits.decoded {
+                return Err(refuse(TOO_LARGE));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) mod crafted;
 #[cfg(test)]

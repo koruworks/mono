@@ -117,27 +117,27 @@ impl PreparedCollaboratorImport {
         if staged.is_shallow() || staged.oplog_vv() != self.scope.check.content_version {
             return Err(Error::bare(Code::CrdtRejected));
         }
-        let mut frames = Vec::new();
-        for frame in self.request.frames {
-            let metadata = loro::LoroDoc::decode_import_blob_meta(&frame, true)
-                .map_err(|_| Error::bare(Code::CrdtRejected))?;
-            if !self.source_version.includes_vv(&metadata.partial_end_vv) {
-                return Err(Error::bare(Code::CrdtRejected));
-            }
-            let before = staged.oplog_vv();
-            let status = staged
-                .import(&frame)
-                .map_err(|_| Error::bare(Code::CrdtRejected))?;
-            if status.pending.is_some() || staged.is_shallow() {
-                return Err(Error::bare(Code::CrdtRejected));
-            }
-            if staged.oplog_vv() != before {
-                frames.push(frame);
-            }
-        }
-        if !staged.oplog_vv().includes_vv(&self.source_version) {
+        let known = staged.oplog_vv();
+        // The peer's bytes go through the gate on its own thread; what comes
+        // back is the trusted fork with them merged and the bytes Loro
+        // computed for what they added. Those, never the raw frames, are
+        // committed and handed on.
+        let admitted = crate::bootstrap::admit_received_updates(staged, self.request.frames)?;
+        let staged = admitted.doc;
+        // Nothing past the declared source position, and all of it present.
+        let added = staged.oplog_vv();
+        if added.iter().any(|(peer, end)| {
+            *end > known.get(peer).copied().unwrap_or(0)
+                && self.source_version.get(peer).copied().unwrap_or(0) < *end
+        }) || !added.includes_vv(&self.source_version)
+        {
             return Err(Error::bare(Code::CrdtRejected));
         }
+        let frames = if added == known {
+            Vec::new()
+        } else {
+            vec![admitted.updates]
+        };
         let delivery = Delivery {
             content_origin: ContentOrigin::Opaque,
             actor: self.scope.peer.actor.clone(),
