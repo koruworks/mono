@@ -154,8 +154,10 @@ pub(in crate::daemon) async fn handle(
     if lifetime.bind_control(transport.control()).is_err() {
         return None;
     }
-    /// Cancels the session's lifetime when this handler ends, unless a Ready
-    /// Live session was handed to the session owner, which then holds it.
+    /// Cancels the session's lifetime, and so resets the transport, when this
+    /// handler ends, unless the exchange ended cleanly (both sides finished
+    /// and this side read the remote's end: the lifetime is closed without a
+    /// reset) or a Ready Live session was handed to the session owner.
     struct Lifetime(Option<Arc<authority::Lifetime>>);
     impl Drop for Lifetime {
         fn drop(&mut self) {
@@ -230,8 +232,16 @@ pub(in crate::daemon) async fn handle(
             if let Err(error) = &result {
                 eprintln!("Bootstrap provider failed: {:?}", error.code());
             }
-            let _ = result;
-            lifetime.cancel();
+            // The provider finished and read the joiner's end before it
+            // returned Ok; the joiner then reads this side's end, which a
+            // reset could overtake. Anything else resets at once.
+            match result {
+                Ok(()) => {
+                    lifetime.close();
+                    guard.0 = None;
+                }
+                Err(_) => lifetime.cancel(),
+            }
             let held = lifetime.clone();
             let _ = tokio::task::spawn_blocking(move || held.drain()).await;
             return None;
@@ -538,7 +548,17 @@ pub(in crate::daemon) async fn handle(
     if let Ok(Err(error)) = &result {
         eprintln!("Invitation finite channel failed: {:?}", error.code());
     }
-    lifetime.cancel();
+    // A clean end is this side's finish, then the remote's end read to the
+    // last byte (above). The remote's own finish then reads this side's end
+    // of the stream, so the transport must not be reset after it. Every
+    // failure, refusal, timeout or cancellation still resets at once.
+    let clean = matches!(result, Ok(Ok(())));
+    if clean {
+        lifetime.close();
+        guard.0 = None;
+    } else {
+        lifetime.cancel();
+    }
     let workspace =
         authenticated
             .0
@@ -548,15 +568,18 @@ pub(in crate::daemon) async fn handle(
                 _ => None,
             });
     if let Some(session) = authenticated.0.take() {
-        session.cancel();
-        let _ = tokio::task::spawn_blocking(move || session.revoke()).await;
+        if clean {
+            let _ = tokio::task::spawn_blocking(move || session.close()).await;
+        } else {
+            session.cancel();
+            let _ = tokio::task::spawn_blocking(move || session.revoke()).await;
+        }
     } else {
         let drained = lifetime.clone();
         let _ = tokio::task::spawn_blocking(move || drained.drain()).await;
     }
-    match result {
-        Ok(Ok(())) => transport.finish(),
-        _ => transport.cancel(),
+    if !clean {
+        transport.cancel();
     }
     workspace
 }
