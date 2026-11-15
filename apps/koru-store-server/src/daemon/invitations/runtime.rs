@@ -307,10 +307,12 @@ pub(super) async fn serve(
                     if let Some(listed) = scan.listed.take() { shared_workspaces = listed; }
                     if live.apply(&scan) {
                         // A dial to a pair that is no longer a membership
-                        // here ends now, not at its deadline.
+                        // here ends now, not at its deadline; its back-off
+                        // goes with it.
                         for dial in dial_live.values() {
                             if scan.ends(&dial.key) { dial.end(); }
                         }
+                        backoff.retain(|key, _| live.names(key));
                     }
                     if join::require_internal_foreign_governance().is_ok() {
                         let known = live.known();
@@ -377,7 +379,14 @@ pub(super) async fn serve(
                                     spawn_dial(state, &local, &live, work, attempt + 1, dial, &mut dials, &mut dial_live, &mut dialing);
                                 } else { dialing.remove(&key); live.dialed(false); }
                             }
-                            Err(_) => { dialing.remove(&key); live.dialed(false); failed(&mut backoff, key); }
+                            Err(_) => {
+                                dialing.remove(&key); live.dialed(false);
+                                // A dial this side ended (a lost registration,
+                                // a removed member) earns no back-off.
+                                if !dial.as_ref().is_some_and(|dial| *dial.cancel.borrow()) {
+                                    failed(&live, &mut backoff, key);
+                                }
+                            }
                         }
                     }
                     Some(Err(error)) => { if let Some(dial) = dial_live.remove(&error.id()) { dial.end(); dialing.remove(&dial.key); live.dialed(false); } }
@@ -386,12 +395,20 @@ pub(super) async fn serve(
             }
             session = ready.recv() => { if let Some(session) = session { live.install(session, &state, &mut held, &mut promotions); } }
             ended = held.join_next(), if !held.is_empty() => {
-                if let Some(Ok((key, serial))) = ended {
+                if let Some(Ok((key, serial, told))) = ended {
                     live.ended(key, serial);
-                    // A lost session is dialed again after the first back-off,
-                    // not at once: a peer that keeps dropping it cannot make
-                    // this side spin.
-                    backoff.entry(key).or_insert((1, tokio::time::Instant::now() + std::time::Duration::from_secs(LIVE_BACKOFF_S[0])));
+                    let now = tokio::time::Instant::now();
+                    if told {
+                        // The peer said the membership is over: the longest
+                        // back-off, then the roster decides.
+                        let last = LIVE_BACKOFF_S.len() - 1;
+                        backoff.insert(key, (last + 1, now + backoff_wait(&live, last)));
+                    } else {
+                        // A lost session is dialed again after the first
+                        // back-off, not at once: a peer that keeps dropping it
+                        // cannot make this side spin.
+                        backoff.entry(key).or_insert((1, now + backoff_wait(&live, 0)));
+                    }
                 }
             }
             promoted = promotions.join_next(), if !promotions.is_empty() => {
@@ -490,18 +507,30 @@ fn spawn_dial(
     );
 }
 
+/// The `n`-th back-off: the n-th entry, then the last.
+fn backoff_wait(live: &live::session::Shared, n: usize) -> std::time::Duration {
+    let wait = std::time::Duration::from_secs(LIVE_BACKOFF_S[n.min(LIVE_BACKOFF_S.len() - 1)]);
+    #[cfg(test)]
+    if let Some(longest) = *live.hooks.longest_backoff.lock().unwrap() {
+        return wait.min(longest);
+    }
+    #[cfg(not(test))]
+    let _ = live;
+    wait
+}
+
 /// A dial ended without a session: the pair waits its next back-off.
 fn failed(
+    live: &live::session::Shared,
     backoff: &mut std::collections::HashMap<live::session::Key, (usize, tokio::time::Instant)>,
     key: live::session::Key,
 ) {
     let failures = backoff.get(&key).map_or(0, |(failures, _)| *failures);
-    let wait = LIVE_BACKOFF_S[failures.min(LIVE_BACKOFF_S.len() - 1)];
     backoff.insert(
         key,
         (
             failures + 1,
-            tokio::time::Instant::now() + std::time::Duration::from_secs(wait),
+            tokio::time::Instant::now() + backoff_wait(live, failures),
         ),
     );
 }

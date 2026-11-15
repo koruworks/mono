@@ -33,10 +33,13 @@
 //! **Who is a member** comes from a [`Roster`] per shared workspace, captured
 //! again whenever the stored governance position moves (the runtime's scan).
 //! A Begin that the roster does not name exactly is refused with no Store
-//! turn, projection or signature; at most [`HANDSHAKES`] handshakes run at
-//! once (and [`HANDSHAKES_PER_ENDPOINT`] per endpoint and direction), so live
+//! turn, projection or signature. At most [`INCOMING_HANDSHAKES`] incoming
+//! handshakes run at once, and [`HANDSHAKES_PER_ENDPOINT`] per endpoint and
+//! direction; the opener's Proof is due [`PROOF_WAIT`] after the Challenge.
+//! Signing is bounded apart from all of that: at most [`SIGNING`] live
+//! signatures are in flight, held only around the signer call, so live
 //! sessions cannot take the signer from the Owner's own share, invitation or
-//! Join.
+//! Join, and a peer that is slow or silent holds no signer place.
 //!
 //! **After Ready** ([`hold`]) a side sends its cached `GovernanceHave` once it
 //! has sent nothing for [`IDLE`], and ends the session when no complete, valid
@@ -46,8 +49,9 @@
 //! stale: the session captures again at the new cut and rechecks the peer on
 //! the same session, with no second handshake. A peer that is no longer the
 //! member this session proved is sent the final notice on this session and
-//! the session ends; one that receives it does not dial that membership
-//! again.
+//! the session ends; one that receives it waits the longest back-off before
+//! dialing that member again, and then dials only if its own roster still
+//! names it.
 //!
 //! **Internal builds only** (Q46, Q49): every entry point here refuses in a
 //! published build through `require_internal_foreign_governance`, which reads
@@ -100,14 +104,41 @@ pub(in crate::daemon) const IDLE: Duration = Duration::from_secs(20);
 /// side notices before the channel does.
 pub(in crate::daemon) const SILENCE: Duration = Duration::from_secs(60);
 
-/// Live handshakes in progress at once, both directions together. Each costs
-/// one device signature, and the signer refuses a fifth request in flight:
-/// two leave at least two for the Owner's own share, invitation or Join.
-pub(in crate::daemon) const HANDSHAKES: usize = 2;
+/// Live signatures in flight at once, both directions together. The signer
+/// refuses a fifth request in flight: two leave at least two for the Owner's
+/// own share, invitation or Join. A place is held only around the signer
+/// call, never across an open or a wait for the peer.
+pub(in crate::daemon) const SIGNING: usize = 2;
+
+/// How long a handshake waits for a signing place before it gives up.
+pub(in crate::daemon) const SIGNER_WAIT: Duration = Duration::from_secs(3);
+
+/// Incoming live handshakes in progress at once, from Begin to Ready or
+/// refusal. Half the invitation listener's eight handlers, so live Begins
+/// leave room for invitations, previews, claims and Joins. Outgoing ones are
+/// bounded by the runtime's dials in flight (eight).
+pub(in crate::daemon) const INCOMING_HANDSHAKES: usize = 4;
 
 /// Live handshakes in progress at once with one remote endpoint, per
 /// direction: a simultaneous open still has one each way.
 pub(in crate::daemon) const HANDSHAKES_PER_ENDPOINT: usize = 1;
+
+/// How long the answerer waits for the opener's Proof once the Challenge is
+/// published. An honest opener, however slow its signer, answers within its
+/// own wait for a signing place ([`SIGNER_WAIT`], 3 s) plus the signer's own
+/// deadline (10 s, the bridge's), plus two short Store turns and the
+/// transport: 15 s covers that with 2 s to spare and stays inside the
+/// handshake's 25 s deadline.
+pub(in crate::daemon) const PROOF_WAIT: Duration = Duration::from_secs(15);
+
+/// How long a roster is kept after reading its workspace started failing for
+/// a reason that may pass (a storage error, a cut moving under the capture),
+/// before its sessions end.
+pub(in crate::daemon) const ROSTER_GRACE: Duration = Duration::from_secs(30);
+
+/// How long whether a workspace is shared is trusted from its last look at
+/// its file, when the Store does not hold it open.
+const SHARED_FLAG_AGE: Duration = Duration::from_secs(600);
 
 /// How long a fresh session the peer opened waits beside the one this side
 /// opened before it replaces it (see [`Shared::install`]).
@@ -154,6 +185,23 @@ fn signing(error: koru_store_api::signer::SigningError) -> Error {
 
 fn signature(bytes: Vec<u8>) -> Result<[u8; 64]> {
     bytes.try_into().map_err(|_| refused())
+}
+
+/// One live signature: wait (bounded) for a signing place, hold it only
+/// around the signer call.
+async fn sign(state: &AppState, shared: &Shared, context: &Context) -> Result<[u8; 64]> {
+    let place = tokio::time::timeout(SIGNER_WAIT, shared.signing.clone().acquire_owned())
+        .await
+        .map_err(|_| refused())?
+        .map_err(|_| refused())?;
+    #[cfg(test)]
+    shared.hooks.most_signing.fetch_max(
+        SIGNING - shared.signing.available_permits(),
+        Ordering::SeqCst,
+    );
+    let signed = state.sign_member_read_proof(context).await;
+    drop(place);
+    signature(signed.map_err(signing)?)
 }
 
 /// The Actor a pinned reference names. Its device and binding come from the
@@ -351,18 +399,22 @@ async fn current_roster(
     })
     .await
     .map_err(|_| refused())??;
-    if let Some(roster) = current
+    if let Some(roster) = &current
         && fresh
         && roster.version() == version
     {
-        return Ok(roster);
+        return Ok(roster.clone());
     }
     let roster = Arc::new(capture(state, local, shared, workspace).await?);
     shared.apply(&Scan {
         listed: None,
-        changes: vec![(workspace, Some(roster.clone()))],
+        changes: vec![Change {
+            workspace,
+            seen: current,
+            roster: Some(roster.clone()),
+        }],
     });
-    Ok(roster)
+    Ok(shared.roster(workspace).unwrap_or(roster))
 }
 
 /// A handshake or control frame from this side: reserve the slot with
@@ -611,12 +663,7 @@ pub(in crate::daemon) async fn respond(
             scope: Scope::Live,
             nonce: opener_nonce,
         };
-        let proof = signature(
-            state
-                .sign_member_read_proof(&answerer)
-                .await
-                .map_err(signing)?,
-        )?;
+        let proof = sign(&state, shared, &answerer).await?;
         let sender = transport.frame_sender();
         let control = transport.control();
         publish_identity(
@@ -634,7 +681,10 @@ pub(in crate::daemon) async fn respond(
             .encode()?,
         )
         .await?;
-        let Frame::Proof(proof) = receive(&mut transport).await? else {
+        let Frame::Proof(proof) = tokio::time::timeout(PROOF_WAIT, receive(&mut transport))
+            .await
+            .map_err(|_| refused())??
+        else {
             return Err(refused());
         };
         check_proof(&opener, &reference, &proof)?;
@@ -796,14 +846,7 @@ pub(in crate::daemon) async fn initiate(
         let read = prepare_read(&state, &own.identity, &peer, member.generation, &authority)
             .await
             .map_err(refused)?;
-        let proof = signature(
-            state
-                .sign_member_read_proof(&ours)
-                .await
-                .map_err(signing)
-                .map_err(refused)?,
-        )
-        .map_err(refused)?;
+        let proof = sign(&state, shared, &ours).await.map_err(refused)?;
         publish_read(
             &state,
             &read,
@@ -919,6 +962,7 @@ pub(in crate::daemon) enum Direction {
 
 #[derive(Default)]
 struct Handshakes {
+    /// Incoming handshakes in progress.
     total: usize,
     incoming: HashMap<[u8; 32], usize>,
     outgoing: HashMap<[u8; 32], usize>,
@@ -936,7 +980,9 @@ impl Drop for Place {
         let Ok(mut handshakes) = self.shared.handshakes.lock() else {
             return;
         };
-        handshakes.total = handshakes.total.saturating_sub(1);
+        if self.direction == Direction::Incoming {
+            handshakes.total = handshakes.total.saturating_sub(1);
+        }
         let per = match self.direction {
             Direction::Incoming => &mut handshakes.incoming,
             Direction::Outgoing => &mut handshakes.outgoing,
@@ -1002,16 +1048,26 @@ pub(in crate::daemon) struct Want {
 #[derive(Default)]
 pub(in crate::daemon) struct Scan {
     pub(in crate::daemon) listed: Option<Vec<WorkspaceId>>,
-    changes: Vec<(WorkspaceId, Option<Arc<Roster>>)>,
+    changes: Vec<Change>,
+}
+
+/// One roster change: the workspace, the roster the change was decided
+/// against, and the new one (`None`: no longer shared here, or this side no
+/// longer a current member).
+struct Change {
+    workspace: WorkspaceId,
+    seen: Option<Arc<Roster>>,
+    roster: Option<Arc<Roster>>,
 }
 
 impl Scan {
     /// Whether this scan ends `key` as a membership here: its workspace is
     /// gone, or its new roster no longer names the peer.
     pub(in crate::daemon) fn ends(&self, key: &Key) -> bool {
-        self.changes.iter().any(|(workspace, roster)| {
-            *workspace == key.0
-                && roster
+        self.changes.iter().any(|change| {
+            change.workspace == key.0
+                && change
+                    .roster
                     .as_ref()
                     .is_none_or(|roster| !roster.members.contains_key(&key.1))
         })
@@ -1019,15 +1075,18 @@ impl Scan {
 }
 
 /// The session owner's state: at most one session in use per pair, the
-/// rosters, the handshake places, and the memberships told they are over.
+/// rosters, the handshake and signing places.
 pub(in crate::daemon) struct Shared {
     sessions: Mutex<BTreeMap<Key, Entry>>,
     rosters: Mutex<HashMap<WorkspaceId, Arc<Roster>>>,
     handshakes: Mutex<Handshakes>,
-    /// Pairs this side was told are over, with this side's own generation
-    /// then: not dialed again while that generation is this side's. In
-    /// memory only: a restart forgets them, and the other side refuses.
-    finals: Mutex<Vec<(Key, Generation)>>,
+    signing: Arc<tokio::sync::Semaphore>,
+    /// Workspaces whose roster could not be read again for a reason that may
+    /// pass, since when: their roster is kept for [`ROSTER_GRACE`].
+    failing: Mutex<HashMap<WorkspaceId, Instant>>,
+    /// Whether each workspace not held open by the Store is shared, from the
+    /// last look at its file, and when.
+    shared_flags: Mutex<HashMap<WorkspaceId, (bool, Instant)>>,
     serial: AtomicU64,
     idle_ms: AtomicU64,
     silence_ms: AtomicU64,
@@ -1047,7 +1106,9 @@ impl Default for Shared {
             sessions: Mutex::default(),
             rosters: Mutex::default(),
             handshakes: Mutex::default(),
-            finals: Mutex::default(),
+            signing: Arc::new(tokio::sync::Semaphore::new(SIGNING)),
+            failing: Mutex::default(),
+            shared_flags: Mutex::default(),
             serial: AtomicU64::new(0),
             idle_ms: AtomicU64::new(IDLE.as_millis() as u64),
             silence_ms: AtomicU64::new(SILENCE.as_millis() as u64),
@@ -1080,6 +1141,26 @@ impl Owner {
                 | tokio::sync::mpsc::error::TrySendError::Closed(ready) => ready.close(),
             }
         }
+    }
+}
+
+/// Whether a roster change decided against what was then current takes
+/// effect over what is current now (`same`: the same roster). A capture
+/// replaces the roster it was decided against, or a roster no newer than
+/// itself; it never replaces a newer one, and never brings back a roster
+/// removed meanwhile. A removal removes only the roster it was decided
+/// against. Governance positions only grow, so a later capture is never
+/// older than an earlier one.
+fn takes(
+    same: bool,
+    current: Option<&loro::VersionVector>,
+    new: Option<&loro::VersionVector>,
+) -> bool {
+    match (new, current) {
+        (Some(_), _) if same => true,
+        (Some(new), Some(current)) => current.partial_cmp(new) != Some(std::cmp::Ordering::Greater),
+        (Some(_), None) => false,
+        (None, current) => same && current.is_some(),
     }
 }
 
@@ -1119,7 +1200,8 @@ impl Shared {
         direction: Direction,
     ) -> Option<Place> {
         let mut handshakes = self.handshakes.lock().ok()?;
-        if handshakes.total >= HANDSHAKES {
+        let incoming = direction == Direction::Incoming;
+        if incoming && handshakes.total >= INCOMING_HANDSHAKES {
             return None;
         }
         let per = match direction {
@@ -1131,7 +1213,9 @@ impl Shared {
             return None;
         }
         *count += 1;
-        handshakes.total += 1;
+        if incoming {
+            handshakes.total += 1;
+        }
         #[cfg(test)]
         self.hooks
             .most_handshakes
@@ -1189,15 +1273,24 @@ impl Shared {
         self: &Arc<Self>,
         ready: Ready,
         state: &Weak<AppState>,
-        held: &mut tokio::task::JoinSet<(Key, u64)>,
+        held: &mut tokio::task::JoinSet<(Key, u64, bool)>,
         promotions: &mut tokio::task::JoinSet<(Key, u64)>,
     ) {
         let key = ready.key();
-        let roster = self.roster(key.0);
         let Ok(mut sessions) = self.sessions.lock() else {
             ready.close();
             return;
         };
+        let roster = self.roster(key.0);
+        if !roster
+            .as_ref()
+            .is_some_and(|roster| roster.members.contains_key(&key.1))
+        {
+            // Removed while the handshake ran: nothing would recheck it.
+            drop(sessions);
+            ready.close();
+            return;
+        }
         let serial = self.serial.fetch_add(1, Ordering::Relaxed);
         let (stop, stopped) = tokio::sync::oneshot::channel();
         // A session whose cut is older than the newest roster rechecks at once.
@@ -1353,21 +1446,39 @@ impl Shared {
         if scan.changes.is_empty() {
             return false;
         }
+        // What actually changed: a capture never replaces a newer roster,
+        // and a removal only removes the roster it was decided against.
+        let mut taken = Vec::new();
         if let Ok(mut rosters) = self.rosters.lock() {
-            for (workspace, roster) in &scan.changes {
-                match roster {
+            for change in &scan.changes {
+                let current = rosters.get(&change.workspace).cloned();
+                let same = match (current.as_ref(), &change.seen) {
+                    (None, None) => true,
+                    (Some(current), Some(seen)) => Arc::ptr_eq(current, seen),
+                    _ => false,
+                };
+                let new = change.roster.as_ref().map(|roster| roster.version());
+                let now = current.as_ref().map(|current| current.version());
+                if !takes(same, now.as_ref(), new.as_ref()) {
+                    continue;
+                }
+                match &change.roster {
                     Some(roster) => {
-                        rosters.insert(*workspace, roster.clone());
+                        rosters.insert(change.workspace, roster.clone());
                     }
                     None => {
-                        rosters.remove(workspace);
+                        rosters.remove(&change.workspace);
                     }
                 }
+                taken.push((change.workspace, change.roster.clone()));
             }
+        }
+        if taken.is_empty() {
+            return false;
         }
         let mut ending = Vec::new();
         if let Ok(mut sessions) = self.sessions.lock() {
-            for (workspace, roster) in &scan.changes {
+            for (workspace, roster) in &taken {
                 match roster {
                     None => {
                         let keys: Vec<Key> = sessions
@@ -1427,8 +1538,8 @@ impl Shared {
             .collect()
     }
 
-    /// Every member of every roster with no session, not told this
-    /// membership is over, and not this device itself.
+    /// Every member of every roster with no session, and not this device
+    /// itself. The runtime's back-off decides when.
     pub(in crate::daemon) fn wanted(&self) -> Vec<Want> {
         let rosters: Vec<(WorkspaceId, Arc<Roster>)> = self
             .rosters
@@ -1445,23 +1556,13 @@ impl Shared {
             .lock()
             .map(|sessions| sessions.keys().copied().collect())
             .unwrap_or_default();
-        let finals = self
-            .finals
-            .lock()
-            .map(|finals| finals.clone())
-            .unwrap_or_default();
         let mut wanted = Vec::new();
         for (workspace, roster) in rosters {
             let own = roster.own_endpoint();
             for (profile, member) in &roster.members {
                 let key = (workspace, *profile);
                 let endpoint = member.reference.actor().endpoint;
-                if endpoint == own
-                    || held.contains(&key)
-                    || finals.iter().any(|(told, generation)| {
-                        *told == key && *generation == roster.own.identity.generation
-                    })
-                {
+                if endpoint == own || held.contains(&key) {
                     continue;
                 }
                 wanted.push(Want {
@@ -1485,15 +1586,28 @@ impl Shared {
         CollaboratorAddress::new(koru_device::ReplicationEndpointId::from_bytes(endpoint))
     }
 
-    /// This side was told the pair's membership is over.
-    fn final_for(&self, key: Key, generation: Generation) {
-        if let Ok(mut finals) = self.finals.lock()
-            && !finals
-                .iter()
-                .any(|(told, at)| *told == key && *at == generation)
-        {
-            finals.push((key, generation));
+    /// Reading `workspace`'s roster works again.
+    fn recovered(&self, workspace: WorkspaceId) {
+        if let Ok(mut failing) = self.failing.lock() {
+            failing.remove(&workspace);
         }
+    }
+
+    /// Reading `workspace`'s roster failed for a reason that may pass:
+    /// whether that has gone on for longer than [`ROSTER_GRACE`].
+    fn failing_past_grace(&self, workspace: WorkspaceId) -> bool {
+        let Ok(mut failing) = self.failing.lock() else {
+            return true;
+        };
+        let since = *failing.entry(workspace).or_insert_with(Instant::now);
+        since.elapsed() >= ROSTER_GRACE
+    }
+
+    /// Whether `key` is a membership any roster here names: what the
+    /// runtime keeps back-offs for.
+    pub(in crate::daemon) fn names(&self, key: &Key) -> bool {
+        self.roster(key.0)
+            .is_some_and(|roster| roster.members.contains_key(&key.1))
     }
 
     #[cfg(test)]
@@ -1532,14 +1646,29 @@ impl Shared {
 
     #[cfg(test)]
     pub(in crate::daemon) fn told_final(&self) -> usize {
-        self.finals.lock().unwrap().len()
+        self.hooks.finals.load(Ordering::SeqCst)
     }
 }
 
+/// Whether a failure to read a workspace's roster says this side is no
+/// longer a current member there (or the workspace is gone), rather than
+/// something that may pass, such as a storage error or a cut moving.
+fn definitive(error: &Error) -> bool {
+    matches!(error.code(), Code::Forbidden | Code::WorkspaceNotFound) || error.standing().is_some()
+}
+
 /// Look again at every shared workspace: list them when `list` (else take
-/// `known`), read each one's stored governance position (one Store turn,
-/// no projection unless the position moved since the last local
+/// `known`), read each one's stored governance position (one Store turn per
+/// workspace, no projection unless the position moved since the last local
 /// admission), and capture again where it differs from the roster.
+///
+/// Listing never opens a workspace's file inside a turn that covers another:
+/// one turn lists the catalog and asks the Store about the workspaces it
+/// holds open; a workspace it does not hold open is looked at once, in a
+/// turn of its own, and the answer kept for [`SHARED_FLAG_AGE`].
+///
+/// A roster whose workspace starts failing for a reason that may pass is
+/// kept for [`ROSTER_GRACE`]; one whose failure is definitive goes now.
 pub(in crate::daemon) async fn scan(
     state: Arc<AppState>,
     local: Arc<LocalAuthority>,
@@ -1556,26 +1685,79 @@ pub(in crate::daemon) async fn scan(
         .lock()
         .map(|rosters| rosters.clone())
         .unwrap_or_default();
+    let flags: HashMap<WorkspaceId, (bool, Instant)> = shared
+        .shared_flags
+        .lock()
+        .map(|flags| flags.clone())
+        .unwrap_or_default();
+    let look_shared = shared.clone();
     let looked = tokio::task::spawn_blocking(move || {
+        #[cfg(not(test))]
+        let _ = &look_shared;
+        let turn = |started: std::time::Instant, _what: &'static str| {
+            let _ = started;
+            #[cfg(test)]
+            {
+                let took = started.elapsed();
+                let mut longest = look_shared.hooks.longest_turn.lock().unwrap();
+                if took > *longest {
+                    *longest = took;
+                    *look_shared.hooks.longest_turn_kind.lock().unwrap() = _what;
+                }
+            }
+        };
+        let mut looked_at = Vec::new();
         let workspaces = if list {
-            let store = read_state.store.lock().map_err(|_| refused())?;
-            store
-                .workspaces()?
-                .into_iter()
-                .filter(|workspace| {
-                    store
-                        .has_shared_authority(workspace.id)
-                        .is_ok_and(|shared| shared)
-                })
-                .map(|workspace| workspace.id)
-                .collect::<Vec<_>>()
+            let catalog: Vec<(WorkspaceId, Option<bool>)> = {
+                let store = read_state.store.lock().map_err(|_| refused())?;
+                let started = std::time::Instant::now();
+                let catalog = store
+                    .workspaces()?
+                    .into_iter()
+                    .map(|workspace| (workspace.id, store.shared_if_open(workspace.id)))
+                    .collect();
+                turn(started, "catalog");
+                catalog
+            };
+            let now = Instant::now();
+            let mut shared_ones = Vec::new();
+            for (workspace, open) in catalog {
+                let is_shared = match open {
+                    Some(is_shared) => is_shared,
+                    None => match flags.get(&workspace) {
+                        Some((is_shared, at)) if now.duration_since(*at) < SHARED_FLAG_AGE => {
+                            *is_shared
+                        }
+                        cached => {
+                            let store = read_state.store.lock().map_err(|_| refused())?;
+                            let started = std::time::Instant::now();
+                            let inspected = store.has_shared_authority(workspace);
+                            turn(started, "file");
+                            drop(store);
+                            match inspected {
+                                Ok(is_shared) => is_shared,
+                                // A failed look keeps what was known.
+                                Err(_) => cached
+                                    .map(|(is_shared, _)| *is_shared)
+                                    .unwrap_or_else(|| rostered.contains_key(&workspace)),
+                            }
+                        }
+                    },
+                };
+                looked_at.push((workspace, is_shared));
+                if is_shared {
+                    shared_ones.push(workspace);
+                }
+            }
+            shared_ones
         } else {
             known
         };
         let mut versions = Vec::with_capacity(workspaces.len());
         for workspace in &workspaces {
             let mut store = read_state.store.lock().map_err(|_| refused())?;
-            let version = store.collaborator_version(*workspace).ok();
+            let started = std::time::Instant::now();
+            let version = store.collaborator_version(*workspace);
             // The roster's capture must still publish: its original local
             // read basis refreshed over unrelated catalog writes.
             let fresh = rostered.get(workspace).is_some_and(|roster| {
@@ -1584,48 +1766,77 @@ pub(in crate::daemon) async fn scan(
                     .is_ok()
             });
             drop(store);
+            turn(started, "position");
             versions.push((*workspace, version, fresh));
         }
-        Ok::<_, Error>((workspaces, versions))
+        Ok::<_, Error>((workspaces, versions, looked_at))
     })
     .await;
-    let Ok(Ok((workspaces, versions))) = looked else {
+    let Ok(Ok((workspaces, versions, looked_at))) = looked else {
         return Scan::default();
     };
+    if list && let Ok(mut flags) = shared.shared_flags.lock() {
+        let now = Instant::now();
+        let listed: Vec<WorkspaceId> = looked_at.iter().map(|(workspace, _)| *workspace).collect();
+        flags.retain(|workspace, _| listed.contains(workspace));
+        for (workspace, is_shared) in looked_at {
+            flags
+                .entry(workspace)
+                .and_modify(|flag| {
+                    if flag.0 != is_shared {
+                        *flag = (is_shared, now);
+                    }
+                })
+                .or_insert((is_shared, now));
+        }
+    }
     let mut changes = Vec::new();
     for (workspace, version, fresh) in versions {
         let current = shared.roster(workspace);
-        match version {
-            None => {
-                if current.is_some() {
-                    changes.push((workspace, None));
-                }
-            }
-            Some(version) => {
+        let failure = match version {
+            Err(error) => Some(error),
+            Ok(version) => {
                 if fresh
                     && current
                         .as_ref()
                         .is_some_and(|roster| roster.version() == version)
                 {
+                    shared.recovered(workspace);
                     continue;
                 }
                 match capture(&state, &local, &shared, workspace).await {
-                    Ok(roster) => changes.push((workspace, Some(Arc::new(roster)))),
-                    // The cut moved under the capture: look again next time.
-                    Err(error) if error.code() == Code::IdempotencyConflict => {}
-                    Err(_) => {
-                        if current.is_some() {
-                            changes.push((workspace, None));
-                        }
+                    Ok(roster) => {
+                        shared.recovered(workspace);
+                        changes.push(Change {
+                            workspace,
+                            seen: current.clone(),
+                            roster: Some(Arc::new(roster)),
+                        });
+                        continue;
                     }
+                    Err(error) => Some(error),
                 }
             }
+        };
+        if let Some(error) = failure
+            && current.is_some()
+            && (definitive(&error) || shared.failing_past_grace(workspace))
+        {
+            changes.push(Change {
+                workspace,
+                seen: current,
+                roster: None,
+            });
         }
     }
     if list {
         for workspace in shared.roster_workspaces() {
             if !workspaces.contains(&workspace) {
-                changes.push((workspace, None));
+                changes.push(Change {
+                    workspace,
+                    seen: shared.roster(workspace),
+                    roster: None,
+                });
             }
         }
     }
@@ -1754,8 +1965,8 @@ async fn linger(transport: &mut CollaboratorSession, lifetime: &authority::Lifet
 ///   cut, with the peer's role there; otherwise the peer is told, once, and
 ///   the session ends. If this side's own Actor or generation changed, the
 ///   proofs no longer describe it and the session ends.
-/// - **Final notice.** Received, it is final for this membership: this side
-///   does not dial it again while its own generation is the same.
+/// - **Final notice.** Received, the runtime waits the longest back-off
+///   before dialing that member again; the roster then decides.
 async fn hold(
     ready: Ready,
     state: Weak<AppState>,
@@ -1763,7 +1974,7 @@ async fn hold(
     mut stopped: tokio::sync::oneshot::Receiver<()>,
     mut rechecks: tokio::sync::watch::Receiver<Option<Arc<Roster>>>,
     serial: u64,
-) -> (Key, u64) {
+) -> (Key, u64, bool) {
     let key = ready.key();
     let Ready {
         peer,
@@ -1865,6 +2076,7 @@ async fn hold(
     };
     drop(beating);
     drop(checking);
+    let told = matches!(end, End::Final);
     match end {
         End::Removed(fresh_own) => {
             // Captured again at the new cut, the placed local reader is still
@@ -1900,7 +2112,8 @@ async fn hold(
             }
         }
         End::Final => {
-            shared.final_for(key, original.1);
+            #[cfg(test)]
+            shared.hooks.finals.fetch_add(1, Ordering::SeqCst);
             linger(&mut transport, &lifetime).await;
         }
         _ => {
@@ -1916,7 +2129,7 @@ async fn hold(
     drop(authority);
     let drained = lifetime.clone();
     let _ = tokio::task::spawn_blocking(move || drained.drain()).await;
-    (key, serial)
+    (key, serial, told)
 }
 
 /// One outgoing attempt, after its wait. The runtime owns the lifetime and
@@ -1989,6 +2202,15 @@ pub(in crate::daemon) struct Hooks {
     /// The most live handshakes ever in progress at once, and Begins refused
     /// before any Store turn (not a member, or no place free).
     pub(in crate::daemon) most_handshakes: std::sync::atomic::AtomicUsize,
+    /// The most live signatures ever in flight at once, and final notices
+    /// received.
+    pub(in crate::daemon) most_signing: std::sync::atomic::AtomicUsize,
+    pub(in crate::daemon) finals: std::sync::atomic::AtomicUsize,
+    /// The longest back-off, shortened.
+    pub(in crate::daemon) longest_backoff: Mutex<Option<Duration>>,
+    /// The longest single Store turn a scan took, and the turns it took.
+    pub(in crate::daemon) longest_turn: Mutex<Duration>,
+    pub(in crate::daemon) longest_turn_kind: Mutex<&'static str>,
     pub(in crate::daemon) refused_early: std::sync::atomic::AtomicUsize,
     /// Heartbeats sent, final notices sent, sessions ended for silence.
     pub(in crate::daemon) beats: std::sync::atomic::AtomicUsize,

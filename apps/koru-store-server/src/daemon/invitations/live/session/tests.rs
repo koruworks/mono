@@ -307,6 +307,29 @@ fn after_ready_only_a_well_formed_heartbeat_or_the_final_notice_is_understood() 
     assert!(after_ready(&trailing).is_none());
 }
 
+#[test]
+fn a_roster_never_goes_backwards() {
+    let at = |counter: i32| {
+        let mut version = loro::VersionVector::default();
+        version.set_end(loro::ID::new(1, counter));
+        version
+    };
+    let (old, new) = (at(3), at(5));
+    // A capture over the roster it was decided against, however old.
+    assert!(takes(true, Some(&new), Some(&old)));
+    // Over a roster installed meanwhile: only if not newer than itself.
+    assert!(takes(false, Some(&old), Some(&new)));
+    assert!(takes(false, Some(&new), Some(&new)));
+    assert!(!takes(false, Some(&new), Some(&old)));
+    // Never back over a removal made meanwhile; the first roster is taken.
+    assert!(!takes(false, None, Some(&new)));
+    assert!(takes(true, None, Some(&new)));
+    // A removal removes only what it was decided against.
+    assert!(takes(true, Some(&old), None));
+    assert!(!takes(false, Some(&new), None));
+    assert!(!takes(true, None, None));
+}
+
 /// `begin` in an internal build, which the test build is.
 fn begin_frame(bytes: &[u8]) -> Result<Frame> {
     assert!(koru_channel::ReleaseChannel::this_build_is_internal());

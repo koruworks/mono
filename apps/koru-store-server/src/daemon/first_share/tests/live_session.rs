@@ -10,7 +10,7 @@
 use super::invitation_network::{Egress, Ingress, eventually};
 use super::*;
 use crate::daemon::invitations::live::protocol::Frame;
-use crate::daemon::invitations::live::session::{DEADLINE, Held, Shared};
+use crate::daemon::invitations::live::session::{DEADLINE, Held, PROOF_WAIT, Shared};
 use koru_device::collaboration::member_read_proof::Context;
 use koru_network_bridge::wire::signer::{Anchors, Purpose, Refusal, SignError, SignerHandle};
 use koru_network_bridge::wire::{Link, Side};
@@ -822,16 +822,22 @@ async fn live_answerer_deadline_is_absolute_from_the_session_start() {
         ended(opened);
     };
     let stops = async {
-        // Begins, receives the answerer's proof, never sends its own.
-        let opened = Instant::now();
+        // Begins, receives the answerer's proof, never sends its own: ended
+        // at the Proof deadline after the Challenge.
         let mut transport = raw(&b, &a).await;
         send(&transport, opening(&a, &b, 1)).await;
         assert!(matches!(
             next(&mut transport, BOUND).await,
             Some(Frame::Challenge { .. })
         ));
+        let challenged = Instant::now();
         assert!(next(&mut transport, DEADLINE * 2).await.is_none());
-        ended(opened);
+        let waited = challenged.elapsed();
+        assert!(
+            waited >= PROOF_WAIT - Duration::from_secs(2)
+                && waited < PROOF_WAIT + Duration::from_secs(4),
+            "the answerer waited {waited:?} for a Proof"
+        );
     };
     let dribbles = async {
         // Whole valid frames, each well inside the channel's own frame and
@@ -1537,12 +1543,14 @@ async fn begin_once(from: &LiveNode, to: &LiveNode, frame: Frame) -> Option<bool
 /// Review finding 3: a burst of Begins from a stranger with its own
 /// self-made reference costs the Owner no capture (Store turn, projection)
 /// and no signature; a burst of honest members' Begins never has more than
-/// the bound of handshakes in progress, so the Owner's own invitation
-/// signing keeps working throughout; an honest handshake is served after.
+/// two signatures in flight, so the Owner's own invitation signing keeps
+/// working throughout; and while two members hold handshakes they never
+/// prove, an honest third member is served.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
 async fn live_begin_bursts_cost_strangers_nothing_and_leave_the_signer_available() {
-    let (root_a, root_b, root_c, root_d) = (
+    let (root_a, root_b, root_c, root_d, root_e) = (
+        tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
@@ -1551,6 +1559,8 @@ async fn live_begin_bursts_cost_strangers_nothing_and_leave_the_signer_available
     let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
     let d = LiveNode::create(root_d.path(), 84).await;
     join(&a, &d, MemberRole::Editor).await;
+    let e = LiveNode::create(root_e.path(), 85).await;
+    join(&a, &e, MemberRole::Editor).await;
     let c = LiveNode::create(root_c.path(), 83).await;
     a.settle(2).await;
     let captures = a.hooks().captures.load(Ordering::SeqCst);
@@ -1613,13 +1623,22 @@ async fn live_begin_bursts_cost_strangers_nothing_and_leave_the_signer_available
     let (challenged, ()) = tokio::join!(burst, invitations);
     eprintln!("Live lifecycle: {challenged} of 24 member Begins challenged in the bursts");
     assert!(challenged >= 1);
-    assert!(a.hooks().most_handshakes.load(Ordering::SeqCst) <= 2);
-    // An honest handshake afterwards.
+    assert!(a.hooks().most_signing.load(Ordering::SeqCst) <= 2);
+    assert!(a.hooks().most_handshakes.load(Ordering::SeqCst) <= 4);
+    // Two members hold handshakes they never prove; an honest third member is
+    // served all the same, through its whole handshake.
     a.settle(2).await;
-    b.host
+    let holding = [
+        challenged_then_silent(&a, &b, &a, 100).await,
+        challenged_then_silent(&a, &d, &a, 101).await,
+    ];
+    e.host
         .start_live(a.fixture.workspace, a.profile(), a.address().await)
         .unwrap();
-    wait_held(&a, 1).await;
+    let held = wait_held(&a, 1).await;
+    assert_eq!(held[0].key, (a.fixture.workspace, e.profile()));
+    drop(holding);
+    e.stop().await;
     c.stop().await;
     d.stop().await;
     b.stop().await;
@@ -1729,9 +1748,13 @@ async fn review_higher_side_cannot_replace_a_session_the_lower_side_still_holds(
     assert!(took_fresh);
 }
 
-/// The same race the other way: a simultaneous open in which the peer
-/// still holds the old session closes its own fresh one, and the lower side
-/// keeps the old one (the candidate is never promoted).
+/// The same race the other way, through both real owners: the higher side
+/// dials first and its session waits at the lower side's answerer; the lower
+/// side's own session reaches Ready on both sides meanwhile. Then the higher
+/// side's session reaches Ready too: the lower side keeps it as a candidate,
+/// and the higher side's owner, which holds the lower side's session, closes
+/// its own fresh one by the tie-break. The candidate goes with it and the
+/// lower side keeps the live old session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
 async fn live_a_live_old_session_survives_a_fresh_one_the_peer_closes() {
@@ -1743,24 +1766,33 @@ async fn live_a_live_old_session_survives_a_fresh_one_the_peer_closes() {
     } else {
         (&b, &a)
     };
+    let (reached, paused) = tokio::sync::oneshot::channel();
+    let (resume, resumed) = tokio::sync::oneshot::channel();
+    *lo.hooks().pause.lock().unwrap() = Some((reached, resumed));
+    hi.host
+        .start_live(workspace, lo.profile(), lo.address().await)
+        .unwrap();
+    tokio::time::timeout(BOUND, paused).await.unwrap().unwrap();
     lo.host
         .start_live(workspace, hi.profile(), hi.address().await)
         .unwrap();
     let old_lo = wait_held(lo, 1).await;
     let old_hi = wait_held(hi, 1).await;
-    // A fresh session from the higher side reaches Ready, and the higher
-    // side closes it at once, as its own owner does when it still holds the
-    // old one (the tie-break keeps the lower side's): the lower side's
-    // candidate goes with it.
-    let (fresh, reply) = review_honest_by_hand(&a, lo, hi, 8).await;
-    assert!(matches!(reply, Some(Frame::Ready)));
-    drop(fresh);
+    assert_eq!(old_lo[0].initiator, lo.endpoint());
+    assert_eq!(old_hi[0].initiator, lo.endpoint());
+    resume.send(()).unwrap();
+    wait_dials(hi, 1, 0).await;
     tokio::time::sleep(
         crate::daemon::invitations::live::session::CANDIDATE_GRACE + Duration::from_secs(2),
     )
     .await;
     assert_eq!(lo.held(), old_lo, "the lower side replaced a live session");
     assert_eq!(hi.held(), old_hi);
+    assert_eq!(
+        lo.admitted(),
+        1,
+        "the higher side's session was not authenticated"
+    );
     b.stop().await;
     a.stop().await;
 }
@@ -1808,4 +1840,355 @@ async fn review_gate_closed_refuses_a_begin_before_any_store_turn() {
     assert_eq!(a.admitted(), 0);
     b.stop().await;
     a.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// What the lifecycle review (of 2af39311 and 21d8ddee) found missing, each
+// now a guarantee: these failed before the fixes.
+// ---------------------------------------------------------------------------
+
+/// Open `from` to `to` by hand, send `from`'s honest Begin as a member of
+/// `owner`'s workspace, read the Challenge and then never send the Proof:
+/// the answerer keeps a handshake place for this endpoint until its deadline.
+async fn challenged_then_silent(
+    owner: &LiveNode,
+    from: &LiveNode,
+    to: &LiveNode,
+    nonce: u8,
+) -> CollaboratorSession {
+    let mut transport = raw(from, to).await;
+    send(&transport, opening(owner, from, nonce)).await;
+    assert!(
+        matches!(
+            next(&mut transport, BOUND).await,
+            Some(Frame::Challenge { .. })
+        ),
+        "the setup's honest Begin was not challenged"
+    );
+    transport
+}
+
+/// Three members of `a`'s workspace besides `a`.
+async fn four_members(roots: &[tempfile::TempDir; 4]) -> (LiveNode, LiveNode, LiveNode, LiveNode) {
+    let (a, b) = pair(roots[0].path(), roots[1].path(), MemberRole::Editor).await;
+    let d = LiveNode::create(roots[2].path(), 84).await;
+    join(&a, &d, MemberRole::Editor).await;
+    let e = LiveNode::create(roots[3].path(), 85).await;
+    join(&a, &e, MemberRole::Editor).await;
+    a.settle(2).await;
+    (a, b, d, e)
+}
+
+fn four_roots() -> [tempfile::TempDir; 4] {
+    [
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    ]
+}
+
+/// Honest case, no attacker: two members whose machines are off. The
+/// Owner's dials to them (as its own scan makes them, here by hand) each take
+/// one of the two global handshake places *before* the channel open, and an
+/// open to a device that does not answer waits out the open. Meanwhile a third
+/// member, online and current, is refused before its Challenge: no Live
+/// session can start with anyone. In production the scan dials every
+/// unreachable member again after each back-off, so a workspace with two
+/// people offline keeps this side's live handshakes starved most of the time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
+async fn live_offline_members_do_not_keep_an_online_member_from_a_handshake() {
+    let roots = four_roots();
+    let (a, b, d, e) = four_members(&roots).await;
+    let workspace = a.fixture.workspace;
+    let (address_b, address_d) = (b.address().await, d.address().await);
+    let (profile_b, profile_d) = (b.profile(), d.profile());
+    // Control: the same honest Begin is challenged while nothing is in flight.
+    let control = begin_once(&e, &a, opening(&a, &e, 8)).await;
+    assert_eq!(
+        control,
+        Some(true),
+        "control: an honest member's Begin should be challenged"
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    b.stop().await;
+    d.stop().await;
+    a.host.start_live(workspace, profile_b, address_b).unwrap();
+    a.host.start_live(workspace, profile_d, address_d).unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        a.dials(),
+        (0, 0),
+        "setup: both dials should still be opening"
+    );
+    let refused = a.hooks().refused_early.load(Ordering::SeqCst);
+    let answered = begin_once(&e, &a, opening(&a, &e, 9)).await;
+    let refused = a.hooks().refused_early.load(Ordering::SeqCst) - refused;
+    eprintln!(
+        "Live lifecycle: offline: online member's Begin answered {answered:?}; refused early {refused}; most handshakes {}",
+        a.hooks().most_handshakes.load(Ordering::SeqCst)
+    );
+    e.stop().await;
+    a.stop().await;
+    assert_eq!(
+        answered,
+        Some(true),
+        "an online member was refused while dials to two offline members held both live handshake places"
+    );
+}
+
+/// Two current members (or one member's two devices) that each send an
+/// honest Begin and never the Proof hold both global handshake places for the
+/// whole 25 s deadline, and can do it again at once: every other member's
+/// Live session with this device, in every workspace, is refused before its
+/// Challenge, and this side's own dials wait for a place until they fail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
+async fn live_members_that_never_prove_do_not_keep_a_third_member_from_a_handshake() {
+    let roots = four_roots();
+    let (a, b, d, e) = four_members(&roots).await;
+    let control = begin_once(&e, &a, opening(&a, &e, 30)).await;
+    assert_eq!(
+        control,
+        Some(true),
+        "control: an honest member's Begin should be challenged"
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let held_b = challenged_then_silent(&a, &b, &a, 31).await;
+    let held_d = challenged_then_silent(&a, &d, &a, 32).await;
+    let answered = begin_once(&e, &a, opening(&a, &e, 33)).await;
+    eprintln!(
+        "Live lifecycle: no-proof: third member's Begin answered {answered:?}; refused early {}",
+        a.hooks().refused_early.load(Ordering::SeqCst)
+    );
+    drop(held_b);
+    drop(held_d);
+    e.stop().await;
+    d.stop().await;
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        answered,
+        Some(true),
+        "two members that never send a Proof kept a third member from any Live session"
+    );
+}
+
+/// The channel allows two sessions per remote endpoint, counted on the
+/// answering side for as long as each lives, and a live session is now held
+/// for good. Control: with no live session the lower-endpoint member can
+/// keep one connection open (a Join's preview, say) and still be served on a
+/// second. With its live session held it cannot: one connection in flight is
+/// all that pair has left for invitations, previews, claims, Joins and a
+/// replacement candidate; with a second shared workspace (one more live
+/// session the same side opened) it has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
+async fn live_a_held_session_leaves_the_pair_its_channel_places() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let (opener, answerer) = if a.endpoint() < b.endpoint() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    let idle = raw(opener, answerer).await;
+    let control = begin_once(opener, answerer, opening(&a, opener, 1)).await;
+    drop(idle);
+    assert_eq!(
+        control,
+        Some(true),
+        "control: two connections at once should be served"
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    opener
+        .host
+        .start_live(workspace, answerer.profile(), answerer.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let idle = raw(opener, answerer).await;
+    let (refused, admitted) = (
+        answerer.hooks().refused_early.load(Ordering::SeqCst),
+        answerer.admitted(),
+    );
+    let second = begin_once(opener, answerer, opening(&a, opener, 2)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    eprintln!(
+        "Live lifecycle: per-endpoint: with a live session held, a second connection answered {second:?}; the answering Store refused early {} more, admitted {} more",
+        answerer.hooks().refused_early.load(Ordering::SeqCst) - refused,
+        answerer.admitted() - admitted
+    );
+    drop(idle);
+    // Control: the live session gone, the same two connections are served.
+    a.host.live().cancel_all();
+    b.host.live().cancel_all();
+    wait_held(&a, 0).await;
+    wait_held(&b, 0).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let idle = raw(opener, answerer).await;
+    let after = begin_once(opener, answerer, opening(&a, opener, 3)).await;
+    drop(idle);
+    eprintln!(
+        "Live lifecycle: per-endpoint: live session ended, the second connection answered {after:?}"
+    );
+    assert_eq!(
+        after,
+        Some(true),
+        "control: with the live session gone, two connections should be served"
+    );
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(
+        second,
+        Some(true),
+        "a held live session left the pair a single connection for everything else"
+    );
+}
+
+/// The final notice is honoured from any current member at any time after
+/// Ready, with no cut behind it: a member that sends it makes the receiver
+/// stop dialing that member until the receiver restarts, though the member
+/// is still current and the receiver keeps sessions on its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
+async fn live_a_current_members_notice_only_backs_the_receiver_off() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    // The longest back-off, shortened, before the notice sets it.
+    *a.hooks().longest_backoff.lock().unwrap() = Some(Duration::from_secs(2));
+    let (transport, reply) = review_honest_by_hand(&a, &a, &b, 41).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    wait_held(&a, 1).await;
+    send(
+        &transport,
+        Frame::Unavailable {
+            reason: crate::daemon::invitations::live::protocol::UnavailableReason::AuthorityChanged,
+            transfer: None,
+        },
+    )
+    .await;
+    wait_held(&a, 0).await;
+    drop(transport);
+    let told = a.host.live().told_final();
+    assert_eq!(told, 1);
+    // After the (shortened) longest back-off the roster decides, and b is
+    // still in it.
+    a.hooks().manual.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let dials = a.dials();
+    let still_member = a.host.live().has_roster(a.fixture.workspace, b.profile());
+    eprintln!(
+        "Live lifecycle: notice: told final {told}; b still in a's roster {still_member}; a's dials since {dials:?}"
+    );
+    b.stop().await;
+    a.stop().await;
+    assert!(still_member);
+    assert_ne!(
+        dials,
+        (0, 0),
+        "a current member's unprompted notice stopped the receiver from dialing it again"
+    );
+}
+
+/// Control for the notice attack: the same session ended by the member
+/// without the notice, and the receiver dials the member again on its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
+async fn live_without_a_notice_the_receiver_dials_again() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let (transport, reply) = review_honest_by_hand(&a, &a, &b, 42).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    wait_held(&a, 1).await;
+    drop(transport);
+    wait_held(&a, 0).await;
+    a.hooks().manual.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let dials = a.dials();
+    eprintln!("Live lifecycle: notice control: a's dials since {dials:?}");
+    b.stop().await;
+    a.stop().await;
+    assert_ne!(
+        dials,
+        (0, 0),
+        "control: the receiver should dial the member again"
+    );
+}
+
+/// Cost for a person who shares nothing: every 10 s (and at once on any
+/// catalog change, local authority change or finished Join) the live scan
+/// lists every workspace and opens each one's SQLite file to ask whether it
+/// is shared, all in one turn of the Store mutex. Measured with 200 private
+/// workspaces on disk; prints the time, asserts a budget of 20 ms.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live lifecycle gate"]
+async fn live_listing_does_not_hold_the_store_mutex_across_workspace_files() {
+    let root = tempfile::tempdir().unwrap();
+    let a = LiveNode::create(root.path(), 86).await;
+    {
+        let mut store = a.fixture.state.store.lock().unwrap();
+        for index in 0..200 {
+            store
+                .create_workspace(a.profile(), &format!("Private {index}"), at())
+                .unwrap();
+        }
+    }
+    let shared = Arc::new(Shared::default());
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let started = Instant::now();
+        let scan = crate::daemon::invitations::live::session::scan(
+            a.fixture.state.clone(),
+            a.fixture.local.clone(),
+            shared.clone(),
+            Vec::new(),
+            true,
+        )
+        .await;
+        times.push(started.elapsed());
+        assert_eq!(scan.listed.map(|listed| listed.len()), Some(0));
+    }
+    eprintln!("Live lifecycle: listing: 200 private workspaces, list scans took {times:?}");
+    let persona = a.stop().await;
+    assert!(
+        times.iter().all(|time| *time < Duration::from_millis(20)),
+        "a person who shares nothing pays {times:?} of Store mutex per listing"
+    );
+    // Cold: a restart, so the Store holds none of them open. The first
+    // listing looks at each file once, each in a turn of its own; the next
+    // ones only read the catalog.
+    let a = LiveNode::reopen(root.path(), persona).await;
+    let shared = Arc::new(Shared::default());
+    let mut cold = Vec::new();
+    for _ in 0..3 {
+        let started = Instant::now();
+        let scan = crate::daemon::invitations::live::session::scan(
+            a.fixture.state.clone(),
+            a.fixture.local.clone(),
+            shared.clone(),
+            Vec::new(),
+            true,
+        )
+        .await;
+        cold.push(started.elapsed());
+        assert_eq!(scan.listed.map(|listed| listed.len()), Some(0));
+    }
+    let longest = *shared.hooks.longest_turn.lock().unwrap();
+    eprintln!(
+        "Live lifecycle: listing after a restart took {cold:?}; longest single Store turn {longest:?} ({})",
+        shared.hooks.longest_turn_kind.lock().unwrap()
+    );
+    a.stop().await;
+    assert!(
+        longest < Duration::from_millis(20),
+        "one Store turn took {longest:?}"
+    );
+    assert!(
+        cold[1..]
+            .iter()
+            .all(|time| *time < Duration::from_millis(20))
+    );
 }
