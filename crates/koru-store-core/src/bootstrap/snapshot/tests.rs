@@ -591,7 +591,8 @@ fn child_crafted_and_unbounded_edits_against_a_live_document() {
                 cases
                     .into_iter()
                     .map(|(what, bytes)| {
-                        let outcome = admit_received_updates(live.fork(), vec![bytes], u64::MAX);
+                        let outcome =
+                            admit_received_updates(live.fork(), vec![bytes], u64::MAX, &mut 0);
                         (what, outcome.err().map(|error| error.message().to_owned()))
                     })
                     .collect::<Vec<_>>()
@@ -636,18 +637,22 @@ fn child_crafted_and_unbounded_edits_against_a_live_document() {
 /// One received edit through the gate with no content budget: admitted, or
 /// the gate's refusal.
 fn admit(live: &LoroDoc, bytes: Vec<u8>) -> Result<AdmittedUpdates> {
-    match admit_received_updates(live.fork(), vec![bytes], u64::MAX)? {
+    match admit_received_updates(live.fork(), vec![bytes], u64::MAX, &mut 0)? {
         Admission::Admitted(admitted) => Ok(admitted),
         Admission::OverBudget { .. } => panic!("over a budget of u64::MAX"),
     }
 }
 
-/// The gate measures the most text an edit adds to one container, a
-/// container new in the edit included (it is looked up, never assumed to
-/// exist in the trusted copy, where Loro would panic), and an edit adding more
-/// than the budget comes back as waiting with that growth, not as a refusal.
+/// The gate charges what an edit makes it import: every operation, summed
+/// over every container, deletes included, never a net length or the most
+/// added to one container. A paragraph new in the edit (a container the live
+/// copy lacks), typed and then deleted down to one character, and a second
+/// paragraph: all of it is counted. An edit declaring more than the budget
+/// waits with that count, decided from its header before anything is
+/// imported; within the budget it is admitted, and what was staged is
+/// reported either way.
 #[test]
-fn the_gate_measures_what_an_edit_adds_to_one_container_against_the_budget() {
+fn the_gate_counts_every_operation_an_edit_imports_against_the_budget() {
     let live = LoroDoc::new();
     live.set_peer_id(1).unwrap();
     live.get_map("meta").insert("schema", 3).unwrap();
@@ -657,34 +662,48 @@ fn the_gate_measures_what_an_edit_adds_to_one_container_against_the_budget() {
     writer.import(&base).unwrap();
     writer.set_peer_id(2).unwrap();
     let before = writer.oplog_vv();
-    // A paragraph new in this edit (a container the live copy lacks), and a
-    // little text in a root container.
-    let paragraph = writer
+    let first = writer
         .get_map("meta")
-        .insert_container("paragraph", loro::LoroText::new())
+        .insert_container("first", loro::LoroText::new())
         .unwrap();
-    paragraph.insert(0, &"x".repeat(5_000)).unwrap();
-    writer.get_text("title").insert(0, "short").unwrap();
+    first.insert(0, &"x".repeat(5_000)).unwrap();
+    writer.commit();
+    first.delete(1, 4_999).unwrap();
+    let second = writer
+        .get_map("meta")
+        .insert_container("second", loro::LoroText::new())
+        .unwrap();
+    second.insert(0, &"y".repeat(3_000)).unwrap();
     writer.commit();
     let edit = writer.export(ExportMode::updates(&before)).unwrap();
-    match admit_received_updates(live.fork(), vec![edit.clone()], 4_999).unwrap() {
-        Admission::OverBudget { growth } => assert_eq!(growth, 5_000),
+    let ops = u64::try_from(
+        writer.oplog_vv().get(&2).copied().unwrap_or(0) - before.get(&2).copied().unwrap_or(0),
+    )
+    .unwrap();
+    assert!(
+        ops >= 5_000 + 4_999 + 3_000,
+        "Loro counted {ops} operations"
+    );
+    let mut staged = 0;
+    match admit_received_updates(live.fork(), vec![edit.clone()], ops - 1, &mut staged).unwrap() {
+        Admission::OverBudget { ops: declared } => assert_eq!(declared, ops),
         Admission::Admitted(_) => panic!("an edit over its budget was admitted"),
     }
-    match admit_received_updates(live.fork(), vec![edit], 5_000).unwrap() {
+    assert_eq!(staged, 0, "an edit over its budget was imported");
+    match admit_received_updates(live.fork(), vec![edit], ops, &mut staged).unwrap() {
         Admission::Admitted(admitted) => {
-            assert_eq!(admitted.growth, 5_000);
+            assert_eq!(staged, ops);
             live.import(&admitted.updates).unwrap();
         }
-        Admission::OverBudget { growth } => panic!("an edit within its budget waits: {growth}"),
+        Admission::OverBudget { ops } => panic!("an edit within its budget waits: {ops}"),
     }
-    // Growth is what an edit adds, not what the container already holds.
+    // What an edit adds, not what the document already holds.
     let before = writer.oplog_vv();
-    paragraph.insert(0, "abc").unwrap();
+    second.insert(0, "abc").unwrap();
     writer.commit();
     let small = writer.export(ExportMode::updates(&before)).unwrap();
-    match admit_received_updates(live.fork(), vec![small], 3).unwrap() {
-        Admission::Admitted(admitted) => assert_eq!(admitted.growth, 3),
-        Admission::OverBudget { growth } => panic!("three characters measured as {growth}"),
+    match admit_received_updates(live.fork(), vec![small], 3, &mut staged).unwrap() {
+        Admission::Admitted(_) => assert_eq!(staged, 3),
+        Admission::OverBudget { ops } => panic!("three characters counted as {ops}"),
     }
 }

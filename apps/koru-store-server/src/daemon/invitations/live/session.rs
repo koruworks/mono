@@ -1353,19 +1353,18 @@ impl Shared {
         Some(effect(budget, size))
     }
 
-    /// What `key` may add to one container in the change judged now. A full
-    /// budget admits any one change, however large (it then owes the excess),
-    /// so an honest change larger than a minute's budget lands after at most
-    /// a minute instead of waiting for ever.
+    /// How many operations `key`'s change judged now may import: what is
+    /// left of its budget.
     fn content_allowance(&self, key: &Key) -> u64 {
-        self.with_budget(key, |budget, size| {
-            if budget.tokens >= size as f64 {
-                u64::MAX
-            } else {
-                budget.tokens.max(0.0) as u64
-            }
-        })
-        .unwrap_or(0)
+        self.with_budget(key, |budget, _| budget.tokens.max(0.0) as u64)
+            .unwrap_or(0)
+    }
+
+    /// The most operations one change may import from a full budget: a
+    /// change larger than this never fits, so it is refused as past the
+    /// bounds rather than told to wait for ever.
+    fn content_budget_size(&self) -> u64 {
+        self.budget_rate().0
     }
 
     /// Whether `key` has a change waiting for more budget than it has now:
@@ -1379,21 +1378,24 @@ impl Shared {
         .unwrap_or(true)
     }
 
-    /// A change of `key`'s that would add `growth` characters to one
-    /// container waits for that much budget (or a full one).
-    fn content_over_budget(&self, key: &Key, growth: u64) {
-        self.with_budget(key, |budget, _| budget.waiting_for = growth);
+    /// A change of `key`'s whose frames declare `ops` operations waits for
+    /// that much budget (or a full one).
+    fn content_over_budget(&self, key: &Key, ops: u64) {
+        self.with_budget(key, |budget, _| budget.waiting_for = ops);
     }
 
-    /// Charge `key` for what an accepted change added. The budget may go
-    /// below zero (a change larger than what was left, admitted from a full
-    /// budget): later changes then wait until it is paid back. An acceptance
-    /// never refills it.
-    fn charge_content(&self, key: &Key, growth: u64) {
-        self.with_budget(key, |budget, _| {
-            budget.tokens -= growth as f64;
-            budget.waiting_for = 0;
-        });
+    /// Charge `key` for the operations the gate imported for it, whatever
+    /// came of them. The budget may go below zero (a change larger than what
+    /// was left, admitted from a full budget): later changes then wait until
+    /// it is paid back. Nothing refills it but time.
+    fn charge_content(&self, key: &Key, ops: u64) {
+        self.with_budget(key, |budget, _| budget.tokens -= ops as f64);
+    }
+
+    /// `key`'s change that waited for budget was judged and admitted: nothing
+    /// of its waits any more.
+    fn budget_admitted(&self, key: &Key) {
+        self.with_budget(key, |budget, _| budget.waiting_for = 0);
     }
 
     /// Whether `key`'s next role refusal may still be answered as a wait:
@@ -2507,6 +2509,7 @@ fn judging_content(
     document: koru_store_core::DocumentId,
     cut: GovernanceCut,
     claims_more: bool,
+    whole: bool,
     payload: Vec<u8>,
 ) -> Pending<Judged> {
     let (state, shared, peer, authority, control, over) = (
@@ -2534,6 +2537,18 @@ fn judging_content(
             #[cfg(test)]
             let _judging = Judging::start(&shared);
             let peer_ahead = claims_more && shared.role_wait_left(&key);
+            // What the gate imported is charged whatever follows: committed,
+            // abandoned by a session that ended, lost its compare-and-swap,
+            // refused for a bound. Over budget, nothing was imported.
+            let mut staged = 0;
+            // A whole document is judged at most once a minute per pair and
+            // within the Join's whole-document bounds; one larger than the
+            // budget is admitted from a full budget (and owed), or a long
+            // document could never be received whole. Edits never are.
+            let allowance = match shared.content_allowance(&key) {
+                full if whole && full >= shared.content_budget_size() => u64::MAX,
+                left => left,
+            };
             let verdict = content::judge(
                 &state,
                 &peer,
@@ -2543,16 +2558,27 @@ fn judging_content(
                 document,
                 cut,
                 peer_ahead,
-                shared.content_allowance(&key),
+                allowance,
+                &mut staged,
                 &payload,
             );
-            match &verdict {
-                content::Verdict::Committed(_, _, growth) => {
-                    shared.charge_content(&key, *growth);
-                    shared.reset_role_wait(&key);
+            shared.charge_content(&key, staged);
+            // Larger than a whole budget: it would wait for ever. Refused as a
+            // change past the bounds, and recorded as not syncing.
+            let verdict = match verdict {
+                content::Verdict::OverBudget(ops)
+                    if !whole && ops > shared.content_budget_size() =>
+                {
+                    content::Verdict::RefusedBound
                 }
-                content::Verdict::Held(_) => shared.reset_role_wait(&key),
-                content::Verdict::OverBudget(growth) => shared.content_over_budget(&key, *growth),
+                verdict => verdict,
+            };
+            match &verdict {
+                content::Verdict::Committed(..) | content::Verdict::Held(_) => {
+                    shared.reset_role_wait(&key);
+                    shared.budget_admitted(&key);
+                }
+                content::Verdict::OverBudget(ops) => shared.content_over_budget(&key, *ops),
                 content::Verdict::PendingForRole => shared.spend_role_wait(&key),
                 _ => {}
             }
@@ -2644,21 +2670,31 @@ const CONTENT_ANSWERS: usize = 8;
 const CONTENT_ANSWER_WINDOW: Duration = Duration::from_secs(10);
 
 /// Each pair's content budget, per workspace and delivering peer: the
-/// characters its changes may add to one container, refilling evenly over
-/// [`CONTENT_BUDGET_REFILL`]. Characters added to one container are the
-/// measured predictor of the Store's commit cost: one paragraph of 500,000
-/// characters held the receiver's lock 1.1 s, of 1,000,000 characters 5 s,
-/// while a thousand paragraphs of a kilobyte took 27 ms. Typing and pastes of
-/// many paragraphs never meet it; a peer repeating a worst-shape paste costs
-/// each receiver about 5 s of lock a minute, and the judgement that comes
-/// before it once per waiting change, not once per retry.
+/// operations its changes make this device import, refilling evenly over
+/// [`CONTENT_BUDGET_REFILL`]. Operations are what the receiver actually
+/// imports, every container and every delete counted (never a net length, a
+/// most per container, or what was committed): decided from the frames'
+/// headers before anything is imported, and charged for every staging
+/// whatever follows (committed, abandoned by a session that ended, a lost
+/// compare-and-swap, refused for a bound).
 ///
-/// Over it a transfer waits: it is answered pending, never refused and never
-/// malformed, it costs no back-off and does not count toward the flood
-/// limit. An acceptance never refills it and a reconnect does not reset it.
-/// A full budget admits any one change (one larger than the budget then
-/// leaves it owing the excess), so nothing honest waits for ever.
-const CONTENT_BUDGET: u64 = 1_000_000;
+/// The number: an honest 1 MB paste is about a million operations (a
+/// thousand paragraphs of a kilobyte, about 1.03 million), so 1,100,000 a
+/// minute lets one through at once. What a minute of it costs a receiver
+/// depends on the shape: as many paragraphs, a fraction of a second of
+/// judging and about 40 ms of its Store lock; as one paragraph, the worst
+/// shape, 16 s of judging on the gate thread and 6.2 s of the lock
+/// (measured at 1,090,000 operations). The cost grows faster than the size,
+/// which is why no change larger than the budget is admitted: one paragraph
+/// near the change bound of 2,000,000 took 41 s and held the lock 26 s.
+///
+/// Over what is left, a transfer waits: it is answered pending, never
+/// refused and never malformed, it costs no back-off and does not count
+/// toward the flood limit, and it lands within a minute. A change larger
+/// than the whole budget never fits: it is refused as past the bounds and
+/// recorded as not syncing, as a change past the change bound is. An
+/// acceptance never refills the budget and a reconnect does not reset it.
+const CONTENT_BUDGET: u64 = 1_100_000;
 const CONTENT_BUDGET_REFILL: Duration = Duration::from_secs(60);
 
 /// How long, from a pair's first, its role refusals are answered as a wait
@@ -2673,9 +2709,10 @@ const CONTENT_BUDGET_REFILL: Duration = Duration::from_secs(60);
 /// acceptance of the pair's opens a new window; a reconnect does not.
 const ROLE_WAIT: Duration = Duration::from_secs(30);
 
-/// One pair's content budget: what is left (below zero while a change larger
-/// than what was left is paid back), when that was worked out, and how much
-/// a change over budget waits for (zero when none waits).
+/// One pair's content budget, in operations: what is left (below zero while
+/// more was imported than its headers declared is paid back), when that was
+/// worked out, and how much a change over budget waits for (zero when none
+/// waits).
 struct Budget {
     tokens: f64,
     at: Instant,
@@ -3798,6 +3835,7 @@ async fn hold(
                                                 document,
                                                 cut,
                                                 claims_more,
+                                                payload.get(1) == Some(&2),
                                                 payload,
                                             )
                                         }
@@ -4104,7 +4142,7 @@ async fn hold(
                         held(&mut documents, &source);
                         outbox.push_back(accepted(AcceptedKind::Resource, transfer));
                     }
-                    content::Verdict::Committed(source, updates, _) => {
+                    content::Verdict::Committed(source, updates) => {
                         content_delay = Duration::ZERO;
                         refused_for_role = false;
                         shared.content_status(&key, document, None);

@@ -507,22 +507,18 @@ fn received(bytes: &[u8], limits: &Limits) -> std::result::Result<Admitted, Refu
 pub(crate) struct AdmittedUpdates {
     pub doc: LoroDoc,
     pub updates: Vec<u8>,
-    /// The most text the change added to any one container: what predicts
-    /// the Store's cost to commit it (a million characters in one paragraph
-    /// costs seconds, in a thousand paragraphs milliseconds).
-    pub growth: u64,
 }
 
 /// What the gate made of a received edit it found well formed and within
 /// its bounds.
 pub(crate) enum Admission {
     Admitted(AdmittedUpdates),
-    /// It would add more text to one container than the peer's content
+    /// Its frames declare more operations to import than the peer's content
     /// budget allows now (see the live session): not refused, it waits. The
-    /// growth is reported so the session knows how much budget it waits for.
-    /// Nothing was exported or merged into the trusted fork.
+    /// count is reported so the session knows how much budget it waits for.
+    /// Nothing was imported: this is decided from the frames' headers.
     OverBudget {
-        growth: u64,
+        ops: u64,
     },
 }
 
@@ -549,13 +545,21 @@ pub(crate) enum Admission {
 /// thread with a known stack, leaking documents rather than dropping them
 /// while unwinding. It narrows Q51; it does not close it: an abort or a stack
 /// overflow inside Loro still ends the process.
+///
+/// `budget` is how many operations the change may import; `staged` is set to
+/// how many operations the gate imported (or, if it stopped before knowing,
+/// how many it set out to import), whatever the outcome, so the caller can
+/// charge the work that was done.
 pub(crate) fn admit_received_updates(
     trusted: LoroDoc,
     frames: Vec<Vec<u8>>,
     budget: u64,
+    staged: &mut u64,
 ) -> Result<Admission> {
-    on_gate_thread(move || received_updates(trusted, &frames, &LIMITS, &CHANGE_LIMITS, budget))
-        .map_err(update_refusal)
+    on_gate_thread(move || {
+        received_updates(trusted, &frames, &LIMITS, &CHANGE_LIMITS, budget, staged)
+    })
+    .map_err(update_refusal)
 }
 
 /// What one received edit may add, whatever the document already holds:
@@ -604,16 +608,54 @@ fn received_updates(
     limits: &Limits,
     change: &ChangeLimits,
     budget: u64,
+    staged: &mut u64,
 ) -> std::result::Result<Admission, Refusal> {
+    *staged = 0;
     let trusted = Guarded(Some(trusted));
     let known = trusted.doc().oplog_vv();
     let known_changes = trusted.doc().len_changes();
-    let scratch = Guarded(Some(trusted.doc().fork()));
+    // What the frames declare they hold, from their headers alone, before any
+    // import: an updates blob its operations beyond what is held, a whole
+    // snapshot every operation (it is rebuilt whole). A change past its bound
+    // is refused, and one past the budget waits, at no cost in proportion.
+    let mut metas = Vec::with_capacity(frames.len());
+    let mut declared = 0u64;
     for frame in frames {
         let meta = LoroDoc::decode_import_blob_meta(frame, true).map_err(corrupt)?;
         if meta.change_num as usize > change.changes {
             return Err(refuse(TOO_MANY_CHANGES));
         }
+        let whole = matches!(meta.mode, loro::EncodedBlobMode::Snapshot);
+        for (peer, end) in meta.partial_end_vv.iter() {
+            let from = if whole {
+                0
+            } else {
+                let held = known.get(peer).copied().unwrap_or(0);
+                meta.partial_start_vv
+                    .get(peer)
+                    .copied()
+                    .unwrap_or(0)
+                    .max(held)
+            };
+            declared =
+                declared.saturating_add(u64::try_from((*end - from).max(0)).unwrap_or(u64::MAX));
+        }
+        metas.push(meta);
+    }
+    if declared > change.ops
+        && !metas
+            .iter()
+            .any(|meta| matches!(meta.mode, loro::EncodedBlobMode::Snapshot))
+    {
+        return Err(refuse(TOO_MANY_OPS));
+    }
+    if declared > budget {
+        return Ok(Admission::OverBudget { ops: declared });
+    }
+    // The work starts: it is charged from here, whatever follows.
+    *staged = declared;
+    let scratch = Guarded(Some(trusted.doc().fork()));
+    for (frame, meta) in frames.iter().zip(&metas) {
         match meta.mode {
             loro::EncodedBlobMode::Updates => {
                 let status = scratch.doc().import(frame).map_err(corrupt)?;
@@ -656,6 +698,8 @@ fn received_updates(
     if peers > change.peers {
         return Err(refuse(TOO_MANY_PEERS));
     }
+    // What was imported, whatever the headers said: charged.
+    *staged = (*staged).max(ops);
     if ops > change.ops {
         return Err(refuse(TOO_MANY_OPS));
     }
@@ -663,32 +707,6 @@ fn received_updates(
         return Err(refuse(TOO_MANY_CHANGES));
     }
     structural(scratch.doc())?;
-    // The most text added to one container, judged against the budget
-    // before anything is exported or merged into the trusted fork.
-    let mut growth = 0u64;
-    for (peer, end) in vv.iter() {
-        let start = known.get(peer).copied().unwrap_or(0);
-        if *end > start
-            && let Ok(len) = usize::try_from(*end - start)
-        {
-            for id in scratch
-                .doc()
-                .get_changed_containers_in(ID::new(*peer, start), len)
-            {
-                // A container new in this change does not exist in the
-                // trusted copy: looked up, never assumed (Loro panics on a
-                // missing container).
-                let length = |doc: &LoroDoc| match doc.get_container(id.clone()) {
-                    Some(loro::Container::Text(text)) => text.len_unicode() as u64,
-                    _ => 0,
-                };
-                growth = growth.max(length(scratch.doc()).saturating_sub(length(trusted.doc())));
-            }
-        }
-    }
-    if growth > budget {
-        return Ok(Admission::OverBudget { growth });
-    }
     if let Err(refusal) = changed_bounded(scratch.doc(), &known, limits) {
         // Dropped unless nested so deep that dropping it could exhaust even
         // this thread's stack.
@@ -714,7 +732,6 @@ fn received_updates(
     Ok(Admission::Admitted(AdmittedUpdates {
         doc: trusted.take(),
         updates,
-        growth,
     }))
 }
 

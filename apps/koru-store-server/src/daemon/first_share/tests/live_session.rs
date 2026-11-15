@@ -6982,7 +6982,8 @@ async fn live_a_membership_change_is_not_sent_behind_an_outstanding_paste() {
 }
 
 /// The content budget, per delivering peer and workspace, made small (5,000
-/// characters, refilling in a minute): a change within it lands; a change past
+/// operations, refilling in a minute; a paragraph of 4,000 characters is a
+/// few operations more): a change within it lands; a change past
 /// what is left waits. Sent again ten times, more than the flood limit's
 /// eight, it is answered pending each time, never refused and never
 /// malformed, costs no back-off, is judged once and not once per retry, and
@@ -7082,7 +7083,7 @@ async fn live_a_change_past_the_content_budget_waits_and_lands_when_it_refills()
     // Refilled, the change lands.
     eventually_within(
         Duration::from_secs(70),
-        || left() >= 4_000.0,
+        || left() >= 4_100.0,
         "the budget never refilled",
     )
     .await;
@@ -8074,4 +8075,125 @@ async fn live_a_remover_sends_its_terminal_again_when_told_to_wait() {
         "the terminal sent again was another transfer"
     );
     assert_eq!(answered, 1, "the Owner did not take the second answer");
+}
+
+/// A paste abandoned by its sender while the receiver stages it is charged:
+/// the staging is done to its end (it cannot be cancelled) and what it
+/// imported comes off the pair's budget, so the same peer's next large paste,
+/// on a new session, waits (answered pending, nothing staged) instead of
+/// being judged again. Review 3's test of this (`review3_a_paste_abandoned_
+/// by_its_sender_mid_judgement_is_never_charged`) requires every round to be
+/// judged, which is exactly what this now prevents.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_paste_abandoned_mid_judgement_is_charged_and_the_next_waits() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let key = (workspace, b.profile());
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 180).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    let (bytes, source) = review3_crafted(&a, workspace, document, 1, 700_000, 700_000);
+    let (_, frames) = content_transfer(&a, document, cut, source, vec![bytes]);
+    for frame in frames {
+        transport
+            .send_frame(&frame.encode().unwrap())
+            .await
+            .unwrap();
+    }
+    eventually_within(
+        Duration::from_secs(20),
+        || a.hooks().content_judging.load(Ordering::SeqCst) > 0,
+        "the receiver never began judging",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(transport);
+    wait_held(&a, 0).await;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while a.hooks().content_judging.load(Ordering::SeqCst) > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the abandoned judgement never ended");
+    let left = a.host.live().budget_left(&key);
+    // The same peer again, on a new session: the next large paste waits.
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 181).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    let judgements = a.hooks().content_judgements.load(Ordering::SeqCst);
+    let (bytes, source) = review3_crafted(&a, workspace, document, 1, 700_000, 700_000);
+    let (transfer, frames) = content_transfer(&a, document, cut, source, vec![bytes]);
+    let answer = review3_answer(&mut transport, frames, transfer, Duration::from_secs(20)).await;
+    let staged = a.hooks().content_judging.load(Ordering::SeqCst);
+    eprintln!(
+        "Live content: after an abandoned 700,000-character judgement the budget was {left:.0}; the next one answered {} ({} judgements started)",
+        describe(&answer),
+        a.hooks().content_judgements.load(Ordering::SeqCst) - judgements
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        left < 500_000.0,
+        "an abandoned staging of 700,000 operations was not charged: {left:.0} left"
+    );
+    assert_eq!(
+        refused_for(&answer),
+        Some(UnavailableReason::GovernancePending),
+        "the next large paste: {}",
+        describe(&answer)
+    );
+    assert_eq!(staged, 0);
+}
+
+/// Measurement: what one Editor can cost a receiver under the content
+/// budget, in its worst shape (one paragraph). From a full budget: a change
+/// larger than the whole budget (just under the change bound), which is
+/// refused as past the bounds before anything is imported; a change that
+/// uses nearly the whole budget; then at once a small one, which must wait.
+/// Printed: each answer and how long it took, the receiver's longest wait for
+/// its Store lock, and the budget after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review measurement: content budget"]
+async fn review_measure_the_content_budget_worst_case() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let key = (workspace, b.profile());
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 190).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    for (what, length) in [
+        ("a change larger than the budget, one paragraph", 1_999_000),
+        (
+            "a change of nearly the whole budget, one paragraph",
+            1_090_000,
+        ),
+        ("then a small paragraph", 1_000),
+    ] {
+        let (bytes, source) = review3_crafted(&a, workspace, document, 1, length, length);
+        let (transfer, frames) = content_transfer(&a, document, cut, source, vec![bytes]);
+        let (probing, probe) = review3_probe(&a);
+        let sent = Instant::now();
+        let answer =
+            review3_answer(&mut transport, frames, transfer, Duration::from_secs(180)).await;
+        let took = sent.elapsed();
+        probing.store(false, Ordering::SeqCst);
+        let waited = probe.join().unwrap();
+        eprintln!(
+            "MEASURE budget: {what}: answered {} after {took:?}; the receiver's lock longest wait {waited:?}; budget left {:.0}",
+            describe(&answer),
+            a.host.live().budget_left(&key)
+        );
+        // Past the back-off a refusal for a bound starts.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
 }

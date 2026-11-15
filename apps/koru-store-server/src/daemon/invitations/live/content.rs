@@ -321,19 +321,18 @@ pub(super) enum Verdict {
     /// refused, and the headers that follow inside the back-off are refused
     /// the same way rather than told to wait.
     RefusedForRole,
-    /// It would add this many characters to one container, past the peer's
-    /// content budget: answered pending, lands when the budget allows; no
-    /// back-off, never counted as misbehaviour.
+    /// Its frames declare this many operations, past the peer's content
+    /// budget: answered pending, lands when the budget allows; no back-off,
+    /// never counted as misbehaviour. Nothing was imported.
     OverBudget(u64),
     /// The session that asked for this judgement is over: nothing more was
     /// done, and nobody is waiting for an answer.
     Abandoned,
     /// Everything it declares was already held.
     Held(loro::VersionVector),
-    /// Committed: the declared source, the bytes Loro computed for what it
-    /// added (for this device's Rooms), and the most text it added to one
-    /// container (charged to the peer's budget).
-    Committed(loro::VersionVector, Vec<Vec<u8>>, u64),
+    /// Committed: the declared source, and the bytes Loro computed for what
+    /// it added (for this device's Rooms).
+    Committed(loro::VersionVector, Vec<Vec<u8>>),
 }
 
 /// Judge and persist a complete content payload, announced for `document`
@@ -361,6 +360,7 @@ pub(super) fn judge(
     cut: GovernanceCut,
     peer_ahead: bool,
     budget: u64,
+    staged: &mut u64,
     payload: &[u8],
 ) -> Verdict {
     use std::sync::atomic::Ordering;
@@ -423,9 +423,9 @@ pub(super) fn judge(
     }
     #[cfg(test)]
     let started = std::time::Instant::now();
-    let staged = match prepared.stage_within(budget) {
+    let staged = match prepared.stage_within(budget, staged) {
         Ok(CollaboratorStaging::Staged(staged)) => staged,
-        Ok(CollaboratorStaging::OverBudget { growth }) => return Verdict::OverBudget(growth),
+        Ok(CollaboratorStaging::OverBudget { ops }) => return Verdict::OverBudget(ops),
         // What no honest device sends (crafted or unparsable bytes, nesting
         // no Koru document has, a Loro panic): the session ends.
         Err(error) if error.code() == Code::CorruptState => return Verdict::Malformed,
@@ -435,7 +435,6 @@ pub(super) fn judge(
     };
     #[cfg(test)]
     let staged_in = started.elapsed();
-    let growth = staged.growth();
     // The session may have ended during the staging: nothing is committed for
     // it, and a Store that stopped meanwhile is not brought back.
     if over.load(Ordering::Acquire) {
@@ -457,7 +456,7 @@ pub(super) fn judge(
         started.elapsed() - staged_in
     );
     match committed {
-        Ok(committed) => Verdict::Committed(source, committed.updates().to_vec(), growth),
+        Ok(committed) => Verdict::Committed(source, committed.updates().to_vec()),
         Err(error) => refusal(error),
     }
 }

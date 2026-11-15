@@ -376,28 +376,32 @@ fn back_offs_grow_to_their_most_and_bar_a_misbehaving_pair() {
     assert!(!shared.barred(&(key.0, ProfileId::new())));
 }
 
-/// The content budget is kept per workspace and delivering peer: spending one
-/// pair's leaves another peer in the same workspace and the same peer in
-/// another workspace whole. A full budget admits any one change, a larger one
-/// leaving it owing the excess; a change over what is left waits for that
-/// much (or a full budget); it refills evenly with time, never past full.
+/// The content budget, in operations, is kept per workspace and delivering
+/// peer: spending one pair's leaves another peer in the same workspace and
+/// the same peer in another workspace whole. A change over what is left
+/// waits for that much; the budget refills evenly with time, never past
+/// full; it goes below zero only when more was imported than allowed (a
+/// staging is charged whatever came of it), and later changes then wait
+/// until it is paid back. No change larger than the whole budget is ever
+/// admitted.
 #[test]
-fn the_content_budget_is_per_pair_owes_the_excess_and_refills() {
+fn the_content_budget_is_per_pair_and_refills() {
     let shared = Shared::default();
     *shared.hooks.content_budget.lock().unwrap() = Some((1_000, Duration::from_millis(400)));
     let (here, elsewhere) = (WorkspaceId::new(), WorkspaceId::new());
     let (peer, other) = (ProfileId::new(), ProfileId::new());
     let key = (here, peer);
+    assert_eq!(shared.content_budget_size(), 1_000);
     assert_eq!(
         shared.content_allowance(&key),
-        u64::MAX,
-        "a full budget admits any change"
+        1_000,
+        "a fresh pair's budget is full"
     );
     shared.charge_content(&key, 800);
     let left = shared.content_allowance(&key);
     assert!((200..400).contains(&left), "after 800 of 1,000: {left}");
-    assert_eq!(shared.content_allowance(&(here, other)), u64::MAX);
-    assert_eq!(shared.content_allowance(&(elsewhere, peer)), u64::MAX);
+    assert_eq!(shared.content_allowance(&(here, other)), 1_000);
+    assert_eq!(shared.content_allowance(&(elsewhere, peer)), 1_000);
     // A change over what is left waits for it; nobody else waits.
     shared.content_over_budget(&key, 900);
     assert!(shared.budget_waiting(&key));
@@ -406,11 +410,13 @@ fn the_content_budget_is_per_pair_owes_the_excess_and_refills() {
     // It refills with time, and is never more than full.
     std::thread::sleep(Duration::from_millis(500));
     assert!(!shared.budget_waiting(&key), "the budget did not refill");
-    assert_eq!(shared.content_allowance(&key), u64::MAX);
-    assert!(shared.budget_left(&key) <= 1_000.0);
-    // A change three times the budget, admitted from a full one, is owed:
-    // the next waits until it is paid back.
-    // (1,000 refills in 400 ms: from -2,000, ten characters take 804 ms.)
+    assert_eq!(shared.content_allowance(&key), 1_000);
+    // An admitted change no longer waits.
+    shared.budget_admitted(&key);
+    assert!(!shared.budget_waiting(&key));
+    // Charged more than it holds (an import past what its headers said, or
+    // stagings charged whatever came of them): the next waits until it is
+    // paid back. (1,000 refills in 400 ms: from -2,000, ten take 804 ms.)
     shared.charge_content(&key, 3_000);
     assert_eq!(shared.content_allowance(&key), 0);
     assert!(shared.budget_left(&key) < -1_500.0);
@@ -420,17 +426,6 @@ fn the_content_budget_is_per_pair_owes_the_excess_and_refills() {
     assert!(shared.budget_waiting(&key), "a debt was forgiven");
     std::thread::sleep(Duration::from_millis(500));
     assert!(!shared.budget_waiting(&key), "a debt was never paid back");
-    // A change larger than the whole budget waits for a full budget only
-    // (from about -750 after this charge, full takes about 700 ms).
-    shared.charge_content(&key, 1_000);
-    shared.content_over_budget(&key, 50_000);
-    assert!(shared.budget_waiting(&key));
-    std::thread::sleep(Duration::from_millis(1_000));
-    assert!(
-        !shared.budget_waiting(&key),
-        "a change larger than the budget waits for ever"
-    );
-    assert_eq!(shared.content_allowance(&key), u64::MAX);
 }
 
 #[test]
