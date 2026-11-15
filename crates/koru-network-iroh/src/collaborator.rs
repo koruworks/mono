@@ -147,6 +147,13 @@ pub(crate) struct Limits {
     /// known pool: two members can fill that pool with held sessions and the
     /// rest still find stranger slots.
     pub(crate) admitted_per_endpoint: usize,
+    /// Admitted sessions of known endpoints that hold a stranger slot (the
+    /// known pool was full when they arrived), at most this many at once:
+    /// half the stranger pool. The other half can never be held by members'
+    /// admitted sessions, so a new person can always preview or Join. A
+    /// session admitted past it ends, like one past
+    /// [`Self::admitted_per_endpoint`], without backing anyone off.
+    pub(crate) fallback_admitted: usize,
     /// Sessions this Store dialed, alive or being dialed.
     pub(crate) outgoing: usize,
     /// Sessions that have ended (both directions finished, in either pool or
@@ -199,6 +206,7 @@ impl Default for Limits {
             known: 16,
             per_endpoint: 2,
             admitted_per_endpoint: 8,
+            fallback_admitted: 8,
             outgoing: 16,
             closing: 16,
             eviction_waiters: 2,
@@ -269,6 +277,9 @@ pub(crate) struct HubState {
     /// Incoming sessions of each remote endpoint that have ended and are
     /// waiting for their end to be acknowledged (see [`Limits::closing`]).
     closing_per_endpoint: HashMap<EndpointId, usize>,
+    /// Admitted sessions of known endpoints in stranger slots (see
+    /// [`Limits::fallback_admitted`]).
+    fallback_admitted: usize,
     pub(crate) live: HashMap<u64, LiveEntry>,
     next_key: u64,
     /// The endpoints the Store named as known, and the sequence of that set.
@@ -495,12 +506,30 @@ impl CollaboratorHub {
             .unwrap_or(0)
     }
 
+    /// Admitted sessions of known endpoints in stranger slots, for tests.
+    #[cfg(test)]
+    pub(crate) fn fallback_admitted(&self) -> usize {
+        self.state().fallback_admitted
+    }
+
+    /// Whether the session on the connection with this id is in the known
+    /// pool, for tests.
+    #[cfg(test)]
+    pub(crate) fn in_known_pool(&self, connection: u64) -> Option<bool> {
+        self.state()
+            .live
+            .values()
+            .find(|entry| entry.connection.stable_id() as u64 == connection)
+            .map(|entry| entry.known)
+    }
+
     /// Every remote endpoint's counts are back to nothing, for tests.
     #[cfg(test)]
     pub(crate) fn endpoint_counts_empty(&self) -> bool {
         let state = self.state();
         state.per_endpoint.is_empty()
             && state.admitted_per_endpoint.is_empty()
+            && state.fallback_admitted == 0
             && state.closing_per_endpoint.is_empty()
     }
 
@@ -670,6 +699,7 @@ impl CollaboratorHub {
                     closing: None,
                     released: false,
                     admitted_share: false,
+                    fallback: false,
                 },
             )
         };
@@ -688,6 +718,7 @@ impl CollaboratorHub {
             live.permit = Some(self.slot(&self.incoming, false).await?);
             live.pending = Some(self.slot(&self.pending, true).await?);
         }
+        live.fallback = known && !known_pool;
         let mut state = self.state();
         if state.owner.is_none() {
             return Err(b"collaborators not accepted");
@@ -725,6 +756,7 @@ impl CollaboratorHub {
             closing: None,
             released: false,
             admitted_share: false,
+            fallback: false,
         })
     }
 }
@@ -788,6 +820,8 @@ struct Live {
     /// Admitted: its share is in the admitted count, not the count of
     /// sessions awaiting admission.
     admitted_share: bool,
+    /// A known endpoint's session in a stranger slot.
+    fallback: bool,
 }
 
 /// One fewer for `remote` in `counts`, never below zero.
@@ -811,14 +845,17 @@ impl Live {
     }
 
     /// The Store admitted the session: its share moves from the count of
-    /// sessions awaiting admission to the admitted count, if that has room.
-    /// Answers false, changing nothing, when the remote endpoint already has
-    /// [`Limits::admitted_per_endpoint`] admitted sessions: the caller ends
-    /// this one. Exactly once; later calls change nothing.
-    fn admitted(&mut self) -> bool {
+    /// sessions awaiting admission to the admitted count, if that has room,
+    /// and a known endpoint's session in a stranger slot also takes a place
+    /// in [`Limits::fallback_admitted`]. Answers why not, changing nothing,
+    /// when the remote endpoint already has [`Limits::admitted_per_endpoint`]
+    /// admitted sessions or the fallback places are all taken: the caller
+    /// ends this one, backing nothing off. Exactly once; later calls change
+    /// nothing.
+    fn admitted(&mut self) -> std::result::Result<(), &'static [u8]> {
         let mut state = self.hub.state();
         if self.admitted_share || self.released {
-            return true;
+            return Ok(());
         }
         if let Some(remote) = self.remote {
             let count = state
@@ -827,10 +864,16 @@ impl Live {
                 .copied()
                 .unwrap_or(0);
             if count >= self.hub.limits.admitted_per_endpoint {
-                return false;
+                return Err(b"collaborator endpoint admitted limit");
+            }
+            if self.fallback && state.fallback_admitted >= self.hub.limits.fallback_admitted {
+                return Err(b"collaborator member admitted limit");
             }
             *state.admitted_per_endpoint.entry(remote).or_default() += 1;
             decrement(&mut state.per_endpoint, remote);
+            if self.fallback {
+                state.fallback_admitted += 1;
+            }
         }
         self.admitted_share = true;
         if let Some(key) = self.key
@@ -838,13 +881,16 @@ impl Live {
         {
             entry.admitted = true;
         }
-        true
+        Ok(())
     }
 
     /// The count this session's share is in.
     fn share(&self, state: &mut HubState, remote: EndpointId) {
         if self.admitted_share {
             decrement(&mut state.admitted_per_endpoint, remote);
+            if self.fallback {
+                state.fallback_admitted = state.fallback_admitted.saturating_sub(1);
+            }
         } else {
             decrement(&mut state.per_endpoint, remote);
         }
@@ -1284,6 +1330,9 @@ async fn run_session(
     // admission deadline, counted from the taking). A session this side
     // dialed needs neither.
     let (marks, mut marks_rx) = watch::channel(if incoming { UNTAKEN } else { ADMITTED });
+    // Whether the admission the Store marked was accepted: what the sending
+    // half waits for before it writes anything after the mark.
+    let (accept, accepted) = watch::channel(!incoming);
     let mut phase = *marks_rx.borrow();
     let mut violation = false;
     #[cfg(test)]
@@ -1291,7 +1340,7 @@ async fn run_session(
     let ended: std::result::Result<(), &'static [u8]> = {
         let deadline = tokio::time::sleep(limits.queue);
         let receive = receive_loop(&mut recv, to_local, control.clone(), limits);
-        let transmit = send_loop(send, from_local, limits, marks);
+        let transmit = send_loop(send, from_local, limits, marks, accepted);
         tokio::pin!(receive, transmit, deadline);
         // The wait for the remote to acknowledge the local end, once there is
         // one: `Ok` when acknowledged, else why not.
@@ -1301,7 +1350,7 @@ async fn run_session(
         let mut received = false;
         let mut transmitted = false;
         let mut tried_release = false;
-        loop {
+        let outcome = loop {
             tokio::select! {
                 ended = &mut receive, if !received => match ended {
                     Ended::Clean => received = true,
@@ -1345,10 +1394,16 @@ async fn run_session(
                                 .reset(tokio::time::Instant::now() + limits.admission);
                         }
                         phase = mark;
-                        if mark == ADMITTED && incoming && !live.admitted() {
-                            // The remote already has as many admitted
-                            // sessions as it may: not misbehaviour.
-                            break Err(b"collaborator endpoint admitted limit");
+                        if mark == ADMITTED
+                            && incoming
+                            && let Err(reason) = live.admitted()
+                        {
+                            // As many admitted sessions as may be: not
+                            // misbehaviour.
+                            break Err(reason);
+                        }
+                        if mark == ADMITTED {
+                            accept.send_replace(true);
                         }
                     }
                 }
@@ -1372,7 +1427,14 @@ async fn run_session(
                 tried_release = true;
                 live.release_early();
             }
+        };
+        // The reset goes in before the receiving future drops the local
+        // side's sender at the end of this block: otherwise the local side
+        // could see its stream close without the error, as a clean end.
+        if outcome.is_err() {
+            control.reset(1);
         }
+        outcome
     };
     match ended {
         Ok(()) => connection.close(0u32.into(), b"collaborator session ended"),
@@ -1467,8 +1529,9 @@ async fn send_loop(
     from_local: koru_network_edge::ByteReceiver,
     limits: Limits,
     marks: watch::Sender<u8>,
+    accepted: watch::Receiver<bool>,
 ) -> (Ended, Option<iroh::endpoint::SendStream>) {
-    match send_frames(&mut send, from_local, limits, marks).await {
+    match send_frames(&mut send, from_local, limits, marks, accepted).await {
         Ended::Clean => (Ended::Clean, Some(send)),
         ended => (ended, None),
     }
@@ -1480,6 +1543,7 @@ async fn send_frames(
     mut from_local: koru_network_edge::ByteReceiver,
     limits: Limits,
     marks: watch::Sender<u8>,
+    mut accepted: watch::Receiver<bool>,
 ) -> Ended {
     let mut decoder = FrameDecoder::with_admit_marker();
     loop {
@@ -1493,11 +1557,18 @@ async fn send_frames(
                     let body = match decoder.next_item() {
                         Ok(Some(Item::Frame(body))) => body,
                         Ok(Some(Item::Admit)) => {
-                            marks.send_if_modified(|mark| {
+                            let raised = marks.send_if_modified(|mark| {
                                 let raised = *mark < ADMITTED;
                                 *mark = ADMITTED;
                                 raised
                             });
+                            // Nothing the Store writes after its admission
+                            // goes out until the admission is accepted: one
+                            // past a cap ends the session here, with nothing
+                            // more written.
+                            if raised && accepted.wait_for(|accepted| *accepted).await.is_err() {
+                                return Ended::Cut(b"collaborator admission refused");
+                            }
                             continue;
                         }
                         Ok(Some(Item::Taken)) => {
