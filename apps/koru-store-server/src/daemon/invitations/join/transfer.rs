@@ -322,6 +322,15 @@ pub(super) async fn run(
         .map_err(|_| refused())??;
     }
 
+    // Nothing bounds a Join's TOTAL work: each frame only renews its own
+    // wait, each resource is bounded on its own (the snapshot gate's peer,
+    // change, operation, size and nesting bounds), but a sender can send as
+    // many resources as its index lists, every retry takes a fresh stage that
+    // stays on disk (see the allocation above), and a hostile inviter can
+    // make a joiner retry indefinitely. Bounding it needs a whole-Join budget
+    // (resources, received bytes and gate time, checked here per frame), a
+    // stage retirement step, and a retry policy that stops on a refusal of
+    // the sharer's data instead of offering the same retry.
     for ordinal in 0..index.index().entries.len() as u64 {
         check()?;
         let Frame::Header(header) = receive(&mut transport).await? else {
@@ -392,7 +401,16 @@ pub(super) async fn run(
                 authority.as_ref(),
                 &crate::daemon::shared_blobs::KoruReferences,
             )
-            .map_err(refused_data)?;
+            .map_err(|error| {
+                refused_data(
+                    write_index
+                        .index()
+                        .entries
+                        .get(ordinal as usize)
+                        .map(|entry| &entry.identity),
+                    error,
+                )
+            })?;
             // The Store's global mutex is held across this job check AND the
             // whole `install_resource` transaction below, for every resource.
             // Saved history multiplies those: each version and each marker is
@@ -447,7 +465,7 @@ pub(super) async fn run(
                     &objects,
                     &mut || seal_check(),
                 )
-                .map_err(refused_data)
+                .map_err(|error| refused_data(None, error))
         })
         .await
         .map_err(|_| refused())??,
@@ -667,22 +685,23 @@ async fn publish_installation(
     .map_err(|_| refused())?
 }
 
-/// A refusal of what the sharer SENT (a resource or the installation seal
-/// rejecting the bytes), as opposed to this device failing: carried as
-/// `CrdtRejected`, which the Join status reports as `ResourceUnavailable`
-/// rather than `LocalUnavailable`. Other codes (storage, authority, a local
-/// fence) pass through unchanged.
-fn refused_data(error: Error) -> Error {
+/// Codes pass through unchanged. Only rules that judged what the sharer SENT
+/// (the snapshot gate on received bytes, the history rules, the repository's
+/// content rules) return `CrdtRejected`, which the Join status reports as
+/// `ResourceUnavailable`; this device's own causes (the receipt's job, cut or
+/// receipt not matching, a corrupt stage, a Loro panic on this Store's own
+/// stage bytes, storage, authority, a local fence) keep their local reason.
+/// A refusal of the sharer's data is logged with the resource it was about,
+/// so the joiner's log names the document and the limit or rule.
+fn refused_data(resource: Option<&koru_store_core::bootstrap::Identity>, error: Error) -> Error {
+    if error.code() == Code::CrdtRejected {
+        tracing::warn!(resource = ?resource, refusal = %error.message(), "Join refused the sharer's bootstrap data");
+        #[cfg(test)]
+        if let Ok(mut last) = super::LAST_BOOTSTRAP_REFUSAL.lock() {
+            *last = Some(error.message().to_owned());
+        }
+    }
     #[cfg(test)]
     eprintln!("Join bootstrap: refused: {error}");
-    match error.code() {
-        Code::InvalidRequest | Code::CorruptState => {
-            #[cfg(test)]
-            if let Ok(mut last) = super::LAST_BOOTSTRAP_REFUSAL.lock() {
-                *last = Some(error.message().to_owned());
-            }
-            Error::new(Code::CrdtRejected, error.message())
-        }
-        _ => error,
-    }
+    error
 }

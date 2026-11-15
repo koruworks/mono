@@ -1637,8 +1637,9 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
         // The repository's set check runs first in the seal and refuses it for
         // exactly that reason. (The core seal's own copy of the rule,
         // check_version_references, is asserted in the core history tests.)
+        // A content rule judges what the sender sent: the sender's refusal.
         let refused = seal_at(&listed).err().unwrap();
-        assert_eq!(refused.code(), Code::CorruptState);
+        assert_eq!(refused.code(), Code::CrdtRejected);
         assert_eq!(refused.message(), "a saved version no marker names");
         // Control: add one marker naming that version, as a row and as the
         // index entry B's own capture derives for it (an exact index must list
@@ -2267,5 +2268,150 @@ async fn invitation_network_direct_and_relay_preview_then_accept_commits_one_ver
         if let Some(relay) = relay {
             relay.shutdown().await.unwrap();
         }
+    }
+}
+
+/// Container nesting, value nesting and tree depth of a Loro document,
+/// counted the way the bootstrap snapshot gate counts them (no recursion; a
+/// tree counted by its node parentage, not by Loro's nested tree value), so
+/// the gate's bounds can be compared with what Koru's own documents produce.
+fn nesting_of(doc: &loro::LoroDoc) -> (usize, usize, usize) {
+    let loro::LoroValue::Map(all) = doc.with_state(|state| state.get_all_container_value_flat())
+    else {
+        panic!("flat state is a map");
+    };
+    let mut parent = std::collections::HashMap::new();
+    let (mut values, mut trees) = (0, 0);
+    for (id, value) in all.iter() {
+        let cid = loro::ContainerID::try_from(id.as_str()).unwrap();
+        if cid.container_type() == loro::ContainerType::Tree {
+            let tree = doc.get_tree(cid);
+            let nodes = tree.get_nodes(true);
+            let up: std::collections::HashMap<_, _> = nodes
+                .iter()
+                .filter_map(|node| match node.parent {
+                    loro::TreeParentId::Node(p) => Some((node.id, p)),
+                    _ => None,
+                })
+                .collect();
+            for node in &nodes {
+                let (mut at, mut depth) = (node.id, 1);
+                while let Some(p) = up.get(&at) {
+                    depth += 1;
+                    at = *p;
+                }
+                trees = trees.max(depth);
+            }
+            for node in nodes {
+                parent.insert(
+                    loro::ContainerTrait::id(&tree.get_meta(node.id).unwrap()).to_string(),
+                    id.clone(),
+                );
+            }
+            continue;
+        }
+        let mut stack = vec![(value, 1usize)];
+        while let Some((value, depth)) = stack.pop() {
+            values = values.max(depth);
+            match value {
+                loro::LoroValue::List(items) => {
+                    stack.extend(items.iter().map(|item| (item, depth + 1)))
+                }
+                loro::LoroValue::Map(entries) => {
+                    stack.extend(entries.values().map(|item| (item, depth + 1)))
+                }
+                loro::LoroValue::Container(child) => {
+                    parent.insert(child.to_string(), id.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut containers = 0;
+    for id in all.keys() {
+        let (mut at, mut hops) = (id.as_str(), 0);
+        while let Some(up) = parent.get(at) {
+            hops += 1;
+            at = up;
+        }
+        containers = containers.max(hops);
+    }
+    (containers, values, trees)
+}
+
+/// Review W9c, item 1: Koru's own documents against the bootstrap gate's
+/// nesting bounds (64 container and value levels, 1,024 tree levels): a page
+/// outlined 40 levels deep, with a table, a list
+/// block and an image with attributes in the bin, and a Manifest of nested
+/// pages with one trashed. The outline's depth is tree-node parentage inside
+/// one tree container, so it adds no container nesting.
+#[test]
+#[ignore = "measurement: nesting of Koru's own documents against the gate bound"]
+fn koru_documents_nest_far_inside_the_bootstrap_gate_bound() {
+    use koru_core::node::Node;
+    use koru_core::schema::{Parent, WorkspaceDoc};
+    let mut page = WorkspaceDoc::create(koru_core::ids::WorkspaceId::new(), "Page").unwrap();
+    let mut parent = Parent::Root;
+    for level in 0..40 {
+        let id = page
+            .insert(parent, Node::paragraph(format!("level {level}")).unwrap())
+            .unwrap();
+        parent = Parent::Node(id);
+    }
+    page.insert(
+        Parent::Root,
+        Node::table("| a | b |\n| - | - |\n| 1 | 2 |").unwrap(),
+    )
+    .unwrap();
+    let list = page
+        .insert(Parent::Root, Node::list_block().unwrap())
+        .unwrap();
+    page.insert(Parent::Node(list), Node::paragraph("item").unwrap())
+        .unwrap();
+    let mut image = WorkspaceDoc::create(koru_core::ids::WorkspaceId::new(), "Page").unwrap();
+    let mut node = Node::image(
+        koru_core::node::BlobHash(format!("b3:{}", blake3::hash(b"x").to_hex())),
+        "image/png",
+        None,
+        None,
+    )
+    .unwrap();
+    if let koru_core::node::Content::Blob { attrs, .. } = &mut node.content {
+        attrs.push(koru_core::node::Attr::new(
+            "label",
+            koru_core::node::AttrValue::Text("Picture".into()),
+        ));
+    }
+    let id = image.insert(Parent::Root, node).unwrap();
+    image.trash(id, 1, None).unwrap();
+    let mut manifest =
+        koru_store_core::Manifest::create(koru_store_core::WorkspaceId::new(), "Space", at())
+            .unwrap();
+    let mut above = None;
+    let mut last = koru_store_core::DocumentId::new();
+    for depth in 0..20 {
+        last = koru_store_core::DocumentId::new();
+        manifest
+            .add_document(last, &format!("page {depth}"), "document", above)
+            .unwrap();
+        above = Some(last);
+    }
+    manifest
+        .trash_document(last, at(), Some("someone"))
+        .unwrap();
+    let manifest_doc = loro::LoroDoc::new();
+    manifest_doc
+        .import(&manifest.export_snapshot().unwrap())
+        .unwrap();
+    let measured = [
+        ("page", nesting_of(page.doc())),
+        ("image page in the bin", nesting_of(image.doc())),
+        ("manifest", nesting_of(&manifest_doc)),
+    ];
+    eprintln!(
+        "(container nesting, value nesting, tree depth): {measured:?}; gate bounds 64, 64, 1024"
+    );
+    for (_, (containers, values, trees)) in measured {
+        assert!(containers * 8 <= 64 && values * 8 <= 64 && trees * 8 <= 1024);
     }
 }

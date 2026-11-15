@@ -125,7 +125,15 @@ pub(in crate::daemon) fn decode(
     {
         return Err(invalid());
     }
-    let governance = Governance::from_snapshot(reader.0, &metadata.receipt, authority)?;
+    // The sharer's governance snapshot is another device's bytes: decode only
+    // the snapshot gate's rebuild of it, never the bytes themselves (a unit
+    // whose state section is cut short otherwise panics on its first read and
+    // aborts this process at Accept).
+    let governance = Governance::from_snapshot(
+        &koru_store_core::bootstrap::rebuild_received_snapshot(reader.0)?,
+        &metadata.receipt,
+        authority,
+    )?;
     let projection = governance.project(authority)?;
     let references = governance.references()?;
     let owner = &metadata.receipt.genesis.body.basis.actor;
