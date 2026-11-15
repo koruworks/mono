@@ -63,6 +63,9 @@ pub(super) struct SharePanel {
     /// This window's sharing probe answered no, set before each draw: a
     /// `forbidden` then reads as a missing scope.
     scope_refused: bool,
+    /// The window's standing for this panel's workspace says the Store
+    /// stated the membership ended; refreshed on every frame.
+    membership_ended: bool,
     /// The Join being reviewed names a workspace already in this device's
     /// catalog (a former member's copy), set before each Join draw.
     join_copy_present: bool,
@@ -107,7 +110,12 @@ fn may_publish(draft: &ShareDraft) -> bool {
 /// The words for this panel's state. `scope_refused` is this window's
 /// sharing probe answering no: then a `forbidden` is a missing scope, which
 /// retrying cannot fix, rather than an authority still being confirmed.
-fn status_key(draft: &ShareDraft, scope_refused: bool) -> Words {
+///
+/// `membership_ended`: the window's standing for this workspace says the
+/// Store stated the membership ended (left or removed). Only then does "not
+/// a member" read as "no longer shared"; a device the membership is not
+/// pinned to is told it has no access, without claiming anything ended.
+fn status_key(draft: &ShareDraft, scope_refused: bool, membership_ended: bool) -> Words {
     use koru_api_client::SharingEligibility as E;
     if draft.busy {
         return if draft.attempt.is_some() {
@@ -153,10 +161,8 @@ fn status_key(draft: &ShareDraft, scope_refused: bool) -> Words {
         Some(E::PendingAuthority) => Words::SharingAuthorityPending,
         Some(E::CreationSealMissing | E::NotLocalOrigin) => Words::SharingSealMissing,
         Some(E::UnsupportedContent) => Words::SharingUnsupported,
-        // A Share panel opens only on a workspace in this device's catalog,
-        // which a shared workspace enters only once this device was admitted;
-        // not a member here means the membership on this device ended.
-        Some(E::NotMember) => Words::SharingNoLongerShared,
+        Some(E::NotMember) if membership_ended => Words::SharingNoLongerShared,
+        Some(E::NotMember) => Words::SharingNotMember,
         Some(E::AdmissionRecoveryRequired) => Words::SharingRecovery,
         None => Words::SharingChecking,
     }
@@ -216,6 +222,7 @@ impl SharePanel {
             confirming: None,
             leave_rechecked: false,
             scope_refused: false,
+            membership_ended: false,
             join_copy_present: false,
         }
     }
@@ -303,9 +310,13 @@ impl SharePanel {
                     .wrap(),
             )
             .child(
-                text(words(status_key(draft, self.scope_refused)))
-                    .role(roles::HINT)
-                    .wrap(),
+                text(words(status_key(
+                    draft,
+                    self.scope_refused,
+                    self.membership_ended,
+                )))
+                .role(roles::HINT)
+                .wrap(),
             );
         let action = |name, part, label, disabled| {
             boxed(name)
@@ -847,7 +858,11 @@ impl MainView {
             words(Words::SharingTitle),
             public_text(&panel.workspace_name),
             words(Words::SharingDisclosure),
-            words(status_key(&draft, self.sharing_scope_refused()))
+            words(status_key(
+                &draft,
+                self.sharing_scope_refused(),
+                self.share_membership_ended()
+            ))
         );
         if let Some(answer) = draft
             .change
@@ -930,8 +945,11 @@ impl MainView {
                         .map_or(0, |frame| frame.nodes.len() as u64),
                 );
             if let Some(draft) = self.workspace_controller.borrow().sharing.active() {
-                rev.bool(draft.busy)
-                    .str(words(status_key(draft, self.sharing_scope_refused())));
+                rev.bool(draft.busy).str(words(status_key(
+                    draft,
+                    self.sharing_scope_refused(),
+                    self.share_membership_ended(),
+                )));
                 rev.u64(panel.selected.map_or(0, member_id))
                     .str(panel.confirming.map_or("", members::part));
                 if let Some(status) = &draft.status {
@@ -1202,6 +1220,14 @@ impl MainView {
 
     /// Whether this window's sharing probe answered no: a `forbidden` from a
     /// sharing mutation is then a missing scope, not the host's refusal.
+    /// Whether the Share panel's workspace is one whose membership the
+    /// Store stated ended, as the last frame saw it.
+    pub(super) fn share_membership_ended(&self) -> bool {
+        self.workspace_share
+            .as_ref()
+            .is_some_and(|panel| panel.membership_ended)
+    }
+
     pub(super) fn sharing_scope_refused(&self) -> bool {
         self.workspace_controller.borrow().sharing_authorization()
             == koru_workspaces_ui::Authorization::Refused
@@ -1549,6 +1575,23 @@ impl MainView {
     }
 
     pub(super) fn refresh_shared_read_only(&mut self, workspace: &Workspace) {
+        let sharing_panel = self
+            .workspace_controller
+            .borrow()
+            .sharing
+            .active()
+            .map(|draft| draft.workspace);
+        if let (Some(panel), Some(store_workspace)) = (self.workspace_share.as_mut(), sharing_panel)
+        {
+            panel.membership_ended = workspace
+                .shared_in(koru_core::WorkspaceId::from_uuid(store_workspace.as_uuid()))
+                .is_some_and(|shared| {
+                    matches!(
+                        shared.state,
+                        koru_workspace::shared::SharedState::Refused { ended: true, .. }
+                    )
+                });
+        }
         self.shared_workspace_current = workspace.shared().is_some();
         if self.shared_workspace_current
             && let Some(id) = workspace.active_workspace()
@@ -1575,8 +1618,9 @@ impl MainView {
             let tab = self.tabs_mut().active_mut();
             let document = tab.document;
             let (_, owner) = tab.workspace(workspace);
-            document
-                .is_some_and(|id| owner.shared_for_document(id).is_some() && !owner.may_edit(id))
+            document.is_some_and(|id| {
+                owner.shared_for_document(id).is_some() && !owner.may_edit_quietly(id)
+            })
         };
         let lost = {
             let tab = self.tabs_mut().active_mut();
@@ -1587,7 +1631,7 @@ impl MainView {
                 .is_some_and(|shared| {
                     matches!(
                         shared.state,
-                        koru_workspace::shared::SharedState::Refused { .. }
+                        koru_workspace::shared::SharedState::Refused { ended: true, .. }
                     )
                 })
         };
@@ -1620,7 +1664,7 @@ impl MainView {
                 }
                 match (document, view) {
                     (Some(document), TabView::Leaf(leaf)) => {
-                        leaf.set_shared_read_only(!owner.may_edit(document));
+                        leaf.set_shared_read_only(!owner.may_edit_quietly(document));
                         leaf.set_images_offline(
                             owner.shared_for_document(document).is_some()
                                 || owner.store_trouble().is_some(),
@@ -1635,7 +1679,7 @@ impl MainView {
                             }
                         }
                         if let (Some(document), Some(leaf)) = (document, tasks.body_leaf_mut()) {
-                            leaf.set_shared_read_only(!owner.may_edit(document));
+                            leaf.set_shared_read_only(!owner.may_edit_quietly(document));
                             leaf.set_images_offline(
                                 owner.shared_for_document(document).is_some()
                                     || owner.store_trouble().is_some(),

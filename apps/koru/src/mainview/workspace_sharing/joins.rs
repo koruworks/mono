@@ -39,8 +39,11 @@ impl JoinPanel {
 /// `scope_refused`: this window's sharing probe answered no, so a
 /// `forbidden` is a missing scope rather than an unconfirmed result.
 /// `copy_present`: the invitation names a workspace already in this device's
-/// catalog, which only a former member's copy can be before the Join
-/// completes; adopting it again fails at the catalog, so say why.
+/// catalog (any Profile's, in the Trash or not). The Join's adoption then
+/// fails at the catalog, which the Join reports as a storage conflict; only
+/// that refusal, with such a row present, reads as the copy being in the
+/// way. A current member's Join completes on the workspace it already has
+/// and is never told this.
 fn status(attempt: Option<&Attempt>, scope_refused: bool, copy_present: bool) -> Words {
     let Some(a) = attempt else {
         return Words::JoinCode;
@@ -51,13 +54,6 @@ fn status(attempt: Option<&Attempt>, scope_refused: bool, copy_present: bool) ->
         } else {
             Words::JoinPreview
         };
-    }
-    let complete = matches!(
-        a.status.as_ref().map(|s| &s.state),
-        Some(State::Complete { .. })
-    );
-    if copy_present && !complete {
-        return Words::JoinCopyPresent;
     }
     if let Some(error) = a.error {
         if scope_refused && error == koru_store_core::Code::Forbidden {
@@ -81,6 +77,9 @@ fn status(attempt: Option<&Attempt>, scope_refused: bool, copy_present: bool) ->
         Some(State::NeedsSupersession { .. }) => Words::JoinSupersedeDisclosure,
         Some(State::Pending { .. } | State::RetryLocal { .. }) => Words::JoinLocalPending,
         Some(State::Cancelled | State::Superseded) => Words::JoinStopped,
+        Some(State::Refused {
+            reason: Problem::StorageConflict,
+        }) if copy_present => Words::JoinCopyPresent,
         Some(State::Refused { reason }) => refusal(*reason),
         None => match a.preview.as_ref() {
             Some(Preview::Refused { reason }) => refusal(*reason),
@@ -271,8 +270,8 @@ impl MainView {
             .count()
     }
     /// Whether the workspace this Join names is already in this device's
-    /// catalog: before the Join completes, only a former member's copy can
-    /// be, and the Join's own catalog step refuses it.
+    /// catalog, under any Profile and whether or not it is in the Trash: the
+    /// Join's catalog step refuses any such row.
     pub(super) fn join_copy_present(&self, a: Option<&Attempt>) -> bool {
         let Some(a) = a else {
             return false;

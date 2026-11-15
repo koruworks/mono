@@ -335,10 +335,19 @@ fn a_missing_sharing_scope_is_told_apart_from_a_pending_authority() {
         .cloned()
         .expect("an open Share panel");
     draft.error = Some(koru_store_core::Code::Forbidden);
-    assert_eq!(status_key(&draft, true), Words::SharingNotAllowedHere);
-    assert_eq!(status_key(&draft, false), Words::SharingAuthorityPending);
+    assert_eq!(
+        status_key(&draft, true, false),
+        Words::SharingNotAllowedHere
+    );
+    assert_eq!(
+        status_key(&draft, false, false),
+        Words::SharingAuthorityPending
+    );
     draft.error = Some(koru_store_core::Code::ReadOnly);
-    assert_eq!(status_key(&draft, true), Words::SharingAuthorityPending);
+    assert_eq!(
+        status_key(&draft, true, false),
+        Words::SharingAuthorityPending
+    );
     // The view reads the controller's probe answer.
     assert!(!view.sharing_scope_refused());
     view.workspace_controller
@@ -369,7 +378,13 @@ fn a_former_members_share_panel_says_no_longer_shared_and_offers_nothing() {
     status.eligibility = koru_api_client::SharingEligibility::NotMember;
     status.local_role = None;
     let status = status.clone();
-    assert_eq!(status_key(&draft, false), Words::SharingNoLongerShared);
+    assert_eq!(
+        status_key(&draft, false, true),
+        Words::SharingNoLongerShared
+    );
+    // Without the Store stating an ending (a device the membership is not
+    // pinned to), the panel says only that this device has no access.
+    assert_eq!(status_key(&draft, false, false), Words::SharingNotMember);
     for member in &status.members {
         assert!(members::offered(&status, member).is_empty());
     }

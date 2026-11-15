@@ -839,6 +839,7 @@ pub enum Key {
     MembersRefusedFull,
     SharingNoLongerShared,
     SharingNotAllowedHere,
+    SharingNotMember,
     InvitationRole,
     InvitationOneOff,
     InvitationOpen,
@@ -3399,7 +3400,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2423] = [
+    pub const ALL: [Key; 2424] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -4051,6 +4052,7 @@ impl Key {
         Key::MembersRefusedFull,
         Key::SharingNoLongerShared,
         Key::SharingNotAllowedHere,
+        Key::SharingNotMember,
         Key::InvitationRole,
         Key::InvitationOneOff,
         Key::InvitationOpen,
@@ -10821,6 +10823,7 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::MembersRefusedFull, en: "The membership of this workspace can no longer change.", es: "Los miembros de este espacio de trabajo ya no pueden cambiar.", pt_br: "Os membros deste espaço de trabalho não podem mais mudar.", de: "Die Mitglieder dieses Arbeitsbereichs können nicht mehr geändert werden.", fr: "Les membres de cet espace de travail ne peuvent plus changer.", ar: "لم يعد من الممكن تغيير أعضاء مساحة العمل هذه.", zh_hans: "此工作区的成员无法再更改。", ja: "このワークスペースのメンバーはこれ以上変更できません。" },
     Row { key: Key::SharingNoLongerShared, en: "No longer shared with you. This copy is read-only and no longer receives changes.", es: "Ya no se comparte contigo. Esta copia es de solo lectura y ya no recibe cambios.", pt_br: "Não está mais compartilhado com você. Esta cópia é somente leitura e não recebe mais alterações.", de: "Nicht mehr mit dir geteilt. Diese Kopie ist schreibgeschützt und erhält keine Änderungen mehr.", fr: "N’est plus partagé avec vous. Cette copie est en lecture seule et ne reçoit plus de modifications.", ar: "لم تعد مشتركة معك. هذه النسخة للقراءة فقط ولا تتلقى تغييرات بعد الآن.", zh_hans: "已不再与您共享。此副本为只读，并且不再接收更改。", ja: "あなたとの共有は終了しました。このコピーは読み取り専用で、以後の変更は届きません。" },
     Row { key: Key::SharingNotAllowedHere, en: "This window isn’t allowed to change sharing. Quit and reopen Koru, then try again. This happens when the Koru that is running isn’t the one installed with its background service.", es: "Esta ventana no tiene permiso para cambiar el uso compartido. Cierra y vuelve a abrir Koru y luego inténtalo de nuevo. Esto ocurre cuando el Koru que se está ejecutando no es el que está instalado con su servicio en segundo plano.", pt_br: "Esta janela não tem permissão para alterar o compartilhamento. Feche e abra o Koru de novo e tente outra vez. Isso acontece quando o Koru em execução não é o que foi instalado com o serviço em segundo plano.", de: "Dieses Fenster darf die Freigabe nicht ändern. Beende Koru, öffne es erneut und versuche es dann noch einmal. Das passiert, wenn das laufende Koru nicht das ist, das mit seinem Hintergrunddienst installiert wurde.", fr: "Cette fenêtre n’est pas autorisée à modifier le partage. Quittez puis rouvrez Koru, puis réessayez. Cela arrive quand le Koru en cours d’exécution n’est pas celui installé avec son service d’arrière-plan.", ar: "لا يُسمح لهذه النافذة بتغيير المشاركة. أغلق Koru وافتحه من جديد، ثم حاول مجددًا. يحدث هذا عندما لا يكون Koru قيد التشغيل هو المثبَّت مع خدمته في الخلفية.", zh_hans: "此窗口无权更改共享。请退出并重新打开 Koru，然后重试。当正在运行的 Koru 不是与其后台服务一同安装的那个时，就会出现这种情况。", ja: "このウィンドウには共有を変更する権限がありません。Koru を終了して開き直してから、もう一度お試しください。実行中の Koru が、バックグラウンドサービスと一緒にインストールされたものでない場合に起こります。" },
+    Row { key: Key::SharingNotMember, en: "This device has no access to this workspace’s sharing.", es: "Este dispositivo no tiene acceso al uso compartido de este espacio de trabajo.", pt_br: "Este dispositivo não tem acesso ao compartilhamento deste espaço de trabalho.", de: "Dieses Gerät hat keinen Zugriff auf die Freigabe dieses Arbeitsbereichs.", fr: "Cet appareil n’a pas accès au partage de cet espace de travail.", ar: "لا يملك هذا الجهاز صلاحية الوصول إلى مشاركة مساحة العمل هذه.", zh_hans: "此设备无权访问此工作区的共享。", ja: "この端末は、このワークスペースの共有にアクセスできません。" },
     Row { key: Key::InvitationRole, en: "Invited role", es: "Rol de la invitación", pt_br: "Função do convite", de: "Eingeladene Rolle", fr: "Rôle proposé", ar: "الدور المدعو", zh_hans: "受邀角色", ja: "招待する役割" },
     Row { key: Key::InvitationOneOff, en: "One person · 24 hours", es: "Una persona · 24 horas", pt_br: "Uma pessoa · 24 horas", de: "Eine Person · 24 Stunden", fr: "Une personne · 24 heures", ar: "شخص واحد · 24 ساعة", zh_hans: "一人 · 24 小时", ja: "1人 · 24時間" },
     Row { key: Key::InvitationOpen, en: "Multiple people", es: "Varias personas", pt_br: "Várias pessoas", de: "Mehrere Personen", fr: "Plusieurs personnes", ar: "عدة أشخاص", zh_hans: "多人", ja: "複数人" },

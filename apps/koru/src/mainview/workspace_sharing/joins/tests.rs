@@ -385,38 +385,68 @@ fn a_join_refused_for_a_missing_scope_says_so() {
     assert_eq!(status(Some(&attempt), true, false), Words::JoinUnknown);
 }
 
-/// **Joining again while the old copy is here says why it cannot.** The
-/// Join's catalog step refuses a workspace already in this device's catalog
-/// (a former member's copy), which the panel used to report as joining being
-/// unavailable on this device. With that workspace in the catalog, the
-/// panel names the copy instead; without it, nothing changes.
+/// **Joining again while an old copy is here says why it failed, and only
+/// then.** The Join's catalog step refuses a workspace id already in this
+/// device's catalog, whichever Profile holds it and whether or not it is in
+/// the Trash; the Join reports that as a storage conflict, which the panel
+/// used to show as joining being unavailable. With such a row present, that
+/// refusal names the copy. Before the Join runs, after it completes (a
+/// current member's Join completes on the workspace it already has), or
+/// without such a row, nothing changes.
 #[test]
-fn joining_again_while_the_old_copy_is_here_names_the_copy() {
+fn a_join_refused_at_the_catalog_names_the_copy_in_the_way() {
     let (mut view, fixture, profile) = panel();
     settle_preview(&mut view, &fixture, ready(false));
     let (attempt, _, _) = view.join_snapshot();
-    assert!(!view.join_copy_present(attempt.as_ref()));
-    assert_eq!(status(attempt.as_ref(), false, false), Words::JoinAccept);
+    let mut attempt = attempt.expect("a Join attempt");
     let code = koru_store_core::admission::code::InvitationCode::parse(CODE).unwrap();
+    let status_of = |state| koru_api_client::WorkspaceJoinStatus {
+        operation: WorkspaceAdoptionId::new(),
+        expected_profile: profile,
+        target_workspace: code.workspace(),
+        invitation_instance: code.instance(),
+        may_resume_locally: false,
+        captured_workspace_name: None,
+        state,
+    };
+    let refused = || {
+        status_of(State::Refused {
+            reason: Problem::StorageConflict,
+        })
+    };
+    // No such row: the refusal reads as before, and nothing names a copy.
+    assert!(!view.join_copy_present(Some(&attempt)));
+    attempt.status = Some(refused());
+    assert_eq!(status(Some(&attempt), false, false), Words::JoinUnavailable);
+    // A row of another Profile, in the Trash, is still in the way.
+    let other = ProfileId::new();
     view.workspace_controller
         .borrow_mut()
         .adopt_rows(&[koru_workspaces_ui::Row {
             id: code.workspace(),
-            owner: profile,
+            owner: other,
             name: "Former copy".into(),
             icon: None,
             color: None,
             pinned: false,
             archived: false,
-            deleted: false,
+            deleted: true,
             position: 0,
             last_opened_at: None,
             authority: koru_workspaces_ui::Authority::Verified,
             listing_differs: false,
         }]);
-    assert!(view.join_copy_present(attempt.as_ref()));
+    assert!(view.join_copy_present(Some(&attempt)));
+    assert_eq!(status(Some(&attempt), false, true), Words::JoinCopyPresent);
+    // Before the Join runs, the preview says nothing about a copy.
+    attempt.status = None;
+    assert_eq!(status(Some(&attempt), false, true), Words::JoinAccept);
+    // Another refusal is still that refusal.
+    attempt.status = Some(status_of(State::Refused {
+        reason: Problem::Expired,
+    }));
     assert_eq!(
-        status(attempt.as_ref(), false, true),
-        Words::JoinCopyPresent
+        status(Some(&attempt), false, true),
+        Words::InvitationExpired
     );
 }

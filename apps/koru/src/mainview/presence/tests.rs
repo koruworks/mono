@@ -217,3 +217,39 @@ fn a_lost_membership_makes_the_copy_read_only_and_says_so() {
         ))
     );
 }
+
+/// **Drawing a refused workspace asks the Store nothing.** Every frame
+/// refreshes which documents are read-only; that must not count as the
+/// person trying to write, or a former member viewing their copy would keep
+/// a probe scheduled and the window would wake every ten seconds for as long
+/// as it is open.
+#[test]
+fn drawing_a_refused_workspace_schedules_no_probe() {
+    use koru_workspace::testing::{lose_sharing, probe_asked, run_shared_pass, share_documents};
+    let (mut v, mut w) = on_document();
+    let stamped = stamp_documents(&mut v);
+    let notes = labelled(&stamped, "Notes");
+    let workspace_id = w.ws.id().expect("a workspace id");
+    share_documents(&mut w, workspace_id, &[notes]);
+    lose_sharing(&mut w, workspace_id);
+    for _ in 0..5 {
+        v.draw_frame(
+            &mut vello::Scene::new(),
+            &w,
+            &koru_draw::ImageCache::new(),
+            vello::kurbo::Affine::IDENTITY,
+            false,
+            (-1.0, -1.0),
+        );
+        run_shared_pass(&mut w);
+    }
+    assert!(
+        !w.may_edit_quietly(notes),
+        "the refused document is read-only"
+    );
+    assert!(
+        !probe_asked(&w, workspace_id),
+        "drawing a refused workspace asked the Store again"
+    );
+    assert_eq!(w.next_due(), None);
+}
