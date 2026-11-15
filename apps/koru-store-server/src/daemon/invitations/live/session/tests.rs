@@ -376,6 +376,63 @@ fn back_offs_grow_to_their_most_and_bar_a_misbehaving_pair() {
     assert!(!shared.barred(&(key.0, ProfileId::new())));
 }
 
+/// The content budget is kept per workspace and delivering peer: spending one
+/// pair's leaves another peer in the same workspace and the same peer in
+/// another workspace whole. A full budget admits any one change, a larger one
+/// leaving it owing the excess; a change over what is left waits for that
+/// much (or a full budget); it refills evenly with time, never past full.
+#[test]
+fn the_content_budget_is_per_pair_owes_the_excess_and_refills() {
+    let shared = Shared::default();
+    *shared.hooks.content_budget.lock().unwrap() = Some((1_000, Duration::from_millis(400)));
+    let (here, elsewhere) = (WorkspaceId::new(), WorkspaceId::new());
+    let (peer, other) = (ProfileId::new(), ProfileId::new());
+    let key = (here, peer);
+    assert_eq!(
+        shared.content_allowance(&key),
+        u64::MAX,
+        "a full budget admits any change"
+    );
+    shared.charge_content(&key, 800);
+    let left = shared.content_allowance(&key);
+    assert!((200..400).contains(&left), "after 800 of 1,000: {left}");
+    assert_eq!(shared.content_allowance(&(here, other)), u64::MAX);
+    assert_eq!(shared.content_allowance(&(elsewhere, peer)), u64::MAX);
+    // A change over what is left waits for it; nobody else waits.
+    shared.content_over_budget(&key, 900);
+    assert!(shared.budget_waiting(&key));
+    assert!(!shared.budget_waiting(&(here, other)));
+    assert!(!shared.budget_waiting(&(elsewhere, peer)));
+    // It refills with time, and is never more than full.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!shared.budget_waiting(&key), "the budget did not refill");
+    assert_eq!(shared.content_allowance(&key), u64::MAX);
+    assert!(shared.budget_left(&key) <= 1_000.0);
+    // A change three times the budget, admitted from a full one, is owed:
+    // the next waits until it is paid back.
+    // (1,000 refills in 400 ms: from -2,000, ten characters take 804 ms.)
+    shared.charge_content(&key, 3_000);
+    assert_eq!(shared.content_allowance(&key), 0);
+    assert!(shared.budget_left(&key) < -1_500.0);
+    shared.content_over_budget(&key, 10);
+    assert!(shared.budget_waiting(&key));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(shared.budget_waiting(&key), "a debt was forgiven");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!shared.budget_waiting(&key), "a debt was never paid back");
+    // A change larger than the whole budget waits for a full budget only
+    // (from about -750 after this charge, full takes about 700 ms).
+    shared.charge_content(&key, 1_000);
+    shared.content_over_budget(&key, 50_000);
+    assert!(shared.budget_waiting(&key));
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert!(
+        !shared.budget_waiting(&key),
+        "a change larger than the budget waits for ever"
+    );
+    assert_eq!(shared.content_allowance(&key), u64::MAX);
+}
+
 #[test]
 fn a_roster_never_goes_backwards() {
     let at = |counter: i32| {

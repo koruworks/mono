@@ -607,10 +607,10 @@ fn child_crafted_and_unbounded_edits_against_a_live_document() {
     // An honest snapshot of an unrelated document merges like any concurrent
     // edit (its roots sit beside this document's): honest bytes, admitted
     // as Loro's own export, as a writer's ordinary edits could add the same.
-    assert!(admit_received_updates(live.fork(), vec![UNIT_HONEST.to_vec()], u64::MAX).is_ok());
+    assert!(admit(&live, UNIT_HONEST.to_vec()).is_ok());
     // An honest edit lands, as computed bytes, and the live document keeps
     // taking edits from both sides.
-    let admitted = admit_received_updates(live.fork(), vec![honest.clone()], u64::MAX).unwrap();
+    let admitted = admit(&live, honest.clone()).unwrap();
     let doc = admitted.doc;
     live.import(&admitted.updates).unwrap();
     assert_eq!(live.oplog_vv(), doc.oplog_vv());
@@ -627,8 +627,64 @@ fn child_crafted_and_unbounded_edits_against_a_live_document() {
     other.get_text("text").insert(0, "from a snapshot").unwrap();
     other.commit();
     let whole = other.export(ExportMode::Snapshot).unwrap();
-    let admitted = admit_received_updates(live.fork(), vec![whole], u64::MAX).unwrap();
+    let admitted = admit(&live, whole).unwrap();
     live.import(&admitted.updates).unwrap();
     assert!(live.oplog_vv().includes_vv(&other.oplog_vv()));
     println!("child: every crafted edit refused; honest edits still land");
+}
+
+/// One received edit through the gate with no content budget: admitted, or
+/// the gate's refusal.
+fn admit(live: &LoroDoc, bytes: Vec<u8>) -> Result<AdmittedUpdates> {
+    match admit_received_updates(live.fork(), vec![bytes], u64::MAX)? {
+        Admission::Admitted(admitted) => Ok(admitted),
+        Admission::OverBudget { .. } => panic!("over a budget of u64::MAX"),
+    }
+}
+
+/// The gate measures the most text an edit adds to one container, a
+/// container new in the edit included (it is looked up, never assumed to
+/// exist in the trusted copy, where Loro would panic), and an edit adding more
+/// than the budget comes back as waiting with that growth, not as a refusal.
+#[test]
+fn the_gate_measures_what_an_edit_adds_to_one_container_against_the_budget() {
+    let live = LoroDoc::new();
+    live.set_peer_id(1).unwrap();
+    live.get_map("meta").insert("schema", 3).unwrap();
+    live.commit();
+    let base = live.export(ExportMode::Snapshot).unwrap();
+    let writer = LoroDoc::new();
+    writer.import(&base).unwrap();
+    writer.set_peer_id(2).unwrap();
+    let before = writer.oplog_vv();
+    // A paragraph new in this edit (a container the live copy lacks), and a
+    // little text in a root container.
+    let paragraph = writer
+        .get_map("meta")
+        .insert_container("paragraph", loro::LoroText::new())
+        .unwrap();
+    paragraph.insert(0, &"x".repeat(5_000)).unwrap();
+    writer.get_text("title").insert(0, "short").unwrap();
+    writer.commit();
+    let edit = writer.export(ExportMode::updates(&before)).unwrap();
+    match admit_received_updates(live.fork(), vec![edit.clone()], 4_999).unwrap() {
+        Admission::OverBudget { growth } => assert_eq!(growth, 5_000),
+        Admission::Admitted(_) => panic!("an edit over its budget was admitted"),
+    }
+    match admit_received_updates(live.fork(), vec![edit], 5_000).unwrap() {
+        Admission::Admitted(admitted) => {
+            assert_eq!(admitted.growth, 5_000);
+            live.import(&admitted.updates).unwrap();
+        }
+        Admission::OverBudget { growth } => panic!("an edit within its budget waits: {growth}"),
+    }
+    // Growth is what an edit adds, not what the container already holds.
+    let before = writer.oplog_vv();
+    paragraph.insert(0, "abc").unwrap();
+    writer.commit();
+    let small = writer.export(ExportMode::updates(&before)).unwrap();
+    match admit_received_updates(live.fork(), vec![small], 3).unwrap() {
+        Admission::Admitted(admitted) => assert_eq!(admitted.growth, 3),
+        Admission::OverBudget { growth } => panic!("three characters measured as {growth}"),
+    }
 }

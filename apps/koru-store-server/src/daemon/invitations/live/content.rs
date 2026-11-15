@@ -34,7 +34,9 @@ use koru_store_core::collaborator_live::{GovernanceCut, TransferId};
 use koru_store_core::scoped_content::{
     AccessFence, Carrier, Ceiling, ContentBatch, Context, MAX_BATCH_FRAMES, Target,
 };
-use koru_store_core::service::{CommittedCollaboratorImport, PreparedCollaboratorSnapshot};
+use koru_store_core::service::{
+    CollaboratorStaging, CommittedCollaboratorImport, PreparedCollaboratorSnapshot,
+};
 use koru_store_core::{DocumentId, Timestamp};
 
 use super::protocol::{CHUNK_BYTES, Frame, ResourceHeaderKind, UnavailableReason};
@@ -294,9 +296,17 @@ pub(super) enum Verdict {
     /// The peer is not a writer here yet, while its Have names facts this
     /// side lacks: answered pending, at the cost of a refusal's back-off.
     PendingForRole,
-    /// Over the peer's content budget: answered pending, lands when the
-    /// budget allows; no back-off.
-    OverBudget,
+    /// The peer is not a writer here (or this side's member not a reader):
+    /// refused, and the headers that follow inside the back-off are refused
+    /// the same way rather than told to wait.
+    RefusedForRole,
+    /// It would add this many characters to one container, past the peer's
+    /// content budget: answered pending, lands when the budget allows; no
+    /// back-off, never counted as misbehaviour.
+    OverBudget(u64),
+    /// The session that asked for this judgement is over: nothing more was
+    /// done, and nobody is waiting for an answer.
+    Abandoned,
     /// Everything it declares was already held.
     Held(loro::VersionVector),
     /// Committed: the declared source, the bytes Loro computed for what it
@@ -306,21 +316,36 @@ pub(super) enum Verdict {
 }
 
 /// Judge and persist a complete content payload, announced for `document`
-/// at `cut`, against this side's current cut `current`. Blocking: the
-/// update gate runs on its own thread inside the staging, outside every
-/// Store turn; the prepare and the commit are one Store turn each, the
-/// commit comparing the stored governance and content positions.
+/// at `cut`. Blocking: the update gate runs on its own thread inside the
+/// staging, outside every Store turn; the prepare and the commit are one
+/// Store turn each, the commit comparing the stored governance and content
+/// positions.
+///
+/// **A judgement does not outlive its session's claim on the Store.** The
+/// state is held only for the two Store turns, never across the staging,
+/// which for a worst-shaped paste takes seconds: a Store that stops, or a
+/// session that ends, meanwhile is not kept alive by it. Once `over` is set
+/// (the session ended) no further phase starts: no staging, no commit. What
+/// cannot be stopped is a staging already running: Loro's import has no way
+/// to be cancelled, so it runs to its end on the gate's thread, holding only
+/// the scratch copies, and its result is dropped.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn judge(
-    state: &AppState,
+    state: &std::sync::Weak<AppState>,
     peer: &Peer,
     authority: &dyn Authority,
     control: &koru_network_edge::SessionControl,
+    over: &std::sync::atomic::AtomicBool,
     document: DocumentId,
     cut: GovernanceCut,
     peer_ahead: bool,
     budget: u64,
     payload: &[u8],
 ) -> Verdict {
+    use std::sync::atomic::Ordering;
+    if over.load(Ordering::Acquire) {
+        return Verdict::Abandoned;
+    }
     // Whatever an honest sender's header and payload say alike.
     let Ok(content) = Content::decode(payload) else {
         return Verdict::Malformed;
@@ -343,7 +368,10 @@ pub(super) fn judge(
         })
     };
     let source = content.source_version.clone();
-    let prepared = match state.store.lock() {
+    let Some(strong) = state.upgrade() else {
+        return Verdict::Abandoned;
+    };
+    let prepared = match strong.store.lock() {
         Ok(mut store) => store.prepare_collaborator_import(
             peer.target(document),
             &peer.context(document),
@@ -357,21 +385,26 @@ pub(super) fn judge(
         ),
         Err(_) => return Verdict::Refused(UnavailableReason::Unsupported),
     };
+    drop(strong);
     let prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) if error.code() == Code::Forbidden && peer_ahead => {
             return Verdict::PendingForRole;
         }
+        Err(error) if error.code() == Code::Forbidden => return Verdict::RefusedForRole,
         Err(error) => return refusal(error),
     };
     if prepared.holds_source() {
         return Verdict::Held(source);
     }
+    if over.load(Ordering::Acquire) {
+        return Verdict::Abandoned;
+    }
     #[cfg(test)]
     let started = std::time::Instant::now();
     let staged = match prepared.stage_within(budget) {
-        Ok(staged) => staged,
-        Err(error) if error.code() == Code::PayloadTooLarge => return Verdict::OverBudget,
+        Ok(CollaboratorStaging::Staged(staged)) => staged,
+        Ok(CollaboratorStaging::OverBudget { growth }) => return Verdict::OverBudget(growth),
         // What no honest device sends (crafted or unparsable bytes, nesting
         // no Koru document has, a Loro panic): the session ends.
         Err(error) if error.code() == Code::CorruptState => return Verdict::Malformed,
@@ -382,12 +415,21 @@ pub(super) fn judge(
     #[cfg(test)]
     let staged_in = started.elapsed();
     let growth = staged.growth();
-    let committed: Result<CommittedCollaboratorImport> = match state.store.lock() {
+    // The session may have ended during the staging: nothing is committed for
+    // it, and a Store that stopped meanwhile is not brought back.
+    if over.load(Ordering::Acquire) {
+        return Verdict::Abandoned;
+    }
+    let Some(strong) = state.upgrade() else {
+        return Verdict::Abandoned;
+    };
+    let committed: Result<CommittedCollaboratorImport> = match strong.store.lock() {
         Ok(mut store) => store.commit_collaborator_import(staged, authority, &mut || {
             control.check_current().map_err(|_| refused())
         }),
         Err(_) => return Verdict::Refused(UnavailableReason::Unsupported),
     };
+    drop(strong);
     #[cfg(test)]
     eprintln!(
         "content timing: judge stage {staged_in:?}, commit {:?}",

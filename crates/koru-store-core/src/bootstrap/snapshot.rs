@@ -513,9 +513,18 @@ pub(crate) struct AdmittedUpdates {
     pub growth: u64,
 }
 
-/// A change that would take a peer past its content budget (see the live
-/// session): not refused, it waits until the budget allows.
-pub(crate) const OVER_BUDGET: &str = "this change waits for the peer's content budget";
+/// What the gate made of a received edit it found well formed and within
+/// its bounds.
+pub(crate) enum Admission {
+    Admitted(AdmittedUpdates),
+    /// It would add more text to one container than the peer's content
+    /// budget allows now (see the live session): not refused, it waits. The
+    /// growth is reported so the session knows how much budget it waits for.
+    /// Nothing was exported or merged into the trusted fork.
+    OverBudget {
+        growth: u64,
+    },
+}
 
 /// Bytes another device sent as edits to a document this Store trusts
 /// (`trusted`, a fork the caller owns and gets back merged). The third entry
@@ -544,7 +553,7 @@ pub(crate) fn admit_received_updates(
     trusted: LoroDoc,
     frames: Vec<Vec<u8>>,
     budget: u64,
-) -> Result<AdmittedUpdates> {
+) -> Result<Admission> {
     on_gate_thread(move || received_updates(trusted, &frames, &LIMITS, &CHANGE_LIMITS, budget))
         .map_err(update_refusal)
 }
@@ -562,10 +571,11 @@ pub(crate) struct ChangeLimits {
     pub changes: usize,
     pub peers: usize,
 }
-///
+
 /// With bounds per change, a document can grow past the Join's
 /// whole-document bounds. After that nobody new can join through it, and a
-/// whole-document retry to a peer refuses too.
+/// whole-document retry to a peer refuses too (that retry is made at most
+/// once a minute per pair, across reconnects: see the live session).
 pub(crate) const CHANGE_LIMITS: ChangeLimits = ChangeLimits {
     ops: 2_000_000,
     changes: 10_000,
@@ -584,7 +594,6 @@ fn update_refusal(refusal: Refusal) -> Error {
             Error::new(Code::CrdtRejected, error.message())
         }
         _ if error.code() == Code::VersionUnavailable => error,
-        OVER_BUDGET => Error::new(Code::PayloadTooLarge, OVER_BUDGET),
         message => Error::new(Code::CorruptState, message),
     }
 }
@@ -595,7 +604,7 @@ fn received_updates(
     limits: &Limits,
     change: &ChangeLimits,
     budget: u64,
-) -> std::result::Result<AdmittedUpdates, Refusal> {
+) -> std::result::Result<Admission, Refusal> {
     let trusted = Guarded(Some(trusted));
     let known = trusted.doc().oplog_vv();
     let known_changes = trusted.doc().len_changes();
@@ -678,7 +687,7 @@ fn received_updates(
         }
     }
     if growth > budget {
-        return Err(Refusal(Error::new(Code::PayloadTooLarge, OVER_BUDGET)));
+        return Ok(Admission::OverBudget { growth });
     }
     if let Err(refusal) = changed_bounded(scratch.doc(), &known, limits) {
         // Dropped unless nested so deep that dropping it could exhaust even
@@ -702,11 +711,11 @@ fn received_updates(
         return Err(refuse(NON_NORMAL));
     }
     drop(scratch);
-    Ok(AdmittedUpdates {
+    Ok(Admission::Admitted(AdmittedUpdates {
         doc: trusted.take(),
         updates,
         growth,
-    })
+    }))
 }
 
 /// Nesting under which a refused scratch copy is dropped on the gate's

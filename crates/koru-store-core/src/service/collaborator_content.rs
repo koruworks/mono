@@ -124,16 +124,21 @@ impl PreparedCollaboratorImport {
             .includes_vv(&self.source_version)
     }
 
-    /// [`Self::stage_within`] with no content budget.
+    /// [`Self::stage_within`] with no content budget: never over it.
     pub fn stage(self) -> Result<StagedCollaboratorImport> {
-        self.stage_within(u64::MAX)
+        match self.stage_within(u64::MAX)? {
+            CollaboratorStaging::Staged(staged) => Ok(staged),
+            CollaboratorStaging::OverBudget { .. } => Err(Error::bare(Code::Internal)),
+        }
     }
 
     /// Worker-only causal import against the exact accepted captured frontier.
     /// A concurrent Store edit makes final commit retryable, not overwritten.
-    /// A change adding more than `budget` characters to one container waits
-    /// (`PayloadTooLarge` with the gate's budget message).
-    pub fn stage_within(self, budget: u64) -> Result<StagedCollaboratorImport> {
+    /// A change adding more than `budget` characters to one container is not
+    /// refused: it comes back as [`CollaboratorStaging::OverBudget`] with what
+    /// it would add, before anything is merged into the trusted fork, so the
+    /// caller can wait for that much budget.
+    pub fn stage_within(self, budget: u64) -> Result<CollaboratorStaging> {
         let staged = self
             .source
             .fork_at(&self.frontiers)
@@ -147,7 +152,12 @@ impl PreparedCollaboratorImport {
         // computed for what they added. Those, never the raw frames, are
         // committed and handed on.
         let admitted =
-            crate::bootstrap::admit_received_updates(staged, self.request.frames, budget)?;
+            match crate::bootstrap::admit_received_updates(staged, self.request.frames, budget)? {
+                crate::bootstrap::Admission::Admitted(admitted) => admitted,
+                crate::bootstrap::Admission::OverBudget { growth } => {
+                    return Ok(CollaboratorStaging::OverBudget { growth });
+                }
+            };
         let growth = admitted.growth;
         let staged = admitted.doc;
         // Nothing past the declared source position, and all of it present.
@@ -188,14 +198,24 @@ impl PreparedCollaboratorImport {
         let cache_update = staged
             .export(loro::ExportMode::updates(&known))
             .map_err(|_| Error::bare(Code::CrdtRejected))?;
-        Ok(StagedCollaboratorImport {
+        Ok(CollaboratorStaging::Staged(StagedCollaboratorImport {
             growth,
             scope,
             source_version: self.source_version,
             cache_version: self.cache_version,
             cache_update,
-        })
+        }))
     }
+}
+
+/// What staging a collaborator's edit came to, short of an error.
+pub enum CollaboratorStaging {
+    /// Ready to commit.
+    Staged(StagedCollaboratorImport),
+    /// Within every bound, but it would add `growth` characters to one
+    /// container, more than the budget the caller gave: it waits, and is
+    /// neither refused nor malformed.
+    OverBudget { growth: u64 },
 }
 
 impl StagedCollaboratorImport {

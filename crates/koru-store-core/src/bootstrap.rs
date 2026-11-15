@@ -31,7 +31,7 @@ pub use display::{CapturedAdoptionDisplay, PreparedAdoptionDisplay};
 mod name;
 mod snapshot;
 pub use name::{PreparedNameCommit, check_name_candidate, prepare_name_body, prepare_name_commit};
-pub(crate) use snapshot::admit_received_updates;
+pub(crate) use snapshot::{Admission, admit_received_updates};
 
 /// Cheap selected-resource checks under the same writer reservation as frame
 /// publication. Content VVs are intentionally absent: typing does not revoke

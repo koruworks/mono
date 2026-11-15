@@ -6413,16 +6413,20 @@ async fn review_measure_the_store_lock_while_edits_cross() {
 }
 
 // ---------------------------------------------------------------------------
-// Review attacks on the content fix round (8e7f387f, 8dc395d3).
+// The last content round: membership's own slots both ways, the role wait,
+// the content budget, the whole-document retry per pair.
 // ---------------------------------------------------------------------------
 
-/// Honest case. A session has one judging slot for both kinds: while the
-/// member's device judges the Owner's large paste, the terminal transfer of
-/// the member's removal is answered pending at its header, the Owner waits
-/// three seconds for an answer and ends the session, and the removed member's
-/// device never learns it was removed.
+/// A removal right after a large paste reaches the removed member (the
+/// second review's attack, now honest case): the member's device judges the
+/// paste in content's own slot, so the removal's terminal is assembled and
+/// judged in membership's, and the Owner waits for its answer as long as an
+/// honest judgement can take. The member's Store then stops at once although
+/// the paste's judgement is still running on its gate thread: a judgement
+/// holds the Store's state only for its two Store turns, never across the
+/// staging, so it cannot keep a stopped Store alive.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "review attack: content round 2"]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
 async fn live_a_removal_right_after_a_large_paste_reaches_the_removed_member() {
     let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a, b, document) =
@@ -6446,31 +6450,45 @@ async fn live_a_removal_right_after_a_large_paste_reaches_the_removed_member() {
     })
     .await
     .expect("the removal did not end the session");
-    tokio::time::sleep(Duration::from_secs(3)).await;
     let learned = b.hooks().transfers_accepted.load(Ordering::SeqCst) > accepted;
     let still = role_in(&b, workspace, b.profile());
+    let judging = b.hooks().content_judging.load(Ordering::SeqCst);
     eprintln!(
-        "ATTACK behind a paste: the member accepted its removal {learned}; its own copy says it is {still:?}; terminals the Owner saw accepted {}",
+        "Live content: behind a paste, the member accepted its removal {learned}; its own copy says it is {still:?}; terminals the Owner saw accepted {}; content judgements still running at the member {judging}",
         a.hooks().terminals_accepted.load(Ordering::SeqCst)
     );
+    // Stopped while the paste may still be judged: nothing may keep the
+    // member's state (the fixture's stop unwraps it).
+    let started = Instant::now();
     b.stop().await;
+    eprintln!(
+        "Live content: the removed member's Store stopped in {:?}",
+        started.elapsed()
+    );
     a.stop().await;
     assert_eq!(
         still, None,
         "the removed member's device never learned of its removal"
     );
+    assert!(
+        judging > 0,
+        "the paste's judgement had ended before the session did: this run shows nothing about a judgement outliving its session"
+    );
 }
 
-/// A Viewer whose `GovernanceHave` names one fact id that exists nowhere is
-/// "ahead" by the new rule, so every content transfer it sends, refused for
-/// its role, is answered pending instead: no refusal, no back-off, no
-/// count toward any limit. Ten seconds of transfers, counted.
+/// A Viewer whose `GovernanceHave` names one fact id that exists nowhere (the
+/// second review's attack): its content transfer is told to wait, at the cost
+/// of a refusal's back-off; every header inside that back-off is refused for
+/// its role, not told to wait, and is not judged. Ten seconds of transfers,
+/// counted (it was 3,729 judged, all told to wait). Once the pair's role wait
+/// is over (shortened here to three seconds), it is refused outright.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "review attack: content round 2"]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
 async fn live_a_viewer_claiming_an_unknown_fact_is_slowed_by_the_back_off() {
     let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a, b, document) =
         pair_with_document(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    *a.hooks().role_wait.lock().unwrap() = Some(Duration::from_secs(3));
     let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 121).await;
     assert!(matches!(reply, Some(Frame::Ready)));
     let cut = owner_cut(&mut transport).await;
@@ -6482,6 +6500,8 @@ async fn live_a_viewer_claiming_an_unknown_fact_is_slowed_by_the_back_off() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let (bytes, source) = honest_edit(&a, document, "a Viewer's words");
     let padded = vec![bytes];
+    let before = a.document_clock(document);
+    let judgements = a.hooks().content_judgements.load(Ordering::SeqCst);
     let started = Instant::now();
     let mut answers: std::collections::BTreeMap<String, usize> = Default::default();
     let mut sent = 0;
@@ -6495,9 +6515,16 @@ async fn live_a_viewer_claiming_an_unknown_fact_is_slowed_by_the_back_off() {
             break;
         }
     }
+    let judged = a.hooks().content_judgements.load(Ordering::SeqCst) - judgements;
+    // The role wait (three seconds here) is long over: judged, and refused.
+    let (transfer, frames) = content_transfer(&a, document, cut, source.clone(), padded.clone());
+    let late = transfer_answer(&mut transport, frames, transfer).await;
+    let judged_late = a.hooks().content_judgements.load(Ordering::SeqCst) - judgements - judged;
+    let after = a.document_clock(document);
     eprintln!(
-        "ATTACK ahead: {sent} transfers in {:?}; answers {answers:?}; session held {}",
+        "Live content: a Viewer claiming an unknown fact sent {sent} transfers in {:?}; answers {answers:?}; judged {judged}; after its role wait answered {}; session held {}",
         started.elapsed(),
+        describe(&late),
         a.held().len()
     );
     drop(transport);
@@ -6508,5 +6535,588 @@ async fn live_a_viewer_claiming_an_unknown_fact_is_slowed_by_the_back_off() {
             .keys()
             .any(|answer| answer.contains("PayloadRefused")),
         "a Viewer's writes were never refused, only kept pending: {answers:?}"
+    );
+    assert_eq!(
+        answers
+            .get("Unavailable GovernancePending")
+            .copied()
+            .unwrap_or(0),
+        1,
+        "a Viewer was told to wait more than once: {answers:?}"
+    );
+    // Every transfer after the first arrived within the wait's one-second
+    // back-off (each is answered in milliseconds, and the ninth answer is
+    // withheld by the answer limit): none of them may have been judged.
+    assert_eq!(
+        judged, 1,
+        "{judged} of a Viewer's transfers were judged: the role wait's back-off did not hold"
+    );
+    assert_eq!(
+        (refused_for(&late), judged_late),
+        (Some(UnavailableReason::PayloadRefused), 1),
+        "after the role wait, a Viewer's transfer: {}",
+        describe(&late)
+    );
+    assert_eq!(before, after, "a Viewer's bytes were appended");
+}
+
+/// A content header arriving while a membership transfer is being assembled
+/// never displaces it: the content waits (answered pending, its chunks passed
+/// over) and the membership transfer completes and is accepted. An honest
+/// sender never interleaves the two; a removal notice must not be lost to a
+/// peer that does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_content_header_never_displaces_a_membership_transfer() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 126).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    let fact = signed_by(
+        &b.persona,
+        body_by(
+            &a,
+            &b.persona,
+            workspace,
+            Action::SetMemberProfile(MemberProfile {
+                name: "Named mid-transfer".into(),
+                color: None,
+            }),
+        ),
+    );
+    let id = fact.id().unwrap();
+    let (payload, count) = material_payload(&a, vec![fact]);
+    let (membership, membership_frames) = transfer_frames(&payload, count, 1);
+    let (bytes, source) = honest_edit(&a, document, "sent in the middle");
+    let (_, content_frames) = content_transfer(&a, document, cut, source, vec![bytes]);
+    let mut membership_frames = membership_frames.into_iter();
+    let header = membership_frames.next().unwrap();
+    transport
+        .send_frame(&header.encode().unwrap())
+        .await
+        .unwrap();
+    for frame in content_frames {
+        transport
+            .send_frame(&frame.encode().unwrap())
+            .await
+            .unwrap();
+    }
+    let answer = transfer_answer(&mut transport, membership_frames.collect(), membership).await;
+    let taken = ids_of(&a, workspace).contains(&id);
+    eprintln!(
+        "Live content: a membership transfer with a content transfer sent in its middle was answered {}; appended {taken}",
+        describe(&answer)
+    );
+    assert!(
+        matches!(
+            answer,
+            Some(Frame::Accepted {
+                kind: AcceptedKind::Governance,
+                ..
+            })
+        ),
+        "the membership transfer: {}",
+        describe(&answer)
+    );
+    assert!(taken, "the membership fact was not appended");
+    assert_eq!(a.held().len(), 1, "the session did not stay");
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+}
+
+impl LiveNode {
+    /// `document`'s accepted clock in this node's Store.
+    fn document_clock(&self, document: DocumentId) -> loro::VersionVector {
+        document_of(self, self.fixture.workspace, document).0
+    }
+}
+
+/// The honest case of the role wait. The Owner promotes a Viewer to Editor;
+/// the promoted member, which learned it, edits at once to a third member
+/// that has not: under Q49 that device can take the promotion only from its
+/// author, the Owner, over the Owner's own session. The member's Have names
+/// the promotion, so its edit is told to wait, and told again a back-off step
+/// later while the Owner is still not connected; the Owner's session then
+/// delivers the promotion; the edit, sent again after the sender's next
+/// back-off step, lands. Nobody is barred and the session stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live content gate"]
+async fn live_a_writer_whose_role_is_about_to_arrive_waits_then_its_edit_lands() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    let workspace = a.fixture.workspace;
+    let c = LiveNode::create(root_c.path(), 83).await;
+    join(&a, &c, MemberRole::Editor).await;
+    // The Owner promotes the member; the third member's copy does not have it.
+    let before = ids_of(&a, workspace);
+    set_role(&a, b.profile(), Role::Editor).await;
+    let promotion_id = *ids_of(&a, workspace)
+        .difference(&before)
+        .next()
+        .expect("the promotion");
+    assert_eq!(role_in(&c, workspace, b.profile()), Some(Role::Viewer));
+    // The member, by hand, to the third member: its Have holds the promotion.
+    let (mut transport, reply) = review_honest_by_hand(&a, &c, &b, 125).await;
+    assert!(matches!(reply, Some(Frame::Ready)), "{}", describe(&reply));
+    let cut = owner_cut(&mut transport).await;
+    let mut held = ids_of(&c, workspace);
+    held.insert(promotion_id);
+    let have = Frame::GovernanceHave {
+        cut: GovernanceCut::from_bytes([0xAB; 32]).unwrap(),
+        facts: held.into_iter().collect(),
+    };
+    transport.send_frame(&have.encode().unwrap()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let refused = c.hooks().content_refused.load(Ordering::SeqCst);
+    let (bytes, source) = honest_edit_in(&c, workspace, document, "written as the role arrives");
+    let edit = |cut| content_transfer(&a, document, cut, source.clone(), vec![bytes.clone()]);
+    let (transfer, frames) = edit(cut);
+    let first = transfer_answer(&mut transport, frames, transfer).await;
+    assert_eq!(
+        refused_for(&first),
+        Some(UnavailableReason::GovernancePending),
+        "the edit before its role arrived: {}",
+        describe(&first)
+    );
+    // One step of an honest sender's back-off later the promotion has still
+    // not arrived (the Owner is not yet connected): told to wait again, not
+    // refused.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (transfer, frames) = edit(cut);
+    let second = transfer_answer(&mut transport, frames, transfer).await;
+    let waited = Instant::now();
+    assert_eq!(
+        refused_for(&second),
+        Some(UnavailableReason::GovernancePending),
+        "the edit while its role was still on its way: {}",
+        describe(&second)
+    );
+    // The promotion reaches the third member from its author.
+    c.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(20),
+        || role_in(&c, workspace, b.profile()) == Some(Role::Editor),
+        "the promotion never reached the third member from the Owner",
+    )
+    .await;
+    let arrived = waited.elapsed();
+    // Past the sender's next back-off step (two seconds), the edit again.
+    tokio::time::sleep(Duration::from_millis(2100).saturating_sub(arrived)).await;
+    let (transfer, frames) = edit(cut);
+    let again = transfer_answer(&mut transport, frames, transfer).await;
+    let landed = document_of(&c, workspace, document).0.includes_vv(&source);
+    eprintln!(
+        "Live content: a writer whose role was arriving was answered {}, then {}; the promotion arrived {arrived:?} later; then answered {}; landed {landed}",
+        describe(&first),
+        describe(&second),
+        describe(&again)
+    );
+    assert!(
+        matches!(
+            again,
+            Some(Frame::Accepted {
+                kind: AcceptedKind::Resource,
+                ..
+            })
+        ),
+        "the edit after its role arrived: {}",
+        describe(&again)
+    );
+    assert!(landed, "the edit never landed");
+    assert!(
+        c.held()
+            .iter()
+            .any(|held| held.key == (workspace, b.profile())),
+        "the member's session did not stay"
+    );
+    assert_eq!(
+        c.hooks().content_refused.load(Ordering::SeqCst),
+        refused,
+        "an honest writer's edit was refused on its way in"
+    );
+    drop(transport);
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+}
+
+/// A document the sender stopped sending because the peer refused it (here
+/// for role: the receiver had not yet heard of the sender's promotion, and its
+/// role wait is set to nothing) is sent again once the peer's membership
+/// moves, and lands. Without that it stayed stopped until the session ended.
+/// The Owner holds no session with the promoted member while it types, so the
+/// member's edit can reach the third member only from the member itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live content gate"]
+async fn live_a_document_refused_for_role_is_sent_again_when_the_peers_membership_moves() {
+    use crate::daemon::invitations::live::session::NOT_SENDING;
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    let workspace = a.fixture.workspace;
+    let c = LiveNode::create(root_c.path(), 83).await;
+    join(&a, &c, MemberRole::Editor).await;
+    *c.hooks().role_wait.lock().unwrap() = Some(Duration::ZERO);
+    // Under Q49 each fact comes from its author: the member takes the
+    // newcomer's admission from the Owner and the newcomer's own facts from
+    // the newcomer, then its promotion (which depends on all of them) from
+    // the Owner. One session at a time, each ended before the next.
+    let apart = || async {
+        a.host.live().cancel_all();
+        b.host.live().cancel_all();
+        c.host.live().cancel_all();
+        wait_held(&a, 0).await;
+        wait_held(&b, 0).await;
+        wait_held(&c, 0).await;
+    };
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(20),
+        || role_in(&b, workspace, c.profile()) == Some(Role::Editor),
+        "the newcomer's admission never reached the member",
+    )
+    .await;
+    apart().await;
+    b.host
+        .start_live(workspace, c.profile(), c.address().await)
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(20),
+        || ids_of(&b, workspace).is_superset(&ids_of(&c, workspace)),
+        "the newcomer's own facts never reached the member",
+    )
+    .await;
+    apart().await;
+    set_role(&a, b.profile(), Role::Editor).await;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(20),
+        || role_in(&b, workspace, b.profile()) == Some(Role::Editor),
+        "the promotion never reached the member",
+    )
+    .await;
+    apart().await;
+    assert_eq!(role_in(&c, workspace, b.profile()), Some(Role::Viewer));
+    // To the third member, which has not heard of it: refused, retried whole,
+    // refused again, stopped.
+    b.host
+        .start_live(workspace, c.profile(), c.address().await)
+        .unwrap();
+    wait_held(&c, 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let typed = type_on(
+        &b,
+        workspace,
+        document,
+        "typed before the promotion reached the third member",
+    );
+    eventually_within(
+        Duration::from_secs(30),
+        || {
+            b.host
+                .live()
+                .not_syncing(&(workspace, c.profile()), document)
+                == Some(NOT_SENDING)
+        },
+        "the member never stopped sending the refused document",
+    )
+    .await;
+    // The promotion reaches the third member from the Owner: its membership
+    // moves, and the member sends the document again.
+    c.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    let landed = tokio::time::timeout(Duration::from_secs(40), async {
+        while !document_of(&c, workspace, document).0.includes_vv(&typed) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok();
+    eprintln!(
+        "Live content: a document refused for role and stopped landed {landed} once the receiver's membership moved; the third member sees the member as {:?}",
+        role_in(&c, workspace, b.profile())
+    );
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        landed,
+        "a document refused for role stayed stopped after the receiver learned the promotion"
+    );
+}
+
+/// Membership has its own outgoing slot: a membership change made while a
+/// large paste's transfer is outstanding (its receiver still judging it) goes
+/// out at once and is accepted in membership's slot on the other side. It
+/// used to wait for the paste's answer: the rest of a judgement of ten
+/// seconds or more, then the commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_membership_change_is_not_sent_behind_an_outstanding_paste() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let accepted = b.hooks().content_accepted.load(Ordering::SeqCst);
+    paste_on(&a, workspace, document, 1, 1_000_000);
+    // Its frames are out and the member is judging it: the Owner waits for
+    // its answer.
+    eventually_within(
+        Duration::from_secs(20),
+        || b.hooks().content_judging.load(Ordering::SeqCst) > 0,
+        "the member never began judging the paste",
+    )
+    .await;
+    let started = Instant::now();
+    let renamed = rename(&a, workspace, "Renamed during a paste").await;
+    let crossed = tokio::time::timeout(Duration::from_secs(8), async {
+        while !ids_of(&b, workspace).contains(&renamed) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok();
+    let crossed_in = started.elapsed();
+    let paste_first = b.hooks().content_accepted.load(Ordering::SeqCst) > accepted;
+    eprintln!(
+        "Live content: a rename made while a paste was being judged crossed {crossed} in {crossed_in:?}; the paste had landed first {paste_first}"
+    );
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        crossed,
+        "the membership change waited behind the paste's transfer"
+    );
+    assert!(
+        !paste_first,
+        "the paste landed before the rename: this run shows nothing about the order"
+    );
+}
+
+/// The content budget, per delivering peer and workspace, made small (5,000
+/// characters, refilling in a minute): a change within it lands; a change past
+/// what is left waits. Sent again ten times, more than the flood limit's
+/// eight, it is answered pending each time, never refused and never
+/// malformed, costs no back-off, is judged once and not once per retry, and
+/// the session stays. An acceptance in between does not refill the budget, a
+/// reconnect does not reset it, and once it has refilled the change lands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_change_past_the_content_budget_waits_and_lands_when_it_refills() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    *a.hooks().content_budget.lock().unwrap() = Some((5_000, Duration::from_secs(60)));
+    let key = (workspace, b.profile());
+    let left = || a.host.live().budget_left(&key);
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 123).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    // Within the budget: lands, and costs what it added to one container.
+    let answer = budget_edit(&a, &mut transport, document, cut, &"a".repeat(4_000)).await;
+    assert!(
+        matches!(answer, Some(Frame::Accepted { .. })),
+        "{}",
+        describe(&answer)
+    );
+    assert!(
+        left() < 1_200.0,
+        "the budget after 4,000 characters: {}",
+        left()
+    );
+    // An acceptance does not refill it.
+    let answer = budget_edit(&a, &mut transport, document, cut, "a small edit").await;
+    assert!(
+        matches!(answer, Some(Frame::Accepted { .. })),
+        "{}",
+        describe(&answer)
+    );
+    assert!(
+        left() < 1_200.0,
+        "an acceptance refilled the budget: {}",
+        left()
+    );
+    // Past what is left: it waits, however often it is sent.
+    let large = "b".repeat(4_000);
+    let (backoffs, refused, judgements) = (
+        a.hooks().content_backoffs.load(Ordering::SeqCst),
+        a.hooks().content_refused.load(Ordering::SeqCst),
+        a.hooks().content_judgements.load(Ordering::SeqCst),
+    );
+    let mut answers = Vec::new();
+    for _ in 0..10 {
+        let answer = budget_edit(&a, &mut transport, document, cut, &large).await;
+        answers.push(describe(&answer));
+        // Within the eight answers in ten seconds a busy receiver gives.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    eprintln!(
+        "Live content: over the budget, ten sends answered {answers:?}; budget left {}",
+        left()
+    );
+    assert!(
+        answers
+            .iter()
+            .all(|answer| answer == "Unavailable GovernancePending"),
+        "a change over the budget was not simply told to wait: {answers:?}"
+    );
+    assert_eq!(a.held().len(), 1, "waiting for budget ended the session");
+    assert_eq!(
+        a.hooks().content_backoffs.load(Ordering::SeqCst),
+        backoffs,
+        "waiting for budget grew the back-off"
+    );
+    assert_eq!(
+        a.hooks().content_refused.load(Ordering::SeqCst),
+        refused,
+        "waiting for budget was counted as a refusal"
+    );
+    assert_eq!(
+        a.hooks().content_judgements.load(Ordering::SeqCst),
+        judgements + 1,
+        "a change waiting for budget was judged again on every retry"
+    );
+    // A reconnect does not reset it.
+    drop(transport);
+    wait_held(&a, 0).await;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 124).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    let answer = budget_edit(&a, &mut transport, document, cut, &large).await;
+    assert_eq!(
+        refused_for(&answer),
+        Some(UnavailableReason::GovernancePending),
+        "after a reconnect: {}",
+        describe(&answer)
+    );
+    assert!(left() < 4_000.0, "a reconnect reset the budget: {}", left());
+    // Refilled, the change lands.
+    eventually_within(
+        Duration::from_secs(70),
+        || left() >= 4_000.0,
+        "the budget never refilled",
+    )
+    .await;
+    let (bytes, source) = honest_edit(&a, document, &large);
+    let (transfer, frames) = content_transfer(&a, document, cut, source.clone(), vec![bytes]);
+    let answer = judged_answer_frames(&mut transport, frames, transfer).await;
+    assert!(
+        matches!(answer, Some(Frame::Accepted { .. })),
+        "once refilled: {}",
+        describe(&answer)
+    );
+    assert!(a.document_clock(document).includes_vv(&source));
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+}
+
+/// One honest edit of `words` as a paragraph, sent by hand: its answer.
+async fn budget_edit(
+    a: &LiveNode,
+    transport: &mut CollaboratorSession,
+    document: DocumentId,
+    cut: GovernanceCut,
+    words: &str,
+) -> Option<Frame> {
+    let (bytes, source) = honest_edit(a, document, words);
+    let (transfer, frames) = content_transfer(a, document, cut, source, vec![bytes]);
+    transfer_answer(transport, frames, transfer).await
+}
+
+/// The whole-document retry after a refusal is limited per pair, not per
+/// session: once a document past the bounds has stopped, a reconnect has the
+/// sender try again (its own record of what it stopped sending is per
+/// session), but the receiver judges no second whole document within the
+/// minute; the retry waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_reconnect_does_not_earn_another_whole_document_retry() {
+    use crate::daemon::invitations::live::session::{NOT_RECEIVING, NOT_SENDING};
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    paste_on(&a, workspace, document, 2_100, 1_024);
+    let (to_b, to_a) = ((workspace, b.profile()), (workspace, a.profile()));
+    eventually_within(
+        Duration::from_secs(90),
+        || {
+            a.host.live().not_syncing(&to_b, document) == Some(NOT_SENDING)
+                && b.host.live().not_syncing(&to_a, document) == Some(NOT_RECEIVING)
+        },
+        "the document past the bounds was not recorded as not syncing on both sides",
+    )
+    .await;
+    let judged = b.hooks().snapshots_judged.load(Ordering::SeqCst);
+    let refused = b.hooks().content_refused.load(Ordering::SeqCst);
+    let sent = a.hooks().content_sent.load(Ordering::SeqCst);
+    // A reconnect.
+    a.host.live().cancel_all();
+    b.host.live().cancel_all();
+    wait_held(&a, 0).await;
+    wait_held(&b, 0).await;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let (judged_after, refused_after, sent_after) = (
+        b.hooks().snapshots_judged.load(Ordering::SeqCst),
+        b.hooks().content_refused.load(Ordering::SeqCst),
+        a.hooks().content_sent.load(Ordering::SeqCst),
+    );
+    eprintln!(
+        "Live content: after a reconnect, the sender sent {} more transfers; the receiver refused {} more and judged {} more whole documents",
+        sent_after - sent,
+        refused_after - refused,
+        judged_after - judged
+    );
+    assert_eq!(a.held().len(), 1);
+    assert_eq!(b.held().len(), 1);
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(judged, 1, "the first stop took {judged} whole documents");
+    assert!(
+        sent_after > sent,
+        "the sender did not try again after the reconnect: this run shows nothing"
+    );
+    assert_eq!(
+        judged_after, judged,
+        "a reconnect earned another whole-document judgement within the minute"
     );
 }
