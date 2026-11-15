@@ -2469,8 +2469,9 @@ impl Workspace {
             changed = true;
         }
         // A document that may not be edited leaves the listing as the Store
-        // has it.
-        if !self.may_edit(active) {
+        // has it. Asked quietly: this runs on every tick and is not the person
+        // trying to write, so it must not keep a refused window asking.
+        if !self.may_edit_quietly(active) {
             return changed;
         }
         let Some(manifest) = &mut self.manifest else {

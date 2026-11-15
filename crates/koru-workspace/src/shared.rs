@@ -452,6 +452,21 @@ impl Workspace {
     /// trying to write: the Store is asked again at the next spacing, as a
     /// refused write asks it.
     pub fn may_edit(&self, document: koru_core::DocumentId) -> bool {
+        let (may, standing) = self.editable(document);
+        if !may && let Some(standing) = standing {
+            standing.edit_wanted.set(true);
+        }
+        may
+    }
+
+    /// [`Self::may_edit`] without counting as the person trying to write:
+    /// for the window's own bookkeeping on every tick (keeping the listing's
+    /// title in step), which must not keep a refused window asking the Store.
+    pub(crate) fn may_edit_quietly(&self, document: koru_core::DocumentId) -> bool {
+        self.editable(document).0
+    }
+
+    fn editable(&self, document: koru_core::DocumentId) -> (bool, Option<&Standing>) {
         let owner = self
             .doc_sessions
             .get(&document)
@@ -461,16 +476,15 @@ impl Workspace {
             None => (self.document_workspace(document), false),
         };
         let Some(standing) = workspace.and_then(|ws| self.standings.get(&ws)) else {
-            return !held;
+            return (!held, None);
         };
         let missing_page_owner = owner.is_none()
             && self.pages.workspace_of(document).is_some()
             && matches!(standing.known, Known::Shared(_));
-        let may = !held && !missing_page_owner && standing.writable();
-        if !may {
-            standing.edit_wanted.set(true);
-        }
-        may
+        (
+            !held && !missing_page_owner && standing.writable(),
+            Some(standing),
+        )
     }
 
     /// Why this window may not write to `workspace`, if it may not.
