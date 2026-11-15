@@ -720,15 +720,20 @@ fn seal_cost_per_saved_version_of_a_working_document() {
         });
     }
     let total: usize = checkpoints.iter().map(|v| v.snapshot.len()).sum();
-    let started = Instant::now();
-    for version in &checkpoints {
-        clocks(version).unwrap();
+    for depth in [
+        super::super::snapshot::Depth::Structural,
+        super::super::snapshot::Depth::Rebuild,
+    ] {
+        let started = Instant::now();
+        for version in &checkpoints {
+            clocks(version, depth).unwrap();
+        }
+        let elapsed = started.elapsed();
+        eprintln!(
+            "40 saved versions, {total} snapshot bytes: clocks({depth:?}) took {elapsed:?}, {:?} per version",
+            elapsed / 40
+        );
     }
-    let elapsed = started.elapsed();
-    eprintln!(
-        "40 saved versions, {total} snapshot bytes: clocks() took {elapsed:?}, {:?} per version",
-        elapsed / 40
-    );
 }
 
 /// Review W9, item 4. Receive and seal call `verify_indexed_marker` once per
@@ -798,4 +803,254 @@ fn marker_reference_check_is_near_linear_in_history_size() {
     let (_, small) = rows[0];
     let (_, large) = rows[2];
     assert!(large < small * 1_000, "{rows:?}");
+}
+
+/// The bytes a sender frames, built without encode_history_version.
+fn raw_payload(value: &DocumentVersion) -> Vec<u8> {
+    let mut out = DOMAIN.to_vec();
+    out.extend_from_slice(value.document.as_uuid().as_bytes());
+    out.extend_from_slice(value.id.as_uuid().as_bytes());
+    out.extend_from_slice(&value.captured_at.millis().to_be_bytes());
+    out.extend_from_slice(blake3::hash(&value.snapshot).as_bytes());
+    out.extend_from_slice(&(value.version_vector.len() as u32).to_be_bytes());
+    out.extend_from_slice(&(value.frontiers.len() as u32).to_be_bytes());
+    out.extend_from_slice(&(value.snapshot.len() as u64).to_be_bytes());
+    out.extend_from_slice(&value.version_vector);
+    out.extend_from_slice(&value.frontiers);
+    out.extend_from_slice(&value.snapshot);
+    out
+}
+
+/// Review W9b, item 1. A well-formed, checksum-valid snapshot whose oplog
+/// header entry `fr` lists its one id twice, with the version's own clocks in
+/// Loro's canonical spelling. It used to reach `unreachable!()` in clocks()
+/// at receive, at the seal and in the sender's encoder; each now refuses it.
+#[test]
+fn a_saved_version_with_a_non_normal_snapshot_header_is_refused_without_panicking() {
+    use super::super::snapshot::crafted::{CRAFTED, CRAFTED_FR, CRAFTED_VV};
+    check_history_clocks(&CRAFTED_VV, &CRAFTED_FR).unwrap();
+    let mut value = version();
+    assert_eq!(value.version_vector, CRAFTED_VV);
+    assert_eq!(value.frontiers, CRAFTED_FR);
+    value.snapshot = CRAFTED.to_vec();
+    value.checksum = crate::lifecycle::checksum(&value.snapshot);
+    let index = indexed(&value, &marker(&value));
+    let entry = entry(&index, true).clone();
+    let bytes = raw_payload(&value);
+    let receive = std::panic::catch_unwind(|| {
+        verify_history_version(&bytes, &entry, &NoReferences).map(|_| ())
+    });
+    let seal = std::panic::catch_unwind(|| {
+        validate_history_version(
+            &value,
+            &entry,
+            &NoReferences,
+            super::super::snapshot::Depth::Structural,
+        )
+        .map(|_| ())
+    });
+    let sender = std::panic::catch_unwind(|| encode_history_version(&value).map(|_| ()));
+    for (path, outcome) in [("receive", receive), ("seal", seal), ("sender", sender)] {
+        let error = outcome
+            .unwrap_or_else(|_| panic!("{path} panicked"))
+            .unwrap_err();
+        assert_eq!(
+            error.message(),
+            super::super::snapshot::NON_NORMAL,
+            "{path}"
+        );
+    }
+}
+
+/// Review W9b, item 2, on the current-content path: the sender's current
+/// snapshot becomes the joiner's live document, so it is refused before it
+/// can be installed.
+#[test]
+fn a_current_snapshot_with_a_non_normal_header_is_refused_before_install() {
+    use super::super::snapshot::crafted::CRAFTED;
+    let value = version();
+    let index = indexed(&value, &marker(&value));
+    let mut current = index
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.identity
+                == Identity::Current {
+                    document: value.document,
+                }
+        })
+        .unwrap()
+        .clone();
+    let vv = loro::VersionVector::decode(&value.version_vector).unwrap();
+    current.position = semantic_position(&SemanticVersion::of(&vv)).unwrap();
+    for depth in [
+        super::super::snapshot::Depth::Rebuild,
+        super::super::snapshot::Depth::Structural,
+    ] {
+        let refused = current_snapshot(&CRAFTED, &current, ResourceKind::Content, depth)
+            .err()
+            .unwrap();
+        assert_eq!(refused.message(), super::super::snapshot::NON_NORMAL);
+    }
+    // The honest document of the same clocks passes and is rebuilt.
+    let admitted = current_snapshot(
+        &value.snapshot,
+        &current,
+        ResourceKind::Content,
+        super::super::snapshot::Depth::Rebuild,
+    )
+    .unwrap();
+    assert_eq!(
+        admitted.doc.get_text("text").to_string(),
+        "original history"
+    );
+}
+
+/// Review W9b: honest clocks of many peers, at the varint and sign edges, of
+/// an older fork and after a checkout, all pass the canonical rule.
+#[test]
+fn honest_clocks_of_many_peers_pass_the_canonical_rule() {
+    let empty = loro::LoroDoc::new();
+    check_history_clocks(
+        &empty.oplog_vv().encode(),
+        &empty.oplog_frontiers().encode(),
+    )
+    .unwrap();
+    let mut peers = vec![
+        0u64,
+        1,
+        127,
+        128,
+        16_383,
+        16_384,
+        1 << 35,
+        1 << 62,
+        1 << 63,
+        (1 << 63) + 5,
+        u64::MAX - 1,
+    ];
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..300 {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        peers.push(x % (u64::MAX - 1));
+    }
+    let merged = loro::LoroDoc::new();
+    merged.set_peer_id(77).unwrap();
+    merged.get_text("t").insert(0, "base").unwrap();
+    merged.commit();
+    let base = merged.export(loro::ExportMode::Snapshot).unwrap();
+    let mut middle = None;
+    for (i, peer) in peers.iter().enumerate() {
+        let branch = loro::LoroDoc::new();
+        branch.import(&base).unwrap();
+        branch.set_peer_id(*peer).unwrap();
+        branch.get_text("t").insert(0, "x").unwrap();
+        branch.commit();
+        merged
+            .import(&branch.export(loro::ExportMode::all_updates()).unwrap())
+            .unwrap();
+        if i == 150 {
+            middle = Some(merged.oplog_frontiers());
+        }
+    }
+    let vv = merged.oplog_vv().encode();
+    let fr = merged.oplog_frontiers().encode();
+    assert!(merged.oplog_frontiers().len() > 300);
+    check_history_clocks(&vv, &fr).unwrap();
+    // What Store::capture_history stores for an older frontier: fork_at.
+    let fork = merged.fork_at(&middle.unwrap()).unwrap();
+    check_history_clocks(&fork.oplog_vv().encode(), &fork.oplog_frontiers().encode()).unwrap();
+    // After a checkout the oplog clocks are unchanged and still canonical.
+    merged.checkout(&fork.oplog_frontiers()).unwrap();
+    check_history_clocks(
+        &merged.oplog_vv().encode(),
+        &merged.oplog_frontiers().encode(),
+    )
+    .unwrap();
+    // Two orderings of one vector both pass: its order is free by design.
+    let two = loro::VersionVector::decode(&vv).unwrap();
+    let pairs: Vec<(u64, i32)> = two.iter().map(|(p, c)| (*p, *c)).take(2).collect();
+    for order in [[0usize, 1], [1, 0]] {
+        let mut spelled = Vec::new();
+        varint(&mut spelled, 2);
+        for i in order {
+            varint(&mut spelled, pairs[i].0);
+            varint(&mut spelled, (pairs[i].1 as u64) << 1);
+        }
+        check_history_clocks(&spelled, &[0]).unwrap();
+    }
+}
+
+/// Review W9b, items 2 and 3: every non-canonical spelling, and canonical
+/// clocks that are not exactly the snapshot's (including a version vector
+/// padded with a zero-counter peer, which Loro's own equality accepts), is
+/// refused cleanly by the receiver's decoder.
+#[test]
+fn non_canonical_and_zero_padded_clock_spellings_refuse_without_panicking() {
+    let value = version();
+    let mut spellings: Vec<(Vec<u8>, Vec<u8>, &str, &str)> = Vec::new();
+    for peer in [0u64, 127, 128, 1 << 35, 1 << 62] {
+        let mut overlong = Vec::new();
+        varint(&mut overlong, peer);
+        *overlong.last_mut().unwrap() |= 0x80;
+        overlong.push(0);
+        let mut f = vec![1u8];
+        f.extend_from_slice(&overlong);
+        f.push(0);
+        spellings.push((
+            value.version_vector.clone(),
+            f,
+            "overlong peer",
+            CLOCK_SPELLING,
+        ));
+    }
+    for (fr, what) in [
+        (vec![0x81, 0x00, 128, 1, 30], "overlong count"),
+        (vec![1, 128, 1, 0x9e, 0x00], "overlong counter"),
+        (vec![2, 5, 0, 5, 2], "equal frontier peers"),
+        (vec![2, 6, 0, 5, 0], "descending frontier peers"),
+        (vec![1, 128, 1, 30, 0], "trailing byte"),
+    ] {
+        spellings.push((value.version_vector.clone(), fr, what, CLOCK_SPELLING));
+    }
+    spellings.push((
+        vec![2, 128, 1, 32, 128, 1, 32],
+        value.frontiers.clone(),
+        "vv peer twice",
+        CLOCK_SPELLING,
+    ));
+    spellings.push((vec![0], value.frontiers.clone(), "empty vv", CLOCK_MISMATCH));
+    spellings.push((
+        value.version_vector.clone(),
+        vec![0],
+        "empty frontier",
+        CLOCK_MISMATCH,
+    ));
+    spellings.push((
+        vec![2, 128, 1, 32, 9, 0],
+        value.frontiers.clone(),
+        "vv entry with counter zero",
+        CLOCK_MISMATCH,
+    ));
+    spellings.push((
+        value.version_vector.clone(),
+        vec![2, 5, 0, 128, 1, 30],
+        "two-id frontier",
+        CLOCK_MISMATCH,
+    ));
+    let count = spellings.len();
+    for (vv, fr, what, reason) in spellings {
+        let mut forged = value.clone();
+        forged.version_vector = vv;
+        forged.frontiers = fr;
+        let outcome =
+            std::panic::catch_unwind(|| decode_history_version(&raw_payload(&forged)).map(|_| ()));
+        let error = outcome
+            .unwrap_or_else(|_| panic!("{what} panicked"))
+            .unwrap_err();
+        assert_eq!(error.message(), reason, "{what}");
+    }
+    assert!(count > 10);
 }

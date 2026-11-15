@@ -3,6 +3,15 @@
 //! Original immutable history rows inside a resource payload. The index still
 //! binds the semantic VV; the resource header binds these exact metadata/media
 //! bytes. No identifier, capture time, or clock is regenerated on receipt.
+//! The snapshot is the one exception: like every bootstrap snapshot it passes
+//! the rebuild gate (snapshot.rs), and the joiner stores Loro's own export of
+//! the same changes, with the checksum of those bytes. Its clocks, which the
+//! gate requires to be exactly the sender's, are stored as sent.
+//!
+//! Before this history becomes readable in a shared workspace it must be shown
+//! as attested by its sender, and shared history needs a way to be pruned: a
+//! sender who is a member can install, as history, content that can never be
+//! removed and that every later joiner inherits.
 use super::*;
 use crate::Timestamp;
 use crate::ports::{DocumentVersion, HistoryEntry, HistoryReason};
@@ -45,8 +54,11 @@ pub(super) fn verify_history_version(
     entry: &Entry,
     extractor: &dyn crate::shared_blobs::ReferenceExtractor,
 ) -> Result<DocumentVersion> {
-    let version = decode_history_version_fields(bytes)?;
-    validate_history_version(&version, entry, extractor)?;
+    let mut version = decode_history_version_fields(bytes)?;
+    // What is installed is the rebuilt export, never the sender's snapshot.
+    version.snapshot =
+        validate_history_version(&version, entry, extractor, super::snapshot::Depth::Rebuild)?;
+    version.checksum = crate::lifecycle::checksum(&version.snapshot);
     Ok(version)
 }
 
@@ -54,7 +66,8 @@ pub(super) fn validate_history_version(
     version: &DocumentVersion,
     entry: &Entry,
     extractor: &dyn crate::shared_blobs::ReferenceExtractor,
-) -> Result<()> {
+    depth: super::snapshot::Depth,
+) -> Result<Vec<u8>> {
     if entry.identity
         != (Identity::HistoryVersion {
             document: version.document,
@@ -67,7 +80,7 @@ pub(super) fn validate_history_version(
     {
         return Err(invalid());
     }
-    let doc = clocks(version)?;
+    let super::snapshot::Admitted { doc, snapshot } = clocks(version, depth)?;
     if semantic_position(&SemanticVersion::of(&doc.oplog_vv()))? != entry.position {
         return Err(invalid());
     }
@@ -82,7 +95,7 @@ pub(super) fn validate_history_version(
     for hash in extractor.extract(entry.application_kind.as_deref().ok_or_else(invalid)?, doc)? {
         crate::shared_blobs::canonical_hash(&hash)?;
     }
-    Ok(())
+    Ok(snapshot)
 }
 
 pub(super) fn verify_history_marker(bytes: &[u8], entry: &Entry) -> Result<HistoryEntry> {
@@ -116,6 +129,8 @@ pub(crate) const UNNAMED_VERSION: &str = "a saved version no marker names";
 pub(crate) const CAPTURE_TIME: &str =
     "a saved version's capture time is not the recorded time of a marker naming it";
 pub(crate) const CLOCK_SPELLING: &str = "a saved version's clock is not Loro's own spelling";
+pub(crate) const CLOCK_MISMATCH: &str =
+    "a saved version's clock is not exactly its snapshot's clock";
 
 /// A marker is only accepted when the version it names is in the same index
 /// under the same document. Receive and seal share this one rule. The index's
@@ -186,25 +201,33 @@ pub fn check_history_clocks(version_vector: &[u8], frontiers: &[u8]) -> Result<(
     Ok(())
 }
 
-fn clocks(version: &DocumentVersion) -> Result<loro::LoroDoc> {
+/// The version's own clocks must be exactly the snapshot's: the same peers
+/// with the same counters (no zero-counter padding), and the frontier compared
+/// as canonical bytes. A frontier Loro decoded from a snapshot is never
+/// compared with `Frontiers` equality, which panics on a non-normal shape.
+fn clocks(
+    version: &DocumentVersion,
+    depth: super::snapshot::Depth,
+) -> Result<super::snapshot::Admitted> {
     check_history_clocks(&version.version_vector, &version.frontiers)?;
-    let vv = loro::VersionVector::decode(&version.version_vector).map_err(|_| invalid())?;
-    let frontiers = loro::Frontiers::decode(&version.frontiers).map_err(|_| invalid())?;
-    let doc = loro::LoroDoc::new();
-    let imported = doc.import(&version.snapshot).map_err(|_| invalid())?;
-    if imported.pending.is_some()
-        || doc.is_shallow()
-        || doc.oplog_vv() != vv
-        || doc.oplog_frontiers() != frontiers
-        || crate::lifecycle::checksum(&version.snapshot) != version.checksum
-    {
+    if crate::lifecycle::checksum(&version.snapshot) != version.checksum {
         return Err(invalid());
     }
-    Ok(doc)
+    let vv = loro::VersionVector::decode(&version.version_vector).map_err(|_| invalid())?;
+    let admitted = super::snapshot::admit_snapshot(&version.snapshot, depth)?;
+    if !super::snapshot::same_entries(&admitted.doc.oplog_vv(), &vv)
+        || admitted.doc.oplog_frontiers().encode() != version.frontiers
+    {
+        return Err(Error::new(Code::InvalidRequest, CLOCK_MISMATCH));
+    }
+    Ok(admitted)
 }
 
 pub fn encode_history_version(version: &DocumentVersion) -> Result<Vec<u8>> {
-    clocks(version)?;
+    // The sender's own rows (possibly from an imported bundle): the structural
+    // gate keeps a crafted row from panicking this transfer; the receiver
+    // rebuilds whatever is sent.
+    clocks(version, super::snapshot::Depth::Structural)?;
     let vv_len = u32::try_from(version.version_vector.len()).map_err(|_| invalid())?;
     let frontier_len = u32::try_from(version.frontiers.len()).map_err(|_| invalid())?;
     let snapshot_len = u64::try_from(version.snapshot.len()).map_err(|_| invalid())?;
@@ -234,7 +257,7 @@ pub fn encode_history_version(version: &DocumentVersion) -> Result<Vec<u8>> {
 
 pub fn decode_history_version(bytes: &[u8]) -> Result<DocumentVersion> {
     let version = decode_history_version_fields(bytes)?;
-    clocks(&version)?;
+    clocks(&version, super::snapshot::Depth::Rebuild)?;
     Ok(version)
 }
 
@@ -269,8 +292,9 @@ fn decode_history_version_fields(bytes: &[u8]) -> Result<DocumentVersion> {
     let vv = take(&mut input, vv_len)?;
     let frontiers = take(&mut input, frontier_len)?;
     let snapshot = take(&mut input, snapshot_len)?;
-    crate::collaborator_live::version::preflight_raw_clock(vv)?;
-    crate::collaborator_live::version::preflight_raw_clock(frontiers)?;
+    let spelling = |_| Error::new(Code::InvalidRequest, CLOCK_SPELLING);
+    crate::collaborator_live::version::preflight_raw_clock(vv).map_err(spelling)?;
+    crate::collaborator_live::version::preflight_raw_clock(frontiers).map_err(spelling)?;
     if blake3::hash(snapshot).as_bytes() != &checksum {
         return Err(invalid());
     }

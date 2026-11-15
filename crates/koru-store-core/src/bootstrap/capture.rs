@@ -285,8 +285,10 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
                 // id), so a marker with exactly that time and id is never listed
                 // and never sent from here. No honest Store mints one (ids are
                 // random v4), but the receiver still installs one a hostile
-                // sender indexes: neither recorded_at nor the id has a local
-                // validity rule to enforce, and B's own listing then hides it.
+                // sender indexes, and B's own listing then hides it. The fix
+                // belongs in that starting cursor (make it inclusive of the
+                // largest key), not in a bootstrap rule: neither recorded_at nor
+                // the id has a local validity rule a bootstrap could enforce.
                 let mut before = None;
                 loop {
                     let markers = repo.history_entries(id, before, 128)?;
@@ -306,16 +308,16 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
                         {
                             return Err(invalid());
                         }
-                        let historic = loro::LoroDoc::new();
-                        let imported = historic
-                            .import(&version.snapshot)
-                            .map_err(|_| Error::bare(Code::CorruptState))?;
+                        // This Store's own rows, but one may come from an imported
+                        // bundle: the structural gate first, never a raw import.
+                        let historic = super::snapshot::admit_snapshot(
+                            &version.snapshot,
+                            super::snapshot::Depth::Structural,
+                        )?
+                        .doc;
                         let vv = loro::VersionVector::decode(&version.version_vector)
                             .map_err(|_| invalid())?;
-                        if imported.pending.is_some()
-                            || historic.is_shallow()
-                            || historic.oplog_vv() != vv
-                        {
+                        if !super::snapshot::same_entries(&historic.oplog_vv(), &vv) {
                             return Err(Error::bare(Code::VersionUnavailable));
                         }
                         // Historical-only references do not authorize exporting

@@ -124,23 +124,33 @@ pub fn prepare_resource(
         ),
         Identity::Current { .. } => {
             let descriptor = entry.descriptor.as_ref().ok_or_else(invalid)?.clone();
+            // The sender's bytes are rebuilt once, here; everything after this
+            // reads and installs only the rebuilt export, which becomes the
+            // joiner's live document.
+            let rebuilt = current_snapshot(
+                &bytes,
+                entry,
+                descriptor.kind,
+                super::snapshot::Depth::Rebuild,
+            )?;
             match descriptor.kind {
                 ResourceKind::Manifest => {
-                    verify_manifest_snapshot(&bytes, entry, receipt)?;
+                    verify_manifest_snapshot(&rebuilt.snapshot, entry, receipt)?;
                 }
                 ResourceKind::Governance => {
-                    verify_governance_snapshot(&bytes, entry, receipt, authority)?;
+                    verify_governance_snapshot(&rebuilt.snapshot, entry, receipt, authority)?;
                 }
                 ResourceKind::Content => {
-                    verify_content_snapshot(&bytes, entry, extractor)?;
+                    verify_content_snapshot(&rebuilt.snapshot, entry, extractor)?;
                 }
             }
-            let doc = current_snapshot(&bytes, entry, descriptor.kind)?;
+            let version = rebuilt.doc.oplog_vv().encode();
+            let frontiers = rebuilt.doc.oplog_frontiers().encode();
             Body::Current {
                 descriptor,
-                snapshot: bytes,
-                version: doc.oplog_vv().encode(),
-                frontiers: doc.oplog_frontiers().encode(),
+                snapshot: rebuilt.snapshot,
+                version,
+                frontiers,
             }
         }
         Identity::BlobAuthority => {

@@ -184,7 +184,15 @@ pub fn verify_installation<R: WorkspaceRepo>(
                 // different snapshot encoding, or other content under the same
                 // op ids) and this seal still passes. Binding the bytes would
                 // need the index to carry their digest: a format change.
-                super::history::validate_history_version(&row, entry, extractor)?;
+                // The stage holds the rebuilt export this Store wrote at receive, so the
+                // structural gate suffices; a rebuild per saved version here would
+                // spend the sharer's 25-second wait for the joiner's name.
+                super::history::validate_history_version(
+                    &row,
+                    entry,
+                    extractor,
+                    super::snapshot::Depth::Structural,
+                )?;
                 captured.insert((row.document, row.id), row.captured_at);
             }
             Identity::HistoryMarker {

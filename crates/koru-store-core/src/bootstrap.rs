@@ -29,6 +29,7 @@ pub use installation::{VerifiedInstallation, verify_installation};
 mod display;
 pub use display::{CapturedAdoptionDisplay, PreparedAdoptionDisplay};
 mod name;
+mod snapshot;
 pub use name::{PreparedNameCommit, check_name_candidate, prepare_name_body, prepare_name_commit};
 
 /// Cheap selected-resource checks under the same writer reservation as frame
@@ -152,24 +153,23 @@ pub fn semantic_position(version: &SemanticVersion) -> Result<Digest> {
 /// Decode one complete current resource after its exact stream/media digest
 /// was checked. No partial update, shallow state or latest-position substitute
 /// can stand in for the selected semantic cut.
-fn current_snapshot(bytes: &[u8], entry: &Entry, kind: ResourceKind) -> Result<loro::LoroDoc> {
+fn current_snapshot(
+    bytes: &[u8],
+    entry: &Entry,
+    kind: ResourceKind,
+    depth: snapshot::Depth,
+) -> Result<snapshot::Admitted> {
     let descriptor = entry.descriptor.as_ref().ok_or_else(invalid)?;
     if !matches!(entry.identity,Identity::Current {document} if document==descriptor.resource)
         || descriptor.kind != kind
     {
         return Err(invalid());
     }
-    let doc = loro::LoroDoc::new();
-    let imported = doc
-        .import(bytes)
-        .map_err(|_| Error::bare(Code::CorruptState))?;
-    if imported.pending.is_some()
-        || doc.is_shallow()
-        || semantic_position(&SemanticVersion::of(&doc.oplog_vv()))? != entry.position
-    {
+    let admitted = snapshot::admit_snapshot(bytes, depth)?;
+    if semantic_position(&SemanticVersion::of(&admitted.doc.oplog_vv()))? != entry.position {
         return Err(Error::bare(Code::VersionUnavailable));
     }
-    Ok(doc)
+    Ok(admitted)
 }
 
 pub fn verify_manifest_snapshot(
@@ -185,8 +185,16 @@ pub fn verify_manifest_snapshot(
     {
         return Err(invalid());
     }
+    // Callers pass bytes this Store wrote or a gate already rebuilt (receive
+    // passes the rebuilt export), so the structural checks suffice here.
     crate::Manifest::from_bootstrap_doc(
-        current_snapshot(bytes, entry, ResourceKind::Manifest)?,
+        current_snapshot(
+            bytes,
+            entry,
+            ResourceKind::Manifest,
+            snapshot::Depth::Structural,
+        )?
+        .doc,
         receipt,
     )
 }
@@ -199,7 +207,13 @@ pub fn verify_content_snapshot(
     entry: &Entry,
     extractor: &dyn crate::shared_blobs::ReferenceExtractor,
 ) -> Result<Vec<String>> {
-    let doc = current_snapshot(bytes, entry, ResourceKind::Content)?;
+    let doc = current_snapshot(
+        bytes,
+        entry,
+        ResourceKind::Content,
+        snapshot::Depth::Structural,
+    )?
+    .doc;
     let mut hashes =
         extractor.extract(entry.application_kind.as_deref().ok_or_else(invalid)?, doc)?;
     for hash in &hashes {
@@ -216,6 +230,8 @@ pub fn verify_governance_snapshot(
     receipt: &crate::collaboration::ActivationReceipt,
     authority: &dyn crate::collaboration::Authority,
 ) -> Result<crate::collaboration::Governance> {
+    // Governance decodes its own bytes; the header checks run first.
+    snapshot::admit_snapshot(bytes, snapshot::Depth::Structural)?;
     let held = crate::collaboration::Governance::from_snapshot(bytes, receipt, authority)?;
     verify_governance_position(held, entry, receipt)
 }
