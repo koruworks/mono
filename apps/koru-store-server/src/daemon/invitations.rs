@@ -479,7 +479,7 @@ fn delivery(
     let connected = members
         .iter()
         .copied()
-        .filter(|member| live.is_ready(&(workspace, *member)))
+        .filter(|member| live.is_connected(&(workspace, *member)))
         .collect();
     let documents = state
         .store

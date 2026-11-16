@@ -1318,6 +1318,17 @@ impl Shared {
             .unwrap_or(true)
     }
 
+    /// Whether `key` has a session in use, for what a person is told. A
+    /// table that cannot be read answers no: unlike
+    /// [`is_ready`](Self::is_ready), whose yes keeps the dialer from dialing
+    /// a pair twice, this answer is a statement that work is reaching a
+    /// member.
+    pub(in crate::daemon) fn is_connected(&self, key: &Key) -> bool {
+        self.sessions
+            .lock()
+            .is_ok_and(|sessions| sessions.contains_key(key))
+    }
+
     /// Whether the session with `serial` is the one in use for `key`, not a
     /// candidate waiting beside it: only that one starts an exchange.
     fn is_main(&self, key: &Key, serial: u64) -> bool {

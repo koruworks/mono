@@ -456,3 +456,30 @@ fn begin_frame(bytes: &[u8]) -> Result<Frame> {
     assert!(koru_channel::ReleaseChannel::this_build_is_internal());
     begin(bytes)
 }
+
+/// Review: `is_ready` answers `true` on a poisoned session table, the safe
+/// answer for the dialer (it then does not dial a pair twice). The delivery
+/// read reuses it for what the Share panel tells a person, where `true`
+/// becomes "Connected. Your changes reach the members who are online now."
+/// for every member, while no session can be read at all. The delivery read
+/// now asks `is_connected`, which answers no; the dialer keeps its yes.
+#[test]
+fn review_a_poisoned_session_table_never_reads_as_connected() {
+    let shared = std::sync::Arc::new(Shared::default());
+    let poison = std::sync::Arc::clone(&shared);
+    let _ = std::thread::spawn(move || {
+        let _held = poison.sessions.lock().unwrap();
+        panic!("a panic while the session table is held");
+    })
+    .join();
+    assert!(shared.sessions.is_poisoned());
+    let key = (WorkspaceId::new(), ProfileId::new());
+    assert!(
+        !shared.is_connected(&key),
+        "a member with no readable session is reported as connected"
+    );
+    assert!(
+        shared.is_ready(&key),
+        "the dialer's answer changed: it would dial a pair twice"
+    );
+}
