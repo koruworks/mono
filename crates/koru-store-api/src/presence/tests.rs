@@ -1369,7 +1369,10 @@ fn a_canvas_motion_a_peer_cannot_see_is_not_sent_again() {
     assert!(queue.pop().is_some(), "and 'away' is new again after it");
     queue.set_canvas(true);
     assert!(queue.push([canvas_frame(5, pointed(&base, 4))]));
-    assert!(queue.pop().is_some(), "a peer with the canvas gets each move");
+    assert!(
+        queue.pop().is_some(),
+        "a peer with the canvas gets each move"
+    );
 }
 
 /// W17: a window that joined with version 2 (an app before the canvas) is
@@ -1457,7 +1460,10 @@ fn a_window_without_the_canvas_reads_a_member_on_one_as_away() {
         })
         .collect();
     assert!(!updates.is_empty());
-    assert!(updates.iter().all(|state| !state.is_canvas()), "{updates:?}");
+    assert!(
+        updates.iter().all(|state| !state.is_canvas()),
+        "{updates:?}"
+    );
 }
 
 /// W17: the guards hold for a member on a canvas. Whom they follow is kept

@@ -3,12 +3,7 @@
 //! The views a window publishes presence for: those whose arm has a view
 //! adapter (`view_adapter.rs`). Embedded result/task editors and every other
 //! view kind remain unsupported; no method is added to the shared View trait.
-use super::{
-    MainView,
-    panes::PanePath,
-    tab::Tab,
-    view_adapter::PresenceArm,
-};
+use super::{MainView, panes::PanePath, tab::Tab, view_adapter::PresenceArm};
 use koru_core::DocumentId;
 use koru_document::presence::Context;
 use koru_workspace::{Workspace, presence::ViewDisposition};

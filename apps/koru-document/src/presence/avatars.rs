@@ -132,13 +132,7 @@ impl AvatarStrip {
         }
     }
 
-    pub fn draw(
-        &mut self,
-        scene: &mut Scene,
-        root: Affine,
-        engine: &mut TextEngine,
-        bounds: Rect,
-    ) {
+    pub fn draw(&mut self, scene: &mut Scene, root: Affine, engine: &mut TextEngine, bounds: Rect) {
         if self
             .context
             .as_ref()

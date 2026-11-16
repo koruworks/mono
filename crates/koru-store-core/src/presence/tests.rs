@@ -348,7 +348,11 @@ fn frozen_canvas_payload_vectors() {
     ];
     assert_eq!(bare.encode().unwrap(), bytes);
     assert_eq!(Presence::decode(&bytes).unwrap(), bare);
-    assert_eq!(here().encode().unwrap()[0], VIEW_VERSION, "a page is still 2");
+    assert_eq!(
+        here().encode().unwrap()[0],
+        VIEW_VERSION,
+        "a page is still 2"
+    );
 }
 
 /// What the builds before W17 do with a canvas payload. The first rung's

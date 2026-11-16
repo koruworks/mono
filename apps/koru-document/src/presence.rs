@@ -13,8 +13,8 @@ use koru_workspace::{
     Workspace,
     presence::{
         DocumentSnapshot, LocalSelection, MAX_BLOCKS, MAX_SESSIONS_PER_DOCUMENT, OwnerWitness,
-        PeerKey, PeerView, Pointer, Presence, PresenceScope, PresenceV1, SourceMeta, View, ViewAnchor,
-        ViewDisposition, ViewPlace, WindowPresence,
+        PeerKey, PeerView, Pointer, Presence, PresenceScope, PresenceV1, SourceMeta, View,
+        ViewAnchor, ViewDisposition, ViewPlace, WindowPresence,
     },
 };
 use std::{collections::HashMap, sync::Arc};
