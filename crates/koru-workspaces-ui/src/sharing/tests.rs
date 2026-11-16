@@ -234,7 +234,7 @@ fn a_member_change_is_asked_once_and_its_answer_reaches_the_draft() {
     let workspace = WorkspaceId::new();
     let profile = ProfileId::new();
     let target = ProfileId::new();
-    let action = MemberAction::Remove { target };
+    let action = MemberAction::Remove { target, tell: true };
     let Some(Command::Read { ticket, .. }) = model.open(workspace, profile) else {
         panic!("first read");
     };

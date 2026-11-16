@@ -359,7 +359,14 @@ pub(super) fn judge(
             Some(terminal.profile)
         }
     };
-    match read.foreign_candidate(&material, authority) {
+    // A terminal carries its loss's history: the facts the loss depends on,
+    // whoever signed them, judged as history only (see
+    // `Governance::foreign_terminal_candidate`).
+    let judged = match &promised.terminal {
+        Some(terminal) => read.foreign_terminal_candidate(&material, terminal.loss, authority),
+        None => read.foreign_candidate(&material, authority),
+    };
+    match judged {
         Ok(None) => Verdict::Held,
         Ok(Some(candidate)) => {
             if let Some(target) = target {

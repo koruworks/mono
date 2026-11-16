@@ -64,8 +64,10 @@ pub(super) fn offered(status: &WorkspaceSharing, member: &WorkspaceMember) -> Ve
             });
         }
     }
+    // Told by default; the confirmation lets the person choose otherwise.
     offered.push(MemberAction::Remove {
         target: member.profile,
+        tell: true,
     });
     offered
 }
@@ -83,11 +85,14 @@ pub(super) fn label(action: MemberAction) -> Words {
     }
 }
 
-/// The confirmation the person reads before the action is sent.
+/// The confirmation the person reads before the action is sent. A removal
+/// not told leaves the removed person's copy editable on their device, so it
+/// does not say they keep a read-only copy.
 pub(super) fn confirmation(action: MemberAction) -> Words {
     match action {
         MemberAction::ChangeRole { .. } => Words::MembersConfirmRole,
-        MemberAction::Remove { .. } => Words::MembersConfirmRemove,
+        MemberAction::Remove { tell: true, .. } => Words::MembersConfirmRemove,
+        MemberAction::Remove { tell: false, .. } => Words::MembersConfirmRemoveUntold,
         MemberAction::Leave => Words::MembersConfirmLeave,
     }
 }
@@ -118,6 +123,60 @@ pub(super) fn standing_may_have_ended(action: MemberAction, outcome: MemberChang
             action == MemberAction::Leave
         }
         MemberChangeOutcome::Refused { reason } => reason == MemberRefusal::NotMember,
+    }
+}
+
+/// The stable control part of a removal's choice to tell the removed person.
+pub(super) const TELL_PART: &str = "member-tell";
+
+/// Whether `action` is a removal, and if so whether it is told.
+pub(super) fn tells(action: MemberAction) -> Option<bool> {
+    match action {
+        MemberAction::Remove { tell, .. } => Some(tell),
+        _ => None,
+    }
+}
+
+/// Flip a pending removal's choice to tell; anything else is not changed and
+/// answers `false`.
+pub(super) fn toggle_tell(action: &mut MemberAction) -> bool {
+    match action {
+        MemberAction::Remove { tell, .. } => {
+            *tell = !*tell;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A removal's choice to tell, drawn as the shared switch
+/// (`koru_ui::toggle::Toggle`) at the end of its row.
+pub(super) struct TellSwitch(pub(super) bool);
+
+impl koru_draw::el::Leaf for TellSwitch {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        let toggle = koru_ui::toggle::Toggle::new(self.0);
+        (toggle.width(), koru_ui::toggle::Toggle::H)
+    }
+
+    fn paint(
+        &self,
+        canvas: &mut vello::Scene,
+        root: vello::kurbo::Affine,
+        engine: &mut koru_draw::text::TextEngine,
+        at: koru_draw::geometry::Rect,
+        _cx: &koru_draw::el::FrameCx,
+        state: koru_draw::el::ElState,
+    ) {
+        koru_ui::toggle::Toggle::new(self.0).draw(
+            canvas,
+            root,
+            engine,
+            at,
+            false,
+            state.hovered,
+            state.focused,
+        );
     }
 }
 

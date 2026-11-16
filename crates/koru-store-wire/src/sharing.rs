@@ -167,10 +167,25 @@ pub enum NotSyncingDirection {
 pub enum MemberAction {
     /// Give `target` the role `role`. Nobody gives Owner.
     ChangeRole { target: ProfileId, role: MemberRole },
-    /// End `target`'s membership.
-    Remove { target: ProfileId },
+    /// End `target`'s membership. `tell` (default true): whether the removed
+    /// person is told, at once when connected or when they next connect.
+    /// Kept on this device only. Sent only when false, so an older Store
+    /// refuses a removal it would otherwise tell rather than tell it.
+    Remove {
+        target: ProfileId,
+        #[serde(default = "told", skip_serializing_if = "is_told")]
+        tell: bool,
+    },
     /// End the acting member's own membership. The Owner cannot Leave.
     Leave,
+}
+
+fn told() -> bool {
+    true
+}
+
+fn is_told(tell: &bool) -> bool {
+    *tell
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -140,6 +140,7 @@ pub use root_sync::{
 };
 mod transport_modes;
 pub use transport_modes::TransportModeChoice;
+mod untold_removals;
 mod updates;
 mod welcome_progress;
 pub use profile_units::{

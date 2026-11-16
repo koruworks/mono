@@ -37,6 +37,30 @@
 //! A fact already held is idempotent only if it is byte-identical. Nothing
 //! here writes: the caller persists the candidate with a compare-and-swap on
 //! the stored position, under its own fences.
+//!
+//! **A removal or a Leave carries its history**
+//! ([`Governance::foreign_terminal_candidate`]; an amendment of Q49 for
+//! terminal transfers only). A loss fact depends on every fact its author
+//! held when making it, and some of those may be signed by a third member the
+//! receiver never heard from: refusing them refused the removal itself
+//! whenever anyone had joined meanwhile. So in a terminal transfer the loss
+//! alone is judged by the rule above; every other new fact is history, taken
+//! only with it, and only:
+//!
+//! - when it is the loss or one of the facts the loss depends on (anything
+//!   else refuses the transfer as invalid);
+//! - all or nothing: the loss itself must be new and accepted in the same
+//!   candidate, or nothing is;
+//! - with its own scope, pin and signature checks, and the same Grant, pin,
+//!   watermark, reserve, name and size rules as any new fact;
+//! - judged by replaying the candidate under the membership model, never by
+//!   what its sender may do now: every history fact must take effect there
+//!   ([`valid_history`]). A fact its author had no right to make, made after
+//!   leaving or being removed, or signed late at an old position, never
+//!   rides in, and neither is it stored.
+//!
+//! History never authorizes anything: the loss is judged against the unit as
+//! it stood before the transfer, exactly as before.
 use super::*;
 use crate::collaboration::GovernanceProjection;
 
@@ -120,6 +144,27 @@ fn permits_now(projection: &GovernanceProjection, fact: &SignedFact) -> bool {
     }
 }
 
+/// Whether `id`, a history fact of a terminal transfer, may be taken in:
+/// only if the membership model, replaying the whole candidate, applies it.
+///
+/// Accepted outcomes, by kind of fact: a membership fact (Grant, SetRole,
+/// Remove, Leave, appearance, invitation policy) only `Outcome::Applied`; a
+/// name statement only `Outcome::Applied` too, which the projection gives
+/// only while its author holds, in the candidate, the generation it names (a
+/// generation ended anywhere in the candidate, by a removal or a Leave,
+/// refuses it). Nothing refused at its basis, at projection (a late fact by a
+/// removed or demoted Admin at an old position is
+/// `RejectedAtProjection(OutsideRemovalLine)`), pending or malformed is ever
+/// stored: such facts take no effect, and taking them would let one member
+/// fill every other device's record to its reserve.
+///
+/// The cost, accepted in the fail-safe direction: a rare honest terminal
+/// whose closure holds a fact the model now refuses (for example the name of
+/// a member removed since) is refused whole, and that member is not told.
+fn valid_history(projection: &GovernanceProjection, id: FactId) -> bool {
+    projection.outcomes.get(&id) == Some(&Outcome::Applied)
+}
+
 impl Governance {
     /// The candidate this unit becomes with what `peer`, at `generation`,
     /// sent: `facts` and `references` under this unit's own `genesis`. See
@@ -133,6 +178,51 @@ impl Governance {
         facts: &[SignedFact],
         peer: &Actor,
         generation: Generation,
+        authority: &dyn Authority,
+    ) -> std::result::Result<Option<ForeignCandidate>, ForeignRefusal> {
+        self.judged(
+            genesis, references, facts, peer, generation, None, authority,
+        )
+    }
+
+    /// [`Self::foreign_candidate`] for a terminal transfer whose loss fact is
+    /// `loss` (a removal of the receiver, or the peer's own Leave): the loss
+    /// is judged exactly as a foreign fact is, and every other new fact as
+    /// history (see the module documentation). The caller has already checked
+    /// that `facts` are exactly the loss's dependency closure.
+    #[allow(clippy::too_many_arguments)]
+    pub fn foreign_terminal_candidate(
+        &self,
+        genesis: &SignedGenesis,
+        references: &[BindingReference],
+        facts: &[SignedFact],
+        peer: &Actor,
+        generation: Generation,
+        loss: FactId,
+        authority: &dyn Authority,
+    ) -> std::result::Result<Option<ForeignCandidate>, ForeignRefusal> {
+        self.judged(
+            genesis,
+            references,
+            facts,
+            peer,
+            generation,
+            Some(loss),
+            authority,
+        )
+    }
+
+    /// The judgement behind both: with `loss`, a terminal transfer, whose
+    /// facts other than the loss are history.
+    #[allow(clippy::too_many_arguments)]
+    fn judged(
+        &self,
+        genesis: &SignedGenesis,
+        references: &[BindingReference],
+        facts: &[SignedFact],
+        peer: &Actor,
+        generation: Generation,
+        loss: Option<FactId>,
         authority: &dyn Authority,
     ) -> std::result::Result<Option<ForeignCandidate>, ForeignRefusal> {
         let not_permitted = |_| ForeignRefusal::NotPermitted;
@@ -162,8 +252,35 @@ impl Governance {
             return Ok(None);
         }
         let new_ids: BTreeSet<FactId> = new.iter().map(|(id, _)| *id).collect();
-        for (_, fact) in &new {
-            if fact.body.actor != *peer || fact.body.issuer_generation != generation {
+        // A terminal: nothing rides a loss that is not itself new, and every
+        // new fact is the loss or one it depends on.
+        if let Some(loss) = loss {
+            if !new_ids.contains(&loss) {
+                return Err(ForeignRefusal::NoCurrentWitness);
+            }
+            let sent: BTreeMap<FactId, &SignedFact> =
+                new.iter().map(|(id, fact)| (*id, *fact)).collect();
+            let mut reached = BTreeSet::new();
+            let mut pending = vec![loss];
+            while let Some(id) = pending.pop() {
+                if !reached.insert(id) {
+                    continue;
+                }
+                if let Some(fact) = sent.get(&id).copied().or_else(|| held.get(&id)) {
+                    pending.extend(fact.body.dependencies.iter().copied());
+                }
+            }
+            if !new_ids.is_subset(&reached) {
+                return Err(ForeignRefusal::Invalid);
+            }
+        }
+        // The facts judged as the peer's own: every new fact, or in a
+        // terminal the loss alone; the rest is history.
+        let witnessed = |id: &FactId| loss.is_none_or(|loss| loss == *id);
+        for (id, fact) in &new {
+            if witnessed(id)
+                && (fact.body.actor != *peer || fact.body.issuer_generation != generation)
+            {
                 return Err(ForeignRefusal::NoCurrentWitness);
             }
             self.inner.unit.check_fact(fact).map_err(invalid)?;
@@ -178,7 +295,11 @@ impl Governance {
         }
         // Judged against the unit before the candidate, every fact alike.
         let before = self.project(authority).map_err(not_permitted)?;
-        if !new.iter().all(|(_, fact)| permits_now(&before, fact)) {
+        if !new
+            .iter()
+            .filter(|(id, _)| witnessed(id))
+            .all(|(_, fact)| permits_now(&before, fact))
+        {
             return Err(ForeignRefusal::NotPermitted);
         }
         // A Grant only from the Owner (see the module documentation).
@@ -270,11 +391,17 @@ impl Governance {
             return Err(ForeignRefusal::HistoryFull);
         }
         candidate.verify(authority).map_err(invalid)?;
-        // Every new fact applied, exactly as the local write path requires.
-        if !candidate
-            .project(authority)
-            .map_err(not_permitted)?
-            .applied_all(new_ids.iter().copied())
+        // Every new fact of the peer's own applied, exactly as the local
+        // write path requires; history as its own author made it.
+        let projection = candidate.project(authority).map_err(not_permitted)?;
+        if !projection.applied_all(new_ids.iter().copied().filter(|id| witnessed(id))) {
+            return Err(ForeignRefusal::NotPermitted);
+        }
+        if loss.is_some()
+            && !new_ids
+                .iter()
+                .filter(|id| !witnessed(id))
+                .all(|id| valid_history(&projection, *id))
         {
             return Err(ForeignRefusal::NotPermitted);
         }

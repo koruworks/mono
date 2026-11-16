@@ -181,6 +181,29 @@ impl CollaboratorRead {
             authority,
         )
     }
+
+    /// [`Self::foreign_candidate`] for a terminal transfer whose loss fact is
+    /// `loss`: the loss judged as the peer's own, the rest of its closure as
+    /// history (`Governance::foreign_terminal_candidate`).
+    pub fn foreign_terminal_candidate(
+        &self,
+        material: &crate::collaborator_live::governance::Material,
+        loss: FactId,
+        authority: &dyn Authority,
+    ) -> std::result::Result<
+        Option<crate::collaboration::ForeignCandidate>,
+        crate::collaboration::ForeignRefusal,
+    > {
+        self.identity.governance.foreign_terminal_candidate(
+            &material.genesis,
+            &material.references,
+            &material.facts,
+            &self.actor,
+            self.generation,
+            loss,
+            authority,
+        )
+    }
 }
 
 impl<C: Catalog, B: Backend> Store<C, B> {
