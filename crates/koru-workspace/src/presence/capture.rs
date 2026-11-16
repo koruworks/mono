@@ -19,6 +19,12 @@ pub enum ViewDisposition {
     Unsupported,
 }
 
+/// The most selected objects a view publishes as
+/// [`LocalSelection::Objects`]; the rest of a larger selection is not said.
+/// Small on purpose: a receiver draws each one, so a selection must cost
+/// about what a pointer does.
+pub const MAX_OBJECTS: usize = 16;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocalSelection {
     Text {
@@ -29,6 +35,14 @@ pub enum LocalSelection {
         nodes: Vec<NodeId>,
         focus: Option<NodeId>,
     },
+    /// **Selected objects on a canvas**, published as a block selection
+    /// (the same wire). Unlike [`Self::Blocks`], an object the accepted copy
+    /// does not hold (one just created, or one a member removed that this
+    /// view still shows selected) is **left out**, never refusing the whole
+    /// location: that would withdraw the view's camera and pointer with it,
+    /// and stop anyone following. At most [`MAX_OBJECTS`] are said; none
+    /// left reads as online with no selection.
+    Objects(Vec<NodeId>),
     Unavailable,
 }
 impl LocalSelection {
@@ -137,6 +151,24 @@ impl Workspace {
                             nodes: nodes.into_iter().map(|n| n.as_uuid()).collect(),
                             focus: focus.map(|n| n.as_uuid()),
                         }
+                    }
+                }
+            }
+            LocalSelection::Objects(nodes) => {
+                let mut held: Vec<_> = nodes
+                    .into_iter()
+                    .filter(|node| doc.kind_of(*node).is_some())
+                    .take(MAX_OBJECTS)
+                    .map(|node| node.as_uuid())
+                    .collect();
+                held.sort_unstable();
+                held.dedup();
+                if held.is_empty() {
+                    PresenceV1::OnlineOnly
+                } else {
+                    PresenceV1::Blocks {
+                        nodes: held,
+                        focus: None,
                     }
                 }
             }

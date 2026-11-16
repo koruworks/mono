@@ -372,6 +372,60 @@ impl CanvasSurface {
         }
     }
 
+    /// **Another person's selection**, outlined in their `color` — what a
+    /// host that shares this canvas with others draws over the surface,
+    /// after [`draw`](Self::draw). Host-fed: this crate knows no members;
+    /// the host hands the keys and the color.
+    ///
+    /// Bounded and cheap whatever it is handed: only the first
+    /// [`MAX_REMOTE_SELECTION`](crate::MAX_REMOTE_SELECTION) keys are looked
+    /// at; a key this scene does not hold is skipped, and so is an object
+    /// out of view. **It lays nothing out** (it borrows the surface
+    /// immutably): an object is outlined from where it already is and the
+    /// layout the last frame made, so a remote selection changes no layout
+    /// and costs one lookup and one stroke per object.
+    ///
+    /// The ring sits just outside this person's own selection ring, so both
+    /// show on an object both selected. Answers where the first outlined
+    /// object's ring is, in view pixels, for the host to put a name by it.
+    pub fn draw_remote_selection(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        keys: &[crate::ObjectKey],
+        color: vello::peniko::Color,
+    ) -> Option<ViewRect> {
+        const OUTSET: f64 = 6.0;
+        let visible = self.visible();
+        let radius = (f64::from(RADIUS) * self.camera.zoom) as f32 + OUTSET as f32;
+        let mut first = None;
+        for key in keys.iter().take(crate::MAX_REMOTE_SELECTION) {
+            let Some(i) = self.key_index(*key) else {
+                continue;
+            };
+            let bound = self.bound(i);
+            if !overlaps(bound, visible) {
+                continue;
+            }
+            let ring = self.to_view_rect(bound).inflate(OUTSET, OUTSET);
+            let ring = ViewRect::new(
+                ring.x0 as f32,
+                ring.y0 as f32,
+                ring.width() as f32,
+                ring.height() as f32,
+            );
+            scene::stroke(
+                scene,
+                root,
+                color,
+                2.0,
+                &scene::rrect(ring.x, ring.y, ring.w, ring.h, radius),
+            );
+            first.get_or_insert(ring);
+        }
+        first
+    }
+
     /// The object an arrow being drawn would go to, if it were let go now.
     fn connect_target(&self) -> Option<crate::ObjectKey> {
         match (&self.gesture, self.connect_pick) {

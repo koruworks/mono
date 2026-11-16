@@ -82,6 +82,12 @@ use layout::{ObjectLayout, Part};
 /// arrivals.
 const ARRIVAL_GAP: i32 = 24;
 
+/// The most of another person's selected objects
+/// [`CanvasSurface::draw_remote_selection`] outlines: past this, the rest of
+/// what it is handed is not looked at, so a selection costs a bounded,
+/// small amount whoever sent it.
+pub const MAX_REMOTE_SELECTION: usize = 16;
+
 // Sizes in **screen** pixels: these keep their size at every zoom.
 
 /// Half the width of the band along a card's right edge that resizes it.
