@@ -384,6 +384,10 @@ pub struct AppState {
     /// sent), for the live collaborator sessions to send on. Carries only
     /// the id; a slow receiver lags and looks again at everything.
     document_changes: tokio::sync::broadcast::Sender<koru_store_core::ids::DocumentId>,
+    /// Workspaces whose accepted Manifest (the list of documents) just
+    /// changed, for the live collaborator sessions to send on. As
+    /// `document_changes`: only the id, and a slow receiver looks again.
+    manifest_changes: tokio::sync::broadcast::Sender<koru_store_core::ids::WorkspaceId>,
     /// Where a committed catalog fact goes. Empty in embedded API tests and in
     /// a build whose events journal would not open, and empty is a real state:
     /// the store serves every route, and the menus of every window refresh on
@@ -460,6 +464,7 @@ impl AppState {
             replication_notifier: std::sync::OnceLock::new(),
             catalog_changes: tokio::sync::watch::channel(0).0,
             document_changes: tokio::sync::broadcast::channel(256).0,
+            manifest_changes: tokio::sync::broadcast::channel(64).0,
             catalog_events: std::sync::OnceLock::new(),
         }
     }
@@ -776,6 +781,21 @@ impl AppState {
         self.document_changes.subscribe()
     }
 
+    /// A workspace's accepted Manifest changed: wake the live collaborator
+    /// sessions, which send what each peer lacks of it. Call after the Store
+    /// lock has been released and the change is durable.
+    /// [`Self::broadcast_manifest`] calls it.
+    pub fn notify_manifest_change(&self, workspace: koru_store_core::ids::WorkspaceId) {
+        let _ = self.manifest_changes.send(workspace);
+    }
+
+    /// The live collaborator sessions' wake for [`Self::notify_manifest_change`].
+    pub fn subscribe_manifest_changes(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<koru_store_core::ids::WorkspaceId> {
+        self.manifest_changes.subscribe()
+    }
+
     /// The membership record of `workspace` moved, by a local or a foreign
     /// change: every Room subscription of that workspace is re-authorized at
     /// the new position. Each is retired and told to join again, so the
@@ -934,8 +954,9 @@ impl AppState {
             self.rooms
                 .broadcast_many(&room, crate::rooms::ConnectionId(u64::MAX), &frames);
         }
-        if let crate::rooms::Room::Document(document) = room {
-            self.notify_document_change(document);
+        match room {
+            crate::rooms::Room::Document(document) => self.notify_document_change(document),
+            crate::rooms::Room::Manifest(workspace) => self.notify_manifest_change(workspace),
         }
     }
 }

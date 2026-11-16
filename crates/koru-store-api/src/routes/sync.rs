@@ -215,10 +215,12 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
         if outcome.durable_change {
             state.notify_replication();
             // The live collaborator sessions send it on to each peer.
-            if let Some(ProtocolMessage::DocUpdate { room_id, .. }) = &outcome.broadcast
-                && let Some(Room::Document(document)) = Room::parse(room_id)
-            {
-                state.notify_document_change(document);
+            if let Some(ProtocolMessage::DocUpdate { room_id, .. }) = &outcome.broadcast {
+                match Room::parse(room_id) {
+                    Some(Room::Document(document)) => state.notify_document_change(document),
+                    Some(Room::Manifest(workspace)) => state.notify_manifest_change(workspace),
+                    _ => {}
+                }
             }
         }
 
