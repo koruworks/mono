@@ -275,6 +275,9 @@ pub struct AppState {
     pub started_at: i64,
     /// Who is subscribed to what.
     pub rooms: Arc<crate::rooms::Rooms>,
+    /// Presence: who has a shared document open and where their caret is,
+    /// in memory only ([`crate::presence`]).
+    pub presence: Arc<crate::presence::Hub>,
     pub cloud_changes: crate::cloud_changes::Changes,
     /// Ask the daemon to stop. Held here so the route that triggers it goes
     /// through the same authentication as everything else.
@@ -437,6 +440,7 @@ impl AppState {
             channel,
             started_at,
             rooms: crate::rooms::Rooms::new(),
+            presence: crate::presence::Hub::new(),
             cloud_changes,
             shutdown: Arc::new(tokio::sync::Notify::new()),
             projection: Arc::new(std::sync::Mutex::new(serde_json::Value::Null)),
@@ -808,15 +812,19 @@ impl AppState {
         workspace: koru_store_core::ids::WorkspaceId,
     ) -> usize {
         use loro_protocol::protocol::{CrdtType, ProtocolMessage, RoomErrorCode};
-        self.rooms.retire_workspace(workspace, |room| {
-            loro_protocol::encoding::encode(&ProtocolMessage::RoomError {
-                crdt: CrdtType::Loro,
-                room_id: room.to_id(),
-                code: RoomErrorCode::RejoinSuggested,
-                message: "workspace membership changed; join again".into(),
+        // Presence rooms of the workspace too: a removed person's window
+        // stops seeing, and stops being seen, until it is admitted again.
+        let presence = self.presence.retire_workspace(workspace);
+        presence
+            + self.rooms.retire_workspace(workspace, |room| {
+                loro_protocol::encoding::encode(&ProtocolMessage::RoomError {
+                    crdt: CrdtType::Loro,
+                    room_id: room.to_id(),
+                    code: RoomErrorCode::RejoinSuggested,
+                    message: "workspace membership changed; join again".into(),
+                })
+                .ok()
             })
-            .ok()
-        })
     }
 
     /// Subscribe to the process-local generation used by the API watch route.

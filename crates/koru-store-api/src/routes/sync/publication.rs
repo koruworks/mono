@@ -82,7 +82,7 @@ pub(crate) async fn write_frame<S: Sink<Message> + Unpin>(
         sink.flush().await.map_err(|_| ())?;
     } else if subscription.retire() {
         let hint = ProtocolMessage::RoomError {
-            crdt: CrdtType::Loro,
+            crdt: subscription.crdt,
             room_id: subscription.room.to_id(),
             code: RoomErrorCode::RejoinSuggested,
             message: "room read authority changed; join again".into(),

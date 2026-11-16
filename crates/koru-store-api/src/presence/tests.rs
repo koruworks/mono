@@ -1,0 +1,723 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use koru_store_core::ProfileId;
+use koru_store_core::collaboration::BindingEvidenceId;
+use koru_store_core::presence::TextEndpoint;
+
+fn workspace() -> WorkspaceId {
+    WorkspaceId::from_uuid(PresenceId::from_bytes([3; 16]))
+}
+fn document() -> DocumentId {
+    DocumentId::from_uuid(PresenceId::from_bytes([4; 16]))
+}
+fn actor(byte: u8) -> Actor {
+    Actor {
+        profile: ProfileId::from_uuid(PresenceId::from_bytes([byte; 16])),
+        device: [byte; 16],
+        binding: BindingEvidenceId([byte; 32]),
+    }
+}
+fn metadata(window: u8, who: u8) -> SourceMeta {
+    SourceMeta {
+        workspace: workspace(),
+        document: document(),
+        window: PresenceId::from_bytes([window; 16]),
+        actor: actor(who),
+        generation: Generation::Initial,
+        endpoint: [who; 32],
+        member: None,
+    }
+}
+
+/// A caret at the start of a fresh text container.
+fn caret() -> PresenceV1 {
+    let doc = loro::LoroDoc::new();
+    let text = doc.get_text("t");
+    text.insert(0, "héllo").unwrap();
+    let cursor = text
+        .get_cursor(1, loro::cursor::Side::default())
+        .unwrap()
+        .encode();
+    let node = PresenceId::from_bytes([9; 16]);
+    let endpoint = TextEndpoint::new(node, &cursor).unwrap();
+    PresenceV1::Text {
+        anchor: endpoint.clone(),
+        focus: endpoint,
+    }
+}
+
+/// A local window: its connection, its frames, its allocation.
+struct Window {
+    who: ConnectionId,
+    frames: mpsc::UnboundedReceiver<QueuedFrame>,
+    sender: mpsc::UnboundedSender<QueuedFrame>,
+    subscription: PresenceId,
+}
+
+fn open(hub: &Hub, who: u64, window: u8, person: u8) -> Window {
+    let (sender, mut frames) = mpsc::unbounded_channel();
+    let who = ConnectionId(who);
+    hub.join_local(
+        who,
+        &sender,
+        Subscription::speaking(Room::Document(document()), None, CRDT),
+        workspace(),
+        document(),
+        metadata(window, person),
+        Instant::now(),
+    )
+    .unwrap();
+    let reply = frames.try_recv().unwrap();
+    let Ok(ProtocolMessage::JoinResponseOk { extra, .. }) = loro_protocol::encoding::decode(&reply)
+    else {
+        panic!("not a join response");
+    };
+    let allocation = SourceAllocation::decode(&extra.unwrap()).unwrap();
+    Window {
+        who,
+        frames,
+        sender,
+        subscription: allocation.subscription,
+    }
+}
+
+/// Every observation waiting for a window, decoded.
+fn observed(window: &mut Window) -> Vec<ServerObservation> {
+    let mut out = Vec::new();
+    while let Ok(frame) = window.frames.try_recv() {
+        let Ok(ProtocolMessage::DocUpdate { updates, .. }) =
+            loro_protocol::encoding::decode(&frame)
+        else {
+            panic!("not an observation");
+        };
+        out.push(ServerObservation::decode(&updates[0]).unwrap());
+    }
+    out
+}
+
+fn update(subscription: PresenceId, sequence: u64, privacy: u64) -> OwnRequest {
+    OwnRequest {
+        subscription,
+        change: OwnChange::Update {
+            sequence,
+            privacy,
+            state: caret(),
+        },
+    }
+}
+
+/// What the app's receiving model accepts (`koru-workspace`'s
+/// `DocumentPresence`): an admission, then sequences that only grow, an
+/// Update at the current privacy, a Clear at a newer one.
+fn replay_as_the_app_would(observations: &[ServerObservation]) -> Result<(), String> {
+    let mut state: HashMap<(PresenceId, PresenceId), (u64, u64)> = HashMap::new();
+    for observation in observations {
+        match observation {
+            ServerObservation::Admitted {
+                owner,
+                subscription,
+                ..
+            } => {
+                if state.insert((*owner, *subscription), (0, 0)).is_some() {
+                    return Err("admitted twice".into());
+                }
+            }
+            ServerObservation::Update {
+                owner,
+                subscription,
+                sequence,
+                privacy,
+                ..
+            } => {
+                let (last, current) = state
+                    .get_mut(&(*owner, *subscription))
+                    .ok_or("update before admission")?;
+                if *sequence <= *last || *privacy != *current {
+                    return Err(format!("stale update {sequence}/{privacy}"));
+                }
+                *last = *sequence;
+            }
+            ServerObservation::Clear {
+                owner,
+                subscription,
+                sequence,
+                privacy,
+            } => {
+                let (last, current) = state
+                    .get_mut(&(*owner, *subscription))
+                    .ok_or("clear before admission")?;
+                if *sequence <= *last || *privacy <= *current {
+                    return Err(format!("stale clear {sequence}/{privacy}"));
+                }
+                *last = *sequence;
+                *current = *privacy;
+            }
+            ServerObservation::Retired {
+                owner,
+                subscription,
+            } => {
+                state.remove(&(*owner, *subscription));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_window_sees_the_others_but_never_itself() {
+    let hub = Hub::default();
+    let mut a = open(&hub, 1, 11, 1);
+    let mut b = open(&hub, 2, 12, 2);
+    // B's catch-up named A; A was told of B.
+    let a_saw = observed(&mut a);
+    assert!(
+        matches!(&a_saw[..], [ServerObservation::Admitted { metadata, .. }] if metadata.actor == actor(2))
+    );
+    hub.change_local(
+        a.who,
+        document(),
+        update(a.subscription, 1, 0),
+        Instant::now(),
+    )
+    .unwrap();
+    assert!(
+        observed(&mut a).is_empty(),
+        "a window is not sent its own caret"
+    );
+    let b_saw = observed(&mut b);
+    assert!(matches!(
+        b_saw.last(),
+        Some(ServerObservation::Update { sequence: 1, .. })
+    ));
+    replay_as_the_app_would(&b_saw).unwrap();
+}
+
+/// The decisive guard: a frame that names a source this connection was not
+/// allocated, another window's or another member's, changes nothing.
+#[test]
+fn a_frame_naming_another_source_is_refused() {
+    let hub = Hub::default();
+    let a = open(&hub, 1, 11, 1);
+    let b = open(&hub, 2, 12, 2);
+    let mut c = open(&hub, 3, 13, 3);
+    observed(&mut c);
+    // A speaks with B's subscription.
+    assert_eq!(
+        hub.change_local(
+            a.who,
+            document(),
+            update(b.subscription, 1, 0),
+            Instant::now()
+        ),
+        Err(Refused::Unknown)
+    );
+    // Nor a remote member's source, by its handle.
+    let hub = Arc::new(hub);
+    let mut remote = peer(&hub, 4);
+    remote
+        .receive(&live(1, LiveOperation::Admit), Instant::now(), |_| true)
+        .unwrap();
+    let ServerObservation::Admitted { subscription, .. } = observed(&mut c)[0].clone() else {
+        panic!("no admission");
+    };
+    assert_eq!(
+        hub.change_local(
+            a.who,
+            document(),
+            update(subscription, 1, 0),
+            Instant::now()
+        ),
+        Err(Refused::Unknown)
+    );
+    assert!(observed(&mut c).is_empty(), "nobody saw a change");
+    drop(b);
+}
+
+/// The decisive guard: an old sequence or an old privacy never revives a
+/// caret, and a retired source's handle names nothing.
+#[test]
+fn old_sequences_do_not_revive_a_caret() {
+    let hub = Hub::default();
+    let a = open(&hub, 1, 11, 1);
+    let mut b = open(&hub, 2, 12, 2);
+    let now = Instant::now();
+    hub.change_local(a.who, document(), update(a.subscription, 5, 0), now)
+        .unwrap();
+    assert_eq!(
+        hub.change_local(a.who, document(), update(a.subscription, 5, 0), now),
+        Err(Refused::Stale)
+    );
+    assert_eq!(
+        hub.change_local(a.who, document(), update(a.subscription, 3, 0), now),
+        Err(Refused::Stale)
+    );
+    let clear = OwnRequest {
+        subscription: a.subscription,
+        change: OwnChange::Clear {
+            sequence: 6,
+            privacy: 1,
+        },
+    };
+    hub.change_local(a.who, document(), clear, now).unwrap();
+    // A position captured before the Clear, sent late, is refused.
+    assert_eq!(
+        hub.change_local(a.who, document(), update(a.subscription, 7, 0), now),
+        Err(Refused::Stale)
+    );
+    let retire = OwnRequest {
+        subscription: a.subscription,
+        change: OwnChange::Retire {
+            sequence: 7,
+            privacy: 1,
+        },
+    };
+    hub.change_local(a.who, document(), retire, now).unwrap();
+    assert_eq!(
+        hub.change_local(a.who, document(), update(a.subscription, 8, 1), now),
+        Err(Refused::Unknown)
+    );
+    let saw = observed(&mut b);
+    replay_as_the_app_would(&saw).unwrap();
+    assert!(matches!(
+        saw.last(),
+        Some(ServerObservation::Retired { .. })
+    ));
+}
+
+/// A window that joins late is brought to where each source stands, in an
+/// order the app's model accepts: the Clear that set the privacy, then the
+/// last Update.
+#[test]
+fn a_late_window_catches_up_in_an_order_the_app_accepts() {
+    let hub = Hub::default();
+    let a = open(&hub, 1, 11, 1);
+    let now = Instant::now();
+    hub.change_local(a.who, document(), update(a.subscription, 1, 0), now)
+        .unwrap();
+    let clear = OwnRequest {
+        subscription: a.subscription,
+        change: OwnChange::Clear {
+            sequence: 2,
+            privacy: 3,
+        },
+    };
+    hub.change_local(a.who, document(), clear, now).unwrap();
+    hub.change_local(a.who, document(), update(a.subscription, 9, 3), now)
+        .unwrap();
+    let mut late = open(&hub, 2, 12, 2);
+    let saw = observed(&mut late);
+    assert_eq!(saw.len(), 3, "{saw:?}");
+    replay_as_the_app_would(&saw).unwrap();
+    assert!(matches!(
+        saw[2],
+        ServerObservation::Update {
+            sequence: 9,
+            privacy: 3,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_closed_window_retires_and_a_workspace_change_asks_windows_to_join_again() {
+    let hub = Hub::default();
+    let a = open(&hub, 1, 11, 1);
+    let mut b = open(&hub, 2, 12, 2);
+    observed(&mut b);
+    hub.close(a.who);
+    assert!(matches!(
+        &observed(&mut b)[..],
+        [ServerObservation::Retired { .. }]
+    ));
+    assert_eq!(hub.retire_workspace(workspace()), 1);
+    let hint = b.frames.try_recv().unwrap();
+    assert!(matches!(
+        loro_protocol::encoding::decode(&hint),
+        Ok(ProtocolMessage::RoomError {
+            crdt: CrdtType::LoroEphemeralStore,
+            code: RoomErrorCode::RejoinSuggested,
+            ..
+        })
+    ));
+    assert_eq!(hub.sources(document()), 0);
+    drop(b.sender);
+}
+
+fn live(subscription: u128, operation: LiveOperation) -> Vec<u8> {
+    LiveObservation {
+        document: document(),
+        window: PresenceId::from_bytes([21; 16]),
+        subscription: PresenceId::from_u128(subscription),
+        operation,
+    }
+    .encode()
+    .unwrap()
+}
+
+fn live_update(subscription: u128, sequence: u64, privacy: u64) -> Vec<u8> {
+    live(
+        subscription,
+        LiveOperation::Change(OwnChange::Update {
+            sequence,
+            privacy,
+            state: caret(),
+        }),
+    )
+}
+
+fn peer(hub: &Arc<Hub>, who: u8) -> RemotePresence {
+    RemotePresence::new(
+        hub.clone(),
+        workspace(),
+        actor(who),
+        Generation::Initial,
+        [who; 32],
+        Some(MemberProfile {
+            name: format!("Person {who}"),
+            color: None,
+        }),
+    )
+}
+
+/// A peer's source carries the session's proved actor and the name from
+/// this side's governance; the frame names neither.
+#[test]
+fn a_peers_caret_reaches_a_window_under_the_sessions_identity() {
+    let hub = Arc::new(Hub::default());
+    let mut window = open(&hub, 1, 11, 1);
+    let mut remote = peer(&hub, 7);
+    let now = Instant::now();
+    remote
+        .receive(&live(1, LiveOperation::Admit), now, |_| true)
+        .unwrap();
+    remote
+        .receive(&live_update(1, 1, 0), now, |_| true)
+        .unwrap();
+    let saw = observed(&mut window);
+    replay_as_the_app_would(&saw).unwrap();
+    let ServerObservation::Admitted { metadata, .. } = &saw[0] else {
+        panic!("{saw:?}");
+    };
+    assert_eq!(metadata.actor, actor(7));
+    assert_eq!(metadata.endpoint, [7; 32]);
+    assert_eq!(metadata.member.as_ref().unwrap().name, "Person 7");
+    assert!(matches!(saw[1], ServerObservation::Update { .. }));
+    // The session ends: the caret goes.
+    drop(remote);
+    assert!(matches!(
+        &observed(&mut window)[..],
+        [ServerObservation::Retired { .. }]
+    ));
+    assert_eq!(hub.sources(document()), 1);
+}
+
+/// The decisive guard on the wire: an admission must name a higher
+/// subscription than any before it on the session, so a retired source never
+/// comes back; old sequences change nothing.
+#[test]
+fn a_peers_old_subscription_or_sequence_never_revives_a_caret() {
+    let hub = Arc::new(Hub::default());
+    let mut window = open(&hub, 1, 11, 1);
+    let mut remote = peer(&hub, 7);
+    let now = Instant::now();
+    remote
+        .receive(&live(5, LiveOperation::Admit), now, |_| true)
+        .unwrap();
+    remote
+        .receive(&live_update(5, 4, 0), now, |_| true)
+        .unwrap();
+    assert_eq!(
+        remote.receive(&live_update(5, 4, 0), now, |_| true),
+        Err(Refused::Stale)
+    );
+    assert_eq!(
+        remote.receive(&live_update(5, 2, 0), now, |_| true),
+        Err(Refused::Stale)
+    );
+    let retire = live(
+        5,
+        LiveOperation::Change(OwnChange::Retire {
+            sequence: 5,
+            privacy: 0,
+        }),
+    );
+    remote.receive(&retire, now, |_| true).unwrap();
+    assert_eq!(
+        remote.receive(&live_update(5, 6, 0), now, |_| true),
+        Err(Refused::Unknown)
+    );
+    assert_eq!(
+        remote.receive(&live(5, LiveOperation::Admit), now, |_| true),
+        Err(Refused::Stale)
+    );
+    assert_eq!(
+        remote.receive(&live(4, LiveOperation::Admit), now, |_| true),
+        Err(Refused::Stale)
+    );
+    let saw = observed(&mut window);
+    replay_as_the_app_would(&saw).unwrap();
+    assert_eq!(saw.len(), 3, "{saw:?}");
+    assert_eq!(remote.active(), 0);
+}
+
+/// One peer cannot touch another peer's source, even by its live number,
+/// and a document this side does not hold is refused before anything.
+#[test]
+fn a_peer_cannot_name_another_peers_source_or_an_unheld_document() {
+    let hub = Arc::new(Hub::default());
+    let mut window = open(&hub, 1, 11, 1);
+    let mut first = peer(&hub, 7);
+    let mut second = peer(&hub, 8);
+    let now = Instant::now();
+    first
+        .receive(&live(1, LiveOperation::Admit), now, |_| true)
+        .unwrap();
+    observed(&mut window);
+    assert_eq!(
+        second.receive(&live_update(1, 1, 0), now, |_| true),
+        Err(Refused::Unknown)
+    );
+    assert_eq!(
+        second.receive(&live(1, LiveOperation::Admit), now, |_| false),
+        Err(Refused::NotHeld)
+    );
+    assert!(observed(&mut window).is_empty());
+    // The refused admission did not use up the number.
+    second
+        .receive(&live(1, LiveOperation::Admit), now, |_| true)
+        .unwrap();
+}
+
+/// The flood limit: past the burst, frames are dropped before decoding;
+/// the allowance comes back with time.
+#[test]
+fn a_flood_of_peer_frames_is_dropped_before_it_is_read() {
+    let hub = Arc::new(Hub::default());
+    let mut remote = peer(&hub, 7);
+    let now = Instant::now();
+    let mut malformed = 0;
+    let mut flood = 0;
+    for _ in 0..(RECEIVE_BURST + 50) {
+        match remote.receive(b"garbage", now, |_| true) {
+            Err(Refused::Malformed) => malformed += 1,
+            Err(Refused::Flood) => flood += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(malformed, RECEIVE_BURST);
+    assert_eq!(flood, 50);
+    let later = now + Duration::from_secs(1);
+    assert_eq!(
+        remote.receive(b"garbage", later, |_| true),
+        Err(Refused::Malformed)
+    );
+}
+
+#[test]
+fn a_peer_is_capped_and_a_quiet_peer_source_expires() {
+    let hub = Arc::new(Hub::default());
+    let mut remote = peer(&hub, 7);
+    let mut now = Instant::now();
+    for number in 1..=MAX_SOURCES_PER_CONNECTION as u128 {
+        let frame = LiveObservation {
+            document: document(),
+            window: PresenceId::from_u128(1000 + number),
+            subscription: PresenceId::from_u128(number),
+            operation: LiveOperation::Admit,
+        }
+        .encode()
+        .unwrap();
+        remote.receive(&frame, now, |_| true).unwrap();
+        now += Duration::from_millis(20);
+    }
+    let over = LiveObservation {
+        document: document(),
+        window: PresenceId::from_u128(9999),
+        subscription: PresenceId::from_u128(9999),
+        operation: LiveOperation::Admit,
+    }
+    .encode()
+    .unwrap();
+    assert_eq!(remote.receive(&over, now, |_| true), Err(Refused::Capacity));
+    assert_eq!(
+        remote.expire(now + REMOTE_SILENCE + Duration::from_secs(5)),
+        128
+    );
+    assert_eq!(hub.sources(document()), 0);
+}
+
+/// Nothing goes to a peer until it has shown it understands presence; then
+/// what is present is sent in an order its Store accepts, and changes follow.
+#[tokio::test]
+async fn the_publisher_is_silent_until_enabled_then_catches_up_validly() {
+    let hub = Arc::new(Hub::default());
+    let mut publisher = LivePublisher::new(hub.clone(), workspace());
+    let a = open(&hub, 1, 11, 1);
+    let now = Instant::now();
+    let clear = OwnRequest {
+        subscription: a.subscription,
+        change: OwnChange::Clear {
+            sequence: 4,
+            privacy: 2,
+        },
+    };
+    hub.change_local(a.who, document(), clear, now).unwrap();
+    hub.change_local(a.who, document(), update(a.subscription, 9, 2), now)
+        .unwrap();
+    // The events so far reach a publisher that is not enabled: nothing.
+    assert!(publisher.next().await.is_empty());
+    assert!(publisher.next().await.is_empty());
+    assert!(publisher.next().await.is_empty());
+    let frames = publisher.enable();
+    assert!(publisher.enable().is_empty(), "once");
+    // Replayed through a receiving Store: all accepted.
+    let receiver = Arc::new(Hub::default());
+    let mut window = open(&receiver, 5, 15, 5);
+    let mut remote = peer(&receiver, 1);
+    for frame in &frames {
+        remote
+            .receive(&frame.encode().unwrap(), now, |_| true)
+            .unwrap();
+    }
+    hub.change_local(a.who, document(), update(a.subscription, 10, 2), now)
+        .unwrap();
+    for frame in publisher.next().await {
+        remote
+            .receive(&frame.encode().unwrap(), now, |_| true)
+            .unwrap();
+    }
+    hub.close(a.who);
+    for frame in publisher.next().await {
+        remote
+            .receive(&frame.encode().unwrap(), now, |_| true)
+            .unwrap();
+    }
+    let saw = observed(&mut window);
+    replay_as_the_app_would(&saw).unwrap();
+    assert!(matches!(
+        saw.first(),
+        Some(ServerObservation::Admitted { .. })
+    ));
+    assert!(matches!(
+        saw.last(),
+        Some(ServerObservation::Retired { .. })
+    ));
+    assert_eq!(saw.len(), 5, "{saw:?}");
+}
+
+#[test]
+fn the_queue_keeps_only_the_latest_motion_and_every_boundary() {
+    let mut queue = LiveQueue::default();
+    let frame = |subscription: u128, operation| LiveObservation {
+        document: document(),
+        window: PresenceId::from_bytes([21; 16]),
+        subscription: PresenceId::from_u128(subscription),
+        operation,
+    };
+    let up = |sequence| {
+        LiveOperation::Change(OwnChange::Update {
+            sequence,
+            privacy: 0,
+            state: PresenceV1::OnlineOnly,
+        })
+    };
+    assert!(queue.push([
+        frame(1, LiveOperation::Admit),
+        frame(1, up(1)),
+        frame(1, up(2)),
+        frame(2, up(1)),
+        frame(1, up(3)),
+        frame(
+            1,
+            LiveOperation::Change(OwnChange::Clear {
+                sequence: 4,
+                privacy: 1
+            })
+        ),
+        frame(1, up(5)),
+    ]));
+    // Admit, the latest Update of 1 before its Clear, 2's Update, the Clear,
+    // and the Update after it.
+    assert_eq!(queue.len(), 5);
+}
+
+/// Positions are the CRDT's stable cursors, carried byte for byte from one
+/// window through both Stores and the wire to the other member's window: a
+/// position after multibyte text, resolved on a replica that took a
+/// concurrent edit before it, lands after the same character.
+#[tokio::test]
+async fn a_unicode_position_survives_the_trip_and_a_concurrent_edit() {
+    let sender_doc = loro::LoroDoc::new();
+    sender_doc.set_peer_id(1).unwrap();
+    let text = sender_doc.get_text("body");
+    text.insert(0, "naïve ünïcödé 👋 text").unwrap();
+    sender_doc.commit();
+    // A caret just after the emoji: 15 Unicode scalars in.
+    let at = 15;
+    let cursor = text
+        .get_cursor(at, loro::cursor::Side::default())
+        .unwrap()
+        .encode();
+    let node = PresenceId::from_bytes([9; 16]);
+    let endpoint = TextEndpoint::new(node, &cursor).unwrap();
+    let state = PresenceV1::Text {
+        anchor: endpoint.clone(),
+        focus: endpoint,
+    };
+    // Sender's Store, its publisher, the wire, the receiver's Store.
+    let sending = Arc::new(Hub::default());
+    let mut publisher = LivePublisher::new(sending.clone(), workspace());
+    publisher.enable();
+    let a = open(&sending, 1, 11, 1);
+    let receiving = Arc::new(Hub::default());
+    let mut window = open(&receiving, 5, 15, 5);
+    let mut remote = peer(&receiving, 1);
+    for frame in publisher.next().await {
+        remote
+            .receive(&frame.encode().unwrap(), Instant::now(), |_| true)
+            .unwrap();
+    }
+    let request = OwnRequest {
+        subscription: a.subscription,
+        change: OwnChange::Update {
+            sequence: 1,
+            privacy: 0,
+            state,
+        },
+    };
+    sending
+        .change_local(a.who, document(), request, Instant::now())
+        .unwrap();
+    for frame in publisher.next().await {
+        remote
+            .receive(&frame.encode().unwrap(), Instant::now(), |_| true)
+            .unwrap();
+    }
+    let saw = observed(&mut window);
+    let Some(ServerObservation::Update {
+        state: PresenceV1::Text { focus, .. },
+        ..
+    }) = saw.last()
+    else {
+        panic!("{saw:?}");
+    };
+    assert_eq!(focus.cursor(), cursor.as_slice(), "carried byte for byte");
+    // The receiving member's replica, with a concurrent edit before it.
+    let receiver_doc = loro::LoroDoc::new();
+    receiver_doc.set_peer_id(2).unwrap();
+    receiver_doc
+        .import(&sender_doc.export(loro::ExportMode::Snapshot).unwrap())
+        .unwrap();
+    receiver_doc.get_text("body").insert(0, "¡Hola! ").unwrap();
+    receiver_doc.commit();
+    let resolved = receiver_doc
+        .get_cursor_pos(&focus.decode_cursor())
+        .unwrap()
+        .current
+        .pos;
+    assert_eq!(resolved, at + "¡Hola! ".chars().count());
+    let body = receiver_doc.get_text("body").to_string();
+    let before: String = body.chars().take(resolved).collect();
+    assert!(before.ends_with("👋"), "{before}");
+}

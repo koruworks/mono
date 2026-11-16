@@ -7,6 +7,9 @@ use koru_store_core::service::LocalReadPublication;
 pub(crate) struct Subscription {
     pub(crate) room: Room,
     pub(crate) permit: Option<LocalReadPublication>,
+    /// The protocol the room speaks, for the rejoin hint a stale read sends:
+    /// a document room's (Loro) or a presence room's (ephemeral store).
+    pub(crate) crdt: loro_protocol::protocol::CrdtType,
     current: Mutex<bool>,
 }
 
@@ -22,9 +25,19 @@ impl Subscription {
         self.current.lock().map(|current| *current).unwrap_or(false)
     }
     pub(super) fn new(room: Room, permit: Option<LocalReadPublication>) -> Arc<Self> {
+        Self::speaking(room, permit, loro_protocol::protocol::CrdtType::Loro)
+    }
+
+    /// A subscription to a room of another protocol (presence's).
+    pub(crate) fn speaking(
+        room: Room,
+        permit: Option<LocalReadPublication>,
+        crdt: loro_protocol::protocol::CrdtType,
+    ) -> Arc<Self> {
         Arc::new(Self {
             room,
             permit,
+            crdt,
             current: Mutex::new(true),
         })
     }
@@ -67,7 +80,7 @@ impl QueuedFrame {
         }
     }
 
-    pub(super) fn subscribed(bytes: Frame, subscription: &Arc<Subscription>) -> Self {
+    pub(crate) fn subscribed(bytes: Frame, subscription: &Arc<Subscription>) -> Self {
         Self {
             bytes,
             subscription: Some(subscription.clone()),

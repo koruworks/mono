@@ -344,3 +344,62 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.refresh_local_read_publication(&identity.manifest)
     }
 }
+
+/// Who a local presence source is, as the Store derives it for a window
+/// that joined a shared document's presence room: never a field the window
+/// sends. The name and color are the member's own signed member profile in
+/// the accepted governance, or none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresenceIdentity {
+    pub actor: Actor,
+    pub generation: Generation,
+    /// This device's endpoint, as the member's pinned reference names it.
+    pub endpoint: [u8; 32],
+    pub member: Option<crate::collaboration::MemberProfile>,
+}
+
+impl<C: Catalog, B: Backend> Store<C, B> {
+    /// The placed local member behind `permit` (an original room read of a
+    /// shared document), at the governance cut it is admitted at now. Refuses
+    /// for a private workspace, a former member's own-copy read and a member
+    /// whose pinned reference the cut does not hold. Reads the governance
+    /// unit and projects it once: call per presence Join, never per frame.
+    pub fn local_presence_identity(
+        &mut self,
+        permit: &LocalReadPublication,
+        authority: &dyn Authority,
+    ) -> Result<PresenceIdentity> {
+        let actor = permit
+            .actor()
+            .cloned()
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        let identity = self.prepare_collaborator_identity(permit.workspace())?;
+        if identity.actor != actor {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        let references = identity.governance.references()?;
+        let reference = references
+            .get(&actor.binding)
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        check_actor_reference(reference, &actor).map_err(|_| Error::bare(Code::Forbidden))?;
+        let member = identity
+            .governance
+            .project(authority)?
+            .member_views()
+            .into_iter()
+            .find(|view| view.profile == actor.profile)
+            .and_then(|view| {
+                Some(crate::collaboration::MemberProfile {
+                    name: view.name?,
+                    color: view.color,
+                })
+            })
+            .filter(|member| member.validate().is_ok());
+        Ok(PresenceIdentity {
+            actor,
+            generation: identity.generation,
+            endpoint: reference.actor().endpoint,
+            member,
+        })
+    }
+}

@@ -34,6 +34,7 @@ pub mod cloud_changes;
 pub mod cloud_waiting;
 pub mod creation;
 pub mod error;
+pub mod presence;
 pub mod protocol;
 pub mod rooms;
 pub mod routes;
