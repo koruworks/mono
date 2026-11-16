@@ -3484,6 +3484,11 @@ async fn hold(
     let mut documents: BTreeMap<koru_store_core::DocumentId, Option<loro::VersionVector>> =
         BTreeMap::new();
     let mut dirty: BTreeSet<koru_store_core::DocumentId> = BTreeSet::new();
+    // Content's fairness (W18): when each document last went out. Of the
+    // changed documents the one sent longest ago (never, first) goes next,
+    // and the shared Manifest before any document: typing in one document
+    // never holds back another, or the document list.
+    let mut content_sent_at: HashMap<koru_store_core::DocumentId, Instant> = HashMap::new();
     let mut haves_due = true;
     let mut listing: Option<Pending<Vec<(koru_store_core::DocumentId, Vec<u8>)>>> = None;
     let mut have_queue: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
@@ -3754,17 +3759,27 @@ async fn hold(
             && content_outbound.is_none()
             && Instant::now() >= content_send_after
             && shared.is_main(&key, serial)
-            && let Some(document) = dirty.iter().copied().find(|document| {
-                // The Manifest only to a peer that stated its clock (a whole
-                // Manifest is never sent).
-                documents
-                    .get(document)
-                    .is_some_and(|known| known.is_some() || Some(*document) != manifest_id)
-                    && !stuck.contains(document)
-            })
+            && let Some(document) = dirty
+                .iter()
+                .copied()
+                .filter(|document| {
+                    // The Manifest only to a peer that stated its clock (a
+                    // whole Manifest is never sent).
+                    documents
+                        .get(document)
+                        .is_some_and(|known| known.is_some() || Some(*document) != manifest_id)
+                        && !stuck.contains(document)
+                })
+                .min_by_key(|document| {
+                    (
+                        Some(*document) != manifest_id,
+                        content_sent_at.get(document).copied(),
+                    )
+                })
             && state.strong_count() > 0
         {
             dirty.remove(&document);
+            content_sent_at.insert(document, Instant::now());
             let known = documents.get(&document).cloned().flatten();
             let (peer_info, authority, cut, state) = (
                 content_peer.clone(),

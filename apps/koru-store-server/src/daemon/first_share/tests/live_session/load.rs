@@ -2340,7 +2340,7 @@ async fn review_w18_a_caret_is_nameless_when_the_name_arrived_after_the_session_
 /// one edit in the higher-id page should cross within 3 s; it waits until
 /// the typing stops.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "W18 finding: while one document is typed in faster than a transfer crosses, a document with a higher id is never sent (the dirty set is served in id order)"]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
 async fn review_w18_typing_in_one_document_holds_back_a_document_with_a_higher_id() {
     let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let a = LiveNode::create(root_a.path(), 81).await;
