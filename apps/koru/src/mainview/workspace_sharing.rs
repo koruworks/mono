@@ -710,6 +710,19 @@ impl MainView {
                         | MenuAction::MoveWorkspaceTo(_)
                 );
         }
+        // Nothing is deleted for good in a shared workspace (Q55): the
+        // workspace bin's Empty Trash and Delete permanently are dimmed with
+        // their reason rather than offered and refused. An open document's
+        // own bin (rows deleted while writing) is not the workspace's list
+        // and keeps both.
+        if matches!(subject, MenuSubject::Trash | MenuSubject::Trashed(_))
+            && matches!(
+                action,
+                MenuAction::EmptyTrash | MenuAction::DeletePermanently
+            )
+        {
+            return self.shared_workspace_current && self.trashed_documents.is_some();
+        }
         let document = match subject {
             MenuSubject::Tab(index) => self.tabs().get(*index).and_then(|tab| tab.document),
             MenuSubject::Document { document, .. }
