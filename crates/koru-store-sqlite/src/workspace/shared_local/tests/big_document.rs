@@ -363,6 +363,65 @@ fn a_long_paste_commits_one_row_and_the_open_document_matches_a_replay() {
     );
 }
 
+/// The bar for what windows receive: for a commit the open document takes
+/// whole (a short edit) and one it takes in pieces (a long paste), what a
+/// Room is handed is exactly the gate's own bytes, the journal row, one
+/// update, as before pieces.
+#[test]
+fn a_room_is_handed_the_journal_row_for_an_uncut_and_a_cut_commit() {
+    for (what, chars) in [("uncut", 300usize), ("cut", 100_000)] {
+        let mut f = Fixture::format_three();
+        let (editor, grant) = f.member(Role::Editor);
+        let peer = context(&f, editor, grant);
+        let before = f
+            .store
+            .local_client()
+            .snapshot(f.workspace, f.page)
+            .unwrap();
+        let mut writer = WorkspaceDoc::from_snapshot(&before).unwrap();
+        writer.doc().set_peer_id(202).unwrap();
+        let held = writer.doc().oplog_vv();
+        writer
+            .insert(
+                Parent::Root,
+                koru_core::node::Node::paragraph("x".repeat(chars)).unwrap(),
+            )
+            .unwrap();
+        let committed = f
+            .store
+            .prepare_collaborator_import(
+                peer.target,
+                &peer,
+                writer.doc().oplog_vv(),
+                ContentBatch {
+                    frames: vec![
+                        writer
+                            .doc()
+                            .export(loro::ExportMode::updates(&held))
+                            .unwrap(),
+                    ],
+                    reported_author: None,
+                },
+                f.keys.as_ref(),
+                at(),
+            )
+            .unwrap()
+            .stage()
+            .and_then(|staged| {
+                f.store
+                    .commit_collaborator_import(staged, f.keys.as_ref(), &mut || Ok(()))
+            })
+            .unwrap();
+        let journal = f.repo().updates_after(f.page, None).unwrap();
+        let row = &journal.last().unwrap().bytes;
+        assert_eq!(
+            committed.updates(),
+            std::slice::from_ref(row),
+            "{what}: the Room is handed exactly the journal row"
+        );
+    }
+}
+
 /// Review 4's two shapes through a real Store, and the 1,000-paragraph
 /// contrast.
 #[test]
