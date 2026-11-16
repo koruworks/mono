@@ -71,6 +71,7 @@ fn answer(
             .collect(),
         not_syncing: Vec::new(),
         working_offline: false,
+        list_not_syncing: Vec::new(),
     }
 }
 
@@ -218,7 +219,8 @@ fn a_document_that_does_not_cross_is_named_once_by_title() {
         draft.delivery_view(),
         Some(DeliveryView {
             state: DeliveryState::Connected,
-            not_syncing: vec!["Big paste".into(), "Their huge edit".into()],
+            not_syncing: vec![(big, "Big paste".into()), (other, "Their huge edit".into())],
+            list_not_syncing: false,
         })
     );
 }

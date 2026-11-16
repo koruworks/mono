@@ -880,6 +880,11 @@ pub enum Key {
     /// this device and a member (a change too large, Q57 and Q61). `{}` is
     /// the document's title.
     SharingDeliveryNotSyncing,
+    /// The Share panel and the delivery mark (Q62): a change to the
+    /// workspace's document list was refused on one side, so new, renamed,
+    /// moved and trashed documents stop crossing with some member, while
+    /// what is inside documents still syncs.
+    SharingDeliveryListNotSyncing,
     SharingNotAllowedHere,
     SharingNotMember,
     InvitationRole,
@@ -3656,7 +3661,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2597] = [
+    pub const ALL: [Key; 2598] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -4331,6 +4336,7 @@ impl Key {
         Key::SharingWorkOffline,
         Key::SharingGoBackOnline,
         Key::SharingDeliveryNotSyncing,
+        Key::SharingDeliveryListNotSyncing,
         Key::SharingNotAllowedHere,
         Key::SharingNotMember,
         Key::InvitationRole,
@@ -11275,6 +11281,7 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::SharingWorkOffline, en: "Work offline", es: "Trabajar sin conexión", pt_br: "Trabalhar off-line", de: "Offline arbeiten", fr: "Travailler hors ligne", ar: "العمل دون اتصال", zh_hans: "离线工作", ja: "オフラインで作業" },
     Row { key: Key::SharingGoBackOnline, en: "Go back online", es: "Volver a conectarse", pt_br: "Voltar a ficar on-line", de: "Wieder online gehen", fr: "Repasser en ligne", ar: "العودة إلى الاتصال", zh_hans: "重新联网", ja: "オンラインに戻る" },
     Row { key: Key::SharingDeliveryNotSyncing, en: "Not syncing: “{}”. A change to it is too large to pass between members. Your copy is kept.", es: "No se sincroniza: «{}». Un cambio en este documento es demasiado grande para pasar entre miembros. Tu copia se conserva.", pt_br: "Não sincroniza: “{}”. Uma alteração nele é grande demais para passar entre os membros. Sua cópia é mantida.", de: "Wird nicht synchronisiert: „{}“. Eine Änderung daran ist zu groß, um zwischen Mitgliedern übertragen zu werden. Deine Kopie bleibt erhalten.", fr: "Non synchronisé : « {} ». Une modification de ce document est trop volumineuse pour passer entre les membres. Votre copie est conservée.", ar: "لا تتم المزامنة: «{}». أحد التغييرات عليه أكبر من أن ينتقل بين الأعضاء. نسختك محفوظة.", zh_hans: "未同步：“{}”。其中有一项更改过大，无法在成员之间传递。您的副本会保留。", ja: "同期されていません：「{}」。この文書への変更が大きすぎて、メンバー間で受け渡せません。お手元のコピーは保持されます。" },
+    Row { key: Key::SharingDeliveryListNotSyncing, en: "Not syncing: the document list. New, renamed, moved or trashed documents do not pass between you and some members now. What is inside documents still syncs.", es: "No se sincroniza: la lista de documentos. Los documentos nuevos, renombrados, movidos o enviados a la papelera no pasan ahora entre tú y algunos miembros. Lo que hay dentro de los documentos sigue sincronizándose.", pt_br: "Não sincroniza: a lista de documentos. Documentos novos, renomeados, movidos ou enviados para a lixeira não passam agora entre você e alguns membros. O que está dentro dos documentos continua sincronizando.", de: "Wird nicht synchronisiert: die Dokumentliste. Neue, umbenannte, verschobene oder in den Papierkorb gelegte Dokumente werden zwischen dir und einigen Mitgliedern gerade nicht übertragen. Was in den Dokumenten steht, wird weiter synchronisiert.", fr: "Non synchronisé : la liste des documents. Les documents nouveaux, renommés, déplacés ou mis à la corbeille ne passent pas pour l’instant entre vous et certains membres. Le contenu des documents continue de se synchroniser.", ar: "لا تتم المزامنة: قائمة المستندات. المستندات الجديدة أو التي أُعيدت تسميتها أو نُقلت أو أُرسلت إلى سلة المهملات لا تنتقل الآن بينك وبين بعض الأعضاء. ما بداخل المستندات يستمر في المزامنة.", zh_hans: "未同步：文档列表。新建、重命名、移动或移入回收站的文档目前不会在您与部分成员之间传递。文档里的内容仍会同步。", ja: "同期されていません：文書の一覧。新しく作成・名前変更・移動・ゴミ箱へ移動した文書は、現在あなたと一部のメンバーとの間で受け渡されません。文書の中身は引き続き同期されます。" },
     Row { key: Key::SharingNotAllowedHere, en: "This window isn’t allowed to change sharing. Quit and reopen Koru, then try again. This happens when the Koru that is running isn’t the one installed with its background service.", es: "Esta ventana no tiene permiso para cambiar el uso compartido. Cierra y vuelve a abrir Koru y luego inténtalo de nuevo. Esto ocurre cuando el Koru que se está ejecutando no es el que está instalado con su servicio en segundo plano.", pt_br: "Esta janela não tem permissão para alterar o compartilhamento. Feche e abra o Koru de novo e tente outra vez. Isso acontece quando o Koru em execução não é o que foi instalado com o serviço em segundo plano.", de: "Dieses Fenster darf die Freigabe nicht ändern. Beende Koru, öffne es erneut und versuche es dann noch einmal. Das passiert, wenn das laufende Koru nicht das ist, das mit seinem Hintergrunddienst installiert wurde.", fr: "Cette fenêtre n’est pas autorisée à modifier le partage. Quittez puis rouvrez Koru, puis réessayez. Cela arrive quand le Koru en cours d’exécution n’est pas celui installé avec son service d’arrière-plan.", ar: "لا يُسمح لهذه النافذة بتغيير المشاركة. أغلق Koru وافتحه من جديد، ثم حاول مجددًا. يحدث هذا عندما لا يكون Koru قيد التشغيل هو المثبَّت مع خدمته في الخلفية.", zh_hans: "此窗口无权更改共享。请退出并重新打开 Koru，然后重试。当正在运行的 Koru 不是与其后台服务一同安装的那个时，就会出现这种情况。", ja: "このウィンドウには共有を変更する権限がありません。Koru を終了して開き直してから、もう一度お試しください。実行中の Koru が、バックグラウンドサービスと一緒にインストールされたものでない場合に起こります。" },
     Row { key: Key::SharingNotMember, en: "This device has no access to this workspace’s sharing.", es: "Este dispositivo no tiene acceso al uso compartido de este espacio de trabajo.", pt_br: "Este dispositivo não tem acesso ao compartilhamento deste espaço de trabalho.", de: "Dieses Gerät hat keinen Zugriff auf die Freigabe dieses Arbeitsbereichs.", fr: "Cet appareil n’a pas accès au partage de cet espace de travail.", ar: "لا يملك هذا الجهاز صلاحية الوصول إلى مشاركة مساحة العمل هذه.", zh_hans: "此设备无权访问此工作区的共享。", ja: "この端末は、このワークスペースの共有にアクセスできません。" },
     Row { key: Key::InvitationRole, en: "Invited role", es: "Rol de la invitación", pt_br: "Função do convite", de: "Eingeladene Rolle", fr: "Rôle proposé", ar: "الدور المدعو", zh_hans: "受邀角色", ja: "招待する役割" },

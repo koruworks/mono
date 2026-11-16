@@ -78,6 +78,7 @@ mod closed_tabs;
 pub(crate) mod cloud_sync;
 pub(crate) mod context_menu;
 mod delegate;
+mod delivery_mark;
 pub(crate) mod dictation;
 mod document_appearance;
 pub(crate) mod draw;
@@ -1389,6 +1390,9 @@ pub struct MainView {
     /// Header geometry only, from current readable shown leaves; never a
     /// content-acceptance or source-admission decision.
     presence_headers: Vec<panes::PanePath>,
+    /// The shown shared documents' delivery marks and the questions behind
+    /// them (Q62; `mainview::delivery_mark`).
+    delivery_marks: delivery_mark::DeliveryMarks,
     /// Tabs handed a presence context on the last frame. A tab that is not
     /// handed one on the next (hidden, moved, closed) has it withdrawn.
     presence_fed: Vec<u64>,
@@ -2125,6 +2129,7 @@ impl MainView {
             support: None,
             presence: None,
             presence_headers: Default::default(),
+            delivery_marks: Default::default(),
             presence_fed: Vec::new(),
             follow: None,
             follow_chips: Default::default(),
@@ -11281,7 +11286,10 @@ impl View for MainView {
         // Following (W16): its chips and the avatars come first; any other
         // press in the followed view is the person's own and stops it.
         if self.blockers() == Blockers::None {
-            if self.follow_chip_press(x, y) || self.follow_avatar_press(x, y) {
+            if self.delivery_mark_press(x, y)
+                || self.follow_chip_press(x, y)
+                || self.follow_avatar_press(x, y)
+            {
                 return true;
             }
             if self.following_now() && self.focused_view_rect().contains(x, y) {
@@ -12134,6 +12142,7 @@ impl View for MainView {
         if self
             .document_ai_button()
             .is_some_and(|button| button.contains(self.pointer.0, self.pointer.1))
+            || self.delivery_mark_hovered()
         {
             return koru_ui::cursor::PRESS;
         }
@@ -12811,6 +12820,7 @@ impl View for MainView {
     }
 
     fn set_window_focused(&mut self, focused: bool) {
+        self.delivery_marks_focused(focused);
         if !focused {
             self.canvas_focus_lost();
             self.dismiss_settings_menus();
@@ -15661,6 +15671,7 @@ impl View for MainView {
         self.arm_workspaces_poll_at(now);
         self.maintain_join(now);
         self.maintain_delivery(now);
+        self.maintain_delivery_marks(now);
         // A deep-link caption follows a heading nobody here is editing, and
         // nothing announces that. Two seconds is the same tick the pane context
         // already runs on, and the work is one indexed query per linked
@@ -18900,7 +18911,10 @@ impl MainView {
         // The page-furniture AI button is not a caption hit — check it
         // before the caption table, or a pointer on the title icon is
         // `Hit::Content` and teaches nothing.
-        let tooltip = if let Some(content) = self.document_ai_tooltip() {
+        let tooltip = if let Some(content) = self
+            .document_ai_tooltip()
+            .or_else(|| self.delivery_mark_tooltip())
+        {
             Some(content)
         } else if hit == Hit::Sidebar {
             // Rail controls share their names with the element projection.
