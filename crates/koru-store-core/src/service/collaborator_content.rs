@@ -87,7 +87,14 @@ pub struct StagedCollaboratorImport {
     scope: Scope,
     source_version: loro::VersionVector,
     cache_version: loro::VersionVector,
-    cache_update: Vec<u8>,
+    /// What the open document lacks, in causal pieces: imported under the
+    /// Store's lock, so never one long insert whole (see `causal_pieces`),
+    /// when the open document still holds exactly `cache_version`.
+    cache_pieces: Vec<Vec<u8>>,
+    /// The same as one export, for an open document that moved meanwhile
+    /// (pieces into a document holding concurrent edits are slower than one
+    /// import). Empty when `cache_pieces` is already that one export.
+    cache_whole: Vec<u8>,
 }
 
 /// Exists only after the combined durable commit returned successfully. A
@@ -107,9 +114,38 @@ impl CommittedCollaboratorImport {
     }
     /// What was committed: the bytes Loro computed for what the import
     /// added (empty when everything was already held), for this device's
-    /// Rooms. Never the peer's raw bytes.
+    /// Rooms. Never the peer's raw bytes. The journal row's bytes, one update
+    /// as before the open document took pieces: a window imports what it
+    /// always did (its own import of one very long insert is a known limit).
     pub fn updates(&self) -> &[Vec<u8>] {
         &self.updates
+    }
+}
+
+/// The operations `doc` holds beyond `known` as causal pieces, or, if they
+/// cannot be cut, as the one export that was used before pieces.
+fn pieces_of(doc: &loro::LoroDoc, known: &loro::VersionVector) -> Result<Vec<Vec<u8>>> {
+    match crate::lifecycle::causal_pieces(doc, known) {
+        Ok(pieces) => Ok(pieces),
+        Err(why) => {
+            tracing::warn!(%why, "a received change could not be cut into pieces");
+            Ok(vec![
+                doc.export(loro::ExportMode::updates(known))
+                    .map_err(|_| Error::bare(Code::CrdtRejected))?,
+            ])
+        }
+    }
+}
+
+/// The commit's import into the open document: the pieces, or, when local
+/// typing reached the open document after staging (pieces into a document
+/// holding concurrent edits take Loro's slow concurrent path), the one
+/// export. Whether Loro parked anything as pending.
+fn import_staged(live: &mut LiveDocument, staged: &StagedCollaboratorImport) -> Result<bool> {
+    if staged.cache_whole.is_empty() || live.version() == staged.cache_version {
+        live.import_pieces_reporting_pending(&staged.cache_pieces)
+    } else {
+        live.import_reporting_pending(&staged.cache_whole)
     }
 }
 
@@ -196,17 +232,32 @@ impl PreparedCollaboratorImport {
             received_at: self.at,
         };
         // Include accepted ancestors absent from the captured cache, but do
-        // not include or replace its unflushed local window. This export is
-        // off Store/authority guards and ordinarily contains just new ops.
-        let known = staged.oplog_vv().intersection(&self.cache_version);
-        let cache_update = staged
-            .export(loro::ExportMode::updates(&known))
-            .map_err(|_| Error::bare(Code::CrdtRejected))?;
+        // not include or replace its unflushed local window. These exports
+        // are off Store/authority guards and ordinarily contain just new ops.
+        let cached = staged.oplog_vv().intersection(&self.cache_version);
+        let whole = || {
+            staged
+                .export(loro::ExportMode::updates(&cached))
+                .map_err(|_| Error::bare(Code::CrdtRejected))
+        };
+        // Pieces only into an open document holding nothing the merged copy
+        // lacks (no unflushed local window): otherwise one export.
+        let cache_pieces = if staged.oplog_vv().includes_vv(&self.cache_version) {
+            pieces_of(&staged, &cached)?
+        } else {
+            vec![whole()?]
+        };
+        let cache_whole = if cache_pieces.len() > 1 {
+            whole()?
+        } else {
+            Vec::new()
+        };
         Ok(CollaboratorStaging::Staged(StagedCollaboratorImport {
             scope,
             source_version: self.source_version,
             cache_version: self.cache_version,
-            cache_update,
+            cache_pieces,
+            cache_whole,
         }))
     }
 }
@@ -490,7 +541,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 .open
                 .get_mut(&scope.target.workspace)
                 .and_then(|open| open.documents.get_mut(&scope.target.resource))
-            && live.import_reporting_pending(&staged.cache_update)?
+            && import_staged(live, &staged)?
         {
             // Durable source remains retained. Do not erase a mixed cache or
             // pretend an ACK after an unexpected causal merge failure.

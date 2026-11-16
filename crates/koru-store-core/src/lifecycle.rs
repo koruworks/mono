@@ -200,6 +200,17 @@ impl LiveDocument {
         Ok(status.pending.is_some())
     }
 
+    /// [`Self::import_reporting_pending`] for [`causal_pieces`], one after
+    /// another; stops at the first piece Loro parks as pending.
+    pub(crate) fn import_pieces_reporting_pending(&mut self, pieces: &[Vec<u8>]) -> Result<bool> {
+        for piece in pieces {
+            if self.import_reporting_pending(piece)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Cloud admission promises a complete causal update. Stage on Loro's fork
     /// so a partially applied + pending import cannot change or contaminate live
     /// state on refusal. Ordinary editor/device imports keep their existing path.
@@ -233,6 +244,217 @@ impl LiveDocument {
             created_at: at,
         })
     }
+}
+
+/// The most operations [`causal_pieces`] lets one text or list container
+/// receive in one piece.
+///
+/// **Why there are pieces at all.** Loro 1.13 imports one long insert into a
+/// document that already has content in time that grows with the *square* of
+/// the insert's length: one pasted paragraph of 1,500,000 characters took
+/// 10.5 s to import, 1,000,000 took 4.4 s, 500,000 took 1.2 s. The same
+/// operations exported in consecutive ranges and imported one range after
+/// another take about 6 ms in all, to the same document (same clock, heads
+/// and value). In those measurements only the first range paid the square
+/// of its own length (the later ones, continuing the same insert, cost a
+/// fraction of a millisecond each), so ranges are kept short: a first range
+/// of 20,000 operations cost about 2 ms. Measured on Loro 1.13.9 by
+/// `big_document_slicing` and `big_document_import_shapes` (the bootstrap
+/// gate's tests) and, through a real Store, `big_document_through_the_store`
+/// in `koru-store-sqlite`.
+pub(crate) const IMPORT_PIECE_OPS: i32 = 20_000;
+
+/// The operations `doc` holds beyond `known`, as Loro updates that import one
+/// after another into any document holding `known`, never parked as pending,
+/// and leave it holding exactly what one export of the same operations would
+/// (same clock, heads and value; the history may be stored as more changes).
+///
+/// Changes go in Lamport order, which every dependency respects (a change's
+/// dependencies all have smaller Lamport timestamps, and an operation's
+/// timestamp is its change's plus its offset), so each piece needs only what
+/// went before it.
+///
+/// **Only the slow shape is cut.** Unless some text or list container receives
+/// more than [`IMPORT_PIECE_OPS`] operations from these changes, the answer
+/// is exactly the single export, as before pieces: a document of many short
+/// paragraphs is never cut (cut by a total per piece, 20,000 paragraphs made
+/// 65 pieces and the window, which reindexes per Room message, took 0.92 s
+/// instead of 0.37 s). When one does, a piece closes before any of them would
+/// receive more than that many operations in it, and a single longer change
+/// writing one is cut into ranges of that many: one long insert, or many
+/// commits just under the size into one paragraph.
+///
+/// Cut only when the operations are also one causal chain starting on all of
+/// `known` (one writer who had seen everything `known` holds); otherwise the
+/// single export: see [`fast_forward_chain`]. A caller importing into a
+/// document that holds anything beyond `known` must not use the pieces (the
+/// same slow path), and imports the single export instead.
+pub(crate) fn causal_pieces(
+    doc: &LoroDoc,
+    known: &loro::VersionVector,
+) -> std::result::Result<Vec<Vec<u8>>, String> {
+    use loro::{ContainerID, ContainerType, ID, IdSpan};
+    use std::collections::HashMap;
+    let mut spans = Vec::new();
+    for (peer, end) in doc.oplog_vv().iter() {
+        let mut at = known.get(peer).copied().unwrap_or(0).max(0);
+        while at < *end {
+            let change = doc
+                .get_change(ID::new(*peer, at))
+                .ok_or_else(|| format!("no change holds {peer}@{at}"))?;
+            let change_end = change.id.counter + change.len as i32;
+            if change.id.counter > at || change_end <= at {
+                return Err(format!("the change found for {peer}@{at} does not hold it"));
+            }
+            let lamport = change.lamport + (at - change.id.counter) as u32;
+            let to = change_end.min(*end);
+            spans.push((lamport, *peer, at, to));
+            at = to;
+        }
+    }
+    spans.sort_unstable();
+    if spans.is_empty() {
+        return Ok(Vec::new());
+    }
+    let whole = || {
+        doc.export(ExportMode::updates(known))
+            .map(|whole| vec![whole])
+            .map_err(|e| format!("export: {e}"))
+    };
+    // The text and list containers each span writes to (the kinds whose
+    // long imports were measured slow). A span's length is counted against
+    // every one it touches (an overcount when it writes several).
+    let texts: Vec<Vec<ContainerID>> = spans
+        .iter()
+        .map(|&(_, peer, from, to)| {
+            doc.get_changed_containers_in(ID::new(peer, from), (to - from) as usize)
+                .into_iter()
+                .filter(|id| {
+                    matches!(
+                        id.container_type(),
+                        ContainerType::Text | ContainerType::List
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let mut received: HashMap<&ContainerID, i64> = HashMap::new();
+    for ((_, _, from, to), texts) in spans.iter().zip(&texts) {
+        for text in texts {
+            *received.entry(text).or_default() += i64::from(to - from);
+        }
+    }
+    // No text receives more than a piece: exactly the single export, as
+    // before pieces, whatever the size of the commit.
+    if received
+        .values()
+        .all(|ops| *ops <= i64::from(IMPORT_PIECE_OPS))
+    {
+        return whole();
+    }
+    if !fast_forward_chain(doc, known, &spans) {
+        return whole();
+    }
+    let export = |spans: Vec<IdSpan>| {
+        doc.export(ExportMode::updates_in_range(spans))
+            .map_err(|e| format!("export a piece: {e}"))
+    };
+    // A piece closes before any one text or list would receive more than
+    // IMPORT_PIECE_OPS operations in it; a single change longer than that
+    // which writes one is cut into ranges of that many, each its own
+    // piece. Operations that write neither never close a piece.
+    let mut pieces = Vec::new();
+    let mut group = Vec::new();
+    let mut load: HashMap<&ContainerID, i32> = HashMap::new();
+    for ((_, peer, from, to), texts) in spans.iter().zip(&texts) {
+        let (peer, from, to) = (*peer, *from, *to);
+        let len = to - from;
+        if texts.is_empty() {
+            group.push(IdSpan::new(peer, from, to));
+            continue;
+        }
+        if len > IMPORT_PIECE_OPS {
+            if !group.is_empty() {
+                pieces.push(export(std::mem::take(&mut group))?);
+            }
+            load.clear();
+            let mut at = from;
+            while at < to {
+                let next = (at + IMPORT_PIECE_OPS).min(to);
+                pieces.push(export(vec![IdSpan::new(peer, at, next)])?);
+                at = next;
+            }
+            continue;
+        }
+        if texts
+            .iter()
+            .any(|text| load.get(text).copied().unwrap_or(0) + len > IMPORT_PIECE_OPS)
+        {
+            pieces.push(export(std::mem::take(&mut group))?);
+            load.clear();
+        }
+        group.push(IdSpan::new(peer, from, to));
+        for text in texts {
+            *load.entry(text).or_default() += len;
+        }
+    }
+    if !group.is_empty() {
+        pieces.push(export(group)?);
+    }
+    Ok(pieces)
+}
+
+/// The most peers in `known` for which [`fast_forward_chain`] asks Loro for
+/// the clock's frontier (a cost in the square of the peers); past it the
+/// operations go in one piece.
+const CHAIN_CHECK_PEERS: usize = 1_024;
+
+/// Whether the operations beyond `known` (`spans`, in Lamport order) are one
+/// causal chain that starts on all of `known`: each span depends on exactly
+/// everything before it. Only then is every piece a fast-forward of the
+/// document it is imported into.
+///
+/// **Pieces are only faster for a fast-forward.** Measured on Loro 1.13.9
+/// (`big_document_paste_concurrent_with_the_receivers_typing`,
+/// `big_document_pieces_against_concurrent_edits_by_place`,
+/// `big_document_interleaved_peers`): when the receiver holds even one edit,
+/// in the same text, that the arriving operations did not see, each piece
+/// takes Loro's slow concurrent path again, and the pieces of a 1,500,000-
+/// character paste took 286 s where one import took 12.3 s (a 300,000-
+/// character paste: 1.7 s against 0.42 s). Four peers' concurrent runs in one
+/// paragraph: 5.1 s in pieces against 0.14 s whole. A concurrent edit in
+/// another paragraph or container does not slow pieces (29 ms against
+/// 0.42 s whole). So anything but a chain from `known` stays one piece.
+fn fast_forward_chain(
+    doc: &LoroDoc,
+    known: &loro::VersionVector,
+    spans: &[(u32, u64, i32, i32)],
+) -> bool {
+    use loro::ID;
+    if known.len() > CHAIN_CHECK_PEERS {
+        return false;
+    }
+    let sorted = |frontiers: &loro::Frontiers| {
+        let mut ids: Vec<ID> = frontiers.iter().collect();
+        ids.sort_unstable();
+        ids
+    };
+    let mut expected = sorted(&doc.vv_to_frontiers(known));
+    for &(_, peer, from, to) in spans {
+        let Some(change) = doc.get_change(ID::new(peer, from)) else {
+            return false;
+        };
+        let depends = if from == change.id.counter {
+            sorted(&change.deps)
+        } else {
+            vec![ID::new(peer, from - 1)]
+        };
+        if depends != expected {
+            return false;
+        }
+        expected = vec![ID::new(peer, to - 1)];
+    }
+    true
 }
 
 /// The checksum a checkpoint is verified against — BLAKE3, hex.
@@ -472,6 +694,9 @@ impl CheckpointPolicy {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod causal_pieces;
 
 /// P1.0's measurement of the delegated Run document through this seam.
 #[cfg(test)]
