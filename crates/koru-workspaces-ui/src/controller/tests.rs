@@ -1401,8 +1401,8 @@ fn an_empty_profile_answer_issues_no_create_request() {
 /// **Remove copy is the supervised soft delete, worded for a copy.** The
 /// intent waits for the catalog and authorization like any host-menu verb,
 /// asks the gateway the same soft-delete question, and its confirmation says
-/// it removes this device's copy, for how long it can be restored, and that
-/// any changes never sent go with it. The next ordinary Delete of the same
+/// the copy goes to the Trash and is not removed automatically, and that any
+/// changes never sent stay on the device. The next ordinary Delete of the same
 /// workspace is worded as a Delete again.
 #[test]
 fn remove_copy_asks_the_soft_delete_question_under_its_own_confirmation() {
@@ -1430,6 +1430,18 @@ fn remove_copy_asks_the_soft_delete_question_under_its_own_confirmation() {
         dialog.body()
     );
     assert!(dialog.body().contains("never sent"));
+    // True for what the Store does: a former copy is never purged by itself,
+    // and the bytes of unsent work are not deleted with it.
+    assert!(
+        dialog
+            .body()
+            .contains("not removed from this device automatically")
+    );
+    assert!(
+        !dialog.body().contains("for good") && !dialog.body().contains("removed with it"),
+        "{}",
+        dialog.body()
+    );
     assert_eq!(c.confirmation_default(), Some(Outcome::Confirm));
     c.answer(Outcome::Cancel);
 

@@ -697,9 +697,10 @@ impl WorkspacesController {
 
     /// **A former member's Remove copy** (Q53), offered only where the
     /// Store has stated that the membership ended. It is the ordinary soft
-    /// delete — the gateway's consequence and token, the Trash, its 30 days
-    /// — under a confirmation that says it removes this device's copy and
-    /// what goes with it. The Store refuses it for anyone who is still a
+    /// delete — the gateway's consequence and token, the Trash — under a
+    /// confirmation that says the copy goes to the Trash, stays restorable
+    /// and is not removed automatically, and that work never sent stays on
+    /// the device outside the copy. The Store refuses it for anyone still a
     /// member, so a stale offer cannot remove a current member's workspace.
     pub fn remove_copy(&mut self, workspace: WorkspaceId) -> bool {
         self.pending_remove_copy = true;
@@ -1121,9 +1122,10 @@ impl WorkspacesController {
             && self.asking_remove_copy == Some(consequence.workspace)
         {
             // **Remove copy.** Still row two: the copy goes to the Trash and
-            // can be restored for 30 days, so it is reversible. The body says
-            // what goes with it, including work that was never sent, which
-            // only this confirmation can warn about (Q53, choice 2).
+            // stays restorable (the Store never purges a former copy by
+            // itself), so it is reversible. The body says so, and says what
+            // becomes of work that was never sent: it is kept on the device,
+            // outside the copy (Q53, choice 2).
             return koru_ui::Confirm::localized(
                 fill(t(self.lang, Key::WorkspacesRemoveCopyTitle), &[&name]),
                 format!(
