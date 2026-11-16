@@ -287,8 +287,11 @@ fn a_synced_profile_lists_its_google_accounts_and_the_account_actions() {
 
 /// **A shared workspace says what it is and offers no sync choice** (Q64):
 /// its row reads "Shared with members. Not synced through Cloud.", none of
-/// Off, P2P or Cloud is placed for it, and asking for one anyway is
-/// refused; a private workspace beside it keeps its choices.
+/// Off, P2P or Cloud is placed for it, and the controller's gate refuses
+/// each mode for it (`sync_mode_enabled`, which `choose_sync_mode` asks
+/// before anything is sent; the send itself is not driven here, since this
+/// fixture holds no Store client); a private workspace beside it keeps its
+/// choices.
 #[test]
 fn sync_modes_a_shared_workspace_is_labelled_and_offers_no_choice() {
     use koru_store_core::TransportMode;
