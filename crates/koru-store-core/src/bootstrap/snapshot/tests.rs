@@ -505,3 +505,205 @@ fn received_gate_at_each_real_bound() {
     doc.commit();
     time("operations at the bound (one insert)", doc);
 }
+
+/// A collaborator's live edits pass the update gate: the Join's crafted
+/// snapshots offered as edits, edits a peer can make honestly with Loro but
+/// past the bounds, and broken bytes are each refused without a panic or an
+/// abort, in a child process where an abort is possible; an honest edit to
+/// the same live document is still taken afterwards, in the same process,
+/// and the document keeps taking edits.
+#[test]
+fn crafted_and_unbounded_edits_are_refused_and_honest_ones_still_land_in_a_child_process() {
+    let (ok, output) = run_child(
+        "bootstrap::snapshot::tests::child_crafted_and_unbounded_edits_against_a_live_document",
+    );
+    assert!(ok, "{output}");
+    assert!(
+        output.contains("child: every crafted edit refused; honest edits still land"),
+        "{output}"
+    );
+}
+
+#[test]
+#[ignore = "child process of crafted_and_unbounded_edits_are_refused_and_honest_ones_still_land_in_a_child_process"]
+fn child_crafted_and_unbounded_edits_against_a_live_document() {
+    use super::crafted::{STATE_TRUNCATED, STATE_TYPE_MISMATCH, UNIT_HONEST, UNIT_META_TRUNCATED};
+    let live = working_document(2_000, 3);
+    let snapshot = live.export(ExportMode::Snapshot).unwrap();
+    // Edits Loro itself makes, past the bounds: built on a large stack.
+    let (deep_map, deep_tree_edit) = {
+        let base = snapshot.clone();
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || {
+                let doc = LoroDoc::new();
+                doc.import(&base).unwrap();
+                let before = doc.oplog_vv();
+                doc.set_peer_id(70).unwrap();
+                let mut map = doc.get_map("deep");
+                for _ in 0..1_000 {
+                    map = map.insert_container("c", loro::LoroMap::new()).unwrap();
+                }
+                doc.commit();
+                let deep_map = doc.export(ExportMode::updates(&before)).unwrap();
+                let before = doc.oplog_vv();
+                doc.set_peer_id(71).unwrap();
+                let tree = doc.get_tree("deep_tree");
+                let mut parent = TreeParentId::Root;
+                for _ in 0..(LIMITS.tree_depth + 10) {
+                    parent = TreeParentId::Node(tree.create(parent).unwrap());
+                }
+                doc.commit();
+                let deep_tree = doc.export(ExportMode::updates(&before)).unwrap();
+                std::mem::forget(doc);
+                (deep_map, deep_tree)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    let honest = remote_update(&snapshot, 9);
+    let mut flipped = honest.clone();
+    let last = flipped.len() - 1;
+    flipped[last] ^= 0x55;
+    let truncated = honest[..honest.len() / 2].to_vec();
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("the W9b crafted snapshot", CRAFTED.to_vec()),
+        ("a truncated state section", STATE_TRUNCATED.to_vec()),
+        ("a mistyped state section", STATE_TYPE_MISMATCH.to_vec()),
+        ("a truncated unit", UNIT_META_TRUNCATED.to_vec()),
+        ("a map nested 1,000 deep", deep_map),
+        ("a tree past the depth bound", deep_tree_edit),
+        ("an edit with a broken checksum", flipped),
+        ("a truncated edit", truncated),
+        (
+            "bytes that are not Loro's",
+            vec![0x6c, 0x6f, 0x72, 0x6f, 1, 2, 3],
+        ),
+        ("nothing", Vec::new()),
+    ];
+    // Called from a 2 MiB thread, like tokio's blocking pool.
+    let refused = {
+        let live = live.fork();
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                cases
+                    .into_iter()
+                    .map(|(what, bytes)| {
+                        let outcome =
+                            admit_received_updates(live.fork(), vec![bytes], u64::MAX, &mut 0);
+                        (what, outcome.err().map(|error| error.message().to_owned()))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    for (what, refusal) in &refused {
+        println!("child: {what}: {refusal:?}");
+        assert!(refusal.is_some(), "{what} was admitted");
+    }
+    // An honest snapshot of an unrelated document merges like any concurrent
+    // edit (its roots sit beside this document's): honest bytes, admitted
+    // as Loro's own export, as a writer's ordinary edits could add the same.
+    assert!(admit(&live, UNIT_HONEST.to_vec()).is_ok());
+    // An honest edit lands, as computed bytes, and the live document keeps
+    // taking edits from both sides.
+    let admitted = admit(&live, honest.clone()).unwrap();
+    let doc = admitted.doc;
+    live.import(&admitted.updates).unwrap();
+    assert_eq!(live.oplog_vv(), doc.oplog_vv());
+    assert_eq!(live.get_deep_value(), doc.get_deep_value());
+    live.import(&remote_update(&snapshot, 11)).unwrap();
+    live.set_peer_id(12).unwrap();
+    live.get_text("text").insert(0, "local").unwrap();
+    live.commit();
+    assert!(normal_frontier(&live.oplog_frontiers()));
+    // A whole honest snapshot as the edit also lands, as only its changes.
+    let other = LoroDoc::new();
+    other.import(&snapshot).unwrap();
+    other.set_peer_id(13).unwrap();
+    other.get_text("text").insert(0, "from a snapshot").unwrap();
+    other.commit();
+    let whole = other.export(ExportMode::Snapshot).unwrap();
+    let admitted = admit(&live, whole).unwrap();
+    live.import(&admitted.updates).unwrap();
+    assert!(live.oplog_vv().includes_vv(&other.oplog_vv()));
+    println!("child: every crafted edit refused; honest edits still land");
+}
+
+/// One received edit through the gate with no content budget: admitted, or
+/// the gate's refusal.
+fn admit(live: &LoroDoc, bytes: Vec<u8>) -> Result<AdmittedUpdates> {
+    match admit_received_updates(live.fork(), vec![bytes], u64::MAX, &mut 0)? {
+        Admission::Admitted(admitted) => Ok(admitted),
+        Admission::OverBudget { .. } => panic!("over a budget of u64::MAX"),
+    }
+}
+
+/// The gate charges what an edit makes it import: every operation, summed
+/// over every container, deletes included, never a net length or the most
+/// added to one container. A paragraph new in the edit (a container the live
+/// copy lacks), typed and then deleted down to one character, and a second
+/// paragraph: all of it is counted. An edit declaring more than the budget
+/// waits with that count, decided from its header before anything is
+/// imported; within the budget it is admitted, and what was staged is
+/// reported either way.
+#[test]
+fn the_gate_counts_every_operation_an_edit_imports_against_the_budget() {
+    let live = LoroDoc::new();
+    live.set_peer_id(1).unwrap();
+    live.get_map("meta").insert("schema", 3).unwrap();
+    live.commit();
+    let base = live.export(ExportMode::Snapshot).unwrap();
+    let writer = LoroDoc::new();
+    writer.import(&base).unwrap();
+    writer.set_peer_id(2).unwrap();
+    let before = writer.oplog_vv();
+    let first = writer
+        .get_map("meta")
+        .insert_container("first", loro::LoroText::new())
+        .unwrap();
+    first.insert(0, &"x".repeat(5_000)).unwrap();
+    writer.commit();
+    first.delete(1, 4_999).unwrap();
+    let second = writer
+        .get_map("meta")
+        .insert_container("second", loro::LoroText::new())
+        .unwrap();
+    second.insert(0, &"y".repeat(3_000)).unwrap();
+    writer.commit();
+    let edit = writer.export(ExportMode::updates(&before)).unwrap();
+    let ops = u64::try_from(
+        writer.oplog_vv().get(&2).copied().unwrap_or(0) - before.get(&2).copied().unwrap_or(0),
+    )
+    .unwrap();
+    assert!(
+        ops >= 5_000 + 4_999 + 3_000,
+        "Loro counted {ops} operations"
+    );
+    let mut staged = 0;
+    match admit_received_updates(live.fork(), vec![edit.clone()], ops - 1, &mut staged).unwrap() {
+        Admission::OverBudget { ops: declared } => assert_eq!(declared, ops),
+        Admission::Admitted(_) => panic!("an edit over its budget was admitted"),
+    }
+    assert_eq!(staged, 0, "an edit over its budget was imported");
+    match admit_received_updates(live.fork(), vec![edit], ops, &mut staged).unwrap() {
+        Admission::Admitted(admitted) => {
+            assert_eq!(staged, ops);
+            live.import(&admitted.updates).unwrap();
+        }
+        Admission::OverBudget { ops } => panic!("an edit within its budget waits: {ops}"),
+    }
+    // What an edit adds, not what the document already holds.
+    let before = writer.oplog_vv();
+    second.insert(0, "abc").unwrap();
+    writer.commit();
+    let small = writer.export(ExportMode::updates(&before)).unwrap();
+    match admit_received_updates(live.fork(), vec![small], 3, &mut staged).unwrap() {
+        Admission::Admitted(_) => assert_eq!(staged, 3),
+        Admission::OverBudget { ops } => panic!("three characters counted as {ops}"),
+    }
+}

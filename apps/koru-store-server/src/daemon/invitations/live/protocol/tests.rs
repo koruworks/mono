@@ -129,6 +129,7 @@ fn resource_requests_preserve_semantic_clocks_and_snapshot_is_explicit() {
         matches!(Frame::decode(&bytes).unwrap(),Frame::ResourceHave {version:Some(decoded),..} if decoded==clock)
     );
     let header = roundtrip(Frame::ResourceHeader {
+        kind: ResourceHeaderKind::Content,
         transfer: transfer(),
         cut: cut(),
         document,
@@ -136,9 +137,20 @@ fn resource_requests_preserve_semantic_clocks_and_snapshot_is_explicit() {
         frames: 1,
     });
     assert_eq!(header.len(), 91);
-    let mut managed = header;
+    // Kind 2 decodes, so a session can answer it unsupported before
+    // assembling anything; any other kind refuses.
+    let mut managed = header.clone();
     managed[4] = 2;
-    assert!(Frame::decode(&managed).is_err());
+    assert!(matches!(
+        Frame::decode(&managed).unwrap(),
+        Frame::ResourceHeader {
+            kind: ResourceHeaderKind::ManagedManifest,
+            ..
+        }
+    ));
+    let mut unknown = header;
+    unknown[4] = 3;
+    assert!(Frame::decode(&unknown).is_err());
     let mut hostile = vec![1, 18, 1, 8];
     hostile.extend_from_slice(document.as_uuid().as_bytes());
     hostile.extend_from_slice(&[1, 0, 10, 255]);

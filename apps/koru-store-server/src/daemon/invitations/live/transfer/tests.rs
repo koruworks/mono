@@ -6,6 +6,7 @@ use koru_store_core::collaborator_live::GovernanceCut;
 
 fn header(bytes: &[u8], frames: u16) -> Frame {
     Frame::ResourceHeader {
+        kind: super::super::protocol::ResourceHeaderKind::Content,
         transfer: TransferId::of_payload(bytes),
         cut: GovernanceCut::from_bytes([3; 32]).unwrap(),
         document: DocumentId::new(),
@@ -117,6 +118,7 @@ fn transport(
     let payload = value.encode().unwrap();
     let frames = payload.len().div_ceil(CHUNK_BYTES);
     let header = Frame::ResourceHeader {
+        kind: super::super::protocol::ResourceHeaderKind::Content,
         transfer: TransferId::of_payload(&payload),
         cut: value.governance_cut,
         document: value.resource,

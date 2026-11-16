@@ -65,6 +65,15 @@ impl std::fmt::Debug for LiveDocument {
 }
 
 impl LiveDocument {
+    /// The same document, by handle: a reader that only takes its clock and
+    /// forks at its frontiers, never edits it.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            id: self.id,
+            doc: self.doc.clone(),
+        }
+    }
+
     /// An empty document. Used when nothing has ever been persisted for this
     /// id — the very first update becomes its whole history.
     pub fn empty(id: DocumentId) -> Self {

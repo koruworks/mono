@@ -96,8 +96,8 @@ mod root_move;
 mod root_repair;
 mod scoped_content;
 pub use collaborator_content::{
-    CommittedCollaboratorImport, PreparedCollaboratorHave, PreparedCollaboratorImport,
-    PreparedCollaboratorSnapshot, StagedCollaboratorImport,
+    CollaboratorStaging, CommittedCollaboratorImport, PreparedCollaboratorHave,
+    PreparedCollaboratorImport, PreparedCollaboratorSnapshot, StagedCollaboratorImport,
 };
 mod shared_blobs;
 mod shared_local;

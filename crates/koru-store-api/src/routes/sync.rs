@@ -214,6 +214,12 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
         // reconciliation.
         if outcome.durable_change {
             state.notify_replication();
+            // The live collaborator sessions send it on to each peer.
+            if let Some(ProtocolMessage::DocUpdate { room_id, .. }) = &outcome.broadcast
+                && let Some(Room::Document(document)) = Room::parse(room_id)
+            {
+                state.notify_document_change(document);
+            }
         }
 
         if let Some(room) = outcome.joined.clone() {
@@ -711,7 +717,7 @@ fn fragment_error(crdt: CrdtType, room_id: String, message: &str) -> ProtocolMes
     }
 }
 
-fn encode_frames(message: &ProtocolMessage) -> Result<Vec<Vec<u8>>, ()> {
+pub(crate) fn encode_frames(message: &ProtocolMessage) -> Result<Vec<Vec<u8>>, ()> {
     if let Ok(frame) = encoding::encode(message) {
         return Ok(vec![frame]);
     }

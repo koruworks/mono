@@ -225,6 +225,20 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if state.kind != DocumentKind::Document {
             return Err(Error::bare(Code::Forbidden));
         }
+        // The open document, as the local edit path uses it, when it holds
+        // exactly the accepted history (no unflushed local window): no
+        // rebuild from storage inside this Store turn.
+        let durable = if state.version_vector.is_empty() {
+            loro::VersionVector::default()
+        } else {
+            loro::VersionVector::decode(&state.version_vector)
+                .map_err(|_| Error::bare(Code::CorruptState))?
+        };
+        if let Some(cached) = self.open[&target.workspace].documents.get(&target.resource)
+            && cached.version() == durable
+        {
+            return Ok(cached.share());
+        }
         match open_document(repo, target.resource)? {
             Opened::Normal(live) => Ok(live),
             _ => Err(Error::bare(Code::CorruptState)),

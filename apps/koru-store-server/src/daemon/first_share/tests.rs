@@ -1452,12 +1452,25 @@ impl Fixture {
         let _ = self.worker.await;
         drop(self.signer);
         drop(self.local);
-        Arc::try_unwrap(self.state)
-            .ok()
-            .expect("no retained state")
-            .store
-            .into_inner()
-            .unwrap()
+        let state = match Arc::try_unwrap(self.state) {
+            Ok(state) => state,
+            Err(state) => {
+                // Still held: say by how many, and whether (and when) they
+                // let go, before failing as before. A Store turn finishing
+                // and a holder that never lets go look alike otherwise.
+                let others = Arc::strong_count(&state) - 1;
+                let started = std::time::Instant::now();
+                while Arc::strong_count(&state) > 1 && started.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let released = (Arc::strong_count(&state) == 1).then(|| started.elapsed());
+                eprintln!(
+                    "STOP: the state was held {others} more times at stop; released after {released:?}"
+                );
+                panic!("no retained state");
+            }
+        };
+        state.store.into_inner().unwrap()
     }
 }
 

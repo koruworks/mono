@@ -96,6 +96,7 @@ pub struct CommittedCollaboratorImport {
     scope: Scope,
     source_version: loro::VersionVector,
     sequence: u64,
+    updates: Vec<Vec<u8>>,
 }
 impl CommittedCollaboratorImport {
     pub fn sequence(&self) -> u64 {
@@ -104,40 +105,79 @@ impl CommittedCollaboratorImport {
     pub fn source_version(&self) -> &loro::VersionVector {
         &self.source_version
     }
+    /// What was committed: the bytes Loro computed for what the import
+    /// added (empty when everything was already held), for this device's
+    /// Rooms. Never the peer's raw bytes.
+    pub fn updates(&self) -> &[Vec<u8>] {
+        &self.updates
+    }
 }
 
 impl PreparedCollaboratorImport {
+    /// Whether this Store already holds everything the transfer declares:
+    /// a duplicate, acknowledged without staging anything.
+    pub fn holds_source(&self) -> bool {
+        self.scope
+            .check
+            .content_version
+            .includes_vv(&self.source_version)
+    }
+
+    /// [`Self::stage_within`] with no content budget: never over it.
+    pub fn stage(self) -> Result<StagedCollaboratorImport> {
+        match self.stage_within(u64::MAX, &mut 0)? {
+            CollaboratorStaging::Staged(staged) => Ok(staged),
+            CollaboratorStaging::OverBudget { .. } => Err(Error::bare(Code::Internal)),
+        }
+    }
+
     /// Worker-only causal import against the exact accepted captured frontier.
     /// A concurrent Store edit makes final commit retryable, not overwritten.
-    pub fn stage(self) -> Result<StagedCollaboratorImport> {
-        let staged = self
+    /// A change whose frames declare more than `budget` operations to import
+    /// is not refused: it comes back as [`CollaboratorStaging::OverBudget`]
+    /// with that count, before anything is imported, so the caller can wait
+    /// for that much budget. `staged` is set to the operations the gate
+    /// imported (or set out to), whatever the outcome, error included: the
+    /// work a caller charges for.
+    pub fn stage_within(self, budget: u64, staged: &mut u64) -> Result<CollaboratorStaging> {
+        let staged_doc = self
             .source
             .fork_at(&self.frontiers)
             .map_err(|_| Error::bare(Code::CrdtRejected))?;
-        if staged.is_shallow() || staged.oplog_vv() != self.scope.check.content_version {
+        if staged_doc.is_shallow() || staged_doc.oplog_vv() != self.scope.check.content_version {
             return Err(Error::bare(Code::CrdtRejected));
         }
-        let mut frames = Vec::new();
-        for frame in self.request.frames {
-            let metadata = loro::LoroDoc::decode_import_blob_meta(&frame, true)
-                .map_err(|_| Error::bare(Code::CrdtRejected))?;
-            if !self.source_version.includes_vv(&metadata.partial_end_vv) {
-                return Err(Error::bare(Code::CrdtRejected));
+        let known = staged_doc.oplog_vv();
+        // The peer's bytes go through the gate on its own thread; what comes
+        // back is the trusted fork with them merged and the bytes Loro
+        // computed for what they added. Those, never the raw frames, are
+        // committed and handed on.
+        let admitted = match crate::bootstrap::admit_received_updates(
+            staged_doc,
+            self.request.frames,
+            budget,
+            staged,
+        )? {
+            crate::bootstrap::Admission::Admitted(admitted) => admitted,
+            crate::bootstrap::Admission::OverBudget { ops } => {
+                return Ok(CollaboratorStaging::OverBudget { ops });
             }
-            let before = staged.oplog_vv();
-            let status = staged
-                .import(&frame)
-                .map_err(|_| Error::bare(Code::CrdtRejected))?;
-            if status.pending.is_some() || staged.is_shallow() {
-                return Err(Error::bare(Code::CrdtRejected));
-            }
-            if staged.oplog_vv() != before {
-                frames.push(frame);
-            }
-        }
-        if !staged.oplog_vv().includes_vv(&self.source_version) {
+        };
+        let staged = admitted.doc;
+        // Nothing past the declared source position, and all of it present.
+        let added = staged.oplog_vv();
+        if added.iter().any(|(peer, end)| {
+            *end > known.get(peer).copied().unwrap_or(0)
+                && self.source_version.get(peer).copied().unwrap_or(0) < *end
+        }) || !added.includes_vv(&self.source_version)
+        {
             return Err(Error::bare(Code::CrdtRejected));
         }
+        let frames = if added == known {
+            Vec::new()
+        } else {
+            vec![admitted.updates]
+        };
         let delivery = Delivery {
             content_origin: ContentOrigin::Opaque,
             actor: self.scope.peer.actor.clone(),
@@ -162,13 +202,23 @@ impl PreparedCollaboratorImport {
         let cache_update = staged
             .export(loro::ExportMode::updates(&known))
             .map_err(|_| Error::bare(Code::CrdtRejected))?;
-        Ok(StagedCollaboratorImport {
+        Ok(CollaboratorStaging::Staged(StagedCollaboratorImport {
             scope,
             source_version: self.source_version,
             cache_version: self.cache_version,
             cache_update,
-        })
+        }))
     }
+}
+
+/// What staging a collaborator's edit came to, short of an error.
+pub enum CollaboratorStaging {
+    /// Ready to commit.
+    Staged(StagedCollaboratorImport),
+    /// Within every bound, but its frames declare `ops` operations to
+    /// import, more than the budget the caller gave: it waits, and is neither
+    /// refused nor malformed. Nothing was imported.
+    OverBudget { ops: u64 },
 }
 
 impl<C: Catalog, B: Backend> Store<C, B> {
@@ -448,10 +498,32 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         outcome?;
         Ok(CommittedCollaboratorImport {
+            updates: staged.scope.check.batch.updates.clone(),
             scope: staged.scope,
             source_version: staged.source_version,
             sequence: sequence.ok_or_else(|| Error::bare(Code::Internal))?,
         })
+    }
+
+    /// The content resources of a shared workspace this Store holds: what a
+    /// live session offers `ResourceHave` for. Kind 1 only; a managed
+    /// Manifest is not content.
+    pub fn collaborator_content_resources(
+        &mut self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<DocumentId>> {
+        self.workspace(workspace)?;
+        Ok(self.open[&workspace]
+            .repo
+            .resource_descriptors()?
+            .into_iter()
+            .filter(|descriptor| {
+                descriptor.workspace == workspace
+                    && descriptor.kind == crate::collaboration::ResourceKind::Content
+                    && descriptor.format == 1
+            })
+            .map(|descriptor| descriptor.resource)
+            .collect())
     }
 
     /// A Viewer may acknowledge accepted ingress; it still cannot publish
