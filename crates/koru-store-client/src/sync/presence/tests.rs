@@ -552,3 +552,29 @@ fn presence_upgrade_deadline_and_cancel_bound_stalled_or_slow_peer() {
         server.join().unwrap();
     }
 }
+
+/// REVIEW (adversarial, round 2): the Store's answer to a Join is itself a
+/// presence frame written under the room's read check (`join_local` queues
+/// the `JoinResponseOk` as a subscribed frame). When that check refuses (the
+/// member was removed between the Join's turn and the write, or the
+/// governance moved twice so the renewal went stale), the Store sends a
+/// `RoomError` in place of the reply and nothing else for the room. This is
+/// the first and only subscription of the room on this connection, so the
+/// error can be no older subscription's; yet it is ignored, the Join stays
+/// pending, and the worker waits out `JOIN_TIMEOUT` (15 s) and then ends the
+/// whole presence connection, every other room with it.
+#[test]
+fn review_a_first_join_answered_only_by_a_room_error_is_reported() {
+    let mut state = State::new(id(3)).unwrap();
+    state.join(workspace(), document()).unwrap();
+    let refused = ProtocolMessage::RoomError {
+        crdt: CrdtType::LoroEphemeralStore,
+        room_id: room_name(document()),
+        code: RoomErrorCode::RejoinSuggested,
+        message: String::new(),
+    };
+    assert!(
+        state.receive(refused).unwrap().is_some(),
+        "the only answer to a first Join was swallowed; the room stays pending"
+    );
+}
