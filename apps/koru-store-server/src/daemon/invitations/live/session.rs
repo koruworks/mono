@@ -2853,6 +2853,17 @@ pub(in crate::daemon) const NOT_SENDING: &str =
     "this device stopped sending this document: the peer refused it, even as a whole document";
 pub(in crate::daemon) const NOT_RECEIVING: &str =
     "this device refused an edit to this document: a change past its bounds";
+/// Why the workspace's document list (its shared Manifest) is not syncing
+/// with a peer, recorded under the Manifest's own id (the id
+/// `Store::collaborator_manifest_resource` answers) in the same record
+/// `Shared::not_syncing` reads per peer and document. A refused Manifest
+/// change is carried again by every later change from that side (changes are
+/// causal), so until the session changes nothing more of the list crosses in
+/// that direction: what the delivery-state screen shows as "the document list
+/// is not syncing". Cleared when a Manifest change is next accepted or held.
+pub(in crate::daemon) const LIST_NOT_SENDING: &str =
+    "this device stopped sending changes to the document list: the peer refused one";
+pub(in crate::daemon) const LIST_NOT_RECEIVING: &str = "this device refused a change to the document list: later changes from this peer carry it and are refused too";
 
 /// Headers that replace an incomplete assembly, with no completed transfer
 /// between them, before the session ends as misbehaving. An honest sender
@@ -4152,7 +4163,7 @@ async fn hold(
                                         if Some(document) == manifest_id =>
                                     {
                                         stuck.insert(document);
-                                        shared.content_status(&key, document, Some(NOT_SENDING));
+                                        shared.content_status(&key, document, Some(LIST_NOT_SENDING));
                                     }
                                     // Refused: once more as a whole snapshot
                                     // (the peer's whole-document bounds may
@@ -4375,6 +4386,14 @@ async fn hold(
                         if reason != UnavailableReason::GovernancePending {
                             back_off(false);
                         }
+                        // A Manifest change this device refused (for a reason
+                        // of its own, or the peer's): every later one from the
+                        // peer carries it. Recorded, so it is not silent.
+                        if Some(document) == manifest_id
+                            && reason == UnavailableReason::PayloadRefused
+                        {
+                            shared.content_status(&key, document, Some(LIST_NOT_RECEIVING));
+                        }
                         outbox.push_back(unavailable(reason, transfer));
                     }
                     content::Verdict::RefusedForRole => {
@@ -4399,7 +4418,15 @@ async fn hold(
                     content::Verdict::RefusedBound => {
                         #[cfg(test)]
                         shared.hooks.content_refused.fetch_add(1, Ordering::SeqCst);
-                        shared.content_status(&key, document, Some(NOT_RECEIVING));
+                        shared.content_status(
+                            &key,
+                            document,
+                            Some(if Some(document) == manifest_id {
+                                LIST_NOT_RECEIVING
+                            } else {
+                                NOT_RECEIVING
+                            }),
+                        );
                         back_off(false);
                         outbox.push_back(unavailable(UnavailableReason::PayloadRefused, transfer));
                     }

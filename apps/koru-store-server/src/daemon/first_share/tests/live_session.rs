@@ -9133,3 +9133,150 @@ async fn live_manifest_changes_by_hand_honest_held_misnamed_and_crafted() {
     b.stop().await;
     a.stop().await;
 }
+
+/// `bytes`, a change to `node`'s shared Manifest, applied as a local
+/// client's change through the Manifest room is, flushed, then the live
+/// sessions woken as the room does.
+fn manifest_edit_on(node: &LiveNode, workspace: WorkspaceId, bytes: Vec<u8>) {
+    let manifest = manifest_id_of(node, workspace);
+    {
+        let mut store = node.fixture.state.store.lock().unwrap();
+        let basis = store
+            .local_client()
+            .local_sharing(workspace)
+            .unwrap()
+            .and_then(|sharing| sharing.publication_basis)
+            .expect("the local member may write");
+        let publication = koru_store_core::local_pending::LocalPublicationV1 {
+            branch_id: koru_store_core::local_pending::LocalPendingBranchId::new(),
+            basis,
+        };
+        store
+            .local_client()
+            .admit_local_pending_room(&publication, None, true, true)
+            .unwrap();
+        let mut client = store.local_client_with_publication(publication);
+        client
+            .apply_update(
+                workspace,
+                manifest,
+                bytes.clone(),
+                at(),
+                koru_store_core::ports::UpdateOrigin::Store,
+            )
+            .unwrap();
+        client.flush(workspace, manifest, at()).unwrap();
+    }
+    node.fixture.state.broadcast_manifest(workspace, bytes);
+}
+
+/// Review fix 2a: a list change one side refuses for a reason true only on
+/// that device (here, an id another workspace there holds) is recorded on
+/// both sides as the document list not syncing, under the Manifest's own
+/// id, where the delivery-state work reads it; and, as recorded and owed,
+/// the member's later list changes, which carry it, do not cross.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_list_change_refused_for_this_devices_own_reasons_is_recorded_on_both_sides() {
+    use crate::daemon::invitations::live::session::{LIST_NOT_RECEIVING, LIST_NOT_SENDING};
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let manifest = manifest_id_of(&a, workspace);
+    // An id the Owner's device holds in another workspace of its own.
+    let foreign = {
+        let mut store = a.fixture.state.store.lock().unwrap();
+        let private = store
+            .create_workspace(a.profile(), "Private", at())
+            .unwrap()
+            .id;
+        store
+            .local_client()
+            .create_document(
+                private,
+                "Elsewhere",
+                koru_core::explore::KIND_DOCUMENT,
+                None,
+                None,
+                at(),
+            )
+            .unwrap()
+            .0
+    };
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The member's device holds nothing under that id: it accepts the entry.
+    // The member's own replica of its Manifest; the sharing identity is the
+    // same on every member's device (the Owner's receipt states it).
+    let mut replica = {
+        let snapshot = b
+            .fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(workspace, manifest)
+            .unwrap();
+        let mut replica = Manifest::from_snapshot(&snapshot).unwrap();
+        replica.set_peer_id(6_606).unwrap();
+        let receipt = a.fixture.receipt();
+        replica
+            .accept_sharing(receipt.genesis.body.governance, receipt.genesis_id)
+            .unwrap();
+        replica
+    };
+    let before = replica.version();
+    replica
+        .add_document(
+            foreign,
+            "Named twice",
+            koru_core::explore::KIND_DOCUMENT,
+            None,
+        )
+        .unwrap();
+    manifest_edit_on(
+        &b,
+        workspace,
+        replica.export_updates_since(&before).unwrap(),
+    );
+    assert!(
+        listed_on(&b, workspace)
+            .iter()
+            .any(|entry| entry.id == foreign)
+    );
+    let (to_a, to_b) = ((workspace, a.profile()), (workspace, b.profile()));
+    eventually_within(
+        Duration::from_secs(20),
+        || {
+            a.host.live().not_syncing(&to_b, manifest) == Some(LIST_NOT_RECEIVING)
+                && b.host.live().not_syncing(&to_a, manifest) == Some(LIST_NOT_SENDING)
+        },
+        "the refused list change was not recorded on both sides",
+    )
+    .await;
+    // Recorded and owed: the member's next list change carries the refused
+    // one, and does not cross either. Content still does.
+    rename_on(&b, workspace, document, "Renamed by the member");
+    let typed = type_on(&b, workspace, document, "still crossing");
+    eventually_within(
+        Duration::from_secs(15),
+        || document_of(&a, workspace, document).0.includes_vv(&typed),
+        "content stopped crossing too",
+    )
+    .await;
+    assert!(
+        listed_on(&a, workspace)
+            .iter()
+            .all(|entry| entry.title != "Renamed by the member" && entry.id != foreign)
+    );
+    assert_eq!(a.held().len(), 1, "a refusal ended the session");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    b.stop().await;
+    a.stop().await;
+}

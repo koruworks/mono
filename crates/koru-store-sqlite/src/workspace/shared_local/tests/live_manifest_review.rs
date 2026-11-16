@@ -186,12 +186,16 @@ fn review_a_note_link_to_an_existing_page_is_refused_and_the_workspace_stays_joi
     capture(&f).expect("the workspace stays joinable");
 }
 
-/// Finding: a change this device refuses for a reason of its own (here, an
-/// id another workspace on this device holds, which another member's device
-/// accepts) is answered as a refusal, not as malformed, so the session goes
-/// on. Every later change from any sender whose Manifest holds that change is
-/// carried with it and refused too: this device never receives another
-/// create, rename or trash in this workspace.
+/// Finding, made visible and recorded as owed: a change this device refuses
+/// for a reason of its own (here, an id another workspace on this device
+/// holds, which another member's device accepts) is answered as a refusal,
+/// not as malformed, so the session goes on. Every later change from any
+/// sender whose Manifest holds that change is carried with it and refused
+/// too: this device receives no further create, rename or trash in this
+/// workspace from that side. The session records it on both sides as the
+/// document list not syncing
+/// (`live_a_list_change_refused_for_this_devices_own_reasons_is_recorded_on_both_sides`);
+/// accepting such an entry as "unavailable on this device" is owed.
 #[test]
 fn review_one_change_this_device_refuses_for_its_own_reasons_stops_every_later_change() {
     let mut f = Fixture::format_three();
@@ -225,7 +229,7 @@ fn review_one_change_this_device_refuses_for_its_own_reasons_stops_every_later_c
     let second = receive(&mut f, &peer, &replica, &held).err();
     assert!(
         second.is_some(),
-        "REVIEW: expected the honest rename to be refused with the earlier change"
+        "the owed limit: a later change carries the refused one and is refused with it"
     );
     assert!(
         listed(&mut f)
