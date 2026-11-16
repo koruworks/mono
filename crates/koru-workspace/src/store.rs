@@ -1346,13 +1346,20 @@ impl StoreSession {
                 // flag and the document whose version the rejoin has to name.
                 Inbound::Ready => {
                     self.rejoin = true;
-                    // For a held reader the new socket is also a question:
-                    // the membership may have ended while it was down, and
-                    // no notice can say so (the old subscription went with
-                    // the socket). It rejoins only once the Store answers.
-                    // This covers held readers only: a writer's reconnect
-                    // still rejoins on its next publish without asking.
-                    if self.read_only
+                    // In a shared workspace the new socket is also a
+                    // question: the membership may have ended while it was
+                    // down, and no notice can say so (the old subscription
+                    // went with the socket). A held reader rejoins, and a
+                    // writer's next publish rejoins and sends, only once the
+                    // Store answers. A writer asked nothing here joined a
+                    // room that, after a removal, the Store serves as the
+                    // person's own copy with no refusal: the window stayed
+                    // editable over a room that received nothing more, and
+                    // the person learned of it only when they typed. The
+                    // cost is a writer's typing held back for one answer
+                    // after each reconnect. A private session (no branch)
+                    // is not shared and asks nothing.
+                    if (self.read_only || self.pending.is_some())
                         && self.stopped.is_none()
                         && self.refused.is_none()
                         && !self.gone

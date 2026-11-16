@@ -298,6 +298,12 @@ pub(crate) struct Standing {
     /// deferred (a writer's is let go on a failed answer) and no held room
     /// rejoins: the notice may have been a removal.
     notice: Option<u64>,
+    /// The first probe that may settle the **oldest** notice still open.
+    /// Notices that keep arriving faster than an answer move `notice` past
+    /// every probe in flight; an answer to a probe started after the oldest
+    /// one that says this member still writes lets the writer's deferred
+    /// rooms send, while the newer notice stays open and is asked about.
+    oldest_notice: Option<u64>,
     adopting_manifest: bool,
     /// A view asked whether it may edit and was told no: ask the Store again
     /// at the next spacing, as a refused write would.
@@ -330,6 +336,7 @@ impl Standing {
             next_probe: None,
             last_probe: None,
             notice: None,
+            oldest_notice: None,
             adopting_manifest: false,
             edit_wanted: std::cell::Cell::new(false),
         }
@@ -753,6 +760,15 @@ impl Workspace {
             return OpenAs::Deferred;
         }
         if standing.writable() {
+            // A notice is waiting for its answer: the rooms already open
+            // wait deferred, and one opened now waits with them, or it would
+            // send before the Store has said this member still writes. The
+            // answer, or a failed one, lets them all go together; the
+            // question is made sure of, so the wait always has an end.
+            if standing.notice.is_some() {
+                standing.ask_for_notice();
+                return OpenAs::Deferred;
+            }
             OpenAs::Writable
         } else {
             OpenAs::Held
@@ -941,10 +957,14 @@ impl Workspace {
             });
         if let Some(answer) = answer {
             let mut asked_after_notice = false;
+            let mut asked_after_oldest = false;
             if let Some(standing) = self.standings.get_mut(&workspace) {
                 standing.probe = None;
                 asked_after_notice = standing
                     .notice
+                    .is_some_and(|first| standing.probe_number >= first);
+                asked_after_oldest = standing
+                    .oldest_notice
                     .is_some_and(|first| standing.probe_number >= first);
             }
             let statement = match answer {
@@ -968,14 +988,27 @@ impl Workspace {
             };
             let settles = stated && asked_after_notice;
             changed |= self.apply_statement(workspace, statement, settles);
+            let mut release = false;
             if let Some(standing) = self.standings.get_mut(&workspace) {
                 if settles || standing.known == Known::Private {
                     standing.notice = None;
+                    standing.oldest_notice = None;
                 } else if stated && standing.notice.is_some() {
-                    // Asked before the notice: it cannot say what the
-                    // notice was. Ask again.
+                    // Asked before the newest notice: it cannot say what
+                    // that notice was. Ask again. But asked after an older
+                    // one, and still letting this member write, it settles
+                    // that one: a writer's typing goes out now rather than
+                    // waiting for notices to stop coming. The newer notice
+                    // stays open, and its own answer decides from there.
+                    release = asked_after_oldest && standing.writable();
+                    if release {
+                        standing.oldest_notice = standing.notice;
+                    }
                     standing.ask_for_notice();
                 }
+            }
+            if release {
+                self.undefer(workspace);
             }
         }
         // A view told it may not edit asks the Store again, spaced.
@@ -1077,6 +1110,7 @@ impl Workspace {
                     // Settled only by a probe started after this point; one
                     // in flight was asked before, and its answer asks again.
                     standing.notice = Some(standing.started + 1);
+                    standing.oldest_notice.get_or_insert(standing.started + 1);
                     standing.ask_for_notice();
                     defer.insert(workspace);
                 }

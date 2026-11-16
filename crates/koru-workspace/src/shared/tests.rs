@@ -2175,15 +2175,59 @@ fn a_promoted_viewer_joins_with_its_new_branch_once_it_is_registered() {
 }
 
 /// An Editor
-/// removed while the socket was down. The new socket is a question only for a
-/// held reader, so the writer's next publish rejoins at once, with its
-/// branch's authority, before anything asks the Store. The Store answers such
-/// a join (`no_longer_a_member` on the authority) by serving the person's own
-/// copy: no refusal, so the window stays writable over a room that stopped
-/// receiving, until the person types and is refused.
+/// removed while the socket was down. The Store answers a writer's join
+/// (`no_longer_a_member` on the authority) by serving the person's own copy,
+/// with no refusal, so a writer that rejoined at once stayed writable over a
+/// room that stopped receiving, until the person typed and was refused. The
+/// new socket is a question for a writer too: nothing joins before the Store
+/// is asked, and what the person types meanwhile waits for the answer. When
+/// the answer is that this member still writes, the room joins once with its
+/// branch's authority and the typing goes out.
 #[test]
-#[ignore = "owed: a writer's reconnect is not yet a question to the Store (reconnect package)"]
 fn a_writer_reconnected_does_not_join_before_the_store_is_asked() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let editor = with_basis(standing(governance, genesis, true), workspace);
+    let mut tab = open_under(workspace, &editor);
+    tab.settle_writer();
+    tab.settle();
+    let joins = tab.joins();
+    let authorised = tab.authorised_joins();
+    tab.link.drops_and_returns();
+    tab.turns(2);
+    assert!(
+        tab.joins() == joins && tab.asked(),
+        "a writer's room joined the new socket before anything asked the Store: \
+         joins {} -> {}, asked: {}",
+        joins,
+        tab.joins(),
+        tab.asked()
+    );
+    tab.type_line("typed after the reconnect").unwrap();
+    tab.turns(2);
+    assert_eq!(tab.joins(), joins, "joined before the answer");
+    assert!(
+        !tab.sent_reaches("typed after the reconnect"),
+        "sent before the Store said this member still writes"
+    );
+    tab.answer_the_question(stated(editor));
+    tab.turns(2);
+    assert_eq!(tab.joins(), joins + 1, "the writer did not rejoin once");
+    assert_eq!(tab.authorised_joins(), authorised + 1);
+    assert!(tab.last_join_names_the_replica());
+    assert!(
+        tab.sent_reaches("typed after the reconnect"),
+        "the typing held for the answer was not sent"
+    );
+}
+
+/// **A writer removed while the socket was down is told on the reconnect,
+/// not when they next type.** The answer to the reconnect's question is the
+/// removal: the window turns to the access-loss state, read-only, and the
+/// room never joins; what was typed before the answer stays on the device,
+/// unsent.
+#[test]
+fn a_writer_removed_while_disconnected_is_told_on_the_reconnect() {
     let workspace = WorkspaceId::new();
     let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
     let mut tab = open_under(
@@ -2195,13 +2239,130 @@ fn a_writer_reconnected_does_not_join_before_the_store_is_asked() {
     let joins = tab.joins();
     tab.link.drops_and_returns();
     tab.turns(2);
+    tab.type_line("typed before the answer").unwrap();
+    tab.turns(1);
+    tab.answer_the_question(removed());
     assert!(
-        tab.joins() == joins || tab.asked(),
-        "a writer's room joined the new socket before anything asked the Store: \
-         joins {} -> {}, asked: {}",
-        joins,
-        tab.joins(),
-        tab.asked()
+        matches!(
+            tab.window.shared().unwrap().state,
+            SharedState::Refused { ended: true, .. }
+        ),
+        "the removal was not taken in: {:?}",
+        tab.window.shared().unwrap().state
+    );
+    assert!(!tab.window.may_edit_quietly(tab.id));
+    assert!(tab.window.ws.is_read_only());
+    tab.turns(3);
+    assert_eq!(tab.joins(), joins, "a removed writer's room joined");
+    assert!(!tab.sent_reaches("typed before the answer"));
+    assert!(tab.shows("typed before the answer"), "the typing was lost");
+}
+
+/// **A tab opened while a notice waits for its answer waits with the
+/// others.** It used to open writable and send at once, before the Store had
+/// said the notice was not a removal or a demotion. It opens deferred: what
+/// is typed in it waits, and the answer lets it go with the rest.
+#[test]
+fn a_tab_opened_while_a_notice_is_open_waits_for_the_answer() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let editor = with_basis(standing(governance, genesis, true), workspace);
+    let mut tab = open_under(workspace, &editor);
+    tab.settle_writer();
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.turns(1);
+    assert!(tab.window.standings[&workspace].notice.is_some());
+    // A second document, opened now as `open_document_in` opens one.
+    let home = koru_core::WorkspaceId::from_uuid(workspace.as_uuid());
+    let document = DocumentId::new();
+    let id = explore::koru_document(document);
+    let (mut session, link) = store::StoreSession::for_system_test(workspace, document);
+    let client = session.client().clone();
+    let opened = tab.window.open_as(workspace, &client);
+    assert!(
+        matches!(opened, OpenAs::Deferred),
+        "a tab opened while a notice is open was not deferred"
+    );
+    session.set_deferred(true);
+    tab.window.configure_opened_session(&mut session);
+    let branch = session.pending_registration().unwrap().branch_id;
+    session.inject_pending_handshake_reply(LocalPendingProbeReply {
+        sharing: None,
+        branches: vec![koru_store_core::local_pending::LocalPendingBranchState {
+            branch_id: branch,
+            status: koru_store_core::local_pending::LocalPendingStatus::Pending,
+        }],
+        refusal: None,
+    });
+    let first = std::mem::replace(
+        &mut tab.window.ws,
+        WorkspaceDoc::create(home, "second page").unwrap(),
+    );
+    tab.window.others.insert(tab.id, first);
+    tab.window.active = Some(id);
+    tab.window.doc_sessions.insert(id, session);
+    tab.window
+        .ws
+        .insert(
+            koru_core::schema::Parent::Root,
+            koru_core::Node::paragraph("typed in the new tab").unwrap(),
+        )
+        .unwrap();
+    let reaches = |link: &store::link::fake::FakeLink| {
+        let mut received = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "received").unwrap();
+        received.import_frames(&link.sent()).unwrap();
+        received.walk().unwrap().into_iter().any(|(id, _)| {
+            received.read(id).unwrap().content.as_text() == Some("typed in the new tab")
+        })
+    };
+    tab.turns(3);
+    assert!(
+        !reaches(&link),
+        "the new tab sent before the Store answered the notice"
+    );
+    tab.answer_the_question(stated(editor));
+    tab.turns(2);
+    assert!(reaches(&link), "the answer did not let the new tab send");
+}
+
+/// **Notices faster than a round trip do not keep a writer's typing
+/// unsent.** Each notice used to move the question past the one in flight,
+/// so an answer never settled anything while notices kept coming. An answer
+/// asked after the oldest open notice, saying this member still writes,
+/// lets the typing go; the newer notice stays open and is asked about.
+#[test]
+fn notices_faster_than_an_answer_do_not_keep_a_writers_typing_unsent() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let editor = with_basis(standing(governance, genesis, true), workspace);
+    let mut tab = open_under(workspace, &editor);
+    tab.settle_writer();
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.type_line("typed while notices keep coming").unwrap();
+    for round in 0..4 {
+        if tab.window.standings[&workspace].probe.is_none() {
+            tab.window.standings.get_mut(&workspace).unwrap().next_probe = Some(Instant::now());
+            tab.turns(1);
+        }
+        assert!(
+            tab.window.standings[&workspace].probe.is_some(),
+            "round {round}: nothing asked the Store"
+        );
+        // The next notice arrives before this question's answer.
+        tab.told_to_rejoin();
+        tab.turns(1);
+        tab.answer_started(stated(editor.clone()));
+        tab.turns(1);
+    }
+    assert!(
+        tab.sent_reaches("typed while notices keep coming"),
+        "notices faster than an answer kept the typing unsent"
+    );
+    assert!(
+        tab.window.standings[&workspace].notice.is_some(),
+        "the newest notice was dropped instead of asked about"
     );
 }
 
