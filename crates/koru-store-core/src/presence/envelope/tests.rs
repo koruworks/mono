@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::presence::PresenceV1;
 
 fn id(byte: u8) -> PresenceId {
     PresenceId::from_bytes([byte; 16])
@@ -115,7 +116,7 @@ fn frozen_live_admission_and_all_operation_roundtrips() {
         OwnChange::Update {
             sequence: 1,
             privacy: 0,
-            state: PresenceV1::OnlineOnly,
+            state: PresenceV1::OnlineOnly.into(),
         },
         OwnChange::Clear {
             sequence: 2,
@@ -154,7 +155,7 @@ fn frozen_live_admission_and_all_operation_roundtrips() {
             subscription: id(2),
             sequence: 1,
             privacy: 0,
-            state: PresenceV1::SelectionUnavailable,
+            state: PresenceV1::SelectionUnavailable.into(),
         },
         ServerObservation::Clear {
             owner: id(1),
@@ -168,6 +169,38 @@ fn frozen_live_admission_and_all_operation_roundtrips() {
             value
         );
     }
+}
+
+/// Kind 12 carries a view payload in the same frame: only the payload's own
+/// first byte says version 2; the frame's prefix and fields do not move.
+#[test]
+fn a_view_payload_rides_the_unchanged_live_frame() {
+    use crate::presence::{FollowTarget, View};
+    let state = Presence {
+        selection: PresenceV1::OnlineOnly,
+        view: View::Elsewhere { document: id(9) },
+        pointer: None,
+        following: Some(FollowTarget {
+            profile: id(7),
+            window: id(8),
+        }),
+    };
+    let live = LiveObservation {
+        document: metadata().document,
+        window: id(5),
+        subscription: id(2),
+        operation: LiveOperation::Change(OwnChange::Update {
+            sequence: 1,
+            privacy: 0,
+            state: state.clone(),
+        }),
+    };
+    let bytes = live.encode().unwrap();
+    assert_eq!(&bytes[..4], &LIVE_PREFIX);
+    // prefix 4, three ids 48, op 1, counters 16, length 2: the payload at 71.
+    assert_eq!(bytes[71], crate::presence::VIEW_VERSION);
+    assert_eq!(bytes.len(), 71 + state.encode().unwrap().len());
+    assert_eq!(LiveObservation::decode(&bytes).unwrap(), live);
 }
 
 #[test]
@@ -248,7 +281,7 @@ fn malformed_scope_generation_lengths_ops_and_trailing_data_are_refused() {
         change: OwnChange::Update {
             sequence: 1,
             privacy: 0,
-            state: PresenceV1::OnlineOnly,
+            state: PresenceV1::OnlineOnly.into(),
         },
     };
     let bytes = request.encode().unwrap();

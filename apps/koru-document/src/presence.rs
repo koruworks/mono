@@ -13,7 +13,8 @@ use koru_workspace::{
     Workspace,
     presence::{
         DocumentSnapshot, LocalSelection, MAX_BLOCKS, MAX_SESSIONS_PER_DOCUMENT, OwnerWitness,
-        PeerKey, PeerView, PresenceScope, PresenceV1, SourceMeta, ViewDisposition, WindowPresence,
+        PeerKey, PeerView, Presence, PresenceScope, PresenceV1, SourceMeta, View, ViewAnchor,
+        ViewDisposition, WindowPresence,
     },
 };
 use std::{collections::HashMap, sync::Arc};
@@ -153,6 +154,14 @@ impl PresenceView {
                     old.is_none_or(|old| !std::ptr::eq(old.source.metadata(), peer.metadata()));
                 let state_changed =
                     old.is_none_or(|old| !std::ptr::eq(old.source.state(), peer.state()));
+                // A scroll or a pointer move replaces the state without moving
+                // the selection: nothing is decoded again for it.
+                let selection_changed = state_changed
+                    && old.is_none_or(|old| old.source.state().selection != peer.state().selection);
+                if state_changed {
+                    self.layer
+                        .set_pointer(peer.key().bytes(), pointer_of(peer.state()));
+                }
                 let retry = version_changed && old.is_some_and(|old| old.retry_text);
                 if appearance_changed {
                     let member = peer.metadata().member.as_ref();
@@ -173,9 +182,9 @@ impl PresenceView {
                     }
                 }
                 let mut retry_text = old.is_some_and(|old| old.retry_text);
-                if state_changed || retry {
+                if selection_changed || retry {
                     self.decoded += 1;
-                    let selection = match peer.state() {
+                    let selection = match &peer.state().selection {
                         PresenceV1::Text { anchor, focus } => (|| {
                             Some(RemoteSelection::Text(StableTextRange {
                                 anchor: doc
@@ -198,8 +207,8 @@ impl PresenceView {
                         }),
                         PresenceV1::OnlineOnly | PresenceV1::SelectionUnavailable => None,
                     };
-                    retry_text =
-                        selection.is_none() && matches!(peer.state(), PresenceV1::Text { .. });
+                    retry_text = selection.is_none()
+                        && matches!(peer.state().selection, PresenceV1::Text { .. });
                     self.layer.set_selection(peer.key().bytes(), selection);
                 }
                 self.cached.insert(
@@ -219,6 +228,25 @@ impl PresenceView {
         );
         self.layer.draw(scene, root, doc, body, view, unnamed);
     }
+}
+
+/// A peer's mouse pointer as the editor places it: only over the document
+/// it says it looks at.
+fn pointer_of(state: &Presence) -> Option<(NodeId, f32, f32)> {
+    let pointer = state
+        .pointer
+        .filter(|_| matches!(state.view, View::Here { .. }))?;
+    Some((
+        NodeId::from_uuid(pointer.node),
+        f32::from(pointer.x),
+        f32::from(pointer.y),
+    ))
+}
+
+/// Where a document view looks, for the window controller to publish.
+pub fn view_anchor(body: &Body, view: &ViewState) -> Option<ViewAnchor> {
+    let (node, offset) = koru_editor::presence::viewport_anchor(body, view.scroll)?;
+    Some(ViewAnchor { node, offset })
 }
 
 /// The editor's selection, converted to what the window controller captures.
@@ -271,6 +299,7 @@ impl BuiltInDocument {
                 disposition,
                 local_selection(&self.editor.body),
                 version,
+                view_anchor(&self.editor.body, &self.editor.view),
             );
         } else {
             owner.clear_location();
@@ -281,6 +310,26 @@ impl BuiltInDocument {
         // presence is not up.
         self.presence.header = context.is_some();
         self.presence.apply(context);
+    }
+    /// The member whose avatar is under `(x, y)` in this document's strip on
+    /// the last frame (the space the strip was drawn in), with the presence
+    /// room it was drawn for. What a click on an avatar follows (W16).
+    pub fn presence_avatar_at(&self, x: f32, y: f32) -> Option<(PresenceScope, u128)> {
+        let context = self
+            .presence
+            .context
+            .as_ref()
+            .filter(|context| context.witness.is_current())?;
+        Some((context.scope, self.presence.avatars.person_at(x, y)?))
+    }
+    /// The presence room this document is shown in, while its window holds
+    /// a positive join for it.
+    pub fn presence_scope(&self) -> Option<PresenceScope> {
+        self.presence
+            .context
+            .as_ref()
+            .filter(|context| context.witness.is_current())
+            .map(|context| context.scope)
     }
     /// Whether a received presence context is held. Read-only.
     pub fn has_presence_context(&self) -> bool {

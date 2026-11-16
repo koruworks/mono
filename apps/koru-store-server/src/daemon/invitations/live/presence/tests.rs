@@ -36,6 +36,75 @@ fn the_capability_statement_is_a_have_an_older_build_ignores() {
     assert_eq!(document.as_uuid().get_version_num(), 0);
 }
 
+/// The view statement (W16): the same Have for `00..00 0C 02`, which a
+/// build without following reads as a Have of a document it does not hold.
+#[test]
+fn the_view_statement_is_a_have_an_older_build_ignores() {
+    let bytes = view_capability();
+    let mut golden = vec![0x01, 0x12, 0x01, 0x08];
+    golden.extend_from_slice(&[0; 14]);
+    golden.extend_from_slice(&[0x0c, 0x02, 0x02, 0x00, 0x00]);
+    assert_eq!(bytes, golden);
+    let Ok(Frame::ResourceHave { document, version }) = Frame::decode(&bytes) else {
+        panic!("an older build does not read it as a Have");
+    };
+    assert!(version.is_none());
+    assert_eq!(document.as_uuid().get_version_num(), 0);
+    assert_ne!(bytes, capability());
+}
+
+/// A session states the view first and presence second, and only a peer
+/// that states the view is sent it whole.
+/// A session as `Session::start` makes it, without an app state.
+fn bare_session() -> Session {
+    let now = Instant::now();
+    Session {
+        remote: RemotePresence::new(
+            koru_store_api::presence::Hub::new(),
+            WorkspaceId::from_uuid(PresenceId::from_u128(4)),
+            Actor {
+                profile: koru_store_core::ProfileId::from_uuid(PresenceId::from_u128(1)),
+                device: [2; 32],
+                binding: koru_store_core::collaboration::BindingEvidenceId([3; 32]),
+            },
+            Generation::Initial,
+            [5; 32],
+            None,
+        ),
+        queue: LiveQueue::default(),
+        announce: statements(),
+        peer_understands: false,
+        next_at: now,
+        expire_at: now + EXPIRY_CHECK,
+    }
+}
+
+#[tokio::test]
+async fn the_view_statement_goes_first_and_only_it_extends_the_queue() {
+    let mut session = bare_session();
+    assert_eq!(session.due(), Some(view_capability()));
+    tokio::time::sleep(SEND_SPACING * 2).await;
+    assert_eq!(session.due(), Some(capability()));
+    assert!(!session.waiting());
+
+    assert_eq!(
+        session.incoming(&capability(), None, || true, |_| true),
+        Some(true)
+    );
+    assert!(!session.queue.is_extended(), "the presence statement alone");
+    assert_eq!(
+        session.incoming(&view_capability(), None, || true, |_| true),
+        Some(true)
+    );
+    assert!(session.queue.is_extended());
+    let mut fresh = bare_session();
+    assert_eq!(
+        fresh.incoming(&view_capability(), None, || true, |_| true),
+        Some(true)
+    );
+    assert!(fresh.queue.is_extended());
+}
+
 /// Kind 12, exactly: what a build that predates presence refuses (and so
 /// why nothing of it goes to a peer that has not said it understands).
 #[test]

@@ -21,6 +21,11 @@ struct Peer {
     geometry: Geometry,
     caret: NamedCaret,
     dirty: bool,
+    /// The peer's mouse pointer: a row's node, and a point past that row's
+    /// text start and below its top. Placed at paint time from the rows'
+    /// positions, so it never asks for layout.
+    pointer: Option<(NodeId, f32, f32)>,
+    pointer_label: NamedCaret,
 }
 
 /// What the cached geometry was projected against: the rows' positions (see
@@ -78,6 +83,8 @@ impl Layer {
                 geometry: Geometry::default(),
                 caret: NamedCaret::default(),
                 dirty: true,
+                pointer: None,
+                pointer_label: NamedCaret::default(),
             });
             self.peers.sort_unstable_by_key(|peer| peer.value.key);
         }
@@ -93,6 +100,13 @@ impl Layer {
         if let Some(peer) = self.peers.iter_mut().find(|peer| peer.value.key == key) {
             peer.value.selection = selection;
             peer.dirty = true;
+        }
+    }
+    /// A peer's mouse pointer, or `None` to take it away. Painting places it
+    /// from rows already laid out; it neither reflows nor reprojects carets.
+    pub fn set_pointer(&mut self, key: [u8; 32], pointer: Option<(NodeId, f32, f32)>) {
+        if let Some(peer) = self.peers.iter_mut().find(|peer| peer.value.key == key) {
+            peer.pointer = pointer;
         }
     }
     /// The projected geometry a peer painted with on the last frame, if any.
@@ -175,7 +189,42 @@ impl Layer {
                 },
                 viewport,
             );
+            if let Some(at) = peer
+                .pointer
+                .and_then(|pointer| pointer_point(body, view.scroll, pointer))
+                .filter(|(x, y)| viewport.contains(*x, *y))
+            {
+                draw_pointer(canvas, root, at, color, palette.bg);
+                peer.pointer_label.draw(
+                    canvas,
+                    root,
+                    &mut view.engine,
+                    &Geometry {
+                        label_anchor: Some(Rect::new(
+                            at.0 + POINTER_W,
+                            at.1 + POINTER_H * 2.0,
+                            1.0,
+                            1.0,
+                        )),
+                        ..Geometry::default()
+                    },
+                    &Appearance {
+                        public_name: name,
+                        caret: color,
+                        selection: color,
+                    },
+                    viewport,
+                );
+            }
         }
+    }
+
+    /// How many peers carry a pointer (tests).
+    pub fn pointers(&self) -> usize {
+        self.peers
+            .iter()
+            .filter(|peer| peer.pointer.is_some())
+            .count()
     }
 
     fn refresh(
@@ -216,4 +265,41 @@ impl Layer {
         self.version = body.synced_version.clone();
         self.changed = false;
     }
+}
+
+/// The pointer's arrow, in logical pixels.
+const POINTER_W: f32 = 10.0;
+const POINTER_H: f32 = 15.0;
+
+/// Where a peer's pointer is in the content column's space, from the rows'
+/// current positions; `None` while its row is not laid out here.
+fn pointer_point(body: &Body, scroll: f32, (node, x, y): (NodeId, f32, f32)) -> Option<(f32, f32)> {
+    let row = body.rows.get(*body.presence_rows.get(&node)?)?;
+    if row.id != node || row.dirty {
+        return None;
+    }
+    Some((row.text_x() + x, row.y + y - scroll))
+}
+
+/// A plain arrow with its tip at `at`, in the member's color, outlined in the
+/// page color so it reads over text and selection alike.
+fn draw_pointer(
+    canvas: &mut vello::Scene,
+    root: vello::kurbo::Affine,
+    (x, y): (f32, f32),
+    color: peniko::Color,
+    outline: peniko::Color,
+) {
+    use vello::kurbo::{BezPath, Stroke};
+    use vello::peniko::Fill;
+    let (x, y) = (f64::from(x), f64::from(y));
+    let (w, h) = (f64::from(POINTER_W), f64::from(POINTER_H));
+    let mut path = BezPath::new();
+    path.move_to((x, y));
+    path.line_to((x, y + h));
+    path.line_to((x + w * 0.35, y + h * 0.72));
+    path.line_to((x + w, y + h * 0.68));
+    path.close_path();
+    canvas.fill(Fill::NonZero, root, color, None, &path);
+    canvas.stroke(&Stroke::new(1.0), root, outline, None, &path);
 }

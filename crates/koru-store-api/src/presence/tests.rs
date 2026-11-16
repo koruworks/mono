@@ -3,7 +3,7 @@
 use super::*;
 use koru_store_core::ProfileId;
 use koru_store_core::collaboration::BindingEvidenceId;
-use koru_store_core::presence::TextEndpoint;
+use koru_store_core::presence::{FollowTarget, Pointer, PresenceV1, TextEndpoint};
 
 fn workspace() -> WorkspaceId {
     WorkspaceId::from_uuid(PresenceId::from_bytes([3; 16]))
@@ -31,7 +31,7 @@ fn metadata(window: u8, who: u8) -> SourceMeta {
 }
 
 /// A caret at the start of a fresh text container.
-fn caret() -> PresenceV1 {
+fn caret() -> Presence {
     let doc = loro::LoroDoc::new();
     let text = doc.get_text("t");
     text.insert(0, "héllo").unwrap();
@@ -45,6 +45,7 @@ fn caret() -> PresenceV1 {
         anchor: endpoint.clone(),
         focus: endpoint,
     }
+    .into()
 }
 
 /// A local window: its connection, its frames, its allocation.
@@ -655,7 +656,7 @@ fn the_queue_keeps_only_the_latest_motion_and_every_boundary() {
         LiveOperation::Change(OwnChange::Update {
             sequence,
             privacy: 0,
-            state: PresenceV1::OnlineOnly,
+            state: Presence::online(),
         })
     };
     assert!(queue.push([
@@ -820,10 +821,11 @@ async fn a_unicode_position_survives_the_trip_and_a_concurrent_edit() {
         .encode();
     let node = PresenceId::from_bytes([9; 16]);
     let endpoint = TextEndpoint::new(node, &cursor).unwrap();
-    let state = PresenceV1::Text {
+    let state: Presence = PresenceV1::Text {
         anchor: endpoint.clone(),
         focus: endpoint,
-    };
+    }
+    .into();
     // Sender's Store, its publisher, the wire, the receiver's Store.
     let sending = Arc::new(Hub::default());
     let mut publisher = LivePublisher::new(sending.clone(), workspace());
@@ -855,7 +857,11 @@ async fn a_unicode_position_survives_the_trip_and_a_concurrent_edit() {
     }
     let saw = observed(&mut window);
     let Some(ServerObservation::Update {
-        state: PresenceV1::Text { focus, .. },
+        state:
+            Presence {
+                selection: PresenceV1::Text { focus, .. },
+                ..
+            },
         ..
     }) = saw.last()
     else {
@@ -879,4 +885,99 @@ async fn a_unicode_position_survives_the_trip_and_a_concurrent_edit() {
     let body = receiver_doc.get_text("body").to_string();
     let before: String = body.chars().take(resolved).collect();
     assert!(before.ends_with("👋"), "{before}");
+}
+
+/// A view state: looking here, a pointer, following someone.
+fn looking() -> Presence {
+    Presence {
+        view: View::Here {
+            top: PresenceId::from_bytes([9; 16]),
+            offset: 4,
+        },
+        pointer: Some(Pointer {
+            node: PresenceId::from_bytes([9; 16]),
+            x: 1,
+            y: 2,
+        }),
+        following: Some(FollowTarget {
+            profile: PresenceId::from_bytes([1; 16]),
+            window: PresenceId::from_bytes([11; 16]),
+        }),
+        ..caret()
+    }
+}
+
+/// W16: until the peer states it reads the view payload, an Update leaves
+/// as the first rung alone, the bytes the build before following decodes:
+/// its caret keeps moving there. Once it has, the whole state goes.
+#[test]
+fn a_peer_that_has_not_stated_the_view_is_sent_the_first_rung() {
+    // Each `caret()` is a fresh document's cursor: take one, compare to it.
+    let state = looking();
+    let frame = LiveObservation {
+        document: document(),
+        window: PresenceId::from_bytes([21; 16]),
+        subscription: PresenceId::from_u128(1),
+        operation: LiveOperation::Change(OwnChange::Update {
+            sequence: 1,
+            privacy: 0,
+            state: state.clone(),
+        }),
+    };
+    let mut queue = LiveQueue::default();
+    assert!(queue.push([frame.clone()]));
+    let bytes = queue.pop().unwrap();
+    assert_eq!(bytes[71], 1, "version 1, the first rung");
+    assert_eq!(PresenceV1::decode(&bytes[71..]).unwrap(), state.selection);
+    queue.set_extended(true);
+    assert!(queue.push([frame.clone()]));
+    let bytes = queue.pop().unwrap();
+    assert_eq!(LiveObservation::decode(&bytes).unwrap(), frame);
+}
+
+/// W16: a peer's view may name only another document this side holds in
+/// the session's workspace. One it does not hold, or the room's own, is
+/// passed to this side's windows as "away", naming nothing.
+#[test]
+fn a_peers_view_names_only_a_document_this_side_holds() {
+    let hub = Arc::new(Hub::default());
+    let mut window = open(&hub, 1, 11, 1);
+    let mut remote = peer(&hub, 7);
+    let now = Instant::now();
+    let held = PresenceId::from_bytes([30; 16]);
+    let holds = |named: DocumentId| named.as_uuid() == held || named == document();
+    remote
+        .receive(&live(1, LiveOperation::Admit), now, holds)
+        .unwrap();
+    for (sequence, named, expected) in [
+        (1, held, View::Elsewhere { document: held }),
+        (2, PresenceId::from_bytes([31; 16]), View::Away),
+        (3, document().as_uuid(), View::Away),
+    ] {
+        let state = Presence {
+            view: View::Elsewhere { document: named },
+            pointer: None,
+            ..looking()
+        };
+        remote
+            .receive(
+                &live(
+                    1,
+                    LiveOperation::Change(OwnChange::Update {
+                        sequence,
+                        privacy: 0,
+                        state,
+                    }),
+                ),
+                now,
+                holds,
+            )
+            .unwrap();
+        let saw = observed(&mut window);
+        let Some(ServerObservation::Update { state, .. }) = saw.last() else {
+            panic!("{saw:?}");
+        };
+        assert_eq!(state.view, expected, "{named}");
+        assert_eq!(state.following, looking().following);
+    }
 }

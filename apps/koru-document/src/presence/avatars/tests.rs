@@ -52,19 +52,19 @@ fn one_profile_is_one_avatar_and_this_window_comes_first() {
                 1,
                 1,
                 presence_member(scope, 2, 20, Some(("Ada Lovelace", Some("blue")))),
-                Arc::new(PresenceV1::OnlineOnly),
+                Arc::new(PresenceV1::OnlineOnly.into()),
             ),
             (
                 2,
                 2,
                 presence_member(scope, 2, 21, Some(("Ada Lovelace", Some("blue")))),
-                Arc::new(PresenceV1::OnlineOnly),
+                Arc::new(PresenceV1::OnlineOnly.into()),
             ),
             (
                 3,
                 3,
                 presence_member(scope, 1, 11, Some(("Me Myself", Some("green")))),
-                Arc::new(PresenceV1::OnlineOnly),
+                Arc::new(PresenceV1::OnlineOnly.into()),
             ),
         ],
     );
@@ -89,7 +89,7 @@ fn a_member_without_a_signed_name_is_named_unavailable() {
             1,
             1,
             presence_member(scope, 2, 20, None),
-            Arc::new(PresenceV1::OnlineOnly),
+            Arc::new(PresenceV1::OnlineOnly.into()),
         )],
     );
     let mut strip = AvatarStrip::default();
@@ -125,7 +125,7 @@ fn more_people_than_tiles_end_in_a_count_and_stay_inside_the_slot() {
                 profile,
                 profile,
                 presence_member(scope, profile, profile * 10, Some(("Someone Else", None))),
-                Arc::new(PresenceV1::OnlineOnly),
+                Arc::new(PresenceV1::OnlineOnly.into()),
             )
         })
         .collect();
@@ -174,7 +174,7 @@ fn an_unchanged_snapshot_does_not_rebuild_the_strip() {
     let ada = presence_member(scope, 2, 20, Some(("Ada Lovelace", None)));
     let snapshot = presence_snapshot(
         scope,
-        vec![(1, 1, ada.clone(), Arc::new(PresenceV1::OnlineOnly))],
+        vec![(1, 1, ada.clone(), Arc::new(PresenceV1::OnlineOnly.into()))],
     );
     let mut strip = AvatarStrip::default();
     let mut engine = TextEngine::new();
@@ -187,7 +187,7 @@ fn an_unchanged_snapshot_does_not_rebuild_the_strip() {
     // people and their summary are kept; only positions changed.
     let moved = presence_snapshot(
         scope,
-        vec![(1, 1, ada, Arc::new(PresenceV1::SelectionUnavailable))],
+        vec![(1, 1, ada, Arc::new(PresenceV1::SelectionUnavailable.into()))],
     );
     strip.update(Some(&context(&owner, scope, me.clone(), moved)));
     assert_eq!(strip.language, Some(Lang::En), "not rebuilt for motion");
@@ -199,7 +199,7 @@ fn an_unchanged_snapshot_does_not_rebuild_the_strip() {
             1,
             1,
             presence_member(scope, 2, 20, Some(("Ada King", None))),
-            Arc::new(PresenceV1::OnlineOnly),
+            Arc::new(PresenceV1::OnlineOnly.into()),
         )],
     );
     strip.update(Some(&context(&owner, scope, me, renamed)));
@@ -222,7 +222,7 @@ fn crowd(people: u128) -> (WindowPresence, Context) {
                 profile,
                 profile,
                 presence_member(scope, profile, profile * 10, Some(("Someone Else", None))),
-                Arc::new(PresenceV1::OnlineOnly),
+                Arc::new(PresenceV1::OnlineOnly.into()),
             )
         })
         .collect();

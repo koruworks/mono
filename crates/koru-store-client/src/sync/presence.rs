@@ -6,7 +6,7 @@ use super::{Connection, Discovery};
 use koru_store_core::presence::envelope::{
     JoinAuth, MAX_OBSERVATION_BYTES, OwnChange, OwnRequest, ServerObservation, SourceAllocation,
 };
-use koru_store_core::presence::{MAX_SOURCES_PER_CONNECTION, PresenceId, PresenceV1};
+use koru_store_core::presence::{MAX_SOURCES_PER_CONNECTION, Presence, PresenceId};
 use koru_store_core::{Code, DocumentId, Error, Result, WorkspaceId};
 use loro_protocol::protocol::{
     BatchId, CrdtType, JoinErrorCode, MessageType, Permission, ProtocolMessage, RoomErrorCode,
@@ -57,7 +57,7 @@ pub enum Event {
 /// Sequence is assigned only at publication, after the caller's final
 /// captured-privacy/accepted-installation check. No queued packet is relabeled.
 enum Publication {
-    Selection { privacy: u64, state: PresenceV1 },
+    Selection { privacy: u64, state: Presence },
     Clear { privacy: u64 },
     Retire { privacy: u64 },
 }
@@ -78,7 +78,20 @@ pub struct PublicationCandidate {
     publication: Publication,
 }
 impl PublicationSource {
-    pub fn selection(self, privacy: u64, state: PresenceV1) -> PublicationCandidate {
+    /// A source no Join allocated, for tests of what a window queues: it
+    /// names fresh ids, so no connection holds it and none publishes it.
+    #[cfg(feature = "test-support")]
+    pub fn fixture(workspace: WorkspaceId, document: DocumentId, window: PresenceId) -> Self {
+        Self {
+            connection: PresenceId::new_v4(),
+            workspace,
+            document,
+            window,
+            owner: PresenceId::new_v4(),
+            subscription: PresenceId::new_v4(),
+        }
+    }
+    pub fn selection(self, privacy: u64, state: Presence) -> PublicationCandidate {
         PublicationCandidate {
             source: self,
             publication: Publication::Selection { privacy, state },

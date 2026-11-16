@@ -2,7 +2,7 @@
 
 //! Closed presence framing. Decoding supplies no authority, admission, read
 //! permit or source lifetime; the carrier owns all of those checks.
-use super::{InvalidPresence, MAX_PAYLOAD_BYTES, PresenceId, PresenceV1, VERSION};
+use super::{InvalidPresence, MAX_PAYLOAD_BYTES, Presence, PresenceId, VERSION};
 use crate::collaboration::{Actor, BindingEvidenceId, FactId, Generation, MemberProfile};
 use crate::{DocumentId, ProfileId, WorkspaceId};
 
@@ -170,7 +170,7 @@ pub enum OwnChange {
     Update {
         sequence: u64,
         privacy: u64,
-        state: PresenceV1,
+        state: Presence,
     },
     Clear {
         sequence: u64,
@@ -240,7 +240,7 @@ impl OwnChange {
             (2, _) => Ok(Self::Update {
                 sequence,
                 privacy,
-                state: PresenceV1::decode(payload)?,
+                state: Presence::decode(payload)?,
             }),
             (3, 0) if privacy > 0 => Ok(Self::Clear { sequence, privacy }),
             (4, 0) => Ok(Self::Retire { sequence, privacy }),
@@ -320,7 +320,7 @@ pub enum ServerObservation {
         subscription: PresenceId,
         sequence: u64,
         privacy: u64,
-        state: PresenceV1,
+        state: Presence,
     },
     Clear {
         owner: PresenceId,
@@ -412,7 +412,7 @@ impl ServerObservation {
                 subscription,
                 sequence,
                 privacy,
-                state: PresenceV1::decode(payload)?,
+                state: Presence::decode(payload)?,
             }),
             3 if sequence > 0 && privacy > 0 && len == 0 => Ok(Self::Clear {
                 owner,

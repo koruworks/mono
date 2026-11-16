@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use koru_store_core::collaboration::{Actor, BindingEvidenceId, Generation, MemberProfile};
+use koru_store_core::presence::PresenceV1;
 use koru_store_core::{DocumentId, ProfileId, WorkspaceId};
 use std::time::Duration;
 
@@ -47,7 +48,8 @@ fn update(sequence: u64, privacy: u64) -> ServerObservation {
         state: PresenceV1::Blocks {
             nodes: vec![id(10)],
             focus: Some(id(10)),
-        },
+        }
+        .into(),
     }
 }
 
@@ -103,12 +105,9 @@ fn clear_replaces_location_and_terminal_retirement_cannot_be_revived_by_updates(
             .unwrap()
     );
     assert!(!document.apply(update(100, 0), now).unwrap());
-    assert_eq!(
-        document.snapshot().peers()[0].state(),
-        &PresenceV1::OnlineOnly
-    );
+    assert_eq!(document.snapshot().peers()[0].state(), &Presence::online());
     assert!(matches!(
-        previous.peers()[0].state(),
+        previous.peers()[0].state().selection,
         PresenceV1::Blocks { .. }
     ));
     assert!(document.apply(update(3, 1), now).unwrap());

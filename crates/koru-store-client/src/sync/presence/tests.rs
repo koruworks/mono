@@ -51,7 +51,7 @@ fn active() -> State {
 fn selection(privacy: u64) -> Publication {
     Publication::Selection {
         privacy,
-        state: PresenceV1::OnlineOnly,
+        state: Presence::online(),
     }
 }
 fn own(message: ProtocolMessage) -> OwnRequest {
@@ -100,7 +100,7 @@ fn queued_candidate_keeps_original_subscription_and_connection_incarnation() {
         Event::Joined { source, .. } => source,
         _ => panic!("joined source expected"),
     };
-    let queued = source.selection(0, PresenceV1::OnlineOnly);
+    let queued = source.selection(0, Presence::online());
     state.leave(document());
     state.join(workspace(), document()).unwrap();
     let replacement_source = match state.receive(joined(id(3), 12)).unwrap().unwrap() {
@@ -124,7 +124,7 @@ fn queued_candidate_keeps_original_subscription_and_connection_incarnation() {
     assert_eq!(state.rooms[&room_name(document())].sequence, 0);
     let message = state
         .publication_with(
-            replacement_source.selection(0, PresenceV1::OnlineOnly),
+            replacement_source.selection(0, Presence::online()),
             || true,
             |_| Ok(()),
         )
@@ -136,7 +136,7 @@ fn queued_candidate_keeps_original_subscription_and_connection_incarnation() {
     assert!(
         other_connection
             .publication_with(
-                source.selection(0, PresenceV1::OnlineOnly),
+                source.selection(0, Presence::online()),
                 || true,
                 |_| panic!("old connection candidate must not emit")
             )

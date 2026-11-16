@@ -174,6 +174,7 @@ impl MainView {
             ViewDisposition::AcceptedDocument,
             koru_document::presence::local_selection(leaf.body()),
             version,
+            koru_document::presence::view_anchor(leaf.body(), leaf.view()),
         );
     }
 }

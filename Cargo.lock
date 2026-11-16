@@ -7643,6 +7643,7 @@ dependencies = [
  "koru-core",
  "koru-docstore",
  "koru-env",
+ "koru-store-client",
  "koru-store-core",
  "libc",
  "loro",

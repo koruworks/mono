@@ -4,7 +4,9 @@
 //! install a source; updates cannot manufacture an admission or identity.
 use koru_store_core::presence::PresenceId as Uuid;
 pub use koru_store_core::presence::envelope::SourceMeta;
-pub use koru_store_core::presence::{MAX_BLOCKS, MAX_SESSIONS_PER_DOCUMENT, PresenceV1};
+pub use koru_store_core::presence::{
+    FollowTarget, MAX_BLOCKS, MAX_SESSIONS_PER_DOCUMENT, Pointer, Presence, PresenceV1, View,
+};
 use loro::awareness::EphemeralStore;
 use std::{
     sync::Arc,
@@ -18,7 +20,8 @@ pub use capture::{LocalSelection, ViewDisposition};
 mod received;
 pub use received::{DocumentSnapshot, PeerKey, PeerView};
 mod window;
-pub use window::{OwnerWitness, WindowPresence};
+pub use window::{OwnerWitness, PointerAt, ViewAnchor, WindowPresence};
+pub mod follow;
 
 const LIFETIME: Duration = Duration::from_secs(15);
 
@@ -134,7 +137,7 @@ impl DocumentPresence {
         source: SourceHandle,
         sequence: u64,
         privacy: u64,
-        value: &PresenceV1,
+        value: &Presence,
         now: Instant,
     ) -> Result<(), Refused> {
         let bytes = value.encode().map_err(|_| Refused::InvalidPayload)?;
@@ -205,13 +208,13 @@ impl DocumentPresence {
         changed
     }
 
-    pub fn get(&self, source: SourceHandle, now: Instant) -> Option<PresenceV1> {
+    pub fn get(&self, source: SourceHandle, now: Instant) -> Option<Presence> {
         if !self.is_visible(source, now) {
             return None;
         }
         let slot = self.slots.get(source.slot)?;
         let bytes: Arc<Vec<u8>> = self.state.get(&slot.key)?.try_into().ok()?;
-        PresenceV1::decode(&bytes).ok()
+        Presence::decode(&bytes).ok()
     }
 
     fn is_visible(&self, source: SourceHandle, now: Instant) -> bool {

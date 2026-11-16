@@ -118,7 +118,7 @@ pub fn presence_snapshot(
         u128,
         u128,
         std::sync::Arc<crate::presence::SourceMeta>,
-        std::sync::Arc<crate::presence::PresenceV1>,
+        std::sync::Arc<crate::presence::Presence>,
     )>,
 ) -> std::sync::Arc<crate::presence::DocumentSnapshot> {
     use koru_store_core::presence::PresenceId;
@@ -172,16 +172,19 @@ pub fn presence_text(
     doc: &WorkspaceDoc,
     anchor: (koru_core::NodeId, usize),
     focus: (koru_core::NodeId, usize),
-) -> std::sync::Arc<crate::presence::PresenceV1> {
+) -> std::sync::Arc<crate::presence::Presence> {
     let endpoint = |(node, byte): (koru_core::NodeId, usize)| {
         let position = doc.capture_existing_text_position(node, byte).unwrap();
         koru_store_core::presence::TextEndpoint::new(node.as_uuid(), &position.encoded_cursor())
             .unwrap()
     };
-    std::sync::Arc::new(crate::presence::PresenceV1::Text {
-        anchor: endpoint(anchor),
-        focus: endpoint(focus),
-    })
+    std::sync::Arc::new(
+        crate::presence::PresenceV1::Text {
+            anchor: endpoint(anchor),
+            focus: endpoint(focus),
+        }
+        .into(),
+    )
 }
 
 pub fn pending_capture_fixture(

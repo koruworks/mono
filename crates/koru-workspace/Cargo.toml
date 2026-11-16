@@ -8,7 +8,7 @@ publish = false
 
 [features]
 # Explicit dependency-level fixtures; never enabled by a product dependency.
-test-support = []
+test-support = ["dep:koru-store-client", "koru-store-client/test-support"]
 
 [dependencies]
 koru-env = { path = "../koru-env" }
@@ -26,6 +26,9 @@ koru-docstore = { path = "../koru-docstore" }
 koru-store-core = { path = "../koru-store-core" }
 # The transport. Blocking by design, which is what suits a winit loop.
 koru-api-client = { path = "../koru-api-client" }
+# Only for `test-support`: a presence publication source no Join allocated,
+# so a window's queued presence can be tested without a Store.
+koru-store-client = { path = "../koru-store-client", optional = true }
 koru-channel = { path = "../koru-channel" }
 loro-protocol = { workspace = true }
 loro = { workspace = true }

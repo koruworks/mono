@@ -8,7 +8,7 @@
 //! replayed after a restart. Identity is never a field a sender writes: a
 //! window's is the placed local member the Store admits it as, a peer's is
 //! the actor its live session proved. Positions are the CRDT's stable cursors
-//! inside the payload ([`PresenceV1`]), never numeric offsets.
+//! inside the payload ([`Presence`]), never numeric offsets.
 //!
 //! ```text
 //! window ──%EPH Join/OwnRequest──► Hub ──ServerObservation──► other windows
@@ -46,7 +46,7 @@ use koru_store_core::presence::envelope::{
     SourceAllocation, SourceMeta,
 };
 use koru_store_core::presence::{
-    MAX_SESSIONS_PER_DOCUMENT, MAX_SOURCES_PER_CONNECTION, PresenceId, PresenceV1,
+    MAX_SESSIONS_PER_DOCUMENT, MAX_SOURCES_PER_CONNECTION, Presence, PresenceId, View,
 };
 use loro_protocol::protocol::{BatchId, CrdtType, JoinErrorCode, Permission, ProtocolMessage};
 use tokio::sync::{broadcast, mpsc};
@@ -127,7 +127,7 @@ struct Source {
     /// The sequence of the Clear that set the current privacy generation.
     clear_sequence: u64,
     /// The last Update at the current privacy generation.
-    latest: Option<(u64, PresenceV1)>,
+    latest: Option<(u64, Presence)>,
     heard: Instant,
 }
 
@@ -288,7 +288,7 @@ pub struct LocalSource {
     pub source: PresenceId,
     pub sequence: u64,
     pub privacy: u64,
-    pub latest: Option<PresenceV1>,
+    pub latest: Option<Presence>,
 }
 
 /// Every presence source and watcher this Store holds. One lock, held only
@@ -1023,7 +1023,7 @@ impl RemotePresence {
                 );
                 Ok(())
             }
-            LiveOperation::Change(change) => {
+            LiveOperation::Change(mut change) => {
                 let active = self
                     .active
                     .get(&live.subscription)
@@ -1031,6 +1031,18 @@ impl RemotePresence {
                         active.document == live.document && active.window == live.window
                     })
                     .ok_or(Refused::Unknown)?;
+                // A view may name only another document this side holds in
+                // the session's workspace. Anything else is passed on as
+                // "away", naming nothing: an honest peer never sends it, and
+                // this side's windows never see an id from outside.
+                if let OwnChange::Update { state, .. } = &mut change
+                    && let View::Elsewhere { document } = state.view
+                {
+                    let document = DocumentId::from_uuid(document);
+                    if document == active.document || !holds(document) {
+                        state.view = View::Away;
+                    }
+                }
                 let retired = self.hub.change_remote(
                     self.owner,
                     active.document,
@@ -1333,9 +1345,17 @@ impl LivePublisher {
 /// Presence frames waiting to go to one peer. An Update replaces the
 /// waiting Update of the same subscription when nothing of that
 /// subscription follows it: only the latest motion goes out.
+///
+/// **What the peer reads.** Until [`Self::set_extended`] says the peer has
+/// stated it reads the view payload, every Update leaves as the first rung
+/// alone ([`Presence::first_rung`]): a build without following refuses a
+/// version-2 payload whole, so sending it would freeze that peer's view of
+/// this side's carets. Frames are kept whole in the queue and cut down only
+/// as they leave.
 #[derive(Default)]
 pub struct LiveQueue {
     frames: VecDeque<LiveObservation>,
+    extended: bool,
 }
 
 impl LiveQueue {
@@ -1378,9 +1398,23 @@ impl LiveQueue {
         self.frames.len()
     }
 
-    /// The next frame's bytes.
+    /// The peer stated it reads the view payload (or, `false`, has not).
+    pub fn set_extended(&mut self, extended: bool) {
+        self.extended = extended;
+    }
+
+    pub fn is_extended(&self) -> bool {
+        self.extended
+    }
+
+    /// The next frame's bytes, as the peer reads them.
     pub fn pop(&mut self) -> Option<Vec<u8>> {
-        while let Some(frame) = self.frames.pop_front() {
+        while let Some(mut frame) = self.frames.pop_front() {
+            if !self.extended
+                && let LiveOperation::Change(OwnChange::Update { state, .. }) = &mut frame.operation
+            {
+                *state = state.first_rung();
+            }
             if let Ok(bytes) = frame.encode() {
                 return Some(bytes);
             }
