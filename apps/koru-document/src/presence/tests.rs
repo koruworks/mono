@@ -647,7 +647,7 @@ fn a_moving_pointer_neither_reflows_nor_decodes_the_caret_again() {
                 top: a.as_uuid(),
                 offset: 0,
             },
-            pointer: Some(koru_workspace::presence::Pointer {
+            pointer: Some(koru_workspace::presence::Pointer::Row {
                 node: b.as_uuid(),
                 x,
                 y: 4,

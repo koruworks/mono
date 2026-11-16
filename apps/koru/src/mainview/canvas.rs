@@ -226,9 +226,15 @@ impl MainView {
         if !rect.contains(x, y) {
             return false;
         }
+        let focused = &path == self.panes.focused_path();
         match self.panes.group_mut(&path).map(|group| group.active_view()) {
             Some(TabView::Canvas(canvas)) => {
-                View::zoom_wheel(canvas, delta, x - rect.x, y - rect.y)
+                let claimed = View::zoom_wheel(canvas, delta, x - rect.x, y - rect.y);
+                // Zooming the followed canvas is the person's own (W17).
+                if claimed && focused {
+                    self.pause_follow();
+                }
+                claimed
             }
             // A document claims it only while its diagram viewer is up, for
             // the drawing; a plain page declines and the app zooms.
@@ -252,7 +258,14 @@ impl MainView {
             return false;
         }
         match self.active_view() {
-            TabView::Canvas(canvas) => View::zoom_key(canvas, intent),
+            TabView::Canvas(canvas) => {
+                let claimed = View::zoom_key(canvas, intent);
+                // Zooming the followed canvas is the person's own (W17).
+                if claimed {
+                    self.pause_follow();
+                }
+                claimed
+            }
             TabView::Leaf(leaf) => View::zoom_key(leaf, intent),
             _ => false,
         }

@@ -82,6 +82,7 @@ mod agents;
 pub(crate) mod decor;
 mod dialog;
 pub(crate) mod perform;
+mod presence;
 
 #[cfg(test)]
 mod tests;
@@ -154,6 +155,11 @@ pub struct CanvasView {
     /// The document as last read, and the version it was read at.
     snapshot: Option<CanvasSnapshot>,
     read_at: Option<loro::VersionVector>,
+    /// `read_at`, encoded: the version presence capture checks the
+    /// selection against (W17). Encoded once per read, not per frame.
+    read_version: Option<Vec<u8>>,
+    /// Who else is on this canvas, and their pointers (W17).
+    presence: presence::CanvasPresence,
     decor: Decor,
     /// A node to land on once the scene is in (a search hit, a link).
     landing: Option<NodeId>,
@@ -194,6 +200,8 @@ impl CanvasView {
             gestures: Gestures::default(),
             snapshot: None,
             read_at: None,
+            read_version: None,
+            presence: presence::CanvasPresence::default(),
             decor: Decor::default(),
             landing: None,
             placed: false,
@@ -317,6 +325,7 @@ impl CanvasView {
                 Ok(snapshot) => self.snapshot = Some(snapshot),
                 Err(_) => return false,
             }
+            self.read_version = Some(version.encode());
             self.read_at = Some(version);
             // New nodes, a new agent on one, a new output page: dress again.
             self.wants_decor = true;
@@ -927,6 +936,7 @@ impl View for CanvasView {
     /// The document was replaced under the view: forget the last read.
     fn reseat(&mut self, ws: &WorkspaceDoc) {
         self.read_at = None;
+        self.read_version = None;
         self.refresh(ws, true);
     }
 
@@ -994,6 +1004,8 @@ impl View for CanvasView {
         // The surface paints its own ground over its own extent (DESIGN.md,
         // *A view does not start on an empty scene*).
         self.surface.draw(scene, root, images);
+        // The others' pointers (W17): over the drawing, under any dialog.
+        self.draw_presence(scene, root);
         if let Some(menu) = &self.agents {
             menu.draw(scene, root, &mut self.engine, self.viewport);
         }

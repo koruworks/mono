@@ -33,33 +33,52 @@ pub struct SourceMeta {
 /// the only kind of window a Store sends one to. A Store before W16 refuses
 /// a version-2 join (an invalid request), so a newer app on it has no
 /// presence rather than a connection ended over and over.
+///
+/// Version 3 (`canvas`, W17) says the window also reads the payload's
+/// version 3 (a canvas's camera and a pointer in canvas coordinates); a
+/// window that joined with 2 is sent a member on a canvas as "away". A
+/// Store before W17 refuses a version-3 join the same way, so a newer app
+/// on it has no presence. `canvas` without `views` is not a join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JoinAuth {
     pub window: PresenceId,
     pub views: bool,
+    pub canvas: bool,
 }
 
 impl JoinAuth {
+    /// What the window reads, as the Store sends it.
+    pub fn reads(self) -> super::Reads {
+        match (self.views, self.canvas) {
+            (true, true) => super::Reads::Canvas,
+            (true, false) => super::Reads::Views,
+            _ => super::Reads::FirstRung,
+        }
+    }
     pub fn encode(self) -> Result<Vec<u8>, InvalidPresence> {
         nonzero(self.window)?;
-        let mut out = vec![if self.views {
-            super::VIEW_VERSION
-        } else {
-            VERSION
-        }];
+        let version = match (self.views, self.canvas) {
+            (true, true) => super::CANVAS_VERSION,
+            (true, false) => super::VIEW_VERSION,
+            (false, false) => VERSION,
+            (false, true) => return Err(InvalidPresence),
+        };
+        let mut out = vec![version];
         out.extend_from_slice(self.window.as_bytes());
         Ok(out)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, InvalidPresence> {
         let mut read = Read::bounded(bytes, 17)?;
-        let views = match read.byte()? {
-            VERSION => false,
-            super::VIEW_VERSION => true,
+        let (views, canvas) = match read.byte()? {
+            VERSION => (false, false),
+            super::VIEW_VERSION => (true, false),
+            super::CANVAS_VERSION => (true, true),
             _ => return Err(InvalidPresence),
         };
         let value = Self {
             window: read.id()?,
             views,
+            canvas,
         };
         read.finish()?;
         Ok(value)

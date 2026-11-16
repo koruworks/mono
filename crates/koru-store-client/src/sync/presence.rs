@@ -151,6 +151,7 @@ impl State {
         JoinAuth {
             window,
             views: true,
+            canvas: true,
         }
         .encode()
         .map_err(|_| stale())?;
@@ -200,10 +201,11 @@ impl State {
         Ok(ProtocolMessage::JoinRequest {
             crdt: CrdtType::LoroEphemeralStore,
             room_id: room,
-            // This client reads the view payload (W16).
+            // This client reads the view payload (W16) and a canvas (W17).
             auth: JoinAuth {
                 window: self.window,
                 views: true,
+                canvas: true,
             }
             .encode()
             .map_err(|_| stale())?,

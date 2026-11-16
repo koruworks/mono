@@ -52,8 +52,11 @@ struct Person {
     color: Option<String>,
 }
 
+/// The avatar strip of a shared document's pane: who is there, by initials
+/// and color. Any view that shows a presence room draws one (a page here, a
+/// canvas in the app).
 #[derive(Default)]
-pub(crate) struct AvatarStrip {
+pub struct AvatarStrip {
     context: Option<Context>,
     people: Vec<Person>,
     cache: el::TextCache,
@@ -68,7 +71,7 @@ pub(crate) struct AvatarStrip {
     hits: Vec<(Rect, u128)>,
 }
 impl AvatarStrip {
-    pub(super) fn update(&mut self, context: Option<&Context>) {
+    pub fn update(&mut self, context: Option<&Context>) {
         let changed = match (&self.context, context) {
             (None, None) => false,
             (Some(old), Some(new)) => {
@@ -129,13 +132,7 @@ impl AvatarStrip {
         }
     }
 
-    pub(crate) fn draw(
-        &mut self,
-        scene: &mut Scene,
-        root: Affine,
-        engine: &mut TextEngine,
-        bounds: Rect,
-    ) {
+    pub fn draw(&mut self, scene: &mut Scene, root: Affine, engine: &mut TextEngine, bounds: Rect) {
         if self
             .context
             .as_ref()
@@ -167,7 +164,7 @@ impl AvatarStrip {
 
     /// The Profile whose avatar is under `(x, y)` on the last frame, in the
     /// space the strip was drawn in.
-    pub(crate) fn person_at(&self, x: f32, y: f32) -> Option<u128> {
+    pub fn person_at(&self, x: f32, y: f32) -> Option<u128> {
         self.hits
             .iter()
             .find(|(rect, _)| rect.contains(x, y))

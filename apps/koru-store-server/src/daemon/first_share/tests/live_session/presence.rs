@@ -55,6 +55,7 @@ impl Window {
                 auth: JoinAuth {
                     window: PresenceId::from_bytes([window; 16]),
                     views: true,
+                    canvas: true,
                 }
                 .encode()
                 .unwrap(),
@@ -259,6 +260,7 @@ async fn live_carets_cross_both_ways_under_the_sessions_identity_and_go_on_remov
             auth: JoinAuth {
                 window: PresenceId::from_bytes([3; 16]),
                 views: true,
+                canvas: true,
             }
             .encode()
             .unwrap(),
@@ -302,7 +304,7 @@ async fn live_a_view_crosses_whole_between_current_builds() {
             top: PresenceId::from_bytes([42; 16]),
             offset: -8,
         },
-        pointer: Some(Pointer {
+        pointer: Some(Pointer::Row {
             node: PresenceId::from_bytes([42; 16]),
             x: 40,
             y: 2,
@@ -367,7 +369,7 @@ async fn live_presence_goes_only_to_a_peer_that_shows_it_understands() {
             top: PresenceId::from_bytes([42; 16]),
             offset: 12,
         },
-        pointer: Some(Pointer {
+        pointer: Some(Pointer::Row {
             node: PresenceId::from_bytes([42; 16]),
             x: 5,
             y: 6,

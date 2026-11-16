@@ -12,7 +12,8 @@ use crate::store::presence::ReplicaLease;
 use koru_api_client::sync::presence::PublicationSource;
 use koru_core::{DocumentId, NodeId, WorkspaceDoc};
 use koru_store_core::presence::{
-    FollowTarget, MAX_SOURCES_PER_CONNECTION, Pointer, Presence, PresenceId, PresenceV1, View,
+    CANVAS_ZOOM_ONE, FollowTarget, MAX_SOURCES_PER_CONNECTION, Pointer, Presence, PresenceId,
+    PresenceV1, View,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -44,13 +45,42 @@ pub struct ViewAnchor {
     pub offset: f32,
 }
 
-/// The mouse pointer over the focused document: `x` logical pixels right of
-/// the start of `node`'s text column, `y` below the top of its row.
+/// **Where a view looks, in its own terms** (W17): what a view adapter says
+/// its view shows, for the window controller to publish, and where a
+/// follower's adapter is asked to go. One arm per kind of view that can be
+/// followed; every other view says nothing and reads as "away".
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PointerAt {
-    pub node: NodeId,
-    pub x: f32,
-    pub y: f32,
+pub enum ViewPlace {
+    /// A page: the row at the top of its viewport.
+    Page(ViewAnchor),
+    /// A canvas: its camera.
+    Canvas(CanvasCamera),
+}
+
+/// Where a canvas view looks: the canvas point at the middle of the view,
+/// in canvas units, and the zoom (1.0 is 100 %). Units of the canvas, not
+/// of the window: a window of another size shows more or less around the
+/// same middle at the same scale.
+///
+/// On the wire the middle is in whole canvas units (objects are placed in
+/// whole units) and the zoom in thousandths: at the largest zoom, 400 %, a
+/// follower's middle is at most two logical pixels off the followed one's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CanvasCamera {
+    pub center_x: f64,
+    pub center_y: f64,
+    pub zoom: f64,
+}
+
+/// The mouse pointer over the focused document, in the terms of the view
+/// that shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PointerAt {
+    /// Over a page: `x` logical pixels right of the start of `node`'s text
+    /// column, `y` below the top of its row.
+    Page { node: NodeId, x: f32, y: f32 },
+    /// Over a canvas, at a canvas point in canvas units.
+    Canvas { x: f64, y: f64 },
 }
 
 /// What a window says past its selection (W16), in wire terms.
@@ -65,9 +95,7 @@ impl Extras {
         Presence {
             selection,
             view: self.view,
-            pointer: self
-                .pointer
-                .filter(|_| matches!(self.view, View::Here { .. })),
+            pointer: self.pointer.filter(|pointer| pointer.fits(self.view)),
             following: self.following,
         }
     }
@@ -526,7 +554,7 @@ impl WindowPresence {
         disposition: ViewDisposition,
         selection: LocalSelection,
         prepared_version: &[u8],
-        anchor: Option<ViewAnchor>,
+        place: Option<ViewPlace>,
     ) {
         let Some(scope) = actual
             .id()
@@ -551,13 +579,13 @@ impl WindowPresence {
             self.clear_location();
             return;
         };
-        let view_state = anchor.map_or(View::Unstated, |anchor| View::Here {
-            top: anchor.node.as_uuid(),
-            offset: wire_offset(anchor.offset),
-        });
+        let view_state = place.map_or(View::Unstated, wire_view);
         if view_state != self.view {
             self.view = view_state;
-            if !matches!(view_state, View::Here { .. }) {
+            if self
+                .pointer
+                .is_some_and(|pointer| !pointer.fits(view_state))
+            {
                 self.pointer = None;
             }
         }
@@ -792,7 +820,7 @@ impl WindowPresence {
             pointer: self
                 .pointer
                 .filter(|_| self.pointer_shared.load(Ordering::Acquire))
-                .filter(|_| matches!(self.view, View::Here { .. })),
+                .filter(|pointer| pointer.fits(self.view)),
             following: self.following_in(room),
         }
     }
@@ -897,12 +925,7 @@ impl WindowPresence {
         let focused = self.focus.and_then(|focus| focus.scope);
         let pointer = pointer
             .filter(|_| scope.is_some() && scope == focused)
-            .map(|pointer| Pointer {
-                node: pointer.node.as_uuid(),
-                x: wire_coordinate(pointer.x),
-                y: wire_coordinate(pointer.y),
-            })
-            .filter(|pointer| !pointer.node.is_nil());
+            .and_then(wire_pointer);
         if pointer == self.pointer {
             return;
         }
@@ -996,7 +1019,7 @@ impl WindowPresence {
                     continue;
                 }
                 let rank = match peer.state().view {
-                    View::Here { .. } => 3,
+                    View::Here { .. } | View::Canvas { .. } => 3,
                     View::Elsewhere { .. } | View::Away => 2,
                     View::Unstated => 1,
                 };
@@ -1061,6 +1084,81 @@ fn away_state(
         view,
         pointer: None,
         following,
+    }
+}
+
+/// A view's place as the payload says it.
+fn wire_view(place: ViewPlace) -> View {
+    match place {
+        ViewPlace::Page(anchor) => View::Here {
+            top: anchor.node.as_uuid(),
+            offset: wire_offset(anchor.offset),
+        },
+        ViewPlace::Canvas(camera) => View::Canvas {
+            center_x: wire_canvas(camera.center_x),
+            center_y: wire_canvas(camera.center_y),
+            zoom: wire_zoom(camera.zoom),
+        },
+    }
+}
+
+/// A place a member's payload says, in the terms of the view that shows
+/// it; `None` when it says the member is not here.
+pub(super) fn place_of(view: View) -> Option<ViewPlace> {
+    match view {
+        View::Here { top, offset } => Some(ViewPlace::Page(ViewAnchor {
+            node: NodeId::from_uuid(top),
+            offset: offset as f32,
+        })),
+        View::Canvas {
+            center_x,
+            center_y,
+            zoom,
+        } => Some(ViewPlace::Canvas(CanvasCamera {
+            center_x: f64::from(center_x),
+            center_y: f64::from(center_y),
+            zoom: f64::from(zoom) / f64::from(CANVAS_ZOOM_ONE),
+        })),
+        View::Unstated | View::Elsewhere { .. } | View::Away => None,
+    }
+}
+
+/// A canvas coordinate on the wire: whole canvas units, inside `i32`; a
+/// value that is not a number is the origin.
+fn wire_canvas(value: f64) -> i32 {
+    if value.is_finite() {
+        value
+            .round()
+            .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+    } else {
+        0
+    }
+}
+
+/// A canvas zoom on the wire: thousandths, never zero; one that is not a
+/// positive number is 100 %.
+fn wire_zoom(zoom: f64) -> u16 {
+    if zoom.is_finite() && zoom > 0.0 {
+        (zoom * f64::from(CANVAS_ZOOM_ONE))
+            .round()
+            .clamp(1.0, f64::from(u16::MAX)) as u16
+    } else {
+        CANVAS_ZOOM_ONE
+    }
+}
+
+/// A pointer as the payload says it; `None` for one naming no node.
+fn wire_pointer(pointer: PointerAt) -> Option<Pointer> {
+    match pointer {
+        PointerAt::Page { node, x, y } => (!node.as_uuid().is_nil()).then(|| Pointer::Row {
+            node: node.as_uuid(),
+            x: wire_coordinate(x),
+            y: wire_coordinate(y),
+        }),
+        PointerAt::Canvas { x, y } => Some(Pointer::Canvas {
+            x: wire_canvas(x),
+            y: wire_canvas(y),
+        }),
     }
 }
 
