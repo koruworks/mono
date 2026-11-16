@@ -79,7 +79,8 @@ use super::*;
 const NOTICE_EVERY: Duration = Duration::from_secs(60);
 
 /// How long the remover waits for each of the removed side's answers (its
-/// Proof, then its answer to the removal). An honest device answers both in
+/// Proof, then its answer to the removal), and for the removal's frames to
+/// be taken. An honest device answers both in
 /// milliseconds; one whose signer or judging place is busy past this is
 /// answered again on a later dial. Short, so a removed member that stalls
 /// holds the one place answers may take for a few seconds only.
@@ -424,18 +425,22 @@ pub(in crate::daemon) async fn answer(
         // The final notice goes out only with the removal right behind it:
         // nothing tells the opener its membership is over unless the signed
         // removal that says so follows. An opener of an earlier build stops
-        // at it (it wanted Ready).
-        publish(
-            Frame::Unavailable {
-                reason: UnavailableReason::AuthorityChanged,
-                transfer: None,
-            }
-            .encode()?,
-        )
-        .await?;
-        for frame in frames {
-            publish(frame).await?;
+        // at it (it wanted Ready). Sent within the same short wait as each
+        // answer: an opener that never reads them holds nothing longer.
+        let notice = Frame::Unavailable {
+            reason: UnavailableReason::AuthorityChanged,
+            transfer: None,
         }
+        .encode()?;
+        tokio::time::timeout(ANSWER_WAIT, async {
+            publish(notice).await?;
+            for frame in frames {
+                publish(frame).await?;
+            }
+            Ok::<_, Error>(())
+        })
+        .await
+        .map_err(|_| refused())??;
         #[cfg(test)]
         shared.notices.sent.fetch_add(1, Ordering::SeqCst);
         // Its one answer, within a short wait: nothing is sent again, and
