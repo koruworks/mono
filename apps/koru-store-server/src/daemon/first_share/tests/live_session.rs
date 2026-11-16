@@ -9285,3 +9285,89 @@ async fn live_a_list_change_refused_for_this_devices_own_reasons_is_recorded_on_
     b.stop().await;
     a.stop().await;
 }
+
+// ---------------------------------------------------------------------------
+// Review of the big-document fix: a long paste reaches an open window.
+// ---------------------------------------------------------------------------
+
+/// Between two real Stores: a 300,000-character one-paragraph paste reaches
+/// the receiver's Room subscriber as one update, as before the receiver's
+/// open document took pieces (fragmented on the way, as any large update
+/// is), which, imported into the window's copy, rebuilds exactly the document
+/// the receiver's Store accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review: big document"]
+async fn reviewbd_a_long_paste_reaches_a_window_as_one_update_equal_to_the_stores_copy() {
+    use loro_protocol::protocol::ProtocolMessage;
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let before = b
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .snapshot(workspace, document)
+        .unwrap();
+    let window = loro::LoroDoc::new();
+    window.import(&before).unwrap();
+    let _ = window.get_deep_value();
+    let mut room = subscribe(&b, workspace, document);
+    let pasted = paste_on(&a, workspace, document, 1, 300_000);
+    let mut updates = 0;
+    let mut fragmented: Option<(u64, Vec<Option<Vec<u8>>>)> = None;
+    let mut pending = 0;
+    let started = Instant::now();
+    while !window.oplog_vv().includes_vv(&pasted) && started.elapsed() < Duration::from_secs(90) {
+        let whole = match room_frame(&mut room, Duration::from_secs(5)).await {
+            Some(ProtocolMessage::DocUpdate { updates: list, .. }) => list,
+            Some(ProtocolMessage::DocUpdateFragmentHeader { fragment_count, .. }) => {
+                fragmented = Some((fragment_count, vec![None; fragment_count as usize]));
+                continue;
+            }
+            Some(ProtocolMessage::DocUpdateFragment { index, fragment, .. }) => {
+                let Some((_, parts)) = fragmented.as_mut() else {
+                    continue;
+                };
+                if let Some(slot) = parts.get_mut(index as usize) {
+                    *slot = Some(fragment);
+                }
+                if parts.iter().any(Option::is_none) {
+                    continue;
+                }
+                let (_, parts) = fragmented.take().unwrap();
+                vec![parts.into_iter().flatten().flatten().collect()]
+            }
+            Some(_) | None => continue,
+        };
+        for update in whole {
+            updates += 1;
+            if window.import(&update).unwrap().pending.is_some() {
+                pending += 1;
+            }
+        }
+    }
+    let landed = window.oplog_vv().includes_vv(&pasted);
+    let (stored_vv, stored) = document_of(&b, workspace, document);
+    let same = landed && window.oplog_vv() == stored_vv && format!("{:?}", window.get_deep_value()) == stored;
+    eprintln!(
+        "REVIEWBD room: a 300,000-character paste reached the window as {updates} update(s), {pending} parked as pending, landed {landed} in {:?}, equal to the Store's copy {same}",
+        started.elapsed()
+    );
+    drop(room);
+    b.stop().await;
+    a.stop().await;
+    assert!(landed, "the paste never reached the window");
+    assert_eq!(pending, 0, "the update reached the window before what it needs");
+    assert!(same, "the window's copy differs from the Store's");
+    assert_eq!(updates, 1, "the paste arrived as {updates} updates: not one");
+}

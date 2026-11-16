@@ -707,3 +707,5 @@ fn the_gate_counts_every_operation_an_edit_imports_against_the_budget() {
         Admission::OverBudget { ops } => panic!("three characters counted as {ops}"),
     }
 }
+
+mod big_document;

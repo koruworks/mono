@@ -1181,6 +1181,7 @@ fn closed_features_answer_their_typed_refusal() {
 }
 
 mod adversarial;
+mod big_document;
 mod live_content;
 mod live_manifest;
 mod live_manifest_review;
