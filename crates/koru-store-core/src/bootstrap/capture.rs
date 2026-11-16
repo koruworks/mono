@@ -203,21 +203,10 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
     let (_, manifest_doc) = repo.capture_activation_document(manifest_id)?.decode()?;
     let manifest = crate::Manifest::from_bootstrap_doc(manifest_doc, receipt)?;
     let mut resources = BTreeSet::from([manifest_id, governance_id]);
-    let mut kinds = BTreeMap::new();
-    for entry in manifest.entries() {
-        resources.insert(entry.id);
-        for (id, kind) in std::iter::once((entry.id, entry.kind.as_str()))
-            .chain(entry.note.map(|id| (id, "note")))
-        {
-            if kinds
-                .insert(id, kind.to_owned())
-                .is_some_and(|known| known != kind)
-            {
-                return Err(invalid());
-            }
-            resources.insert(id);
-        }
-    }
+    // One kind per id: the same rule a shared Manifest change is held to
+    // (`manifest_change`), so a change this refuses never lands.
+    let kinds = manifest.listed_kinds().ok_or_else(invalid)?;
+    resources.extend(kinds.keys().copied());
     let grants: BTreeMap<_, BTreeSet<_>> = initial
         .resources
         .iter()

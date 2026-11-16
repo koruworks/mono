@@ -715,6 +715,20 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         {
             return Err(Refused::Purge.error());
         }
+        // One kind per id, the rule a Join's capture applies: a note link
+        // naming a page lists one id as a "page" and as a "note", and from
+        // then on the sharer's device refuses to capture the workspace, so
+        // nobody new can join it. Refused from a collaborator and locally
+        // alike (a local client reaches it through the Manifest room; the app
+        // itself attaches notes only to files, which a shared workspace
+        // refuses). A Manifest already past it is not made worse, but is not
+        // wedged either: its later changes are judged as before.
+        if staged.listed_kinds().is_none() && open.manifest.listed_kinds().is_some() {
+            return Err(Error::new(
+                Code::Forbidden,
+                "a document cannot be listed under two kinds",
+            ));
+        }
         let before = open.manifest.resource_ids();
         let added: BTreeSet<DocumentId> =
             staged.resource_ids().difference(&before).copied().collect();

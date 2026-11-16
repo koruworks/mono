@@ -519,6 +519,28 @@ impl Manifest {
             .collect()
     }
 
+    /// Every resource this manifest names with the kind it is listed under:
+    /// an entry under its own `kind`, a file's note under `"note"`. `None`
+    /// when one id is listed under two kinds (a note link naming a page, say):
+    /// the rule a Join's capture applies, which refuses to capture such a
+    /// workspace, so nobody new could join it.
+    pub(crate) fn listed_kinds(&self) -> Option<std::collections::BTreeMap<DocumentId, String>> {
+        let mut kinds = std::collections::BTreeMap::new();
+        for entry in self.entries() {
+            for (id, kind) in std::iter::once((entry.id, entry.kind.as_str()))
+                .chain(entry.note.map(|id| (id, "note")))
+            {
+                if kinds
+                    .insert(id, kind.to_owned())
+                    .is_some_and(|known| known != kind)
+                {
+                    return None;
+                }
+            }
+        }
+        Some(kinds)
+    }
+
     /// The Cloud carrier cannot acknowledge Loro's pending-ancestor queue.
     /// Mutate/reindex only after the entire staged update applies.
     pub(crate) fn import_cloud(&mut self, bytes: &[u8]) -> Result<()> {
