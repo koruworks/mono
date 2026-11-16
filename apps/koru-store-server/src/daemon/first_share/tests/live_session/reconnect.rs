@@ -913,3 +913,140 @@ async fn live_reconnect_removal_answers_take_one_handshake_place_at_a_time() {
     b.stop().await;
     a.stop().await;
 }
+
+/// **The same refusal on a session, not only on reconnect.** The Owner and
+/// the Editor are connected; a third person joins through the Owner (naming
+/// themselves as every Join does); the Editor learns the admission from the
+/// Owner but never the newcomer's own name fact (only its author sends it).
+/// The Owner then removes the Editor while connected: the terminal carries the
+/// removal's whole closure, the newcomer's name fact included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review: removal notice"]
+async fn review_rn_an_online_removal_after_a_newcomer_joined_reaches_the_member() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let c = LiveNode::create(root_c.path(), 86).await;
+    join(&a, &c, MemberRole::Editor).await;
+    eventually_within(
+        Duration::from_secs(30),
+        || role_in(&b, workspace, c.profile()) == Some(Role::Editor),
+        "the Editor never learned of the newcomer from the Owner",
+    )
+    .await;
+    let lacking = ids_of(&a, workspace)
+        .difference(&ids_of(&b, workspace))
+        .count();
+    remove(&a, b.profile()).await;
+    let told = tokio::time::timeout(Duration::from_secs(25), async {
+        while role_in(&b, workspace, b.profile()).is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok();
+    eprintln!(
+        "REVIEWRN online: the Editor lacked {lacking} of the Owner's facts at the removal; told {told}; terminals the Owner saw accepted {}; the Editor's copy says {:?}",
+        a.hooks().terminals_accepted.load(Ordering::SeqCst),
+        role_in(&b, workspace, b.profile())
+    );
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        told,
+        "an online removal after a newcomer joined never reached the member ({lacking} facts lacking)"
+    );
+}
+
+/// **A Leave carries its history too, the other way round.** The Editor
+/// learns a third member's own new name from that member directly; the Owner
+/// never does. The Editor then leaves while connected to the Owner: its
+/// Leave depends on that name fact, which only its author could have sent
+/// the Owner before. The Owner takes the Leave with the name as history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live governance gate"]
+async fn live_a_leave_carries_a_third_members_name_as_history() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    let c = LiveNode::create(root_c.path(), 87).await;
+    join(&a, &c, MemberRole::Editor).await;
+    eventually_within(
+        Duration::from_secs(30),
+        || role_in(&b, workspace, c.profile()) == Some(Role::Editor),
+        "the Editor never learned of the newcomer",
+    )
+    .await;
+    a.host.live().cancel_all();
+    b.host.live().cancel_all();
+    wait_held(&a, 0).await;
+    wait_held(&b, 0).await;
+    // The newcomer's new name reaches the Editor, never the Owner.
+    b.host
+        .start_live(workspace, c.profile(), c.address().await)
+        .unwrap();
+    wait_held(&c, 1).await;
+    let renamed = rename(&c, workspace, "The newcomer, renamed").await;
+    eventually_within(
+        Duration::from_secs(30),
+        || ids_of(&b, workspace).contains(&renamed),
+        "the Editor never took the newcomer's name",
+    )
+    .await;
+    b.host.live().cancel_all();
+    c.host.live().cancel_all();
+    wait_held(&b, 0).await;
+    wait_held(&c, 0).await;
+    assert!(!ids_of(&a, workspace).contains(&renamed));
+    // The Editor leaves while connected to the Owner.
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let body = body_by(
+        &b,
+        &b.persona,
+        workspace,
+        Action::Leave {
+            expected: expected_of(&b, workspace, b.profile()),
+        },
+    );
+    let leave = b
+        .fixture
+        .state
+        .sign_and_commit_fact(body)
+        .await
+        .unwrap()
+        .id()
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(20),
+        || ids_of(&a, workspace).contains(&leave),
+        "the Leave over a third member's name never reached the Owner",
+    )
+    .await;
+    assert_eq!(role_in(&a, workspace, b.profile()), None);
+    assert!(ids_of(&a, workspace).contains(&renamed));
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+}
