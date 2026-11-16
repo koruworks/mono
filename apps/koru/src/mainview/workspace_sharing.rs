@@ -91,6 +91,14 @@ pub(super) struct SharePanel {
 /// How often an open Share panel asks the Store about delivery.
 const DELIVERY_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
+impl SharePanel {
+    /// Whether this panel is asking the Store about delivery now: while it
+    /// is, its question stands in for the delivery mark's (Q62).
+    pub(super) fn asks_delivery(&self) -> bool {
+        self.delivery_due.is_some()
+    }
+}
+
 /// What the panel says about how this person's work is reaching the other
 /// members: one line for where it stands, then one per document that does
 /// not cross. Empty until the Store has answered, and outside a shared
@@ -110,7 +118,7 @@ fn delivery_lines(draft: &ShareDraft) -> Vec<String> {
         State::WorkingOffline => Words::SharingDeliveryWorkingOffline,
     };
     std::iter::once(words(state).to_owned())
-        .chain(view.not_syncing.iter().map(|title| {
+        .chain(view.not_syncing.iter().map(|(_, title)| {
             // A document with no title reads as every untitled one does,
             // not as an empty pair of quotes.
             let title = if title.trim().is_empty() {
@@ -123,6 +131,11 @@ fn delivery_lines(draft: &ShareDraft) -> Vec<String> {
                 &[public_text(title).as_str()],
             )
         }))
+        // The document list not syncing (Q62), after the documents.
+        .chain(
+            view.list_not_syncing
+                .then(|| words(Words::SharingDeliveryListNotSyncing).to_owned()),
+        )
         .collect()
 }
 
@@ -130,7 +143,7 @@ fn delivery_lines(draft: &ShareDraft) -> Vec<String> {
 /// workspace, or brings it back, when the panel offers it: once the Store
 /// has answered about delivery for a member, and only while that answer is
 /// online or working offline. A build that carries nothing between members
-/// always answers offline, so it is never offered a switch with nothing to
+/// refuses the question, so it is never offered a switch with nothing to
 /// stop; neither is a device whose transport is down.
 fn offline_switch(draft: &ShareDraft) -> Option<Words> {
     draft.delivery_view()?;

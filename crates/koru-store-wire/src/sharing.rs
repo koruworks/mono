@@ -83,8 +83,9 @@ pub struct WorkspaceSharing {
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceDelivery {
     /// Whether this device can reach other members at all now: the Store
-    /// holds its registration with the transport and this build carries
-    /// changes between members. `false` is offline, whatever else is here.
+    /// holds its registration with the transport. `false` is offline,
+    /// whatever else is here. A build that carries no changes between
+    /// members refuses the read instead of answering offline for ever.
     pub online: bool,
     /// The local member's role, from the governance this answer was read
     /// under: what the answer is to be judged by, never a status read
@@ -109,6 +110,27 @@ pub struct WorkspaceDelivery {
     /// and Store come from one build.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub working_offline: bool,
+    /// The members the workspace's **document list** is not syncing with,
+    /// and which way: a change to the list one side refused, which every
+    /// later list change from that side carries, so new, renamed, moved and
+    /// trashed documents stop crossing in that direction (content keeps
+    /// crossing). Read from the same in-memory record as `not_syncing`,
+    /// where it is kept under the list's own id; forgotten when the Store
+    /// restarts. Absent while empty, so an answer reads exactly as before to
+    /// a client that predates the field; while not empty such a client
+    /// refuses the whole answer (`deny_unknown_fields`) and shows nothing,
+    /// as for `working_offline`: the app and its Store come from one build.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub list_not_syncing: Vec<ListNotSyncing>,
+}
+
+/// The workspace's document list does not cross between this device and one
+/// member, in one direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListNotSyncing {
+    pub member: ProfileId,
+    pub direction: NotSyncingDirection,
 }
 
 /// Take this device offline in one shared workspace, or bring it back,

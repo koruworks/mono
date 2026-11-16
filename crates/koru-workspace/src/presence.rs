@@ -16,7 +16,7 @@ use std::{
 mod capture;
 #[cfg(test)]
 mod tests;
-pub use capture::{LocalSelection, ViewDisposition};
+pub use capture::{LocalSelection, MAX_OBJECTS, ViewDisposition};
 mod received;
 pub use received::{DocumentSnapshot, PeerKey, PeerView};
 mod window;

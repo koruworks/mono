@@ -159,6 +159,16 @@ impl MainView {
     /// Every other pane's lane is the top of its own rect, untouched.
     pub(super) fn lane_rect_for(&self, path: &panes::PanePath) -> Option<Rect> {
         let lane = self.full_lane_rect_for(path)?;
+        // The delivery mark (Q62) sits left of the avatars, and only while
+        // something needs attention.
+        if let Some(mark) = self.delivery_mark_slot(path) {
+            return Some(Rect::new(
+                lane.x,
+                lane.y,
+                (mark.x - lane.x).max(0.0),
+                lane.h,
+            ));
+        }
         // A pane with no avatar strip (every pane of a window that never
         // shares) pays for one lane, not two.
         if !self.presence_headers.contains(path) {
@@ -181,7 +191,7 @@ impl MainView {
         koru_document::presence::header_slot(lane, true, theme::TAB_MIN_W + theme::TAB_NEW_W)
     }
 
-    fn full_lane_rect_for(&self, path: &panes::PanePath) -> Option<Rect> {
+    pub(super) fn full_lane_rect_for(&self, path: &panes::PanePath) -> Option<Rect> {
         let content = self.content();
         let (_, leaf) = self
             .panes

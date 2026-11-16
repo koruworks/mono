@@ -127,3 +127,79 @@ fn foreign_resource_keeps_actual_owner_and_overlimit_block_selection_is_unavaila
         .unwrap();
     assert_eq!(captured.payload, PresenceV1::SelectionUnavailable);
 }
+
+/// **Selected objects never cost the location** (W17's trap): an object
+/// the accepted copy lacks is left out and the rest is published, where a
+/// block selection naming it refuses the whole location (and with it the
+/// camera, the pointer and the follow); none held reads as online; and at
+/// most `MAX_OBJECTS` are published, sorted as the wire requires.
+#[test]
+fn selected_objects_the_accepted_copy_lacks_are_left_out_and_never_refuse_the_location() {
+    let workspace = WorkspaceId::new();
+    let document = DocumentId::new();
+    let mut doc = WorkspaceDoc::create(workspace, "objects").unwrap();
+    doc.stamp_document_id(document).unwrap();
+    let nodes: Vec<NodeId> = (0..MAX_OBJECTS + 4)
+        .map(|i| {
+            doc.insert(Parent::Root, Node::paragraph(&format!("card {i}")).unwrap())
+                .unwrap()
+        })
+        .collect();
+    let (mut session, _) = StoreSession::for_system_test(
+        StoreWorkspaceId::from_uuid(workspace.as_uuid()),
+        StoreDocumentId::from_uuid(document.as_uuid()),
+    );
+    session.accept_restored_snapshot(&doc, true);
+    let mut host = Workspace::new(doc);
+    host.doc_sessions.insert(document, session);
+    let missing = NodeId::new();
+
+    let captured = host
+        .capture_presence_location(
+            &host.ws,
+            ViewDisposition::AcceptedDocument,
+            LocalSelection::Objects(vec![missing, nodes[0]]),
+        )
+        .expect("an unknown object refused the whole location");
+    assert_eq!(
+        captured.payload,
+        PresenceV1::Blocks {
+            nodes: vec![nodes[0].as_uuid()],
+            focus: None,
+        }
+    );
+    let captured = host
+        .capture_presence_location(
+            &host.ws,
+            ViewDisposition::AcceptedDocument,
+            LocalSelection::Objects(vec![missing]),
+        )
+        .expect("only unknown objects refused the whole location");
+    assert_eq!(captured.payload, PresenceV1::OnlineOnly);
+    // A page's block selection naming it still refuses, as before.
+    assert!(
+        host.capture_presence_location(
+            &host.ws,
+            ViewDisposition::AcceptedDocument,
+            LocalSelection::Blocks {
+                nodes: vec![missing, nodes[0]],
+                focus: None,
+            },
+        )
+        .is_none()
+    );
+    // The cap, and the wire's order.
+    let captured = host
+        .capture_presence_location(
+            &host.ws,
+            ViewDisposition::AcceptedDocument,
+            LocalSelection::Objects(nodes.iter().rev().copied().collect()),
+        )
+        .unwrap();
+    let PresenceV1::Blocks { nodes: sent, focus } = captured.payload else {
+        panic!("objects expected")
+    };
+    assert_eq!(sent.len(), MAX_OBJECTS);
+    assert!(sent.windows(2).all(|w| w[0].as_bytes() < w[1].as_bytes()));
+    assert_eq!(focus, None);
+}
