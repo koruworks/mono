@@ -367,7 +367,7 @@ async fn capture(
     let state = Arc::downgrade(state);
     let local = local.clone();
     tokio::task::spawn_blocking(move || {
-        let state = state.upgrade().ok_or_else(refused)?;
+        let state = Turn::take(&state).ok_or_else(refused)?;
         let authority = state.collaboration_authority().ok_or_else(refused)?;
         let identity = state
             .store
@@ -438,7 +438,7 @@ async fn current_roster(
     let look_state = Arc::downgrade(state);
     let look_roster = current.clone();
     let (version, fresh) = tokio::task::spawn_blocking(move || {
-        let look_state = look_state.upgrade().ok_or_else(refused)?;
+        let look_state = Turn::take(&look_state).ok_or_else(refused)?;
         let mut store = look_state.store.lock().map_err(|_| refused())?;
         let version = store.collaborator_version(workspace)?;
         let fresh = look_roster.is_some_and(|roster| {
@@ -490,7 +490,7 @@ async fn publish_identity(
     let control = control.clone();
     tokio::task::spawn_blocking(move || {
         control.check_current().map_err(|_| refused())?;
-        let state = state.upgrade().ok_or_else(refused)?;
+        let state = Turn::take(&state).ok_or_else(refused)?;
         let mut store = state.store.lock().map_err(|_| refused())?;
         let mut reserved = Some(reserved);
         lifetime.with_current(&mut || {
@@ -530,7 +530,7 @@ async fn publish_read(
     let control = control.clone();
     tokio::task::spawn_blocking(move || {
         control.check_current().map_err(|_| refused())?;
-        let state = state.upgrade().ok_or_else(refused)?;
+        let state = Turn::take(&state).ok_or_else(refused)?;
         let mut store = state.store.lock().map_err(|_| refused())?;
         let mut reserved = reserved;
         store.publish_collaborator_read(&read, authority.as_ref(), &mut || {
@@ -560,7 +560,7 @@ async fn prepare_read(
     let peer = peer.clone();
     let authority = authority.clone();
     tokio::task::spawn_blocking(move || {
-        let state = state.upgrade().ok_or_else(refused)?;
+        let state = Turn::take(&state).ok_or_else(refused)?;
         Ok(Arc::new(
             state
                 .store
@@ -2462,6 +2462,56 @@ async fn recheck(
     }
 }
 
+/// Live-session Store turns holding the state right now, on this process.
+static TURNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The Store's state for one blocking turn of the live session, taken from
+/// its weak reference when the turn runs and counted while held, so that
+/// stopping waits for the turns in flight ([`turns_ended`]) instead of
+/// leaving one to keep the state a moment past the stop. A turn that starts
+/// once the state is gone gets nothing.
+pub(super) struct Turn(Arc<AppState>);
+
+impl Turn {
+    pub(super) fn take(state: &Weak<AppState>) -> Option<Self> {
+        // Counted before the upgrade, so a stop that sees no turn knows none
+        // is about to take the state.
+        TURNS.fetch_add(1, Ordering::SeqCst);
+        match state.upgrade() {
+            Some(state) => Some(Self(state)),
+            None => {
+                TURNS.fetch_sub(1, Ordering::SeqCst);
+                None
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for Turn {
+    type Target = AppState;
+    fn deref(&self) -> &AppState {
+        &self.0
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        TURNS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Wait, for at most `wait`, until no live-session Store turn holds the
+/// state. A stopping runtime calls this after every session has ended: a
+/// turn already running (one short Store turn, milliseconds) finishes before
+/// the stop is done. Process-wide: with two Stores in one process (tests),
+/// one may wait a moment for the other's turns.
+pub(in crate::daemon) async fn turns_ended(wait: Duration) {
+    let until = Instant::now() + wait;
+    while TURNS.load(Ordering::SeqCst) > 0 && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
 /// Whether a Have's fact ids are well formed: nonzero, strictly increasing.
 /// The codec takes any order; liveness and the exchange do not.
 fn well_formed_have(facts: &[FactId]) -> bool {
@@ -2966,8 +3016,7 @@ fn judging(
         let commit_peer = peer.clone();
         let committed = tokio::task::spawn_blocking(move || {
             commit_authority.check_current(workspace, &commit_peer)?;
-            commit_state
-                .upgrade()
+            Turn::take(&commit_state)
                 .ok_or_else(refused)?
                 .store
                 .lock()

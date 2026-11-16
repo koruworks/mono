@@ -483,6 +483,9 @@ pub(super) async fn serve(
         drop(session);
     }
     while held.join_next().await.is_some() {}
+    // Every session has ended; a Store turn one of them left running
+    // finishes before the stop is done (bounded: a turn is milliseconds).
+    live::session::turns_ended(std::time::Duration::from_secs(5)).await;
     while let Ok(work) = joins.try_recv() {
         drop(work);
     }

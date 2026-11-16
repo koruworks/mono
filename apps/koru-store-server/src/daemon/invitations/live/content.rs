@@ -146,7 +146,7 @@ pub(super) fn haves(
         peer.fence
             .with_current(|| Ok(()))
             .ok()
-            .and_then(|()| state.upgrade())
+            .and_then(|()| super::session::Turn::take(state))
     };
     let Some(strong) = current() else {
         return Vec::new();
@@ -222,7 +222,7 @@ pub(super) fn outgoing(
     #[cfg(test)]
     let started = std::time::Instant::now();
     peer.fence.with_current(|| Ok(()))?;
-    let state = state.upgrade().ok_or_else(refused)?;
+    let state = super::session::Turn::take(state).ok_or_else(refused)?;
     // First the accepted clock alone (no document loaded): a peer that holds
     // it already, the usual case after this side accepted the peer's own
     // change, costs one short Store turn, not an export.
@@ -389,7 +389,7 @@ pub(super) fn judge(
         })
     };
     let source = content.source_version.clone();
-    let Some(strong) = state.upgrade() else {
+    let Some(strong) = super::session::Turn::take(state) else {
         return Verdict::Abandoned;
     };
     let prepared = match strong.store.lock() {
@@ -440,7 +440,7 @@ pub(super) fn judge(
     if over.load(Ordering::Acquire) {
         return Verdict::Abandoned;
     }
-    let Some(strong) = state.upgrade() else {
+    let Some(strong) = super::session::Turn::take(state) else {
         return Verdict::Abandoned;
     };
     let committed: Result<CommittedCollaboratorImport> = match strong.store.lock() {
@@ -484,7 +484,7 @@ pub(super) async fn publish(
     // is over: a frame left queued by a session that ended keeps nothing alive.
     tokio::task::spawn_blocking(move || {
         control.check_current().map_err(|_| refused())?;
-        let state = state.upgrade().ok_or_else(refused)?;
+        let state = super::session::Turn::take(&state).ok_or_else(refused)?;
         let mut store = state.store.lock().map_err(|_| refused())?;
         let mut reserved = Some(reserved);
         store.publish_collaborator_snapshot(
