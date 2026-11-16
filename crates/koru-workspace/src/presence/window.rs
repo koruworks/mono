@@ -335,7 +335,8 @@ impl WindowPresence {
             self.pointer_shared.load(Ordering::Acquire),
             Ordering::Release,
         );
-        next.following = self.following;
+        // Whom the old owner followed is not carried: under another
+        // workspace or Profile it would tie the two together.
         *self = next;
     }
     fn lifetimes(&self) -> Lifetimes {

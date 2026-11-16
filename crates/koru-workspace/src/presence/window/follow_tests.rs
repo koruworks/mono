@@ -303,3 +303,22 @@ fn review_whom_a_window_follows_stays_in_the_targets_workspace() {
         "a room of another workspace was told whom this window follows"
     );
 }
+
+/// REVIEW (adversarial): the window's Store client changes (another
+/// workspace or another Profile in the same window: `replace_owner`), and
+/// the new owner keeps saying it follows the old target. Under another
+/// Profile that ties the two identities together for everyone in the new
+/// Profile's rooms.
+#[test]
+fn review_a_new_owner_does_not_inherit_whom_the_old_one_followed() {
+    let mut owner = owner();
+    owner.set_following(Some(FollowTarget {
+        profile: PresenceId::from_u128(2),
+        window: PresenceId::from_u128(600),
+    }));
+    owner.replace_owner();
+    assert_eq!(
+        owner.following, None,
+        "the following survived the change of Store client"
+    );
+}

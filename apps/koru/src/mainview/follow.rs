@@ -25,7 +25,7 @@ use koru_editor::Editing;
 use koru_i18n::{Key, fill, t};
 use koru_workspace::Workspace;
 use koru_workspace::presence::{
-    FollowTarget, PeerView, PointerAt, PresenceScope, View,
+    FollowTarget, OwnerWitness, PeerView, PointerAt, PresenceScope, View,
     follow::{FollowStep, follow_step},
 };
 use std::time::{Duration, Instant};
@@ -46,6 +46,10 @@ pub(super) enum Status {
 
 pub(super) struct Follow {
     pub(super) target: FollowTarget,
+    /// The window controller the follow was started under. A new one (the
+    /// window moved to another workspace or Profile) ends it: following
+    /// never carries a person from one Profile's rooms into another's.
+    owner: OwnerWitness,
     /// Their signed public name, as the strip shows it.
     name: String,
     pub(super) paused: bool,
@@ -77,9 +81,10 @@ pub(super) struct Chips {
 }
 
 impl Follow {
-    pub(super) fn new(target: FollowTarget, name: String) -> Self {
+    pub(super) fn new(target: FollowTarget, name: String, owner: OwnerWitness) -> Self {
         Self {
             target,
+            owner,
             name,
             paused: false,
             status: Status::Following,
@@ -209,6 +214,13 @@ impl MainView {
     /// focused view where the person is. Called before the tabs draw, so a
     /// scroll lands in the same frame.
     pub(super) fn drive_follow(&mut self, workspace: &Workspace) {
+        if self.follow.as_ref().is_some_and(|follow| {
+            self.presence
+                .as_ref()
+                .is_none_or(|owner| !owner.witness().same_owner(&follow.owner))
+        }) {
+            self.follow = None;
+        }
         let target = self
             .follow
             .as_ref()
@@ -339,7 +351,7 @@ impl MainView {
                     self.follow = None;
                 }
             }
-            _ => self.follow = Some(Follow::new(target, name)),
+            _ => self.follow = Some(Follow::new(target, name, owner.witness())),
         }
         self.follow_chip_refresh();
         true
