@@ -295,9 +295,15 @@ pub(crate) struct Standing {
     /// **A room's notice is unanswered**: the number of the first probe
     /// whose answer may settle it, one started after the notice. Until a
     /// statement from such a probe arrives, the workspace's rooms stay
-    /// deferred (a writer's is let go on a failed answer) and no held room
-    /// rejoins: the notice may have been a removal.
+    /// deferred (a writer's is let go on a failed answer, unless the notice
+    /// is a reconnect) and no held room rejoins: the notice may have been a
+    /// removal.
     notice: Option<u64>,
+    /// The open notice is, or includes, a new socket. Only a statement asked
+    /// after it settles it, and a failed answer lets nothing go: the writer
+    /// stays deferred, its typing kept and owed, and the Store is asked
+    /// again on the retry schedule for as long as it does not answer.
+    reconnect_notice: bool,
     /// **Pacing, for a writer.** A room's notice (not a reconnect) arrived
     /// while a question asked after the open notice was already in flight:
     /// that question's answer still settles the open notice, so notices
@@ -336,6 +342,7 @@ impl Standing {
             next_probe: None,
             last_probe: None,
             notice: None,
+            reconnect_notice: false,
             followup: false,
             adopting_manifest: false,
             edit_wanted: std::cell::Cell::new(false),
@@ -987,6 +994,7 @@ impl Workspace {
             if let Some(standing) = self.standings.get_mut(&workspace) {
                 if settles || standing.known == Known::Private {
                     standing.notice = None;
+                    standing.reconnect_notice = false;
                     // A notice paced behind this answer is asked about now,
                     // and the writer, just let go, is not held for it.
                     if std::mem::take(&mut standing.followup)
@@ -1116,6 +1124,7 @@ impl Workspace {
                         standing.followup = true;
                     } else {
                         standing.notice = Some(standing.started + 1);
+                        standing.reconnect_notice |= reconnect;
                         standing.ask_for_notice();
                     }
                     defer.insert(workspace);
@@ -1320,7 +1329,8 @@ impl Workspace {
                 // wait deferred and unjoined for an answer, and no later
                 // notice can reach a room that is not joined.
                 let keeps_asking = matches!(leaving, Some(SharedState::Unconfirmed { .. }))
-                    || (standing.notice.is_some() && !standing.writable());
+                    || (standing.notice.is_some()
+                        && (!standing.writable() || standing.reconnect_notice));
                 standing.next_probe = if standing.retries <= PROBE_RETRIES {
                     Some(Instant::now() + Duration::from_secs(1 << (standing.retries - 1)))
                 } else {
@@ -1330,14 +1340,15 @@ impl Workspace {
             }
         };
         let Some(next) = next else {
-            // No answer about the member. A writer keeps writing; a held
-            // room stays deferred, its notice open, until a statement from
-            // the bounded retries above (or a later notice's probe).
+            // No answer about the member. A writer keeps writing after a
+            // room's notice; after a reconnect it stays deferred, as a held
+            // room does, its notice open, until a statement from the retries
+            // above: the membership may have ended while the socket was down.
             if noticed
                 && self
                     .standings
                     .get(&workspace)
-                    .is_some_and(Standing::writable)
+                    .is_some_and(|standing| standing.writable() && !standing.reconnect_notice)
             {
                 self.undefer(workspace);
             }
