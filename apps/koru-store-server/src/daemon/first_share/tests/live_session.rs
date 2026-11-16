@@ -25,6 +25,7 @@ mod delivery;
 mod load;
 mod reconnect;
 mod presence;
+mod rejoin;
 
 /// The gateway's adapter (`koru-api-gateway` `BridgeSigner`), purpose for
 /// purpose; refusals are not told apart here.

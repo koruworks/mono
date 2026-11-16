@@ -4709,6 +4709,12 @@ async fn hold(
                     Judged::Committed(transfer, Some((fresh, fresh_own))) => {
                         shared.set_role(&key, serial, fresh.role());
                         haves_due = true;
+                        // This side's own standing may have moved (a member
+                        // promoted, or rejoined, Q66): what the peer lacks
+                        // of each document whose clock it stated is looked
+                        // at again, so work this side could not send before
+                        // goes now. Nothing goes that the peer holds.
+                        dirty.extend(documents.keys().copied());
                         read = fresh;
                         own = fresh_own;
                         replies_after = None;
@@ -4772,6 +4778,9 @@ async fn hold(
                         if moved {
                             beat_at = Instant::now();
                             haves_due = true;
+                            // As above: a moved standing looks again at
+                            // what the peer lacks.
+                            dirty.extend(documents.keys().copied());
                         }
                         replies_after = None;
                         read = fresh;
