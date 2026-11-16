@@ -1192,20 +1192,34 @@ impl LivePublisher {
     /// Everything sent so far retired, and what is present now sent again
     /// under fresh subscriptions: after this session's queue overflowed or
     /// its feed lagged.
+    ///
+    /// Frames that were dropped may include a Clear, so the peer's privacy
+    /// number for a subscription may be any up to this side's. Each is first
+    /// cleared to a number past every one sent (a Clear needs only a newer
+    /// one) and then retired at that number, so the peer accepts both
+    /// whatever it missed, and the window's fresh admission is not refused
+    /// as still active.
     pub fn resync(&mut self) -> Vec<LiveObservation> {
-        let mut frames: Vec<LiveObservation> = self
-            .out
-            .drain()
-            .map(|(_, out)| LiveObservation {
-                document: out.document,
-                window: out.window,
-                subscription: out.live,
-                operation: LiveOperation::Change(OwnChange::Retire {
-                    sequence: out.sequence + 1,
-                    privacy: out.privacy,
-                }),
-            })
-            .collect();
+        let mut frames = Vec::new();
+        for (_, out) in self.out.drain() {
+            let privacy = out.privacy.saturating_add(1);
+            let clear = OwnChange::Clear {
+                sequence: out.sequence + 1,
+                privacy,
+            };
+            let retire = OwnChange::Retire {
+                sequence: out.sequence + 2,
+                privacy,
+            };
+            for change in [clear, retire] {
+                frames.push(LiveObservation {
+                    document: out.document,
+                    window: out.window,
+                    subscription: out.live,
+                    operation: LiveOperation::Change(change),
+                });
+            }
+        }
         if self.enabled {
             frames.extend(self.catch_up());
         }

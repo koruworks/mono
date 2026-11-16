@@ -719,6 +719,88 @@ fn review_one_peer_cannot_take_every_slot_of_a_document() {
     );
 }
 
+/// REVIEW (adversarial): the live session's queue overflowing
+/// (`live::presence::Session::queue`: clear, then `resync`) drops a Clear
+/// still waiting to go. `resync` then retires the old subscription at the
+/// privacy generation the peer never saw, which the peer refuses as stale;
+/// the fresh admission for the same window is refused because the old one
+/// is still active, and every later Update names a subscription the peer
+/// does not know. The peer shows the old caret frozen for 60 s, then none
+/// for the rest of the session.
+#[tokio::test]
+async fn review_a_resync_after_an_overflow_keeps_the_caret_alive() {
+    let sending = Arc::new(Hub::default());
+    let mut publisher = LivePublisher::new(sending.clone(), workspace());
+    publisher.enable();
+    let a = open(&sending, 1, 11, 1);
+    let receiving = Arc::new(Hub::default());
+    let mut window = open(&receiving, 5, 15, 5);
+    let mut remote = peer(&receiving, 1);
+    let mut now = Instant::now();
+    let mut queue = LiveQueue::default();
+    let mut send = |queue: &mut LiveQueue, remote: &mut RemotePresence| {
+        let mut results = Vec::new();
+        while let Some(bytes) = queue.pop() {
+            now += Duration::from_millis(20);
+            results.push(remote.receive(&bytes, now, |_| true));
+        }
+        results
+    };
+    // The admission and a first caret reach the peer.
+    assert!(queue.push(publisher.next().await));
+    sending
+        .change_local(
+            a.who,
+            document(),
+            update(a.subscription, 1, 0),
+            Instant::now(),
+        )
+        .unwrap();
+    assert!(queue.push(publisher.next().await));
+    assert!(send(&mut queue, &mut remote).iter().all(Result::is_ok));
+    // The window clears its selection (a newer privacy generation)...
+    let clear = OwnRequest {
+        subscription: a.subscription,
+        change: OwnChange::Clear {
+            sequence: 2,
+            privacy: 1,
+        },
+    };
+    sending
+        .change_local(a.who, document(), clear, Instant::now())
+        .unwrap();
+    // ...while the session's queue is full: exactly what `Session::queue`
+    // does when `push` answers false.
+    let clear_frames = publisher.next().await;
+    let filler = (0..MAX_QUEUED as u128).map(|n| LiveObservation {
+        document: document(),
+        window: PresenceId::from_u128(50_000 + n),
+        subscription: PresenceId::from_u128(50_000 + n),
+        operation: LiveOperation::Admit,
+    });
+    if !queue.push(clear_frames.into_iter().chain(filler)) {
+        queue.clear();
+        queue.push(publisher.resync());
+    }
+    let resynced = send(&mut queue, &mut remote);
+    // The window moves on; its caret must reach the peer.
+    sending
+        .change_local(
+            a.who,
+            document(),
+            update(a.subscription, 3, 1),
+            Instant::now(),
+        )
+        .unwrap();
+    queue.push(publisher.next().await);
+    let after = send(&mut queue, &mut remote);
+    observed(&mut window);
+    assert!(
+        resynced.iter().chain(after.iter()).all(Result::is_ok),
+        "the peer refused the resync and the caret after it: {resynced:?} then {after:?}"
+    );
+}
+
 /// Positions are the CRDT's stable cursors, carried byte for byte from one
 /// window through both Stores and the wire to the other member's window: a
 /// position after multibyte text, resolved on a replica that took a
