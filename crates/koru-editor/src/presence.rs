@@ -18,7 +18,7 @@ use std::{
 mod layer;
 #[cfg(test)]
 mod tests;
-pub use layer::{Layer, PeerPresentation};
+pub use layer::{Layer, PeerPresentation, draw_named_pointer, peer_color};
 
 pub fn public_name(value: &str) -> String {
     let clean: String = value

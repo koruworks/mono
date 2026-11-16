@@ -225,11 +225,12 @@ impl MainView {
                 let header = self.presence_headers.contains(&path);
                 if let Some(group) = self.panes.group_mut(&path) {
                     let tab = group.active_mut();
-                    if let TabView::Leaf(leaf) = &mut tab.view {
+                    let id = tab.id;
+                    if let Some(adapter) = tab.view.presence_adapter_mut() {
                         if presence_context.is_some() {
-                            presence_fed.push(tab.id);
+                            presence_fed.push(id);
                         }
-                        leaf.set_presence_context(presence_context, header);
+                        adapter.set_presence_context(presence_context, header);
                     }
                 }
 
@@ -841,9 +842,9 @@ impl MainView {
             ws,
         );
         if let Some(bounds) = presence_header
-            && let TabView::Leaf(leaf) = &mut group.active_mut().view
+            && let Some(adapter) = group.active_mut().view.presence_adapter_mut()
         {
-            leaf.draw_presence_header(scene, root, bounds);
+            adapter.draw_presence_header(scene, root, bounds);
         }
     }
 

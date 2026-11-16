@@ -15,17 +15,17 @@
 //! their pointer is seen.
 //!
 //! What decides each step is `koru_workspace::presence::follow`; this file
-//! only applies it to tabs and draws the two status chips (the existing
-//! toast, held up while the status holds).
+//! only applies it to tabs, through their view adapter (`view_adapter.rs`),
+//! and draws the two status chips (the existing toast, held up while the
+//! status holds).
 
-use super::{MainView, tab::TabView};
+use super::MainView;
 use koru_core::{DocumentId, NodeId};
 use koru_draw::geometry::Rect;
-use koru_editor::Editing;
 use koru_i18n::{Key, fill, t};
 use koru_workspace::Workspace;
 use koru_workspace::presence::{
-    FollowTarget, OwnerWitness, PeerView, PointerAt, PresenceScope, View,
+    FollowTarget, OwnerWitness, PeerView, PresenceScope, View, ViewPlace,
     follow::{FollowStep, follow_step},
 };
 use std::time::{Duration, Instant};
@@ -54,10 +54,9 @@ pub(super) struct Follow {
     name: String,
     pub(super) paused: bool,
     pub(super) status: Status,
-    /// The last scroll this window applied for them: the tab, the scroll it
-    /// set and the view it set it from. An unchanged view is not applied
-    /// again.
-    applied: Option<(u64, f32, (NodeId, i32))>,
+    /// The last place this window applied for them, and the tab it applied
+    /// it to. An unchanged place is not applied again.
+    applied: Option<(u64, ViewPlace)>,
     /// The document last asked for, and when.
     opening: Option<(DocumentId, Instant)>,
 }
@@ -186,7 +185,8 @@ impl MainView {
             .panes
             .group(self.panes.focused_path())
             .map(|group| group.active_tab())?;
-        if !matches!(tab.view, TabView::Leaf(_)) || tab.draft.is_some() || tab.whats_new.is_some() {
+        if tab.view.presence_adapter().is_none() || tab.draft.is_some() || tab.whats_new.is_some()
+        {
             return None;
         }
         workspace.presence_scope_for_document(tab.document?)
@@ -245,7 +245,7 @@ impl MainView {
         let status = match step {
             FollowStep::Unreachable => Status::Unreachable,
             FollowStep::Lost => Status::Lost,
-            FollowStep::Stay | FollowStep::Open(_) | FollowStep::Scroll { .. } => Status::Following,
+            FollowStep::Stay | FollowStep::Open(_) | FollowStep::Go(_) => Status::Following,
         };
         let Some(follow) = self.follow.as_mut() else {
             return;
@@ -268,16 +268,15 @@ impl MainView {
                     follow.status = Status::Unreachable;
                 }
             }
-            FollowStep::Scroll { top, offset } => {
+            FollowStep::Go(place) => {
                 follow.opening = None;
-                let view = (top, offset as i32);
                 let path = self.panes.focused_path().clone();
                 let Some(group) = self.panes.group_mut(&path) else {
                     return;
                 };
                 let tab = group.active_mut();
                 let tab_id = tab.id;
-                let TabView::Leaf(leaf) = &mut tab.view else {
+                let Some(adapter) = tab.view.presence_adapter_mut() else {
                     return;
                 };
                 let Some(follow) = self.follow.as_mut() else {
@@ -285,20 +284,13 @@ impl MainView {
                 };
                 if follow
                     .applied
-                    .is_some_and(|(tab, _, applied)| tab == tab_id && applied == view)
+                    .is_some_and(|(tab, applied)| tab == tab_id && applied == place)
                 {
                     return;
                 }
-                let Some(scroll) = koru_editor::presence::anchor_scroll(leaf.body(), top, offset)
-                else {
-                    return;
-                };
-                let state = leaf.view_mut();
-                state.scroll_anim = None;
-                state.scroll = scroll;
-                let content = state.content_h;
-                state.clamp_scroll(content);
-                follow.applied = Some((tab_id, state.scroll, view));
+                if adapter.go_to(place) {
+                    follow.applied = Some((tab_id, place));
+                }
             }
         }
     }
@@ -316,9 +308,9 @@ impl MainView {
                 continue;
             }
             if let Some(group) = self.panes.group(&path)
-                && let TabView::Leaf(leaf) = &group.active_tab().view
+                && let Some(adapter) = group.active_tab().view.presence_adapter()
             {
-                hit = leaf.presence_avatar_at(x, y);
+                hit = adapter.presence_avatar_at(x, y);
             }
             break;
         }
@@ -519,7 +511,8 @@ impl MainView {
     }
 
     /// The mouse pointer over the focused document, for the others (W16):
-    /// the row under it and a point in that row, never a window position.
+    /// where it is in the view's own terms (for a page, the row under it and
+    /// a point in that row), never a window position.
     pub(super) fn share_pointer(&mut self, x: f32, y: f32) {
         let rect = self.focused_view_rect();
         let inside = rect.contains(x, y);
@@ -528,20 +521,9 @@ impl MainView {
             .panes
             .group(self.panes.focused_path())
             .map(|group| group.active_tab())
-            .filter(|tab| tab.draft.is_none() && tab.whats_new.is_none())
-            .and_then(|tab| match &tab.view {
-                TabView::Leaf(leaf) if inside => {
-                    let room = leaf.presence_scope()?;
-                    let view = leaf.view();
-                    let (node, px, py) = koru_editor::presence::pointer_anchor(
-                        leaf.body(),
-                        lx - view.content_x,
-                        ly + view.scroll,
-                    )?;
-                    Some((room, PointerAt { node, x: px, y: py }))
-                }
-                _ => None,
-            });
+            .filter(|tab| inside && tab.draft.is_none() && tab.whats_new.is_none())
+            .and_then(|tab| tab.view.presence_adapter())
+            .and_then(|adapter| Some((adapter.presence_scope()?, adapter.pointer_at(lx, ly)?)));
         if let Some(owner) = self.presence.as_mut() {
             match at {
                 Some((room, pointer)) => owner.set_pointer(Some(room), Some(pointer)),

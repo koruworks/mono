@@ -63,7 +63,7 @@ fn published_here(owner: &mut WindowPresence, room: PresenceScope, at: Instant) 
 }
 
 fn pointer(x: f32) -> PointerAt {
-    PointerAt {
+    PointerAt::Page {
         node: NodeId::from_uuid(PresenceId::from_u128(42)),
         x,
         y: 3.0,

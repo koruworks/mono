@@ -8,12 +8,13 @@
 //! the same workspace; everything else leaves the follower where they are.
 //!
 //! **The seam for other views (W17).** A target is followed by what its
-//! payload says ([`View`]): today a page's top row and offset. Another kind
-//! of view adds its own anchor to the payload and its own arm to
-//! [`follow_step`]; a view that cannot be followed says "away" and the
-//! follower is told so, never shown where.
+//! payload says ([`View`]), turned here into a [`ViewPlace`]: the place in
+//! the view's own terms that the follower's view adapter is asked to go to.
+//! Another kind of view adds its own arm to the payload and to [`ViewPlace`];
+//! a view that cannot be followed says "away" and the follower is told so,
+//! never shown where.
 
-use super::{FollowTarget, PresenceScope, View, WindowPresence};
+use super::{FollowTarget, PresenceScope, View, ViewAnchor, ViewPlace, WindowPresence};
 use koru_core::{DocumentId, NodeId};
 
 /// What the follower's view does next.
@@ -22,9 +23,11 @@ pub enum FollowStep {
     /// Nothing new: the target says nothing more, or the follower is
     /// already where it says.
     Stay,
-    /// Scroll the focused view of the target's document so the top of
-    /// `top`'s row sits `offset` logical pixels above the viewport's top.
-    Scroll { top: NodeId, offset: f32 },
+    /// Move the focused view of the target's document to this place: for a
+    /// page, the top of the anchor's row `offset` logical pixels above the
+    /// viewport's top. The view's adapter applies it, or ignores a place of
+    /// another kind of view.
+    Go(ViewPlace),
     /// Go to this document, which the follower's own workspace lists.
     Open(DocumentId),
     /// The target looks somewhere the follower cannot follow: a document the
@@ -61,10 +64,10 @@ fn step_for(
     match view {
         View::Here { top, offset } => {
             if focused == Some(scope) {
-                FollowStep::Scroll {
-                    top: NodeId::from_uuid(top),
+                FollowStep::Go(ViewPlace::Page(ViewAnchor {
+                    node: NodeId::from_uuid(top),
                     offset: offset as f32,
-                }
+                }))
             } else if listed(scope, DocumentId::from_uuid(scope.document)) {
                 FollowStep::Open(DocumentId::from_uuid(scope.document))
             } else {

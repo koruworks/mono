@@ -20,10 +20,10 @@ fn a_view_here_scrolls_or_opens() {
     };
     assert_eq!(
         step_for(scope(1, 2), here, Some(scope(1, 2)), |_, _| true),
-        FollowStep::Scroll {
-            top: NodeId::from_uuid(PresenceId::from_u128(9)),
+        FollowStep::Go(ViewPlace::Page(ViewAnchor {
+            node: NodeId::from_uuid(PresenceId::from_u128(9)),
             offset: -12.0
-        }
+        }))
     );
     assert_eq!(
         step_for(scope(1, 2), here, Some(scope(1, 3)), |_, _| true),

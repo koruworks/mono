@@ -14,13 +14,13 @@ use koru_workspace::{
     presence::{
         DocumentSnapshot, LocalSelection, MAX_BLOCKS, MAX_SESSIONS_PER_DOCUMENT, OwnerWitness,
         PeerKey, PeerView, Presence, PresenceScope, PresenceV1, SourceMeta, View, ViewAnchor,
-        ViewDisposition, WindowPresence,
+        ViewDisposition, ViewPlace, WindowPresence,
     },
 };
 use std::{collections::HashMap, sync::Arc};
 
 mod avatars;
-pub(crate) use avatars::AvatarStrip;
+pub use avatars::AvatarStrip;
 pub use avatars::header_slot;
 #[cfg(test)]
 mod tests;
@@ -34,6 +34,19 @@ pub struct Context {
     own: Arc<SourceMeta>,
 }
 impl Context {
+    /// The room this context speaks of.
+    pub fn scope(&self) -> PresenceScope {
+        self.scope
+    }
+    /// The other members' windows in the room, as last received.
+    pub fn peers(&self) -> &[PeerView] {
+        self.snapshot.peers()
+    }
+    /// Whether the window controller that made it is still the window's:
+    /// a context from a retired one shows nothing.
+    pub fn is_current(&self) -> bool {
+        self.witness.is_current()
+    }
     pub fn from_window(owner: &WindowPresence, scope: PresenceScope) -> Option<Self> {
         let witness = owner.witness();
         if !witness.is_current() {
@@ -301,7 +314,7 @@ impl BuiltInDocument {
                 disposition,
                 local_selection(&self.editor.body),
                 version,
-                view_anchor(&self.editor.body, &self.editor.view),
+                view_anchor(&self.editor.body, &self.editor.view).map(ViewPlace::Page),
             );
         } else {
             owner.clear_location();

@@ -44,13 +44,23 @@ pub struct ViewAnchor {
     pub offset: f32,
 }
 
-/// The mouse pointer over the focused document: `x` logical pixels right of
-/// the start of `node`'s text column, `y` below the top of its row.
+/// **Where a view looks, in its own terms** (W17): what a view adapter says
+/// its view shows, for the window controller to publish, and where a
+/// follower's adapter is asked to go. One arm per kind of view that can be
+/// followed; every other view says nothing and reads as "away".
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PointerAt {
-    pub node: NodeId,
-    pub x: f32,
-    pub y: f32,
+pub enum ViewPlace {
+    /// A page: the row at the top of its viewport.
+    Page(ViewAnchor),
+}
+
+/// The mouse pointer over the focused document, in the terms of the view
+/// that shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PointerAt {
+    /// Over a page: `x` logical pixels right of the start of `node`'s text
+    /// column, `y` below the top of its row.
+    Page { node: NodeId, x: f32, y: f32 },
 }
 
 /// What a window says past its selection (W16), in wire terms.
@@ -526,7 +536,7 @@ impl WindowPresence {
         disposition: ViewDisposition,
         selection: LocalSelection,
         prepared_version: &[u8],
-        anchor: Option<ViewAnchor>,
+        place: Option<ViewPlace>,
     ) {
         let Some(scope) = actual
             .id()
@@ -551,10 +561,7 @@ impl WindowPresence {
             self.clear_location();
             return;
         };
-        let view_state = anchor.map_or(View::Unstated, |anchor| View::Here {
-            top: anchor.node.as_uuid(),
-            offset: wire_offset(anchor.offset),
-        });
+        let view_state = place.map_or(View::Unstated, wire_view);
         if view_state != self.view {
             self.view = view_state;
             if !matches!(view_state, View::Here { .. }) {
@@ -897,12 +904,7 @@ impl WindowPresence {
         let focused = self.focus.and_then(|focus| focus.scope);
         let pointer = pointer
             .filter(|_| scope.is_some() && scope == focused)
-            .map(|pointer| Pointer {
-                node: pointer.node.as_uuid(),
-                x: wire_coordinate(pointer.x),
-                y: wire_coordinate(pointer.y),
-            })
-            .filter(|pointer| !pointer.node.is_nil());
+            .and_then(wire_pointer);
         if pointer == self.pointer {
             return;
         }
@@ -1061,6 +1063,28 @@ fn away_state(
         view,
         pointer: None,
         following,
+    }
+}
+
+/// A view's place as the payload says it.
+fn wire_view(place: ViewPlace) -> View {
+    match place {
+        ViewPlace::Page(anchor) => View::Here {
+            top: anchor.node.as_uuid(),
+            offset: wire_offset(anchor.offset),
+        },
+    }
+}
+
+/// A pointer as the payload says it; `None` for one naming no node.
+fn wire_pointer(pointer: PointerAt) -> Option<Pointer> {
+    match pointer {
+        PointerAt::Page { node, x, y } => Some(Pointer {
+            node: node.as_uuid(),
+            x: wire_coordinate(x),
+            y: wire_coordinate(y),
+        })
+        .filter(|pointer| !pointer.node.is_nil()),
     }
 }
 
