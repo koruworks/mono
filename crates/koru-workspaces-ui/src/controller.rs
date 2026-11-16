@@ -220,6 +220,17 @@ impl WorkspacesController {
         }
     }
 
+    /// Ask the Store how the open Share panel's work is reaching the other
+    /// members. Nothing is asked outside a shared workspace this person is a
+    /// member of, or while the last question is unanswered; the panel never
+    /// turns busy for it. The host calls this on its own timer while the
+    /// panel is open.
+    pub fn ask_delivery(&mut self) {
+        if let Some(command) = self.sharing.ask_delivery() {
+            self.links.sharing_delivery(command);
+        }
+    }
+
     pub fn refresh_sharing(&mut self) {
         if let Some(draft) = self.sharing.active() {
             let (workspace, profile) = (draft.workspace, draft.profile);
@@ -310,6 +321,7 @@ impl WorkspacesController {
 
     pub fn has_pending(&self) -> bool {
         self.sharing.busy()
+            || self.sharing.delivery_pending()
             || self.joins.busy()
             || self.invitations.busy()
             || !self.pending.is_empty()
@@ -805,6 +817,7 @@ impl WorkspacesController {
             Answer::Join(reply) => self.joins.receive(reply),
             Answer::Invitation(reply) => self.invitations.receive(reply),
             Answer::Sharing(reply) => self.sharing.receive(reply),
+            Answer::SharingDelivery(reply) => self.sharing.receive_delivery(reply),
             Answer::Settled(id, answer) => {
                 let Some(pending) = self.pending.remove(&id) else {
                     return false;

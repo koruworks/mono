@@ -840,6 +840,24 @@ pub enum Key {
     SharingNoLongerShared,
     SharingExportCopy,
     SharingExportNoAttachments,
+    /// The Share panel, a member who writes with a live session to another
+    /// member: their changes go to the members online now.
+    SharingDeliveryConnected,
+    /// The Share panel, a member who only reads, with a live session to a
+    /// member who may write.
+    SharingDeliveryReceiving,
+    /// The Share panel, a member who writes, online, with no other member
+    /// reachable now.
+    SharingDeliveryWaiting,
+    /// The Share panel, a member who only reads, online, with no member who
+    /// may write reachable now.
+    SharingDeliveryWaitingForWriter,
+    /// The Share panel, this device reaching no other member at all now.
+    SharingDeliveryOffline,
+    /// The Share panel, one line per document that does not cross between
+    /// this device and a member (a change too large, Q57 and Q61). `{}` is
+    /// the document's title.
+    SharingDeliveryNotSyncing,
     SharingNotAllowedHere,
     SharingNotMember,
     InvitationRole,
@@ -3405,7 +3423,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2429] = [
+    pub const ALL: [Key; 2435] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -4058,6 +4076,12 @@ impl Key {
         Key::SharingNoLongerShared,
         Key::SharingExportCopy,
         Key::SharingExportNoAttachments,
+        Key::SharingDeliveryConnected,
+        Key::SharingDeliveryReceiving,
+        Key::SharingDeliveryWaiting,
+        Key::SharingDeliveryWaitingForWriter,
+        Key::SharingDeliveryOffline,
+        Key::SharingDeliveryNotSyncing,
         Key::SharingNotAllowedHere,
         Key::SharingNotMember,
         Key::InvitationRole,
@@ -10834,6 +10858,12 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::SharingNoLongerShared, en: "No longer shared with you. This copy is read-only and no longer receives changes.", es: "Ya no se comparte contigo. Esta copia es de solo lectura y ya no recibe cambios.", pt_br: "Não está mais compartilhado com você. Esta cópia é somente leitura e não recebe mais alterações.", de: "Nicht mehr mit dir geteilt. Diese Kopie ist schreibgeschützt und erhält keine Änderungen mehr.", fr: "N’est plus partagé avec vous. Cette copie est en lecture seule et ne reçoit plus de modifications.", ar: "لم تعد مشتركة معك. هذه النسخة للقراءة فقط ولا تتلقى تغييرات بعد الآن.", zh_hans: "已不再与您共享。此副本为只读，并且不再接收更改。", ja: "あなたとの共有は終了しました。このコピーは読み取り専用で、以後の変更は届きません。" },
     Row { key: Key::SharingExportCopy, en: "Export copy…", es: "Exportar copia…", pt_br: "Exportar cópia…", de: "Kopie exportieren…", fr: "Exporter la copie…", ar: "تصدير النسخة…", zh_hans: "导出副本…", ja: "コピーを書き出す…" },
     Row { key: Key::SharingExportNoAttachments, en: "Exporting saves this copy as a workspace of your own that is not shared. Attachments are not included.", es: "Al exportar, esta copia se guarda como un espacio de trabajo propio que no se comparte. Los archivos adjuntos no se incluyen.", pt_br: "Ao exportar, esta cópia é salva como um espaço de trabalho seu, não compartilhado. Os anexos não são incluídos.", de: "Beim Exportieren wird diese Kopie als dein eigener, nicht geteilter Arbeitsbereich gespeichert. Anhänge sind nicht enthalten.", fr: "L’export enregistre cette copie comme un espace de travail à vous, non partagé. Les pièces jointes ne sont pas incluses.", ar: "يحفظ التصدير هذه النسخة كمساحة عمل خاصة بك غير مشتركة. المرفقات غير مضمّنة.", zh_hans: "导出会将此副本另存为您自己的、不共享的工作区。不包含附件。", ja: "書き出すと、このコピーを共有されていない自分のワークスペースとして保存します。添付ファイルは含まれません。" },
+    Row { key: Key::SharingDeliveryConnected, en: "Connected. Your changes reach the members who are online now.", es: "Conectado. Tus cambios llegan a los miembros que están conectados ahora.", pt_br: "Conectado. Suas alterações chegam aos membros que estão on-line agora.", de: "Verbunden. Deine Änderungen erreichen die Mitglieder, die gerade online sind.", fr: "Connecté. Vos modifications parviennent aux membres en ligne en ce moment.", ar: "متصل. تصل تغييراتك إلى الأعضاء المتصلين الآن.", zh_hans: "已连接。您的更改会送达当前在线的成员。", ja: "接続済み。変更は今オンラインのメンバーに届きます。" },
+    Row { key: Key::SharingDeliveryReceiving, en: "Connected. Changes from members who are online now reach you as they are made.", es: "Conectado. Los cambios de los miembros conectados ahora te llegan a medida que se hacen.", pt_br: "Conectado. As alterações dos membros on-line agora chegam até você à medida que são feitas.", de: "Verbunden. Änderungen von Mitgliedern, die gerade online sind, kommen bei dir an, sobald sie gemacht werden.", fr: "Connecté. Les modifications des membres en ligne en ce moment vous parviennent au fur et à mesure.", ar: "متصل. تصلك تغييرات الأعضاء المتصلين الآن فور إجرائها.", zh_hans: "已连接。当前在线成员的更改会实时送达您。", ja: "接続済み。今オンラインのメンバーの変更は、行われるとすぐに届きます。" },
+    Row { key: Key::SharingDeliveryWaiting, en: "Waiting. No other member is online now. Your changes stay on this device and are sent when one is.", es: "En espera. Ningún otro miembro está conectado ahora. Tus cambios se quedan en este dispositivo y se envían cuando alguno se conecte.", pt_br: "Aguardando. Nenhum outro membro está on-line agora. Suas alterações ficam neste dispositivo e são enviadas quando algum estiver.", de: "Wartet. Gerade ist kein anderes Mitglied online. Deine Änderungen bleiben auf diesem Gerät und werden gesendet, sobald eines online ist.", fr: "En attente. Aucun autre membre n’est en ligne pour le moment. Vos modifications restent sur cet appareil et seront envoyées dès que l’un d’eux le sera.", ar: "في الانتظار. لا يوجد عضو آخر متصل الآن. تبقى تغييراتك على هذا الجهاز وتُرسل عندما يتصل أحدهم.", zh_hans: "等待中。目前没有其他成员在线。您的更改会保留在此设备上，有成员上线时再发送。", ja: "待機中。今オンラインのメンバーは他にいません。変更はこのデバイスに残り、誰かがオンラインになると送信されます。" },
+    Row { key: Key::SharingDeliveryWaitingForWriter, en: "Waiting. No member who can edit is online now, so no new changes can reach you.", es: "En espera. Ningún miembro que pueda editar está conectado ahora, así que no te pueden llegar cambios nuevos.", pt_br: "Aguardando. Nenhum membro que pode editar está on-line agora, então nenhuma alteração nova pode chegar até você.", de: "Wartet. Gerade ist kein Mitglied online, das bearbeiten darf, deshalb können keine neuen Änderungen bei dir ankommen.", fr: "En attente. Aucun membre autorisé à modifier n’est en ligne pour le moment ; aucune nouvelle modification ne peut vous parvenir.", ar: "في الانتظار. لا يوجد الآن عضو متصل يمكنه التعديل، لذا لا يمكن أن تصلك تغييرات جديدة.", zh_hans: "等待中。目前没有可编辑的成员在线，因此不会有新的更改送达您。", ja: "待機中。今オンラインの編集できるメンバーがいないため、新しい変更は届きません。" },
+    Row { key: Key::SharingDeliveryOffline, en: "Offline. This device cannot reach the other members now. What you change stays on this device until it can.", es: "Sin conexión. Este dispositivo no puede comunicarse con los demás miembros ahora. Lo que cambies se queda en este dispositivo hasta que pueda.", pt_br: "Off-line. Este dispositivo não consegue alcançar os outros membros agora. O que você alterar fica neste dispositivo até que consiga.", de: "Offline. Dieses Gerät erreicht die anderen Mitglieder gerade nicht. Was du änderst, bleibt auf diesem Gerät, bis es sie wieder erreicht.", fr: "Hors ligne. Cet appareil ne peut pas joindre les autres membres pour le moment. Ce que vous modifiez reste sur cet appareil jusqu’à ce qu’il le puisse.", ar: "غير متصل. لا يستطيع هذا الجهاز الوصول إلى الأعضاء الآخرين الآن. تبقى تغييراتك على هذا الجهاز حتى يتمكن من ذلك.", zh_hans: "离线。此设备目前无法连接其他成员。您所做的更改会保留在此设备上，直到可以连接为止。", ja: "オフライン。このデバイスは今、他のメンバーに接続できません。変更は接続できるようになるまでこのデバイスに残ります。" },
+    Row { key: Key::SharingDeliveryNotSyncing, en: "Not syncing: “{}”. A change to it is too large to pass between members. Your copy is kept.", es: "No se sincroniza: «{}». Un cambio en este documento es demasiado grande para pasar entre miembros. Tu copia se conserva.", pt_br: "Não sincroniza: “{}”. Uma alteração nele é grande demais para passar entre os membros. Sua cópia é mantida.", de: "Wird nicht synchronisiert: „{}“. Eine Änderung daran ist zu groß, um zwischen Mitgliedern übertragen zu werden. Deine Kopie bleibt erhalten.", fr: "Non synchronisé : « {} ». Une modification de ce document est trop volumineuse pour passer entre les membres. Votre copie est conservée.", ar: "لا تتم المزامنة: «{}». أحد التغييرات عليه أكبر من أن ينتقل بين الأعضاء. نسختك محفوظة.", zh_hans: "未同步：“{}”。其中有一项更改过大，无法在成员之间传递。您的副本会保留。", ja: "同期されていません：「{}」。この文書への変更が大きすぎて、メンバー間で受け渡せません。お手元のコピーは保持されます。" },
     Row { key: Key::SharingNotAllowedHere, en: "This window isn’t allowed to change sharing. Quit and reopen Koru, then try again. This happens when the Koru that is running isn’t the one installed with its background service.", es: "Esta ventana no tiene permiso para cambiar el uso compartido. Cierra y vuelve a abrir Koru y luego inténtalo de nuevo. Esto ocurre cuando el Koru que se está ejecutando no es el que está instalado con su servicio en segundo plano.", pt_br: "Esta janela não tem permissão para alterar o compartilhamento. Feche e abra o Koru de novo e tente outra vez. Isso acontece quando o Koru em execução não é o que foi instalado com o serviço em segundo plano.", de: "Dieses Fenster darf die Freigabe nicht ändern. Beende Koru, öffne es erneut und versuche es dann noch einmal. Das passiert, wenn das laufende Koru nicht das ist, das mit seinem Hintergrunddienst installiert wurde.", fr: "Cette fenêtre n’est pas autorisée à modifier le partage. Quittez puis rouvrez Koru, puis réessayez. Cela arrive quand le Koru en cours d’exécution n’est pas celui installé avec son service d’arrière-plan.", ar: "لا يُسمح لهذه النافذة بتغيير المشاركة. أغلق Koru وافتحه من جديد، ثم حاول مجددًا. يحدث هذا عندما لا يكون Koru قيد التشغيل هو المثبَّت مع خدمته في الخلفية.", zh_hans: "此窗口无权更改共享。请退出并重新打开 Koru，然后重试。当正在运行的 Koru 不是与其后台服务一同安装的那个时，就会出现这种情况。", ja: "このウィンドウには共有を変更する権限がありません。Koru を終了して開き直してから、もう一度お試しください。実行中の Koru が、バックグラウンドサービスと一緒にインストールされたものでない場合に起こります。" },
     Row { key: Key::SharingNotMember, en: "This device has no access to this workspace’s sharing.", es: "Este dispositivo no tiene acceso al uso compartido de este espacio de trabajo.", pt_br: "Este dispositivo não tem acesso ao compartilhamento deste espaço de trabalho.", de: "Dieses Gerät hat keinen Zugriff auf die Freigabe dieses Arbeitsbereichs.", fr: "Cet appareil n’a pas accès au partage de cet espace de travail.", ar: "لا يملك هذا الجهاز صلاحية الوصول إلى مشاركة مساحة العمل هذه.", zh_hans: "此设备无权访问此工作区的共享。", ja: "この端末は、このワークスペースの共有にアクセスできません。" },
     Row { key: Key::InvitationRole, en: "Invited role", es: "Rol de la invitación", pt_br: "Função do convite", de: "Eingeladene Rolle", fr: "Rôle proposé", ar: "الدور المدعو", zh_hans: "受邀角色", ja: "招待する役割" },

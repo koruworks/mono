@@ -76,6 +76,40 @@ pub(super) struct SharePanel {
     /// The Join being reviewed names a workspace already in this device's
     /// catalog (a former member's copy), set before each Join draw.
     join_copy_present: bool,
+    /// When the Store is next asked how this person's work is reaching the
+    /// other members, while the panel shows a shared workspace they are a
+    /// member of. `None` otherwise: nothing is asked.
+    delivery_due: Option<Instant>,
+}
+
+/// How often an open Share panel asks the Store about delivery.
+const DELIVERY_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What the panel says about how this person's work is reaching the other
+/// members: one line for where it stands, then one per document that does
+/// not cross. Empty until the Store has answered, and outside a shared
+/// workspace this person is a member of
+/// ([`ShareDraft::delivery_view`](koru_workspaces_ui::sharing::ShareDraft::delivery_view)).
+fn delivery_lines(draft: &ShareDraft) -> Vec<String> {
+    use koru_workspaces_ui::sharing::DeliveryState as State;
+    let Some(view) = draft.delivery_view() else {
+        return Vec::new();
+    };
+    let state = match view.state {
+        State::Connected => Words::SharingDeliveryConnected,
+        State::Receiving => Words::SharingDeliveryReceiving,
+        State::WaitingForMember => Words::SharingDeliveryWaiting,
+        State::WaitingForWriter => Words::SharingDeliveryWaitingForWriter,
+        State::Offline => Words::SharingDeliveryOffline,
+    };
+    std::iter::once(words(state).to_owned())
+        .chain(view.not_syncing.iter().map(|title| {
+            koru_i18n::fill(
+                words(Words::SharingDeliveryNotSyncing),
+                &[public_text(title).as_str()],
+            )
+        }))
+        .collect()
 }
 
 /// The accessibility id of a member row: the Profile's two halves folded.
@@ -243,6 +277,7 @@ impl SharePanel {
             scope_refused: false,
             membership_ended: false,
             join_copy_present: false,
+            delivery_due: None,
         }
     }
 
@@ -337,6 +372,14 @@ impl SharePanel {
                 .role(roles::HINT)
                 .wrap(),
             );
+        for (i, line) in delivery_lines(draft).into_iter().enumerate() {
+            let line = text(line).role(roles::HINT).wrap();
+            tree = tree.child(if i == 0 {
+                line.id(key("delivery"))
+            } else {
+                line
+            });
+        }
         let action = |name, part, label, disabled| {
             boxed(name)
                 .fill()
@@ -919,6 +962,10 @@ impl MainView {
                 self.share_membership_ended()
             ))
         );
+        for line in delivery_lines(&draft) {
+            label.push(' ');
+            label.push_str(&line);
+        }
         if offers_former_copy(&draft, panel.membership_ended) {
             label.push(' ');
             label.push_str(words(Words::SharingExportNoAttachments));
@@ -1009,6 +1056,9 @@ impl MainView {
                     self.sharing_scope_refused(),
                     self.share_membership_ended(),
                 )));
+                for line in delivery_lines(draft) {
+                    rev.str(&line);
+                }
                 rev.u64(panel.selected.map_or(0, member_id))
                     .str(panel.confirming.map_or("", members::part))
                     .bool(offers_former_copy(draft, panel.membership_ended));
@@ -1340,6 +1390,42 @@ impl MainView {
                 panel.draw(canvas, root, &mut self.engine, self.viewport, &draft);
             }
         }
+    }
+
+    /// While the Share panel shows a shared workspace this person is a
+    /// member of, ask the Store how their work is reaching the other members:
+    /// at once, then every [`DELIVERY_EVERY`]. The question goes to this
+    /// window's management worker, never the drawing thread, and its answer
+    /// is collected with the others; the panel is never made busy for it.
+    /// Answers whether a question was asked.
+    pub(super) fn maintain_delivery(&mut self, now: Instant) -> bool {
+        let wanted = self
+            .workspace_controller
+            .borrow()
+            .sharing
+            .active()
+            .and_then(|draft| draft.status.as_ref())
+            .is_some_and(|status| status.shared && status.local_role.is_some());
+        let Some(panel) = self.workspace_share.as_mut() else {
+            return false;
+        };
+        if !wanted || panel.joining.is_some() || panel.inviting {
+            panel.delivery_due = None;
+            return false;
+        }
+        let due = *panel.delivery_due.get_or_insert(now);
+        let asked = now >= due;
+        let next = if asked {
+            panel.delivery_due = Some(now + DELIVERY_EVERY);
+            self.workspace_controller.borrow_mut().ask_delivery();
+            // Collect the answer at the ordinary poll.
+            self.arm_workspaces_poll_at(now);
+            now + DELIVERY_EVERY
+        } else {
+            due
+        };
+        self.workspaces_poll_due = Some(self.workspaces_poll_due.map_or(next, |d| d.min(next)));
+        asked
     }
 
     pub(super) fn close_workspace_sharing(&mut self) {

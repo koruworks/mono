@@ -338,6 +338,7 @@ pub(crate) enum Answer {
     Join(crate::joins::Reply),
     Invitation(crate::invitations::Reply),
     Sharing(crate::sharing::Reply),
+    SharingDelivery(crate::sharing::DeliveryReply),
     Created(koru_api_client::creation::Outcome),
     Pinned(koru_store_core::errors::Result<koru_store_core::service::PinnedWorkspace>),
     ListingReconciled(koru_store_core::errors::Result<koru_store_core::Workspace>),

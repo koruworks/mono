@@ -3,6 +3,8 @@
 use super::*;
 use koru_api_client::SharingEligibility;
 
+mod delivery;
+
 #[test]
 fn blocked_status_and_shared_members_never_read_optional_private_identity() {
     let profile = ProfileId::new();
