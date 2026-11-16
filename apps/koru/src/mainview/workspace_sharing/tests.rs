@@ -217,9 +217,22 @@ fn closed_actions_follow_the_menu_document_and_workspace_not_the_active_tab() {
         MenuAction::Rename,
         MenuAction::Export,
         MenuAction::ChangeIconAndColor,
+        // A former copy is removed from the Share panel, under the Remove
+        // copy confirmation, never through the generic Delete one.
+        MenuAction::Delete,
     ] {
-        assert!(view.shared_action_closed(&MenuSubject::Workspace(workspace), action));
+        assert!(
+            view.shared_action_closed(&MenuSubject::Workspace(workspace), action),
+            "{action:?} is open on a shared workspace"
+        );
     }
+    assert!(
+        !view.shared_action_closed(
+            &MenuSubject::Workspace(WorkspaceId::new()),
+            MenuAction::Delete
+        ),
+        "Delete closed on a private workspace"
+    );
 }
 
 /// Selecting a member shows exactly the actions this person may take on

@@ -694,12 +694,18 @@ fn person(name: &str, detail: Option<Words>, id: el::Key, avatar: el::Key) -> El
 impl MainView {
     pub(super) fn shared_action_closed(&self, subject: &MenuSubject, action: MenuAction) -> bool {
         if let MenuSubject::Workspace(workspace) = subject {
+            // Delete is closed too. A current member cannot delete a shared
+            // workspace (the Store refuses; they leave instead), and a former
+            // member removes their copy from the Share panel, whose
+            // confirmation says what removing a copy does; the generic
+            // Delete confirmation would not.
             return self.shared_workspaces.contains(workspace)
                 && matches!(
                     action,
                     MenuAction::Rename
                         | MenuAction::ChangeIconAndColor
                         | MenuAction::Export
+                        | MenuAction::Delete
                         | MenuAction::MoveToProfile
                         | MenuAction::MoveWorkspaceTo(_)
                 );
