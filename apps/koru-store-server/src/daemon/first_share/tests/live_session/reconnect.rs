@@ -9,6 +9,7 @@
 //! stopping it. Two real Stores, as the rest of this file.
 
 use super::*;
+use crate::daemon::invitations::live::protocol::TerminalMode;
 use koru_store_api::routes::workspaces::invitations::InvitationService;
 
 /// `a` and `b` held one session, then lost it: apart from here.
@@ -155,15 +156,17 @@ async fn live_reconnect_an_edit_made_apart_by_a_member_demoted_meanwhile_is_refu
     a.stop().await;
 }
 
-/// **A member removed while apart cannot bring their edits in, and receives
-/// nothing made after the removal.** The Owner removes the Editor while they
-/// are apart; both type. The member's dial is refused by the Owner at the
-/// Begin, before any Store turn (the Owner's early refusal is counted, and
-/// it admits nothing). Asked by hand to dial the removed member, the Owner
-/// refuses before sending a frame, its roster no longer naming them (that
-/// failure is not told apart from others by the fixture: only that the dial
-/// failed and the member admitted nothing). Neither copy takes the other's
-/// edit, and the member's own edit stays on their device.
+/// **A member removed while apart is told when it comes back, cannot bring
+/// their edits in, and receives nothing made after the removal.** The Owner
+/// removes the Editor while they are apart; both type, and the member has
+/// the document open. The member's dial is answered with its removal in
+/// Ready's place and never admitted: the member's own copy then says it is
+/// no longer a member, its open document is told to join again (the app's
+/// access-loss path, as for a removal made while connected), and its Store
+/// refuses its next typing. Asked by hand to dial the removed member, the
+/// Owner refuses before sending a frame, its roster no longer naming them.
+/// Neither copy takes the other's edit, and the member's own edit stays on
+/// their device.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live reconnect gate"]
 async fn live_reconnect_a_removal_made_apart_keeps_each_sides_edits_home() {
@@ -174,27 +177,55 @@ async fn live_reconnect_a_removal_made_apart_keeps_each_sides_edits_home() {
     connected_then_apart(&a, &b).await;
     let (a_ready, a_failed) = a.dials();
     let (b_ready, b_failed) = b.dials();
-    let (a_early, a_admitted, b_admitted) = (
-        a.hooks().refused_early.load(Ordering::SeqCst),
-        a.admitted(),
-        b.admitted(),
-    );
+    let (a_admitted, b_admitted) = (a.admitted(), b.admitted());
 
     remove(&a, b.profile()).await;
     // The Owner's rosters take the removal in before the member dials: then
-    // its refusal is the in-memory one at the Begin. (A Begin racing the
-    // scan is refused a step later, after the roster is read again.)
+    // its answer starts from the in-memory removal at the Begin. (A Begin
+    // racing the scan is refused, after the roster is read again.)
     a.settle(2).await;
     let from_a = type_on(&a, workspace, document, "the Owner, after the removal");
     let from_b = type_on(&b, workspace, document, "the removed member, apart");
+    let mut room_b = subscribe(&b, workspace, document);
+    assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
 
+    let started = Instant::now();
     b.host
         .start_live(workspace, a.profile(), a.address().await)
         .unwrap();
     wait_dials(&b, b_ready, b_failed + 1).await;
+    eventually_within(
+        Duration::from_secs(15),
+        || role_in(&b, workspace, b.profile()).is_none(),
+        "the member removed apart was not told when it came back",
+    )
+    .await;
+    eprintln!(
+        "Live reconnect: the member removed apart took its removal {:?} after dialing",
+        started.elapsed()
+    );
+    assert_eq!(notices(&a).accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(notices(&b).taken.load(Ordering::SeqCst), 1);
+    let told = loop {
+        match room_frame(&mut room_b, Duration::from_secs(15)).await {
+            Some(loro_protocol::protocol::ProtocolMessage::RoomError { code, .. }) => {
+                break Some(code);
+            }
+            Some(_) => continue,
+            None => break None,
+        }
+    };
     assert!(
-        a.hooks().refused_early.load(Ordering::SeqCst) > a_early,
-        "the Owner did not refuse the removed member's Begin before any Store turn"
+        matches!(
+            told,
+            Some(loro_protocol::protocol::RoomErrorCode::RejoinSuggested)
+        ),
+        "the removed member's open document was not told: {told:?}"
+    );
+    let (bytes, _) = honest_edit_in(&b, workspace, document, "after the removal arrived");
+    assert!(
+        local_edit(&b, workspace, document, bytes, true).is_err(),
+        "the member's Store still took their typing after taking its removal"
     );
     assert_eq!(
         a.admitted(),
@@ -224,13 +255,369 @@ async fn live_reconnect_a_removal_made_apart_keeps_each_sides_edits_home() {
         holds(&b, workspace, document, &from_b),
         "the removed member's own edit did not stay on their device"
     );
-    // Not told through the session: a removal made apart reaches the
-    // removed member only through a member it can still open a session
-    // with, and the Owner refuses it at the Begin.
-    eprintln!(
-        "Live reconnect: the removed member's own copy says {:?}",
-        role_in(&b, workspace, b.profile())
+    b.stop().await;
+    a.stop().await;
+}
+
+/// `b` holds every membership fact `a` holds, through one session, then they
+/// are apart: a removal `a` makes next is made over facts `b` holds.
+async fn synced_then_apart(a: &LiveNode, b: &LiveNode) {
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(a, 1).await;
+    wait_held(b, 1).await;
+    eventually_within(
+        Duration::from_secs(30),
+        || ids_of(a, workspace).is_subset(&ids_of(b, workspace)),
+        "the member did not take every fact the Owner holds",
+    )
+    .await;
+    a.host.live().cancel_all();
+    b.host.live().cancel_all();
+    wait_held(a, 0).await;
+    wait_held(b, 0).await;
+}
+
+/// The removal notices `node`'s Store answered and took.
+fn notices(node: &LiveNode) -> &crate::daemon::invitations::live::session::notice::Notices {
+    &node.host.live().notices
+}
+
+/// `b`'s handshake by hand with `a` up to the frame `a` sends in Ready's
+/// place, through `b`'s own signer.
+async fn removed_by_hand(
+    a: &LiveNode,
+    b: &LiveNode,
+    nonce: u8,
+) -> (CollaboratorSession, Option<Frame>) {
+    review_honest_by_hand(a, a, b, nonce).await
+}
+
+/// **The remover answers a removed member's Begin with its removal, once a
+/// while, and only when the member already holds everything it was made
+/// over.** By hand as the removed member: after an honest Proof the Owner
+/// sends the final notice where Ready would be (an earlier build of the
+/// member refuses there, as it was refused before, and the Owner sends
+/// nothing more). A second Begin inside the wait is refused before any Store
+/// turn. Stating a Have that lacks one fact of the removal's closure, the
+/// member gets nothing; with its honest Have it gets exactly the terminal of
+/// its own removal. A Begin naming another generation is refused at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live reconnect gate"]
+async fn live_reconnect_a_removed_members_begin_is_answered_once_a_while_and_only_with_its_removal()
+{
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let every = Duration::from_secs(2);
+    *notices(&a).every.lock().unwrap() = Some(every);
+    synced_then_apart(&a, &b).await;
+    let held = ids_of(&b, workspace);
+    // A fact the removal is made over (it depends on every fact the Owner
+    // holds), which the member holds too.
+    let over = *held.intersection(&ids_of(&a, workspace)).next().unwrap();
+    let cut = koru_store_core::collaborator_live::GovernanceCut::from_bytes([5; 32]).unwrap();
+    let admitted = a.admitted();
+    remove(&a, b.profile()).await;
+    a.settle(2).await;
+    let reference = b.persona.reference();
+
+    // An earlier build of the member: it wanted Ready, and stops here.
+    let (transport, reply) = removed_by_hand(&a, &b, 1).await;
+    assert!(
+        matches!(
+            reply,
+            Some(Frame::Unavailable {
+                reason: UnavailableReason::AuthorityChanged,
+                transfer: None
+            })
+        ),
+        "the Owner did not answer the removed member with the final notice: {}",
+        describe(&reply)
     );
+    drop(transport);
+    assert_eq!(notices(&a).answered_begins.load(Ordering::SeqCst), 1);
+
+    // Inside the wait: refused before any Store turn.
+    let early = a.hooks().refused_early.load(Ordering::SeqCst);
+    refused_before_challenge(&b, &a, opening(&a, &b, 2)).await;
+    assert!(a.hooks().refused_early.load(Ordering::SeqCst) > early);
+    assert_eq!(notices(&a).answered_begins.load(Ordering::SeqCst), 1);
+
+    // A Have that lacks one fact the removal was made over: nothing.
+    tokio::time::sleep(every).await;
+    let (mut transport, reply) = removed_by_hand(&a, &b, 3).await;
+    assert!(matches!(
+        reply,
+        Some(Frame::Unavailable { transfer: None, .. })
+    ));
+    let short: Vec<FactId> = held.iter().copied().filter(|id| *id != over).collect();
+    send(&transport, Frame::GovernanceHave { cut, facts: short }).await;
+    assert!(
+        next(&mut transport, BOUND).await.is_none(),
+        "the Owner sent something to a member that lacks a fact of the closure"
+    );
+    assert_eq!(notices(&a).withheld.load(Ordering::SeqCst), 1);
+    assert_eq!(notices(&a).sent.load(Ordering::SeqCst), 0);
+    // Ended here, so the Owner's handshake place with it is free again.
+    drop(transport);
+
+    // Its honest Have: exactly the terminal of its own removal.
+    tokio::time::sleep(every).await;
+    let (mut transport, reply) = removed_by_hand(&a, &b, 4).await;
+    assert!(matches!(
+        reply,
+        Some(Frame::Unavailable { transfer: None, .. })
+    ));
+    send(
+        &transport,
+        Frame::GovernanceHave {
+            cut,
+            facts: held.iter().copied().collect(),
+        },
+    )
+    .await;
+    let header = next(&mut transport, BOUND).await;
+    let Some(Frame::GovernanceHeader {
+        terminal: Some(terminal),
+        ..
+    }) = &header
+    else {
+        panic!("no terminal for the removed member: {}", describe(&header));
+    };
+    assert_eq!(terminal.mode, TerminalMode::RecipientRemoved);
+    assert_eq!(terminal.profile, b.profile());
+    assert_eq!(terminal.generation, b.generation(workspace));
+    assert!(!held.contains(&terminal.loss));
+    assert_eq!(notices(&a).sent.load(Ordering::SeqCst), 1);
+    drop(transport);
+
+    // Another generation of the same member: refused at once.
+    tokio::time::sleep(every).await;
+    let answered = notices(&a).answered_begins.load(Ordering::SeqCst);
+    let Frame::Begin {
+        workspace: at,
+        genesis,
+        nonce,
+        ..
+    } = opening(&a, &b, 5)
+    else {
+        unreachable!()
+    };
+    refused_before_challenge(
+        &b,
+        &a,
+        Frame::Begin {
+            workspace: at,
+            genesis,
+            generation: Generation::Granted(FactId([7; 32])),
+            reference,
+            nonce,
+        },
+    )
+    .await;
+    assert_eq!(notices(&a).answered_begins.load(Ordering::SeqCst), answered);
+    assert_eq!(
+        a.admitted(),
+        admitted,
+        "the Owner admitted the removed member"
+    );
+    b.stop().await;
+    a.stop().await;
+}
+
+/// **A wrong removal notice changes nothing and costs its sender.** The
+/// remover is made to send, in place of the removal, the terminal of a fact
+/// that is not one (the member's own Grant): the member refuses it, still a
+/// member, and the remover's judgement back-off grows. Then the removal
+/// with its signature altered: malformed, still a member, and the member's
+/// side refuses the remover's own Begin for a while.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live reconnect gate"]
+async fn live_reconnect_a_wrong_removal_notice_changes_nothing_and_costs_the_sender() {
+    use crate::daemon::invitations::live::session::notice::{
+        FORGE_BAD_SIGNATURE, FORGE_OTHER_FACT,
+    };
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    *notices(&a).every.lock().unwrap() = Some(Duration::from_millis(500));
+    synced_then_apart(&a, &b).await;
+    let dials = b.dials();
+    remove(&a, b.profile()).await;
+    a.settle(2).await;
+    assert_eq!(b.host.live().strikes_held(), 0);
+
+    notices(&a).forge.store(FORGE_OTHER_FACT, Ordering::SeqCst);
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_dials(&b, dials.0, dials.1 + 1).await;
+    assert_eq!(notices(&a).sent.load(Ordering::SeqCst), 1);
+    assert_eq!(notices(&b).refused.load(Ordering::SeqCst), 1);
+    assert_eq!(notices(&b).taken.load(Ordering::SeqCst), 0);
+    assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
+    assert_eq!(
+        b.host.live().strikes_held(),
+        1,
+        "the wrong notice cost its sender nothing"
+    );
+    // Before the malformed one, the member still challenges the remover.
+    let (transport, reply) = review_honest_by_hand(&a, &b, &a, 6).await;
+    assert!(matches!(reply, Some(Frame::Ready)), "{}", describe(&reply));
+    drop(transport);
+    wait_held(&b, 0).await;
+
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    notices(&a)
+        .forge
+        .store(FORGE_BAD_SIGNATURE, Ordering::SeqCst);
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_dials(&b, dials.0, dials.1 + 2).await;
+    assert_eq!(notices(&a).sent.load(Ordering::SeqCst), 2);
+    assert_eq!(notices(&b).refused.load(Ordering::SeqCst), 2);
+    assert_eq!(notices(&b).taken.load(Ordering::SeqCst), 0);
+    assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
+    refused_before_challenge(&a, &b, opening(&a, &a, 7)).await;
+    b.stop().await;
+    a.stop().await;
+}
+
+/// **A removal the remover chose not to tell is told neither while
+/// connected nor on reconnect.** With a session up, the Owner removes the
+/// Editor having chosen not to tell them (the choice stored on the Owner's
+/// device first, as the member change does): the session ends on both sides
+/// and nothing is sent, not even the bare notice; the Editor's copy still
+/// says Editor. Its next dial is refused at the Begin before any Store turn,
+/// as before this change, and it is still not told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live reconnect gate"]
+async fn live_reconnect_a_removal_chosen_not_to_be_told_is_told_neither_live_nor_on_reconnect() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let sent = a.hooks().notices.load(Ordering::SeqCst);
+    a.fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .set_removal_told(workspace, b.profile(), b.generation(workspace), false)
+        .unwrap();
+    remove(&a, b.profile()).await;
+    wait_held(&a, 0).await;
+    wait_held(&b, 0).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        a.hooks().notices.load(Ordering::SeqCst),
+        sent,
+        "the Owner sent a notice"
+    );
+    assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
+
+    a.settle(2).await;
+    let dials = b.dials();
+    let early = a.hooks().refused_early.load(Ordering::SeqCst);
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_dials(&b, dials.0, dials.1 + 1).await;
+    assert!(a.hooks().refused_early.load(Ordering::SeqCst) > early);
+    assert_eq!(notices(&a).answered_begins.load(Ordering::SeqCst), 0);
+    assert_eq!(notices(&b).taken.load(Ordering::SeqCst), 0);
+    assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
+    b.stop().await;
+    a.stop().await;
+}
+
+/// **Under Q49 only the remover tells.** An Admin removes the Editor while
+/// the Editor is apart, and the Owner takes the removal from the Admin. The
+/// Editor dials the Owner: refused at the Begin as before, not told, still a
+/// member in its own copy. It dials the Admin: told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live reconnect gate"]
+async fn live_reconnect_only_the_remover_tells_a_member_removed_apart() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, c) = pair(root_a.path(), root_c.path(), MemberRole::Admin).await;
+    let b = LiveNode::create(root_b.path(), 83).await;
+    join(&a, &b, MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    // The Admin learns of the Editor from the Owner, and the Owner takes
+    // what the Admin holds; then the Editor takes all of it, and is apart.
+    c.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(30),
+        || {
+            role_in(&c, workspace, b.profile()) == Some(Role::Editor)
+                && ids_of(&c, workspace).is_subset(&ids_of(&a, workspace))
+        },
+        "the Admin and the Owner did not exchange what they hold",
+    )
+    .await;
+    a.host.live().cancel_all();
+    c.host.live().cancel_all();
+    wait_held(&a, 0).await;
+    wait_held(&c, 0).await;
+    synced_then_apart(&a, &b).await;
+    let dials = b.dials();
+    let body = body_by(
+        &c,
+        &c.persona,
+        workspace,
+        Action::Remove {
+            target: b.profile(),
+            expected: expected_of(&c, workspace, b.profile()),
+        },
+    );
+    c.fixture.state.sign_and_commit_fact(body).await.unwrap();
+    c.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(30),
+        || role_in(&a, workspace, b.profile()).is_none(),
+        "the Owner did not take the Admin's removal",
+    )
+    .await;
+    a.settle(2).await;
+    c.settle(2).await;
+
+    let early = a.hooks().refused_early.load(Ordering::SeqCst);
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_dials(&b, dials.0, dials.1 + 1).await;
+    assert!(a.hooks().refused_early.load(Ordering::SeqCst) > early);
+    assert_eq!(notices(&a).answered_begins.load(Ordering::SeqCst), 0);
+    assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
+
+    b.host
+        .start_live(workspace, c.profile(), c.address().await)
+        .unwrap();
+    wait_dials(&b, dials.0, dials.1 + 2).await;
+    eventually_within(
+        Duration::from_secs(15),
+        || role_in(&b, workspace, b.profile()).is_none(),
+        "the Admin did not tell the member it removed",
+    )
+    .await;
+    assert_eq!(notices(&c).accepted.load(Ordering::SeqCst), 1);
+    c.stop().await;
     b.stop().await;
     a.stop().await;
 }

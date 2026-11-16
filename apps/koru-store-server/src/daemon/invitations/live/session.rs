@@ -53,6 +53,10 @@
 //! dialing that member again, and then dials only if its own roster still
 //! names it.
 //!
+//! **A member this side removed while it was apart** is not refused at its
+//! Begin but answered with its removal in Ready's place, then refused
+//! ([`notice`]: the frames, who is answered and what it costs).
+//!
 //! **Internal builds only** (Q46, Q49): every entry point here refuses in a
 //! published build through `require_internal_foreign_governance`, which reads
 //! the release channel stamped at build time. There is no runtime switch.
@@ -349,6 +353,9 @@ pub(in crate::daemon) struct Roster {
     /// This side's own role at the cut: a Room subscription's read permit
     /// depends on it.
     own_role: Option<Role>,
+    /// The members this side's own Actor removed, as the cut states them:
+    /// a Begin of theirs is answered with its removal ([`notice`]).
+    removed: BTreeMap<ProfileId, notice::Removed>,
 }
 
 impl Roster {
@@ -384,11 +391,17 @@ async fn capture(
             .map_err(|_| refused())?
             .prepare_collaborator_identity(workspace)?;
         let members = identity.members(authority.as_ref())?.clone();
-        let own_role = identity
-            .governance()
-            .project(authority.as_ref())
-            .ok()
+        // One projection serves this side's role and the members it removed.
+        let projection = identity.governance().project(authority.as_ref()).ok();
+        let own_role = projection
+            .as_ref()
             .and_then(|projection| projection.active_role(identity.actor.profile));
+        let removed = notice::removals(&identity, projection.as_ref(), |target, generation| {
+            state
+                .store
+                .lock()
+                .is_ok_and(|store| store.removal_untold(workspace, target, generation))
+        });
         let reference = local.member_reference(identity.actor.profile)?;
         check_actor_reference(&reference, &identity.actor).map_err(|_| refused())?;
         local.check_current(workspace, &identity.actor)?;
@@ -397,6 +410,7 @@ async fn capture(
         let have = Frame::GovernanceHave { cut, facts }.encode()?;
         Ok(Roster {
             own_role,
+            removed,
             own: Own {
                 identity: Arc::new(identity),
                 reference,
@@ -696,16 +710,41 @@ pub(in crate::daemon) async fn respond(
             return Err(refused());
         }
         koru_store_core::service::check_claimant_endpoint(&reference, &remote)?;
-        shared.admissible(workspace, genesis, generation, &reference)?;
+        // A member this side removed, still in memory only, is answered with
+        // its removal instead, at most once a while ([`notice`]).
+        let removal = match shared.admissible(workspace, genesis, generation, &reference) {
+            Ok(_) => None,
+            Err(error) => Some(
+                notice::removal(shared, workspace, genesis, generation, &reference).ok_or(error)?,
+            ),
+        };
         let place = shared
             .handshake(remote, Direction::Incoming)
             .ok_or_else(refused)?;
-        Ok::<_, Error>((peer, place))
+        if removal.is_some() && !shared.notices.reserve(&(workspace, peer.profile)) {
+            return Err(refused());
+        }
+        Ok::<_, Error>((peer, place, removal))
     };
-    let (peer, _place) = early().inspect_err(|_| {
+    let (peer, _place, removal) = early().inspect_err(|_| {
         #[cfg(test)]
         shared.hooks.refused_early.fetch_add(1, Ordering::SeqCst);
     })?;
+    if removal.is_some() {
+        let begun = notice::Begun {
+            workspace,
+            genesis,
+            generation,
+            reference,
+            nonce: opener_nonce,
+            peer,
+            remote,
+        };
+        return Err(notice::answer(
+            &state, &local, shared, transport, begun, deadline, &lifetime,
+        )
+        .await);
+    }
     tokio::time::timeout_at(deadline, async move {
         #[cfg(test)]
         shared.hooks.answer().await;
@@ -930,7 +969,22 @@ pub(in crate::daemon) async fn initiate(
         )
         .await
         .map_err(refused)?;
-        let Frame::Ready = receive(&mut transport).await.map_err(refused)? else {
+        let answer = receive(&mut transport).await.map_err(refused)?;
+        // In Ready's place, the answer to a member the answerer removed
+        // ([`notice`]): its removal is taken and judged, and the dial ends.
+        if notice::is_removal_answer(&answer) {
+            let opener = notice::Opener {
+                workspace,
+                read: &read,
+                authority: &authority,
+                own: &own,
+                peer: &peer,
+                peer_generation: member.generation,
+            };
+            notice::take(&state, &local, shared, &mut transport, opener, &lifetime).await;
+            return Err(Failure::Refused);
+        }
+        let Frame::Ready = answer else {
             return Err(Failure::Refused);
         };
         publish_read(&state, &read, &authority, &sender, &control, None)
@@ -1251,6 +1305,8 @@ pub(in crate::daemon) struct Shared {
     /// side's own standing) moved: their Room subscriptions are
     /// re-authorized.
     reauthorize: Mutex<Vec<WorkspaceId>>,
+    /// Removed members answered with their removal ([`notice`]).
+    pub(in crate::daemon) notices: notice::Notices,
     #[cfg(test)]
     pub(in crate::daemon) hooks: Hooks,
 }
@@ -1284,6 +1340,7 @@ impl Default for Shared {
             snapshots: Mutex::default(),
             content_status: Mutex::default(),
             reauthorize: Mutex::default(),
+            notices: notice::Notices::default(),
             #[cfg(test)]
             hooks: Hooks::default(),
         }
@@ -4780,6 +4837,12 @@ async fn hold(
         shared.misbehaved(&key);
     }
     match end {
+        // The remover chose not to tell this member ([`notice`]): the
+        // session ends and nothing goes out, not even the bare notice.
+        End::Removed(_) if notice::untold(&shared, workspace, peer.profile) => {
+            lifetime.cancel();
+            transport.cancel();
+        }
         End::Removed(fresh_own) => {
             // Captured again at the new cut, the placed local reader is still
             // current there and the session is still the original one. The
@@ -5103,6 +5166,8 @@ impl Hooks {
         }
     }
 }
+
+pub(in crate::daemon) mod notice;
 
 #[cfg(test)]
 mod tests;
