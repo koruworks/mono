@@ -22,6 +22,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 mod delivery;
+mod load;
 mod reconnect;
 mod presence;
 
