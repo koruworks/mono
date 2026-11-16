@@ -93,15 +93,18 @@ async fn live_reconnect_edits_apart_converge_and_a_role_change_made_apart_applie
     a.stop().await;
 }
 
-/// **A demotion made while apart applies first, and what the demoted member
-/// typed meanwhile is refused and stays on their device.** The Owner demotes
-/// the Editor to Viewer while they are apart; both type. On reconnect the
-/// member's Store takes in the demotion and the Owner's edit, the Owner's
-/// copy never takes the member's edit, the member's own copy still holds it,
-/// and the member's Store refuses their next typing.
+/// **What a member typed while apart, after being demoted meanwhile, is
+/// refused and stays on their device.** The Owner demotes the Editor to
+/// Viewer while they are apart; both type. After the reconnect the member's
+/// Store holds the demotion and the Owner's edit, the Owner's copy never
+/// takes the member's edit, the member's own copy still holds it, and the
+/// member's Store refuses their next typing. It does not show the order in
+/// which the two sides exchange membership and content: the Owner refuses by
+/// the membership it already holds, whichever arrives first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live reconnect gate"]
-async fn live_reconnect_a_demotion_made_apart_applies_and_the_demoted_edit_stays_home() {
+async fn live_reconnect_an_edit_made_apart_by_a_member_demoted_meanwhile_is_refused_and_stays_home()
+{
     let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a, b, document) =
         pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
@@ -154,9 +157,13 @@ async fn live_reconnect_a_demotion_made_apart_applies_and_the_demoted_edit_stays
 
 /// **A member removed while apart cannot bring their edits in, and receives
 /// nothing made after the removal.** The Owner removes the Editor while they
-/// are apart; both type. The member's dial is refused before anything is
-/// admitted, and the Owner does not dial a removed member; neither copy
-/// takes the other's edit, and the member's own edit stays on their device.
+/// are apart; both type. The member's dial is refused by the Owner at the
+/// Begin, before any Store turn (the Owner's early refusal is counted, and
+/// it admits nothing). Asked by hand to dial the removed member, the Owner
+/// refuses before sending a frame, its roster no longer naming them (that
+/// failure is not told apart from others by the fixture: only that the dial
+/// failed and the member admitted nothing). Neither copy takes the other's
+/// edit, and the member's own edit stays on their device.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live reconnect gate"]
 async fn live_reconnect_a_removal_made_apart_keeps_each_sides_edits_home() {
@@ -167,8 +174,17 @@ async fn live_reconnect_a_removal_made_apart_keeps_each_sides_edits_home() {
     connected_then_apart(&a, &b).await;
     let (a_ready, a_failed) = a.dials();
     let (b_ready, b_failed) = b.dials();
+    let (a_early, a_admitted, b_admitted) = (
+        a.hooks().refused_early.load(Ordering::SeqCst),
+        a.admitted(),
+        b.admitted(),
+    );
 
     remove(&a, b.profile()).await;
+    // The Owner's rosters take the removal in before the member dials: then
+    // its refusal is the in-memory one at the Begin. (A Begin racing the
+    // scan is refused a step later, after the roster is read again.)
+    a.settle(2).await;
     let from_a = type_on(&a, workspace, document, "the Owner, after the removal");
     let from_b = type_on(&b, workspace, document, "the removed member, apart");
 
@@ -176,10 +192,24 @@ async fn live_reconnect_a_removal_made_apart_keeps_each_sides_edits_home() {
         .start_live(workspace, a.profile(), a.address().await)
         .unwrap();
     wait_dials(&b, b_ready, b_failed + 1).await;
+    assert!(
+        a.hooks().refused_early.load(Ordering::SeqCst) > a_early,
+        "the Owner did not refuse the removed member's Begin before any Store turn"
+    );
+    assert_eq!(
+        a.admitted(),
+        a_admitted,
+        "the Owner admitted the removed member"
+    );
     a.host
         .start_live(workspace, b.profile(), b.address().await)
         .unwrap();
     wait_dials(&a, a_ready, a_failed + 1).await;
+    assert_eq!(
+        b.admitted(),
+        b_admitted,
+        "the removed member admitted the Owner"
+    );
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(a.held().is_empty() && b.held().is_empty());
     assert!(
