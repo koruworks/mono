@@ -30,7 +30,13 @@ pub async fn export(
     caller.require(Scope::ReadDocuments)?;
     let workspace = WorkspaceId::parse(&workspace)
         .ok_or_else(|| ApiError::new(Code::InvalidId, "not a uuid"))?;
-    let bundle = lock(&state)?.export_workspace(workspace, Timestamp::now())?;
+    // A local client's request: a former member's own copy is admitted
+    // through it and exported as a private bundle; a current member of a
+    // shared workspace is still refused, and a private workspace is
+    // unaffected.
+    let bundle = lock(&state)?
+        .local_client()
+        .export_workspace(workspace, Timestamp::now())?;
     Ok((
         [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
         encode(&bundle)?,

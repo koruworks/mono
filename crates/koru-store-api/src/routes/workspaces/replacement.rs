@@ -36,28 +36,43 @@ pub async fn delete_replacing(
     Json(body): Json<RemoveWorkspaceReplacing>,
 ) -> ApiResult<Response> {
     caller.require(Scope::DestroyWorkspaces)?;
-    let mut store = lock(&state)?;
+    let mut guard = lock(&state)?;
+    // A local client's request: a former member's own copy (Remove copy) is
+    // admitted through it; a private workspace is unaffected.
+    let mut store = guard.local_client();
     store.validate_workspace_removal(id, body.removal_attempt)?;
     let mut rooms = vec![crate::rooms::Room::Manifest(id)];
-    // Retry includes retained Trash and never opens it just to enumerate rooms.
-    match store.inspect_workspace_manifest(id)? {
-        koru_store_core::service::WorkspaceManifestInspection::Verified(authority) => {
-            rooms.extend(
-                authority
-                    .documents
-                    .into_iter()
-                    .filter(|id| *id != authority.manifest)
-                    .map(crate::rooms::Room::Document),
-            );
-        }
-        koru_store_core::service::WorkspaceManifestInspection::Unavailable(error) => {
-            return Err(error.into());
-        }
-        _ => {
-            return Err(ApiError::new(
-                Code::CorruptState,
-                "workspace authority is not verified",
-            ));
+    if store.is_shared_storage(id) {
+        // A former member's copy (validated just above): its manifest is a
+        // shared one, which the private inspector below does not verify, so
+        // its rooms are listed from the repository without admitting anyone.
+        rooms.extend(
+            store
+                .workspace_rooms(id)?
+                .into_iter()
+                .map(crate::rooms::Room::Document),
+        );
+    } else {
+        // Retry includes retained Trash and never opens it just to enumerate rooms.
+        match store.inspect_workspace_manifest(id)? {
+            koru_store_core::service::WorkspaceManifestInspection::Verified(authority) => {
+                rooms.extend(
+                    authority
+                        .documents
+                        .into_iter()
+                        .filter(|id| *id != authority.manifest)
+                        .map(crate::rooms::Room::Document),
+                );
+            }
+            koru_store_core::service::WorkspaceManifestInspection::Unavailable(error) => {
+                return Err(error.into());
+            }
+            _ => {
+                return Err(ApiError::new(
+                    Code::CorruptState,
+                    "workspace authority is not verified",
+                ));
+            }
         }
     }
     if state.rooms.occupants(&rooms) > 0 && !body.force {
@@ -76,6 +91,7 @@ pub async fn delete_replacing(
         }
     };
     drop(store);
+    drop(guard);
     // A listing failure is still a durable deletion: rooms stay blocked and
     // readers must refresh authority, including on another window's retry.
     publish_replacement(&state, &outcome.replacement);

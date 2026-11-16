@@ -24,6 +24,13 @@ const MEMBER_SURFACE: &str = "Workspace member";
 const MEMBER_BUTTON: &str = "Member action";
 const MEMBER_CONFIRM: &str = "Confirm member change";
 const MEMBER_CANCEL: &str = "Cancel member change";
+/// Export copy and Remove copy, offered on a former member's copy.
+const FORMER_COPY_BUTTON: &str = "Former copy action";
+/// The two former-copy actions, as their element parts.
+const FORMER_COPY_PARTS: [(&str, Words); 2] = [
+    ("export-copy", Words::SharingExportCopy),
+    ("remove-copy", Words::WorkspacesRemoveCopy),
+];
 const INPUT: &str = "Public name input";
 const CLOSE: &str = "Cancel sharing";
 const ACCEPT: &str = "Confirm sharing";
@@ -166,6 +173,18 @@ fn status_key(draft: &ShareDraft, scope_refused: bool, membership_ended: bool) -
         Some(E::AdmissionRecoveryRequired) => Words::SharingRecovery,
         None => Words::SharingChecking,
     }
+}
+
+/// Whether this panel offers Export copy and Remove copy: exactly when it
+/// says "No longer shared with you", the state in which the Store stated the
+/// membership ended. A current member, a device the membership is not
+/// pinned to and a panel still checking are offered neither; the Store
+/// refuses both for anyone but the former member anyway.
+fn offers_former_copy(draft: &ShareDraft, membership_ended: bool) -> bool {
+    matches!(
+        status_key(draft, false, membership_ended),
+        Words::SharingNoLongerShared
+    )
 }
 
 fn role(role: koru_api_client::MemberRole) -> Option<Words> {
@@ -330,6 +349,20 @@ impl SharePanel {
                 .action(el::Action::Click)
                 .disabled(disabled)
         };
+        if offers_former_copy(draft, self.membership_ended) {
+            let mut buttons = row("Former copy actions").gap(Space::S2);
+            for (part, label) in FORMER_COPY_PARTS {
+                buttons = buttons.child(action(FORMER_COPY_BUTTON, part, label, draft.busy));
+            }
+            tree = tree
+                .child(
+                    text(words(Words::SharingExportNoAttachments))
+                        .role(roles::HINT)
+                        .wrap()
+                        .id(key("export-copy-note")),
+                )
+                .child(buttons);
+        }
         if let Some(status) = &draft.status {
             for member in &status.members {
                 let row = person(
@@ -533,6 +566,19 @@ impl SharePanel {
                     }
                 }
             }
+            FORMER_COPY_BUTTON => {
+                if let Some((_, label)) = FORMER_COPY_PARTS
+                    .into_iter()
+                    .find(|(part, _)| node.key.is_some_and(|key| key.part == *part))
+                {
+                    let button = ActionButton::new(words(label), ActionStyle::Secondary, None);
+                    if node.disabled {
+                        button.draw_disabled(canvas, root, engine, node.rect);
+                    } else {
+                        button.draw(canvas, root, engine, node.rect, false);
+                    }
+                }
+            }
             CLOSE | ACCEPT => {
                 let button = ActionButton::new(
                     if node.name == CLOSE {
@@ -648,12 +694,18 @@ fn person(name: &str, detail: Option<Words>, id: el::Key, avatar: el::Key) -> El
 impl MainView {
     pub(super) fn shared_action_closed(&self, subject: &MenuSubject, action: MenuAction) -> bool {
         if let MenuSubject::Workspace(workspace) = subject {
+            // Delete is closed too. A current member cannot delete a shared
+            // workspace (the Store refuses; they leave instead), and a former
+            // member removes their copy from the Share panel, whose
+            // confirmation says what removing a copy does; the generic
+            // Delete confirmation would not.
             return self.shared_workspaces.contains(workspace)
                 && matches!(
                     action,
                     MenuAction::Rename
                         | MenuAction::ChangeIconAndColor
                         | MenuAction::Export
+                        | MenuAction::Delete
                         | MenuAction::MoveToProfile
                         | MenuAction::MoveWorkspaceTo(_)
                 );
@@ -826,6 +878,9 @@ impl MainView {
                     }
                 }
             }
+            if offers_former_copy(&draft, panel.membership_ended) {
+                member_buttons.extend(FORMER_COPY_PARTS);
+            }
             for (part, label) in member_buttons {
                 if let Some(bounds) = frame
                     .node(el::Key::surface(SURFACE, part))
@@ -864,6 +919,10 @@ impl MainView {
                 self.share_membership_ended()
             ))
         );
+        if offers_former_copy(&draft, panel.membership_ended) {
+            label.push(' ');
+            label.push_str(words(Words::SharingExportNoAttachments));
+        }
         if let Some(answer) = draft
             .change
             .and_then(|(_, outcome)| members::answer(outcome))
@@ -951,7 +1010,8 @@ impl MainView {
                     self.share_membership_ended(),
                 )));
                 rev.u64(panel.selected.map_or(0, member_id))
-                    .str(panel.confirming.map_or("", members::part));
+                    .str(panel.confirming.map_or("", members::part))
+                    .bool(offers_former_copy(draft, panel.membership_ended));
                 if let Some(status) = &draft.status {
                     for member in &status.members {
                         rev.str(member.display_name.as_deref().unwrap_or(""));
@@ -989,6 +1049,11 @@ impl MainView {
         }
         if !self.sharing_is_target(target) {
             return false;
+        }
+        for (part, _) in FORMER_COPY_PARTS {
+            if target.part == ControlPart::new(part) {
+                return action == accesskit::Action::Click && self.former_copy_action(part);
+            }
         }
         for part in [
             "member-make-admin",
@@ -1341,6 +1406,42 @@ impl MainView {
         true
     }
 
+    /// Export copy or Remove copy on a former member's copy, from the pointer
+    /// or accessibility. Both close the panel and hand the work to the paths
+    /// every workspace already uses: Export to the host's export (its file
+    /// dialog, and a thread that writes the bundle off the event loop), and
+    /// Remove copy to the workspace controller's supervised soft delete, whose
+    /// confirmation says what removing a copy does. Refused, answering
+    /// `false`, unless the panel is offering them right now.
+    fn former_copy_action(&mut self, part: &str) -> bool {
+        let draft = self.workspace_controller.borrow().sharing.active().cloned();
+        let Some(draft) = draft else {
+            return false;
+        };
+        if draft.busy || !offers_former_copy(&draft, self.share_membership_ended()) {
+            return false;
+        }
+        let workspace = draft.workspace;
+        match part {
+            "export-copy" => {
+                self.close_workspace_sharing();
+                self.ask_pane(koru_workspace_host::PaneRequest::ExportWorkspace(
+                    WorkspaceId::from_uuid(workspace.as_uuid()),
+                ))
+            }
+            "remove-copy" => {
+                self.close_workspace_sharing();
+                let carried = self
+                    .workspace_controller
+                    .borrow_mut()
+                    .remove_copy(workspace);
+                self.arm_workspaces_poll();
+                carried
+            }
+            _ => false,
+        }
+    }
+
     /// After this member's own Leave is answered, or a change is refused
     /// because they are no longer a member, ask the host to recheck their
     /// standing once, so the copy goes read-only without waiting for a
@@ -1555,6 +1656,9 @@ impl MainView {
             Some("accept") => {
                 panel.focus = Focus::Accept;
                 self.share_primary();
+            }
+            Some(part @ ("export-copy" | "remove-copy")) => {
+                self.former_copy_action(part);
             }
             Some(part) if part == "member" || part.starts_with("member-") => {
                 let profile = match hit.map(|key| key.object) {

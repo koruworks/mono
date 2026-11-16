@@ -477,6 +477,58 @@ fn retained_root_without_listing_blocks_join_publication_and_keeps_job() {
     assert_eq!(count, 0);
 }
 
+/// **After Remove copy has been purged, a fresh Join under the same id is
+/// still refused.** What the purge leaves is exactly this: no `workspaces`
+/// row, no document routes, and the root unit with the deletion and its
+/// purge evidence, kept so a stale replica can never resurrect the
+/// workspace. The Join's publication reads any retained root history as the
+/// workspace existing, so it answers `workspace_exists` and keeps its job.
+/// Letting it through needs the root unit to say that a purged workspace may
+/// be joined again under the same id, which the unit cannot express today.
+#[test]
+fn a_purged_former_copy_still_blocks_a_fresh_join_under_its_id() {
+    let (mut catalog, job, complete, publication) = promoted_fixture();
+    let workspace = job.intent.consent.workspace;
+    let unit = koru_store_core::root_catalog::WorkspaceCatalogUnit::create(workspace, 51).unwrap();
+    unit.set_placement(Some(job.intent.expected_profile), uuid::Uuid::new_v4())
+        .unwrap();
+    let deletion = koru_store_core::ids::DeletionId::new();
+    unit.record_deletion(
+        deletion,
+        &koru_store_core::root_catalog::DeletionRecord::new(1, None),
+    )
+    .unwrap();
+    unit.record_purge(
+        deletion,
+        &koru_store_core::root_catalog::PurgeRecord { at_ms: 2 },
+    )
+    .unwrap();
+    root_catalog::commit_root_catalog_unit(
+        &catalog.connection,
+        job.intent.scope,
+        &koru_store_core::ports::RootCatalogUnitCommit {
+            unit: CatalogUnitRef::Workspace { workspace },
+            snapshot: unit.snapshot().unwrap(),
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    assert!(catalog.workspace(workspace).unwrap().is_none());
+    assert_eq!(
+        catalog
+            .publish_adoption(&job, &complete, &publication, &mut || Ok(()))
+            .unwrap_err()
+            .code(),
+        Code::WorkspaceExists
+    );
+    assert_eq!(
+        catalog
+            .adoption_job(job.intent.expected_profile, job.intent.id)
+            .unwrap(),
+        Some(job)
+    );
+}
+
 /// **A former copy in the way.** A workspace row with the Join's id blocks
 /// its publication whichever Profile holds it and whether or not it is in the
 /// Trash: that is the catalog refusal the Join panel names as the copy being

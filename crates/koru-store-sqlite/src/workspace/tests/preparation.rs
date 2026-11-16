@@ -60,6 +60,13 @@ impl Backend for FaultBackend {
         }
         self.0.backend.reserve_private_workspace(id)
     }
+    fn reserve_former_copy(
+        &self,
+        id: WorkspaceId,
+        genesis: koru_store_core::collaboration::FactId,
+    ) -> Result<koru_store_core::service::WorkspaceDeletionReservation> {
+        self.0.backend.reserve_former_copy(id, genesis)
+    }
     fn inspect_workspace_retention(
         &self,
         id: WorkspaceId,

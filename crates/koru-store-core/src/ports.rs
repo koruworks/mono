@@ -1468,6 +1468,13 @@ pub trait WorkspaceRepo {
     ) -> Result<crate::local_pending::LocalPendingBranch> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
     }
+    /// The documents that hold at least one Held branch: work made on this
+    /// device that was refused and never sent. Each document once, in id
+    /// order. A count of these is the one fact a former member's Remove copy
+    /// confirmation can state reliably. No bytes are read.
+    fn held_local_pending_documents(&self) -> Result<Vec<DocumentId>> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
     /// The workspace's admission authority fence, if initialized.
     fn admission_fence(&self) -> Result<Option<crate::admission::workspace::ResourceFence>> {
         Ok(None)

@@ -741,6 +741,9 @@ impl WorkspaceRepo for SqliteWorkspace {
     ) -> Result<koru_store_core::local_pending::LocalPendingBranch> {
         self.hold_pending(id, reason)
     }
+    fn held_local_pending_documents(&self) -> Result<Vec<DocumentId>> {
+        local_pending::held_documents(&self.connection)
+    }
     fn initialize_admission_fence(
         &mut self,
         target: koru_store_core::admission::Target,

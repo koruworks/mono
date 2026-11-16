@@ -480,6 +480,59 @@ fn private_reservation_excludes_other_connection_activation_writer() {
         .unwrap();
 }
 
+/// **The former-copy reservation holds only the copy it was asked for.** It
+/// is granted for a shared workspace whose activation receipt names exactly
+/// the genesis the caller checked, and refused under any other genesis (the
+/// id shared again since) and for a private workspace, which takes the
+/// private reservation. While granted it holds the repository's one writer,
+/// as the private one does: no other connection can write until it drops.
+#[test]
+fn former_copy_reservation_requires_the_checked_genesis_and_holds_the_writer() {
+    let mut f = Root::new();
+    let profile = f.profile("Owner");
+    let workspace = f
+        .store
+        .create_workspace(profile, "Shared", at())
+        .unwrap()
+        .id;
+    let private = f
+        .store
+        .create_workspace(profile, "Private", at())
+        .unwrap()
+        .id;
+    let receipt = activate(&mut f, profile, workspace);
+    assert_eq!(
+        f.backend
+            .reserve_former_copy(workspace, FactId([9; 32]))
+            .err()
+            .map(|error| error.code()),
+        Some(Code::IdempotencyConflict),
+        "reserved under a genesis the workspace does not have"
+    );
+    assert_eq!(
+        f.backend
+            .reserve_former_copy(private, receipt.genesis_id)
+            .err()
+            .map(|error| error.code()),
+        Some(Code::ReadOnly),
+        "a private workspace took the former-copy reservation"
+    );
+    let reservation = f
+        .backend
+        .reserve_former_copy(workspace, receipt.genesis_id)
+        .unwrap();
+    assert!(
+        f.backend
+            .reserve_former_copy(workspace, receipt.genesis_id)
+            .is_err(),
+        "a second writer reserved the copy while it was held"
+    );
+    drop(reservation);
+    f.backend
+        .reserve_former_copy(workspace, receipt.genesis_id)
+        .expect("released on drop");
+}
+
 #[test]
 fn profile_deletion_and_restart_purge_preserve_shared_authority_identity_and_personal_rows() {
     let mut f = Root::new();

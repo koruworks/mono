@@ -25,6 +25,7 @@ use crate::auth::Caller;
 use crate::protocol;
 use crate::rooms::Room;
 use crate::state::{AppState, KoruStore};
+mod former_copy;
 mod own_copy;
 pub(crate) mod room_publication;
 

@@ -838,6 +838,8 @@ pub enum Key {
     MembersRefusedTargetNotMember,
     MembersRefusedFull,
     SharingNoLongerShared,
+    SharingExportCopy,
+    SharingExportNoAttachments,
     SharingNotAllowedHere,
     SharingNotMember,
     InvitationRole,
@@ -905,6 +907,9 @@ pub enum Key {
     WorkspacesArchiveBody,
     WorkspacesDeleteTitle,
     WorkspacesDeleteBody,
+    WorkspacesRemoveCopy,
+    WorkspacesRemoveCopyTitle,
+    WorkspacesRemoveCopyBody,
     /// Takes the number of terminals. Empty is a different sentence, below.
     WorkspacesTerminalsWillClose,
     WorkspacesNoTerminals,
@@ -3400,7 +3405,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2424] = [
+    pub const ALL: [Key; 2429] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -4051,6 +4056,8 @@ impl Key {
         Key::MembersRefusedTargetNotMember,
         Key::MembersRefusedFull,
         Key::SharingNoLongerShared,
+        Key::SharingExportCopy,
+        Key::SharingExportNoAttachments,
         Key::SharingNotAllowedHere,
         Key::SharingNotMember,
         Key::InvitationRole,
@@ -4116,6 +4123,9 @@ impl Key {
         Key::WorkspacesArchiveBody,
         Key::WorkspacesDeleteTitle,
         Key::WorkspacesDeleteBody,
+        Key::WorkspacesRemoveCopy,
+        Key::WorkspacesRemoveCopyTitle,
+        Key::WorkspacesRemoveCopyBody,
         Key::WorkspacesTerminalsWillClose,
         Key::WorkspacesNoTerminals,
         Key::WorkspacesNotPermitted,
@@ -10822,6 +10832,8 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::MembersRefusedTargetNotMember, en: "This person is not a member of this workspace.", es: "Esta persona no es miembro de este espacio.", pt_br: "Esta pessoa não é membro deste espaço.", de: "Diese Person ist kein Mitglied dieses Arbeitsbereichs.", fr: "Cette personne n’est pas membre de cet espace.", ar: "هذا الشخص ليس عضوًا في مساحة العمل هذه.", zh_hans: "此人不是此工作区的成员。", ja: "この人はこのワークスペースのメンバーではありません。" },
     Row { key: Key::MembersRefusedFull, en: "The membership of this workspace can no longer change.", es: "Los miembros de este espacio de trabajo ya no pueden cambiar.", pt_br: "Os membros deste espaço de trabalho não podem mais mudar.", de: "Die Mitglieder dieses Arbeitsbereichs können nicht mehr geändert werden.", fr: "Les membres de cet espace de travail ne peuvent plus changer.", ar: "لم يعد من الممكن تغيير أعضاء مساحة العمل هذه.", zh_hans: "此工作区的成员无法再更改。", ja: "このワークスペースのメンバーはこれ以上変更できません。" },
     Row { key: Key::SharingNoLongerShared, en: "No longer shared with you. This copy is read-only and no longer receives changes.", es: "Ya no se comparte contigo. Esta copia es de solo lectura y ya no recibe cambios.", pt_br: "Não está mais compartilhado com você. Esta cópia é somente leitura e não recebe mais alterações.", de: "Nicht mehr mit dir geteilt. Diese Kopie ist schreibgeschützt und erhält keine Änderungen mehr.", fr: "N’est plus partagé avec vous. Cette copie est en lecture seule et ne reçoit plus de modifications.", ar: "لم تعد مشتركة معك. هذه النسخة للقراءة فقط ولا تتلقى تغييرات بعد الآن.", zh_hans: "已不再与您共享。此副本为只读，并且不再接收更改。", ja: "あなたとの共有は終了しました。このコピーは読み取り専用で、以後の変更は届きません。" },
+    Row { key: Key::SharingExportCopy, en: "Export copy…", es: "Exportar copia…", pt_br: "Exportar cópia…", de: "Kopie exportieren…", fr: "Exporter la copie…", ar: "تصدير النسخة…", zh_hans: "导出副本…", ja: "コピーを書き出す…" },
+    Row { key: Key::SharingExportNoAttachments, en: "Exporting saves this copy as a workspace of your own that is not shared. Attachments are not included.", es: "Al exportar, esta copia se guarda como un espacio de trabajo propio que no se comparte. Los archivos adjuntos no se incluyen.", pt_br: "Ao exportar, esta cópia é salva como um espaço de trabalho seu, não compartilhado. Os anexos não são incluídos.", de: "Beim Exportieren wird diese Kopie als dein eigener, nicht geteilter Arbeitsbereich gespeichert. Anhänge sind nicht enthalten.", fr: "L’export enregistre cette copie comme un espace de travail à vous, non partagé. Les pièces jointes ne sont pas incluses.", ar: "يحفظ التصدير هذه النسخة كمساحة عمل خاصة بك غير مشتركة. المرفقات غير مضمّنة.", zh_hans: "导出会将此副本另存为您自己的、不共享的工作区。不包含附件。", ja: "書き出すと、このコピーを共有されていない自分のワークスペースとして保存します。添付ファイルは含まれません。" },
     Row { key: Key::SharingNotAllowedHere, en: "This window isn’t allowed to change sharing. Quit and reopen Koru, then try again. This happens when the Koru that is running isn’t the one installed with its background service.", es: "Esta ventana no tiene permiso para cambiar el uso compartido. Cierra y vuelve a abrir Koru y luego inténtalo de nuevo. Esto ocurre cuando el Koru que se está ejecutando no es el que está instalado con su servicio en segundo plano.", pt_br: "Esta janela não tem permissão para alterar o compartilhamento. Feche e abra o Koru de novo e tente outra vez. Isso acontece quando o Koru em execução não é o que foi instalado com o serviço em segundo plano.", de: "Dieses Fenster darf die Freigabe nicht ändern. Beende Koru, öffne es erneut und versuche es dann noch einmal. Das passiert, wenn das laufende Koru nicht das ist, das mit seinem Hintergrunddienst installiert wurde.", fr: "Cette fenêtre n’est pas autorisée à modifier le partage. Quittez puis rouvrez Koru, puis réessayez. Cela arrive quand le Koru en cours d’exécution n’est pas celui installé avec son service d’arrière-plan.", ar: "لا يُسمح لهذه النافذة بتغيير المشاركة. أغلق Koru وافتحه من جديد، ثم حاول مجددًا. يحدث هذا عندما لا يكون Koru قيد التشغيل هو المثبَّت مع خدمته في الخلفية.", zh_hans: "此窗口无权更改共享。请退出并重新打开 Koru，然后重试。当正在运行的 Koru 不是与其后台服务一同安装的那个时，就会出现这种情况。", ja: "このウィンドウには共有を変更する権限がありません。Koru を終了して開き直してから、もう一度お試しください。実行中の Koru が、バックグラウンドサービスと一緒にインストールされたものでない場合に起こります。" },
     Row { key: Key::SharingNotMember, en: "This device has no access to this workspace’s sharing.", es: "Este dispositivo no tiene acceso al uso compartido de este espacio de trabajo.", pt_br: "Este dispositivo não tem acesso ao compartilhamento deste espaço de trabalho.", de: "Dieses Gerät hat keinen Zugriff auf die Freigabe dieses Arbeitsbereichs.", fr: "Cet appareil n’a pas accès au partage de cet espace de travail.", ar: "لا يملك هذا الجهاز صلاحية الوصول إلى مشاركة مساحة العمل هذه.", zh_hans: "此设备无权访问此工作区的共享。", ja: "この端末は、このワークスペースの共有にアクセスできません。" },
     Row { key: Key::InvitationRole, en: "Invited role", es: "Rol de la invitación", pt_br: "Função do convite", de: "Eingeladene Rolle", fr: "Rôle proposé", ar: "الدور المدعو", zh_hans: "受邀角色", ja: "招待する役割" },
@@ -10887,6 +10899,9 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::WorkspacesArchiveBody, en: "It will be hidden from the switcher, along with its projects. Nothing is deleted, and you can bring it back at any time.", es: "Se ocultará del selector junto con sus proyectos. No se elimina nada y puedes recuperarlo cuando quieras.", pt_br: "Ele será ocultado do seletor, junto com seus projetos. Nada é excluído e você pode trazê-lo de volta quando quiser.", de: "Er wird samt seinen Projekten aus der Auswahl ausgeblendet. Nichts wird gelöscht, und Sie können ihn jederzeit zurückholen.", fr: "Il sera masqué du sélecteur, avec ses projets. Rien n'est supprimé et vous pouvez le rétablir à tout moment.", ar: "ستُخفى من المُبدّل مع مشاريعها. لا يُحذف شيء، ويمكنك إعادتها في أي وقت.", zh_hans: "它及其项目将从切换器中隐藏。不会删除任何内容，你可以随时恢复。", ja: "プロジェクトとともに切替画面から非表示になります。削除はされず、いつでも戻せます。" },
     Row { key: Key::WorkspacesDeleteTitle, en: "Move {} to the trash?", es: "¿Mover {} a la papelera?", pt_br: "Mover {} para a lixeira?", de: "{} in den Papierkorb verschieben?", fr: "Mettre {} à la corbeille ?", ar: "نقل {} إلى المهملات؟", zh_hans: "将 {} 移到回收站？", ja: "{} をゴミ箱に入れますか？" },
     Row { key: Key::WorkspacesDeleteBody, en: "It stays in the trash and can be restored from there. Nothing is erased.", es: "Permanecerá en la papelera y podrás restaurarlo desde allí. No se borra nada.", pt_br: "Ele fica na lixeira e pode ser restaurado de lá. Nada é apagado.", de: "Er bleibt im Papierkorb und lässt sich von dort wiederherstellen. Nichts wird gelöscht.", fr: "Il reste dans la corbeille et peut être restauré de là. Rien n'est effacé.", ar: "ستبقى في المهملات ويمكن استعادتها من هناك. لا يُمحى شيء.", zh_hans: "它会留在回收站，可从那里还原。不会抹除任何内容。", ja: "ゴミ箱に残り、そこから復元できます。消去はされません。" },
+    Row { key: Key::WorkspacesRemoveCopy, en: "Remove copy", es: "Quitar copia", pt_br: "Remover cópia", de: "Kopie entfernen", fr: "Supprimer la copie", ar: "إزالة النسخة", zh_hans: "移除副本", ja: "コピーを削除" },
+    Row { key: Key::WorkspacesRemoveCopyTitle, en: "Remove your copy of {}?", es: "¿Quitar tu copia de {}?", pt_br: "Remover sua cópia de {}?", de: "Deine Kopie von {} entfernen?", fr: "Supprimer votre copie de {} ?", ar: "إزالة نسختك من {}؟", zh_hans: "移除您的 {} 副本？", ja: "{} のコピーを削除しますか？" },
+    Row { key: Key::WorkspacesRemoveCopyBody, en: "It moves to the trash and can be restored from there; it is not removed from this device automatically. Any changes made on this device that were never sent are not part of the copy, and they stay saved on this device.", es: "Se mueve a la papelera y puedes restaurarla desde allí; no se elimina de este dispositivo automáticamente. Los cambios hechos en este dispositivo que nunca se enviaron, si los hay, no forman parte de la copia y siguen guardados en este dispositivo.", pt_br: "Ela vai para a lixeira e pode ser restaurada de lá; não é removida deste dispositivo automaticamente. As alterações feitas neste dispositivo que nunca foram enviadas, se houver, não fazem parte da cópia e continuam salvas neste dispositivo.", de: "Sie kommt in den Papierkorb und lässt sich dort wiederherstellen; sie wird nicht automatisch von diesem Gerät entfernt. Änderungen auf diesem Gerät, die nie gesendet wurden, gehören, falls vorhanden, nicht zur Kopie und bleiben auf diesem Gerät gespeichert.", fr: "Elle va dans la corbeille et peut en être restaurée ; elle n’est pas supprimée automatiquement de cet appareil. Les modifications faites sur cet appareil et jamais envoyées, s’il y en a, ne font pas partie de la copie et restent enregistrées sur cet appareil.", ar: "تنتقل إلى المهملات ويمكن استعادتها من هناك، ولا تُزال من هذا الجهاز تلقائيًا. أي تغييرات أُجريت على هذا الجهاز ولم تُرسل قط ليست جزءًا من النسخة، وتبقى محفوظة على هذا الجهاز.", zh_hans: "它会移到回收站，可从那里还原；不会自动从此设备移除。在此设备上做出但从未发送的任何更改不属于此副本，仍会保存在此设备上。", ja: "ゴミ箱に移動し、そこから復元できます。この端末から自動的に削除されることはありません。この端末で行い、一度も送信されなかった変更があれば、それはこのコピーには含まれず、この端末に保存されたままになります。" },
     Row { key: Key::WorkspacesTerminalsWillClose, en: "{} open terminal(s) will be closed first.", es: "Primero se cerrarán {} terminal(es) abiertas.", pt_br: "Primeiro serão fechados {} terminal(is) aberto(s).", de: "Zuerst werden {} geöffnete Terminal(s) geschlossen.", fr: "{} terminal(aux) ouvert(s) seront fermés d'abord.", ar: "ستُغلق أولاً {} طرفية مفتوحة.", zh_hans: "将先关闭 {} 个打开的终端。", ja: "先に開いているターミナル {} 個を閉じます。" },
     Row { key: Key::WorkspacesNoTerminals, en: "No terminals are open in it.", es: "No hay terminales abiertas en él.", pt_br: "Nenhum terminal está aberto nele.", de: "Darin ist kein Terminal geöffnet.", fr: "Aucun terminal n'y est ouvert.", ar: "لا توجد طرفيات مفتوحة فيها.", zh_hans: "其中没有打开的终端。", ja: "開いているターミナルはありません。" },
     Row { key: Key::WorkspacesNotPermitted, en: "Koru could not confirm that this window is part of this Koru installation, so it cannot archive or remove workspaces.", es: "Koru no pudo confirmar que esta ventana forma parte de esta instalación de Koru, por lo que no puede archivar ni eliminar espacios de trabajo.", pt_br: "O Koru não conseguiu confirmar que esta janela faz parte desta instalação do Koru, portanto ela não pode arquivar nem remover espaços de trabalho.", de: "Koru konnte nicht bestätigen, dass dieses Fenster zu dieser Koru-Installation gehört. Daher kann es keine Arbeitsbereiche archivieren oder entfernen.", fr: "Koru n'a pas pu confirmer que cette fenêtre fait partie de cette installation de Koru : elle ne peut ni archiver ni supprimer d'espace de travail.", ar: "تعذّر على Koru التأكد من أن هذه النافذة جزء من تثبيت Koru هذا، لذا لا يمكنها أرشفة مساحات العمل أو إزالتها.", zh_hans: "Koru 无法确认此窗口属于此 Koru 安装，因此无法归档或删除工作区。", ja: "Koru はこのウィンドウがこのインストールの一部であることを確認できなかったため、ワークスペースをアーカイブや削除できません。" },

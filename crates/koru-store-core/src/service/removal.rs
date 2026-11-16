@@ -10,20 +10,27 @@ use crate::profile_removal::{RemovalKind, RemovalMark, RemovalUpdate};
 impl<C: Catalog, B: Backend> Store<C, B> {
     /// Preflight before disconnecting rooms. The mutation checks again under
     /// this same Store lock, before it flushes or changes any workspace bytes.
+    ///
+    /// A single workspace's own removal (no `attempt`) may be a former
+    /// member's Remove copy; a Profile removal attempt only ever removes
+    /// private workspaces.
     pub fn validate_workspace_removal(
-        &self,
+        &mut self,
         workspace: WorkspaceId,
         attempt: Option<RemovalAttemptId>,
     ) -> Result<()> {
         let owner = self.workspace_including_deleted(workspace)?.owner;
-        self.require_private_workspace_deletion(workspace)?;
         match attempt {
             Some(attempt) => {
+                self.require_private_workspace_deletion(workspace)?;
                 let mark = self.profile_removal(owner)?;
                 crate::profile_removal::require_attempt(mark.as_ref(), attempt)?;
                 Ok(())
             }
-            None => self.refuse_profile_removal(owner),
+            None => {
+                self.require_removable_workspace(workspace)?;
+                self.refuse_profile_removal(owner)
+            }
         }
     }
 

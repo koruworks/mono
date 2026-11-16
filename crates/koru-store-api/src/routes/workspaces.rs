@@ -738,8 +738,15 @@ pub async fn delete_workspace(
     // refuses.
     caller.require(Scope::DestroyWorkspaces)?;
     let id = WorkspaceId::parse(&id).ok_or_else(invalid_id)?;
-    let mut store = lock(&state)?;
+    let mut guard = lock(&state)?;
+    // A local client's request: a former member's own copy (Remove copy) is
+    // admitted through it, and nothing else changes for a private workspace.
+    let mut store = guard.local_client();
     store.validate_workspace_removal(id, None)?;
+    // The rooms to block are the workspace's listed documents, read as the
+    // local client: a former member's own copy is admitted to that list. It
+    // also keeps this route's released answer for a workspace already in the
+    // Trash, `workspace_not_found`, which the listing gives for it.
     let mut rooms = vec![crate::rooms::Room::Manifest(id)];
     rooms.extend(
         store
@@ -759,6 +766,7 @@ pub async fn delete_workspace(
     match store.delete_workspace(id, now()) {
         Ok(workspace) => {
             drop(store);
+            drop(guard);
             state.notify_replication();
             state.notify_catalog_change();
             state.publish_catalog_event(koru_events::WorkspaceCatalogDeleted {
@@ -785,17 +793,28 @@ pub async fn restore_workspace(
     // question in ADR-267 rather than treated as settled.
     caller.require(Scope::DestroyWorkspaces)?;
     let id = WorkspaceId::parse(&id).ok_or_else(invalid_id)?;
-    let mut store = lock(&state)?;
+    let mut guard = lock(&state)?;
+    let mut store = guard.local_client();
     let workspace = store.restore_workspace(id)?;
+    // Reopen every room a removal could have blocked. DELETE blocks the
+    // listed documents, which include entries whose bytes have not arrived
+    // here yet; the replacing route blocks a former copy's repository rows.
+    // The listing is read as the local client, so a former member's restored
+    // copy answers it too. The restore has committed by now, so a listing
+    // that cannot be read reopens what the repository holds rather than
+    // failing it.
+    let mut documents: std::collections::BTreeSet<DocumentId> =
+        store.workspace_rooms(id)?.into_iter().collect();
+    match store.documents(id) {
+        Ok(listed) => documents.extend(listed.into_iter().map(|document| document.id)),
+        Err(error) => tracing::info!(workspace = %id, code = error.code().as_str(),
+            "restore: the document listing was not readable; reopening the repository's rooms"),
+    }
     let mut rooms = vec![crate::rooms::Room::Manifest(id)];
-    rooms.extend(
-        store
-            .documents(id)?
-            .into_iter()
-            .map(|document| crate::rooms::Room::Document(document.id)),
-    );
+    rooms.extend(documents.into_iter().map(crate::rooms::Room::Document));
     state.rooms.unblock(&rooms);
     drop(store);
+    drop(guard);
     state.notify_replication();
     state.notify_catalog_change();
     state.publish_catalog_event(koru_events::WorkspaceCatalogRestored {

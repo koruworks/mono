@@ -326,6 +326,33 @@ impl Backend for SqliteBackend {
         Ok(koru_store_core::service::WorkspaceDeletionReservation::hold(repo))
     }
 
+    fn reserve_former_copy(
+        &self,
+        id: WorkspaceId,
+        genesis: koru_store_core::collaboration::FactId,
+    ) -> Result<koru_store_core::service::WorkspaceDeletionReservation> {
+        // The private reservation's own write connection and transaction, so
+        // a former copy and a private workspace serialize with every other
+        // writer of that repository the same way.
+        let repo = SqliteWorkspace::prepare_retention_reservation(
+            self.prepare_existing_connection(id, true)?,
+        )?;
+        let receipt =
+            koru_store_core::ports::WorkspaceRepo::shared_activation(&repo)?.ok_or_else(|| {
+                koru_store_core::Error::new(
+                    koru_store_core::Code::ReadOnly,
+                    "not a shared workspace; a former copy reservation does not apply",
+                )
+            })?;
+        if receipt.genesis_id != genesis || receipt.genesis.body.basis.workspace != id {
+            return Err(koru_store_core::Error::new(
+                koru_store_core::Code::IdempotencyConflict,
+                "the workspace was shared again under another activation; the copy is retained",
+            ));
+        }
+        Ok(koru_store_core::service::WorkspaceDeletionReservation::hold(repo))
+    }
+
     fn inspect_workspace_retention(
         &self,
         id: WorkspaceId,

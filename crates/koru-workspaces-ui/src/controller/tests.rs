@@ -1397,3 +1397,62 @@ fn an_empty_profile_answer_issues_no_create_request() {
     );
     assert!(!c.has_pending());
 }
+
+/// **Remove copy is the supervised soft delete, worded for a copy.** The
+/// intent waits for the catalog and authorization like any host-menu verb,
+/// asks the gateway the same soft-delete question, and its confirmation says
+/// the copy goes to the Trash and is not removed automatically, and that any
+/// changes never sent stay on the device. The next ordinary Delete of the same
+/// workspace is worded as a Delete again.
+#[test]
+fn remove_copy_asks_the_soft_delete_question_under_its_own_confirmation() {
+    let mut c = WorkspacesController::new();
+    assert!(c.remove_copy(id('a')));
+    assert!(c.stage.is_none(), "the catalog is not here yet");
+    c.adopt_rows(&[row("Notes", 'a')]);
+    c.set_authorization(Authorization::Vouched);
+    assert!(matches!(c.stage, Some(Stage::Asking { confirm: true })));
+    c.receive(consequence(
+        id('a'),
+        WorkspaceLifecycleAction::SoftDelete,
+        &[],
+    ));
+    let dialog = c.dialog().expect("a confirmation");
+    assert_eq!(
+        dialog.title(),
+        koru_i18n::fill(t(Lang::En, Key::WorkspacesRemoveCopyTitle), &["Notes"])
+    );
+    assert!(
+        dialog
+            .body()
+            .starts_with(t(Lang::En, Key::WorkspacesRemoveCopyBody)),
+        "{}",
+        dialog.body()
+    );
+    assert!(dialog.body().contains("never sent"));
+    // True for what the Store does: a former copy is never purged by itself,
+    // and the bytes of unsent work are not deleted with it.
+    assert!(
+        dialog
+            .body()
+            .contains("not removed from this device automatically")
+    );
+    assert!(
+        !dialog.body().contains("for good") && !dialog.body().contains("removed with it"),
+        "{}",
+        dialog.body()
+    );
+    assert_eq!(c.confirmation_default(), Some(Outcome::Confirm));
+    c.answer(Outcome::Cancel);
+
+    assert!(c.delete_workspace(id('a')));
+    c.receive(consequence(
+        id('a'),
+        WorkspaceLifecycleAction::SoftDelete,
+        &[],
+    ));
+    assert_eq!(
+        c.dialog().expect("a confirmation").title(),
+        koru_i18n::fill(t(Lang::En, Key::WorkspacesDeleteTitle), &["Notes"])
+    );
+}

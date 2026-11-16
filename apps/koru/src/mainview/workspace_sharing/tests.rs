@@ -217,9 +217,22 @@ fn closed_actions_follow_the_menu_document_and_workspace_not_the_active_tab() {
         MenuAction::Rename,
         MenuAction::Export,
         MenuAction::ChangeIconAndColor,
+        // A former copy is removed from the Share panel, under the Remove
+        // copy confirmation, never through the generic Delete one.
+        MenuAction::Delete,
     ] {
-        assert!(view.shared_action_closed(&MenuSubject::Workspace(workspace), action));
+        assert!(
+            view.shared_action_closed(&MenuSubject::Workspace(workspace), action),
+            "{action:?} is open on a shared workspace"
+        );
     }
+    assert!(
+        !view.shared_action_closed(
+            &MenuSubject::Workspace(WorkspaceId::new()),
+            MenuAction::Delete
+        ),
+        "Delete closed on a private workspace"
+    );
 }
 
 /// Selecting a member shows exactly the actions this person may take on
@@ -388,4 +401,77 @@ fn a_former_members_share_panel_says_no_longer_shared_and_offers_nothing() {
     for member in &status.members {
         assert!(members::offered(&status, member).is_empty());
     }
+}
+
+/// **A former member is offered Export copy and Remove copy, and nobody
+/// else is.** The panel that says "No longer shared with you" shows both
+/// actions with the note that attachments are not included, in the drawing
+/// and in the accessibility tree; a current member's panel, and a panel on
+/// a device the membership is not pinned to, show neither. Remove copy
+/// closes the panel and hands the supervised removal to the workspace
+/// controller, which words its confirmation as removing a copy.
+#[test]
+fn only_a_former_members_panel_offers_export_and_remove_copy() {
+    use koru_api_client::SharingEligibility;
+    let (mut view, fixture) = share_preview(true);
+    paint_share(&mut view);
+    let shown = |view: &MainView| {
+        let frame = view
+            .workspace_share
+            .as_ref()
+            .unwrap()
+            .frame
+            .as_ref()
+            .unwrap();
+        FORMER_COPY_PARTS
+            .iter()
+            .filter(|(part, _)| frame.contains(el::Key::surface(SURFACE, part)))
+            .count()
+    };
+    assert_eq!(shown(&view), 0, "a current Owner was offered Remove copy");
+    assert!(!view.former_copy_action("remove-copy"));
+
+    let mut status = view
+        .workspace_controller
+        .borrow()
+        .sharing
+        .active()
+        .unwrap()
+        .status
+        .clone()
+        .unwrap();
+    status.eligibility = SharingEligibility::NotMember;
+    status.local_role = None;
+    status.may_manage = false;
+    view.workspace_controller.borrow_mut().refresh_sharing();
+    fixture.settle_sharing(Ok(status), None, None, true);
+    view.workspace_controller.borrow_mut().poll();
+    paint_share(&mut view);
+    assert_eq!(
+        shown(&view),
+        0,
+        "a device the membership is not pinned to was offered Remove copy"
+    );
+
+    view.workspace_share.as_mut().unwrap().membership_ended = true;
+    paint_share(&mut view);
+    assert_eq!(shown(&view), 2);
+    assert!(
+        view.workspace_share
+            .as_ref()
+            .unwrap()
+            .frame
+            .as_ref()
+            .unwrap()
+            .contains(el::Key::surface(SURFACE, "export-copy-note")),
+        "attachments not included is not said"
+    );
+    let mut revision = koru_workspace_host::accessibility::Revision::new();
+    view.revise_sharing(&mut revision);
+    assert!(view.former_copy_action("remove-copy"));
+    assert!(view.workspace_share.is_none(), "the panel stayed open");
+    assert_ne!(
+        words(Words::WorkspacesRemoveCopy),
+        words(Words::WorkspacesDelete)
+    );
 }
