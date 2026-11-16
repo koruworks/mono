@@ -97,6 +97,9 @@ pub(super) struct Session {
     /// view statement, then the presence one.
     announce: Vec<Vec<u8>>,
     peer_understands: bool,
+    /// The peer's Profile, for its name and color (W18).
+    peer: koru_store_core::ProfileId,
+
     next_at: Instant,
     expire_at: Instant,
 }
@@ -137,6 +140,31 @@ fn follow_members(
     members
 }
 
+/// The peer's name and color, and the members a follow target may name,
+/// read from `identity`'s cut off the async thread.
+async fn read_peer(
+    state: &koru_store_api::AppState,
+    identity: Arc<CollaboratorIdentity>,
+    profile: koru_store_core::ProfileId,
+) -> (
+    Option<MemberProfile>,
+    HashSet<koru_store_core::presence::PresenceId>,
+) {
+    let own = identity.actor.profile.as_uuid();
+    let authority = state.collaboration_authority();
+    tokio::task::spawn_blocking(move || {
+        let authority = authority
+            .as_deref()
+            .map(|authority| authority as &dyn Authority);
+        (
+            authority.and_then(|authority| member_of(&identity, profile, authority)),
+            follow_members(&identity, authority),
+        )
+    })
+    .await
+    .unwrap_or_else(|_| (None, HashSet::from([own])))
+}
+
 impl Session {
     /// For a session that reached Ready with `peer` at `generation`, at
     /// `endpoint`. The peer's name is read from `identity`'s cut once, off
@@ -153,19 +181,7 @@ impl Session {
         let (hub, member, members) = match state.upgrade() {
             Some(state) => {
                 let hub = state.presence.clone();
-                let authority = state.collaboration_authority();
-                let profile = peer.profile;
-                let (member, members) = tokio::task::spawn_blocking(move || {
-                    let authority = authority
-                        .as_deref()
-                        .map(|authority| authority as &dyn Authority);
-                    (
-                        authority.and_then(|authority| member_of(&identity, profile, authority)),
-                        follow_members(&identity, authority),
-                    )
-                })
-                .await
-                .unwrap_or_else(|_| (None, HashSet::from([own])));
+                let (member, members) = read_peer(&state, identity, peer.profile).await;
                 (hub, member, members)
             }
             None => (
@@ -190,6 +206,8 @@ impl Session {
                 queue,
                 announce: statements(),
                 peer_understands: false,
+                peer: peer.profile,
+
                 next_at: now,
                 expire_at: now + EXPIRY_CHECK,
             },
@@ -226,6 +244,25 @@ impl Session {
         }?;
         self.next_at = now + SEND_SPACING;
         Some(frame)
+    }
+
+    /// The governance this side holds moved (a fact accepted on this
+    /// session or another, a member's name among them): the peer's name and
+    /// color, and the members a follow target may name, are read again, and
+    /// the peer's carets already shown take the new name (W18).
+    pub(super) async fn refresh(
+        &mut self,
+        state: &std::sync::Weak<koru_store_api::AppState>,
+        identity: Arc<CollaboratorIdentity>,
+    ) {
+        let Some(state) = state.upgrade() else {
+            return;
+        };
+        let (member, members) = read_peer(&state, identity, self.peer).await;
+        let members = Arc::new(members);
+        self.remote.set_members(members.clone());
+        self.queue.set_members(members);
+        self.remote.set_member(member);
     }
 
     /// Whether a frame is waiting for its time.

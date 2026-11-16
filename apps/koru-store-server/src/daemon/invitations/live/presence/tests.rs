@@ -74,6 +74,7 @@ fn bare_session() -> Session {
         queue: LiveQueue::default(),
         announce: statements(),
         peer_understands: false,
+        peer: koru_store_core::ProfileId::from_uuid(PresenceId::from_u128(1)),
         next_at: now,
         expire_at: now + EXPIRY_CHECK,
     }

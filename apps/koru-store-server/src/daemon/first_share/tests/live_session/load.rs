@@ -2253,7 +2253,7 @@ async fn live_three_members_under_editing_load_converge_stay_isolated_and_respon
 /// make it common: every member who joined before another sees that
 /// member's caret unnamed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "W18 finding: a caret is shown with no name when the member's name reached this Store after their session began (the name is read once per session)"]
+#[ignore = "explicit disposable three-native-Store Live presence gate"]
 async fn review_w18_a_caret_is_nameless_when_the_name_arrived_after_the_session_began() {
     let roots = [
         tempfile::tempdir().unwrap(),

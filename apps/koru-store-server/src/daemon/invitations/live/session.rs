@@ -4649,6 +4649,8 @@ async fn hold(
                         replies_after = None;
                         outbox.push_back(accepted(AcceptedKind::Governance, transfer));
                         beat_at = Instant::now();
+                        // Presence (W18): the peer's name may have come with it.
+                        presence.refresh(&state, own.identity.clone()).await;
                     }
                     // Persisted, but this side cannot read at the new cut: a
                     // blip waits for the next roster, the answer held until
@@ -4701,13 +4703,18 @@ async fn hold(
                 match outcome {
                     Recheck::Keep(fresh, fresh_own) => {
                         shared.set_role(&key, serial, fresh.role());
-                        if fresh_own.cut != own.cut {
+                        let moved = fresh_own.cut != own.cut;
+                        if moved {
                             beat_at = Instant::now();
                             haves_due = true;
                         }
                         replies_after = None;
                         read = fresh;
                         own = fresh_own;
+                        // Presence (W18): the peer's name as the new cut states it.
+                        if moved {
+                            presence.refresh(&state, own.identity.clone()).await;
+                        }
                     }
                     Recheck::Removed(fresh_own) => break End::Removed(fresh_own),
                     Recheck::Stale => {}

@@ -776,6 +776,52 @@ impl Hub {
         Ok(retired)
     }
 
+    /// A peer's source shown again with its name and color as this side's
+    /// governance now states them: retired under its old handle and admitted
+    /// under a fresh one with its state as it stands (a source's metadata
+    /// never changes under one handle). Answers the fresh handle.
+    fn rename_remote(
+        &self,
+        owner: PresenceId,
+        document: DocumentId,
+        subscription: PresenceId,
+        member: Option<MemberProfile>,
+    ) -> Option<PresenceId> {
+        let mut inner = self.inner.lock().ok()?;
+        let inner = &mut *inner;
+        let room = inner.rooms.get_mut(&document)?;
+        let key = Key {
+            owner,
+            subscription,
+        };
+        let mut source = room.sources.remove(&key)?;
+        room.deliver(
+            document,
+            key,
+            &ServerObservation::Retired {
+                owner,
+                subscription,
+            },
+        );
+        source.metadata.member = member;
+        let fresh = Key {
+            owner,
+            subscription: PresenceId::new_v4(),
+        };
+        for observation in source.catch_up(fresh) {
+            room.deliver(document, fresh, &observation);
+        }
+        room.sources.insert(fresh, source);
+        if let Some(list) = inner.remote.get_mut(&owner) {
+            for entry in list.iter_mut() {
+                if *entry == (document, subscription) {
+                    entry.1 = fresh.subscription;
+                }
+            }
+        }
+        Some(fresh.subscription)
+    }
+
     /// Retire a peer's sources: all of them, or those not heard from since
     /// `before`. Answers the retired ones.
     fn retire_remote(
@@ -1063,6 +1109,26 @@ impl RemotePresence {
     /// The Profiles a peer's follow target may name; see the field.
     pub fn set_members(&mut self, members: Arc<HashSet<PresenceId>>) {
         self.members = Some(members);
+    }
+
+    /// The peer's name and color, as this side's governance states them
+    /// now. Sources admitted from here on carry them; when they changed, the
+    /// peer's sources already shown are shown again with them.
+    pub fn set_member(&mut self, member: Option<MemberProfile>) {
+        if member == self.member {
+            return;
+        }
+        self.member = member;
+        for active in self.active.values_mut() {
+            if let Some(fresh) = self.hub.rename_remote(
+                self.owner,
+                active.document,
+                active.source,
+                self.member.clone(),
+            ) {
+                active.source = fresh;
+            }
+        }
     }
 
     /// One kind-12 frame from the peer. `holds` answers whether this side
