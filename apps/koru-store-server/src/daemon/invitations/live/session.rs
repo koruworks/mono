@@ -2903,15 +2903,17 @@ fn judging(
         let transfer = inbound.id;
         let kind = exchange::accepted_kind(&inbound.terminal);
         let terminal = inbound.terminal.is_some();
-        let Some(state) = state.upgrade() else {
-            return Judged::Refused(transfer, UnavailableReason::Unsupported);
-        };
+        // The state is taken only for each step that needs it, never across
+        // the wait for the device's place or the judgement.
         let Ok(Ok(_place)) =
             tokio::time::timeout(VERIFY_WAIT, shared.verifying.clone().acquire_owned()).await
         else {
             return Judged::Refused(transfer, UnavailableReason::GovernancePending);
         };
-        let Some(model) = state.collaboration_authority() else {
+        let Some(model) = state
+            .upgrade()
+            .and_then(|state| state.collaboration_authority())
+        else {
             return Judged::Refused(transfer, UnavailableReason::Unsupported);
         };
         let judged_read = read.clone();
@@ -2958,7 +2960,7 @@ fn judging(
         // The commit job takes the state only when it runs, and not at all
         // once the session is over: a job left behind by a session that
         // ended keeps nothing alive.
-        let commit_state = Arc::downgrade(&state);
+        let commit_state = state.clone();
         let commit_read = read.clone();
         let commit_authority = authority.clone();
         let commit_peer = peer.clone();
@@ -2997,11 +2999,16 @@ fn judging(
         // (the appearance was reconciled with the commit), the roster (and
         // with it every session's recheck and role), then the known
         // endpoints.
-        state.notify_catalog_change();
+        if let Some(state) = state.upgrade() {
+            state.notify_catalog_change();
+        }
         shared.wake.notify_one();
         if terminal {
             return Judged::Ended(transfer);
         }
+        let Some(state) = state.upgrade() else {
+            return Judged::Committed(transfer, None);
+        };
         let fresh = match current_roster(&state, &local, &shared, workspace).await {
             Ok(roster) => prepare_read(&state, &roster.own.identity, &peer, generation, &authority)
                 .await
