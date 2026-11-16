@@ -15534,6 +15534,9 @@ impl View for MainView {
                 .as_ref()
                 .and_then(LinkDevice::maintenance_deadline),
             self.workspaces_poll_due,
+            // The delivery marks' next question (Q62): only while a shared
+            // document is shown.
+            self.delivery_marks.deadline(),
             self.run_pill_deadline(),
             // **Only while an answer is owed** to a Chats view that is
             // showing: an idle list is never a reason to wake.

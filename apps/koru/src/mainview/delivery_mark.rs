@@ -65,6 +65,16 @@ impl DeliveryMarks {
         workspaces.dedup();
         workspaces
     }
+
+    /// When the window must next wake to ask: the earliest due question,
+    /// and nothing while no shared document is shown. Its own clock, so a
+    /// window-wide poll fallback being cleared never stops the marks.
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        if self.shown.is_empty() {
+            return None;
+        }
+        self.due.values().min().copied()
+    }
 }
 
 /// When a shown workspace is next asked after a question now: the quick
@@ -147,15 +157,15 @@ impl MainView {
                 .due
                 .retain(|workspace, _| now.contains(workspace));
             // A workspace newly shown is asked at the next tick.
-            if now.iter().any(|workspace| !before.contains(workspace)) {
-                let at = Instant::now();
-                self.workspaces_poll_due = Some(self.workspaces_poll_due.map_or(at, |d| d.min(at)));
+            let at = Instant::now();
+            for workspace in &now {
+                self.delivery_marks.due.entry(*workspace).or_insert(at);
             }
         }
     }
 
     /// Ask the Store about each shown workspace's delivery when it is due,
-    /// and arm the window's next wake for the earliest. The Share panel's
+    /// and set when each is asked next. The Share panel's
     /// own question stands in for the mark's while the panel is asking
     /// about that workspace. Answers whether a question was asked.
     pub(super) fn maintain_delivery_marks(&mut self, now: Instant) -> bool {
@@ -178,14 +188,13 @@ impl MainView {
             .flatten();
         let focused = !self.delivery_marks.unfocused;
         let mut asked = false;
-        let mut next: Option<Instant> = None;
         for workspace in workspaces {
             if panel == Some(workspace) {
                 self.delivery_marks.due.remove(&workspace);
                 continue;
             }
             let due = *self.delivery_marks.due.entry(workspace).or_insert(now);
-            let due = if now >= due {
+            if now >= due {
                 self.workspace_controller
                     .borrow_mut()
                     .ask_watched_delivery(workspace);
@@ -196,20 +205,15 @@ impl MainView {
                     .sharing
                     .watched_delivery(workspace)
                     .is_some_and(|view| view.needs_attention());
-                let at = next_ask(now, focused, attention);
-                self.delivery_marks.due.insert(workspace, at);
-                at
-            } else {
-                due
-            };
-            next = Some(next.map_or(due, |d| d.min(due)));
+                self.delivery_marks
+                    .due
+                    .insert(workspace, next_ask(now, focused, attention));
+            }
         }
         if asked {
-            // Collect the answer at the ordinary poll.
+            // Collect the answer at the ordinary poll. The next question
+            // is woken for by `DeliveryMarks::deadline`.
             self.arm_workspaces_poll_at(now);
-        }
-        if let Some(next) = next {
-            self.workspaces_poll_due = Some(self.workspaces_poll_due.map_or(next, |d| d.min(next)));
         }
         asked
     }
@@ -218,10 +222,11 @@ impl MainView {
     /// shown workspace is asked again at once.
     pub(super) fn delivery_marks_focused(&mut self, focused: bool) {
         self.delivery_marks.unfocused = !focused;
-        if focused && !self.delivery_marks.shown.is_empty() {
-            self.delivery_marks.due.clear();
+        if focused {
             let at = Instant::now();
-            self.workspaces_poll_due = Some(self.workspaces_poll_due.map_or(at, |d| d.min(at)));
+            for due in self.delivery_marks.due.values_mut() {
+                *due = (*due).min(at);
+            }
         }
     }
 
