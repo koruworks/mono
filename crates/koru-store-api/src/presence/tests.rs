@@ -3,7 +3,7 @@
 use super::*;
 use koru_store_core::ProfileId;
 use koru_store_core::collaboration::BindingEvidenceId;
-use koru_store_core::presence::TextEndpoint;
+use koru_store_core::presence::{FollowTarget, Pointer, PresenceV1, TextEndpoint};
 
 fn workspace() -> WorkspaceId {
     WorkspaceId::from_uuid(PresenceId::from_bytes([3; 16]))
@@ -31,7 +31,7 @@ fn metadata(window: u8, who: u8) -> SourceMeta {
 }
 
 /// A caret at the start of a fresh text container.
-fn caret() -> PresenceV1 {
+fn caret() -> Presence {
     let doc = loro::LoroDoc::new();
     let text = doc.get_text("t");
     text.insert(0, "héllo").unwrap();
@@ -45,6 +45,7 @@ fn caret() -> PresenceV1 {
         anchor: endpoint.clone(),
         focus: endpoint,
     }
+    .into()
 }
 
 /// A local window: its connection, its frames, its allocation.
@@ -655,7 +656,7 @@ fn the_queue_keeps_only_the_latest_motion_and_every_boundary() {
         LiveOperation::Change(OwnChange::Update {
             sequence,
             privacy: 0,
-            state: PresenceV1::OnlineOnly,
+            state: Presence::online(),
         })
     };
     assert!(queue.push([
@@ -820,10 +821,11 @@ async fn a_unicode_position_survives_the_trip_and_a_concurrent_edit() {
         .encode();
     let node = PresenceId::from_bytes([9; 16]);
     let endpoint = TextEndpoint::new(node, &cursor).unwrap();
-    let state = PresenceV1::Text {
+    let state: Presence = PresenceV1::Text {
         anchor: endpoint.clone(),
         focus: endpoint,
-    };
+    }
+    .into();
     // Sender's Store, its publisher, the wire, the receiver's Store.
     let sending = Arc::new(Hub::default());
     let mut publisher = LivePublisher::new(sending.clone(), workspace());
@@ -855,7 +857,11 @@ async fn a_unicode_position_survives_the_trip_and_a_concurrent_edit() {
     }
     let saw = observed(&mut window);
     let Some(ServerObservation::Update {
-        state: PresenceV1::Text { focus, .. },
+        state:
+            Presence {
+                selection: PresenceV1::Text { focus, .. },
+                ..
+            },
         ..
     }) = saw.last()
     else {
@@ -879,4 +885,382 @@ async fn a_unicode_position_survives_the_trip_and_a_concurrent_edit() {
     let body = receiver_doc.get_text("body").to_string();
     let before: String = body.chars().take(resolved).collect();
     assert!(before.ends_with("👋"), "{before}");
+}
+
+/// A view state: looking here, a pointer, following someone.
+fn looking() -> Presence {
+    Presence {
+        view: View::Here {
+            top: PresenceId::from_bytes([9; 16]),
+            offset: 4,
+        },
+        pointer: Some(Pointer {
+            node: PresenceId::from_bytes([9; 16]),
+            x: 1,
+            y: 2,
+        }),
+        following: Some(FollowTarget {
+            profile: PresenceId::from_bytes([1; 16]),
+            window: PresenceId::from_bytes([11; 16]),
+        }),
+        ..caret()
+    }
+}
+
+/// W16: until the peer states it reads the view payload, an Update leaves
+/// as the first rung alone, the bytes the build before following decodes:
+/// its caret keeps moving there. Once it has, the whole state goes.
+#[test]
+fn a_peer_that_has_not_stated_the_view_is_sent_the_first_rung() {
+    // Each `caret()` is a fresh document's cursor: take one, compare to it.
+    let state = looking();
+    let frame = LiveObservation {
+        document: document(),
+        window: PresenceId::from_bytes([21; 16]),
+        subscription: PresenceId::from_u128(1),
+        operation: LiveOperation::Change(OwnChange::Update {
+            sequence: 1,
+            privacy: 0,
+            state: state.clone(),
+        }),
+    };
+    let mut queue = LiveQueue::default();
+    assert!(queue.push([frame.clone()]));
+    let bytes = queue.pop().unwrap();
+    assert_eq!(bytes[71], 1, "version 1, the first rung");
+    assert_eq!(PresenceV1::decode(&bytes[71..]).unwrap(), state.selection);
+    queue.set_extended(true);
+    assert!(queue.push([frame.clone()]));
+    let bytes = queue.pop().unwrap();
+    assert_eq!(LiveObservation::decode(&bytes).unwrap(), frame);
+}
+
+/// W16: a peer's view may name only another document this side holds in
+/// the session's workspace. One it does not hold, or the room's own, is
+/// passed to this side's windows as "away", naming nothing.
+#[test]
+fn a_peers_view_names_only_a_document_this_side_holds() {
+    let hub = Arc::new(Hub::default());
+    let mut window = open(&hub, 1, 11, 1);
+    let mut remote = peer(&hub, 7);
+    let now = Instant::now();
+    let held = PresenceId::from_bytes([30; 16]);
+    let holds = |named: DocumentId| named.as_uuid() == held || named == document();
+    remote
+        .receive(&live(1, LiveOperation::Admit), now, holds)
+        .unwrap();
+    for (sequence, named, expected) in [
+        (1, held, View::Elsewhere { document: held }),
+        (2, PresenceId::from_bytes([31; 16]), View::Away),
+        (3, document().as_uuid(), View::Away),
+    ] {
+        let state = Presence {
+            view: View::Elsewhere { document: named },
+            pointer: None,
+            ..looking()
+        };
+        remote
+            .receive(
+                &live(
+                    1,
+                    LiveOperation::Change(OwnChange::Update {
+                        sequence,
+                        privacy: 0,
+                        state,
+                    }),
+                ),
+                now,
+                holds,
+            )
+            .unwrap();
+        let saw = observed(&mut window);
+        let Some(ServerObservation::Update { state, .. }) = saw.last() else {
+            panic!("{saw:?}");
+        };
+        assert_eq!(state.view, expected, "{named}");
+        assert_eq!(state.following, looking().following);
+    }
+}
+
+/// REVIEW (adversarial): the check that a view names only a document of
+/// the room's workspace is made by the sending app and by the receiving
+/// Store, never by the sending Store, which holds the truth on its side
+/// (the session knows the documents it shares, as the receiver's `holds`
+/// does). A window that names a document of a private workspace (a bug, or
+/// any local client holding `ReadDocuments`) has that id carried across the
+/// session to the other member's Store as it was sent.
+#[tokio::test]
+async fn review_the_sending_store_never_carries_a_foreign_document_id() {
+    let hub = Arc::new(Hub::default());
+    let mut publisher = LivePublisher::new(hub.clone(), workspace());
+    publisher.enable();
+    let a = open(&hub, 1, 11, 1);
+    let mut queue = LiveQueue::default();
+    queue.set_extended(true);
+    queue.push(publisher.next().await);
+    let private = PresenceId::from_bytes([77; 16]);
+    let state = Presence {
+        view: View::Elsewhere { document: private },
+        pointer: None,
+        following: None,
+        selection: PresenceV1::OnlineOnly,
+    };
+    hub.change_local(
+        a.who,
+        document(),
+        OwnRequest {
+            subscription: a.subscription,
+            change: OwnChange::Update {
+                sequence: 1,
+                privacy: 0,
+                state,
+            },
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    queue.push(publisher.next().await);
+    let mut carried = false;
+    while let Some(bytes) = queue.pop() {
+        carried |= bytes.windows(16).any(|window| window == private.as_bytes());
+    }
+    assert!(
+        !carried,
+        "a document id the shared workspace does not hold went to the peer"
+    );
+}
+
+/// W16 review: whom someone follows is told only to the members of the
+/// room's workspace, about one of them. A target naming any other Profile
+/// is dropped by the sending Store (on its way to the peer) and by the
+/// receiving Store (on its way to this side's windows).
+#[test]
+fn a_follow_target_names_only_a_member_of_the_workspace() {
+    let member = PresenceId::from_bytes([1; 16]);
+    let stranger = FollowTarget {
+        profile: PresenceId::from_bytes([5; 16]),
+        window: PresenceId::from_bytes([6; 16]),
+    };
+    let members = Arc::new(HashSet::from([member]));
+    let update = |sequence, following| {
+        LiveOperation::Change(OwnChange::Update {
+            sequence,
+            privacy: 0,
+            state: Presence {
+                following,
+                ..looking()
+            },
+        })
+    };
+    let mut queue = LiveQueue::default();
+    queue.set_extended(true);
+    queue.set_members(members.clone());
+    for (following, kept) in [(looking().following, true), (Some(stranger), false)] {
+        assert!(queue.push([LiveObservation {
+            document: document(),
+            window: PresenceId::from_bytes([21; 16]),
+            subscription: PresenceId::from_u128(1),
+            operation: update(1, following),
+        }]));
+        let sent = LiveObservation::decode(&queue.pop().unwrap()).unwrap();
+        let LiveOperation::Change(OwnChange::Update { state, .. }) = sent.operation else {
+            panic!("not an update");
+        };
+        assert_eq!(state.following.is_some(), kept, "sent: {following:?}");
+    }
+
+    let hub = Arc::new(Hub::default());
+    let mut window = open(&hub, 1, 11, 1);
+    let mut remote = peer(&hub, 7);
+    remote.set_members(members);
+    let now = Instant::now();
+    remote
+        .receive(&live(1, LiveOperation::Admit), now, |_| true)
+        .unwrap();
+    for (sequence, following, kept) in [(1, looking().following, true), (2, Some(stranger), false)]
+    {
+        remote
+            .receive(&live(1, update(sequence, following)), now, |_| true)
+            .unwrap();
+        let saw = observed(&mut window);
+        let Some(ServerObservation::Update { state, .. }) = saw.last() else {
+            panic!("{saw:?}");
+        };
+        assert_eq!(state.following.is_some(), kept, "received: {following:?}");
+    }
+}
+
+/// W16 review, the other half: a document this Store holds a presence room
+/// for in the session's workspace (where a local window went) is named to
+/// the peer as it was, so following still crosses documents.
+#[tokio::test]
+async fn the_sending_store_keeps_a_document_it_holds_in_the_workspace() {
+    let hub = Arc::new(Hub::default());
+    let mut publisher = LivePublisher::new(hub.clone(), workspace());
+    publisher.enable();
+    let a = open(&hub, 1, 11, 1);
+    let held = DocumentId::from_uuid(PresenceId::from_bytes([78; 16]));
+    let (sender, _frames) = mpsc::unbounded_channel();
+    hub.join_local(
+        ConnectionId(2),
+        &sender,
+        Subscription::speaking(Room::Document(held), None, CRDT),
+        workspace(),
+        held,
+        SourceMeta {
+            document: held,
+            ..metadata(12, 1)
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    let mut queue = LiveQueue::default();
+    queue.set_extended(true);
+    queue.push(publisher.next().await);
+    queue.push(publisher.next().await);
+    hub.change_local(
+        a.who,
+        document(),
+        OwnRequest {
+            subscription: a.subscription,
+            change: OwnChange::Update {
+                sequence: 1,
+                privacy: 0,
+                state: Presence {
+                    view: View::Elsewhere {
+                        document: held.as_uuid(),
+                    },
+                    pointer: None,
+                    following: None,
+                    selection: PresenceV1::OnlineOnly,
+                },
+            },
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    queue.push(publisher.next().await);
+    let mut named = false;
+    while let Some(bytes) = queue.pop() {
+        if let LiveOperation::Change(OwnChange::Update { state, .. }) =
+            LiveObservation::decode(&bytes).unwrap().operation
+        {
+            named |= state.view
+                == View::Elsewhere {
+                    document: held.as_uuid(),
+                };
+        }
+    }
+    assert!(named, "a document held in the workspace was not named");
+}
+
+/// W16 review: a window of an older app joins with version 1 and is sent
+/// every Update cut to the first rung (what its client decodes), in its
+/// catch-up and afterwards; a current window gets the whole state.
+#[test]
+fn an_older_window_is_sent_only_the_first_rung() {
+    let hub = Hub::default();
+    let current = open(&hub, 1, 11, 1);
+    let (sender, mut frames) = mpsc::unbounded_channel();
+    hub.join_local_as(
+        ConnectionId(2),
+        &sender,
+        Subscription::speaking(Room::Document(document()), None, CRDT),
+        workspace(),
+        document(),
+        metadata(12, 2),
+        false,
+        Instant::now(),
+    )
+    .unwrap();
+    let _ = frames.try_recv();
+    let mut older = Window {
+        who: ConnectionId(2),
+        frames,
+        sender,
+        subscription: PresenceId::nil(),
+    };
+    observed(&mut older);
+    hub.change_local(
+        current.who,
+        document(),
+        OwnRequest {
+            subscription: current.subscription,
+            change: OwnChange::Update {
+                sequence: 1,
+                privacy: 0,
+                state: looking(),
+            },
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    let saw = observed(&mut older);
+    let Some(ServerObservation::Update { state, .. }) = saw.last() else {
+        panic!("{saw:?}");
+    };
+    assert!(state.is_first_rung(), "{state:?}");
+    // And a later older window's catch-up is cut too.
+    let (sender, mut frames) = mpsc::unbounded_channel();
+    hub.join_local_as(
+        ConnectionId(3),
+        &sender,
+        Subscription::speaking(Room::Document(document()), None, CRDT),
+        workspace(),
+        document(),
+        metadata(13, 3),
+        false,
+        Instant::now(),
+    )
+    .unwrap();
+    let _ = frames.try_recv();
+    let mut late = Window {
+        who: ConnectionId(3),
+        frames,
+        sender,
+        subscription: PresenceId::nil(),
+    };
+    let caught = observed(&mut late);
+    assert!(caught.iter().all(|seen| match seen {
+        ServerObservation::Update { state, .. } => state.is_first_rung(),
+        _ => true,
+    }));
+    assert!(
+        caught
+            .iter()
+            .any(|seen| matches!(seen, ServerObservation::Update { .. }))
+    );
+}
+
+/// W16 review: a peer that reads only the first rung is not sent an Update
+/// the cut leaves byte-identical to the last one (a pointer move it cannot
+/// see); one that reads the view payload is sent each.
+#[test]
+fn an_update_the_cut_leaves_unchanged_is_not_sent_again() {
+    let base = looking();
+    let frame = |sequence, x| LiveObservation {
+        document: document(),
+        window: PresenceId::from_bytes([21; 16]),
+        subscription: PresenceId::from_u128(1),
+        operation: LiveOperation::Change(OwnChange::Update {
+            sequence,
+            privacy: 0,
+            state: Presence {
+                pointer: Some(Pointer {
+                    node: PresenceId::from_bytes([9; 16]),
+                    x,
+                    y: 0,
+                }),
+                ..base.clone()
+            },
+        }),
+    };
+    let mut queue = LiveQueue::default();
+    assert!(queue.push([frame(1, 1)]));
+    assert!(queue.pop().is_some(), "the first goes");
+    assert!(queue.push([frame(2, 2)]));
+    assert!(queue.pop().is_none(), "the same caret again does not");
+    queue.set_extended(true);
+    assert!(queue.push([frame(3, 3)]));
+    assert!(queue.pop().is_some(), "a peer that reads the view gets it");
 }

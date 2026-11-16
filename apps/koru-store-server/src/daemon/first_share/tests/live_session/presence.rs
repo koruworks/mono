@@ -11,7 +11,9 @@ use koru_store_api::rooms::ConnectionId;
 use koru_store_core::presence::envelope::{
     JoinAuth, LIVE_PREFIX, OwnChange, OwnRequest, ServerObservation, SourceAllocation,
 };
-use koru_store_core::presence::{PresenceId, PresenceV1, TextEndpoint};
+use koru_store_core::presence::{
+    FollowTarget, Pointer, Presence, PresenceId, PresenceV1, TextEndpoint, View,
+};
 use loro_protocol::protocol::{BatchId, CrdtType, ProtocolMessage};
 
 /// One window's presence connection to its own Store, as the app's worker
@@ -52,6 +54,7 @@ impl Window {
                 room_id: room.clone(),
                 auth: JoinAuth {
                     window: PresenceId::from_bytes([window; 16]),
+                    views: true,
                 }
                 .encode()
                 .unwrap(),
@@ -77,7 +80,8 @@ impl Window {
         }
     }
 
-    fn publish(&mut self, state: PresenceV1) {
+    fn publish(&mut self, state: impl Into<Presence>) {
+        let state = state.into();
         self.sequence += 1;
         let request = OwnRequest {
             subscription: self.subscription,
@@ -162,7 +166,11 @@ fn caret_at(text: &str, at: usize) -> (PresenceV1, Vec<u8>) {
 fn cursor_of(observation: &ServerObservation) -> Option<&[u8]> {
     match observation {
         ServerObservation::Update {
-            state: PresenceV1::Text { focus, .. },
+            state:
+                Presence {
+                    selection: PresenceV1::Text { focus, .. },
+                    ..
+                },
             ..
         } => Some(focus.cursor()),
         _ => None,
@@ -250,6 +258,7 @@ async fn live_carets_cross_both_ways_under_the_sessions_identity_and_go_on_remov
             room_id: format!("document:{}", document.to_storage()),
             auth: JoinAuth {
                 window: PresenceId::from_bytes([3; 16]),
+                views: true,
             }
             .encode()
             .unwrap(),
@@ -268,6 +277,75 @@ async fn live_carets_cross_both_ways_under_the_sessions_identity_and_go_on_remov
     a.stop().await;
 }
 
+/// Two current builds (W16): where a window looks, its pointer and whom it
+/// follows cross the live session whole, since each side stated it reads
+/// the view payload; a view naming a document the receiving side does not
+/// hold arrives as "away", naming nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live presence gate"]
+async fn live_a_view_crosses_whole_between_current_builds() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let mut on_a = Window::open(&a, document, 1);
+    let mut on_b = Window::open(&b, document, 2);
+    let (caret, _) = caret_at("follow me", 3);
+    let here = Presence {
+        selection: caret,
+        view: View::Here {
+            top: PresenceId::from_bytes([42; 16]),
+            offset: -8,
+        },
+        pointer: Some(Pointer {
+            node: PresenceId::from_bytes([42; 16]),
+            x: 40,
+            y: 2,
+        }),
+        following: Some(FollowTarget {
+            profile: a.profile().as_uuid(),
+            window: PresenceId::from_bytes([1; 16]),
+        }),
+    };
+    on_b.publish(here.clone());
+    let seen = on_a
+        .wait_for("the Editor's view", |seen| {
+            matches!(seen, ServerObservation::Update { state, .. } if !state.is_first_rung())
+        })
+        .await;
+    let ServerObservation::Update { state, .. } = seen else {
+        unreachable!()
+    };
+    assert_eq!(state, here);
+    // A document this side does not hold (it names no real one here).
+    on_b.publish(Presence {
+        selection: PresenceV1::OnlineOnly,
+        view: View::Elsewhere {
+            document: PresenceId::from_u128(99),
+        },
+        pointer: None,
+        following: None,
+    });
+    let seen = on_a
+        .wait_for("the Editor's next view", |seen| {
+            matches!(seen, ServerObservation::Update { state, .. } if state.view != here.view)
+        })
+        .await;
+    let ServerObservation::Update { state, .. } = seen else {
+        unreachable!()
+    };
+    assert_eq!(state.view, View::Away);
+    drop(on_a);
+    drop(on_b);
+    b.stop().await;
+    a.stop().await;
+}
+
 /// An older peer, by hand: a session that reaches Ready and never says it
 /// understands presence is sent no kind-12 frame, though the Owner's window
 /// has a caret, while it receives the Owner's capability statement (which
@@ -280,12 +358,31 @@ async fn live_presence_goes_only_to_a_peer_that_shows_it_understands() {
     let (a, b, document) =
         pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
     let mut on_a = Window::open(&a, document, 1);
-    let (caret, _) = caret_at("words", 2);
-    on_a.publish(caret);
+    let (caret, cursor) = caret_at("words", 2);
+    // The Owner's window says where it looks and whom it follows too (W16):
+    // the older peer must still get the caret, as the first rung alone.
+    on_a.publish(Presence {
+        selection: caret,
+        view: View::Here {
+            top: PresenceId::from_bytes([42; 16]),
+            offset: 12,
+        },
+        pointer: Some(Pointer {
+            node: PresenceId::from_bytes([42; 16]),
+            x: 5,
+            y: 6,
+        }),
+        following: Some(FollowTarget {
+            profile: PresenceId::from_u128(77),
+            window: PresenceId::from_u128(78),
+        }),
+    });
     let (mut older, reply) = review_honest_by_hand(&a, &a, &b, 31).await;
     assert!(matches!(reply, Some(Frame::Ready)));
     let capability = crate::daemon::invitations::live::presence::capability();
+    let view_capability = crate::daemon::invitations::live::presence::view_capability();
     let mut announced = false;
+    let mut view_announced = false;
     let until = Instant::now() + Duration::from_secs(3);
     while let Ok(Ok(Some(bytes))) = tokio::time::timeout(
         until.saturating_duration_since(Instant::now()),
@@ -302,8 +399,14 @@ async fn live_presence_goes_only_to_a_peer_that_shows_it_understands() {
         let frame = Frame::decode(&bytes).expect("an older build reads every frame");
         announced |=
             bytes == capability && matches!(frame, Frame::ResourceHave { version: None, .. });
+        // The view statement comes first, and an older build reads it as
+        // an ordinary Have of a document it does not hold.
+        view_announced |= !announced
+            && bytes == view_capability
+            && matches!(frame, Frame::ResourceHave { version: None, .. });
     }
     assert!(announced, "the Owner did not state it understands presence");
+    assert!(view_announced, "the view statement did not come first");
 
     // A malformed presence frame from the peer is dropped; the session
     // lives on (its Haves keep arriving and the caret comes next).
@@ -333,8 +436,20 @@ async fn live_presence_goes_only_to_a_peer_that_shows_it_understands() {
         {
             koru_store_core::presence::envelope::LiveOperation::Admit => admitted = true,
             koru_store_core::presence::envelope::LiveOperation::Change(OwnChange::Update {
+                state,
                 ..
-            }) => caret_seen = true,
+            }) => {
+                // The first rung alone, byte for byte what the build before
+                // following decodes (`PresenceV1::decode`, payload at 71).
+                assert_eq!(bytes[71], 1, "a view payload went to an older peer");
+                let PresenceV1::Text { focus, .. } = PresenceV1::decode(&bytes[71..]).unwrap()
+                else {
+                    panic!("the older peer lost the caret");
+                };
+                assert_eq!(focus.cursor(), cursor.as_slice());
+                assert!(state.is_first_rung());
+                caret_seen = true;
+            }
             _ => {}
         }
     }
@@ -403,7 +518,7 @@ async fn review_a_name_change_does_not_end_the_windows_presence() {
         };
         let (mut one, source_one) = open(61);
         let (mut two, _) = open(62);
-        one.publish_if_current(source_one.selection(0, first_caret), || true)
+        one.publish_if_current(source_one.selection(0, first_caret.into()), || true)
             .unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(20);
         loop {
@@ -430,7 +545,7 @@ async fn review_a_name_change_does_not_end_the_windows_presence() {
     rename(&a, workspace, "Owner, renamed").await;
 
     let outcome = tokio::task::spawn_blocking(move || {
-        one.publish_if_current(source_one.selection(0, second_caret), || true)
+        one.publish_if_current(source_one.selection(0, second_caret.into()), || true)
             .map_err(|error| format!("the first window could not publish: {error:?}"))?;
         let until = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < until {
@@ -516,7 +631,10 @@ async fn live_the_apps_own_presence_client_trades_carets_with_the_other_member()
                 }) => {
                     own = Some(allocation.metadata.clone());
                     connection
-                        .publish_if_current(source.selection(0, editor_caret.clone()), || true)
+                        .publish_if_current(
+                            source.selection(0, editor_caret.clone().into()),
+                            || true,
+                        )
                         .unwrap();
                     published = true;
                 }

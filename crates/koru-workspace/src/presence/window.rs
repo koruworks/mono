@@ -5,13 +5,15 @@
 use super::{
     PresenceScope, Refused,
     capture::{LocalSelection, ViewDisposition},
-    received::DocumentSnapshot,
+    received::{DocumentSnapshot, PeerView},
 };
 use crate::Workspace;
 use crate::store::presence::ReplicaLease;
 use koru_api_client::sync::presence::PublicationSource;
 use koru_core::{DocumentId, NodeId, WorkspaceDoc};
-use koru_store_core::presence::{MAX_SOURCES_PER_CONNECTION, PresenceId, PresenceV1};
+use koru_store_core::presence::{
+    FollowTarget, MAX_SOURCES_PER_CONNECTION, Pointer, Presence, PresenceId, PresenceV1, View,
+};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -22,6 +24,65 @@ use std::{
 
 mod worker;
 use worker::{Pending, Ready, Worker};
+
+/// The least time between two publications that change only where the
+/// window looks or its pointer: ten a second, well under the Store's flood
+/// limit of sixty per peer. Motion in between is coalesced to the latest.
+const EXTRAS_SPACING: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How long a window keeps a document's presence after it stops showing it,
+/// when someone there follows it: long enough for them to read where it
+/// went. Nobody following, no linger.
+const LINGER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Where the focused view looks, in the editor's terms: the row at the top
+/// of the viewport, and how far the viewport's top is below that row's top,
+/// in logical pixels (negative in the space above the row).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewAnchor {
+    pub node: NodeId,
+    pub offset: f32,
+}
+
+/// The mouse pointer over the focused document: `x` logical pixels right of
+/// the start of `node`'s text column, `y` below the top of its row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointerAt {
+    pub node: NodeId,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// What a window says past its selection (W16), in wire terms.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Extras {
+    pub(super) view: View,
+    pub(super) pointer: Option<Pointer>,
+    pub(super) following: Option<FollowTarget>,
+}
+impl Extras {
+    pub(super) fn over(self, selection: PresenceV1) -> Presence {
+        Presence {
+            selection,
+            view: self.view,
+            pointer: self
+                .pointer
+                .filter(|_| matches!(self.view, View::Here { .. })),
+            following: self.following,
+        }
+    }
+}
+
+/// What every queued packet of one owner shares with it.
+#[derive(Clone)]
+pub(super) struct Lifetimes {
+    pub(super) closed: Arc<AtomicBool>,
+    pub(super) privacy: Arc<AtomicU64>,
+    pub(super) pointer_shared: Arc<AtomicBool>,
+    pub(super) pointer_epochs: Arc<AtomicU64>,
+}
+#[cfg(all(test, feature = "test-support"))]
+mod follow_tests;
 #[cfg(test)]
 mod tests;
 
@@ -183,6 +244,32 @@ pub struct WindowPresence {
     /// was started with; `None` while no worker of this owner runs.
     client_epoch: Option<u64>,
     stop_recheck: Option<StopRecheck>,
+    /// The mouse-pointer setting; packets read it again as they leave.
+    pointer_shared: Arc<AtomicBool>,
+    /// How many times the pointer was withdrawn; see `Pending`.
+    pointer_epochs: Arc<AtomicU64>,
+    /// Whom this window follows, said while following, and only in the
+    /// rooms of a workspace where this window saw the target: a room of
+    /// another workspace never learns the target's Profile or window.
+    following: Option<FollowTarget>,
+    /// The workspaces whose rooms have shown the target.
+    follow_seen: HashSet<PresenceId>,
+    /// Where the focused view looks, as last captured.
+    view: View,
+    /// The pointer over the focused document, as last set.
+    pointer: Option<Pointer>,
+    /// The last location queued for the focused room, which a change of
+    /// extras alone republishes, and the extras it carried.
+    published: Option<(PresenceScope, Pending, Extras)>,
+    last_queued: Option<std::time::Instant>,
+    /// A republish of extras held back by [`EXTRAS_SPACING`].
+    extras_due: Option<std::time::Instant>,
+    /// What each room other than the focused one was last told.
+    away: HashMap<PresenceScope, Presence>,
+    /// The documents shown, before lingering ones are added.
+    shown: HashSet<PresenceScope>,
+    /// Rooms kept after their document stopped showing, until when.
+    lingering: HashMap<PresenceScope, std::time::Instant>,
 }
 
 impl WindowPresence {
@@ -204,6 +291,18 @@ impl WindowPresence {
             demand_reentered: HashSet::new(),
             client_epoch: None,
             stop_recheck: None,
+            pointer_shared: Arc::new(AtomicBool::new(true)),
+            pointer_epochs: Arc::new(AtomicU64::new(0)),
+            following: None,
+            follow_seen: HashSet::new(),
+            view: View::Unstated,
+            pointer: None,
+            published: None,
+            last_queued: None,
+            extras_due: None,
+            away: HashMap::new(),
+            shown: HashSet::new(),
+            lingering: HashMap::new(),
         }
     }
     pub fn attach(slot: &mut Option<Self>, window: PresenceId, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -236,7 +335,21 @@ impl WindowPresence {
         self.retire();
         let mut next = Self::new(self.window, self.wake.clone());
         next.inherit_stopping(self);
+        next.pointer_shared.store(
+            self.pointer_shared.load(Ordering::Acquire),
+            Ordering::Release,
+        );
+        // Whom the old owner followed is not carried: under another
+        // workspace or Profile it would tie the two together.
         *self = next;
+    }
+    fn lifetimes(&self) -> Lifetimes {
+        Lifetimes {
+            closed: self.closed.clone(),
+            privacy: self.privacy.clone(),
+            pointer_shared: self.pointer_shared.clone(),
+            pointer_epochs: self.pointer_epochs.clone(),
+        }
     }
     pub fn window(&self) -> PresenceId {
         self.window
@@ -248,11 +361,17 @@ impl WindowPresence {
     /// thread wake may precede JoinHandle completion; bounded rechecking keeps
     /// replacement moving without a user event or a separate timer service.
     pub fn maintenance_deadline(&self) -> Option<std::time::Instant> {
-        self.worker
+        let stopping = self
+            .worker
             .as_ref()
             .filter(|worker| worker.stopping())
             .and(self.stop_recheck)
-            .and_then(|recheck| recheck.deadline())
+            .and_then(|recheck| recheck.deadline());
+        [stopping, self.extras_due]
+            .into_iter()
+            .chain(self.lingering.values().copied().map(Some))
+            .flatten()
+            .min()
     }
     pub fn retire(&mut self) {
         self.closed.store(true, Ordering::Release);
@@ -269,6 +388,11 @@ impl WindowPresence {
         self.captured = None;
         self.refused = None;
         self.has_location = false;
+        self.published = None;
+        self.extras_due = None;
+        self.away.clear();
+        self.shown.clear();
+        self.lingering.clear();
     }
 
     /// Demand comes only from actual shown document owners with positive
@@ -287,32 +411,22 @@ impl WindowPresence {
         {
             self.replace_owner();
         }
-        let mut desired = HashSet::new();
+        let mut shown = HashSet::new();
         for scope in documents
             .into_iter()
             .filter_map(|document| workspace.presence_scope_for_document(document))
         {
-            if !desired.contains(&scope) && desired.len() == MAX_SOURCES_PER_CONNECTION {
+            if !shown.contains(&scope) && shown.len() == MAX_SOURCES_PER_CONNECTION {
                 return Err(Refused::Capacity);
             }
-            desired.insert(scope);
+            shown.insert(scope);
         }
+        let desired = self.with_lingering(shown, std::time::Instant::now());
         if desired != self.desired {
             self.demand_reentered
                 .extend(desired.difference(&self.desired).copied());
             self.boundary();
-            self.rooms.retain(|scope, _| desired.contains(scope));
-            self.deferred.retain(|scope, _| desired.contains(scope));
-            for scope in &desired {
-                self.rooms.entry(*scope).or_insert_with(|| Room {
-                    ready: None,
-                    snapshot: DocumentSnapshot::empty(*scope),
-                    #[cfg(feature = "test-support")]
-                    fixture_own: None,
-                });
-            }
-            self.desired = desired;
-            self.desired_dirty = true;
+            self.set_desired(desired);
         }
         if self.desired.is_empty() {
             self.flush();
@@ -321,22 +435,59 @@ impl WindowPresence {
         if self.worker.is_none()
             && let Some(client) = workspace.store_client()
         {
-            self.worker = Worker::start(
-                self.window,
-                client,
-                self.closed.clone(),
-                self.privacy.clone(),
-                self.wake.clone(),
-            )
-            .ok();
+            self.worker =
+                Worker::start(self.window, client, self.lifetimes(), self.wake.clone()).ok();
             self.client_epoch = self
                 .worker
                 .is_some()
                 .then(|| workspace.store_client_epoch());
             self.desired_dirty = true;
         }
+        self.publish_away();
         self.flush();
         Ok(())
+    }
+
+    /// The rooms to hold: those `shown`, and for [`LINGER`] those that
+    /// stopped showing while someone there follows this window, so the
+    /// follower reads where it went.
+    fn with_lingering(
+        &mut self,
+        shown: HashSet<PresenceScope>,
+        now: std::time::Instant,
+    ) -> HashSet<PresenceScope> {
+        let leaving: Vec<_> = self.desired.difference(&shown).copied().collect();
+        for scope in leaving {
+            if !self.lingering.contains_key(&scope) && self.is_followed_in(scope) {
+                self.lingering.insert(scope, now + LINGER);
+            }
+        }
+        self.lingering
+            .retain(|scope, until| *until > now && !shown.contains(scope));
+        self.shown = shown;
+        let mut desired = self.shown.clone();
+        for scope in self.lingering.keys() {
+            if desired.len() < MAX_SOURCES_PER_CONNECTION {
+                desired.insert(*scope);
+            }
+        }
+        desired
+    }
+
+    fn set_desired(&mut self, desired: HashSet<PresenceScope>) {
+        self.rooms.retain(|scope, _| desired.contains(scope));
+        self.deferred.retain(|scope, _| desired.contains(scope));
+        self.away.retain(|scope, _| desired.contains(scope));
+        for scope in &desired {
+            self.rooms.entry(*scope).or_insert_with(|| Room {
+                ready: None,
+                snapshot: DocumentSnapshot::empty(*scope),
+                #[cfg(feature = "test-support")]
+                fixture_own: None,
+            });
+        }
+        self.desired = desired;
+        self.desired_dirty = true;
     }
 
     /// Called before presenting a changed focus/private view. Tab instance is
@@ -360,8 +511,13 @@ impl WindowPresence {
             self.boundary();
             self.focus = Some(focus);
         }
+        self.publish_away();
     }
 
+    /// `anchor` is where the focused view looks (W16): published with the
+    /// location, and alone (at most every [`EXTRAS_SPACING`]) when only it
+    /// moved.
+    #[allow(clippy::too_many_arguments)]
     pub fn capture(
         &mut self,
         view: u64,
@@ -370,6 +526,7 @@ impl WindowPresence {
         disposition: ViewDisposition,
         selection: LocalSelection,
         prepared_version: &[u8],
+        anchor: Option<ViewAnchor>,
     ) {
         let Some(scope) = actual
             .id()
@@ -394,13 +551,26 @@ impl WindowPresence {
             self.clear_location();
             return;
         };
+        let view_state = anchor.map_or(View::Unstated, |anchor| View::Here {
+            top: anchor.node.as_uuid(),
+            offset: wire_offset(anchor.offset),
+        });
+        if view_state != self.view {
+            self.view = view_state;
+            if !matches!(view_state, View::Here { .. }) {
+                self.pointer = None;
+            }
+        }
         let privacy = self.privacy.load(Ordering::Acquire);
         match self
             .captured
             .as_ref()
             .map(|key| key.reuse(&ready.source, privacy, prepared_version, &selection))
         {
-            Some(Reuse::Unchanged) => return,
+            Some(Reuse::Unchanged) => {
+                self.republish_extras(std::time::Instant::now());
+                return;
+            }
             // Queue the Clear, then fall through: a fresh capture either
             // finds a current lease (after a clean restore) or clears again,
             // which is a no-op once nothing is captured.
@@ -442,14 +612,12 @@ impl WindowPresence {
             self.boundary();
         }
         let privacy = self.privacy.load(Ordering::Acquire);
-        let pending = Pending::location(
-            ready.source,
-            privacy,
-            location,
-            self.closed.clone(),
-            self.privacy.clone(),
-        );
-        self.queue(scope, pending);
+        let extras = self.extras(scope);
+        let pending = Pending::location(ready.source, privacy, location, extras, &self.lifetimes());
+        self.queue(scope, pending.clone());
+        self.published = Some((scope, pending, extras));
+        self.last_queued = Some(std::time::Instant::now());
+        self.extras_due = None;
         self.has_location = has_location;
         self.captured = Some(CaptureKey {
             source: ready.source,
@@ -478,16 +646,17 @@ impl WindowPresence {
         self.captured = None;
         self.refused = None;
         self.has_location = false;
+        self.published = None;
+        self.extras_due = None;
+        self.away.clear();
         let sources: Vec<_> = self
             .rooms
             .iter()
             .filter_map(|(scope, room)| Some((*scope, room.ready.as_ref()?.source)))
             .collect();
         for (scope, source) in sources {
-            self.queue(
-                scope,
-                Pending::clear(source, privacy, self.closed.clone(), self.privacy.clone()),
-            );
+            let clear = Pending::clear(source, privacy, &self.lifetimes());
+            self.queue(scope, clear);
         }
     }
     fn queue(&mut self, scope: PresenceScope, pending: Pending) {
@@ -510,11 +679,12 @@ impl WindowPresence {
         }
     }
     pub fn poll(&mut self) -> bool {
+        let timed = self.on_timers(std::time::Instant::now());
         // A contention wake can carry no output: it still releases deferred
         // demand/Clear commands after the worker has drained its mailbox.
         self.flush();
         let Some(worker) = &self.worker else {
-            return false;
+            return timed;
         };
         let stopped = worker.stopped();
         if !stopped
@@ -528,9 +698,9 @@ impl WindowPresence {
             batch.reset = true;
         }
         if !batch.reset && batch.deliveries.is_empty() {
-            return false;
+            return timed;
         }
-        let mut changed = false;
+        let mut changed = timed;
         if batch.reset {
             for (scope, room) in &mut self.rooms {
                 room.ready = None;
@@ -540,6 +710,8 @@ impl WindowPresence {
             self.refused = None;
             self.has_location = false;
             self.deferred.clear();
+            self.published = None;
+            self.away.clear();
             changed = true;
         }
         let mut fresh = vec![];
@@ -552,6 +724,14 @@ impl WindowPresence {
             if source_changed {
                 self.captured = None;
                 self.has_location = false;
+                self.away.remove(&scope);
+                if self
+                    .published
+                    .as_ref()
+                    .is_some_and(|(published, ..)| *published == scope)
+                {
+                    self.published = None;
+                }
             }
             if source_changed && let Some(ready) = &delivery.ready {
                 fresh.push((scope, ready.source));
@@ -569,14 +749,263 @@ impl WindowPresence {
         let privacy = self.privacy.load(Ordering::Acquire);
         if privacy > 0 {
             for (scope, source) in fresh {
-                self.queue(
-                    scope,
-                    Pending::clear(source, privacy, self.closed.clone(), self.privacy.clone()),
-                );
+                let clear = Pending::clear(source, privacy, &self.lifetimes());
+                self.queue(scope, clear);
             }
         }
+        // The target may have shown up in a room: say whom this window
+        // follows there too.
+        if self.note_target_rooms() {
+            self.republish_extras(std::time::Instant::now());
+        }
+        self.publish_away();
         self.flush();
         changed
+    }
+
+    /// A held-back republish of extras that came due, and lingering rooms
+    /// whose time is up. Answers whether the rooms changed.
+    fn on_timers(&mut self, now: std::time::Instant) -> bool {
+        if self.extras_due.is_some_and(|due| now >= due) {
+            self.extras_due = None;
+            self.republish_extras(now);
+        }
+        if !self.lingering.values().any(|until| *until <= now) {
+            return false;
+        }
+        self.lingering.retain(|_, until| *until > now);
+        let mut desired = self.shown.clone();
+        desired.extend(self.lingering.keys().copied());
+        if desired == self.desired {
+            return false;
+        }
+        // Only rooms going: nothing this window says moves, so no boundary.
+        self.set_desired(desired);
+        true
+    }
+
+    /// The extras as they leave now: no pointer once the setting is off, and
+    /// a pointer only over the document the window looks at.
+    fn extras(&self, room: PresenceScope) -> Extras {
+        Extras {
+            view: self.view,
+            pointer: self
+                .pointer
+                .filter(|_| self.pointer_shared.load(Ordering::Acquire))
+                .filter(|_| matches!(self.view, View::Here { .. })),
+            following: self.following_in(room),
+        }
+    }
+
+    /// Whom this window follows, as `room` may be told: only in a room of a
+    /// workspace where the target was seen.
+    fn following_in(&self, room: PresenceScope) -> Option<FollowTarget> {
+        self.following
+            .filter(|_| self.follow_seen.contains(&room.workspace))
+    }
+
+    /// Note the workspaces whose rooms show the target now. Answers whether
+    /// one was added.
+    fn note_target_rooms(&mut self) -> bool {
+        let Some(target) = self.following else {
+            return false;
+        };
+        let mut added = false;
+        for (scope, room) in &self.rooms {
+            if room.snapshot.peers().iter().any(|peer| {
+                peer.metadata().actor.profile.as_uuid() == target.profile
+                    && peer.metadata().window == target.window
+            }) {
+                added |= self.follow_seen.insert(scope.workspace);
+            }
+        }
+        added
+    }
+
+    /// The focused room's last location again, with the extras as they are
+    /// now, unless it already says that; held back to [`EXTRAS_SPACING`].
+    fn republish_extras(&mut self, now: std::time::Instant) {
+        let Some(room) = self.published.as_ref().map(|(scope, ..)| *scope) else {
+            return;
+        };
+        let extras = self.extras(room);
+        let Some((scope, pending, sent)) = &self.published else {
+            return;
+        };
+        if *sent == extras {
+            self.extras_due = None;
+            return;
+        }
+        // Withdrawing the pointer never waits.
+        let withdrawing = sent.pointer.is_some() && extras.pointer.is_none();
+        if !withdrawing
+            && let Some(due) = self.last_queued.map(|at| at + EXTRAS_SPACING)
+            && now < due
+        {
+            self.extras_due = Some(due);
+            return;
+        }
+        let scope = *scope;
+        let Some(next) = pending.with_extras(extras) else {
+            return;
+        };
+        self.queue(scope, next.clone());
+        self.published = Some((scope, next, extras));
+        self.last_queued = Some(now);
+        self.extras_due = None;
+    }
+
+    /// Every room but the one the window looks at is told where it looks
+    /// instead: another document of that room's own workspace by its id, or
+    /// "away", naming nothing (another workspace, a private or unsupported
+    /// view, no view). Plus whom the window follows. Sent once per change.
+    fn publish_away(&mut self) {
+        let focused = self
+            .focus
+            .filter(|focus| focus.disposition == ViewDisposition::AcceptedDocument)
+            .and_then(|focus| focus.scope);
+        let privacy = self.privacy.load(Ordering::Acquire);
+        let lifetimes = self.lifetimes();
+        let mut packets = Vec::new();
+        for (scope, room) in &self.rooms {
+            let Some(ready) = &room.ready else {
+                continue;
+            };
+            if focused == Some(*scope) {
+                continue;
+            }
+            let state = away_state(*scope, focused, self.following_in(*scope));
+            if self.away.get(scope) == Some(&state) {
+                continue;
+            }
+            packets.push((
+                *scope,
+                Pending::state(ready.source, privacy, state.clone(), &lifetimes),
+                state,
+            ));
+        }
+        for (scope, pending, state) in packets {
+            self.away.insert(scope, state);
+            self.queue(scope, pending);
+        }
+    }
+
+    /// The pointer over the focused document (W16), or `None` when it left
+    /// it. Published with the next extras, at most every [`EXTRAS_SPACING`];
+    /// never when the setting is off.
+    pub fn set_pointer(&mut self, scope: Option<PresenceScope>, pointer: Option<PointerAt>) {
+        let focused = self.focus.and_then(|focus| focus.scope);
+        let pointer = pointer
+            .filter(|_| scope.is_some() && scope == focused)
+            .map(|pointer| Pointer {
+                node: pointer.node.as_uuid(),
+                x: wire_coordinate(pointer.x),
+                y: wire_coordinate(pointer.y),
+            })
+            .filter(|pointer| !pointer.node.is_nil());
+        if pointer == self.pointer {
+            return;
+        }
+        if pointer.is_none() {
+            // Withdrawn: every packet made before now loses its pointer,
+            // including the one the heartbeat repeats.
+            self.pointer_epochs.fetch_add(1, Ordering::AcqRel);
+        }
+        self.pointer = pointer;
+        self.republish_extras(std::time::Instant::now());
+    }
+
+    /// The mouse-pointer setting. Off takes effect at once: nothing queued
+    /// or repeated carries a pointer afterwards, and the others' copy of it
+    /// is replaced by a state without one (never by a Clear, which would
+    /// take the caret too).
+    pub fn set_pointer_shared(&mut self, shared: bool) {
+        if self.pointer_shared.swap(shared, Ordering::AcqRel) == shared {
+            return;
+        }
+        self.republish_extras(std::time::Instant::now());
+    }
+
+    pub fn pointer_shared(&self) -> bool {
+        self.pointer_shared.load(Ordering::Acquire)
+    }
+
+    /// Whom this window follows; `None` once it stops. Said only in rooms of
+    /// a workspace where this window saw the target.
+    pub fn set_following(&mut self, target: Option<FollowTarget>) {
+        if self.following == target {
+            return;
+        }
+        self.following = target;
+        self.follow_seen.clear();
+        self.note_target_rooms();
+        self.republish_extras(std::time::Instant::now());
+        self.publish_away();
+    }
+
+    /// This window as a follow target in `scope`'s room: its member's
+    /// Profile and its window id.
+    pub fn own_target(&self, scope: PresenceScope) -> Option<FollowTarget> {
+        let own = self.own_metadata_shared(scope)?;
+        Some(FollowTarget {
+            profile: own.actor.profile.as_uuid(),
+            window: self.window,
+        })
+    }
+
+    fn is_followed_in(&self, scope: PresenceScope) -> bool {
+        let Some(own) = self.own_target(scope) else {
+            return false;
+        };
+        self.rooms.get(&scope).is_some_and(|room| {
+            room.snapshot
+                .peers()
+                .iter()
+                .any(|peer| peer.state().following == Some(own))
+        })
+    }
+
+    /// The people following this window, from every room it holds: one
+    /// entry per Profile.
+    pub fn followers(&self) -> Vec<PeerView> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for (scope, room) in &self.rooms {
+            let Some(own) = self.own_target(*scope) else {
+                continue;
+            };
+            for peer in room.snapshot.peers() {
+                if peer.state().following == Some(own) && seen.insert(peer.metadata().actor.profile)
+                {
+                    out.push(peer.clone());
+                }
+            }
+        }
+        out.sort_unstable_by_key(|peer| peer.key().bytes());
+        out
+    }
+
+    /// Where `target` is, as this window's rooms see it: preferably the room
+    /// it says it looks at, then one saying where it went, then any.
+    pub fn locate(&self, target: FollowTarget) -> Option<(PresenceScope, PeerView)> {
+        let mut best: Option<(u8, PresenceScope, &PeerView)> = None;
+        for (scope, room) in &self.rooms {
+            for peer in room.snapshot.peers() {
+                let meta = peer.metadata();
+                if meta.actor.profile.as_uuid() != target.profile || meta.window != target.window {
+                    continue;
+                }
+                let rank = match peer.state().view {
+                    View::Here { .. } => 3,
+                    View::Elsewhere { .. } | View::Away => 2,
+                    View::Unstated => 1,
+                };
+                if best.is_none_or(|(old, ..)| rank > old) {
+                    best = Some((rank, *scope, peer));
+                }
+            }
+        }
+        best.map(|(_, scope, peer)| (scope, peer.clone()))
     }
     pub fn snapshot(&self, scope: PresenceScope) -> Option<&Arc<DocumentSnapshot>> {
         Some(&self.rooms.get(&scope)?.snapshot)
@@ -613,6 +1042,46 @@ impl WindowPresence {
         );
     }
 }
+/// What a room other than the one looked at is told.
+fn away_state(
+    room: PresenceScope,
+    focused: Option<PresenceScope>,
+    following: Option<FollowTarget>,
+) -> Presence {
+    let view = match focused {
+        Some(focused) if focused.workspace == room.workspace && focused != room => {
+            View::Elsewhere {
+                document: focused.document,
+            }
+        }
+        _ => View::Away,
+    };
+    Presence {
+        selection: PresenceV1::OnlineOnly,
+        view,
+        pointer: None,
+        following,
+    }
+}
+
+fn wire_offset(offset: f32) -> i32 {
+    if offset.is_finite() {
+        offset.round().clamp(i32::MIN as f32, i32::MAX as f32) as i32
+    } else {
+        0
+    }
+}
+
+fn wire_coordinate(value: f32) -> i16 {
+    if value.is_finite() {
+        value
+            .round()
+            .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+    } else {
+        0
+    }
+}
+
 impl Drop for WindowPresence {
     fn drop(&mut self) {
         self.retire();

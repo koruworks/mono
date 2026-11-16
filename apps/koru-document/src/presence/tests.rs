@@ -335,7 +335,7 @@ fn a_peers_caret_comes_back_once_a_snapshot_is_under_the_cap_again() {
                 i,
                 i,
                 presence_member(scope, 100 + i, 1000 + i, None),
-                Arc::new(PresenceV1::OnlineOnly),
+                Arc::new(PresenceV1::OnlineOnly.into()),
             )
         }))
         .collect();
@@ -435,10 +435,13 @@ fn awkward_and_hostile_peer_positions_never_panic_and_deleted_rows_draw_nothing(
             4,
             4,
             presence_member(scope, 4, 40, None),
-            Arc::new(PresenceV1::Blocks {
-                nodes: vec![a.as_uuid(), a.as_uuid(), NodeId::new().as_uuid()],
-                focus: Some(NodeId::new().as_uuid()),
-            }),
+            Arc::new(
+                PresenceV1::Blocks {
+                    nodes: vec![a.as_uuid(), a.as_uuid(), NodeId::new().as_uuid()],
+                    focus: Some(NodeId::new().as_uuid()),
+                }
+                .into(),
+            ),
         ),
     ];
     let snapshot = presence_snapshot(scope, peers);
@@ -625,4 +628,64 @@ fn a_reseated_window_keeps_its_controller_chrome_and_window_state() {
     let chrome = view.window_chrome().expect("still the window's title bar");
     assert!(chrome.maximized && chrome.pinned && chrome.offline.is_some());
     assert_eq!(view.presence.standalone, other.own_document_id());
+}
+
+/// W16: a peer's mouse pointer moving (or its view scrolling) replaces its
+/// state but not its selection: it is drawn from rows already laid out, with
+/// no reflow and no second decode of the caret. Undo the selection check in
+/// `PresenceView::paint` and every pointer move decodes the cursor again.
+#[test]
+fn a_moving_pointer_neither_reflows_nor_decodes_the_caret_again() {
+    let (workspace, mut view, scope, [a, b]) = shared();
+    let owner = window();
+    let me = presence_member(scope, 1, 10, Some(("Me", None)));
+    let ada = presence_member(scope, 2, 20, Some(("Ada Lovelace", Some("blue"))));
+    let caret = presence_text(&workspace.ws, (a, 5), (a, 5));
+    let at = |x: i16| {
+        Arc::new(Presence {
+            view: koru_workspace::presence::View::Here {
+                top: a.as_uuid(),
+                offset: 0,
+            },
+            pointer: Some(koru_workspace::presence::Pointer {
+                node: b.as_uuid(),
+                x,
+                y: 4,
+            }),
+            ..(*caret).clone()
+        })
+    };
+    let first = presence_snapshot(scope, vec![(1, 1, ada.clone(), at(10))]);
+    view.set_presence_context(Some(context(&owner, scope, me.clone(), first)), true);
+    draw(&mut view, &workspace, true);
+    let reflows = view.editor.view.reflows;
+    assert_eq!(view.presence.decoded, 1);
+    assert_eq!(view.presence.layer.pointers(), 1);
+    for x in [20, 30, 40] {
+        let moved = presence_snapshot(scope, vec![(1, 1, ada.clone(), at(x))]);
+        view.set_presence_context(Some(context(&owner, scope, me.clone(), moved)), true);
+        draw(&mut view, &workspace, true);
+    }
+    assert_eq!(
+        view.editor.view.reflows, reflows,
+        "a pointer move never reflows"
+    );
+    assert_eq!(view.presence.decoded, 1, "nor decodes the caret again");
+    // The pointer goes when the state says none (the setting turned off).
+    let off = presence_snapshot(
+        scope,
+        vec![(
+            1,
+            1,
+            ada,
+            Arc::new(Presence {
+                pointer: None,
+                ..(*at(40)).clone()
+            }),
+        )],
+    );
+    view.set_presence_context(Some(context(&owner, scope, me, off)), true);
+    draw(&mut view, &workspace, true);
+    assert_eq!(view.presence.layer.pointers(), 0);
+    assert_eq!(view.presence.decoded, 1);
 }

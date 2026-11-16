@@ -12,6 +12,10 @@ pub type PresenceId = Uuid;
 mod tests;
 
 pub const VERSION: u8 = 1;
+/// The payload version that adds where a window is looking, its mouse
+/// pointer and whom it follows ([`Presence`]). The envelopes stay at
+/// [`VERSION`]; only the payload inside an Update carries this number.
+pub const VIEW_VERSION: u8 = 2;
 pub const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
 pub const MAX_CURSOR_BYTES: usize = 512;
 pub const MAX_BLOCKS: usize = 256;
@@ -74,6 +78,16 @@ pub enum PresenceV1 {
 impl PresenceV1 {
     pub fn encode(&self) -> Result<Vec<u8>, InvalidPresence> {
         let mut out = vec![VERSION];
+        self.write(&mut out)?;
+        if out.len() > MAX_PAYLOAD_BYTES {
+            return Err(InvalidPresence);
+        }
+        Ok(out)
+    }
+
+    /// The selection kind and body, without a version byte: shared by both
+    /// payload versions, which frame the selection identically.
+    fn write(&self, out: &mut Vec<u8>) -> Result<(), InvalidPresence> {
         match self {
             Self::OnlineOnly => out.push(0),
             Self::Text { anchor, focus } => {
@@ -103,10 +117,7 @@ impl PresenceV1 {
             }
             Self::SelectionUnavailable => out.push(3),
         }
-        if out.len() > MAX_PAYLOAD_BYTES {
-            return Err(InvalidPresence);
-        }
-        Ok(out)
+        Ok(())
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, InvalidPresence> {
@@ -117,7 +128,15 @@ impl PresenceV1 {
         if input.byte()? != VERSION {
             return Err(InvalidPresence);
         }
-        let value = match input.byte()? {
+        let value = Self::read(&mut input)?;
+        if !input.0.is_empty() {
+            return Err(InvalidPresence);
+        }
+        Ok(value)
+    }
+
+    fn read(input: &mut Input<'_>) -> Result<Self, InvalidPresence> {
+        Ok(match input.byte()? {
             0 => Self::OnlineOnly,
             1 => Self::Text {
                 anchor: input.endpoint()?,
@@ -146,11 +165,219 @@ impl PresenceV1 {
             }
             3 => Self::SelectionUnavailable,
             _ => return Err(InvalidPresence),
-        };
-        if !input.0.is_empty() {
+        })
+    }
+}
+
+/// Where a member's window is looking, as the room it is published in sees
+/// it. Only ever a document of that room's own workspace: a window looking
+/// at anything else says [`View::Away`] and names nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    /// Nothing is said: a window that states no view, or a payload of
+    /// [`VERSION`] 1 from a build without following.
+    #[default]
+    Unstated,
+    /// This document, scrolled so that the top of `top`'s row sits `offset`
+    /// logical pixels above the top of the window's viewport. A node, not a
+    /// pixel scroll: windows of different sizes wrap differently.
+    Here { top: Uuid, offset: i32 },
+    /// Another document of this room's workspace.
+    Elsewhere { document: Uuid },
+    /// Somewhere that cannot be named in this room: another workspace, a
+    /// private view, a settings page. It carries no name, id or title.
+    Away,
+}
+
+/// The mouse pointer over this document: `x` logical pixels right of the
+/// start of `node`'s text column and `y` below the top of its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pointer {
+    pub node: Uuid,
+    pub x: i16,
+    pub y: i16,
+}
+
+/// Whom a window follows: a member's Profile and one of their windows. A
+/// statement about the sender's own view, never one made for the target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FollowTarget {
+    pub profile: Uuid,
+    pub window: Uuid,
+}
+
+/// The complete state of one source, replaced whole by each Update: the
+/// first rung's selection, plus (payload [`VIEW_VERSION`]) where the window
+/// is looking, its mouse pointer and whom it follows.
+///
+/// **Wire.** With no view, pointer or follow target it is encoded exactly
+/// as the first rung, `01 | selection`, so a build without following reads
+/// it. Otherwise `02 | selection | view | pointer | follow`, big-endian:
+///
+/// - selection: as [`PresenceV1`] after its version byte;
+/// - view `u8`: 0 unstated (empty), 1 here (`top:16 | offset:i32`),
+///   2 elsewhere (`document:16`), 3 away (empty);
+/// - pointer `u8` 0/1, then `node:16 | x:i16 | y:i16`; only with view here;
+/// - follow `u8` 0/1, then `profile:16 | window:16`.
+///
+/// Every id is non-nil. A version-2 payload with nothing past the selection
+/// is not canonical (it must be version 1) and is refused, as are unknown
+/// kinds, flags and trailing bytes. At most 1,137 bytes with a text
+/// selection and 4,192 with the largest block selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Presence {
+    pub selection: PresenceV1,
+    pub view: View,
+    pub pointer: Option<Pointer>,
+    pub following: Option<FollowTarget>,
+}
+
+impl From<PresenceV1> for Presence {
+    fn from(selection: PresenceV1) -> Self {
+        Self {
+            selection,
+            view: View::Unstated,
+            pointer: None,
+            following: None,
+        }
+    }
+}
+
+impl Presence {
+    /// Online, with nothing else said.
+    pub fn online() -> Self {
+        PresenceV1::OnlineOnly.into()
+    }
+
+    /// Whether anything past the first rung's selection is said.
+    pub fn is_first_rung(&self) -> bool {
+        self.view == View::Unstated && self.pointer.is_none() && self.following.is_none()
+    }
+
+    /// The same state as a build without following understands it: the
+    /// selection alone. What a Store sends a peer that has not said it
+    /// reads [`VIEW_VERSION`].
+    pub fn first_rung(&self) -> Self {
+        self.selection.clone().into()
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, InvalidPresence> {
+        if self.is_first_rung() {
+            return self.selection.encode();
+        }
+        if self.pointer.is_some() && !matches!(self.view, View::Here { .. }) {
             return Err(InvalidPresence);
         }
-        Ok(value)
+        let mut out = vec![VIEW_VERSION];
+        self.selection.write(&mut out)?;
+        match self.view {
+            View::Unstated => out.push(0),
+            View::Here { top, offset } => {
+                nonzero(top)?;
+                out.push(1);
+                out.extend_from_slice(top.as_bytes());
+                out.extend_from_slice(&offset.to_be_bytes());
+            }
+            View::Elsewhere { document } => {
+                nonzero(document)?;
+                out.push(2);
+                out.extend_from_slice(document.as_bytes());
+            }
+            View::Away => out.push(3),
+        }
+        match self.pointer {
+            None => out.push(0),
+            Some(pointer) => {
+                nonzero(pointer.node)?;
+                out.push(1);
+                out.extend_from_slice(pointer.node.as_bytes());
+                out.extend_from_slice(&pointer.x.to_be_bytes());
+                out.extend_from_slice(&pointer.y.to_be_bytes());
+            }
+        }
+        match self.following {
+            None => out.push(0),
+            Some(target) => {
+                nonzero(target.profile)?;
+                nonzero(target.window)?;
+                out.push(1);
+                out.extend_from_slice(target.profile.as_bytes());
+                out.extend_from_slice(target.window.as_bytes());
+            }
+        }
+        if out.len() > MAX_PAYLOAD_BYTES {
+            return Err(InvalidPresence);
+        }
+        Ok(out)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, InvalidPresence> {
+        if bytes.len() > MAX_PAYLOAD_BYTES {
+            return Err(InvalidPresence);
+        }
+        let mut input = Input(bytes);
+        match input.byte()? {
+            VERSION => {
+                let selection = PresenceV1::read(&mut input)?;
+                if !input.0.is_empty() {
+                    return Err(InvalidPresence);
+                }
+                Ok(selection.into())
+            }
+            VIEW_VERSION => {
+                let selection = PresenceV1::read(&mut input)?;
+                let view = match input.byte()? {
+                    0 => View::Unstated,
+                    1 => View::Here {
+                        top: input.id()?,
+                        offset: i32::from_be_bytes(
+                            input.take(4)?.try_into().map_err(|_| InvalidPresence)?,
+                        ),
+                    },
+                    2 => View::Elsewhere {
+                        document: input.id()?,
+                    },
+                    3 => View::Away,
+                    _ => return Err(InvalidPresence),
+                };
+                let pointer = match input.byte()? {
+                    0 => None,
+                    1 if matches!(view, View::Here { .. }) => Some(Pointer {
+                        node: input.id()?,
+                        x: input.i16()?,
+                        y: input.i16()?,
+                    }),
+                    _ => return Err(InvalidPresence),
+                };
+                let following = match input.byte()? {
+                    0 => None,
+                    1 => Some(FollowTarget {
+                        profile: input.id()?,
+                        window: input.id()?,
+                    }),
+                    _ => return Err(InvalidPresence),
+                };
+                let value = Self {
+                    selection,
+                    view,
+                    pointer,
+                    following,
+                };
+                if !input.0.is_empty() || value.is_first_rung() {
+                    return Err(InvalidPresence);
+                }
+                Ok(value)
+            }
+            _ => Err(InvalidPresence),
+        }
+    }
+}
+
+fn nonzero(id: Uuid) -> Result<(), InvalidPresence> {
+    if id.is_nil() {
+        Err(InvalidPresence)
+    } else {
+        Ok(())
     }
 }
 
@@ -171,6 +398,17 @@ impl<'a> Input<'a> {
     }
     fn uuid(&mut self) -> Result<Uuid, InvalidPresence> {
         Uuid::from_slice(self.take(16)?).map_err(|_| InvalidPresence)
+    }
+    /// A non-nil id, as every id after the selection must be.
+    fn id(&mut self) -> Result<Uuid, InvalidPresence> {
+        let id = self.uuid()?;
+        nonzero(id)?;
+        Ok(id)
+    }
+    fn i16(&mut self) -> Result<i16, InvalidPresence> {
+        Ok(i16::from_be_bytes(
+            self.take(2)?.try_into().map_err(|_| InvalidPresence)?,
+        ))
     }
     fn endpoint(&mut self) -> Result<TextEndpoint, InvalidPresence> {
         let node = self.uuid()?;

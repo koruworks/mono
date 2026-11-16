@@ -147,6 +147,9 @@ pub(crate) enum Action {
     StartOnLogin(bool),
     /// *Share anonymous usage data*: the value the switch moves to.
     TelemetryConsent(bool),
+    /// *Share my mouse pointer* (collaboration): the value the switch moves
+    /// to.
+    SharePointer(bool),
     /// *Show Koru in the app menu*: the value the switch moves to.
     AppMenuEntry(bool),
     /// *Preview in sample document*, at the right of *Document fonts*.
@@ -230,6 +233,9 @@ pub enum Request {
     /// (`koru-workspace-host`'s `spelling`), the voice route exactly.
     SetSpellcheckEnabled(bool),
     SetSpellcheckLanguage(LanguageChoice),
+    /// *Share my mouse pointer*, for the host's process global, so every
+    /// window stops publishing it at once while the authority writes it.
+    SetSharePointer(bool),
     /// Clear the active Profile's synced personal spelling dictionary.
     ClearPersonalDictionary,
     /// Download the spelling dictionary the check would use; see

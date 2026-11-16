@@ -95,6 +95,191 @@ fn malformed_lengths_discriminants_and_trailing_bytes_are_refused() {
     }
 }
 
+fn here() -> Presence {
+    Presence {
+        selection: PresenceV1::OnlineOnly,
+        view: View::Here {
+            top: Uuid::from_u128(1),
+            offset: -2,
+        },
+        pointer: Some(Pointer {
+            node: Uuid::from_u128(2),
+            x: 3,
+            y: -4,
+        }),
+        following: Some(FollowTarget {
+            profile: Uuid::from_u128(5),
+            window: Uuid::from_u128(6),
+        }),
+    }
+}
+
+#[test]
+fn frozen_view_payload_vectors() {
+    // v2 | OnlineOnly | here top ..01 offset -2 | pointer ..02 x3 y-4 |
+    // following profile ..05 window ..06.
+    let mut expected = vec![2, 0, 1];
+    expected.extend_from_slice(Uuid::from_u128(1).as_bytes());
+    expected.extend_from_slice(&[0xff, 0xff, 0xff, 0xfe, 1]);
+    expected.extend_from_slice(Uuid::from_u128(2).as_bytes());
+    expected.extend_from_slice(&[0, 3, 0xff, 0xfc, 1]);
+    expected.extend_from_slice(Uuid::from_u128(5).as_bytes());
+    expected.extend_from_slice(Uuid::from_u128(6).as_bytes());
+    assert_eq!(expected.len(), 77);
+    assert_eq!(here().encode().unwrap(), expected);
+    assert_eq!(Presence::decode(&expected).unwrap(), here());
+
+    let elsewhere = Presence {
+        view: View::Elsewhere {
+            document: Uuid::from_u128(7),
+        },
+        pointer: None,
+        following: None,
+        selection: PresenceV1::OnlineOnly,
+    };
+    let mut bytes = vec![2, 0, 2];
+    bytes.extend_from_slice(Uuid::from_u128(7).as_bytes());
+    bytes.extend_from_slice(&[0, 0]);
+    assert_eq!(elsewhere.encode().unwrap(), bytes);
+    assert_eq!(Presence::decode(&bytes).unwrap(), elsewhere);
+
+    let away = Presence {
+        view: View::Away,
+        ..elsewhere.clone()
+    };
+    assert_eq!(away.encode().unwrap(), [2, 0, 3, 0, 0]);
+    assert_eq!(Presence::decode(&[2, 0, 3, 0, 0]).unwrap(), away);
+}
+
+/// A state that says nothing past the selection is the first rung's bytes,
+/// exactly, so a build without following reads every such Update.
+#[test]
+fn a_selection_alone_is_encoded_as_the_first_rung() {
+    for selection in [PresenceV1::OnlineOnly, PresenceV1::SelectionUnavailable] {
+        let state = Presence::from(selection.clone());
+        assert!(state.is_first_rung());
+        assert_eq!(state.encode().unwrap(), selection.encode().unwrap());
+        assert_eq!(
+            Presence::decode(&selection.encode().unwrap()).unwrap(),
+            state
+        );
+    }
+    let downgraded = here().first_rung();
+    assert_eq!(downgraded, Presence::online());
+    assert_eq!(downgraded.encode().unwrap(), [1, 0]);
+}
+
+/// What the build before following does with the new payload: its decoder
+/// is `PresenceV1::decode`, unchanged here, and it refuses every version-2
+/// payload whole. So a peer on that build drops such an Update (its Store
+/// refuses the frame without ending the session) and keeps the caret it had;
+/// the Store therefore sends it only the first rung (`Presence::first_rung`).
+#[test]
+fn the_first_rung_decoder_refuses_every_view_payload() {
+    let text = {
+        let cursor = Cursor::new(
+            None,
+            loro::ContainerID::new_root("t", loro::ContainerType::Text),
+            loro::cursor::Side::Middle,
+            0,
+        )
+        .encode();
+        let endpoint = TextEndpoint::new(Uuid::from_u128(1), &cursor).unwrap();
+        PresenceV1::Text {
+            anchor: endpoint.clone(),
+            focus: endpoint,
+        }
+    };
+    for selection in [PresenceV1::OnlineOnly, text] {
+        let state = Presence {
+            selection,
+            ..here()
+        };
+        let bytes = state.encode().unwrap();
+        assert_eq!(bytes[0], VIEW_VERSION);
+        assert!(PresenceV1::decode(&bytes).is_err());
+        assert_eq!(Presence::decode(&bytes).unwrap(), state);
+    }
+}
+
+#[test]
+fn malformed_view_payloads_are_refused() {
+    let good = here().encode().unwrap();
+    // Nothing past the selection must be version 1.
+    assert!(Presence::decode(&[2, 0, 0, 0, 0]).is_err());
+    // Trailing byte, truncation, unknown view kind and flags.
+    let mut trailing = good.clone();
+    trailing.push(0);
+    assert!(Presence::decode(&trailing).is_err());
+    assert!(Presence::decode(&good[..good.len() - 1]).is_err());
+    for (index, value) in [(2, 4), (23, 2), (44, 2)] {
+        let mut invalid = good.clone();
+        invalid[index] = value;
+        assert!(Presence::decode(&invalid).is_err(), "byte {index}");
+    }
+    assert!(Presence::decode(&[3, 0, 3, 0, 0]).is_err());
+    // A pointer is only ever over the document the window is looking at.
+    let mut away_pointer = vec![2, 0, 3, 1];
+    away_pointer.extend_from_slice(Uuid::from_u128(2).as_bytes());
+    away_pointer.extend_from_slice(&[0, 0, 0, 0, 0]);
+    assert!(Presence::decode(&away_pointer).is_err());
+    assert!(
+        Presence {
+            view: View::Away,
+            ..here()
+        }
+        .encode()
+        .is_err()
+    );
+    // Nil ids, in each place one is carried.
+    assert!(
+        Presence {
+            view: View::Here {
+                top: Uuid::nil(),
+                offset: 0
+            },
+            ..here()
+        }
+        .encode()
+        .is_err()
+    );
+    for index in [3, 24, 45, 61] {
+        let mut invalid = good.clone();
+        invalid[index..index + 16].fill(0);
+        assert!(Presence::decode(&invalid).is_err(), "nil id at {index}");
+    }
+}
+
+#[test]
+fn the_largest_view_payloads_fit() {
+    let cursor = Cursor::new(
+        None,
+        loro::ContainerID::new_root(&"a".repeat(505), loro::ContainerType::Text),
+        loro::cursor::Side::Middle,
+        0,
+    )
+    .encode();
+    let endpoint = TextEndpoint::new(Uuid::from_u128(1), &cursor).unwrap();
+    let text = Presence {
+        selection: PresenceV1::Text {
+            anchor: endpoint.clone(),
+            focus: endpoint,
+        },
+        ..here()
+    };
+    assert_eq!(text.encode().unwrap().len(), 1137);
+    let blocks = Presence {
+        selection: PresenceV1::Blocks {
+            nodes: (1..=256).map(Uuid::from_u128).collect(),
+            focus: Some(Uuid::from_u128(257)),
+        },
+        ..here()
+    };
+    let encoded = blocks.encode().unwrap();
+    assert_eq!(encoded.len(), 4192);
+    assert_eq!(Presence::decode(&encoded).unwrap(), blocks);
+}
+
 #[test]
 fn block_bounds_and_canonical_order_are_enforced() {
     for nodes in [

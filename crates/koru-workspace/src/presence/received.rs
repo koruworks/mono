@@ -8,7 +8,7 @@
 //! Backend no-reuse/purge/final-slot tests remain an enablement prerequisite.
 use super::{DocumentPresence, PresenceScope, Refused, SourceHandle};
 use koru_store_core::presence::envelope::{ServerObservation, SourceMeta};
-use koru_store_core::presence::{PresenceId, PresenceV1};
+use koru_store_core::presence::{Presence, PresenceId};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
 #[cfg(test)]
@@ -32,7 +32,7 @@ impl PeerKey {
 pub struct PeerView {
     key: PeerKey,
     metadata: Arc<SourceMeta>,
-    state: Arc<PresenceV1>,
+    state: Arc<Presence>,
 }
 impl PeerView {
     pub fn key(&self) -> PeerKey {
@@ -41,7 +41,7 @@ impl PeerView {
     pub fn metadata(&self) -> &SourceMeta {
         &self.metadata
     }
-    pub fn state(&self) -> &PresenceV1 {
+    pub fn state(&self) -> &Presence {
         &self.state
     }
 }
@@ -68,7 +68,7 @@ impl DocumentSnapshot {
     #[cfg(feature = "test-support")]
     pub(crate) fn fixture(
         scope: PresenceScope,
-        peers: Vec<(PresenceId, PresenceId, Arc<SourceMeta>, Arc<PresenceV1>)>,
+        peers: Vec<(PresenceId, PresenceId, Arc<SourceMeta>, Arc<Presence>)>,
     ) -> Arc<Self> {
         let mut peers: Vec<_> = peers
             .into_iter()
@@ -86,7 +86,7 @@ impl DocumentSnapshot {
 struct Peer {
     handle: SourceHandle,
     metadata: Arc<SourceMeta>,
-    state: Option<Arc<PresenceV1>>,
+    state: Option<Arc<Presence>>,
 }
 
 pub(super) struct ReceivedDocument {
@@ -130,7 +130,7 @@ impl ReceivedDocument {
                     Peer {
                         handle,
                         metadata: Arc::new(metadata),
-                        state: Some(Arc::new(PresenceV1::OnlineOnly)),
+                        state: Some(Arc::new(Presence::online())),
                     },
                 );
                 true
@@ -173,9 +173,9 @@ impl ReceivedDocument {
                     Err(Refused::Stale | Refused::UnknownSource) => return Ok(false),
                     Err(error) => return Err(error),
                 }
-                let changed = peer.state.as_deref() != Some(&PresenceV1::OnlineOnly);
+                let changed = peer.state.as_deref() != Some(&Presence::online());
                 if changed {
-                    peer.state = Some(Arc::new(PresenceV1::OnlineOnly));
+                    peer.state = Some(Arc::new(Presence::online()));
                 }
                 changed
             }

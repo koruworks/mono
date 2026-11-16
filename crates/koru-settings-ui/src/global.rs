@@ -686,8 +686,8 @@ pub(crate) fn system(b: &mut Builder<'_>, rows: &Rows<'_>) {
     // effect the moment it is pressed — the record's own write deletes
     // whatever was queued. Present whenever there is a record to show, so the
     // way back out is never hidden behind having said yes.
+    b.card(Some(koru_i18n::t(lang, Key::SettingsPrivacy)));
     if let Some(on) = rows.telemetry {
-        b.card(Some(koru_i18n::t(lang, Key::SettingsPrivacy)));
         b.row_toggle(
             koru_i18n::t(lang, Key::SettingsShareUsageData),
             Some(koru_i18n::t(lang, Key::SettingsShareUsageDataHint)),
@@ -695,6 +695,13 @@ pub(crate) fn system(b: &mut Builder<'_>, rows: &Rows<'_>) {
             Action::TelemetryConsent(!on),
         );
     }
+    // Collaboration (W16): on unless turned off; off withdraws it at once.
+    b.row_toggle(
+        koru_i18n::t(lang, Key::SettingsSharePointer),
+        Some(koru_i18n::t(lang, Key::SettingsSharePointerHint)),
+        rows.section.share_pointer,
+        Action::SharePointer(!rows.section.share_pointer),
+    );
 
     // No Koru AI card for now: its providers are set up in Koru AI itself.
     // The host's slot (`set_ai_slot`) is still taken, and simply not drawn.

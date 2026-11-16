@@ -31,18 +31,28 @@ pub(super) struct Ready {
 pub(super) struct Pending {
     source: PublicationSource,
     privacy: u64,
-    payload: Option<Arc<PresenceV1>>,
+    payload: Option<Arc<Presence>>,
     lease: Option<(PresenceScope, ReplicaLease)>,
     closed: Arc<AtomicBool>,
     current: Arc<AtomicU64>,
+    /// The window's mouse-pointer setting, read again as the packet leaves:
+    /// a pointer captured before the setting was turned off never goes out,
+    /// whether it was queued or is the heartbeat's repeat.
+    pointer_shared: Arc<AtomicBool>,
+    /// The window's pointer withdrawals so far, and how many there had been
+    /// when this packet was made: a packet older than the last withdrawal
+    /// (the mouse left the page or the window, the window lost focus) never
+    /// carries its pointer out, queued or repeated by the heartbeat.
+    pointer_epochs: Arc<AtomicU64>,
+    pointer_epoch: u64,
 }
 impl Pending {
     pub(super) fn location(
         source: PublicationSource,
         privacy: u64,
         location: CapturedLocation,
-        closed: Arc<AtomicBool>,
-        current: Arc<AtomicU64>,
+        extras: Extras,
+        shared: &Lifetimes,
     ) -> Self {
         let lease = matches!(
             location.payload,
@@ -52,41 +62,71 @@ impl Pending {
         Self {
             source,
             privacy,
-            payload: Some(Arc::new(location.payload)),
+            payload: Some(Arc::new(extras.over(location.payload))),
             lease,
-            closed,
-            current,
+            closed: shared.closed.clone(),
+            current: shared.privacy.clone(),
+            pointer_shared: shared.pointer_shared.clone(),
+            pointer_epochs: shared.pointer_epochs.clone(),
+            pointer_epoch: shared.pointer_epochs.load(Ordering::Acquire),
         }
     }
-    pub(super) fn clear(
+    /// The same location with other extras (a scroll, a pointer move, a
+    /// follow target): its lease and privacy stand as they were captured.
+    pub(super) fn with_extras(&self, extras: Extras) -> Option<Self> {
+        let selection = self.payload.as_ref()?.selection.clone();
+        Some(Self {
+            payload: Some(Arc::new(extras.over(selection))),
+            pointer_epoch: self.pointer_epochs.load(Ordering::Acquire),
+            ..self.clone()
+        })
+    }
+    /// A state that claims no position: online, looking elsewhere, perhaps
+    /// following someone. It needs no replica lease.
+    pub(super) fn state(
         source: PublicationSource,
         privacy: u64,
-        closed: Arc<AtomicBool>,
-        current: Arc<AtomicU64>,
+        state: Presence,
+        shared: &Lifetimes,
     ) -> Self {
+        Self {
+            source,
+            privacy,
+            payload: Some(Arc::new(state)),
+            lease: None,
+            closed: shared.closed.clone(),
+            current: shared.privacy.clone(),
+            pointer_shared: shared.pointer_shared.clone(),
+            pointer_epochs: shared.pointer_epochs.clone(),
+            pointer_epoch: shared.pointer_epochs.load(Ordering::Acquire),
+        }
+    }
+    /// What leaves now: the payload, without its pointer once the setting
+    /// is off.
+    pub(super) fn outgoing(&self) -> Option<Presence> {
+        let mut state = (**self.payload.as_ref()?).clone();
+        if !self.pointer_shared.load(Ordering::Acquire)
+            || self.pointer_epochs.load(Ordering::Acquire) != self.pointer_epoch
+        {
+            state.pointer = None;
+        }
+        Some(state)
+    }
+    pub(super) fn clear(source: PublicationSource, privacy: u64, shared: &Lifetimes) -> Self {
         Self {
             source,
             privacy,
             payload: None,
             lease: None,
-            closed,
-            current,
+            closed: shared.closed.clone(),
+            current: shared.privacy.clone(),
+            pointer_shared: shared.pointer_shared.clone(),
+            pointer_epochs: shared.pointer_epochs.clone(),
+            pointer_epoch: shared.pointer_epochs.load(Ordering::Acquire),
         }
     }
-    fn online(
-        source: PublicationSource,
-        privacy: u64,
-        closed: Arc<AtomicBool>,
-        current: Arc<AtomicU64>,
-    ) -> Self {
-        Self {
-            source,
-            privacy,
-            payload: Some(Arc::new(PresenceV1::OnlineOnly)),
-            lease: None,
-            closed,
-            current,
-        }
+    fn online(source: PublicationSource, privacy: u64, shared: &Lifetimes) -> Self {
+        Self::state(source, privacy, Presence::online(), shared)
     }
     fn current(&self) -> bool {
         !self.closed.load(Ordering::Acquire)
@@ -103,8 +143,8 @@ impl Pending {
         connection: &mut PresenceConnection,
         shared: &Shared,
     ) -> koru_store_core::Result<()> {
-        let candidate = match &self.payload {
-            Some(payload) => self.source.selection(self.privacy, (**payload).clone()),
+        let candidate = match self.outgoing() {
+            Some(payload) => self.source.selection(self.privacy, payload),
             None => self.source.clear(self.privacy),
         };
         connection.publish_if_current(candidate, || {
@@ -147,6 +187,10 @@ impl PendingRoom {
             self.latest = Some(pending);
         }
     }
+    #[cfg(test)]
+    pub(super) fn latest(&self) -> Option<&Pending> {
+        self.latest.as_ref()
+    }
     fn take(self) -> impl Iterator<Item = Pending> {
         self.clear.into_iter().chain(self.latest)
     }
@@ -184,8 +228,7 @@ impl Worker {
     pub(super) fn start(
         window: PresenceId,
         client: Client,
-        closed: Arc<AtomicBool>,
-        privacy: Arc<AtomicU64>,
+        lives: Lifetimes,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
@@ -211,7 +254,7 @@ impl Worker {
                     }
                 }
                 let _end = End(own.clone());
-                run(&own, window, client, closed, privacy);
+                run(&own, window, client, &lives);
             })?;
         Ok(Self { shared, completion })
     }
@@ -409,13 +452,9 @@ impl Reconnect {
     }
 }
 
-fn run(
-    shared: &Shared,
-    window: PresenceId,
-    client: Client,
-    closed: Arc<AtomicBool>,
-    privacy: Arc<AtomicU64>,
-) {
+fn run(shared: &Shared, window: PresenceId, client: Client, lives: &Lifetimes) {
+    let closed = lives.closed.clone();
+    let privacy = lives.privacy.clone();
     let mut connection: Option<PresenceConnection> = None;
     let mut rooms: HashMap<PresenceScope, Room> = HashMap::new();
     let mut refusals = Refusals::default();
@@ -489,6 +528,7 @@ fn run(
             pending,
             &closed,
             &privacy,
+            lives,
             &mut reconnect,
             now,
         );
@@ -515,6 +555,7 @@ fn step(
     pending: HashMap<PresenceScope, PendingRoom>,
     closed: &Arc<AtomicBool>,
     privacy: &Arc<AtomicU64>,
+    lives: &Lifetimes,
     reconnect: &mut Reconnect,
     now: Instant,
 ) -> Result<(), ()> {
@@ -563,12 +604,7 @@ fn step(
             match packet.send(socket, shared) {
                 Ok(()) => {
                     room.last = Some(if packet.payload.is_none() {
-                        Pending::online(
-                            packet.source,
-                            packet.privacy,
-                            closed.clone(),
-                            privacy.clone(),
-                        )
+                        Pending::online(packet.source, packet.privacy, lives)
                     } else {
                         packet
                     });
@@ -591,26 +627,21 @@ fn step(
         {
             let current = privacy.load(Ordering::Acquire);
             let packet = if last.privacy != current {
-                Pending::clear(last.source, current, closed.clone(), privacy.clone())
+                Pending::clear(last.source, current, lives)
             } else if !last.current() {
                 let previous = privacy
                     .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
                         value.checked_add(1)
                     })
                     .map_err(|_| ())?;
-                Pending::clear(last.source, previous + 1, closed.clone(), privacy.clone())
+                Pending::clear(last.source, previous + 1, lives)
             } else {
                 last
             };
             match packet.send(socket, shared) {
                 Ok(()) => {
                     room.last = Some(if packet.payload.is_none() {
-                        Pending::online(
-                            packet.source,
-                            packet.privacy,
-                            closed.clone(),
-                            privacy.clone(),
-                        )
+                        Pending::online(packet.source, packet.privacy, lives)
                     } else {
                         packet
                     });
@@ -645,23 +676,18 @@ fn step(
             };
             // Admission itself establishes online/sequence0/privacy0. A raced
             // initial Clear retries from that exact state, never a fake ACK.
-            room.last = Some(Pending::online(source, 0, closed.clone(), privacy.clone()));
+            room.last = Some(Pending::online(source, 0, lives));
             room.heartbeat = Instant::now() + READ;
             let current = privacy.load(Ordering::Acquire);
             let packet = if current > 0 {
-                Pending::clear(source, current, closed.clone(), privacy.clone())
+                Pending::clear(source, current, lives)
             } else {
-                Pending::online(source, 0, closed.clone(), privacy.clone())
+                Pending::online(source, 0, lives)
             };
             if packet.current() {
                 match packet.send(socket, shared) {
                     Ok(()) => {
-                        room.last = Some(Pending::online(
-                            source,
-                            current,
-                            closed.clone(),
-                            privacy.clone(),
-                        ));
+                        room.last = Some(Pending::online(source, current, lives));
                         room.heartbeat = Instant::now() + HEARTBEAT;
                     }
                     Err(error) if error.code() == koru_store_core::Code::InvalidRequest => {}

@@ -83,6 +83,38 @@ pub fn local_selection(body: &Body, block_limit: usize) -> EditorSelection {
     }
 }
 
+/// Where a view scrolled to `scroll` looks, in terms another window can
+/// apply whatever its width: the first row reaching below the viewport's
+/// top, and how far that top is below the row's top (negative in the space
+/// a heading opens above itself). Read from rows already laid out, by a
+/// binary search: no reflow, no walk of the document. `None` with no rows.
+pub fn viewport_anchor(body: &Body, scroll: f32) -> Option<(NodeId, f32)> {
+    let last = body.rows.len().checked_sub(1)?;
+    let index = body
+        .rows
+        .partition_point(|row| row.y + row.height <= scroll)
+        .min(last);
+    let row = &body.rows[index];
+    Some((row.id, scroll - row.y))
+}
+
+/// The scroll that puts the top of `node`'s row `offset` above the
+/// viewport's top, or `None` while this body has no row for it (not loaded,
+/// deleted, or a node of another document). The caller clamps it.
+pub fn anchor_scroll(body: &Body, node: NodeId, offset: f32) -> Option<f32> {
+    let row = body.rows.get(*body.presence_rows.get(&node)?)?;
+    (row.id == node).then_some(row.y + offset)
+}
+
+/// The mouse pointer at `x` in the content column and `doc_y` in document
+/// space, as another window can place it: the row under it, `x` past that
+/// row's text start and `y` below its top. `None` past the last row.
+pub fn pointer_anchor(body: &Body, x: f32, doc_y: f32) -> Option<(NodeId, f32, f32)> {
+    let index = body.rows.partition_point(|row| row.y + row.height < doc_y);
+    let row = body.rows.get(index)?;
+    Some((row.id, x - row.text_x(), doc_y - row.y))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentScope {
     pub workspace: WorkspaceId,

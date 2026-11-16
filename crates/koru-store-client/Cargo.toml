@@ -11,6 +11,10 @@ description = "A blocking client for the Koru Store's localhost API."
 # and the winit event loop is synchronous — an async runtime inside it would
 # mean either blocking the loop on a future or running a second reactor beside
 # it. The shape is a background thread and a channel, not a runtime.
+[features]
+# Explicit dependency-level fixtures; never enabled by a product dependency.
+test-support = []
+
 [dependencies]
 koru-env = { path = "../koru-env" }
 koru-store-core = { path = "../koru-store-core" }

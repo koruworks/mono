@@ -7087,6 +7087,10 @@
             "nullable": true,
             "type": "array"
           },
+          "follow_notice_explained": {
+            "nullable": true,
+            "type": "boolean"
+          },
           "global_dictation_enabled": {
             "nullable": true,
             "type": "boolean"
@@ -7190,6 +7194,10 @@
                 "nullable": true
               }
             ]
+          },
+          "share_pointer": {
+            "nullable": true,
+            "type": "boolean"
           },
           "spellcheck_enabled": {
             "nullable": true,
@@ -7429,6 +7437,11 @@
             },
             "type": "array"
           },
+          "follow_notice_explained": {
+            "default": false,
+            "description": "**The first-follow notice was shown** on this installation: the\nfirst time someone follows this person they are told the others see\nwhere they are and their pointer, and where to turn it off. Once.\nDevice-local shell state, like `reminder_start_on_login_explained`.",
+            "type": "boolean"
+          },
           "global_dictation_enabled": {
             "description": "Whether Agent may open a global microphone session and insert into an\nexternal application. Off until the person accepts the Voice notice.\n`None` means the first-use notice has never been accepted; `Some`\nremembers onboarding independently of the current enabled value.",
             "nullable": true,
@@ -7488,6 +7501,11 @@
             ],
             "default": "2x",
             "description": "Absent from a file written before it existed, which reads as the\ndefault."
+          },
+          "share_pointer": {
+            "default": true,
+            "description": "**Share my mouse pointer** (collaboration, W16): whether the other\nmembers of a shared workspace see this person's pointer in the\ndocument they have open. On unless turned off; off withdraws it at\nonce and keeps the caret, the selection and where they look.\nRoaming: a privacy choice follows the person. A section from a\nservice without the field reads as on.",
+            "type": "boolean"
           },
           "spellcheck_enabled": {
             "type": "boolean"

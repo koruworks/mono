@@ -15886,8 +15886,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// closed. The patch is empty and costs nothing when nothing moved, which
     /// is what makes calling it from both places safe.
     fn patch_settings(&mut self) {
-        let patch =
+        let mut patch =
             crate::preferences::patch(self.settings_link.authoritative(), &self.runtime.settings);
+        // The first-follow notice, once a window showed it (W16): recorded
+        // here, from the one global every window sets.
+        patch.follow_notice_explained = crate::collaboration_prefs::notice_to_record(
+            self.settings_link.authoritative().follow_notice_explained,
+        );
         if !patch.is_empty() {
             self.settings_link
                 .save(patch, |patch, section| patch.clone().apply(section));
@@ -15941,6 +15946,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // Noted before anything can return early: a first answer that moved
         // nothing still means the next one is a change, not a startup.
         let first_answer = !std::mem::replace(&mut self.settings_heard, true);
+        // Share-my-pointer and the first-follow notice (W16): the windows
+        // read the globals on their next tick.
+        crate::collaboration_prefs::adopt(section.share_pointer, section.follow_notice_explained);
         let startup = reminder_startup_facts(&section);
         if self.reminder_startup_facts != Some(startup) {
             self.reminder_startup_facts = Some(startup);
@@ -18977,6 +18985,14 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                     self.persist_if_changed();
                 }
                 self.wake(id);
+            }
+
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(pane) = self.panes.get_mut(&id)
+                    && pane.view.pointer_left()
+                {
+                    pane.window.request_redraw();
+                }
             }
 
             // **Losing focus ends any press in flight.**

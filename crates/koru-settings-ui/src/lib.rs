@@ -2315,6 +2315,16 @@ impl SettingsSurface {
                 start_on_login: Some(value),
                 ..GlobalPatch::default()
             }),
+            // Stored through the authority like any Global field, and told
+            // to the host at once: turning it off stops every window
+            // publishing the pointer before the write round-trips.
+            Action::SharePointer(value) => {
+                self.patch_global(GlobalPatch {
+                    share_pointer: Some(value),
+                    ..GlobalPatch::default()
+                });
+                self.requests.push(Request::SetSharePointer(value));
+            }
             // The switch moves at once and the host performs the write off
             // the event loop; the host's next reading of the record puts it
             // back if the write did not land.
@@ -2563,6 +2573,7 @@ fn clone_action(action: &Action) -> Action {
         Action::Renderer(v) => Action::Renderer(v.clone()),
         Action::CloseBehavior(v) => Action::CloseBehavior(*v),
         Action::StartOnLogin(v) => Action::StartOnLogin(*v),
+        Action::SharePointer(v) => Action::SharePointer(*v),
         Action::TelemetryConsent(v) => Action::TelemetryConsent(*v),
         Action::AppMenuEntry(v) => Action::AppMenuEntry(*v),
         Action::PreviewSampleDocument => Action::PreviewSampleDocument,

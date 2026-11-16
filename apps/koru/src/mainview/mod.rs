@@ -52,6 +52,7 @@
 //!   while the pointer is inside content, and its hover is cleared on the way
 //!   out.
 
+mod follow;
 #[cfg(test)]
 mod harness;
 mod presence;
@@ -1390,6 +1391,10 @@ pub struct MainView {
     /// Tabs handed a presence context on the last frame. A tab that is not
     /// handed one on the next (hidden, moved, closed) has it withdrawn.
     presence_fed: Vec<u64>,
+    /// The member this window follows, if any (W16; `mainview::follow`).
+    follow: Option<follow::Follow>,
+    /// The follow status and followers chips.
+    follow_chips: follow::Chips,
     support_only: bool,
     /// The floating support icon (D17), a container in icon-only mode.
     fab: Option<crate::support::FabView>,
@@ -2120,6 +2125,8 @@ impl MainView {
             presence: None,
             presence_headers: Default::default(),
             presence_fed: Vec::new(),
+            follow: None,
+            follow_chips: Default::default(),
             support_only: false,
             fab: None,
             fab_only: false,
@@ -9780,6 +9787,14 @@ impl MainView {
                 koru_workspace_host::spelling::set_enabled(on);
                 self.push_spelling_preferences();
             }
+            // At once, in every window's next tick; the surface has already
+            // sent the write to the authority.
+            Request::SetSharePointer(on) => {
+                koru_workspace_host::collaboration_prefs::set_pointer_shared(on);
+                if let Some(owner) = self.presence.as_mut() {
+                    owner.set_pointer_shared(on);
+                }
+            }
             Request::SetSpellcheckLanguage(language) => {
                 koru_workspace_host::spelling::set_preferred(
                     koru_workspace_host::spelling::parse_language(language.token()),
@@ -11202,6 +11217,14 @@ impl View for MainView {
             }
             _ => {}
         }
+        // Typing, selecting or scrolling by key in the followed view is the
+        // person's own: following stops, visibly (W16).
+        if self.following_now()
+            && self.blockers() == Blockers::None
+            && follow::key_moves_the_view(key, text, mods)
+        {
+            self.pause_follow();
+        }
         let handled = MainView::key(self, ws, key, text, mods);
         let acted = self.drain_trash_all(ws);
         if handled || acted {}
@@ -11253,6 +11276,16 @@ impl View for MainView {
             let handled = View::mouse_down(self.search.as_mut().unwrap(), ws, x, y, ctrl);
             self.service_search_outputs();
             return handled;
+        }
+        // Following (W16): its chips and the avatars come first; any other
+        // press in the followed view is the person's own and stops it.
+        if self.blockers() == Blockers::None {
+            if self.follow_chip_press(x, y) || self.follow_avatar_press(x, y) {
+                return true;
+            }
+            if self.following_now() && self.focused_view_rect().contains(x, y) {
+                self.pause_follow();
+            }
         }
         let handled = MainView::mouse_down(self, ws, x, y, ctrl);
         let attachment_opened = self.open_pending_ai_attachment();
@@ -11503,6 +11536,9 @@ impl View for MainView {
     /// is what makes a hover menu usable at all.
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         self.pointer = (x, y);
+        if self.presence.is_some() {
+            self.share_pointer(x, y);
+        }
         if self.file_preview.is_some() {
             return true;
         }
@@ -11734,6 +11770,15 @@ impl View for MainView {
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        // Scrolling the followed view is the person's own (W16).
+        if self.following_now()
+            && self.blockers() == Blockers::None
+            && self
+                .focused_view_rect()
+                .contains(self.pointer.0, self.pointer.1)
+        {
+            self.pause_follow();
+        }
         if self.sharing_is_top() {
             self.sharing_scroll(delta);
             return;
@@ -12755,10 +12800,23 @@ impl View for MainView {
         None
     }
 
+    fn pointer_left(&mut self) -> bool {
+        // The pointer is no longer over this window: the others stop seeing
+        // it at once (W16). Nothing here repaints.
+        if let Some(owner) = self.presence.as_mut() {
+            owner.set_pointer(None, None);
+        }
+        false
+    }
+
     fn set_window_focused(&mut self, focused: bool) {
         if !focused {
             self.canvas_focus_lost();
             self.dismiss_settings_menus();
+            // A window in the background shows the others no pointer (W16).
+            if let Some(owner) = self.presence.as_mut() {
+                owner.set_pointer(None, None);
+            }
         }
         if focused {
             match &mut self.tabs_mut().active_mut().view {
@@ -15500,6 +15558,11 @@ impl View for MainView {
             self.pending_file_paste_draft.is_some() && self.pending_draft_text.is_some();
         if pasted_draft {
             self.flush_promoted_draft(ws);
+        }
+        // The pointer setting may have moved in another window (W16): a
+        // window that is not drawing stops publishing its pointer too.
+        if let Some(owner) = self.presence.as_mut() {
+            owner.set_pointer_shared(koru_workspace_host::collaboration_prefs::pointer_shared());
         }
         let presence_changed = self
             .presence

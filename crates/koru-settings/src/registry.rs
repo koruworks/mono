@@ -380,6 +380,19 @@ pub const REGISTRY: &[SettingSpec] = &[
               follows the person. An agent turned off on a machine keeps its favorites \
               and the picker hides them there.",
     },
+    SettingSpec {
+        field: "share_pointer",
+        section: Section::Global,
+        storage: StorageClass::Roaming,
+        backing: Backing::PreferencesConf,
+        kind: ValueKind::Flag,
+        doc: "Whether the other members of a shared workspace see this person's \
+              mouse pointer in the document they have open (collaboration W16). \
+              On by default. Off withdraws the pointer at once and keeps the \
+              caret, the selection and where the person looks, which following \
+              needs. Written on every write, as `share_pointer=1` or `share_pointer=0`; \
+              absent (a file from before it) reads as on.",
+    },
     // ------------------------------ Global, device-local: desktop-v1.json
     SettingSpec {
         field: "close_behavior",
@@ -440,6 +453,17 @@ pub const REGISTRY: &[SettingSpec] = &[
         doc: "Whether this installation has recorded the one-time reminder \
               explanation for starting Koru with the session. It is local \
               shell state, not reminder data and does not roam.",
+    },
+    SettingSpec {
+        field: "follow_notice_explained",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Flag,
+        doc: "Whether this installation has shown the one-time notice, the \
+              first time someone follows this person, that the others see \
+              where they are and their pointer (collaboration W16). Local \
+              shell state; it does not roam.",
     },
     SettingSpec {
         field: "automatic_update_checks",

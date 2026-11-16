@@ -63,6 +63,9 @@ pub(crate) struct AvatarStrip {
     /// keyed by (people, width bits): the count is measured only when either
     /// changes, never on a settled frame.
     fit: Option<((usize, u32), (usize, f32))>,
+    /// Where each shown avatar was painted on the last frame, and whose it
+    /// is: what a click on the strip names (W16, following).
+    hits: Vec<(Rect, u128)>,
 }
 impl AvatarStrip {
     pub(super) fn update(&mut self, context: Option<&Context>) {
@@ -91,6 +94,7 @@ impl AvatarStrip {
         self.people.clear();
         self.language = None;
         self.fit = None;
+        self.hits.clear();
         let Some(context) = context else {
             self.summary.clear();
             return;
@@ -138,12 +142,36 @@ impl AvatarStrip {
             .is_none_or(|context| !context.witness.is_current())
             || self.people.is_empty()
         {
+            self.hits.clear();
             return;
         }
         let Some((tree, frame, shown)) = self.layout(engine, bounds, crate::caption::lang()) else {
+            self.hits.clear();
             return;
         };
+        self.hits = frame
+            .nodes
+            .iter()
+            .filter(|node| node.name == "Signed public avatar")
+            .filter_map(|node| {
+                let person = self
+                    .people
+                    .iter()
+                    .take(shown)
+                    .find(|person| node.key == Some(el::Key::model(person.profile, PART)))?;
+                Some((node.rect, person.profile))
+            })
+            .collect();
         self.paint_frame(&tree, &frame, shown, scene, root, engine);
+    }
+
+    /// The Profile whose avatar is under `(x, y)` on the last frame, in the
+    /// space the strip was drawn in.
+    pub(crate) fn person_at(&self, x: f32, y: f32) -> Option<u128> {
+        self.hits
+            .iter()
+            .find(|(rect, _)| rect.contains(x, y))
+            .map(|(_, profile)| *profile)
     }
 
     // Source-agnostic widget layout; the public drawing entry above separately

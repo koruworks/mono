@@ -8,7 +8,7 @@
 //! `LiveObservation`: `01 12 01 0C | document 16 | window 16 | subscription 16
 //! | op 1 | sequence u64 | privacy u64 | length u16 | payload`, big-endian,
 //! at most 71 + 16,384 bytes. Op 1 Admit (sequence, privacy and length 0),
-//! 2 Update (a `PresenceV1` payload), 3 Clear (a newer privacy, no payload),
+//! 2 Update (a `Presence` payload), 3 Clear (a newer privacy, no payload),
 //! 4 Retire (no payload). The receiver adds the actor, generation, endpoint
 //! and name from the session and its own governance; the frame names none of
 //! them, so it cannot speak for another member.
@@ -19,6 +19,15 @@
 //! (a `ResourceHave` naming the reserved document id `00..00 0C 01`, version
 //! nibble 0 so no generated id is ever it, which an older build ignores as a
 //! Have for a document it does not hold) or a kind-12 frame of its own.
+//!
+//! **Peers without following (W16).** The payload's version 2 adds where a
+//! window looks, its mouse pointer and whom it follows. A build before it
+//! refuses a version-2 payload whole (the frame is dropped, the session
+//! lives), so its carets would freeze. Each side therefore states, before
+//! the presence statement, that it reads version 2 ([`view_capability`],
+//! the reserved id `00..00 0C 02`); a peer that has not is sent every Update
+//! cut to the first rung, which it reads as before. A view naming a document
+//! this side does not hold arrives as "away", naming nothing.
 //!
 //! **Its own place.** Presence has its own sending slot, paced at
 //! `SEND_SPACING`, its own flood limit on receipt, and no Store turn on
@@ -31,6 +40,7 @@ use koru_store_core::collaboration::{Actor, Authority, Generation, MemberProfile
 use koru_store_core::presence::envelope::LIVE_PREFIX;
 use koru_store_core::service::CollaboratorIdentity;
 use koru_store_core::{DocumentId, WorkspaceId};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -54,13 +64,38 @@ const STATEMENT: [u8; 23] = [
     0x01, 0x12, 0x01, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0c, 0x01, 0x02, 0x00, 0x00,
 ];
 
+/// "This side reads the presence payload's version 2" (where a window is
+/// looking, its pointer, whom it follows: package W16). The same Have for
+/// the reserved id `00..00 0C 02`. 23 bytes:
+/// `01 12 01 08 | 00 x14 0C 02 | 02 | 00 00`.
+///
+/// Sent **before** [`STATEMENT`], so a peer that reads it knows before it
+/// enables presence and its catch-up already goes out whole. A build without
+/// it takes it for a Have of a document it does not hold and ignores it, as
+/// an older build ignores [`STATEMENT`]; it then sees [`STATEMENT`] and gets
+/// the first rung of every Update (`LiveQueue`).
+pub(in crate::daemon) fn view_capability() -> Vec<u8> {
+    VIEW_STATEMENT.to_vec()
+}
+
+/// The statements a session sends first, as a stack: the view statement
+/// leaves first, then the presence one.
+fn statements() -> Vec<Vec<u8>> {
+    vec![capability(), view_capability()]
+}
+
+const VIEW_STATEMENT: [u8; 23] = [
+    0x01, 0x12, 0x01, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0c, 0x02, 0x02, 0x00, 0x00,
+];
+
 /// One session's presence, beside its publisher (kept apart so the loop can
 /// await the publisher while it reads this).
 pub(super) struct Session {
     remote: RemotePresence,
     queue: LiveQueue,
-    /// The capability statement is still to go out (first, once).
-    announce: bool,
+    /// The capability statements still to go out (first, once each): the
+    /// view statement, then the presence one.
+    announce: Vec<Vec<u8>>,
     peer_understands: bool,
     next_at: Instant,
     expire_at: Instant,
@@ -86,6 +121,22 @@ fn member_of(
     member.validate().ok().map(|_| member)
 }
 
+/// The Profiles a follow target may name on this session (W16): this
+/// side's own and every other active member of `identity`'s cut. Whom
+/// someone follows is told only to that workspace's members, about one of
+/// them; anything else is dropped both ways.
+fn follow_members(
+    identity: &CollaboratorIdentity,
+    authority: Option<&dyn Authority>,
+) -> HashSet<koru_store_core::presence::PresenceId> {
+    let mut members: HashSet<_> = authority
+        .and_then(|authority| identity.members(authority).ok())
+        .map(|members| members.keys().map(|profile| profile.as_uuid()).collect())
+        .unwrap_or_default();
+    members.insert(identity.actor.profile.as_uuid());
+    members
+}
+
 impl Session {
     /// For a session that reached Ready with `peer` at `generation`, at
     /// `endpoint`. The peer's name is read from `identity`'s cut once, off
@@ -98,40 +149,46 @@ impl Session {
         endpoint: [u8; 32],
         identity: Arc<CollaboratorIdentity>,
     ) -> (Self, Option<LivePublisher>) {
-        let (hub, member) = match state.upgrade() {
+        let own = identity.actor.profile.as_uuid();
+        let (hub, member, members) = match state.upgrade() {
             Some(state) => {
                 let hub = state.presence.clone();
                 let authority = state.collaboration_authority();
                 let profile = peer.profile;
-                let member = match authority {
-                    Some(authority) => tokio::task::spawn_blocking(move || {
-                        member_of(&identity, profile, authority.as_ref())
-                    })
-                    .await
-                    .ok()
-                    .flatten(),
-                    None => None,
-                };
-                (hub, member)
+                let (member, members) = tokio::task::spawn_blocking(move || {
+                    let authority = authority
+                        .as_deref()
+                        .map(|authority| authority as &dyn Authority);
+                    (
+                        authority.and_then(|authority| member_of(&identity, profile, authority)),
+                        follow_members(&identity, authority),
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| (None, HashSet::from([own])));
+                (hub, member, members)
             }
-            None => (koru_store_api::presence::Hub::new(), None),
+            None => (
+                koru_store_api::presence::Hub::new(),
+                None,
+                HashSet::from([own]),
+            ),
         };
+        let members = Arc::new(members);
         let publisher = state
             .upgrade()
             .map(|_| LivePublisher::new(hub.clone(), workspace));
         let now = Instant::now();
+        let mut remote =
+            RemotePresence::new(hub, workspace, peer.clone(), generation, endpoint, member);
+        remote.set_members(members.clone());
+        let mut queue = LiveQueue::default();
+        queue.set_members(members);
         (
             Self {
-                remote: RemotePresence::new(
-                    hub,
-                    workspace,
-                    peer.clone(),
-                    generation,
-                    endpoint,
-                    member,
-                ),
-                queue: LiveQueue::default(),
-                announce: true,
+                remote,
+                queue,
+                announce: statements(),
                 peer_understands: false,
                 next_at: now,
                 expire_at: now + EXPIRY_CHECK,
@@ -162,9 +219,8 @@ impl Session {
         if now < self.next_at {
             return None;
         }
-        let frame = if self.announce {
-            self.announce = false;
-            Some(capability())
+        let frame = if let Some(statement) = self.announce.pop() {
+            Some(statement)
         } else {
             self.queue.pop()
         }?;
@@ -174,7 +230,7 @@ impl Session {
 
     /// Whether a frame is waiting for its time.
     pub(super) fn waiting(&self) -> bool {
-        self.announce || !self.queue.is_empty()
+        !self.announce.is_empty() || !self.queue.is_empty()
     }
 
     pub(super) fn send_at(&self) -> Instant {
@@ -194,9 +250,13 @@ impl Session {
         current: impl FnOnce() -> bool,
         holds: impl Fn(DocumentId) -> bool,
     ) -> Option<bool> {
-        let statement = bytes == STATEMENT;
+        let view_statement = bytes == VIEW_STATEMENT;
+        let statement = view_statement || bytes == STATEMENT;
         if !statement && bytes.get(..LIVE_PREFIX.len()) != Some(&LIVE_PREFIX[..]) {
             return None;
+        }
+        if view_statement {
+            self.queue.set_extended(true);
         }
         if !self.peer_understands {
             self.peer_understands = true;

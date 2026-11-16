@@ -1150,3 +1150,57 @@ fn accent_colors_round_trip_and_following_the_theme_writes_no_key() {
     .apply(&mut loaded);
     assert_eq!(loaded.accent_color_light, None, "the theme's own is back");
 }
+
+// ------------------------------------------------- collaboration (W16)
+
+/// *Share my mouse pointer* is a `preferences.conf` key: absent reads as on
+/// (a file from before it, or one never changed), `0` as off, and it is
+/// written back either way. The first-follow notice is a `desktop-v1.json`
+/// flag beside the reminder one.
+#[test]
+fn the_pointer_and_the_follow_notice_persist_in_their_files() {
+    let mut settings = GlobalSettings::default();
+    apply_preferences("theme=dark\n", &mut settings);
+    assert!(settings.share_pointer, "absent is on");
+    apply_preferences("share_pointer=0\n", &mut settings);
+    assert!(!settings.share_pointer);
+    let written = render_preferences(&settings, &PreferencesFile::default());
+    assert!(written.lines().any(|line| line == "share_pointer=0"));
+    let mut back = GlobalSettings::default();
+    apply_preferences(&written, &mut back);
+    assert!(!back.share_pointer);
+
+    assert!(!settings.follow_notice_explained);
+    let file = apply_desktop(br#"{"follow_notice_explained": true}"#, &mut settings);
+    assert!(settings.follow_notice_explained);
+    let value: serde_json::Value =
+        serde_json::from_slice(&render_desktop(&settings, &file)).unwrap();
+    assert_eq!(value["follow_notice_explained"], true);
+}
+
+/// A section from a service without the field reads the pointer as on and
+/// the notice as not shown; the patches stay in their own files.
+#[test]
+fn an_older_section_reads_the_pointer_as_shared() {
+    let mut json = serde_json::to_value(GlobalSettings::default()).unwrap();
+    let object = json.as_object_mut().unwrap();
+    object.remove("share_pointer");
+    object.remove("follow_notice_explained");
+    let section: GlobalSettings = serde_json::from_value(json).unwrap();
+    assert!(section.share_pointer);
+    assert!(!section.follow_notice_explained);
+    let pointer = crate::GlobalPatch {
+        share_pointer: Some(false),
+        ..Default::default()
+    };
+    assert!(pointer.touches_roaming() && !pointer.touches_device());
+    let notice = crate::GlobalPatch {
+        follow_notice_explained: Some(true),
+        ..Default::default()
+    };
+    assert!(notice.touches_device() && !notice.touches_roaming());
+    let mut applied = GlobalSettings::default();
+    pointer.apply(&mut applied);
+    notice.apply(&mut applied);
+    assert!(!applied.share_pointer && applied.follow_notice_explained);
+}

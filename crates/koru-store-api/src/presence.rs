@@ -8,7 +8,7 @@
 //! replayed after a restart. Identity is never a field a sender writes: a
 //! window's is the placed local member the Store admits it as, a peer's is
 //! the actor its live session proved. Positions are the CRDT's stable cursors
-//! inside the payload ([`PresenceV1`]), never numeric offsets.
+//! inside the payload ([`Presence`]), never numeric offsets.
 //!
 //! ```text
 //! window ──%EPH Join/OwnRequest──► Hub ──ServerObservation──► other windows
@@ -35,7 +35,7 @@
 //! fails that is stale and changes nothing, so an old sequence never revives
 //! a caret. A retired source is gone: its handle names nothing afterwards.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -46,7 +46,7 @@ use koru_store_core::presence::envelope::{
     SourceAllocation, SourceMeta,
 };
 use koru_store_core::presence::{
-    MAX_SESSIONS_PER_DOCUMENT, MAX_SOURCES_PER_CONNECTION, PresenceId, PresenceV1,
+    MAX_SESSIONS_PER_DOCUMENT, MAX_SOURCES_PER_CONNECTION, Presence, PresenceId, View,
 };
 use loro_protocol::protocol::{BatchId, CrdtType, JoinErrorCode, Permission, ProtocolMessage};
 use tokio::sync::{broadcast, mpsc};
@@ -127,7 +127,7 @@ struct Source {
     /// The sequence of the Clear that set the current privacy generation.
     clear_sequence: u64,
     /// The last Update at the current privacy generation.
-    latest: Option<(u64, PresenceV1)>,
+    latest: Option<(u64, Presence)>,
     heard: Instant,
 }
 
@@ -235,6 +235,30 @@ struct Watcher {
     own: Key,
     sender: mpsc::UnboundedSender<QueuedFrame>,
     subscription: Arc<Subscription>,
+    /// The window said it reads the payload's version 2 (`JoinAuth`). An
+    /// older app's window is sent every Update cut to the first rung.
+    views: bool,
+}
+
+/// An Update cut to the first rung, for a window that does not read the
+/// view payload; `None` when the observation is already what it reads.
+fn first_rung_of(observation: &ServerObservation) -> Option<ServerObservation> {
+    match observation {
+        ServerObservation::Update {
+            owner,
+            subscription,
+            sequence,
+            privacy,
+            state,
+        } if !state.is_first_rung() => Some(ServerObservation::Update {
+            owner: *owner,
+            subscription: *subscription,
+            sequence: *sequence,
+            privacy: *privacy,
+            state: state.first_rung(),
+        }),
+        _ => None,
+    }
 }
 
 struct DocumentRoom {
@@ -288,7 +312,7 @@ pub struct LocalSource {
     pub source: PresenceId,
     pub sequence: u64,
     pub privacy: u64,
-    pub latest: Option<PresenceV1>,
+    pub latest: Option<Presence>,
 }
 
 /// Every presence source and watcher this Store holds. One lock, held only
@@ -325,7 +349,18 @@ impl DocumentRoom {
         let Some(bytes) = frame(document, observation) else {
             return;
         };
+        let first_rung = self
+            .watchers
+            .values()
+            .any(|watcher| !watcher.views)
+            .then(|| first_rung_of(observation))
+            .flatten()
+            .and_then(|cut| frame(document, &cut));
         self.watchers.retain(|_, watcher| {
+            let bytes = match &first_rung {
+                Some(cut) if !watcher.views => cut,
+                _ => &bytes,
+            };
             watcher.own == key
                 || watcher
                     .sender
@@ -375,6 +410,16 @@ impl Hub {
         out
     }
 
+    /// Whether a presence room for `document` exists here in `workspace`.
+    fn holds_room(&self, workspace: WorkspaceId, document: DocumentId) -> bool {
+        self.inner.lock().is_ok_and(|inner| {
+            inner
+                .rooms
+                .get(&document)
+                .is_some_and(|room| room.workspace == workspace)
+        })
+    }
+
     /// How many of `document`'s sources are other members' (tests).
     pub fn remote_sources(&self, document: DocumentId) -> usize {
         self.inner
@@ -412,6 +457,32 @@ impl Hub {
         workspace: WorkspaceId,
         document: DocumentId,
         metadata: SourceMeta,
+        now: Instant,
+    ) -> Result<(), Refused> {
+        self.join_local_as(
+            who,
+            sender,
+            subscription,
+            workspace,
+            document,
+            metadata,
+            true,
+            now,
+        )
+    }
+
+    /// [`Self::join_local`], for a window that does (`views`) or does not
+    /// read the payload's version 2.
+    #[allow(clippy::too_many_arguments)]
+    fn join_local_as(
+        &self,
+        who: ConnectionId,
+        sender: &mpsc::UnboundedSender<QueuedFrame>,
+        subscription: Arc<Subscription>,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        metadata: SourceMeta,
+        views: bool,
         now: Instant,
     ) -> Result<(), Refused> {
         let mut inner = self.inner.lock().map_err(|_| Refused::Capacity)?;
@@ -466,6 +537,10 @@ impl Hub {
         let mut frames = vec![reply];
         for (other, source) in &room.sources {
             for observation in source.catch_up(*other) {
+                let observation = match first_rung_of(&observation) {
+                    Some(cut) if !views => cut,
+                    _ => observation,
+                };
                 frames.extend(frame(document, &observation));
             }
         }
@@ -489,6 +564,7 @@ impl Hub {
                 own: key,
                 sender: sender.clone(),
                 subscription,
+                views,
             },
         );
         connection.rooms.insert(document, key.subscription);
@@ -839,9 +915,8 @@ fn join(
     let Some(Room::Document(document)) = Room::parse(room_id) else {
         return Err(app(Code::InvalidRequest));
     };
-    let window = JoinAuth::decode(auth)
-        .map_err(|_| app(Code::InvalidRequest))?
-        .window;
+    let JoinAuth { window, views } =
+        JoinAuth::decode(auth).map_err(|_| app(Code::InvalidRequest))?;
     if !version.is_empty() {
         return Err(app(Code::InvalidRequest));
     }
@@ -877,13 +952,14 @@ fn join(
     let subscription = Subscription::speaking(Room::Document(document), Some(permit), CRDT);
     state
         .presence
-        .join_local(
+        .join_local_as(
             who,
             outgoing,
             subscription,
             workspace,
             document,
             metadata,
+            views,
             Instant::now(),
         )
         .map_err(|refused| match refused {
@@ -943,6 +1019,21 @@ pub struct RemotePresence {
     /// admission must name a higher one, so a retired one never returns.
     highwater: u128,
     bucket: Bucket,
+    /// The Profiles a follow target may name: the session's workspace's
+    /// members as this side's governance cut states them, this side's own
+    /// Profile included. `None` until the session says (tests).
+    members: Option<Arc<HashSet<PresenceId>>>,
+}
+
+/// Drop a follow target that names no member of the room's workspace: whom
+/// someone follows is told only to that workspace's members, about one of
+/// them.
+fn keep_members_only(state: &mut Presence, members: Option<&HashSet<PresenceId>>) {
+    if let (Some(members), Some(target)) = (members, state.following)
+        && !members.contains(&target.profile)
+    {
+        state.following = None;
+    }
 }
 
 impl RemotePresence {
@@ -965,7 +1056,13 @@ impl RemotePresence {
             active: HashMap::new(),
             highwater: 0,
             bucket: Bucket::new(Instant::now()),
+            members: None,
         }
+    }
+
+    /// The Profiles a peer's follow target may name; see the field.
+    pub fn set_members(&mut self, members: Arc<HashSet<PresenceId>>) {
+        self.members = Some(members);
     }
 
     /// One kind-12 frame from the peer. `holds` answers whether this side
@@ -1023,7 +1120,7 @@ impl RemotePresence {
                 );
                 Ok(())
             }
-            LiveOperation::Change(change) => {
+            LiveOperation::Change(mut change) => {
                 let active = self
                     .active
                     .get(&live.subscription)
@@ -1031,6 +1128,21 @@ impl RemotePresence {
                         active.document == live.document && active.window == live.window
                     })
                     .ok_or(Refused::Unknown)?;
+                // A view may name only another document this side holds in
+                // the session's workspace. Anything else is passed on as
+                // "away", naming nothing: an honest peer never sends it, and
+                // this side's windows never see an id from outside.
+                if let OwnChange::Update { state, .. } = &mut change {
+                    keep_members_only(state, self.members.as_deref());
+                }
+                if let OwnChange::Update { state, .. } = &mut change
+                    && let View::Elsewhere { document } = state.view
+                {
+                    let document = DocumentId::from_uuid(document);
+                    if document == active.document || !holds(document) {
+                        state.view = View::Away;
+                    }
+                }
                 let retired = self.hub.change_remote(
                     self.owner,
                     active.document,
@@ -1122,10 +1234,13 @@ impl LivePublisher {
 
     fn catch_up(&mut self) -> Vec<LiveObservation> {
         let mut frames = Vec::new();
-        for source in self.hub.local_sources(self.workspace) {
+        for mut source in self.hub.local_sources(self.workspace) {
             if self.out.contains_key(&source.source) {
                 continue;
             }
+            source.latest = source
+                .latest
+                .map(|state| self.checked(source.document, state));
             let Some(out) = self.admit(source.source, source.document, source.window, &mut frames)
             else {
                 break;
@@ -1226,6 +1341,22 @@ impl LivePublisher {
         frames
     }
 
+    /// A view may name only another document of this session's workspace
+    /// that this Store holds a presence room for there (the room a local
+    /// window joined when it went to that document, which the Store located
+    /// in that workspace). Anything else, a private workspace's document
+    /// included, leaves as "away", naming nothing: the sending Store is
+    /// where that truth is, so a window cannot carry a foreign id across.
+    fn checked(&self, room: DocumentId, mut state: Presence) -> Presence {
+        if let View::Elsewhere { document } = state.view {
+            let document = DocumentId::from_uuid(document);
+            if document == room || !self.hub.holds_room(self.workspace, document) {
+                state.view = View::Away;
+            }
+        }
+        state
+    }
+
     /// The next change to this device's own sources, as frames for the peer
     /// (none when not enabled or not this workspace's).
     pub async fn next(&mut self) -> Vec<LiveObservation> {
@@ -1252,10 +1383,22 @@ impl LivePublisher {
             }
             LocalEvent::Changed {
                 workspace,
+                document,
                 source,
                 change,
-                ..
             } if workspace == self.workspace => {
+                let change = match change {
+                    OwnChange::Update {
+                        sequence,
+                        privacy,
+                        state,
+                    } => OwnChange::Update {
+                        sequence,
+                        privacy,
+                        state: self.checked(document, state),
+                    },
+                    other => other,
+                };
                 let Some(out) = self.out.get_mut(&source) else {
                     return frames;
                 };
@@ -1333,10 +1476,32 @@ impl LivePublisher {
 /// Presence frames waiting to go to one peer. An Update replaces the
 /// waiting Update of the same subscription when nothing of that
 /// subscription follows it: only the latest motion goes out.
+///
+/// **What the peer reads.** Until [`Self::set_extended`] says the peer has
+/// stated it reads the view payload, every Update leaves as the first rung
+/// alone ([`Presence::first_rung`]): a build without following refuses a
+/// version-2 payload whole, so sending it would freeze that peer's view of
+/// this side's carets. Frames are kept whole in the queue and cut down only
+/// as they leave.
 #[derive(Default)]
 pub struct LiveQueue {
     frames: VecDeque<LiveObservation>,
+    extended: bool,
+    /// The Profiles a follow target sent to this peer may name: the
+    /// session's workspace's members. `None` until the session says (tests).
+    members: Option<Arc<HashSet<PresenceId>>>,
+    /// For a peer that reads only the first rung: the payload last sent per
+    /// subscription, and when. An Update the cut leaves byte-identical to it
+    /// (a scroll or a pointer move, which that peer cannot see) is not sent,
+    /// unless [`FIRST_RUNG_REPEAT`] has passed, so the peer's liveness keeps
+    /// its refresh.
+    first_rung_sent: HashMap<PresenceId, (Vec<u8>, Instant)>,
 }
+
+/// How long an unchanged first-rung Update may be held back from a peer
+/// that reads only that: under the app's five-second heartbeat, so every
+/// heartbeat still reaches it.
+pub const FIRST_RUNG_REPEAT: Duration = Duration::from_secs(4);
 
 impl LiveQueue {
     /// Queue `frames`. Answers false when the queue is over [`MAX_QUEUED`]
@@ -1368,6 +1533,7 @@ impl LiveQueue {
 
     pub fn clear(&mut self) {
         self.frames.clear();
+        self.first_rung_sent.clear();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1378,9 +1544,50 @@ impl LiveQueue {
         self.frames.len()
     }
 
-    /// The next frame's bytes.
+    /// The peer stated it reads the view payload (or, `false`, has not).
+    /// The Profiles a follow target sent to this peer may name.
+    pub fn set_members(&mut self, members: Arc<HashSet<PresenceId>>) {
+        self.members = Some(members);
+    }
+
+    pub fn set_extended(&mut self, extended: bool) {
+        self.extended = extended;
+    }
+
+    pub fn is_extended(&self) -> bool {
+        self.extended
+    }
+
+    /// The next frame's bytes, as the peer reads them.
     pub fn pop(&mut self) -> Option<Vec<u8>> {
-        while let Some(frame) = self.frames.pop_front() {
+        while let Some(mut frame) = self.frames.pop_front() {
+            if let LiveOperation::Change(OwnChange::Update { state, .. }) = &mut frame.operation {
+                keep_members_only(state, self.members.as_deref());
+            }
+            if !self.extended {
+                match &mut frame.operation {
+                    LiveOperation::Change(OwnChange::Update { state, .. }) => {
+                        *state = state.first_rung();
+                        let now = Instant::now();
+                        let payload = state.encode().unwrap_or_default();
+                        if self.first_rung_sent.get(&frame.subscription).is_some_and(
+                            |(last, at)| {
+                                *last == payload
+                                    && now.saturating_duration_since(*at) < FIRST_RUNG_REPEAT
+                            },
+                        ) {
+                            continue;
+                        }
+                        self.first_rung_sent
+                            .insert(frame.subscription, (payload, now));
+                    }
+                    // A Clear or a Retire moves the peer's state: whatever
+                    // follows is new to it.
+                    _ => {
+                        self.first_rung_sent.remove(&frame.subscription);
+                    }
+                }
+            }
             if let Ok(bytes) = frame.encode() {
                 return Some(bytes);
             }
