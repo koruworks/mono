@@ -300,8 +300,9 @@ async fn removed_by_hand(
 /// sends the final notice where Ready would be (an earlier build of the
 /// member refuses there, as it was refused before, and the Owner sends
 /// nothing more). A second Begin inside the wait is refused before any Store
-/// turn. Then it gets exactly the terminal of its own removal. A Begin
-/// naming another generation is refused at once.
+/// turn. Then it gets exactly the terminal of its own removal, right after
+/// the final notice and without sending anything first. A Begin naming
+/// another generation is refused at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live reconnect gate"]
 async fn live_reconnect_a_removed_members_begin_is_answered_once_a_while_and_only_with_its_removal()
@@ -313,7 +314,6 @@ async fn live_reconnect_a_removed_members_begin_is_answered_once_a_while_and_onl
     *notices(&a).every.lock().unwrap() = Some(every);
     synced_then_apart(&a, &b).await;
     let held = ids_of(&b, workspace);
-    let cut = koru_store_core::collaborator_live::GovernanceCut::from_bytes([5; 32]).unwrap();
     let admitted = a.admitted();
     remove(&a, b.profile()).await;
     a.settle(2).await;
@@ -348,14 +348,7 @@ async fn live_reconnect_a_removed_members_begin_is_answered_once_a_while_and_onl
         reply,
         Some(Frame::Unavailable { transfer: None, .. })
     ));
-    send(
-        &transport,
-        Frame::GovernanceHave {
-            cut,
-            facts: held.iter().copied().collect(),
-        },
-    )
-    .await;
+    // It follows the final notice at once: the member sends nothing first.
     let header = next(&mut transport, BOUND).await;
     let Some(Frame::GovernanceHeader {
         terminal: Some(terminal),

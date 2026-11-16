@@ -12,7 +12,7 @@
 //!
 //! **The handshake for a removed member** (approved wire change, 2026-11-16).
 //! The first three frames are the ordinary ones; the answerer's fourth is the
-//! final notice in Ready's place, and two more follow:
+//! final notice in Ready's place, sent only with the removal right behind it:
 //!
 //! | # | Direction | Frame |
 //! | --- | --- | --- |
@@ -20,13 +20,13 @@
 //! | 2 | answerer to opener | Challenge, unchanged |
 //! | 3 | opener to answerer | Proof, unchanged |
 //! | 4 | answerer to opener | `Unavailable(5, authority changed; no transfer)` instead of Ready |
-//! | 5 | opener to answerer | its `GovernanceHave` |
-//! | 6 | answerer to opener | the removal as a terminal transfer (header, chunks), or nothing |
-//! | 7 | opener to answerer | `Accepted(terminal)`, or `Unavailable(reason, transfer)` |
+//! | 5 | answerer to opener | the removal as a terminal transfer (header, chunks), at once |
+//! | 6 | opener to answerer | `Accepted(terminal)`, or `Unavailable(reason, transfer)` |
 //!
-//! An opener of an earlier build reads frame 4 where it expects Ready and
-//! refuses, as it was refused before. An answerer of an earlier build never
-//! sends frame 4: it refuses the Begin, as before.
+//! A removal that cannot be sent (past a terminal's bounds) sends neither 4
+//! nor 5: the Begin is refused. An opener of an earlier build reads frame 4
+//! where it expects Ready and refuses, as it was refused before. An answerer
+//! of an earlier build never sends frame 4: it refuses the Begin, as before.
 //!
 //! **Who is answered so, in memory only.** A Begin the roster refused is
 //! looked up in the removals the roster's own capture found ([`removals`]):
@@ -365,26 +365,6 @@ pub(in crate::daemon) async fn answer(
         // Nothing about the removal goes out before the opener proved it is
         // the removed member's pinned device.
         check_proof(&opener, &reference, &proof)?;
-        publish(
-            Frame::Unavailable {
-                reason: UnavailableReason::AuthorityChanged,
-                transfer: None,
-            }
-            .encode()?,
-        )
-        .await?;
-        // An opener of an earlier build ends here (it wanted Ready).
-        // Read, and no longer used to decide anything.
-        let Frame::GovernanceHave { facts: held, .. } =
-            tokio::time::timeout(PROOF_WAIT, receive(&mut transport))
-                .await
-                .map_err(|_| refused())??
-        else {
-            return Err(refused());
-        };
-        if !well_formed_have(&held) {
-            return Err(refused());
-        }
         let identity = own.identity.clone();
         let target = peer.profile;
         #[cfg(test)]
@@ -413,6 +393,18 @@ pub(in crate::daemon) async fn answer(
             shared.notices.withheld.fetch_add(1, Ordering::SeqCst);
             return Ok(false);
         };
+        // The final notice goes out only with the removal right behind it:
+        // nothing tells the opener its membership is over unless the signed
+        // removal that says so follows. An opener of an earlier build stops
+        // at it (it wanted Ready).
+        publish(
+            Frame::Unavailable {
+                reason: UnavailableReason::AuthorityChanged,
+                transfer: None,
+            }
+            .encode()?,
+        )
+        .await?;
         for frame in frames {
             publish(frame).await?;
         }
@@ -529,9 +521,9 @@ pub(in crate::daemon) struct Opener<'a> {
     pub(in crate::daemon) peer_generation: Generation,
 }
 
-/// The removed member's side, after [`is_removal_answer`]: state what this
-/// side holds, take the removal as a terminal is taken on a session, judge
-/// it as one, answer it. Every way out ends the dial without a session.
+/// The removed member's side, after [`is_removal_answer`]: take the removal
+/// that follows as a terminal is taken on a session, judge it as one, answer
+/// it. Every way out ends the dial without a session.
 pub(in crate::daemon) async fn take(
     state: &Arc<AppState>,
     local: &Arc<LocalAuthority>,
@@ -551,17 +543,8 @@ pub(in crate::daemon) async fn take(
     let key = (workspace, peer.profile);
     let sender = transport.frame_sender();
     let control = transport.control();
-    // What this side holds goes to the authenticated peer, under the same
-    // fences as any frame after Ready.
-    if publish_read(state, read, authority, &sender, &control, Some(&own.have))
-        .await
-        .is_err()
-    {
-        return;
-    }
-    // Nothing more (the remover could not send it), or exactly one terminal
-    // transfer of this member's removal; anything else is not an honest
-    // device's.
+    // Exactly one terminal transfer of this member's removal; anything else
+    // is not an honest device's.
     let malformed = || {
         #[cfg(test)]
         shared.notices.refused.fetch_add(1, Ordering::SeqCst);
