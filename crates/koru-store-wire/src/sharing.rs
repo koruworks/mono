@@ -103,7 +103,10 @@ pub struct WorkspaceDelivery {
     /// ([`SetWorkingOffline`]): it keeps no session with any other member of
     /// it, and `online` is `false`. Held in the Store's memory only, so a
     /// Store restart ends it. Absent while off, so an answer to a client that
-    /// predates the field reads exactly as before.
+    /// predates the field reads exactly as before. While on, such a client
+    /// refuses the whole answer (`deny_unknown_fields`) and its delivery line
+    /// shows nothing: accepted for an internal hand-test switch, whose app
+    /// and Store come from one build.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub working_offline: bool,
 }
