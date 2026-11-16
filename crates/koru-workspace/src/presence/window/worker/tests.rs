@@ -219,3 +219,27 @@ fn attaching_a_new_window_id_carries_the_stop_rechecks_over() {
     );
     release.send(()).unwrap();
 }
+
+/// **A joined room resets the reconnect wait.** Failures in a row double it
+/// to 16 s; a successful join on the next connection brings it back to 1 s,
+/// so the connection's next end (a membership change, say) is retried after
+/// a second, not after the 16 s the earlier failures had grown it to.
+#[test]
+fn a_joined_room_resets_the_reconnect_wait() {
+    let now = Instant::now();
+    let mut reconnect = Reconnect::new();
+    let waits: Vec<Duration> = (0..6)
+        .map(|_| reconnect.failed(now).duration_since(now))
+        .collect();
+    assert_eq!(
+        waits,
+        [1, 2, 4, 8, 16, 16].map(Duration::from_secs),
+        "the wait doubles to 16 s"
+    );
+    reconnect.joined();
+    assert_eq!(
+        reconnect.failed(now).duration_since(now),
+        Duration::from_secs(1),
+        "after a join the next failure waited as long as before it"
+    );
+}
