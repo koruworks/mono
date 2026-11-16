@@ -87,7 +87,11 @@ pub struct StagedCollaboratorImport {
     scope: Scope,
     source_version: loro::VersionVector,
     cache_version: loro::VersionVector,
-    cache_update: Vec<u8>,
+    /// What the open document lacks, in causal pieces: imported under the
+    /// Store's lock, so never one long insert whole (see `causal_pieces`).
+    cache_pieces: Vec<Vec<u8>>,
+    /// What was committed, in causal pieces, for this device's Rooms.
+    room_pieces: Vec<Vec<u8>>,
 }
 
 /// Exists only after the combined durable commit returned successfully. A
@@ -105,11 +109,28 @@ impl CommittedCollaboratorImport {
     pub fn source_version(&self) -> &loro::VersionVector {
         &self.source_version
     }
-    /// What was committed: the bytes Loro computed for what the import
-    /// added (empty when everything was already held), for this device's
-    /// Rooms. Never the peer's raw bytes.
+    /// What was committed, for this device's Rooms: the operations the
+    /// journal row holds (empty when everything was already held), exported
+    /// by Loro from the gate's merged copy in causal pieces to be imported in
+    /// order, so an open window never imports one long insert whole. Never
+    /// the peer's raw bytes.
     pub fn updates(&self) -> &[Vec<u8>] {
         &self.updates
+    }
+}
+
+/// The operations `doc` holds beyond `known` as causal pieces, or, if they
+/// cannot be cut, as the one export that was used before pieces.
+fn pieces_of(doc: &loro::LoroDoc, known: &loro::VersionVector) -> Result<Vec<Vec<u8>>> {
+    match crate::lifecycle::causal_pieces(doc, known) {
+        Ok(pieces) => Ok(pieces),
+        Err(why) => {
+            tracing::warn!(%why, "a received change could not be cut into pieces");
+            Ok(vec![
+                doc.export(loro::ExportMode::updates(known))
+                    .map_err(|_| Error::bare(Code::CrdtRejected))?,
+            ])
+        }
     }
 }
 
@@ -196,17 +217,23 @@ impl PreparedCollaboratorImport {
             received_at: self.at,
         };
         // Include accepted ancestors absent from the captured cache, but do
-        // not include or replace its unflushed local window. This export is
-        // off Store/authority guards and ordinarily contains just new ops.
-        let known = staged.oplog_vv().intersection(&self.cache_version);
-        let cache_update = staged
-            .export(loro::ExportMode::updates(&known))
-            .map_err(|_| Error::bare(Code::CrdtRejected))?;
+        // not include or replace its unflushed local window. These exports
+        // are off Store/authority guards and ordinarily contain just new ops.
+        let cached = staged.oplog_vv().intersection(&self.cache_version);
+        let cache_pieces = pieces_of(&staged, &cached)?;
+        let room_pieces = if scope.check.batch.updates.is_empty() {
+            Vec::new()
+        } else if cached == known {
+            cache_pieces.clone()
+        } else {
+            pieces_of(&staged, &known)?
+        };
         Ok(CollaboratorStaging::Staged(StagedCollaboratorImport {
             scope,
             source_version: self.source_version,
             cache_version: self.cache_version,
-            cache_update,
+            cache_pieces,
+            room_pieces,
         }))
     }
 }
@@ -490,7 +517,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 .open
                 .get_mut(&scope.target.workspace)
                 .and_then(|open| open.documents.get_mut(&scope.target.resource))
-            && live.import_reporting_pending(&staged.cache_update)?
+            && live.import_pieces_reporting_pending(&staged.cache_pieces)?
         {
             // Durable source remains retained. Do not erase a mixed cache or
             // pretend an ACK after an unexpected causal merge failure.
@@ -498,7 +525,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         outcome?;
         Ok(CommittedCollaboratorImport {
-            updates: staged.scope.check.batch.updates.clone(),
+            updates: staged.room_pieces,
             scope: staged.scope,
             source_version: staged.source_version,
             sequence: sequence.ok_or_else(|| Error::bare(Code::Internal))?,

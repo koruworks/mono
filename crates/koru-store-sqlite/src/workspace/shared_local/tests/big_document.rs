@@ -277,6 +277,104 @@ fn through_the_store(title: &str, paragraphs: usize, chars: usize, send: Send) {
     ));
 }
 
+/// A long paste from a collaborator is committed as before (one journal row
+/// holding the gate's bytes, the same accepted clock) while the open
+/// document takes it, and the Rooms are handed it, in causal pieces: each
+/// imports in order into the copy the receiver held, and they rebuild
+/// exactly the document the Store accepted and replays after a restart.
+#[test]
+fn a_long_paste_commits_one_row_and_reaches_the_open_document_in_pieces() {
+    let mut f = Fixture::format_three();
+    let (editor, grant) = f.member(Role::Editor);
+    let peer = context(&f, editor, grant);
+    let frame = f.type_into_page("typed ");
+    f.send_page(frame).unwrap();
+    let before = f
+        .store
+        .local_client()
+        .snapshot(f.workspace, f.page)
+        .unwrap();
+    let mut writer = WorkspaceDoc::from_snapshot(&before).unwrap();
+    writer.doc().set_peer_id(202).unwrap();
+    let held = writer.doc().oplog_vv();
+    writer
+        .insert(
+            Parent::Root,
+            koru_core::node::Node::paragraph("x".repeat(100_000)).unwrap(),
+        )
+        .unwrap();
+    let rows_before = f.repo().updates_after(f.page, None).unwrap().len();
+    let staged = f
+        .store
+        .prepare_collaborator_import(
+            peer.target,
+            &peer,
+            writer.doc().oplog_vv(),
+            ContentBatch {
+                frames: vec![
+                    writer
+                        .doc()
+                        .export(loro::ExportMode::updates(&held))
+                        .unwrap(),
+                ],
+                reported_author: None,
+            },
+            f.keys.as_ref(),
+            at(),
+        )
+        .unwrap()
+        .stage()
+        .unwrap();
+    let committed = f
+        .store
+        .commit_collaborator_import(staged, f.keys.as_ref(), &mut || Ok(()))
+        .unwrap();
+    // Stored as before: one row, the accepted clock the writer's.
+    let journal = f.repo().updates_after(f.page, None).unwrap();
+    assert_eq!(journal.len(), rows_before + 1);
+    let state = f.repo().document(f.page).unwrap().unwrap();
+    assert_eq!(
+        loro::VersionVector::decode(&state.version_vector).unwrap(),
+        writer.doc().oplog_vv()
+    );
+    // Handed on in pieces, each importing in order into what was held.
+    let pieces = committed.updates();
+    assert!(pieces.len() > 1, "{} pieces", pieces.len());
+    let window = loro::LoroDoc::new();
+    window.import(&before).unwrap();
+    for piece in pieces {
+        assert!(window.import(piece).unwrap().pending.is_none());
+    }
+    let accepted = |bytes: &[u8]| {
+        let doc = loro::LoroDoc::new();
+        doc.import(bytes).unwrap();
+        (doc.oplog_vv(), doc.get_deep_value())
+    };
+    let open = accepted(
+        &f.store
+            .local_client()
+            .snapshot(f.workspace, f.page)
+            .unwrap(),
+    );
+    let replayed = accepted(
+        &f.reopen()
+            .local_client()
+            .snapshot(f.workspace, f.page)
+            .unwrap(),
+    );
+    assert_eq!(open, replayed, "the open document and a restart's replay");
+    assert_eq!(
+        (window.oplog_vv(), window.get_deep_value()),
+        open,
+        "the pieces rebuild the accepted document"
+    );
+    assert_eq!(
+        open.1,
+        writer.doc().get_deep_value(),
+        "the writer's document"
+    );
+}
+
 /// Review 4's two shapes through a real Store, and the 1,000-paragraph
 /// contrast.
 #[test]

@@ -200,6 +200,17 @@ impl LiveDocument {
         Ok(status.pending.is_some())
     }
 
+    /// [`Self::import_reporting_pending`] for [`causal_pieces`], one after
+    /// another; stops at the first piece Loro parks as pending.
+    pub(crate) fn import_pieces_reporting_pending(&mut self, pieces: &[Vec<u8>]) -> Result<bool> {
+        for piece in pieces {
+            if self.import_reporting_pending(piece)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Cloud admission promises a complete causal update. Stage on Loro's fork
     /// so a partially applied + pending import cannot change or contaminate live
     /// state on refusal. Ordinary editor/device imports keep their existing path.
@@ -233,6 +244,86 @@ impl LiveDocument {
             created_at: at,
         })
     }
+}
+
+/// The longest run of one change's operations [`causal_pieces`] puts in one
+/// piece.
+///
+/// **Why there are pieces at all.** Loro 1.13 imports one long insert into a
+/// document that already has content in time that grows with the *square* of
+/// the insert's length: one pasted paragraph of 1,500,000 characters took
+/// 10.5 s to import, 1,000,000 took 4.4 s, 500,000 took 1.2 s. The same
+/// operations exported in consecutive ranges and imported one range after
+/// another take about 6 ms in all, to the same document (same clock, heads
+/// and value). In those measurements only the first range paid the square
+/// of its own length (the later ones, continuing the same insert, cost a
+/// fraction of a millisecond each), so ranges are kept short: a first range
+/// of 20,000 operations cost about 2 ms. Measured on Loro 1.13.9 by
+/// `big_document_slicing` and `big_document_import_shapes` (the bootstrap
+/// gate's tests) and, through a real Store, `big_document_through_the_store`
+/// in `koru-store-sqlite`.
+pub(crate) const IMPORT_PIECE_OPS: i32 = 20_000;
+
+/// The operations `doc` holds beyond `known`, as Loro updates that import one
+/// after another into any document holding `known`, never parked as pending,
+/// and leave it holding exactly what one export of the same operations would
+/// (same clock, heads and value; the history may be stored as more changes).
+///
+/// Changes go in Lamport order, which every dependency respects (a change's
+/// dependencies all have smaller Lamport timestamps, and an operation's
+/// timestamp is its change's plus its offset), so each piece needs only what
+/// went before it. Consecutive changes of up to [`IMPORT_PIECE_OPS`]
+/// operations share one piece, so a document of many ordinary changes is
+/// still one piece; a longer change is cut into ranges of that many, each its
+/// own piece. Empty when `doc` holds nothing beyond `known`.
+pub(crate) fn causal_pieces(
+    doc: &LoroDoc,
+    known: &loro::VersionVector,
+) -> std::result::Result<Vec<Vec<u8>>, String> {
+    use loro::{ID, IdSpan};
+    let mut spans = Vec::new();
+    for (peer, end) in doc.oplog_vv().iter() {
+        let mut at = known.get(peer).copied().unwrap_or(0).max(0);
+        while at < *end {
+            let change = doc
+                .get_change(ID::new(*peer, at))
+                .ok_or_else(|| format!("no change holds {peer}@{at}"))?;
+            let change_end = change.id.counter + change.len as i32;
+            if change.id.counter > at || change_end <= at {
+                return Err(format!("the change found for {peer}@{at} does not hold it"));
+            }
+            let lamport = change.lamport + (at - change.id.counter) as u32;
+            let to = change_end.min(*end);
+            spans.push((lamport, *peer, at, to));
+            at = to;
+        }
+    }
+    spans.sort_unstable();
+    let export = |spans: Vec<IdSpan>| {
+        doc.export(ExportMode::updates_in_range(spans))
+            .map_err(|e| format!("export a piece: {e}"))
+    };
+    let mut pieces = Vec::new();
+    let mut group = Vec::new();
+    for (_, peer, from, to) in spans {
+        if to - from <= IMPORT_PIECE_OPS {
+            group.push(IdSpan::new(peer, from, to));
+            continue;
+        }
+        if !group.is_empty() {
+            pieces.push(export(std::mem::take(&mut group))?);
+        }
+        let mut at = from;
+        while at < to {
+            let next = (at + IMPORT_PIECE_OPS).min(to);
+            pieces.push(export(vec![IdSpan::new(peer, at, next)])?);
+            at = next;
+        }
+    }
+    if !group.is_empty() {
+        pieces.push(export(group)?);
+    }
+    Ok(pieces)
 }
 
 /// The checksum a checkpoint is verified against — BLAKE3, hex.
@@ -472,6 +563,9 @@ impl CheckpointPolicy {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod causal_pieces;
 
 /// P1.0's measurement of the delegated Run document through this seam.
 #[cfg(test)]
