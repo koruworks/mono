@@ -89,3 +89,34 @@ async fn live_delivery_names_the_connected_member_and_a_document_that_does_not_c
     b.stop().await;
     a.stop().await;
 }
+
+/// **A build that carries nothing between members is refused the delivery
+/// read** (the build gate forced closed; process-wide, so run alone), with
+/// the same refusal its sessions get, instead of being answered "offline"
+/// for ever: the app reads a refusal as nothing to say, so no shared
+/// document there carries the delivery mark for good. An internal build is
+/// answered as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable Live gate: run alone"]
+async fn live_a_build_that_carries_nothing_between_members_is_refused_the_delivery_read() {
+    use crate::daemon::foreign_governance::ANSWER_AS_PUBLISHED;
+    let root = tempfile::tempdir().unwrap();
+    let a = LiveNode::create(root.path(), 83).await;
+    a.fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    let workspace = a.fixture.workspace;
+    let open = a.host.delivery(workspace).await;
+    ANSWER_AS_PUBLISHED.store(true, Ordering::SeqCst);
+    let closed = a.host.delivery(workspace).await;
+    ANSWER_AS_PUBLISHED.store(false, Ordering::SeqCst);
+    let open = open.expect("an internal build is answered");
+    assert_eq!(open.local_role, MemberRole::Owner);
+    let refused = closed.expect_err("a build that carries nothing was answered");
+    assert_eq!(
+        refused.code(),
+        koru_store_core::Code::BundleFormatUnsupported
+    );
+    a.stop().await;
+}

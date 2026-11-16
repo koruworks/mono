@@ -711,12 +711,16 @@ impl InvitationService for Host {
         workspace: WorkspaceId,
     ) -> InvitationFuture<'_, koru_store_wire::WorkspaceDelivery> {
         Box::pin(async move {
+            // A build that carries nothing between members is refused, as
+            // the sessions themselves are, rather than answered "offline"
+            // for ever: the app reads any refusal as nothing to say, so a
+            // shared document there carries no delivery mark for good and
+            // the Share panel has no delivery line.
+            join::require_internal_foreign_governance()?;
             let state = self.state()?;
             let live = self.live.clone();
-            // Offline unless the transport holds this device's registration
-            // and this build carries changes between members at all.
-            let online = self.listening.load(std::sync::atomic::Ordering::Acquire)
-                && join::require_internal_foreign_governance().is_ok();
+            // Offline unless the transport holds this device's registration.
+            let online = self.listening.load(std::sync::atomic::Ordering::Acquire);
             let offline = self.is_offline(workspace);
             tokio::task::spawn_blocking(move || delivery(&state, &live, workspace, online, offline))
                 .await

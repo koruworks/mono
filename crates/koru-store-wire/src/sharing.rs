@@ -83,8 +83,9 @@ pub struct WorkspaceSharing {
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceDelivery {
     /// Whether this device can reach other members at all now: the Store
-    /// holds its registration with the transport and this build carries
-    /// changes between members. `false` is offline, whatever else is here.
+    /// holds its registration with the transport. `false` is offline,
+    /// whatever else is here. A build that carries no changes between
+    /// members refuses the read instead of answering offline for ever.
     pub online: bool,
     /// The local member's role, from the governance this answer was read
     /// under: what the answer is to be judged by, never a status read

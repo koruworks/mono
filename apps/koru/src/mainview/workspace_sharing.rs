@@ -143,7 +143,7 @@ fn delivery_lines(draft: &ShareDraft) -> Vec<String> {
 /// workspace, or brings it back, when the panel offers it: once the Store
 /// has answered about delivery for a member, and only while that answer is
 /// online or working offline. A build that carries nothing between members
-/// always answers offline, so it is never offered a switch with nothing to
+/// refuses the question, so it is never offered a switch with nothing to
 /// stop; neither is a device whose transport is down.
 fn offline_switch(draft: &ShareDraft) -> Option<Words> {
     draft.delivery_view()?;
