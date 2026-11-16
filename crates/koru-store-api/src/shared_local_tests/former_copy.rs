@@ -453,42 +453,57 @@ async fn a_purge_never_runs_while_a_join_or_a_live_read_holds_the_workspace() {
     held_intact(&f, "once nothing held it");
 }
 
-/// **Export is an ordinary private bundle.** A removed Editor's export holds
-/// the manifest and the page and nothing else: no governance document, no
-/// lineage, no attachments, and a manifest rebuilt without the sharing
-/// stamp or any shared history. The page is the copy's content. Imported as
-/// a duplicate it is a new private workspace with no membership; restored
-/// over the same id it is refused while the copy is here, in the Trash, and
-/// after its purge.
+/// **Export is an ordinary private bundle of the person's own.** A removed
+/// Editor's export holds a manifest and the page and nothing else: no
+/// governance document, no lineage, no attachments, and a manifest rebuilt
+/// without the sharing stamp or any shared history. It names neither the
+/// shared workspace's id nor any of its documents' ids. The page is the
+/// copy's content. Restored here it is a new private workspace under its
+/// own id, beside the copy, which is untouched; restored again it is
+/// refused as already here; imported as a duplicate it is another new
+/// private workspace. A removed copy in the Trash changes none of that.
 #[tokio::test]
-async fn a_former_members_export_is_a_private_bundle_that_never_restores_over_the_copy() {
+async fn a_former_members_export_is_a_private_bundle_under_ids_of_its_own() {
     let f = Fixture::new();
     removed_editor_holding(&f, 1);
+    let copy_content = f
+        .store()
+        .local_client()
+        .snapshot(f.workspace, f.page)
+        .unwrap();
     let bundle = f
         .store()
         .local_client()
         .export_workspace(f.workspace, at())
         .expect("a former member exports their copy");
     bundle.validate().unwrap();
-    let manifest = f.store().local_client().manifest_id(f.workspace).unwrap();
-    let mut ids: Vec<DocumentId> = bundle.manifest.documents.iter().map(|d| d.id).collect();
-    ids.sort();
-    let mut expected = vec![manifest, f.page];
-    expected.sort();
-    assert_eq!(ids, expected, "only the manifest and the content");
-    assert!(
-        !bundle
-            .manifest
-            .documents
-            .iter()
-            .any(|d| d.kind == koru_store_core::model::DocumentKind::Governance),
-        "a governance document was exported"
+    let shared_manifest = f.store().local_client().manifest_id(f.workspace).unwrap();
+    assert_ne!(
+        bundle.manifest.workspace, f.workspace,
+        "the shared id was exported"
     );
+    assert_eq!(
+        bundle.manifest.documents.len(),
+        2,
+        "only a manifest and the content"
+    );
+    for document in &bundle.manifest.documents {
+        assert!(
+            document.id != f.page && document.id != shared_manifest,
+            "a shared document id was exported"
+        );
+        assert_ne!(
+            document.kind,
+            koru_store_core::model::DocumentKind::Governance,
+            "a governance document was exported"
+        );
+    }
     assert!(
         bundle.manifest.lineage.is_empty(),
         "provenance was exported"
     );
     assert!(bundle.blobs.is_empty() && bundle.manifest.blobs.is_empty());
+    let manifest = bundle.manifest_document().expect("a manifest");
     let exported =
         koru_store_core::manifest::Manifest::from_snapshot(bundle.snapshot_of(manifest).unwrap())
             .unwrap();
@@ -501,22 +516,53 @@ async fn a_former_members_export_is_a_private_bundle_that_never_restores_over_th
         Some(koru_store_core::collaboration::SHARED_MANIFEST_FORMAT),
         "the sharing stamp was exported"
     );
-    assert_eq!(exported.workspace_id(), Some(f.workspace));
-    assert!(exported.contains(f.page));
-    assert_eq!(
-        bundle.snapshot_of(f.page).unwrap(),
-        f.store()
-            .local_client()
-            .snapshot(f.workspace, f.page)
-            .unwrap()
-            .as_slice()
-    );
+    assert_eq!(exported.workspace_id(), Some(bundle.manifest.workspace));
+    let page = bundle
+        .manifest
+        .documents
+        .iter()
+        .find(|document| document.id != manifest)
+        .unwrap()
+        .id;
+    assert!(exported.contains(page));
+    assert_eq!(bundle.snapshot_of(page).unwrap(), copy_content.as_slice());
 
     let owner = f.store().workspace(f.private).unwrap().owner;
     let restored = f
         .store()
-        .import_workspace(&bundle, ImportMode::Restore, owner, at());
-    assert_eq!(restored.unwrap_err().code(), Code::WorkspaceExists);
+        .import_workspace(&bundle, ImportMode::Restore, owner, at())
+        .expect("a Restore lists a new private workspace under the bundle's own id")
+        .workspace;
+    assert_eq!(restored, bundle.manifest.workspace);
+    assert!(
+        f.store()
+            .local_client()
+            .local_sharing(restored)
+            .unwrap()
+            .is_none(),
+        "the restored workspace states a sharing identity"
+    );
+    assert_eq!(
+        f.store()
+            .local_client()
+            .snapshot(f.workspace, f.page)
+            .unwrap(),
+        copy_content,
+        "the copy changed"
+    );
+    assert_eq!(
+        f.store().locate(f.page).unwrap(),
+        Some(f.workspace),
+        "the restore took a shared document's route, which a Join would meet"
+    );
+    assert_eq!(
+        f.store()
+            .import_workspace(&bundle, ImportMode::Restore, owner, at())
+            .unwrap_err()
+            .code(),
+        Code::WorkspaceExists,
+        "restored twice"
+    );
 
     let imported = f
         .store()
@@ -533,19 +579,13 @@ async fn a_former_members_export_is_a_private_bundle_that_never_restores_over_th
     );
     let documents = f.store().local_client().documents(imported).unwrap();
     assert_eq!(documents.len(), 1, "{documents:?}");
-    // Private through and through: it trashes like any private workspace.
+    // Private through and through: both trash like any private workspace.
     f.store().delete_workspace(imported, at()).unwrap();
+    f.store().delete_workspace(restored, at()).unwrap();
 
     let (status, body) = delete_route(&f).await;
     assert!(status.is_success(), "{status}: {body}");
-    assert_eq!(
-        f.store()
-            .import_workspace(&bundle, ImportMode::Restore, owner, at())
-            .unwrap_err()
-            .code(),
-        Code::WorkspaceExists,
-        "restored over a copy in the Trash"
-    );
+    assert!(deleted_at(&f).is_some());
 }
 
 /// **A current member's export is still refused**, as is a never-member's
@@ -808,7 +848,9 @@ async fn review_the_exported_manifest_carries_no_other_members_label() {
         .local_client()
         .export_workspace(f.workspace, at())
         .expect("a former member exports their copy");
-    let manifest_id = f.store().local_client().manifest_id(f.workspace).unwrap();
+    // The bundle's own manifest: since the export names ids of its own, the
+    // shared manifest's id is not in it.
+    let manifest_id = bundle.manifest_document().expect("a manifest");
     let exported = koru_store_core::manifest::Manifest::from_snapshot(
         bundle.snapshot_of(manifest_id).unwrap(),
     )
@@ -821,5 +863,37 @@ async fn review_the_exported_manifest_carries_no_other_members_label() {
     assert!(
         labels.is_empty(),
         "another member's label left in the bundle: {labels:?}"
+    );
+}
+
+/// **"Restore always refuses" holds only on this device.** The private
+/// bundle keeps the shared workspace's id and every shared document id. On
+/// any Store that does not hold this copy's root unit (another computer, a
+/// reinstall, the person's other device under Local-only) a Restore import
+/// succeeds and lists a private workspace under the shared workspace's id,
+/// which then blocks a Join of that workspace there. The export therefore
+/// names a workspace id and document ids of its own.
+#[tokio::test]
+async fn review_the_private_bundle_never_restores_under_the_shared_id_elsewhere() {
+    let f = Fixture::new();
+    removed_editor_holding(&f, 0);
+    let bundle = f
+        .store()
+        .local_client()
+        .export_workspace(f.workspace, at())
+        .expect("a former member exports their copy");
+    let mut elsewhere: KoruStore = Store::open(
+        SqliteCatalog::in_memory().unwrap(),
+        SqliteBackend::in_memory(),
+    )
+    .unwrap();
+    let owner = elsewhere
+        .create_profile("Elsewhere", None, None, Locale::parse("en").unwrap(), at())
+        .unwrap()
+        .id;
+    let restored = elsewhere.import_workspace(&bundle, ImportMode::Restore, owner, at());
+    assert!(
+        restored.as_ref().is_err() || restored.as_ref().unwrap().workspace != f.workspace,
+        "the private bundle restored under the shared workspace's id on another Store"
     );
 }

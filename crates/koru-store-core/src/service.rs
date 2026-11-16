@@ -4421,9 +4421,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// the app says "attachments not included"; and lineage, so the bundle
     /// says nothing about where it came from.
     ///
-    /// The bundle keeps the workspace's id, so a Restore of it on this
-    /// device always refuses: the copy's row, its Trash entry or its purge
-    /// evidence holds that id. Duplicate is the import that works.
+    /// The bundle names a fresh workspace id and fresh document ids, never
+    /// the shared ones, so no import of it on any Store can stand in the way
+    /// of joining the shared workspace there: a Restore lists a new private
+    /// workspace under the fresh id, and a Duplicate re-mints again. The
+    /// content snapshots are the copy's bytes as they are; a link inside one
+    /// to another document still names that document's shared id, as after
+    /// any Duplicate import.
     fn export_own_copy(&mut self, workspace: WorkspaceId, at: Timestamp) -> Result<Bundle> {
         let admitted = self
             .ensure_member_open(workspace, shared_local::Access::OwnCopy)
@@ -4453,17 +4457,29 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return Err(Error::bare(Code::CorruptState));
         }
 
+        // **New ids for everything the bundle names.** The bundle is a
+        // workspace of this person's own, so it is never filed under the
+        // shared workspace's id or its documents' ids: on a Store that never
+        // held this copy, a Restore of it would otherwise list a private
+        // workspace under the shared id, and its document routes would make
+        // a later Join of that workspace there refuse. Fresh ids are what a
+        // Duplicate import mints anyway, in the bundle format as it is.
+        let exported_workspace = WorkspaceId::new();
+        let exported_manifest = DocumentId::new();
+        let mut remap: HashMap<DocumentId, DocumentId> = HashMap::new();
+
         // The private manifest: the shared one's entries, in tree order so a
-        // parent is always written before its children, under the same ids.
-        let mut private = Manifest::create(workspace, &record.name, record.created_at)?;
+        // parent is always written before its children.
+        let mut private = Manifest::create(exported_workspace, &record.name, record.created_at)?;
         let mut listed = Vec::new();
         for entry in entries {
             if !content.contains(&entry.id) {
                 continue;
             }
-            let parent = entry.parent.filter(|parent| listed.contains(parent));
+            let id = DocumentId::new();
+            let parent = entry.parent.and_then(|parent| remap.get(&parent).copied());
             private.add_document_at_with_mime(
-                entry.id,
+                id,
                 &entry.title,
                 &entry.kind,
                 entry.mime.as_deref(),
@@ -4474,8 +4490,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 // When, but not by whom: the label is the display name of
                 // whichever member trashed it, and another member's name is
                 // not this person's to carry into a workspace of their own.
-                private.trash_document(entry.id, trashed, None)?;
+                private.trash_document(id, trashed, None)?;
             }
+            remap.insert(entry.id, id);
             listed.push(entry.id);
         }
         let manifest_bytes = private.export_snapshot()?;
@@ -4483,11 +4500,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let mut documents = Vec::with_capacity(listed.len() + 1);
         let mut snapshots = Vec::with_capacity(listed.len() + 1);
         documents.push(BundleDocument {
-            id: manifest_id,
+            id: exported_manifest,
             kind: DocumentKind::Manifest,
             checksum: crate::lifecycle::checksum(&manifest_bytes),
         });
-        snapshots.push((manifest_id, manifest_bytes));
+        snapshots.push((exported_manifest, manifest_bytes));
         let mut exported = Vec::with_capacity(listed.len());
         for id in listed {
             let Some(state) = self.open[&workspace].repo.document(id)? else {
@@ -4500,15 +4517,23 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             }
             let bytes = self.snapshot(workspace, id)?;
             documents.push(BundleDocument {
-                id,
+                id: remap[&id],
                 kind: state.kind,
                 checksum: crate::lifecycle::checksum(&bytes),
             });
-            snapshots.push((id, bytes));
+            snapshots.push((remap[&id], bytes));
             exported.push(id);
         }
-        let (history_versions, history_entries, history_snapshots) =
+        let (mut history_versions, mut history_entries, history_snapshots) =
             self.bundle_history(workspace, &exported)?;
+        // Every history row names its document by the new id; the version
+        // and entry ids are the bundle's own, and an import mints its own.
+        for version in &mut history_versions {
+            version.document = remap[&version.document];
+        }
+        for entry in &mut history_entries {
+            entry.document = remap[&entry.document];
+        }
         tracing::info!(
             workspace = %workspace,
             documents = exported.len(),
@@ -4517,7 +4542,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(Bundle {
             manifest: BundleManifest {
                 format_version: crate::version::BUNDLE_FORMAT_VERSION,
-                workspace,
+                workspace: exported_workspace,
                 name: record.name,
                 created_at: record.created_at,
                 exported_at: at,
