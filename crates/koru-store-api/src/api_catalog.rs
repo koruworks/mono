@@ -365,7 +365,9 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
-        audience: Audience::Public,
+        // The app's own panel read, like the Cloud-sync waiting list: no
+        // compatibility promise while its shape grows (W14, W15).
+        audience: Audience::Internal,
         path: "/v1/workspaces/{id}/sharing/delivery",
         handler: || get(routes::workspaces::sharing::delivery),
         request: None,

@@ -74,12 +74,6 @@ Read local sharing eligibility and current authorized members
 
 Returns: typed eligibility, local role, completion state and members; an incomplete Owner operation supplies its exact pending attempt for an authorized management retry
 
-## GET `/v1/workspaces/{id}/sharing/delivery`
-
-Read how this device's work in a shared workspace is reaching the other members
-
-Returns: whether this device can reach other members now, the members it has a live session with, and the documents recorded as not syncing with a member and which way; only the current local member is answered, and nothing in it is stored
-
 ## POST `/v1/workspaces/{id}/sharing`
 
 Share a creation-sealed workspace as its current local Owner

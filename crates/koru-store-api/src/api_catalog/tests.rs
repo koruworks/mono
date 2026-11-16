@@ -462,8 +462,8 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // Join routes (list, preview, accept, observe, supersede), the three
     // invitation routes (prepare, commit, read), sharing's read and first
     // share (one path), member changes, and the local pending probe — 130
-    // rows over 106 paths. Delivery state adds one read on a path of its own
-    // — 131 rows over 107 paths.
+    // rows over 106 paths. Delivery state adds one internal read on a path
+    // of its own — 131 rows over 107 paths.
     assert_eq!(ROUTES.len(), 131, "a row was added or removed");
     assert_eq!(paths.len(), 107, "a path was added or removed");
 }
@@ -915,4 +915,29 @@ fn a_caller_can_read_a_field_name_out_of_the_document() {
 fn the_document_carries_the_api_version_it_was_asked_for() {
     assert_eq!(openapi(Audience::Internal, 1)["info"]["version"], "1");
     assert_eq!(openapi(Audience::Internal, 7)["info"]["version"], "7");
+}
+
+/// Review: the app's own status reads for its panels are Internal — the
+/// Cloud-sync "waiting" list (per document, by title) is the closest
+/// precedent. The delivery read is a first cut whose shape W14/W15 are about
+/// to change, and its types are `deny_unknown_fields`, so every later field
+/// breaks a client built against the published document. Public is a
+/// promise this route is not ready to keep.
+#[test]
+fn review_the_delivery_read_is_internal_like_the_cloud_sync_waiting_read() {
+    let row = |path: &str| {
+        ROUTES
+            .iter()
+            .find(|route| route.method == "GET" && route.path == path)
+            .unwrap_or_else(|| panic!("no GET {path}"))
+    };
+    assert_eq!(
+        row("/v1/workspaces/{id}/cloud-sync/waiting").audience,
+        Audience::Internal
+    );
+    assert_eq!(
+        row("/v1/workspaces/{id}/sharing/delivery").audience,
+        Audience::Internal,
+        "the app's delivery panel read is published as a compatibility promise"
+    );
 }

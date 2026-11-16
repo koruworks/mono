@@ -5257,32 +5257,6 @@
         ],
         "type": "object"
       },
-      "DocumentNotSyncing": {
-        "additionalProperties": false,
-        "description": "One document that does not cross between this device and one member.",
-        "properties": {
-          "direction": {
-            "$ref": "#/components/schemas/NotSyncingDirection"
-          },
-          "document": {
-            "$ref": "#/components/schemas/DocumentId"
-          },
-          "member": {
-            "$ref": "#/components/schemas/ProfileId"
-          },
-          "title": {
-            "description": "The document's title in this device's listing, for the person to\nrecognise it.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "document",
-          "title",
-          "member",
-          "direction"
-        ],
-        "type": "object"
-      },
       "DocumentOutline": {
         "description": "`GET /v1/documents/{id}/outline`.\n\nThe headings of one document, for a picker offering jump targets. Answered\nfrom the derived read model rather than the document itself, because a\npicker must not pay a CRDT decode per keystroke.",
         "properties": {
@@ -9694,24 +9668,6 @@
           "answers"
         ],
         "type": "object"
-      },
-      "NotSyncingDirection": {
-        "oneOf": [
-          {
-            "description": "This device stopped sending it: the member refused it, even whole.",
-            "enum": [
-              "sending"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "This device refused an edit to it from the member: past its bounds.",
-            "enum": [
-              "receiving"
-            ],
-            "type": "string"
-          }
-        ]
       },
       "Nullable_AiProvider": {
         "anyOf": [
@@ -19573,36 +19529,6 @@
         },
         "required": [
           "action"
-        ],
-        "type": "object"
-      },
-      "WorkspaceDelivery": {
-        "additionalProperties": false,
-        "description": "How this device's work in a shared workspace stands with the other\nmembers, as its Store knows it at the moment of asking. Read only by the\nworkspace's current member; nothing in it is stored, and nothing in it\ncrosses to another member.",
-        "properties": {
-          "connected": {
-            "description": "The other current members this device has a live session with now:\na change accepted here is offered to each of them at once.",
-            "items": {
-              "$ref": "#/components/schemas/ProfileId"
-            },
-            "type": "array"
-          },
-          "not_syncing": {
-            "description": "The documents recorded as not syncing with a member, and which way.\nRecorded in memory when a transfer is refused for its size (an edit\nover the budget, a document that cannot cross); cleared when the\ndocument syncs again, and forgotten when the Store restarts.",
-            "items": {
-              "$ref": "#/components/schemas/DocumentNotSyncing"
-            },
-            "type": "array"
-          },
-          "online": {
-            "description": "Whether this device can reach other members at all now: the Store\nholds its registration with the transport and this build carries\nchanges between members. `false` is offline, whatever else is here.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "online",
-          "connected",
-          "not_syncing"
         ],
         "type": "object"
       },
@@ -40159,61 +40085,6 @@
           }
         ],
         "summary": "Share a creation-sealed workspace as its current local Owner"
-      }
-    },
-    "/v1/workspaces/{id}/sharing/delivery": {
-      "get": {
-        "description": "whether this device can reach other members now, the members it has a live session with, and the documents recorded as not syncing with a member and which way; only the current local member is answered, and nothing in it is stored",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkspaceDelivery"
-                }
-              }
-            },
-            "description": "whether this device can reach other members now, the members it has a live session with, and the documents recorded as not syncing with a member and which way; only the current local member is answered, and nothing in it is stored"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Failure"
-                }
-              }
-            },
-            "description": "no bearer token, or one that is not recognised"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Failure"
-                }
-              }
-            },
-            "description": "the credential does not hold the required scope"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": [
-              "read_documents"
-            ]
-          }
-        ],
-        "summary": "Read how this device's work in a shared workspace is reaching the other members"
       }
     },
     "/v1/workspaces/{id}/sharing/members": {
