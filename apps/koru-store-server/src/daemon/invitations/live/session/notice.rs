@@ -46,14 +46,13 @@
 //! frame turns, `C` the closure's chunks (one for any ordinary workspace),
 //! all inside the handshake's 25 s deadline. Nothing is sent again.
 //!
-//! **What the removed member learns: its removal and nothing else.** The
-//! removal's material is its whole dependency closure, which holds every
-//! fact the removal was made over. It is sent only when the opener's own
-//! `GovernanceHave` (frame 5) names every one of those facts but the removal
-//! itself; otherwise nothing is sent. No member list, no document and no
-//! other fact crosses; frame 4 says only that its membership here is over.
-//! An opener that names facts it does not hold learns nothing either: an id
-//! is a digest it could only have had from a member.
+//! **What the removed member learns: its removal, as a connected member
+//! would.** The material is the removal's whole dependency closure
+//! ([`exchange::terminal_frames`]), exactly what a removal on a session
+//! carries, within the same bounds: every membership fact the removal was
+//! made over, which the member held the right to read until it, and nothing
+//! made after it. No document crosses; the receiver refuses anything beyond
+//! the closure as malformed.
 //!
 //! **The removed side** judges it with [`super::judging`], the judgement a
 //! terminal gets on a session: a real, signed removal of exactly this member
@@ -211,8 +210,8 @@ pub(in crate::daemon) struct Notices {
     pub(in crate::daemon) every: Mutex<Option<Duration>>,
     #[cfg(test)]
     pub(in crate::daemon) forge: std::sync::atomic::AtomicU8,
-    /// Begins answered (a Challenge sent), removals withheld because the
-    /// opener lacked a fact of the closure, removals sent and accepted; on
+    /// Begins answered (a Challenge sent), removals not sent because they
+    /// were past a terminal's bounds, removals sent and accepted; on
     /// the removed side, removals committed and refused.
     #[cfg(test)]
     pub(in crate::daemon) answered_begins: std::sync::atomic::AtomicUsize,
@@ -375,6 +374,7 @@ pub(in crate::daemon) async fn answer(
         )
         .await?;
         // An opener of an earlier build ends here (it wanted Ready).
+        // Read, and no longer used to decide anything.
         let Frame::GovernanceHave { facts: held, .. } =
             tokio::time::timeout(PROOF_WAIT, receive(&mut transport))
                 .await
@@ -389,23 +389,14 @@ pub(in crate::daemon) async fn answer(
         let target = peer.profile;
         #[cfg(test)]
         let forge = shared.notices.forge.load(Ordering::SeqCst);
+        // The removal and its whole dependency closure, as a removal on a
+        // session carries it and within the same bounds; one past them is
+        // not sent.
         let built = tokio::task::spawn_blocking(move || {
             let governance = identity.governance();
-            let (closure, _) = governance.loss_closure(removed.loss)?;
-            let held: BTreeSet<FactId> = held.into_iter().collect();
-            // The removal alone may be new to it: every fact it was made
-            // over must be one the opener already holds.
-            let lacks = closure.iter().any(|fact| {
-                !fact
-                    .id()
-                    .is_ok_and(|id| id == removed.loss || held.contains(&id))
-            });
-            if lacks {
-                return Ok(None);
-            }
             #[cfg(test)]
             if forge != 0 {
-                return forged(governance, forge, target, &removed).map(Some);
+                return forged(governance, forge, target, &removed);
             }
             exchange::terminal_frames(
                 governance,
@@ -414,11 +405,10 @@ pub(in crate::daemon) async fn answer(
                 removed.generation,
                 removed.loss,
             )
-            .map(Some)
         })
         .await
-        .map_err(|_| refused())??;
-        let Some((transfer, frames)) = built else {
+        .map_err(|_| refused())?;
+        let Ok((transfer, frames)) = built else {
             #[cfg(test)]
             shared.notices.withheld.fetch_add(1, Ordering::SeqCst);
             return Ok(false);
@@ -569,7 +559,7 @@ pub(in crate::daemon) async fn take(
     {
         return;
     }
-    // Nothing more (the remover withheld it), or exactly one terminal
+    // Nothing more (the remover could not send it), or exactly one terminal
     // transfer of this member's removal; anything else is not an honest
     // device's.
     let malformed = || {

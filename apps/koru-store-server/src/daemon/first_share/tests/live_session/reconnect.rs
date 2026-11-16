@@ -296,14 +296,12 @@ async fn removed_by_hand(
 }
 
 /// **The remover answers a removed member's Begin with its removal, once a
-/// while, and only when the member already holds everything it was made
-/// over.** By hand as the removed member: after an honest Proof the Owner
+/// while.** By hand as the removed member: after an honest Proof the Owner
 /// sends the final notice where Ready would be (an earlier build of the
 /// member refuses there, as it was refused before, and the Owner sends
 /// nothing more). A second Begin inside the wait is refused before any Store
-/// turn. Stating a Have that lacks one fact of the removal's closure, the
-/// member gets nothing; with its honest Have it gets exactly the terminal of
-/// its own removal. A Begin naming another generation is refused at once.
+/// turn. Then it gets exactly the terminal of its own removal. A Begin
+/// naming another generation is refused at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live reconnect gate"]
 async fn live_reconnect_a_removed_members_begin_is_answered_once_a_while_and_only_with_its_removal()
@@ -315,9 +313,6 @@ async fn live_reconnect_a_removed_members_begin_is_answered_once_a_while_and_onl
     *notices(&a).every.lock().unwrap() = Some(every);
     synced_then_apart(&a, &b).await;
     let held = ids_of(&b, workspace);
-    // A fact the removal is made over (it depends on every fact the Owner
-    // holds), which the member holds too.
-    let over = *held.intersection(&ids_of(&a, workspace)).next().unwrap();
     let cut = koru_store_core::collaborator_live::GovernanceCut::from_bytes([5; 32]).unwrap();
     let admitted = a.admitted();
     remove(&a, b.profile()).await;
@@ -346,25 +341,7 @@ async fn live_reconnect_a_removed_members_begin_is_answered_once_a_while_and_onl
     assert!(a.hooks().refused_early.load(Ordering::SeqCst) > early);
     assert_eq!(notices(&a).answered_begins.load(Ordering::SeqCst), 1);
 
-    // A Have that lacks one fact the removal was made over: nothing.
-    tokio::time::sleep(every).await;
-    let (mut transport, reply) = removed_by_hand(&a, &b, 3).await;
-    assert!(matches!(
-        reply,
-        Some(Frame::Unavailable { transfer: None, .. })
-    ));
-    let short: Vec<FactId> = held.iter().copied().filter(|id| *id != over).collect();
-    send(&transport, Frame::GovernanceHave { cut, facts: short }).await;
-    assert!(
-        next(&mut transport, BOUND).await.is_none(),
-        "the Owner sent something to a member that lacks a fact of the closure"
-    );
-    assert_eq!(notices(&a).withheld.load(Ordering::SeqCst), 1);
-    assert_eq!(notices(&a).sent.load(Ordering::SeqCst), 0);
-    // Ended here, so the Owner's handshake place with it is free again.
-    drop(transport);
-
-    // Its honest Have: exactly the terminal of its own removal.
+    // Exactly the terminal of its own removal.
     tokio::time::sleep(every).await;
     let (mut transport, reply) = removed_by_hand(&a, &b, 4).await;
     assert!(matches!(
@@ -727,6 +704,164 @@ async fn live_working_offline_ends_the_sessions_and_going_back_online_converges(
     eprintln!(
         "Live offline: back online and converged in {:?}",
         back.elapsed()
+    );
+    b.stop().await;
+    a.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// Review of the removal notice: attacks.
+// ---------------------------------------------------------------------------
+
+/// **The ordinary case the notice exists for: the Owner did one other
+/// membership thing while the member was away.** Here the Owner only changes
+/// its own name, then removes the member. The removal is made over every fact
+/// the Owner holds, the rename included, which the member never received: the
+/// remover withholds the notice (the member's Have lacks a fact of the
+/// closure) and the person is never told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review: removal notice"]
+async fn review_rn_a_removal_after_the_owner_renamed_itself_is_told() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    synced_then_apart(&a, &b).await;
+    let dials = b.dials();
+    rename(
+        &a,
+        workspace,
+        "The Owner, renamed while the member was away",
+    )
+    .await;
+    remove(&a, b.profile()).await;
+    a.settle(2).await;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_dials(&b, dials.0, dials.1 + 1).await;
+    let told = tokio::time::timeout(Duration::from_secs(15), async {
+        while role_in(&b, workspace, b.profile()).is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok();
+    eprintln!(
+        "REVIEWRN rename then removal: told {told}; the Owner answered {} Begin(s), withheld {}, sent {}; the member's copy says {:?}",
+        notices(&a).answered_begins.load(Ordering::SeqCst),
+        notices(&a).withheld.load(Ordering::SeqCst),
+        notices(&a).sent.load(Ordering::SeqCst),
+        role_in(&b, workspace, b.profile())
+    );
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        told,
+        "a member removed after the Owner renamed itself was never told (the notice was withheld)"
+    );
+}
+
+/// **The same with a third person invited while the member was away**, the
+/// case the coordinator named: the Owner invites someone, then removes the
+/// member. The removal's closure holds the newcomer's admission and own
+/// facts, which the member never received: withheld, never told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review: removal notice"]
+async fn review_rn_a_removal_after_an_invitation_made_while_apart_is_told() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    synced_then_apart(&a, &b).await;
+    let dials = b.dials();
+    let c = LiveNode::create(root_c.path(), 84).await;
+    join(&a, &c, MemberRole::Editor).await;
+    remove(&a, b.profile()).await;
+    a.settle(2).await;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_dials(&b, dials.0, dials.1 + 1).await;
+    let told = tokio::time::timeout(Duration::from_secs(15), async {
+        while role_in(&b, workspace, b.profile()).is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok();
+    eprintln!(
+        "REVIEWRN invitation then removal: told {told}; the Owner withheld {}, sent {}; the member's copy says {:?}",
+        notices(&a).withheld.load(Ordering::SeqCst),
+        notices(&a).sent.load(Ordering::SeqCst),
+        role_in(&b, workspace, b.profile())
+    );
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+    assert!(
+        told,
+        "a member removed after a third person was invited was never told (the notice was withheld)"
+    );
+}
+
+/// **How long one removed member can keep one of the remover's four incoming
+/// handshake places.** By hand as the removed member: an honest Begin and
+/// Proof, its honest Have, the terminal received, and then no answer. The
+/// remover waits for that answer until the handshake's deadline. Measured from
+/// the Begin until the remover lets the connection go; then the same for one
+/// that stalls right after the final notice, before its Have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review: removal notice"]
+async fn review_rn_a_removed_member_that_never_answers_holds_a_handshake_place() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    synced_then_apart(&a, &b).await;
+    remove(&a, b.profile()).await;
+    a.settle(2).await;
+    let cut = koru_store_core::collaborator_live::GovernanceCut::from_bytes([6; 32]).unwrap();
+    // 1. The whole exchange, then no answer to the terminal.
+    let started = Instant::now();
+    let (mut transport, reply) = removed_by_hand(&a, &b, 31).await;
+    assert!(
+        matches!(reply, Some(Frame::Unavailable { transfer: None, .. })),
+        "{}",
+        describe(&reply)
+    );
+    send(
+        &transport,
+        Frame::GovernanceHave {
+            cut,
+            facts: ids_of(&b, workspace).into_iter().collect(),
+        },
+    )
+    .await;
+    let mut frames = 0;
+    while next(&mut transport, Duration::from_secs(40))
+        .await
+        .is_some()
+    {
+        frames += 1;
+    }
+    let held_silent_end = started.elapsed();
+    drop(transport);
+    // 2. Stalled before its Have (after the final notice).
+    *notices(&a).every.lock().unwrap() = Some(Duration::from_millis(100));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    let (mut transport, _) = removed_by_hand(&a, &b, 32).await;
+    while next(&mut transport, Duration::from_secs(40))
+        .await
+        .is_some()
+    {}
+    let held_before_have = started.elapsed();
+    drop(transport);
+    eprintln!(
+        "REVIEWRN place: a removed member that never answers its terminal ({frames} frames) held the remover's incoming place {held_silent_end:?}; one that stalls before its Have held it {held_before_have:?}; terminals sent {}",
+        notices(&a).sent.load(Ordering::SeqCst)
     );
     b.stop().await;
     a.stop().await;
