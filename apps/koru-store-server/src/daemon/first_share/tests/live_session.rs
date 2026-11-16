@@ -22,6 +22,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 mod delivery;
+mod reconnect;
 
 /// The gateway's adapter (`koru-api-gateway` `BridgeSigner`), purpose for
 /// purpose; refusals are not told apart here.

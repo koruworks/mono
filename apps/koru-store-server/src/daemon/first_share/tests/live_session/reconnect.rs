@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Reconnect and reconcile (W14): two real Stores apart, both editing, a
+//! membership change made meanwhile, then a session again. What crosses is
+//! decided by the membership each side holds at the moment it judges, so a
+//! change made apart is applied before anything it forbids is accepted, and
+//! work it forbids stays on the device that made it. Two real Stores, as
+//! the rest of this file.
+
+use super::*;
+
+/// `a` and `b` held one session, then lost it: apart from here.
+async fn connected_then_apart(a: &LiveNode, b: &LiveNode) {
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(a, 1).await;
+    wait_held(b, 1).await;
+    // The Haves after Ready settle first.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    a.host.live().cancel_all();
+    b.host.live().cancel_all();
+    wait_held(a, 0).await;
+    wait_held(b, 0).await;
+}
+
+/// Whether `node`'s copy of `document` in the shared `workspace` holds
+/// everything up to `version`.
+fn holds(
+    node: &LiveNode,
+    workspace: WorkspaceId,
+    document: DocumentId,
+    version: &loro::VersionVector,
+) -> bool {
+    document_of(node, workspace, document)
+        .0
+        .includes_vv(version)
+}
+
+/// **Edits made on both sides while apart converge, and a role change made
+/// meanwhile is applied on reconnect.** The Owner promotes the Editor to
+/// Admin while they are apart; both type. When a session returns, each copy
+/// holds both edits and the same document, and the member's own copy of the
+/// membership says Admin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live reconnect gate"]
+async fn live_reconnect_edits_apart_converge_and_a_role_change_made_apart_applies() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    connected_then_apart(&a, &b).await;
+
+    set_role(&a, b.profile(), Role::Admin).await;
+    let from_a = type_on(&a, workspace, document, "the Owner, apart");
+    let from_b = type_on(&b, workspace, document, "the member, apart");
+    assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
+    assert!(!holds(&a, workspace, document, &from_b) && !holds(&b, workspace, document, &from_a));
+
+    let started = Instant::now();
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(30),
+        || {
+            let (held_a, text_a) = document_of(&a, workspace, document);
+            let (held_b, text_b) = document_of(&b, workspace, document);
+            held_a.includes_vv(&from_b)
+                && held_b.includes_vv(&from_a)
+                && held_a == held_b
+                && text_a == text_b
+        },
+        "the copies did not converge",
+    )
+    .await;
+    eventually_within(
+        Duration::from_secs(15),
+        || role_in(&b, workspace, b.profile()) == Some(Role::Admin),
+        "the promotion made apart did not reach the member",
+    )
+    .await;
+    eprintln!(
+        "Live reconnect: both edits and the promotion converged in {:?}",
+        started.elapsed()
+    );
+    let (_, text) = document_of(&a, workspace, document);
+    assert!(text.contains("the Owner, apart") && text.contains("the member, apart"));
+    b.stop().await;
+    a.stop().await;
+}
+
+/// **A demotion made while apart applies first, and what the demoted member
+/// typed meanwhile is refused and stays on their device.** The Owner demotes
+/// the Editor to Viewer while they are apart; both type. On reconnect the
+/// member's Store takes in the demotion and the Owner's edit, the Owner's
+/// copy never takes the member's edit, the member's own copy still holds it,
+/// and the member's Store refuses their next typing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live reconnect gate"]
+async fn live_reconnect_a_demotion_made_apart_applies_and_the_demoted_edit_stays_home() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    connected_then_apart(&a, &b).await;
+    let accepted_before = a.hooks().content_accepted.load(Ordering::SeqCst);
+
+    set_role(&a, b.profile(), Role::Viewer).await;
+    let from_a = type_on(&a, workspace, document, "the Owner, apart");
+    // The member's own Store has not heard of the demotion: it takes this.
+    let from_b = type_on(&b, workspace, document, "the demoted member, apart");
+    assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
+
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(30),
+        || {
+            role_in(&b, workspace, b.profile()) == Some(Role::Viewer)
+                && holds(&b, workspace, document, &from_a)
+        },
+        "the member did not take in the demotion and the Owner's edit",
+    )
+    .await;
+    // Long enough for the member's edit to have crossed, had it been taken.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        !holds(&a, workspace, document, &from_b),
+        "the Owner accepted an edit made by a member it had demoted"
+    );
+    assert_eq!(
+        a.hooks().content_accepted.load(Ordering::SeqCst),
+        accepted_before,
+        "the Owner accepted content from the demoted member"
+    );
+    let (_, text_b) = document_of(&b, workspace, document);
+    assert!(
+        holds(&b, workspace, document, &from_b) && text_b.contains("the demoted member, apart"),
+        "the demoted member's own edit did not stay on their device"
+    );
+    let (bytes, _) = honest_edit_in(&b, workspace, document, "after the demotion arrived");
+    assert!(
+        local_edit(&b, workspace, document, bytes, true).is_err(),
+        "the member's Store still took their typing after the demotion"
+    );
+    b.stop().await;
+    a.stop().await;
+}
+
+/// **A member removed while apart cannot bring their edits in, and receives
+/// nothing made after the removal.** The Owner removes the Editor while they
+/// are apart; both type. The member's dial is refused before anything is
+/// admitted, and the Owner does not dial a removed member; neither copy
+/// takes the other's edit, and the member's own edit stays on their device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live reconnect gate"]
+async fn live_reconnect_a_removal_made_apart_keeps_each_sides_edits_home() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    connected_then_apart(&a, &b).await;
+    let (a_ready, a_failed) = a.dials();
+    let (b_ready, b_failed) = b.dials();
+
+    remove(&a, b.profile()).await;
+    let from_a = type_on(&a, workspace, document, "the Owner, after the removal");
+    let from_b = type_on(&b, workspace, document, "the removed member, apart");
+
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_dials(&b, b_ready, b_failed + 1).await;
+    a.host
+        .start_live(workspace, b.profile(), b.address().await)
+        .unwrap();
+    wait_dials(&a, a_ready, a_failed + 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(a.held().is_empty() && b.held().is_empty());
+    assert!(
+        !holds(&a, workspace, document, &from_b),
+        "the Owner took an edit from a member it had removed"
+    );
+    assert!(
+        !holds(&b, workspace, document, &from_a),
+        "the removed member received an edit made after the removal"
+    );
+    assert!(
+        holds(&b, workspace, document, &from_b),
+        "the removed member's own edit did not stay on their device"
+    );
+    // Not told through the session: a removal made apart reaches the
+    // removed member only through a member it can still open a session
+    // with, and the Owner refuses it at the Begin.
+    eprintln!(
+        "Live reconnect: the removed member's own copy says {:?}",
+        role_in(&b, workspace, b.profile())
+    );
+    b.stop().await;
+    a.stop().await;
+}
