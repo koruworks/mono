@@ -246,8 +246,7 @@ impl LiveDocument {
     }
 }
 
-/// The longest run of one change's operations [`causal_pieces`] puts in one
-/// piece.
+/// The most operations [`causal_pieces`] puts in one piece.
 ///
 /// **Why there are pieces at all.** Loro 1.13 imports one long insert into a
 /// document that already has content in time that grows with the *square* of
@@ -272,10 +271,17 @@ pub(crate) const IMPORT_PIECE_OPS: i32 = 20_000;
 /// Changes go in Lamport order, which every dependency respects (a change's
 /// dependencies all have smaller Lamport timestamps, and an operation's
 /// timestamp is its change's plus its offset), so each piece needs only what
-/// went before it. Consecutive changes of up to [`IMPORT_PIECE_OPS`]
-/// operations share one piece, so a document of many ordinary changes is
-/// still one piece; a longer change is cut into ranges of that many, each its
-/// own piece. Empty when `doc` holds nothing beyond `known`.
+/// went before it. Each piece holds at most [`IMPORT_PIECE_OPS`] operations in
+/// all: consecutive changes share a piece until it is full, and a change is
+/// cut by operation range where a piece fills, so neither one long change nor
+/// many changes just under the size reach the slow path. Empty when `doc`
+/// holds nothing beyond `known`.
+///
+/// Cut only when the operations are one causal chain starting on all of
+/// `known` (one writer who had seen everything `known` holds); otherwise one
+/// piece, the single export: see [`fast_forward_chain`]. A caller importing
+/// into a document that holds anything beyond `known` must not use the
+/// pieces (the same slow path), and imports the single export instead.
 pub(crate) fn causal_pieces(
     doc: &LoroDoc,
     known: &loro::VersionVector,
@@ -299,31 +305,96 @@ pub(crate) fn causal_pieces(
         }
     }
     spans.sort_unstable();
+    if spans.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !fast_forward_chain(doc, known, &spans) {
+        return doc
+            .export(ExportMode::updates(known))
+            .map(|whole| vec![whole])
+            .map_err(|e| format!("export: {e}"));
+    }
     let export = |spans: Vec<IdSpan>| {
         doc.export(ExportMode::updates_in_range(spans))
             .map_err(|e| format!("export a piece: {e}"))
     };
+    // Fill each piece to IMPORT_PIECE_OPS in that order, cutting a change
+    // where the piece fills: a total per piece, not a size per change, so
+    // many changes just under the size (one long insert made as many
+    // commits) are never imported whole either.
     let mut pieces = Vec::new();
     let mut group = Vec::new();
+    let mut filled = 0;
     for (_, peer, from, to) in spans {
-        if to - from <= IMPORT_PIECE_OPS {
-            group.push(IdSpan::new(peer, from, to));
-            continue;
-        }
-        if !group.is_empty() {
-            pieces.push(export(std::mem::take(&mut group))?);
-        }
         let mut at = from;
         while at < to {
-            let next = (at + IMPORT_PIECE_OPS).min(to);
-            pieces.push(export(vec![IdSpan::new(peer, at, next)])?);
+            let next = (at + (IMPORT_PIECE_OPS - filled)).min(to);
+            group.push(IdSpan::new(peer, at, next));
+            filled += next - at;
             at = next;
+            if filled == IMPORT_PIECE_OPS {
+                pieces.push(export(std::mem::take(&mut group))?);
+                filled = 0;
+            }
         }
     }
     if !group.is_empty() {
         pieces.push(export(group)?);
     }
     Ok(pieces)
+}
+
+/// The most peers in `known` for which [`fast_forward_chain`] asks Loro for
+/// the clock's frontier (a cost in the square of the peers); past it the
+/// operations go in one piece.
+const CHAIN_CHECK_PEERS: usize = 1_024;
+
+/// Whether the operations beyond `known` (`spans`, in Lamport order) are one
+/// causal chain that starts on all of `known`: each span depends on exactly
+/// everything before it. Only then is every piece a fast-forward of the
+/// document it is imported into.
+///
+/// **Pieces are only faster for a fast-forward.** Measured on Loro 1.13.9
+/// (`big_document_paste_concurrent_with_the_receivers_typing`,
+/// `big_document_pieces_against_concurrent_edits_by_place`,
+/// `big_document_interleaved_peers`): when the receiver holds even one edit,
+/// in the same text, that the arriving operations did not see, each piece
+/// takes Loro's slow concurrent path again, and the pieces of a 1,500,000-
+/// character paste took 286 s where one import took 12.3 s (a 300,000-
+/// character paste: 1.7 s against 0.42 s). Four peers' concurrent runs in one
+/// paragraph: 5.1 s in pieces against 0.14 s whole. A concurrent edit in
+/// another paragraph or container does not slow pieces (29 ms against
+/// 0.42 s whole). So anything but a chain from `known` stays one piece.
+fn fast_forward_chain(
+    doc: &LoroDoc,
+    known: &loro::VersionVector,
+    spans: &[(u32, u64, i32, i32)],
+) -> bool {
+    use loro::ID;
+    if known.len() > CHAIN_CHECK_PEERS {
+        return false;
+    }
+    let sorted = |frontiers: &loro::Frontiers| {
+        let mut ids: Vec<ID> = frontiers.iter().collect();
+        ids.sort_unstable();
+        ids
+    };
+    let mut expected = sorted(&doc.vv_to_frontiers(known));
+    for &(_, peer, from, to) in spans {
+        let Some(change) = doc.get_change(ID::new(peer, from)) else {
+            return false;
+        };
+        let depends = if from == change.id.counter {
+            sorted(&change.deps)
+        } else {
+            vec![ID::new(peer, from - 1)]
+        };
+        if depends != expected {
+            return false;
+        }
+        expected = vec![ID::new(peer, to - 1)];
+    }
+    true
 }
 
 /// The checksum a checkpoint is verified against — BLAKE3, hex.

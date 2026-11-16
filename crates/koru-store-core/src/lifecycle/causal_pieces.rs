@@ -206,3 +206,382 @@ fn concurrent_and_dependent_changes_from_many_peers_import_in_order() {
         assert_same(&imported(&start, &pieces), &whole);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Review of the big-document fix: attacks on the cutter.
+// ---------------------------------------------------------------------------
+
+use loro::ContainerTrait as _;
+
+/// `assert_same` compares `get_deep_value`, which spells a text as a plain
+/// string: marks are not in it. Rich text, every text container compared.
+fn assert_same_rich(doc: &LoroDoc, whole: &LoroDoc, texts: &[loro::ContainerID]) {
+    assert_same(doc, whole);
+    for id in texts {
+        let (Some(loro::Container::Text(a)), Some(loro::Container::Text(b))) = (
+            doc.get_container(id.clone()),
+            whole.get_container(id.clone()),
+        ) else {
+            panic!("text {id:?} missing");
+        };
+        assert_eq!(
+            a.get_richtext_value(),
+            b.get_richtext_value(),
+            "rich text {id:?} differs"
+        );
+    }
+}
+
+/// One change holding a long insert and then a mark over all of it, sized so
+/// the piece boundary falls between, or right around, the mark's two style
+/// anchors (each a separate operation after the inserted characters). Every
+/// boundary position must import without pending and give the same rich text
+/// as one import.
+#[test]
+fn reviewbd_a_mark_whose_anchors_straddle_a_piece_boundary() {
+    let mut checked = 0;
+    for short in 0..6 {
+        let base = LoroDoc::new();
+        base.set_peer_id(1).unwrap();
+        let first = paragraph(&base, "first words");
+        base.commit();
+        let writer = base.fork();
+        writer.set_peer_id(2).unwrap();
+        let text = writer
+            .get_container(first.id())
+            .and_then(|c| match c {
+                loro::Container::Text(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        let before = writer.oplog_vv();
+        let changes_before = writer.len_changes();
+        // A long insert ending just short of the boundary, a mark whose two
+        // anchors land around operation 20,000, then more text and a second
+        // mark: all one commit, so the boundary falls inside the change.
+        let chars = IMPORT_PIECE_OPS as usize - 1 - short;
+        text.insert(text.len_unicode(), &"y".repeat(chars)).unwrap();
+        let len = text.len_unicode();
+        text.mark(2..len - 1, "bold", true).unwrap();
+        text.insert(text.len_unicode(), &"w".repeat(5_000)).unwrap();
+        let len = text.len_unicode();
+        text.mark(5..len - 3, "link", "https://example.invalid")
+            .unwrap();
+        writer.commit();
+        let ops =
+            writer.oplog_vv().get(&2).copied().unwrap_or(0) - before.get(&2).copied().unwrap_or(0);
+        let pieces = causal_pieces(&writer, &base.oplog_vv()).unwrap();
+        eprintln!(
+            "REVIEWBD mark split: insert {chars}, mark, 5,000 more, mark = {ops} ops in {} change(s), {} pieces",
+            writer.len_changes() - changes_before,
+            pieces.len()
+        );
+        assert_same_rich(&imported(&base, &pieces), &writer, &[first.id()]);
+        checked += 1;
+    }
+    assert_eq!(checked, 6);
+}
+
+/// One change of a long list, a map and tree work cut mid-way: the boundary
+/// lands inside list pushes, then map writes and a tree move follow in the
+/// same change.
+#[test]
+fn reviewbd_a_change_of_list_map_and_tree_work_cut_mid_way() {
+    let base = LoroDoc::new();
+    base.set_peer_id(1).unwrap();
+    paragraph(&base, "first words");
+    base.commit();
+    let writer = base.fork();
+    writer.set_peer_id(2).unwrap();
+    let list = writer.get_list("items");
+    for index in 0..(IMPORT_PIECE_OPS as i64 + 7_000) {
+        list.push(index).unwrap();
+    }
+    let map = writer.get_map("meta");
+    for index in 0..500 {
+        map.insert(&format!("k{index}"), index).unwrap();
+    }
+    let movable = writer.get_movable_list("order");
+    for index in 0..(IMPORT_PIECE_OPS as i64 / 2) {
+        movable.push(index).unwrap();
+    }
+    let _ = movable.mov(0, 3);
+    let tree = writer.get_tree("nodes");
+    let node = tree.create(TreeParentId::Root).unwrap();
+    let child = tree.create(TreeParentId::Node(node)).unwrap();
+    tree.mov(child, TreeParentId::Root).unwrap();
+    // Deletes inside the long list, same change.
+    list.delete(10, 9_000).unwrap();
+    writer.commit();
+    let pieces = causal_pieces(&writer, &base.oplog_vv()).unwrap();
+    eprintln!("REVIEWBD list/map/tree change: {} pieces", pieces.len());
+    assert!(pieces.len() > 1, "the change was not cut");
+    assert_same(&imported(&base, &pieces), &writer);
+}
+
+/// The author's own bound, applied to many changes: no piece should hold
+/// more than [`IMPORT_PIECE_OPS`] operations, whatever the changes' sizes.
+/// Three changes of 15,000 operations, appended to one paragraph, are put in
+/// one piece of 45,000 (the measurement below shows what that costs at
+/// scale: 50 such changes import in 5 s under the lock).
+#[test]
+fn reviewbd_no_piece_holds_more_than_the_piece_size_however_the_changes_are_cut() {
+    let base = LoroDoc::new();
+    base.set_peer_id(1).unwrap();
+    let first = paragraph(&base, "first words");
+    base.commit();
+    let writer = base.fork();
+    writer.set_peer_id(2).unwrap();
+    let text = match writer.get_container(first.id()) {
+        Some(loro::Container::Text(t)) => t,
+        _ => unreachable!(),
+    };
+    for index in 0..3 {
+        writer.set_next_commit_message(&format!("c{index}"));
+        text.insert(text.len_unicode(), &"z".repeat(15_000))
+            .unwrap();
+        writer.commit();
+    }
+    let pieces = causal_pieces(&writer, &base.oplog_vv()).unwrap();
+    let largest = pieces
+        .iter()
+        .map(|piece| {
+            let meta = LoroDoc::decode_import_blob_meta(piece, false).unwrap();
+            meta.partial_end_vv
+                .iter()
+                .map(|(peer, end)| end - meta.partial_start_vv.get(peer).copied().unwrap_or(0))
+                .sum::<i32>()
+        })
+        .max()
+        .unwrap_or(0);
+    assert_same(&imported(&base, &pieces), &writer);
+    assert!(
+        largest <= IMPORT_PIECE_OPS,
+        "{} piece(s), the largest {largest} operations: changes each under the piece size are grouped without a bound, so one piece imports a long run of inserts into one text whole (the slow path)",
+        pieces.len()
+    );
+}
+
+/// A hostile writer's shape: the same paste made as many changes, each just
+/// under the piece size, appended to one paragraph. Each change is short
+/// enough to be grouped, so the cutter puts them all in ONE piece, and the
+/// commit imports that piece under the Store's lock. Is that the library's
+/// slow path again? Measured against the same characters in real pieces of
+/// 20,000.
+#[test]
+#[ignore = "review measurement: big document"]
+fn reviewbd_many_changes_just_under_the_piece_size_are_one_piece() {
+    use std::time::Instant;
+    for (count, each) in [
+        (25usize, IMPORT_PIECE_OPS as usize),
+        (50, IMPORT_PIECE_OPS as usize - 1),
+    ] {
+        let base = LoroDoc::new();
+        base.set_peer_id(1).unwrap();
+        let first = paragraph(&base, "first words");
+        base.commit();
+        let writer = base.fork();
+        writer.set_peer_id(2).unwrap();
+        let text = match writer.get_container(first.id()) {
+            Some(loro::Container::Text(t)) => t,
+            _ => unreachable!(),
+        };
+        for index in 0..count {
+            writer.set_next_commit_message(&format!("c{index}"));
+            text.insert(text.len_unicode(), &"z".repeat(each)).unwrap();
+            writer.commit();
+        }
+        let changes = writer.len_changes() - base.len_changes();
+        let started = Instant::now();
+        let pieces = causal_pieces(&writer, &base.oplog_vv()).unwrap();
+        let cut_in = started.elapsed();
+        let live = base.fork();
+        let _ = live.get_deep_value();
+        let started = Instant::now();
+        for piece in &pieces {
+            assert!(live.import(piece).unwrap().pending.is_none());
+        }
+        let as_cut = started.elapsed();
+        // The same operations in real 20,000-op ranges, for comparison.
+        let mut ranges = Vec::new();
+        let end = writer.oplog_vv().get(&2).copied().unwrap_or(0);
+        let mut at = 0;
+        while at < end {
+            let next = (at + IMPORT_PIECE_OPS).min(end);
+            ranges.push(
+                writer
+                    .export(ExportMode::updates_in_range(vec![loro::IdSpan::new(
+                        2, at, next,
+                    )]))
+                    .unwrap(),
+            );
+            at = next;
+        }
+        let ranged = base.fork();
+        let _ = ranged.get_deep_value();
+        let started = Instant::now();
+        for piece in &ranges {
+            ranged.import(piece).unwrap();
+        }
+        let in_ranges = started.elapsed();
+        eprintln!(
+            "REVIEWBD grouped: {count} changes of {each} ops ({changes} changes stored, {} ops) -> {} pieces, cut in {cut_in:?}; imported as cut {as_cut:?} (this is the commit's lock hold); the same ops in {} ranges of 20,000: {in_ranges:?}",
+            count * each,
+            pieces.len(),
+            ranges.len()
+        );
+        assert_same(&live, &writer);
+    }
+}
+
+/// What cutting itself costs (off the lock, at staging) for the most changes
+/// an edit may hold (10,000) and a whole document may hold (100,000), each a
+/// one-character change.
+#[test]
+#[ignore = "review measurement: big document"]
+fn reviewbd_the_cutter_on_many_tiny_changes() {
+    use std::time::Instant;
+    for count in [10_000usize, 100_000] {
+        let base = LoroDoc::new();
+        base.set_peer_id(1).unwrap();
+        let first = paragraph(&base, "first words");
+        base.commit();
+        let writer = base.fork();
+        writer.set_peer_id(2).unwrap();
+        let text = match writer.get_container(first.id()) {
+            Some(loro::Container::Text(t)) => t,
+            _ => unreachable!(),
+        };
+        for index in 0..count {
+            writer.set_next_commit_message(&format!("c{index}"));
+            text.insert(0, "q").unwrap();
+            writer.commit();
+        }
+        let started = Instant::now();
+        let pieces = causal_pieces(&writer, &base.oplog_vv()).unwrap();
+        let cut_in = started.elapsed();
+        let live = base.fork();
+        let _ = live.get_deep_value();
+        let started = Instant::now();
+        for piece in &pieces {
+            live.import(piece).unwrap();
+        }
+        let imported_in = started.elapsed();
+        let whole = base.fork();
+        let _ = whole.get_deep_value();
+        let started = Instant::now();
+        whole
+            .import(
+                &writer
+                    .export(ExportMode::updates(&base.oplog_vv()))
+                    .unwrap(),
+            )
+            .unwrap();
+        let whole_in = started.elapsed();
+        eprintln!(
+            "REVIEWBD tiny changes: {count} changes ({} stored) -> {} pieces; cut in {cut_in:?}; pieces imported in {imported_in:?}; one export imported in {whole_in:?}",
+            writer.len_changes() - base.len_changes(),
+            pieces.len()
+        );
+        assert_same(&live, &writer);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Only a fast-forward chain is cut: pieces into a document holding a
+// concurrent edit in the same text take Loro's slow path once per piece.
+// ---------------------------------------------------------------------------
+
+fn text_of(doc: &LoroDoc) -> LoroText {
+    let tree = doc.get_tree("nodes");
+    let node = tree.nodes()[0];
+    tree.get_meta(node)
+        .unwrap()
+        .ensure_mergeable_text("text")
+        .unwrap()
+}
+
+/// The receiver typed in the paragraph before the writer's long paste
+/// reached it, and the writer had not seen that typing: what the receiver
+/// holds (`known`) is not in the paste's past, so it stays one piece.
+#[test]
+fn a_paste_that_did_not_see_what_the_receiver_holds_is_not_cut() {
+    let base = LoroDoc::new();
+    base.set_peer_id(1).unwrap();
+    paragraph(&base, "first words");
+    base.commit();
+    let writer = base.fork();
+    writer.set_peer_id(2).unwrap();
+    text_of(&writer)
+        .insert(0, &"x".repeat(3 * IMPORT_PIECE_OPS as usize))
+        .unwrap();
+    writer.commit();
+    let receiver = base.fork();
+    receiver.set_peer_id(3).unwrap();
+    text_of(&receiver).insert(3, "typed").unwrap();
+    receiver.commit();
+    let merged = receiver.fork();
+    merged
+        .import(&writer.export(loro::ExportMode::all_updates()).unwrap())
+        .unwrap();
+    let pieces = causal_pieces(&merged, &receiver.oplog_vv()).unwrap();
+    assert_eq!(pieces.len(), 1, "a paste concurrent with what is held");
+    assert_same(&imported(&receiver, &pieces), &merged);
+    // Against the clock the writer did see, the same paste is cut.
+    assert!(causal_pieces(&writer, &base.oplog_vv()).unwrap().len() > 1);
+}
+
+/// Two writers' long runs in one paragraph, made without seeing each other:
+/// not one chain, so one piece.
+#[test]
+fn concurrent_long_runs_from_two_writers_are_not_cut() {
+    let base = LoroDoc::new();
+    base.set_peer_id(1).unwrap();
+    paragraph(&base, "first words");
+    base.commit();
+    let merged = base.fork();
+    for peer in [2, 3] {
+        let writer = base.fork();
+        writer.set_peer_id(peer).unwrap();
+        for _ in 0..3 {
+            let text = text_of(&writer);
+            text.insert(text.len_unicode() / 2, &"y".repeat(15_000))
+                .unwrap();
+            writer.commit();
+        }
+        merged
+            .import(&writer.export(loro::ExportMode::all_updates()).unwrap())
+            .unwrap();
+    }
+    let pieces = causal_pieces(&merged, &base.oplog_vv()).unwrap();
+    assert_eq!(pieces.len(), 1);
+    assert_same(&imported(&base, &pieces), &merged);
+}
+
+/// A chain across writers (the second pasted after receiving the first's
+/// paste) is one causal line from `known`, so it is cut, in order.
+#[test]
+fn a_chain_across_two_writers_is_cut_in_order() {
+    let base = LoroDoc::new();
+    base.set_peer_id(1).unwrap();
+    paragraph(&base, "first words");
+    base.commit();
+    let first = base.fork();
+    first.set_peer_id(2).unwrap();
+    text_of(&first)
+        .insert(0, &"a".repeat(2 * IMPORT_PIECE_OPS as usize))
+        .unwrap();
+    first.commit();
+    let second = first.fork();
+    second.set_peer_id(3).unwrap();
+    let text = text_of(&second);
+    text.insert(
+        text.len_unicode(),
+        &"b".repeat(2 * IMPORT_PIECE_OPS as usize),
+    )
+    .unwrap();
+    second.commit();
+    let pieces = causal_pieces(&second, &base.oplog_vv()).unwrap();
+    assert!(pieces.len() >= 4, "{} pieces", pieces.len());
+    assert_same(&imported(&base, &pieces), &second);
+}

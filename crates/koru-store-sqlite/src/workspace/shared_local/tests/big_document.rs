@@ -87,8 +87,14 @@ fn through_the_store(title: &str, paragraphs: usize, chars: usize, send: Send) {
     let mut writer = WorkspaceDoc::from_snapshot(&before).unwrap();
     writer.doc().set_peer_id(202).unwrap();
     let held = writer.doc().oplog_vv();
-    let each = chars / paragraphs;
-    for index in 0..paragraphs {
+    // `paragraphs == 0` is review's shape: one paragraph, appended to in 50
+    // commits of `chars / 50` characters (a long paste made as many edits,
+    // each under the piece size).
+    let (count, each) = match paragraphs {
+        0 => (1, chars / 50),
+        n => (n, chars / n),
+    };
+    for index in 0..count {
         let mut words = format!("pasted {index} ");
         words.push_str(&"x".repeat(each.saturating_sub(words.len())));
         writer
@@ -97,6 +103,19 @@ fn through_the_store(title: &str, paragraphs: usize, chars: usize, send: Send) {
                 koru_core::node::Node::paragraph(&words).unwrap(),
             )
             .unwrap();
+    }
+    if paragraphs == 0 {
+        let tree = writer.doc().get_tree("nodes");
+        let node = *tree.nodes().last().unwrap();
+        let text = tree
+            .get_meta(node)
+            .unwrap()
+            .ensure_mergeable_text("text")
+            .unwrap();
+        for _ in 1..50 {
+            text.insert(text.len_unicode(), &"z".repeat(each)).unwrap();
+            writer.doc().commit();
+        }
     }
     let source = writer.doc().oplog_vv();
     let ops: i64 = source
@@ -396,6 +415,12 @@ fn big_document_through_the_store() {
         "C. single edit, 1,000 paragraphs, 1.0 M characters",
         1_000,
         1_000_000,
+        Send::Edit,
+    );
+    through_the_store(
+        "E. single edit, one paragraph appended in 50 commits of 19,999",
+        0,
+        50 * 19_999,
         Send::Edit,
     );
 }
