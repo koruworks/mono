@@ -7,6 +7,12 @@ use koru_store_core::service::LocalReadPublication;
 pub(crate) struct Subscription {
     pub(crate) room: Room,
     pub(crate) permit: Option<LocalReadPublication>,
+    /// The protocol the room speaks, for the rejoin hint a stale read sends:
+    /// a document room's (Loro) or a presence room's (ephemeral store).
+    pub(crate) crdt: loro_protocol::protocol::CrdtType,
+    /// A presence room's read taken again in place, after the governance
+    /// moved and the same member still reads (see `write_frame`).
+    renewed: Mutex<Option<LocalReadPublication>>,
     current: Mutex<bool>,
 }
 
@@ -18,13 +24,40 @@ impl Subscription {
             .is_some_and(LocalReadPublication::is_own_copy)
     }
 
+    /// The read every frame is published under: the original one, or the
+    /// one it was renewed to.
+    pub(crate) fn current_permit(&self) -> Option<LocalReadPublication> {
+        self.renewed
+            .lock()
+            .ok()
+            .and_then(|renewed| renewed.clone())
+            .or_else(|| self.permit.clone())
+    }
+
+    pub(crate) fn renew(&self, permit: LocalReadPublication) {
+        if let Ok(mut renewed) = self.renewed.lock() {
+            *renewed = Some(permit);
+        }
+    }
+
     pub(crate) fn is_current(&self) -> bool {
         self.current.lock().map(|current| *current).unwrap_or(false)
     }
     pub(super) fn new(room: Room, permit: Option<LocalReadPublication>) -> Arc<Self> {
+        Self::speaking(room, permit, loro_protocol::protocol::CrdtType::Loro)
+    }
+
+    /// A subscription to a room of another protocol (presence's).
+    pub(crate) fn speaking(
+        room: Room,
+        permit: Option<LocalReadPublication>,
+        crdt: loro_protocol::protocol::CrdtType,
+    ) -> Arc<Self> {
         Arc::new(Self {
             room,
             permit,
+            crdt,
+            renewed: Mutex::new(None),
             current: Mutex::new(true),
         })
     }
@@ -67,7 +100,7 @@ impl QueuedFrame {
         }
     }
 
-    pub(super) fn subscribed(bytes: Frame, subscription: &Arc<Subscription>) -> Self {
+    pub(crate) fn subscribed(bytes: Frame, subscription: &Arc<Subscription>) -> Self {
         Self {
             bytes,
             subscription: Some(subscription.clone()),

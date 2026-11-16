@@ -33,7 +33,7 @@ pub(crate) async fn write_frame<S: Sink<Message> + Unpin>(
                     .start_send(Message::Binary(std::mem::take(&mut frame.bytes).into()))
                     .map_err(|_| koru_store_core::Error::bare(koru_store_core::Code::Internal))
             };
-            match &subscription.permit {
+            match &subscription.current_permit() {
                 Some(permit) => match state.store.lock() {
                     Ok(mut store) => subscription
                         .with_current(|| store.publish_local_read_frame(permit, &mut publish)),
@@ -59,10 +59,39 @@ pub(crate) async fn write_frame<S: Sink<Message> + Unpin>(
             return Ok(());
         }
         if attempt == 0 {
-            let Some(permit) = subscription.permit.clone() else {
+            let Some(permit) = subscription.current_permit() else {
                 break;
             };
             let state = state.clone();
+            // A presence room takes its read again in place: the governance
+            // moved (a name, a role elsewhere), and while the same member
+            // still reads the document the window keeps its room. A member
+            // who no longer reads is refused here, and the room ends below.
+            if subscription.crdt == CrdtType::LoroEphemeralStore {
+                let Room::Document(document) = subscription.room.clone() else {
+                    break;
+                };
+                let renewed = tokio::task::spawn_blocking(move || {
+                    let fresh = state
+                        .store
+                        .lock()
+                        .map_err(|_| koru_store_core::Error::bare(koru_store_core::Code::Internal))?
+                        .local_client()
+                        .prepare_local_read_publication(permit.workspace(), document)?;
+                    if !fresh.same_reader(&permit) {
+                        return Err(koru_store_core::Error::bare(
+                            koru_store_core::Code::Forbidden,
+                        ));
+                    }
+                    Ok(fresh)
+                })
+                .await;
+                match renewed {
+                    Ok(Ok(fresh)) => subscription.renew(fresh),
+                    _ => break,
+                }
+                continue;
+            }
             let refreshed = tokio::task::spawn_blocking(move || {
                 state
                     .store
@@ -82,7 +111,7 @@ pub(crate) async fn write_frame<S: Sink<Message> + Unpin>(
         sink.flush().await.map_err(|_| ())?;
     } else if subscription.retire() {
         let hint = ProtocolMessage::RoomError {
-            crdt: CrdtType::Loro,
+            crdt: subscription.crdt,
             room_id: subscription.room.to_id(),
             code: RoomErrorCode::RejoinSuggested,
             message: "room read authority changed; join again".into(),

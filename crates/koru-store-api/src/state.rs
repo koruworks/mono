@@ -275,6 +275,9 @@ pub struct AppState {
     pub started_at: i64,
     /// Who is subscribed to what.
     pub rooms: Arc<crate::rooms::Rooms>,
+    /// Presence: who has a shared document open and where their caret is,
+    /// in memory only ([`crate::presence`]).
+    pub presence: Arc<crate::presence::Hub>,
     pub cloud_changes: crate::cloud_changes::Changes,
     /// Ask the daemon to stop. Held here so the route that triggers it goes
     /// through the same authentication as everything else.
@@ -437,6 +440,7 @@ impl AppState {
             channel,
             started_at,
             rooms: crate::rooms::Rooms::new(),
+            presence: crate::presence::Hub::new(),
             cloud_changes,
             shutdown: Arc::new(tokio::sync::Notify::new()),
             projection: Arc::new(std::sync::Mutex::new(serde_json::Value::Null)),
@@ -808,6 +812,11 @@ impl AppState {
         workspace: koru_store_core::ids::WorkspaceId,
     ) -> usize {
         use loro_protocol::protocol::{CrdtType, ProtocolMessage, RoomErrorCode};
+        // Presence rooms are not retired here: each frame to a presence
+        // window takes its read again in place when the governance moved,
+        // and ends only the room of a member who no longer reads
+        // (`routes::sync::publication`). Retiring them would end every
+        // caret of the workspace on every membership change.
         self.rooms.retire_workspace(workspace, |room| {
             loro_protocol::encoding::encode(&ProtocolMessage::RoomError {
                 crdt: CrdtType::Loro,

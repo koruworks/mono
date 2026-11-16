@@ -45,9 +45,9 @@ pub enum Event {
         code: JoinErrorCode,
         app_code: Option<String>,
     },
-    /// This unscoped control retires the entire presence connection. The
-    /// consumer clears its room models and replaces the connection, without
-    /// treating this as a content-membership denial.
+    /// Not produced by this client any more (a room's error now ends that
+    /// room alone, reported as [`Event::JoinRefused`]); kept so consumers
+    /// that match it still build.
     RoomProblem {
         document: DocumentId,
         code: RoomErrorCode,
@@ -101,6 +101,9 @@ impl PublicationSource {
 struct Room {
     workspace: WorkspaceId,
     document: DocumentId,
+    /// The first Join of this room on this connection: no older
+    /// subscription of it exists, so a room error is this one's.
+    first: bool,
     pending: bool,
     cancelled: bool,
     joined: bool,
@@ -114,6 +117,8 @@ struct State {
     connection: PresenceId,
     window: PresenceId,
     rooms: HashMap<String, Room>,
+    /// Every room this connection has ever asked to join.
+    asked: std::collections::HashSet<String>,
     exhausted: bool,
     retired: bool,
 }
@@ -135,6 +140,7 @@ impl State {
             connection: PresenceId::new_v4(),
             window,
             rooms: HashMap::new(),
+            asked: std::collections::HashSet::new(),
             exhausted: false,
             retired: false,
         })
@@ -156,11 +162,13 @@ impl State {
                 "presence room capacity reached",
             ));
         }
+        let first = self.asked.insert(room.clone());
         self.rooms.insert(
             room.clone(),
             Room {
                 workspace,
                 document,
+                first,
                 pending: true,
                 cancelled: false,
                 joined: false,
@@ -293,19 +301,38 @@ impl State {
             ProtocolMessage::RoomError {
                 crdt: CrdtType::LoroEphemeralStore,
                 room_id,
-                code,
                 ..
             } => {
+                // One room's end ends that room only: the Store says so when
+                // the window no longer reads the document. No subscription ID
+                // exists on RoomError, so while a room's Join is unanswered
+                // the error may be an older subscription's (queued before
+                // the Leave that preceded this Join) and is not taken as this
+                // one's. Once joined, frames arrive in the order the Store
+                // queued them, so the error is the current subscription's.
+                // It is reported as a refused join: the window joins again
+                // after its refusal back-off, and nothing else is touched.
+                // A room's first Join, unanswered, has no older subscription:
+                // the Store answering it with a room error (the reply itself
+                // failed its read check, and nothing follows it) is that
+                // Join's refusal, also when the window has left it since.
+                let Some(room) = self.rooms.get(&room_id) else {
+                    return Ok(None);
+                };
+                let first_unanswered = room.pending && room.first;
+                if !(first_unanswered || room.joined) {
+                    return Ok(None);
+                }
                 let Some(room) = self.rooms.remove(&room_id) else {
                     return Ok(None);
                 };
-                // No subscription ID exists on RoomError. Old control after
-                // Leave/rejoin retires this whole independent connection;
-                // it is never interpreted as authority over the new source.
-                self.retire_connection();
-                Ok(Some(Event::RoomProblem {
+                if room.cancelled {
+                    return Ok(None);
+                }
+                Ok(Some(Event::JoinRefused {
                     document: room.document,
-                    code,
+                    code: JoinErrorCode::Unknown,
+                    app_code: None,
                 }))
             }
             _ => Err(invalid()),

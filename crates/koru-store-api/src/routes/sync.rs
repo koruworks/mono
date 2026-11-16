@@ -180,6 +180,19 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
             break;
         };
 
+        // A presence room (the ephemeral store protocol) is relayed by the
+        // presence hub and never reaches a document's content path: nothing
+        // of it is stored, acknowledged or judged.
+        if message_identity(&decoded).0 == crate::presence::CRDT {
+            seen.note(frame_kind(&decoded));
+            if crate::presence::handle(&state, &caller, who, &outgoing, decoded).is_err() {
+                ended = "presence frame refused";
+                tracing::warn!(connection = who.0, "sync client sent a bad presence frame");
+                break;
+            }
+            continue;
+        }
+
         let decoded = match accept_fragment(decoded, &mut fragments) {
             Ok(Some(message)) => message,
             Ok(None) => {
@@ -291,6 +304,7 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
 
     // However this ended.
     state.rooms.leave_all(who);
+    state.presence.close(who);
     drop(outgoing);
     let _ = writer.await;
     tracing::debug!(

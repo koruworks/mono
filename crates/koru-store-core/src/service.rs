@@ -82,7 +82,9 @@ pub use workspace_admission::InvitationPreviewAvailability;
 mod collaborator_content;
 mod collaborator_manifest;
 mod collaborator_session;
-pub use collaborator_session::{CollaboratorIdentity, CollaboratorMember, CollaboratorRead};
+pub use collaborator_session::{
+    CollaboratorIdentity, CollaboratorMember, CollaboratorRead, PresenceIdentity,
+};
 mod creation;
 mod local_pending;
 mod members;

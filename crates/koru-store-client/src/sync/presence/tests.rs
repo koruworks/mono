@@ -145,7 +145,7 @@ fn queued_candidate_keeps_original_subscription_and_connection_incarnation() {
 }
 
 #[test]
-fn active_join_cannot_be_overwritten_and_late_unscoped_room_error_retires_connection_state() {
+fn active_join_cannot_be_overwritten_and_a_late_room_error_does_not_end_a_pending_join() {
     for reply_before_error in [false, true] {
         let mut state = active();
         assert!(state.join(workspace(), document()).is_err());
@@ -171,18 +171,29 @@ fn active_join_cannot_be_overwritten_and_late_unscoped_room_error_retires_connec
             code: RoomErrorCode::RejoinSuggested,
             message: String::new(),
         };
-        assert!(matches!(
-            state.receive(old_control).unwrap(),
-            Some(Event::RoomProblem { .. })
-        ));
-        assert!(state.rooms.is_empty());
-        assert!(state.join(workspace(), document()).is_err());
-        assert!(
-            state
-                .publication(document(), selection(0), || true)
-                .is_err()
-        );
-        assert!(state.receive(joined(id(3), 12)).is_err());
+        let other = state.rooms.len();
+        if reply_before_error {
+            // Joined: the error is this subscription's, and ends this room
+            // alone, as a refused join; the other room and the connection go
+            // on, and the room can be joined again.
+            assert!(matches!(
+                state.receive(old_control).unwrap(),
+                Some(Event::JoinRefused { .. })
+            ));
+            assert_eq!(state.rooms.len(), other - 1);
+            assert!(
+                state
+                    .publication(document(), selection(0), || true)
+                    .is_err()
+            );
+            state.join(workspace(), document()).unwrap();
+        } else {
+            // Unanswered: possibly an older subscription's; the Join stands.
+            assert!(state.receive(old_control).unwrap().is_none());
+            assert_eq!(state.rooms.len(), other);
+            assert!(state.receive(joined(id(3), 12)).unwrap().is_some());
+        }
+        assert!(!state.retired);
     }
 }
 
@@ -341,7 +352,8 @@ fn room_error_leave_retirement_and_counter_exhaustion_stop_publication() {
             message: String::new(),
         })
         .unwrap();
-    assert!(matches!(event, Some(Event::RoomProblem { .. })));
+    assert!(matches!(event, Some(Event::JoinRefused { .. })));
+    assert!(!state.retired);
     assert!(
         state
             .publication(document(), selection(0), || true)
@@ -539,4 +551,30 @@ fn presence_upgrade_deadline_and_cancel_bound_stalled_or_slow_peer() {
         drop(abort);
         server.join().unwrap();
     }
+}
+
+/// REVIEW (adversarial, round 2): the Store's answer to a Join is itself a
+/// presence frame written under the room's read check (`join_local` queues
+/// the `JoinResponseOk` as a subscribed frame). When that check refuses (the
+/// member was removed between the Join's turn and the write, or the
+/// governance moved twice so the renewal went stale), the Store sends a
+/// `RoomError` in place of the reply and nothing else for the room. This is
+/// the first and only subscription of the room on this connection, so the
+/// error can be no older subscription's; yet it is ignored, the Join stays
+/// pending, and the worker waits out `JOIN_TIMEOUT` (15 s) and then ends the
+/// whole presence connection, every other room with it.
+#[test]
+fn review_a_first_join_answered_only_by_a_room_error_is_reported() {
+    let mut state = State::new(id(3)).unwrap();
+    state.join(workspace(), document()).unwrap();
+    let refused = ProtocolMessage::RoomError {
+        crdt: CrdtType::LoroEphemeralStore,
+        room_id: room_name(document()),
+        code: RoomErrorCode::RejoinSuggested,
+        message: String::new(),
+    };
+    assert!(
+        state.receive(refused).unwrap().is_some(),
+        "the only answer to a first Join was swallowed; the room stays pending"
+    );
 }

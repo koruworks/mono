@@ -24,6 +24,16 @@ impl LocalReadPublication {
     pub fn is_own_copy(&self) -> bool {
         self.0.own_copy
     }
+
+    /// Whether `other` is a read of the same document by the same placed
+    /// member (or the same own-copy read): what a presence room keeps when
+    /// its read is taken again after the governance moved.
+    pub fn same_reader(&self, other: &Self) -> bool {
+        self.0.actor == other.0.actor
+            && self.0.own_copy == other.0.own_copy
+            && self.0.repository.workspace == other.0.repository.workspace
+            && self.0.repository.document == other.0.repository.document
+    }
 }
 
 pub(super) struct ReadBasis {
