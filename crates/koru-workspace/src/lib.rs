@@ -2222,6 +2222,7 @@ impl Workspace {
     /// them is destroying the wrong thing.
     pub fn empty_trashed_documents(&mut self) -> Result<usize, koru_store_core::errors::Error> {
         self.require_writable()?;
+        self.refuse_purge_if_shared()?;
         let doomed: Vec<_> = self.trashed_entries().into_iter().map(|e| e.id).collect();
         let mut removed = 0;
         for id in doomed {
@@ -2248,6 +2249,7 @@ impl Workspace {
         id: koru_core::DocumentId,
     ) -> Result<bool, koru_store_core::errors::Error> {
         self.require_writable()?;
+        self.refuse_purge_if_shared()?;
         let store_id = explore::store_document(id);
         if self
             .manifest
@@ -2261,6 +2263,18 @@ impl Workspace {
             return Ok(false);
         };
         self.remove_durable_page_tree(proof)
+    }
+
+    /// **Nothing is deleted for good in a shared workspace** (Q55): Empty
+    /// trash and Delete forever are refused there, before the replica
+    /// changes, with the Store's own typed refusal (`purge`), which the Store
+    /// also answers to a purge that reaches it some other way. Trashing and
+    /// restoring work. A private workspace is unchanged.
+    fn refuse_purge_if_shared(&self) -> Result<(), koru_store_core::errors::Error> {
+        if self.shared().is_some() {
+            return Err(koru_store_core::shared_local::Refused::Purge.error());
+        }
+        Ok(())
     }
 
     /// Change the manifest and get the change on its way at once.
