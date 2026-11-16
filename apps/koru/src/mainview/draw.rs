@@ -191,6 +191,11 @@ impl MainView {
             })
             .collect();
         self.refresh_presence(workspace);
+        // Before the tabs draw, so a followed scroll lands in this frame.
+        self.drive_follow(workspace);
+        if self.followers_chip_refresh() {
+            koru_workspace_host::collaboration_prefs::set_notice_explained(true);
+        }
         let mut presence_fed = Vec::new();
         if self.profile_wait_visible() {
             self.draw_profile_wait(scene, root);
@@ -608,6 +613,8 @@ impl MainView {
         // Above the update banner, below the modals: a toast is transient and a
         // dialog is not, so a dialog must never end up behind one.
         self.draw_toast(scene, root, now);
+        // The follow status and followers chips (W16), toasts that hold.
+        self.draw_follow(scene, root);
         self.draw_confirm(scene, root);
         self.draw_workspace_confirmation(scene, root);
         self.draw_import_dialog(scene, root);

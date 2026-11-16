@@ -327,3 +327,15 @@ fn duplicate_file_message_and_action_fit_on_one_line() {
         "action is before close"
     );
 }
+
+/// A persistent toast (a status such as *Following Ana*) stays at full
+/// opacity past any hold and never asks for a frame to do it.
+#[test]
+fn a_persistent_toast_holds_without_animating() {
+    let t0 = Instant::now();
+    let t = toast(t0).persistent();
+    for later in [t0, t0 + HOLD, t0 + HOLD + FADE * 4, t0 + HOLD * 100] {
+        assert_eq!(t.alpha(later), Some(1.0));
+        assert!(!t.animating(later));
+    }
+}

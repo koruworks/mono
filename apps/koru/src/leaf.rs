@@ -67,6 +67,23 @@ impl Leaf {
             Self::Document(document) => document.set_presence_context(context, shared_readable),
         }
     }
+    /// The member whose avatar is under `(x, y)` in this leaf's strip, with
+    /// the presence room it was drawn for.
+    pub fn presence_avatar_at(
+        &self,
+        x: f32,
+        y: f32,
+    ) -> Option<(koru_workspace::presence::PresenceScope, u128)> {
+        match self {
+            Self::Document(document) => document.presence_avatar_at(x, y),
+        }
+    }
+    /// The presence room this leaf's document is shown in, if any.
+    pub fn presence_scope(&self) -> Option<koru_workspace::presence::PresenceScope> {
+        match self {
+            Self::Document(document) => document.presence_scope(),
+        }
+    }
     /// Whether this leaf currently holds a received presence context.
     #[cfg(test)]
     pub fn has_presence_context(&self) -> bool {

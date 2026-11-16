@@ -35,6 +35,9 @@ pub mod cli;
 mod clipboard_html;
 mod clipboard_markdown;
 mod clipboard_rtf;
+/// Share-my-pointer and the first-follow notice (W16), as process globals
+/// over `Settings`.
+pub mod collaboration_prefs;
 pub mod diagram;
 pub mod dialogs;
 pub mod environment;

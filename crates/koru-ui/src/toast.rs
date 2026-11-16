@@ -98,6 +98,10 @@ pub struct Toast {
     /// [`cursor_icon`](Self::cursor) is read from `&self` and cannot re-measure
     /// the chip, so the container trusts this flag from the last move.
     over_chip: bool,
+    /// Holds until its owner replaces or dismisses it: a status that stays
+    /// true while it shows (*Following Ana — Stop*), not a report of a
+    /// moment. It never fades and never asks for a frame.
+    persistent: bool,
 }
 
 impl Toast {
@@ -112,7 +116,14 @@ impl Toast {
             shown: now,
             hover: None,
             over_chip: false,
+            persistent: false,
         }
+    }
+
+    /// Keep it up until the owner takes it down; see the field.
+    pub fn persistent(mut self) -> Self {
+        self.persistent = true;
+        self
     }
 
     /// Offer a second action after the first: *Added to Next — View task ·
@@ -482,7 +493,7 @@ impl Toast {
     /// **Full opacity and no expiry while the pointer is on the chip** — see
     /// [`mouse_move`](Self::mouse_move).
     pub fn alpha(&self, now: Instant) -> Option<f32> {
-        if self.progress.is_some() {
+        if self.progress.is_some() || self.persistent {
             return Some(1.0);
         }
         if self.over_chip {
@@ -504,7 +515,8 @@ impl Toast {
         if let Some(progress) = &self.progress {
             return progress.animating();
         }
-        !self.over_chip
+        !self.persistent
+            && !self.over_chip
             && now.saturating_duration_since(self.shown) >= HOLD
             && self.alpha(now).is_some()
     }
