@@ -1526,28 +1526,6 @@ impl WorkspaceDoc {
         })
     }
 
-    /// [`import_frames`] taking the frames together: Loro imports their
-    /// history first and brings the state up once (`import_batch`), as one
-    /// import of the same operations would, reindexing once.
-    ///
-    /// For a replica holding operations of its own that the frames did not
-    /// see: there, importing causal pieces of one long paste one by one
-    /// takes Loro's slow concurrent path once per piece (286 s for a
-    /// 1,500,000-character paste in 75 pieces, against 10.7 s together and
-    /// 11.3 s as one update). It cannot say which frame was bad, which is
-    /// why [`import_frames`] stays one at a time otherwise.
-    ///
-    /// [`import_frames`]: Self::import_frames
-    pub fn import_frames_together(&mut self, frames: &[Vec<u8>]) -> Result<()> {
-        if frames.is_empty() {
-            return Ok(());
-        }
-        self.importing(|this| {
-            this.doc.import_batch(frames)?;
-            this.reindex()
-        })
-    }
-
     /// Whether this document already contains everything in `frame`, judged
     /// from the frame's **header** rather than by applying it.
     ///
