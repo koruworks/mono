@@ -812,19 +812,20 @@ impl AppState {
         workspace: koru_store_core::ids::WorkspaceId,
     ) -> usize {
         use loro_protocol::protocol::{CrdtType, ProtocolMessage, RoomErrorCode};
-        // Presence rooms of the workspace too: a removed person's window
-        // stops seeing, and stops being seen, until it is admitted again.
-        let presence = self.presence.retire_workspace(workspace);
-        presence
-            + self.rooms.retire_workspace(workspace, |room| {
-                loro_protocol::encoding::encode(&ProtocolMessage::RoomError {
-                    crdt: CrdtType::Loro,
-                    room_id: room.to_id(),
-                    code: RoomErrorCode::RejoinSuggested,
-                    message: "workspace membership changed; join again".into(),
-                })
-                .ok()
+        // Presence rooms are not retired here: each frame to a presence
+        // window takes its read again in place when the governance moved,
+        // and ends only the room of a member who no longer reads
+        // (`routes::sync::publication`). Retiring them would end every
+        // caret of the workspace on every membership change.
+        self.rooms.retire_workspace(workspace, |room| {
+            loro_protocol::encoding::encode(&ProtocolMessage::RoomError {
+                crdt: CrdtType::Loro,
+                room_id: room.to_id(),
+                code: RoomErrorCode::RejoinSuggested,
+                message: "workspace membership changed; join again".into(),
             })
+            .ok()
+        })
     }
 
     /// Subscribe to the process-local generation used by the API watch route.

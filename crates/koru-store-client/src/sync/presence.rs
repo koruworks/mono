@@ -45,9 +45,9 @@ pub enum Event {
         code: JoinErrorCode,
         app_code: Option<String>,
     },
-    /// This unscoped control retires the entire presence connection. The
-    /// consumer clears its room models and replaces the connection, without
-    /// treating this as a content-membership denial.
+    /// Not produced by this client any more (a room's error now ends that
+    /// room alone, reported as [`Event::JoinRefused`]); kept so consumers
+    /// that match it still build.
     RoomProblem {
         document: DocumentId,
         code: RoomErrorCode,
@@ -293,19 +293,27 @@ impl State {
             ProtocolMessage::RoomError {
                 crdt: CrdtType::LoroEphemeralStore,
                 room_id,
-                code,
                 ..
             } => {
+                // One room's end ends that room only: the Store says so when
+                // the window no longer reads the document. No subscription ID
+                // exists on RoomError, so while a room's Join is unanswered
+                // the error may be an older subscription's (queued before
+                // the Leave that preceded this Join) and is not taken as this
+                // one's. Once joined, frames arrive in the order the Store
+                // queued them, so the error is the current subscription's.
+                // It is reported as a refused join: the window joins again
+                // after its refusal back-off, and nothing else is touched.
+                if !self.rooms.get(&room_id).is_some_and(|room| room.joined) {
+                    return Ok(None);
+                }
                 let Some(room) = self.rooms.remove(&room_id) else {
                     return Ok(None);
                 };
-                // No subscription ID exists on RoomError. Old control after
-                // Leave/rejoin retires this whole independent connection;
-                // it is never interpreted as authority over the new source.
-                self.retire_connection();
-                Ok(Some(Event::RoomProblem {
+                Ok(Some(Event::JoinRefused {
                     document: room.document,
-                    code,
+                    code: JoinErrorCode::Unknown,
+                    app_code: None,
                 }))
             }
             _ => Err(invalid()),

@@ -320,7 +320,7 @@ fn a_late_window_catches_up_in_an_order_the_app_accepts() {
 }
 
 #[test]
-fn a_closed_window_retires_and_a_workspace_change_asks_windows_to_join_again() {
+fn a_closed_window_retires() {
     let hub = Hub::default();
     let a = open(&hub, 1, 11, 1);
     let mut b = open(&hub, 2, 12, 2);
@@ -330,17 +330,7 @@ fn a_closed_window_retires_and_a_workspace_change_asks_windows_to_join_again() {
         &observed(&mut b)[..],
         [ServerObservation::Retired { .. }]
     ));
-    assert_eq!(hub.retire_workspace(workspace()), 1);
-    let hint = b.frames.try_recv().unwrap();
-    assert!(matches!(
-        loro_protocol::encoding::decode(&hint),
-        Ok(ProtocolMessage::RoomError {
-            crdt: CrdtType::LoroEphemeralStore,
-            code: RoomErrorCode::RejoinSuggested,
-            ..
-        })
-    ));
-    assert_eq!(hub.sources(document()), 0);
+    assert_eq!(hub.sources(document()), 1);
     drop(b.sender);
 }
 

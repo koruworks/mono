@@ -145,7 +145,7 @@ fn queued_candidate_keeps_original_subscription_and_connection_incarnation() {
 }
 
 #[test]
-fn active_join_cannot_be_overwritten_and_late_unscoped_room_error_retires_connection_state() {
+fn active_join_cannot_be_overwritten_and_a_late_room_error_does_not_end_a_pending_join() {
     for reply_before_error in [false, true] {
         let mut state = active();
         assert!(state.join(workspace(), document()).is_err());
@@ -171,18 +171,29 @@ fn active_join_cannot_be_overwritten_and_late_unscoped_room_error_retires_connec
             code: RoomErrorCode::RejoinSuggested,
             message: String::new(),
         };
-        assert!(matches!(
-            state.receive(old_control).unwrap(),
-            Some(Event::RoomProblem { .. })
-        ));
-        assert!(state.rooms.is_empty());
-        assert!(state.join(workspace(), document()).is_err());
-        assert!(
-            state
-                .publication(document(), selection(0), || true)
-                .is_err()
-        );
-        assert!(state.receive(joined(id(3), 12)).is_err());
+        let other = state.rooms.len();
+        if reply_before_error {
+            // Joined: the error is this subscription's, and ends this room
+            // alone, as a refused join; the other room and the connection go
+            // on, and the room can be joined again.
+            assert!(matches!(
+                state.receive(old_control).unwrap(),
+                Some(Event::JoinRefused { .. })
+            ));
+            assert_eq!(state.rooms.len(), other - 1);
+            assert!(
+                state
+                    .publication(document(), selection(0), || true)
+                    .is_err()
+            );
+            state.join(workspace(), document()).unwrap();
+        } else {
+            // Unanswered: possibly an older subscription's; the Join stands.
+            assert!(state.receive(old_control).unwrap().is_none());
+            assert_eq!(state.rooms.len(), other);
+            assert!(state.receive(joined(id(3), 12)).unwrap().is_some());
+        }
+        assert!(!state.retired);
     }
 }
 
@@ -341,7 +352,8 @@ fn room_error_leave_retirement_and_counter_exhaustion_stop_publication() {
             message: String::new(),
         })
         .unwrap();
-    assert!(matches!(event, Some(Event::RoomProblem { .. })));
+    assert!(matches!(event, Some(Event::JoinRefused { .. })));
+    assert!(!state.retired);
     assert!(
         state
             .publication(document(), selection(0), || true)

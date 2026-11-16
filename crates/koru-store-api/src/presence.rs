@@ -46,9 +46,7 @@ use koru_store_core::presence::envelope::{
 use koru_store_core::presence::{
     MAX_SESSIONS_PER_DOCUMENT, MAX_SOURCES_PER_CONNECTION, PresenceId, PresenceV1,
 };
-use loro_protocol::protocol::{
-    BatchId, CrdtType, JoinErrorCode, Permission, ProtocolMessage, RoomErrorCode,
-};
+use loro_protocol::protocol::{BatchId, CrdtType, JoinErrorCode, Permission, ProtocolMessage};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::auth::Caller;
@@ -607,39 +605,6 @@ impl Hub {
             Self::leave_locked(&mut inner, &self.events, who, document);
         }
         inner.connections.remove(&who);
-    }
-
-    /// The membership record of `workspace` moved: every window watching one
-    /// of its documents is told to join again (and is authorized afresh),
-    /// and its sources retire meanwhile. Remote sources stay; their sessions
-    /// recheck their peers themselves. Answers how many windows were told.
-    pub fn retire_workspace(&self, workspace: WorkspaceId) -> usize {
-        let Ok(mut inner) = self.inner.lock() else {
-            return 0;
-        };
-        let mut told = Vec::new();
-        for (document, room) in &inner.rooms {
-            if room.workspace != workspace {
-                continue;
-            }
-            for (who, watcher) in &room.watchers {
-                if watcher.subscription.retire()
-                    && let Ok(hint) = loro_protocol::encoding::encode(&ProtocolMessage::RoomError {
-                        crdt: CRDT,
-                        room_id: Room::Document(*document).to_id(),
-                        code: RoomErrorCode::RejoinSuggested,
-                        message: "workspace membership changed; join again".into(),
-                    })
-                {
-                    let _ = watcher.sender.send(QueuedFrame::control(hint));
-                }
-                told.push((*who, *document));
-            }
-        }
-        for (who, document) in &told {
-            Self::leave_locked(&mut inner, &self.events, *who, *document);
-        }
-        told.len()
     }
 
     /// Admit a peer window's source (the receiver derived its metadata).

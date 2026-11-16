@@ -235,18 +235,10 @@ async fn live_carets_cross_both_ways_under_the_sessions_identity_and_go_on_remov
     // The removed Viewer's caret goes from the Owner's Store (its window is
     // told Retired, or told to join again by the membership change itself).
     eventually(|| a.fixture.state.presence.remote_sources(document) == 0).await;
-    // The removed side: its window is told to join again, and may not.
-    let until = Instant::now() + Duration::from_secs(20);
-    loop {
-        match on_b
-            .next(until.saturating_duration_since(Instant::now()))
-            .await
-        {
-            Some(Err(())) => break,
-            Some(Ok(_)) => continue,
-            None => panic!("the removed member's window was not told"),
-        }
-    }
+    // The removed side: its Owner's caret goes there too, and a window may
+    // not join again. (That a removed window's room ends on its next frame
+    // is shown on a real socket in the test below.)
+    eventually(|| b.fixture.state.presence.remote_sources(document) == 0).await;
     let (sender, mut frames) = tokio::sync::mpsc::unbounded_channel();
     koru_store_api::presence::handle(
         &b.fixture.state,
@@ -354,6 +346,119 @@ async fn live_presence_goes_only_to_a_peer_that_shows_it_understands() {
     a.stop().await;
 }
 
+/// REVIEW (adversarial): a member changing their display name is a
+/// governance fact, not a membership change. The read permit a presence
+/// window joined with names the governance version, so the next presence
+/// frame written to the window (`routes::sync::publication::write_frame`)
+/// finds it stale, retires it and sends a presence `RoomError`, which the
+/// app's client takes as the end of the whole presence connection: every
+/// caret in every document of that window goes, and comes back only after
+/// the worker's reconnect back-off (1 s, doubling to 16 s, never reset).
+/// Two of the Owner's own windows on a real socket, by the app's client.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live presence gate"]
+async fn review_a_name_change_does_not_end_the_windows_presence() {
+    use koru_store_client::sync::presence::{Event, PresenceConnection};
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let router = koru_store_api::router(a.fixture.state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let (token, expires_at_millis) = a.fixture.state.mint_session(
+        "presence review",
+        vec![
+            koru_store_core::model::Scope::ReadDocuments,
+            koru_store_core::model::Scope::EditDocuments,
+        ],
+    );
+    let discovery = koru_store_client::http::Discovery {
+        port,
+        token,
+        expires_at_millis,
+    };
+    let (first_caret, _) = caret_at("first words", 3);
+    let (second_caret, second_cursor) = caret_at("second words", 5);
+    // Both windows joined; the first one's caret reaches the second.
+    let (mut one, source_one, mut two) = tokio::task::spawn_blocking(move || {
+        let open = |window: u8| {
+            let mut connection =
+                PresenceConnection::open(&discovery, PresenceId::from_bytes([window; 16])).unwrap();
+            connection
+                .set_read_timeout(Some(Duration::from_millis(50)))
+                .unwrap();
+            connection.join(workspace, document).unwrap();
+            let until = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "window {window} never joined"
+                );
+                if let Some(Event::Joined { source, .. }) = connection.next_event().unwrap() {
+                    return (connection, source);
+                }
+            }
+        };
+        let (mut one, source_one) = open(61);
+        let (mut two, _) = open(62);
+        one.publish_if_current(source_one.selection(0, first_caret), || true)
+            .unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(
+                std::time::Instant::now() < until,
+                "the first caret never arrived"
+            );
+            let _ = one.next_event().unwrap();
+            if let Some(Event::Observation {
+                observation: observation @ ServerObservation::Update { .. },
+                ..
+            }) = two.next_event().unwrap()
+                && cursor_of(&observation).is_some()
+            {
+                break;
+            }
+        }
+        (one, source_one, two)
+    })
+    .await
+    .unwrap();
+
+    // The Owner changes their display name.
+    rename(&a, workspace, "Owner, renamed").await;
+
+    let outcome = tokio::task::spawn_blocking(move || {
+        one.publish_if_current(source_one.selection(0, second_caret), || true)
+            .map_err(|error| format!("the first window could not publish: {error:?}"))?;
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < until {
+            match two.next_event() {
+                Ok(Some(Event::Observation { observation, .. }))
+                    if cursor_of(&observation) == Some(second_cursor.as_slice()) =>
+                {
+                    return Ok(());
+                }
+                Ok(Some(Event::RoomProblem { code, .. })) => {
+                    return Err(format!(
+                        "after a name change the second window's whole presence connection was ended ({code:?})"
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) => return Err(format!("the second window's connection failed: {error:?}")),
+            }
+        }
+        Err("the second caret never arrived".into())
+    })
+    .await
+    .unwrap();
+    server.abort();
+    b.stop().await;
+    a.stop().await;
+    outcome.unwrap();
+}
+
 /// The app's own presence client (`koru-store-client`, the one the window's
 /// worker runs, with its strict decoder) on a real socket to the Editor's
 /// Store: it joins, is allocated a source under the Editor's own identity,
@@ -443,13 +548,62 @@ async fn live_the_apps_own_presence_client_trades_carets_with_the_other_member()
     );
     assert_eq!(own.endpoint, b.endpoint());
     assert_eq!(seen_owner.as_deref(), Some(owner_cursor.as_slice()));
-    tokio::task::spawn_blocking(move || connection.close(Duration::from_secs(1)))
-        .await
-        .unwrap();
-    on_a.wait_for("the Editor's window closing", |seen| {
-        matches!(seen, ServerObservation::Retired { .. })
+    // The Editor is removed. Once its Store knows, the next frame it writes
+    // to that window (a caret from the Editor's other window here) ends the
+    // window's room, as a refused join, with nothing of it delivered; joining
+    // again is refused.
+    let mut other_window = Window::open(&b, document, 9);
+    remove(&a, b.profile()).await;
+    let b_state = b.fixture.state.clone();
+    eventually(move || {
+        b_state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .prepare_local_read_publication(workspace, document)
+            .is_err()
     })
     .await;
+    let (late_caret, _) = caret_at("after the removal", 2);
+    other_window.publish(late_caret);
+    let ended = tokio::task::spawn_blocking(move || {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < until {
+            match connection.next_event() {
+                Ok(Some(Event::JoinRefused { .. })) => {
+                    connection.join(workspace, document).unwrap();
+                    let until = std::time::Instant::now() + Duration::from_secs(20);
+                    while std::time::Instant::now() < until {
+                        match connection.next_event() {
+                            Ok(Some(Event::JoinRefused { .. })) => return Ok(()),
+                            Ok(None) => {}
+                            other => return Err(format!("joined again: {other:?}")),
+                        }
+                    }
+                    return Err("no answer to joining again".into());
+                }
+                // Written before the removal was known here: the other
+                // window's admission, the Owner's caret going.
+                Ok(Some(Event::Observation {
+                    observation:
+                        ServerObservation::Admitted { .. } | ServerObservation::Retired { .. },
+                    ..
+                })) => {}
+                Ok(Some(Event::Observation { observation, .. })) => {
+                    return Err(format!("a removed window received {observation:?}"));
+                }
+                Ok(None) => {}
+                other => return Err(format!("{other:?}")),
+            }
+        }
+        Err("the removed window's room never ended".into())
+    })
+    .await
+    .unwrap();
+    ended.unwrap();
+    eventually(|| a.fixture.state.presence.remote_sources(document) == 0).await;
+    drop(other_window);
     server.abort();
     drop(on_a);
     b.stop().await;
