@@ -9599,6 +9599,14 @@ impl MainView {
                 koru_workspace_host::spelling::set_enabled(on);
                 self.push_spelling_preferences();
             }
+            // At once, in every window's next tick; the surface has already
+            // sent the write to the authority.
+            Request::SetSharePointer(on) => {
+                koru_workspace_host::collaboration_prefs::set_pointer_shared(on);
+                if let Some(owner) = self.presence.as_mut() {
+                    owner.set_pointer_shared(on);
+                }
+            }
             Request::SetSpellcheckLanguage(language) => {
                 koru_workspace_host::spelling::set_preferred(
                     koru_workspace_host::spelling::parse_language(language.token()),

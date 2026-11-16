@@ -107,6 +107,7 @@ pub(crate) const OWNED_PREFERENCE_KEYS: &[&str] = &[
     "canvas_bg",
     "emoji_skin_tone",
     "favorite_models",
+    "share_pointer",
 ];
 
 /// What a read of `preferences.conf` recovered, plus what it must carry back.
@@ -196,6 +197,7 @@ pub fn apply_preferences(text: &str, into: &mut GlobalSettings) -> PreferencesFi
             "canvas_bg" => into.default_canvas_background = CanvasBackground::parse(value),
             "emoji_skin_tone" => into.emoji_skin_tone = value.to_owned(),
             "favorite_models" => into.favorite_models = parse_favorites(value),
+            "share_pointer" => into.share_pointer = value != "0" && value != "false",
             // Somebody else's. `emoji_recents`, `last_export_dir`, `opened.*`,
             // `docpref.*`, `hide_completed`, `show_archived` all land here and
             // survive every write this crate makes.
@@ -300,6 +302,10 @@ pub fn render_preferences(settings: &GlobalSettings, file: &PreferencesFile) -> 
             &render_favorites(&settings.favorite_models),
         );
     }
+    line(
+        "share_pointer",
+        if settings.share_pointer { "1" } else { "0" },
+    );
 
     for (key, value) in &file.carried {
         line(key, value);
@@ -349,6 +355,7 @@ pub(crate) const OWNED_DESKTOP_KEYS: &[&str] = &[
     "global_dictation_shortcut",
     "start_on_login",
     "reminder_start_on_login_explained",
+    "follow_notice_explained",
     "automatic_checks",
     "delegate_temporary_root",
     "recording",
@@ -416,6 +423,11 @@ pub fn apply_desktop(bytes: &[u8], into: &mut GlobalSettings) -> DesktopFile {
             "reminder_start_on_login_explained" => {
                 if let Some(flag) = value.as_bool() {
                     into.reminder_start_on_login_explained = flag;
+                }
+            }
+            "follow_notice_explained" => {
+                if let Some(flag) = value.as_bool() {
+                    into.follow_notice_explained = flag;
                 }
             }
             "automatic_checks" => {
@@ -521,6 +533,10 @@ pub fn render_desktop(settings: &GlobalSettings, file: &DesktopFile) -> Vec<u8> 
     object.insert(
         "reminder_start_on_login_explained".into(),
         settings.reminder_start_on_login_explained.into(),
+    );
+    object.insert(
+        "follow_notice_explained".into(),
+        settings.follow_notice_explained.into(),
     );
     object.insert(
         "automatic_checks".into(),

@@ -207,6 +207,14 @@ pub struct GlobalSettings {
     /// `#[serde(default)]` so a section from a build without it still reads.
     #[serde(default)]
     pub favorite_models: Vec<FavoriteModel>,
+    /// **Share my mouse pointer** (collaboration, W16): whether the other
+    /// members of a shared workspace see this person's pointer in the
+    /// document they have open. On unless turned off; off withdraws it at
+    /// once and keeps the caret, the selection and where they look.
+    /// Roaming: a privacy choice follows the person. A section from a
+    /// service without the field reads as on.
+    #[serde(default = "shared_by_default")]
+    pub share_pointer: bool,
     // Device-local — `desktop-v1.json`.
     pub close_behavior: CloseBehaviorChoice,
     pub global_shortcut: GlobalShortcut,
@@ -275,6 +283,18 @@ pub struct GlobalSettings {
     /// the named ones in the built-in order. Each key once.
     #[serde(default)]
     pub agent_order: Vec<String>,
+    /// **The first-follow notice was shown** on this installation: the
+    /// first time someone follows this person they are told the others see
+    /// where they are and their pointer, and where to turn it off. Once.
+    /// Device-local shell state, like `reminder_start_on_login_explained`.
+    #[serde(default)]
+    pub follow_notice_explained: bool,
+}
+
+/// `share_pointer`'s default when a section from a service without it is
+/// read: on, as the field's own default.
+fn shared_by_default() -> bool {
+    true
 }
 
 impl Default for GlobalSettings {
@@ -316,6 +336,9 @@ impl Default for GlobalSettings {
             spellcheck_language: LanguageChoice::Automatic,
             // No favorites until one is starred.
             favorite_models: Vec::new(),
+            // **On** (roadmap P08: "global mouse preference default on").
+            share_pointer: true,
+            follow_notice_explained: false,
             close_behavior: CloseBehaviorChoice::default(),
             global_shortcut: GlobalShortcut::default(),
             global_dictation_enabled: None,
@@ -424,6 +447,8 @@ pub struct GlobalPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub favorite_models: Option<Vec<FavoriteModel>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_pointer: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub close_behavior: Option<CloseBehaviorChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub global_shortcut: Option<GlobalShortcut>,
@@ -465,6 +490,8 @@ pub struct GlobalPatch {
     /// built-in order. Absent leaves the stored order alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_order: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_notice_explained: Option<bool>,
 }
 
 impl GlobalPatch {
@@ -505,6 +532,7 @@ impl GlobalPatch {
             || self.spellcheck_enabled.is_some()
             || self.spellcheck_language.is_some()
             || self.favorite_models.is_some()
+            || self.share_pointer.is_some()
     }
 
     /// Whether this patch touches anything in `desktop-v1.json`.
@@ -523,6 +551,7 @@ impl GlobalPatch {
             || self.default_permission_other.is_some()
             || !self.default_agent.is_unchanged()
             || self.agent_order.is_some()
+            || self.follow_notice_explained.is_some()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -691,9 +720,11 @@ impl GlobalPatch {
             dictation_gesture,
             dictation_tier,
             spellcheck_enabled,
+            share_pointer,
             close_behavior,
             start_on_login,
             reminder_start_on_login_explained,
+            follow_notice_explained,
             automatic_update_checks,
             default_permission,
             default_permission_other,

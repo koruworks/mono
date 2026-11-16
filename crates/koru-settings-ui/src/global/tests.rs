@@ -903,9 +903,11 @@ fn the_usage_data_switch_shows_the_record_and_asks_the_host_to_change_it() {
     let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
     let mut surface = koru();
     let label = "Share anonymous usage data";
+    // The Privacy card now always holds *Share my mouse pointer* (W16);
+    // without a record there is still no usage-data switch on it.
     assert!(
-        !lines(&surface).iter().any(|line| line == "Privacy"),
-        "no record read, no Privacy card"
+        crate::tests::switch(&surface, label).is_none(),
+        "no record read, no usage-data switch"
     );
 
     assert!(surface.set_telemetry_consent(Some(true)));
@@ -998,6 +1000,45 @@ fn the_app_menu_switch_shows_the_file_and_asks_the_host_to_change_it() {
     surface.set_app_menu_entry(Some(false));
     assert!(!switch_on(&mut surface, label));
     for word in ["app menu", "launcher", "dock"] {
+        assert!(
+            PageId::System.matches(koru_i18n::Lang::En, word),
+            "a search for `{word}` keeps the System page"
+        );
+    }
+}
+
+/// *Share my mouse pointer* (collaboration W16): on by default, on the
+/// System page's Privacy card and found by search. Turning it off patches
+/// the roaming field and asks the host at once, so every window stops
+/// publishing the pointer before the write round-trips.
+#[test]
+fn the_pointer_switch_patches_the_field_and_tells_the_host_at_once() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface = crate::SettingsSurface::with_links(
+        Sections::koru(),
+        crate::SettingsLinks::inert(true, false),
+    );
+    surface.set_viewport(1000.0, 700.0);
+    surface.set_voice_facts(crate::tests::voice_facts());
+    surface.set_renderer(crate::tests::renderer_row());
+    let label = "Share my mouse pointer";
+    assert!(switch_on(&mut surface, label), "on by default");
+    assert!(flip(&mut surface, label));
+    assert!(!surface.global.share_pointer, "applied at once");
+    assert_eq!(
+        surface.take_requests(),
+        vec![Request::SetSharePointer(false)]
+    );
+    let outstanding = surface
+        .links
+        .take_outstanding_global()
+        .expect("the patch was sent");
+    assert_eq!(outstanding.share_pointer, Some(false));
+    assert!(
+        !outstanding.touches_device(),
+        "a roaming preference, in preferences.conf"
+    );
+    for word in ["pointer", "mouse"] {
         assert!(
             PageId::System.matches(koru_i18n::Lang::En, word),
             "a search for `{word}` keeps the System page"
