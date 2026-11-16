@@ -300,6 +300,10 @@ pub struct StoreSession {
     accepted_source: Option<loro::VersionVector>,
     source_replica: Option<u64>,
     standing_hint: std::cell::Cell<bool>,
+    /// The standing hint is a new socket in a shared workspace: the
+    /// membership may have ended while it was down, so only an answer to a
+    /// question asked after it may let the room go.
+    reconnected: std::cell::Cell<bool>,
     retry_send_at: Option<std::time::Instant>,
     revision_fs: revisions::RevisionFsFactory,
     waker: link::WorkerWaker,
@@ -474,6 +478,7 @@ impl StoreSession {
             accepted_source: None,
             source_replica: None,
             standing_hint: std::cell::Cell::new(false),
+            reconnected: std::cell::Cell::new(false),
             retry_send_at: None,
             revision_fs: revisions::disk_fs_factory(),
             waker: Arc::new(std::sync::OnceLock::new()),
@@ -754,6 +759,11 @@ impl StoreSession {
 
     pub(crate) fn take_standing_hint(&self) -> bool {
         self.standing_hint.replace(false)
+    }
+
+    /// Whether the hint just taken (or about to be) came from a new socket.
+    pub(crate) fn take_reconnect_hint(&self) -> bool {
+        self.reconnected.replace(false)
     }
 
     pub(crate) fn pending_registration(&self) -> Option<koru_api_client::LocalPendingRegistration> {
@@ -1365,6 +1375,7 @@ impl StoreSession {
                         && !self.gone
                     {
                         self.standing_hint.set(true);
+                        self.reconnected.set(true);
                     }
                     continue;
                 }

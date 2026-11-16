@@ -2476,3 +2476,281 @@ fn a_held_reader_past_its_retries_is_asked_at_the_unconfirmed_pace() {
         "asked again before the pace allows"
     );
 }
+
+// --------------------------------------------- review W14: reconnect attacks
+
+impl OpenTab {
+    /// Start the question the window has scheduled, now, on the real probe
+    /// thread, as if its spacing had passed.
+    fn start_scheduled_question(&mut self) {
+        if self.window.standings[&self.workspace].probe.is_none() {
+            self.window
+                .standings
+                .get_mut(&self.workspace)
+                .unwrap()
+                .next_probe = Some(Instant::now());
+            self.turns(1);
+        }
+        assert!(
+            self.window.standings[&self.workspace].probe.is_some(),
+            "nothing asked the Store"
+        );
+    }
+
+    /// The batch id the fake link gave the last update it was handed.
+    fn last_batch(&self) -> loro_protocol::BatchId {
+        loro_protocol::BatchId((self.link.sent().len() as u64).to_le_bytes())
+    }
+}
+
+/// Two reconnects in quick succession, the member removed while the socket
+/// was down the second time. One Editor tab, a reconnect whose question is
+/// started, then a second reconnect before that question is answered.
+fn writer_reconnected_twice() -> (OpenTab, SharedStanding, usize) {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let editor = with_basis(standing(governance, genesis, true), workspace);
+    let mut tab = open_under(workspace, &editor);
+    tab.settle_writer();
+    tab.settle();
+    let joins = tab.joins();
+    tab.link.drops_and_returns();
+    tab.turns(2);
+    tab.start_scheduled_question();
+    let first = tab.asked_so_far();
+    tab.type_line("typed between the reconnects").unwrap();
+    // The socket drops again; the membership may end now.
+    tab.link.drops_and_returns();
+    tab.turns(2);
+    assert_eq!(tab.asked_so_far(), first, "the first question is still out");
+    (tab, editor, joins)
+}
+
+/// REVIEW W14 (claims 1 and 3). The first reconnect's question is answered
+/// "still writes" after the second reconnect: it was asked before the second
+/// one, so it cannot say whether the membership ended while the socket was
+/// down again. `oldest_notice` lets it release the writer anyway: the room
+/// joins and the typing is sent before the Store answers any question asked
+/// after the second reconnect.
+#[test]
+fn w14_two_quick_reconnects_do_not_send_before_the_second_is_answered() {
+    let (mut tab, editor, joins) = writer_reconnected_twice();
+    tab.answer_started(stated(editor));
+    tab.turns(2);
+    assert!(
+        tab.joins() == joins && !tab.sent_reaches("typed between the reconnects"),
+        "an answer asked before the second reconnect let the writer join and send: \
+         joins {} -> {}, sent: {}",
+        joins,
+        tab.joins(),
+        tab.sent_reaches("typed between the reconnects")
+    );
+}
+
+/// REVIEW W14 (claim 3, what follows the early release). The typing sent on
+/// the older answer is refused by the Store (the member was removed during
+/// the second gap), and the newer question then answers the removal. The
+/// window must end in the access-loss state with the typing still on the
+/// device, owed, not lost.
+#[test]
+fn w14_typing_released_early_and_refused_is_kept_and_the_removal_shown() {
+    let (mut tab, editor, _) = writer_reconnected_twice();
+    tab.answer_started(stated(editor));
+    tab.turns(2);
+    if tab.sent_reaches("typed between the reconnects") {
+        let batch = tab.last_batch();
+        tab.link
+            .acks(batch, loro_protocol::UpdateStatusCode::PermissionDenied);
+        tab.turns(1);
+    }
+    tab.start_scheduled_question();
+    tab.answer_started(removed());
+    tab.turns(2);
+    assert!(
+        matches!(
+            tab.window.shared().unwrap().state,
+            SharedState::Refused { ended: true, .. }
+        ),
+        "the removal was not taken in: {:?}",
+        tab.window.shared().unwrap().state
+    );
+    assert!(!tab.window.may_edit_quietly(tab.id));
+    assert!(tab.window.ws.is_read_only());
+    assert!(
+        tab.shows("typed between the reconnects"),
+        "the typing was lost"
+    );
+    assert!(
+        tab.window.doc_sessions[&tab.id].owes(&tab.window.ws),
+        "the refused typing is no longer reported as unsent"
+    );
+}
+
+/// REVIEW W14 (claim 1). A writer's reconnect whose question fails: the
+/// writable workspace's rooms are let go on a failure, so the room joins and
+/// the typing is sent without any answer about the reconnect (by design since
+/// the previous round; a removed writer is then served its own copy and is
+/// told only by the retry's answer or by a refusal when it types).
+#[test]
+fn w14_a_failed_answer_to_a_writers_reconnect_does_not_send() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let editor = with_basis(standing(governance, genesis, true), workspace);
+    let mut tab = open_under(workspace, &editor);
+    tab.settle_writer();
+    tab.settle();
+    let joins = tab.joins();
+    tab.link.drops_and_returns();
+    tab.turns(2);
+    tab.type_line("typed after the reconnect").unwrap();
+    tab.start_scheduled_question();
+    tab.answer_started(Err(Error::new(Code::StoreUnreachable, "no answer")));
+    tab.turns(2);
+    assert!(
+        tab.joins() == joins && !tab.sent_reaches("typed after the reconnect"),
+        "a failed answer let the writer join and send: joins {} -> {}",
+        joins,
+        tab.joins()
+    );
+    // The question stays open and is asked again.
+    assert!(tab.asked());
+}
+
+/// REVIEW W14 (claim 1, released path). A private workspace's reconnect asks
+/// nothing: no probe, no deferral; the room rejoins on the next publish and
+/// what was typed is sent, exactly as before.
+#[test]
+fn w14_a_private_workspaces_reconnect_asks_nothing_and_sends() {
+    let workspace = WorkspaceId::new();
+    let document = DocumentId::new();
+    let id = explore::koru_document(document);
+    let home = koru_core::WorkspaceId::from_uuid(workspace.as_uuid());
+    let (mut session, link) = store::StoreSession::for_system_test(workspace, document);
+    let client = session.client().clone();
+    let mut window = Workspace::new(WorkspaceDoc::create(home, "private page").unwrap());
+    window.current = Some(home);
+    let questions = Questions::default();
+    window.probe_for_tests = Some(questions.prober());
+    window.record_standing(workspace, None, None, &client);
+    assert!(matches!(
+        window.open_as(workspace, &client),
+        OpenAs::Writable
+    ));
+    window.configure_opened_session(&mut session);
+    assert!(session.pending_registration().is_none());
+    window.active = Some(id);
+    window.doc_sessions.insert(id, session);
+    let sends = |link: &store::link::fake::FakeLink, text: &str| {
+        let mut received = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "r").unwrap();
+        received.import_frames(&link.sent()).unwrap();
+        received
+            .walk()
+            .unwrap()
+            .into_iter()
+            .any(|(id, _)| received.read(id).unwrap().content.as_text() == Some(text))
+    };
+    window
+        .ws
+        .insert(
+            koru_core::schema::Parent::Root,
+            koru_core::Node::paragraph("before").unwrap(),
+        )
+        .unwrap();
+    for _ in 0..3 {
+        window.tick();
+    }
+    assert!(sends(&link, "before"));
+    let joins = link.joins().len();
+    link.drops_and_returns();
+    window
+        .ws
+        .insert(
+            koru_core::schema::Parent::Root,
+            koru_core::Node::paragraph("after the reconnect").unwrap(),
+        )
+        .unwrap();
+    for _ in 0..3 {
+        window.tick();
+    }
+    let standing = &window.standings[&workspace];
+    assert!(
+        standing.probe.is_none() && standing.next_probe.is_none() && standing.started == 0,
+        "a private workspace asked the Store"
+    );
+    assert!(standing.notice.is_none());
+    assert!(!window.doc_sessions[&id].holds_back());
+    assert_eq!(
+        link.joins().len(),
+        joins + 1,
+        "the private room did not rejoin once"
+    );
+    assert!(
+        sends(&link, "after the reconnect"),
+        "the private typing was not sent"
+    );
+}
+
+/// REVIEW W14 (claim 2). A tab opened while a notice is open, in a workspace
+/// whose question then fails: the writable workspace is let go on the
+/// failure, the new tab with it; it does not stay deferred.
+#[test]
+fn w14_a_tab_opened_during_a_notice_is_let_go_by_a_failed_answer() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let editor = with_basis(standing(governance, genesis, true), workspace);
+    let mut tab = open_under(workspace, &editor);
+    tab.settle_writer();
+    tab.settle();
+    tab.told_to_rejoin();
+    tab.turns(1);
+    let home = koru_core::WorkspaceId::from_uuid(workspace.as_uuid());
+    let document = DocumentId::new();
+    let id = explore::koru_document(document);
+    let (mut session, link) = store::StoreSession::for_system_test(workspace, document);
+    let client = session.client().clone();
+    assert!(matches!(
+        tab.window.open_as(workspace, &client),
+        OpenAs::Deferred
+    ));
+    session.set_deferred(true);
+    tab.window.configure_opened_session(&mut session);
+    let branch = session.pending_registration().unwrap().branch_id;
+    session.inject_pending_handshake_reply(LocalPendingProbeReply {
+        sharing: None,
+        branches: vec![koru_store_core::local_pending::LocalPendingBranchState {
+            branch_id: branch,
+            status: koru_store_core::local_pending::LocalPendingStatus::Pending,
+        }],
+        refusal: None,
+    });
+    let first = std::mem::replace(
+        &mut tab.window.ws,
+        WorkspaceDoc::create(home, "second page").unwrap(),
+    );
+    tab.window.others.insert(tab.id, first);
+    tab.window.active = Some(id);
+    tab.window.doc_sessions.insert(id, session);
+    tab.window
+        .ws
+        .insert(
+            koru_core::schema::Parent::Root,
+            koru_core::Node::paragraph("typed in the new tab").unwrap(),
+        )
+        .unwrap();
+    let reaches = |link: &store::link::fake::FakeLink| {
+        let mut received = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "r").unwrap();
+        received.import_frames(&link.sent()).unwrap();
+        received.walk().unwrap().into_iter().any(|(id, _)| {
+            received.read(id).unwrap().content.as_text() == Some("typed in the new tab")
+        })
+    };
+    tab.turns(2);
+    assert!(!reaches(&link), "the new tab sent before any answer");
+    tab.start_scheduled_question();
+    tab.answer_started(Err(Error::new(Code::StoreUnreachable, "no answer")));
+    tab.turns(2);
+    assert!(
+        reaches(&link),
+        "the tab opened during the notice stayed deferred after a failed answer"
+    );
+}
