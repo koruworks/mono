@@ -245,8 +245,12 @@ pub struct WindowPresence {
     stop_recheck: Option<StopRecheck>,
     /// The mouse-pointer setting; packets read it again as they leave.
     pointer_shared: Arc<AtomicBool>,
-    /// Whom this window follows, said in every room while following.
+    /// Whom this window follows, said while following, and only in the
+    /// rooms of a workspace where this window saw the target: a room of
+    /// another workspace never learns the target's Profile or window.
     following: Option<FollowTarget>,
+    /// The workspaces whose rooms have shown the target.
+    follow_seen: HashSet<PresenceId>,
     /// Where the focused view looks, as last captured.
     view: View,
     /// The pointer over the focused document, as last set.
@@ -286,6 +290,7 @@ impl WindowPresence {
             stop_recheck: None,
             pointer_shared: Arc::new(AtomicBool::new(true)),
             following: None,
+            follow_seen: HashSet::new(),
             view: View::Unstated,
             pointer: None,
             published: None,
@@ -601,7 +606,7 @@ impl WindowPresence {
             self.boundary();
         }
         let privacy = self.privacy.load(Ordering::Acquire);
-        let extras = self.extras();
+        let extras = self.extras(scope);
         let pending = Pending::location(ready.source, privacy, location, extras, &self.lifetimes());
         self.queue(scope, pending.clone());
         self.published = Some((scope, pending, extras));
@@ -742,6 +747,11 @@ impl WindowPresence {
                 self.queue(scope, clear);
             }
         }
+        // The target may have shown up in a room: say whom this window
+        // follows there too.
+        if self.note_target_rooms() {
+            self.republish_extras(std::time::Instant::now());
+        }
         self.publish_away();
         self.flush();
         changed
@@ -770,21 +780,49 @@ impl WindowPresence {
 
     /// The extras as they leave now: no pointer once the setting is off, and
     /// a pointer only over the document the window looks at.
-    fn extras(&self) -> Extras {
+    fn extras(&self, room: PresenceScope) -> Extras {
         Extras {
             view: self.view,
             pointer: self
                 .pointer
                 .filter(|_| self.pointer_shared.load(Ordering::Acquire))
                 .filter(|_| matches!(self.view, View::Here { .. })),
-            following: self.following,
+            following: self.following_in(room),
         }
+    }
+
+    /// Whom this window follows, as `room` may be told: only in a room of a
+    /// workspace where the target was seen.
+    fn following_in(&self, room: PresenceScope) -> Option<FollowTarget> {
+        self.following
+            .filter(|_| self.follow_seen.contains(&room.workspace))
+    }
+
+    /// Note the workspaces whose rooms show the target now. Answers whether
+    /// one was added.
+    fn note_target_rooms(&mut self) -> bool {
+        let Some(target) = self.following else {
+            return false;
+        };
+        let mut added = false;
+        for (scope, room) in &self.rooms {
+            if room.snapshot.peers().iter().any(|peer| {
+                peer.metadata().actor.profile.as_uuid() == target.profile
+                    && peer.metadata().window == target.window
+            }) {
+                added |= self.follow_seen.insert(scope.workspace);
+            }
+        }
+        added
     }
 
     /// The focused room's last location again, with the extras as they are
     /// now, unless it already says that; held back to [`EXTRAS_SPACING`].
     fn republish_extras(&mut self, now: std::time::Instant) {
-        let extras = self.extras();
+        let Some(room) = self.published.as_ref().map(|(scope, ..)| *scope) else {
+            return;
+        };
+        let extras = self.extras(room);
         let Some((scope, pending, sent)) = &self.published else {
             return;
         };
@@ -830,7 +868,7 @@ impl WindowPresence {
             if focused == Some(*scope) {
                 continue;
             }
-            let state = away_state(*scope, focused, self.following);
+            let state = away_state(*scope, focused, self.following_in(*scope));
             if self.away.get(scope) == Some(&state) {
                 continue;
             }
@@ -881,12 +919,15 @@ impl WindowPresence {
         self.pointer_shared.load(Ordering::Acquire)
     }
 
-    /// Whom this window follows, said in every room; `None` once it stops.
+    /// Whom this window follows; `None` once it stops. Said only in rooms of
+    /// a workspace where this window saw the target.
     pub fn set_following(&mut self, target: Option<FollowTarget>) {
         if self.following == target {
             return;
         }
         self.following = target;
+        self.follow_seen.clear();
+        self.note_target_rooms();
         self.republish_extras(std::time::Instant::now());
         self.publish_away();
     }

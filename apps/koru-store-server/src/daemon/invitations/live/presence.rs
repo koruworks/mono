@@ -40,6 +40,7 @@ use koru_store_core::collaboration::{Actor, Authority, Generation, MemberProfile
 use koru_store_core::presence::envelope::LIVE_PREFIX;
 use koru_store_core::service::CollaboratorIdentity;
 use koru_store_core::{DocumentId, WorkspaceId};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -120,6 +121,22 @@ fn member_of(
     member.validate().ok().map(|_| member)
 }
 
+/// The Profiles a follow target may name on this session (W16): this
+/// side's own and every other active member of `identity`'s cut. Whom
+/// someone follows is told only to that workspace's members, about one of
+/// them; anything else is dropped both ways.
+fn follow_members(
+    identity: &CollaboratorIdentity,
+    authority: Option<&dyn Authority>,
+) -> HashSet<koru_store_core::presence::PresenceId> {
+    let mut members: HashSet<_> = authority
+        .and_then(|authority| identity.members(authority).ok())
+        .map(|members| members.keys().map(|profile| profile.as_uuid()).collect())
+        .unwrap_or_default();
+    members.insert(identity.actor.profile.as_uuid());
+    members
+}
+
 impl Session {
     /// For a session that reached Ready with `peer` at `generation`, at
     /// `endpoint`. The peer's name is read from `identity`'s cut once, off
@@ -132,39 +149,45 @@ impl Session {
         endpoint: [u8; 32],
         identity: Arc<CollaboratorIdentity>,
     ) -> (Self, Option<LivePublisher>) {
-        let (hub, member) = match state.upgrade() {
+        let own = identity.actor.profile.as_uuid();
+        let (hub, member, members) = match state.upgrade() {
             Some(state) => {
                 let hub = state.presence.clone();
                 let authority = state.collaboration_authority();
                 let profile = peer.profile;
-                let member = match authority {
-                    Some(authority) => tokio::task::spawn_blocking(move || {
-                        member_of(&identity, profile, authority.as_ref())
-                    })
-                    .await
-                    .ok()
-                    .flatten(),
-                    None => None,
-                };
-                (hub, member)
+                let (member, members) = tokio::task::spawn_blocking(move || {
+                    let authority = authority
+                        .as_deref()
+                        .map(|authority| authority as &dyn Authority);
+                    (
+                        authority.and_then(|authority| member_of(&identity, profile, authority)),
+                        follow_members(&identity, authority),
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| (None, HashSet::from([own])));
+                (hub, member, members)
             }
-            None => (koru_store_api::presence::Hub::new(), None),
+            None => (
+                koru_store_api::presence::Hub::new(),
+                None,
+                HashSet::from([own]),
+            ),
         };
+        let members = Arc::new(members);
         let publisher = state
             .upgrade()
             .map(|_| LivePublisher::new(hub.clone(), workspace));
         let now = Instant::now();
+        let mut remote =
+            RemotePresence::new(hub, workspace, peer.clone(), generation, endpoint, member);
+        remote.set_members(members.clone());
+        let mut queue = LiveQueue::default();
+        queue.set_members(members);
         (
             Self {
-                remote: RemotePresence::new(
-                    hub,
-                    workspace,
-                    peer.clone(),
-                    generation,
-                    endpoint,
-                    member,
-                ),
-                queue: LiveQueue::default(),
+                remote,
+                queue,
                 announce: statements(),
                 peer_understands: false,
                 next_at: now,

@@ -981,3 +981,63 @@ fn a_peers_view_names_only_a_document_this_side_holds() {
         assert_eq!(state.following, looking().following);
     }
 }
+
+/// W16 review: whom someone follows is told only to the members of the
+/// room's workspace, about one of them. A target naming any other Profile
+/// is dropped by the sending Store (on its way to the peer) and by the
+/// receiving Store (on its way to this side's windows).
+#[test]
+fn a_follow_target_names_only_a_member_of_the_workspace() {
+    let member = PresenceId::from_bytes([1; 16]);
+    let stranger = FollowTarget {
+        profile: PresenceId::from_bytes([5; 16]),
+        window: PresenceId::from_bytes([6; 16]),
+    };
+    let members = Arc::new(HashSet::from([member]));
+    let update = |sequence, following| {
+        LiveOperation::Change(OwnChange::Update {
+            sequence,
+            privacy: 0,
+            state: Presence {
+                following,
+                ..looking()
+            },
+        })
+    };
+    let mut queue = LiveQueue::default();
+    queue.set_extended(true);
+    queue.set_members(members.clone());
+    for (following, kept) in [(looking().following, true), (Some(stranger), false)] {
+        assert!(queue.push([LiveObservation {
+            document: document(),
+            window: PresenceId::from_bytes([21; 16]),
+            subscription: PresenceId::from_u128(1),
+            operation: update(1, following),
+        }]));
+        let sent = LiveObservation::decode(&queue.pop().unwrap()).unwrap();
+        let LiveOperation::Change(OwnChange::Update { state, .. }) = sent.operation else {
+            panic!("not an update");
+        };
+        assert_eq!(state.following.is_some(), kept, "sent: {following:?}");
+    }
+
+    let hub = Arc::new(Hub::default());
+    let mut window = open(&hub, 1, 11, 1);
+    let mut remote = peer(&hub, 7);
+    remote.set_members(members);
+    let now = Instant::now();
+    remote
+        .receive(&live(1, LiveOperation::Admit), now, |_| true)
+        .unwrap();
+    for (sequence, following, kept) in [(1, looking().following, true), (2, Some(stranger), false)]
+    {
+        remote
+            .receive(&live(1, update(sequence, following)), now, |_| true)
+            .unwrap();
+        let saw = observed(&mut window);
+        let Some(ServerObservation::Update { state, .. }) = saw.last() else {
+            panic!("{saw:?}");
+        };
+        assert_eq!(state.following.is_some(), kept, "received: {following:?}");
+    }
+}

@@ -35,7 +35,7 @@
 //! fails that is stale and changes nothing, so an old sequence never revives
 //! a caret. A retired source is gone: its handle names nothing afterwards.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -943,6 +943,21 @@ pub struct RemotePresence {
     /// admission must name a higher one, so a retired one never returns.
     highwater: u128,
     bucket: Bucket,
+    /// The Profiles a follow target may name: the session's workspace's
+    /// members as this side's governance cut states them, this side's own
+    /// Profile included. `None` until the session says (tests).
+    members: Option<Arc<HashSet<PresenceId>>>,
+}
+
+/// Drop a follow target that names no member of the room's workspace: whom
+/// someone follows is told only to that workspace's members, about one of
+/// them.
+fn keep_members_only(state: &mut Presence, members: Option<&HashSet<PresenceId>>) {
+    if let (Some(members), Some(target)) = (members, state.following)
+        && !members.contains(&target.profile)
+    {
+        state.following = None;
+    }
 }
 
 impl RemotePresence {
@@ -965,7 +980,13 @@ impl RemotePresence {
             active: HashMap::new(),
             highwater: 0,
             bucket: Bucket::new(Instant::now()),
+            members: None,
         }
+    }
+
+    /// The Profiles a peer's follow target may name; see the field.
+    pub fn set_members(&mut self, members: Arc<HashSet<PresenceId>>) {
+        self.members = Some(members);
     }
 
     /// One kind-12 frame from the peer. `holds` answers whether this side
@@ -1035,6 +1056,9 @@ impl RemotePresence {
                 // the session's workspace. Anything else is passed on as
                 // "away", naming nothing: an honest peer never sends it, and
                 // this side's windows never see an id from outside.
+                if let OwnChange::Update { state, .. } = &mut change {
+                    keep_members_only(state, self.members.as_deref());
+                }
                 if let OwnChange::Update { state, .. } = &mut change
                     && let View::Elsewhere { document } = state.view
                 {
@@ -1356,6 +1380,9 @@ impl LivePublisher {
 pub struct LiveQueue {
     frames: VecDeque<LiveObservation>,
     extended: bool,
+    /// The Profiles a follow target sent to this peer may name: the
+    /// session's workspace's members. `None` until the session says (tests).
+    members: Option<Arc<HashSet<PresenceId>>>,
 }
 
 impl LiveQueue {
@@ -1399,6 +1426,11 @@ impl LiveQueue {
     }
 
     /// The peer stated it reads the view payload (or, `false`, has not).
+    /// The Profiles a follow target sent to this peer may name.
+    pub fn set_members(&mut self, members: Arc<HashSet<PresenceId>>) {
+        self.members = Some(members);
+    }
+
     pub fn set_extended(&mut self, extended: bool) {
         self.extended = extended;
     }
@@ -1410,6 +1442,9 @@ impl LiveQueue {
     /// The next frame's bytes, as the peer reads them.
     pub fn pop(&mut self) -> Option<Vec<u8>> {
         while let Some(mut frame) = self.frames.pop_front() {
+            if let LiveOperation::Change(OwnChange::Update { state, .. }) = &mut frame.operation {
+                keep_members_only(state, self.members.as_deref());
+            }
             if !self.extended
                 && let LiveOperation::Change(OwnChange::Update { state, .. }) = &mut frame.operation
             {

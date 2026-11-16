@@ -50,7 +50,7 @@ fn queued(owner: &WindowPresence, room: PresenceScope) -> Option<Presence> {
 fn published_here(owner: &mut WindowPresence, room: PresenceScope, at: Instant) {
     let source = owner.rooms[&room].ready.as_ref().unwrap().source;
     let privacy = owner.privacy.load(Ordering::Acquire);
-    let extras = owner.extras();
+    let extras = owner.extras(room);
     let pending = Pending::state(
         source,
         privacy,
@@ -165,7 +165,7 @@ fn turning_the_pointer_off_withdraws_it_at_once() {
         "nor the old packet"
     );
     owner.set_pointer(Some(room), Some(pointer(9.0)));
-    assert_eq!(owner.extras().pointer, None, "off stays off");
+    assert_eq!(owner.extras(room).pointer, None, "off stays off");
 }
 
 /// A window someone follows keeps the room of a document it stops showing
@@ -267,5 +267,39 @@ fn the_target_is_found_by_profile_and_window() {
                 window: target.window
             })
             .is_none()
+    );
+}
+
+/// REVIEW (adversarial): whom a window follows is "said in every room",
+/// rooms of other workspaces included. Ben is a member of workspace 1 only;
+/// following him there tells the members of workspace 9, room by room, the
+/// Profile id and window id of a person they may not know, and that this
+/// member follows him. Neither Store looks at the follow target. Only the
+/// rooms of the target's own workspace should carry it.
+#[test]
+fn review_whom_a_window_follows_stays_in_the_targets_workspace() {
+    let mut owner = owner();
+    let (looked, other) = (scope(1, 2), scope(9, 4));
+    let ben = FollowTarget {
+        profile: PresenceId::from_u128(2),
+        window: PresenceId::from_u128(600),
+    };
+    let peers = presence_snapshot(
+        looked,
+        vec![(
+            7,
+            8,
+            presence_member(looked, 2, 600, Some(("Ben", None))),
+            Arc::new(Presence::online()),
+        )],
+    );
+    ready_room(&mut owner, looked, peers);
+    ready_room(&mut owner, other, DocumentSnapshot::empty(other));
+    look_at(&mut owner, Some(looked), ViewDisposition::AcceptedDocument);
+    owner.set_following(Some(ben));
+    assert_eq!(
+        queued(&owner, other).unwrap().following,
+        None,
+        "a room of another workspace was told whom this window follows"
     );
 }
