@@ -1552,6 +1552,26 @@ impl Shared {
             .and_then(|status| status.get(&(*key, document)).copied())
     }
 
+    /// Every document recorded as not syncing in `workspace`, with the
+    /// member and why: what the delivery read lists, read once rather than
+    /// asked per document and member. A table that cannot be read answers
+    /// none.
+    pub(in crate::daemon) fn not_syncing_in(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Vec<(ProfileId, koru_store_core::DocumentId, &'static str)> {
+        self.content_status
+            .lock()
+            .map(|status| {
+                status
+                    .iter()
+                    .filter(|(((at, _), _), _)| *at == workspace)
+                    .map(|(((_, member), document), why)| (*member, *document, *why))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// This pair's judgement back-off grown as after `times` refusals.
     #[cfg(test)]
     pub(in crate::daemon) fn refused_for_test(&self, key: &Key, times: usize) {

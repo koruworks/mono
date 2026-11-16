@@ -456,12 +456,21 @@ fn prepare(
 /// How this device's work in `workspace` stands with the other members, from
 /// what the live sessions already hold in memory: which current member has a
 /// session now, and which document is recorded as not syncing with which
-/// member. Answered only to the current, pinned local member ([`context`]);
-/// reads nothing but governance and the document listing, and changes
-/// nothing. `online` is the caller's: the registration with the transport.
+/// member. Answered only to the current local member, admitted as any read
+/// of the workspace is; changes nothing. `online` is the caller's: the
+/// registration with the transport.
+///
+/// **What one call holds, asked every 2 s while a Share panel is open.**
+/// The not-syncing records are read first, from the session's table, with
+/// no Store lock. Then one Store turn: the local member's admission, which
+/// reads the catalog and placement rows and the governance row's stored
+/// position and answers the roles from the projection cached against it
+/// (the unit is replayed and verified again only when governance moved);
+/// and, only when something is recorded, the titles of those documents,
+/// each by id. Nothing walks the listing or rebuilds governance on an
+/// ordinary poll.
 fn delivery(
     state: &AppState,
-    local: &LocalAuthority,
     live: &live::session::Shared,
     workspace: WorkspaceId,
     online: bool,
@@ -473,17 +482,27 @@ fn delivery(
         Role::Editor => MemberRole::Editor,
         Role::Viewer => MemberRole::Viewer,
     };
-    let context = context(state, local, workspace, None, false)?;
-    let own = context.actor.profile;
-    let local_role = on_wire(context.projection.active_role(own).ok_or_else(refused)?);
-    let members: Vec<(ProfileId, Role)> = context
-        .projection
-        .members
-        .keys()
-        .filter(|profile| **profile != own)
-        .filter_map(|profile| Some((*profile, context.projection.active_role(*profile)?)))
-        .collect();
+    let recorded = live.not_syncing_in(workspace);
+    let (members, titles) = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| Error::bare(Code::Internal))?;
+        let mut client = store.local_client();
+        let members = client.local_member_roles(workspace)?.ok_or_else(refused)?;
+        let mut documents: Vec<koru_store_core::DocumentId> =
+            recorded.iter().map(|(_, document, _)| *document).collect();
+        documents.sort_unstable();
+        documents.dedup();
+        let titles = if documents.is_empty() {
+            Vec::new()
+        } else {
+            client.document_titles(workspace, &documents)?
+        };
+        (members, titles)
+    };
     let connected = members
+        .others
         .iter()
         .filter(|(member, _)| live.is_connected(&(workspace, *member)))
         .map(|(profile, role)| ConnectedMember {
@@ -491,31 +510,32 @@ fn delivery(
             role: on_wire(*role),
         })
         .collect();
-    let documents = state
-        .store
-        .lock()
-        .map_err(|_| Error::bare(Code::Internal))?
-        .local_client()
-        .documents(workspace)?;
-    let mut not_syncing = Vec::new();
-    for entry in &documents {
-        for (member, _) in &members {
-            let direction = match live.not_syncing(&(workspace, *member), entry.id) {
-                Some(why) if why == live::session::NOT_SENDING => NotSyncingDirection::Sending,
-                Some(why) if why == live::session::NOT_RECEIVING => NotSyncingDirection::Receiving,
-                _ => continue,
+    let mut not_syncing: Vec<DocumentNotSyncing> = recorded
+        .into_iter()
+        .filter(|(member, _, _)| members.others.iter().any(|(other, _)| other == member))
+        .filter_map(|(member, document, why)| {
+            let direction = match why {
+                why if why == live::session::NOT_SENDING => NotSyncingDirection::Sending,
+                why if why == live::session::NOT_RECEIVING => NotSyncingDirection::Receiving,
+                _ => return None,
             };
-            not_syncing.push(DocumentNotSyncing {
-                document: entry.id,
-                title: entry.title.clone(),
-                member: *member,
+            // A document the listing does not hold (a system document) has
+            // no title to show a person, and is left out as before.
+            let title = titles.iter().find(|(id, _)| *id == document)?.1.clone();
+            Some(DocumentNotSyncing {
+                document,
+                title,
+                member,
                 direction,
-            });
-        }
-    }
+            })
+        })
+        .collect();
+    // The session's table has no order: the listing a person reads does.
+    not_syncing
+        .sort_by(|a, b| (&a.title, a.document, a.member).cmp(&(&b.title, b.document, b.member)));
     Ok(koru_store_wire::WorkspaceDelivery {
         online,
-        local_role,
+        local_role: on_wire(members.role),
         connected,
         not_syncing,
     })
@@ -618,13 +638,12 @@ impl InvitationService for Host {
     ) -> InvitationFuture<'_, koru_store_wire::WorkspaceDelivery> {
         Box::pin(async move {
             let state = self.state()?;
-            let local = self.local.clone();
             let live = self.live.clone();
             // Offline unless the transport holds this device's registration
             // and this build carries changes between members at all.
             let online = self.listening.load(std::sync::atomic::Ordering::Acquire)
                 && join::require_internal_foreign_governance().is_ok();
-            tokio::task::spawn_blocking(move || delivery(&state, &local, &live, workspace, online))
+            tokio::task::spawn_blocking(move || delivery(&state, &live, workspace, online))
                 .await
                 .map_err(|_| Error::bare(Code::Internal))?
         })
