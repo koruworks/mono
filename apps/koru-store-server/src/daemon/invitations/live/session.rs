@@ -3484,6 +3484,11 @@ async fn hold(
     let mut documents: BTreeMap<koru_store_core::DocumentId, Option<loro::VersionVector>> =
         BTreeMap::new();
     let mut dirty: BTreeSet<koru_store_core::DocumentId> = BTreeSet::new();
+    // Content's fairness (W18): when each document last went out. Of the
+    // changed documents the one sent longest ago (never, first) goes next,
+    // and the shared Manifest before any document: typing in one document
+    // never holds back another, or the document list.
+    let mut content_sent_at: HashMap<koru_store_core::DocumentId, Instant> = HashMap::new();
     let mut haves_due = true;
     let mut listing: Option<Pending<Vec<(koru_store_core::DocumentId, Vec<u8>)>>> = None;
     let mut have_queue: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
@@ -3754,17 +3759,27 @@ async fn hold(
             && content_outbound.is_none()
             && Instant::now() >= content_send_after
             && shared.is_main(&key, serial)
-            && let Some(document) = dirty.iter().copied().find(|document| {
-                // The Manifest only to a peer that stated its clock (a whole
-                // Manifest is never sent).
-                documents
-                    .get(document)
-                    .is_some_and(|known| known.is_some() || Some(*document) != manifest_id)
-                    && !stuck.contains(document)
-            })
+            && let Some(document) = dirty
+                .iter()
+                .copied()
+                .filter(|document| {
+                    // The Manifest only to a peer that stated its clock (a
+                    // whole Manifest is never sent).
+                    documents
+                        .get(document)
+                        .is_some_and(|known| known.is_some() || Some(*document) != manifest_id)
+                        && !stuck.contains(document)
+                })
+                .min_by_key(|document| {
+                    (
+                        Some(*document) != manifest_id,
+                        content_sent_at.get(document).copied(),
+                    )
+                })
             && state.strong_count() > 0
         {
             dirty.remove(&document);
+            content_sent_at.insert(document, Instant::now());
             let known = documents.get(&document).cloned().flatten();
             let (peer_info, authority, cut, state) = (
                 content_peer.clone(),
@@ -4634,6 +4649,8 @@ async fn hold(
                         replies_after = None;
                         outbox.push_back(accepted(AcceptedKind::Governance, transfer));
                         beat_at = Instant::now();
+                        // Presence (W18): the peer's name may have come with it.
+                        presence.refresh(&state, own.identity.clone()).await;
                     }
                     // Persisted, but this side cannot read at the new cut: a
                     // blip waits for the next roster, the answer held until
@@ -4686,13 +4703,18 @@ async fn hold(
                 match outcome {
                     Recheck::Keep(fresh, fresh_own) => {
                         shared.set_role(&key, serial, fresh.role());
-                        if fresh_own.cut != own.cut {
+                        let moved = fresh_own.cut != own.cut;
+                        if moved {
                             beat_at = Instant::now();
                             haves_due = true;
                         }
                         replies_after = None;
                         read = fresh;
                         own = fresh_own;
+                        // Presence (W18): the peer's name as the new cut states it.
+                        if moved {
+                            presence.refresh(&state, own.identity.clone()).await;
+                        }
                     }
                     Recheck::Removed(fresh_own) => break End::Removed(fresh_own),
                     Recheck::Stale => {}
@@ -4712,10 +4734,12 @@ async fn hold(
                 }
             }
             // Presence: a frame went out, or its fence refused it. A refused
-            // one is dropped, never held: the other slots notice a fence
-            // that will not return.
-            _sent = async { presence_sending.as_mut().expect("guarded").await }, if presence_sending.is_some() => {
+            // statement is sent again, other presence resynced, once the fence
+            // may pass and a bounded number of times (W18); a fence that will
+            // not return ends the session through the other slots.
+            sent = async { presence_sending.as_mut().expect("guarded").await }, if presence_sending.is_some() => {
                 presence_sending = None;
+                presence.sent(sent.is_ok(), presence_publisher.as_mut());
             }
             // Presence: the next frame's pacing has passed.
             () = tokio::time::sleep_until(presence.send_at()), if presence_sending.is_none() && presence.waiting() => {}

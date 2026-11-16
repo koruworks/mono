@@ -2256,7 +2256,7 @@ async fn live_three_members_under_editing_load_converge_stay_isolated_and_respon
 /// make it common: every member who joined before another sees that
 /// member's caret unnamed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "W18 finding: a caret is shown with no name when the member's name reached this Store after their session began (the name is read once per session)"]
+#[ignore = "explicit disposable three-native-Store Live presence gate"]
 async fn review_w18_a_caret_is_nameless_when_the_name_arrived_after_the_session_began() {
     let roots = [
         tempfile::tempdir().unwrap(),
@@ -2343,7 +2343,7 @@ async fn review_w18_a_caret_is_nameless_when_the_name_arrived_after_the_session_
 /// one edit in the higher-id page should cross within 3 s; it waits until
 /// the typing stops.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "W18 finding: while one document is typed in faster than a transfer crosses, a document with a higher id is never sent (the dirty set is served in id order)"]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
 async fn review_w18_typing_in_one_document_holds_back_a_document_with_a_higher_id() {
     let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let a = LiveNode::create(root_a.path(), 81).await;
@@ -2438,7 +2438,7 @@ async fn review_w18_typing_in_one_document_holds_back_a_document_with_a_higher_i
 /// member the instant its new session is held, a dozen times; every session
 /// should still carry the member's whole moves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "W18 finding: a governance commit between Ready and the capability statements drops the view statement for that session's whole life (the peer is sent the caret alone)"]
+#[ignore = "explicit disposable two-native-Store Live presence gate"]
 async fn review_w18_a_membership_change_as_a_session_starts_cuts_the_peers_presence_to_the_caret() {
     let (rounds, raced, cut, silent) = sessions_restarted(true).await;
     assert!(

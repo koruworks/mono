@@ -61,6 +61,15 @@ mod tests;
 /// How often the peer's quiet sources are looked at.
 const EXPIRY_CHECK: Duration = Duration::from_secs(20);
 
+/// A frame the session's read fence refused (the governance moved under the
+/// session; the next roster replaces its read) is followed up after this
+/// long: a statement sent again, presence resynced (W18).
+const REFUSED_RETRY: Duration = Duration::from_secs(1);
+
+/// How many times a session follows up a refused frame. A fence that does
+/// not come back ends the session through the other slots meanwhile.
+const REFUSED_RETRIES: usize = 20;
+
 /// "This side understands presence v1": `ResourceHave` (kind 8) for
 /// the reserved id `00..00 0C 01` (frame kind 12, presence version 1),
 /// asking for a whole snapshot (mode 2, no clock). 23 bytes:
@@ -122,6 +131,12 @@ pub(super) struct Session {
     /// canvas statement, the view statement, then the presence one.
     announce: Vec<Vec<u8>>,
     peer_understands: bool,
+    /// The peer's Profile, for its name and color (W18).
+    peer: koru_store_core::ProfileId,
+    /// The frame in flight: a statement (its bytes), or presence.
+    in_flight: Option<Option<Vec<u8>>>,
+    /// Follow-ups of refused frames left on this session.
+    retries: usize,
     next_at: Instant,
     expire_at: Instant,
 }
@@ -162,6 +177,31 @@ fn follow_members(
     members
 }
 
+/// The peer's name and color, and the members a follow target may name,
+/// read from `identity`'s cut off the async thread.
+async fn read_peer(
+    state: &koru_store_api::AppState,
+    identity: Arc<CollaboratorIdentity>,
+    profile: koru_store_core::ProfileId,
+) -> (
+    Option<MemberProfile>,
+    HashSet<koru_store_core::presence::PresenceId>,
+) {
+    let own = identity.actor.profile.as_uuid();
+    let authority = state.collaboration_authority();
+    tokio::task::spawn_blocking(move || {
+        let authority = authority
+            .as_deref()
+            .map(|authority| authority as &dyn Authority);
+        (
+            authority.and_then(|authority| member_of(&identity, profile, authority)),
+            follow_members(&identity, authority),
+        )
+    })
+    .await
+    .unwrap_or_else(|_| (None, HashSet::from([own])))
+}
+
 impl Session {
     /// For a session that reached Ready with `peer` at `generation`, at
     /// `endpoint`. The peer's name is read from `identity`'s cut once, off
@@ -178,19 +218,7 @@ impl Session {
         let (hub, member, members) = match state.upgrade() {
             Some(state) => {
                 let hub = state.presence.clone();
-                let authority = state.collaboration_authority();
-                let profile = peer.profile;
-                let (member, members) = tokio::task::spawn_blocking(move || {
-                    let authority = authority
-                        .as_deref()
-                        .map(|authority| authority as &dyn Authority);
-                    (
-                        authority.and_then(|authority| member_of(&identity, profile, authority)),
-                        follow_members(&identity, authority),
-                    )
-                })
-                .await
-                .unwrap_or_else(|_| (None, HashSet::from([own])));
+                let (member, members) = read_peer(&state, identity, peer.profile).await;
                 (hub, member, members)
             }
             None => (
@@ -215,6 +243,9 @@ impl Session {
                 queue,
                 announce: statements(),
                 peer_understands: false,
+                peer: peer.profile,
+                in_flight: None,
+                retries: REFUSED_RETRIES,
                 next_at: now,
                 expire_at: now + EXPIRY_CHECK,
             },
@@ -244,13 +275,59 @@ impl Session {
         if now < self.next_at {
             return None;
         }
-        let frame = if let Some(statement) = self.announce.pop() {
-            Some(statement)
-        } else {
-            self.queue.pop()
-        }?;
+        let (frame, statement) = match self.announce.pop() {
+            Some(statement) => (statement.clone(), Some(statement)),
+            None => (self.queue.pop()?, None),
+        };
+        self.in_flight = Some(statement);
         self.next_at = now + SEND_SPACING;
         Some(frame)
+    }
+
+    /// The frame from [`Self::due`] went out (`true`), or the session's read
+    /// fence refused it: the governance moved as it was sent, which as a
+    /// session starts would cost the peer this side's presence for the
+    /// session's life (W18). A refused statement is sent again, a refused
+    /// presence frame is followed by a resync the peer accepts (`resync`),
+    /// each once the fence may pass and at most [`REFUSED_RETRIES`] times. A
+    /// frame of kind 12 still goes only to a peer that stated it understands.
+    pub(super) fn sent(&mut self, ok: bool, publisher: Option<&mut LivePublisher>) {
+        let Some(in_flight) = self.in_flight.take() else {
+            return;
+        };
+        if ok || self.retries == 0 {
+            return;
+        }
+        self.retries -= 1;
+        match in_flight {
+            Some(statement) => self.announce.push(statement),
+            None => {
+                if let Some(publisher) = publisher.filter(|_| self.peer_understands) {
+                    self.queue.clear();
+                    self.queue.push(publisher.resync());
+                }
+            }
+        }
+        self.next_at = Instant::now() + REFUSED_RETRY;
+    }
+
+    /// The governance this side holds moved (a fact accepted on this
+    /// session or another, a member's name among them): the peer's name and
+    /// color, and the members a follow target may name, are read again, and
+    /// the peer's carets already shown take the new name (W18).
+    pub(super) async fn refresh(
+        &mut self,
+        state: &std::sync::Weak<koru_store_api::AppState>,
+        identity: Arc<CollaboratorIdentity>,
+    ) {
+        let Some(state) = state.upgrade() else {
+            return;
+        };
+        let (member, members) = read_peer(&state, identity, self.peer).await;
+        let members = Arc::new(members);
+        self.remote.set_members(members.clone());
+        self.queue.set_members(members);
+        self.remote.set_member(member);
     }
 
     /// Whether a frame is waiting for its time.
@@ -286,6 +363,13 @@ impl Session {
         }
         if canvas_statement {
             self.queue.set_canvas(true);
+            // A build that reads the canvas payload reads the view payload
+            // too (W17 came after W16). The canvas statement leaves first and
+            // enables presence here: without this, the catch-up would go out
+            // cut to the caret until the view statement arrived, and for
+            // good on a session whose view statement was refused and sent
+            // again later (W18).
+            self.queue.set_extended(true);
         }
         if !self.peer_understands {
             self.peer_understands = true;

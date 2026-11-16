@@ -74,9 +74,46 @@ fn bare_session() -> Session {
         queue: LiveQueue::default(),
         announce: statements(),
         peer_understands: false,
+        peer: koru_store_core::ProfileId::from_uuid(PresenceId::from_u128(1)),
+        in_flight: None,
+        retries: REFUSED_RETRIES,
         next_at: now,
         expire_at: now + EXPIRY_CHECK,
     }
+}
+
+/// W18: a statement the session's read fence refused (the governance moved
+/// as the session started) is sent again, in its place before the next,
+/// and only a bounded number of times.
+#[test]
+fn a_refused_statement_is_sent_again_a_bounded_number_of_times() {
+    let mut session = bare_session();
+    // Each of the three, refused once, goes again before the next.
+    for statement in [canvas_capability(), view_capability(), capability()] {
+        session.next_at = Instant::now();
+        assert_eq!(session.due(), Some(statement.clone()));
+        session.sent(false, None);
+        assert!(session.due().is_none(), "not before the fence may pass");
+        session.next_at = Instant::now();
+        assert_eq!(session.due(), Some(statement), "sent again");
+        session.sent(true, None);
+    }
+    assert!(!session.waiting());
+    // Refused for good: at most the bound in all.
+    session.announce.push(capability());
+    session.next_at = Instant::now();
+    assert!(session.due().is_some());
+    let mut sent = 0;
+    loop {
+        session.sent(false, None);
+        session.next_at = Instant::now();
+        match session.due() {
+            Some(_) => sent += 1,
+            None => break,
+        }
+    }
+    assert_eq!(sent, REFUSED_RETRIES - 3, "at most the bound");
+    assert!(!session.waiting());
 }
 
 #[tokio::test]
@@ -166,4 +203,12 @@ fn only_the_canvas_statement_lets_a_canvas_through() {
         Some(true)
     );
     assert!(session.queue.is_canvas());
+    // The canvas statement leaves first: on its own it already means the
+    // peer reads the view payload, so a catch-up enabled by it goes whole.
+    let mut fresh = bare_session();
+    assert_eq!(
+        fresh.incoming(&canvas_capability(), None, || true, |_| true),
+        Some(true)
+    );
+    assert!(fresh.queue.is_canvas() && fresh.queue.is_extended());
 }
