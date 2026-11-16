@@ -743,14 +743,16 @@ pub async fn delete_workspace(
     // admitted through it, and nothing else changes for a private workspace.
     let mut store = guard.local_client();
     store.validate_workspace_removal(id, None)?;
-    // The rooms to block, read without admitting anyone: the admitted
-    // document list refuses a shared workspace's former member.
+    // The rooms to block are the workspace's listed documents, read as the
+    // local client: a former member's own copy is admitted to that list. It
+    // also keeps this route's released answer for a workspace already in the
+    // Trash, `workspace_not_found`, which the listing gives for it.
     let mut rooms = vec![crate::rooms::Room::Manifest(id)];
     rooms.extend(
         store
-            .workspace_rooms(id)?
+            .documents(id)?
             .into_iter()
-            .map(crate::rooms::Room::Document),
+            .map(|document| crate::rooms::Room::Document(document.id)),
     );
     let occupied = state.rooms.occupants(&rooms);
     if occupied > 0 && !query.force {

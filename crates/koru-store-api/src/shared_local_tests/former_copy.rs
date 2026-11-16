@@ -897,3 +897,24 @@ async fn review_the_private_bundle_never_restores_under_the_shared_id_elsewhere(
         "the private bundle restored under the shared workspace's id on another Store"
     );
 }
+
+/// **A second DELETE answers as the released route did.** Deleting a
+/// workspace that is already in the Trash answers `workspace_not_found`, for
+/// a private workspace as before this work and for a former member's copy
+/// the same way; the first DELETE of each succeeds.
+#[tokio::test]
+async fn deleting_a_workspace_already_in_the_trash_answers_not_found() {
+    let f = Fixture::new();
+    removed_editor_holding(&f, 0);
+    for workspace in [f.private, f.workspace] {
+        let uri = format!("/v1/workspaces/{}", workspace.to_storage());
+        let (status, body) = status_and_body(&f.state, "DELETE", uri.clone(), None).await;
+        assert!(status.is_success(), "{status}: {body}");
+        let (status, body) = status_and_body(&f.state, "DELETE", uri, None).await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::NOT_FOUND,
+            "a second DELETE of {workspace:?}: {body}"
+        );
+    }
+}
