@@ -235,6 +235,43 @@ fn closed_actions_follow_the_menu_document_and_workspace_not_the_active_tab() {
     );
 }
 
+/// Q55: in a shared workspace the workspace bin's Empty Trash and Delete
+/// permanently are dimmed (with the shared-workspace reason), not offered
+/// and then refused; a private workspace's bin, and an open document's own
+/// bin of deleted rows, keep both.
+#[test]
+fn a_shared_workspaces_bin_does_not_offer_deleting_for_good() {
+    let (mut view, _) = container();
+    let actions = [
+        (MenuSubject::Trash, MenuAction::EmptyTrash),
+        (
+            MenuSubject::Trashed(Vec::new()),
+            MenuAction::DeletePermanently,
+        ),
+    ];
+    view.trashed_documents = Some(Vec::new());
+    for (subject, action) in &actions {
+        assert!(
+            !view.shared_action_closed(subject, *action),
+            "{action:?} closed in a private workspace's bin"
+        );
+    }
+    view.shared_workspace_current = true;
+    for (subject, action) in &actions {
+        assert!(
+            view.shared_action_closed(subject, *action),
+            "{action:?} offered in a shared workspace's bin"
+        );
+    }
+    view.trashed_documents = None;
+    for (subject, action) in &actions {
+        assert!(
+            !view.shared_action_closed(subject, *action),
+            "{action:?} closed in an open document's own bin"
+        );
+    }
+}
+
 /// Selecting a member shows exactly the actions this person may take on
 /// them, each asks for confirmation, confirming sends one change, and a
 /// refusal is told in its own words. The Owner's own row is not selectable.

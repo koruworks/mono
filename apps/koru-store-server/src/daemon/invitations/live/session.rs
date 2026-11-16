@@ -2616,9 +2616,10 @@ enum Judged {
     Content(TransferId, koru_store_core::DocumentId, content::Verdict),
 }
 
-/// Judge and persist a complete incoming content transfer, outside every
-/// fence and the Store mutex (the update gate runs on its own thread), on
-/// this device's one content place.
+/// Judge and persist a complete incoming content transfer, or a change to
+/// the shared Manifest (`manifest`), outside every fence and the Store mutex
+/// (the update gate runs on its own thread), on this device's one content
+/// place, under the same budget and role wait.
 ///
 /// The place is held by the blocking work itself, not by this future: when
 /// the session ends and drops the future, a staging already running keeps
@@ -2641,6 +2642,7 @@ fn judging_content(
     cut: GovernanceCut,
     claims_more: bool,
     whole: bool,
+    manifest: bool,
     payload: Vec<u8>,
 ) -> Pending<Judged> {
     let (state, shared, peer, authority, control, over) = (
@@ -2680,7 +2682,12 @@ fn judging_content(
                 full if whole && full >= shared.content_budget_size() => u64::MAX,
                 left => left,
             };
-            let verdict = content::judge(
+            let judge = if manifest {
+                super::manifest::judge
+            } else {
+                content::judge
+            };
+            let verdict = judge(
                 &state,
                 &peer,
                 authority.as_ref(),
@@ -2705,7 +2712,9 @@ fn judging_content(
                 verdict => verdict,
             };
             match &verdict {
-                content::Verdict::Committed(..) | content::Verdict::Held(_) => {
+                content::Verdict::Committed(..)
+                | content::Verdict::ManifestCommitted(..)
+                | content::Verdict::Held(_) => {
                     shared.reset_role_wait(&key);
                     shared.budget_admitted(&key);
                 }
@@ -2756,7 +2765,9 @@ const SEND_WAIT: Duration = Duration::from_secs(60);
 const OUTBOX: usize = 8;
 
 /// One incoming transfer being assembled: membership facts, or edits to a
-/// document both sides hold. One at a time per session, either kind.
+/// document both sides hold, or a change to the shared Manifest
+/// (`manifest`, assembled and judged as content is). One at a time per
+/// session, any kind.
 enum Incoming {
     Governance(exchange::Inbound),
     Content {
@@ -2764,6 +2775,7 @@ enum Incoming {
         document: koru_store_core::DocumentId,
         cut: GovernanceCut,
         assembly: super::transfer::Transfer,
+        manifest: bool,
     },
 }
 
@@ -2872,6 +2884,17 @@ pub(in crate::daemon) const NOT_SENDING: &str =
     "this device stopped sending this document: the peer refused it, even as a whole document";
 pub(in crate::daemon) const NOT_RECEIVING: &str =
     "this device refused an edit to this document: a change past its bounds";
+/// Why the workspace's document list (its shared Manifest) is not syncing
+/// with a peer, recorded under the Manifest's own id (the id
+/// `Store::collaborator_manifest_resource` answers) in the same record
+/// `Shared::not_syncing` reads per peer and document. A refused Manifest
+/// change is carried again by every later change from that side (changes are
+/// causal), so until the session changes nothing more of the list crosses in
+/// that direction: what the delivery-state screen shows as "the document list
+/// is not syncing". Cleared when a Manifest change is next accepted or held.
+pub(in crate::daemon) const LIST_NOT_SENDING: &str =
+    "this device stopped sending changes to the document list: the peer refused one";
+pub(in crate::daemon) const LIST_NOT_RECEIVING: &str = "this device refused a change to the document list: later changes from this peer carry it and are refused too";
 
 /// Headers that replace an incomplete assembly, with no completed transfer
 /// between them, before the session ends as misbehaving. An honest sender
@@ -3372,29 +3395,42 @@ async fn hold(
         local: local.clone(),
         local_actor: own.identity.actor.clone(),
     });
-    // Woken by every accepted change to a document on this device.
+    // Woken by every accepted change to a document on this device, and to
+    // this workspace's Manifest.
     let mut changes = state
         .upgrade()
         .map(|state| state.subscribe_document_changes());
-    // The content resources this side holds: a peer's Have is kept only for
-    // one of them, so what a peer can make this side remember is bounded by
-    // what it holds. One Store turn, before the loop; refreshed with every
-    // listing of this side's Haves.
-    let mut ours: BTreeSet<koru_store_core::DocumentId> = match state.upgrade() {
+    let mut manifest_changes = state
+        .upgrade()
+        .map(|state| state.subscribe_manifest_changes());
+    // The content resources this side holds, and the shared Manifest: a
+    // peer's Have is kept only for one of them, so what a peer can make this
+    // side remember is bounded by what it holds. One Store turn, before the
+    // loop; grown with every listing of this side's Haves and with every
+    // document a Manifest change brings (a shared workspace's resources are
+    // never removed: descriptors are append-only and nothing is purged).
+    let (listed_first, manifest_id): (
+        Vec<koru_store_core::DocumentId>,
+        Option<koru_store_core::DocumentId>,
+    ) = match state.upgrade() {
         Some(state) => tokio::task::spawn_blocking(move || {
-            state
-                .store
-                .lock()
-                .ok()
-                .and_then(|mut store| store.collaborator_content_resources(workspace).ok())
-                .unwrap_or_default()
+            let Ok(mut store) = state.store.lock() else {
+                return (Vec::new(), None);
+            };
+            let manifest = store.collaborator_manifest_resource(workspace).ok();
+            let documents = store
+                .collaborator_content_resources(workspace)
+                .unwrap_or_default();
+            (manifest.into_iter().chain(documents).collect(), manifest)
         })
         .await
-        .unwrap_or_default()
-        .into_iter()
-        .collect(),
-        None => BTreeSet::new(),
+        .unwrap_or_default(),
+        None => (Vec::new(), None),
     };
+    let mut ours: BTreeSet<koru_store_core::DocumentId> = listed_first.into_iter().collect();
+    // Documents to state a Have for on their own, between whole listings:
+    // the ones a Manifest change just brought, here or to the peer.
+    let mut have_targets: BTreeSet<koru_store_core::DocumentId> = BTreeSet::new();
     // The answers to content headers not assembled in the last ten seconds,
     // and documents this side stopped sending (refused for a bound by the
     // peer even as a whole snapshot) until the session changes. Content's own
@@ -3442,6 +3478,9 @@ async fn hold(
         bool,
     )> = None;
     let mut content_outbound_until = Instant::now();
+    // The content resources the outgoing Manifest change was prepared
+    // beside: the peer holds them once it accepts it.
+    let mut content_outbound_resources: Vec<koru_store_core::DocumentId> = Vec::new();
     let mut content_send_delay = Duration::ZERO;
     let mut content_send_after = Instant::now();
     // A content transfer that gave way to membership: the receiver answers
@@ -3568,6 +3607,7 @@ async fn hold(
                 .get(&document)
                 .is_some_and(|known| known.is_none());
             content_outbound = Some((out.transfer, document, out.source.clone(), whole));
+            content_outbound_resources = out.resources.clone();
             #[cfg(test)]
             shared.hooks.content_sent.fetch_add(1, Ordering::SeqCst);
             content_yield = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3605,10 +3645,19 @@ async fn hold(
                 .map_err(|_| refused())?
             }));
         }
-        // This side's ResourceHave for every document, after Ready and after
-        // every new cut, one Store turn per document on a blocking thread.
-        if haves_due && listing.is_none() && state.strong_count() > 0 {
-            haves_due = false;
+        // This side's ResourceHave for every document (the Manifest's first),
+        // after Ready and after every new cut, or for the documents a Manifest
+        // change just brought; one Store turn per document on a blocking
+        // thread.
+        if (haves_due || !have_targets.is_empty()) && listing.is_none() && state.strong_count() > 0
+        {
+            let only = if haves_due {
+                haves_due = false;
+                have_targets.clear();
+                None
+            } else {
+                Some(std::mem::take(&mut have_targets).into_iter().collect())
+            };
             let (peer_info, authority, state) = (
                 content_peer.clone(),
                 content_authority.clone(),
@@ -3616,7 +3665,7 @@ async fn hold(
             );
             listing = Some(Box::pin(async move {
                 tokio::task::spawn_blocking(move || {
-                    content::haves(&state, &peer_info, authority.as_ref())
+                    content::haves(&state, &peer_info, authority.as_ref(), manifest_id, only)
                 })
                 .await
                 .unwrap_or_default()
@@ -3631,10 +3680,14 @@ async fn hold(
             && content_outbound.is_none()
             && Instant::now() >= content_send_after
             && shared.is_main(&key, serial)
-            && let Some(document) = dirty
-                .iter()
-                .copied()
-                .find(|document| documents.contains_key(document) && !stuck.contains(document))
+            && let Some(document) = dirty.iter().copied().find(|document| {
+                // The Manifest only to a peer that stated its clock (a whole
+                // Manifest is never sent).
+                documents
+                    .get(document)
+                    .is_some_and(|known| known.is_some() || Some(*document) != manifest_id)
+                    && !stuck.contains(document)
+            })
             && state.strong_count() > 0
         {
             dirty.remove(&document);
@@ -3645,16 +3698,26 @@ async fn hold(
                 own.cut,
                 state.clone(),
             );
+            let is_manifest = Some(document) == manifest_id;
             preparing = Some(Box::pin(async move {
-                let outgoing = tokio::task::spawn_blocking(move || {
-                    content::outgoing(
+                let outgoing = tokio::task::spawn_blocking(move || match (is_manifest, known) {
+                    (true, Some(known)) => super::manifest::outgoing(
+                        &state,
+                        &peer_info,
+                        authority.as_ref(),
+                        document,
+                        cut,
+                        &known,
+                    ),
+                    (true, None) => Ok(None),
+                    (false, known) => content::outgoing(
                         &state,
                         &peer_info,
                         authority.as_ref(),
                         document,
                         cut,
                         known.as_ref(),
-                    )
+                    ),
                 })
                 .await
                 .unwrap_or_else(|_| Err(refused()));
@@ -3869,10 +3932,11 @@ async fn hold(
                                 dirty.insert(document);
                             }
                         }
-                        // Edits to a document. Kind 2 (the managed Manifest
-                        // bundle), a cut this side does not hold now, or a
-                        // document it does not hold is answered before
-                        // anything is assembled.
+                        // Edits to a document (kind 1), or a change to the
+                        // shared Manifest (kind 2, payload 04). A kind that
+                        // does not match its document, or a document this
+                        // side does not hold, is answered before anything is
+                        // assembled.
                         Frame::ResourceHeader { kind, transfer, cut, document, total, .. } => {
                             quiet_until = Instant::now() + silence;
                             // Content's own wait, never membership's. The
@@ -3913,10 +3977,13 @@ async fn hold(
                                 replaced += 1;
                                 outbox.push_back(unavailable(UnavailableReason::PayloadRefused, abandoned.id()));
                             }
-                            let refusal = if kind != super::protocol::ResourceHeaderKind::Content {
+                            let is_manifest = kind == super::protocol::ResourceHeaderKind::ManagedManifest;
+                            let refusal = if is_manifest != (Some(document) == manifest_id) {
+                                // A Manifest change named for a document, or
+                                // content named for the Manifest.
                                 #[cfg(test)]
                                 shared.hooks.unsupported.fetch_add(1, Ordering::SeqCst);
-                                Some(UnavailableReason::Unsupported)
+                                Some(UnavailableReason::ResourceUnavailable)
                             } else if !ours.contains(&document) {
                                 Some(UnavailableReason::ResourceUnavailable)
                             } else if backing == Some(true) {
@@ -3955,7 +4022,7 @@ async fn hold(
                                     break End::Refused;
                                 };
                                 skipping.forget(transfer);
-                                inbound = Some(Incoming::Content { id: transfer, document, cut, assembly });
+                                inbound = Some(Incoming::Content { id: transfer, document, cut, assembly, manifest: is_manifest });
                                 inbound_until = Instant::now() + silence;
                                 inbound_left = total as usize;
                             }
@@ -4018,10 +4085,11 @@ async fn hold(
                                             parties(&own),
                                             workspace,
                                         ),
-                                        Incoming::Content { id, document, cut, .. } => {
+                                        Incoming::Content { id, document, cut, manifest, .. } => {
                                             // A whole snapshot costs the Join's
                                             // full gate: at most one a minute.
-                                            if payload.get(1) == Some(&2) && !shared.snapshot_due(&key) {
+                                            // (A Manifest change is never one.)
+                                            if !manifest && payload.get(1) == Some(&2) && !shared.snapshot_due(&key) {
                                                 outbox.push_back(unavailable(UnavailableReason::GovernancePending, id));
                                                 continue;
                                             }
@@ -4043,7 +4111,8 @@ async fn hold(
                                                 document,
                                                 cut,
                                                 claims_more,
-                                                payload.get(1) == Some(&2),
+                                                !manifest && payload.get(1) == Some(&2),
+                                                manifest,
                                                 payload,
                                             )
                                         }
@@ -4071,6 +4140,17 @@ async fn hold(
                             {
                                 content_send_after = Instant::now();
                                 shared.content_status(&key, document, None);
+                                // The peer now holds every document this
+                                // side held when the change was prepared: its
+                                // Haves for the new ones are kept, and this
+                                // side states its own for them.
+                                if Some(document) == manifest_id {
+                                    for resource in std::mem::take(&mut content_outbound_resources) {
+                                        if ours.insert(resource) {
+                                            have_targets.insert(resource);
+                                        }
+                                    }
+                                }
                                 // The peer holds what it acknowledged.
                                 let entry = documents.entry(document).or_insert(None);
                                 let mut held = entry.take().unwrap_or_default();
@@ -4106,6 +4186,15 @@ async fn hold(
                                 match reason {
                                     UnavailableReason::GovernancePending | UnavailableReason::MissingAncestors => {
                                         dirty.insert(document);
+                                    }
+                                    // The Manifest is never sent whole: refused,
+                                    // it stops here as a document does after its
+                                    // whole retry, and says so.
+                                    UnavailableReason::PayloadRefused | UnavailableReason::Unsupported
+                                        if Some(document) == manifest_id =>
+                                    {
+                                        stuck.insert(document);
+                                        shared.content_status(&key, document, Some(LIST_NOT_SENDING));
                                     }
                                     // Refused: once more as a whole snapshot
                                     // (the peer's whole-document bounds may
@@ -4258,9 +4347,9 @@ async fn hold(
             // This side's Haves, listed: they go out behind the answers.
             listed = async { listing.as_mut().expect("guarded").await }, if listing.is_some() => {
                 listing = None;
-                ours = listed.iter().map(|(document, _)| *document).collect();
-                documents.retain(|document, _| ours.contains(document));
-                dirty.retain(|document| ours.contains(document));
+                // Grown, never replaced: a document a Manifest change brought
+                // while a whole listing ran stays held.
+                ours.extend(listed.iter().map(|(document, _)| *document));
                 have_queue.extend(listed.into_iter().map(|(_, frame)| frame));
             }
             // A content transfer prepared: it goes out from the top of the
@@ -4283,6 +4372,17 @@ async fn hold(
                         dirty.extend(documents.keys().copied());
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => changes = None,
+                }
+            }
+            // This workspace's Manifest changed on this device: what the peer
+            // lacks of it, from the top of the loop.
+            changed = async { manifest_changes.as_mut().expect("guarded").recv().await }, if manifest_changes.is_some() => {
+                match changed {
+                    Ok(changed) if changed != workspace => {}
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        dirty.extend(manifest_id);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => manifest_changes = None,
                 }
             }
             // A transfer not complete one silence time after its header is
@@ -4317,6 +4417,14 @@ async fn hold(
                         if reason != UnavailableReason::GovernancePending {
                             back_off(false);
                         }
+                        // A Manifest change this device refused (for a reason
+                        // of its own, or the peer's): every later one from the
+                        // peer carries it. Recorded, so it is not silent.
+                        if Some(document) == manifest_id
+                            && reason == UnavailableReason::PayloadRefused
+                        {
+                            shared.content_status(&key, document, Some(LIST_NOT_RECEIVING));
+                        }
                         outbox.push_back(unavailable(reason, transfer));
                     }
                     content::Verdict::RefusedForRole => {
@@ -4341,7 +4449,15 @@ async fn hold(
                     content::Verdict::RefusedBound => {
                         #[cfg(test)]
                         shared.hooks.content_refused.fetch_add(1, Ordering::SeqCst);
-                        shared.content_status(&key, document, Some(NOT_RECEIVING));
+                        shared.content_status(
+                            &key,
+                            document,
+                            Some(if Some(document) == manifest_id {
+                                LIST_NOT_RECEIVING
+                            } else {
+                                NOT_RECEIVING
+                            }),
+                        );
                         back_off(false);
                         outbox.push_back(unavailable(UnavailableReason::PayloadRefused, transfer));
                     }
@@ -4364,6 +4480,29 @@ async fn hold(
                         if let Some(state) = state.upgrade() {
                             for update in updates {
                                 state.broadcast_document(document, update);
+                            }
+                        }
+                    }
+                    content::Verdict::ManifestCommitted(source, updates, added) => {
+                        shared.content_judged_well(&key);
+                        shared.content_status(&key, document, None);
+                        held(&mut documents, &source);
+                        outbox.push_back(accepted(AcceptedKind::Resource, transfer));
+                        #[cfg(test)]
+                        shared.hooks.content_accepted.fetch_add(1, Ordering::SeqCst);
+                        // The new documents are held here now, empty: their
+                        // content is taken from the peer, and this side
+                        // states an empty clock for each so it is sent.
+                        for resource in added {
+                            if ours.insert(resource) {
+                                have_targets.insert(resource);
+                            }
+                        }
+                        // This device's Manifest Rooms, and (through the
+                        // Manifest's wake) the other sessions.
+                        if let Some(state) = state.upgrade() {
+                            for update in updates {
+                                state.broadcast_manifest(workspace, update);
                             }
                         }
                     }

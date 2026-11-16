@@ -105,14 +105,14 @@ pub(super) struct Peer {
 }
 
 impl Peer {
-    fn target(&self, document: DocumentId) -> Target {
+    pub(super) fn target(&self, document: DocumentId) -> Target {
         Target {
             workspace: self.workspace,
             resource: document,
             genesis: self.genesis,
         }
     }
-    fn context(&self, document: DocumentId) -> Context {
+    pub(super) fn context(&self, document: DocumentId) -> Context {
         Context {
             target: self.target(document),
             actor: self.actor.clone(),
@@ -130,9 +130,14 @@ impl Peer {
 const TURN_GAP: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// This side's `ResourceHave` for every content resource of the workspace it
-/// holds and may read with this peer: each document's accepted clock, or a
-/// request for a whole snapshot when the clock does not fit a frame. One
-/// Store turn per document, a moment apart. Blocking.
+/// holds and may read with this peer (or, with `only`, for those documents
+/// alone): each document's accepted clock, or a request for a whole snapshot
+/// when the clock does not fit a frame. A whole listing states the shared
+/// Manifest's clock first, under the Manifest's own id: a build that sends
+/// Manifest changes (payload `04`) sends one only to a peer that stated it,
+/// and a build that does not know them keeps no Have for an id it does not
+/// hold, so it is never sent one. One Store turn per document, a moment
+/// apart. Blocking.
 ///
 /// The state is taken for each turn only, and not at all once the session is
 /// over (its access fence invalidated): a listing left running by a session
@@ -141,6 +146,8 @@ pub(super) fn haves(
     state: &std::sync::Weak<AppState>,
     peer: &Peer,
     authority: &dyn Authority,
+    manifest: Option<DocumentId>,
+    only: Option<Vec<DocumentId>>,
 ) -> Vec<(DocumentId, Vec<u8>)> {
     let current = || {
         peer.fence
@@ -151,11 +158,19 @@ pub(super) fn haves(
     let Some(strong) = current() else {
         return Vec::new();
     };
-    let documents = match strong.store.lock() {
-        Ok(mut store) => store
-            .collaborator_content_resources(peer.workspace)
-            .unwrap_or_default(),
-        Err(_) => return Vec::new(),
+    let documents = match only {
+        Some(only) => only,
+        None => match strong.store.lock() {
+            Ok(mut store) => manifest
+                .into_iter()
+                .chain(
+                    store
+                        .collaborator_content_resources(peer.workspace)
+                        .unwrap_or_default(),
+                )
+                .collect(),
+            Err(_) => return Vec::new(),
+        },
     };
     drop(strong);
     let mut out = Vec::new();
@@ -168,12 +183,23 @@ pub(super) fn haves(
             let Ok(mut store) = strong.store.lock() else {
                 break;
             };
-            match store.prepare_collaborator_have(
-                peer.target(document),
-                &peer.context(document),
-                authority,
-            ) {
-                Ok(prepared) => prepared.version().clone(),
+            let version = if Some(document) == manifest {
+                store.prepare_collaborator_manifest_have(
+                    peer.target(document),
+                    &peer.context(document),
+                    authority,
+                )
+            } else {
+                store
+                    .prepare_collaborator_have(
+                        peer.target(document),
+                        &peer.context(document),
+                        authority,
+                    )
+                    .map(|prepared| prepared.version().clone())
+            };
+            match version {
+                Ok(version) => version,
                 Err(_) => continue,
             }
         };
@@ -196,12 +222,59 @@ pub(super) fn haves(
     out
 }
 
-/// One outgoing content transfer, ready to publish frame by frame.
+/// What an outgoing transfer was prepared from: a document's accepted
+/// content, or the shared Manifest's accepted durable position.
+pub(super) enum Prepared {
+    Content(PreparedCollaboratorSnapshot),
+    Manifest(koru_store_core::service::PreparedManifestSnapshot),
+}
+
+/// One outgoing content (or Manifest) transfer, ready to publish frame by
+/// frame.
 pub(super) struct Outgoing {
-    pub(super) prepared: Arc<PreparedCollaboratorSnapshot>,
+    pub(super) prepared: Arc<Prepared>,
     pub(super) transfer: TransferId,
     pub(super) source: loro::VersionVector,
     pub(super) frames: Vec<Vec<u8>>,
+    /// A Manifest change: the content resources this side held when it was
+    /// prepared, which the peer holds too once it accepts. Empty for content.
+    pub(super) resources: Vec<DocumentId>,
+}
+
+/// A payload split into its header and chunk frames.
+pub(super) fn frames_of(
+    kind: ResourceHeaderKind,
+    document: DocumentId,
+    cut: GovernanceCut,
+    payload: &[u8],
+) -> Result<(TransferId, Vec<Vec<u8>>)> {
+    let transfer = TransferId::of_payload(payload);
+    let count = payload.len().div_ceil(CHUNK_BYTES);
+    if count == 0 || count > MAX_BATCH_FRAMES {
+        return Err(Error::bare(Code::PayloadTooLarge));
+    }
+    let mut frames = vec![
+        Frame::ResourceHeader {
+            kind,
+            transfer,
+            cut,
+            document,
+            total: u32::try_from(payload.len()).map_err(|_| refused())?,
+            frames: u16::try_from(count).map_err(|_| refused())?,
+        }
+        .encode()?,
+    ];
+    for (index, chunk) in payload.chunks(CHUNK_BYTES).enumerate() {
+        frames.push(
+            Frame::Chunk {
+                transfer,
+                offset: u32::try_from(index * CHUNK_BYTES).map_err(|_| refused())?,
+                bytes: chunk.to_vec(),
+            }
+            .encode()?,
+        );
+    }
+    Ok((transfer, frames))
 }
 
 /// What this side sends `peer` for `document`: its accepted copy's
@@ -271,37 +344,13 @@ pub(super) fn outgoing(
         updates: vec![snapshot.bytes],
     }
     .encode()?;
-    let transfer = TransferId::of_payload(&payload);
-    let count = payload.len().div_ceil(CHUNK_BYTES);
-    if count == 0 || count > MAX_BATCH_FRAMES {
-        return Err(Error::bare(Code::PayloadTooLarge));
-    }
-    let mut frames = vec![
-        Frame::ResourceHeader {
-            kind: ResourceHeaderKind::Content,
-            transfer,
-            cut,
-            document,
-            total: u32::try_from(payload.len()).map_err(|_| refused())?,
-            frames: u16::try_from(count).map_err(|_| refused())?,
-        }
-        .encode()?,
-    ];
-    for (index, chunk) in payload.chunks(CHUNK_BYTES).enumerate() {
-        frames.push(
-            Frame::Chunk {
-                transfer,
-                offset: u32::try_from(index * CHUNK_BYTES).map_err(|_| refused())?,
-                bytes: chunk.to_vec(),
-            }
-            .encode()?,
-        );
-    }
+    let (transfer, frames) = frames_of(ResourceHeaderKind::Content, document, cut, &payload)?;
     Ok(Some(Outgoing {
-        prepared: Arc::new(prepared),
+        prepared: Arc::new(Prepared::Content(prepared)),
         transfer,
         source: snapshot.version,
         frames,
+        resources: Vec::new(),
     }))
 }
 
@@ -333,6 +382,9 @@ pub(super) enum Verdict {
     /// Committed: the declared source, and the bytes Loro computed for what
     /// it added (for this device's Rooms).
     Committed(loro::VersionVector, Vec<Vec<u8>>),
+    /// A Manifest change committed: as `Committed`, and the documents it
+    /// introduced, each now held here, empty.
+    ManifestCommitted(loro::VersionVector, Vec<Vec<u8>>, Vec<DocumentId>),
 }
 
 /// Judge and persist a complete content payload, announced for `document`
@@ -467,7 +519,7 @@ pub(super) fn judge(
 /// reader, at the position the transfer was prepared at) and the session.
 pub(super) async fn publish(
     state: &Arc<AppState>,
-    prepared: &Arc<PreparedCollaboratorSnapshot>,
+    prepared: &Arc<Prepared>,
     authority: &Arc<ContentAuthority>,
     sender: &koru_network_edge::collaborator::CollaboratorSender,
     control: &koru_network_edge::SessionControl,
@@ -487,18 +539,28 @@ pub(super) async fn publish(
         let state = super::session::Turn::take(&state).ok_or_else(refused)?;
         let mut store = state.store.lock().map_err(|_| refused())?;
         let mut reserved = Some(reserved);
-        store.publish_collaborator_snapshot(
-            &prepared,
-            authority.as_ref(),
-            &mut || control.check_current().map_err(|_| refused()),
-            &mut || {
-                reserved
-                    .take()
-                    .ok_or_else(refused)?
-                    .publish()
-                    .map_err(|_| refused())
-            },
-        )
+        let mut recheck = || control.check_current().map_err(|_| refused());
+        let mut fill = || {
+            reserved
+                .take()
+                .ok_or_else(refused)?
+                .publish()
+                .map_err(|_| refused())
+        };
+        match prepared.as_ref() {
+            Prepared::Content(prepared) => store.publish_collaborator_snapshot(
+                prepared,
+                authority.as_ref(),
+                &mut recheck,
+                &mut fill,
+            ),
+            Prepared::Manifest(prepared) => store.publish_collaborator_manifest_snapshot(
+                prepared,
+                authority.as_ref(),
+                &mut recheck,
+                &mut fill,
+            ),
+        }
     })
     .await
     .map_err(|_| refused())?

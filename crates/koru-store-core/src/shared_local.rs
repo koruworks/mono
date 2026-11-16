@@ -176,6 +176,13 @@ pub enum Refused {
     Move,
     /// The workspace manager's per-workspace usage figures.
     Usage,
+    /// Deleting a document for good (Empty trash, Delete forever). A purge
+    /// that crossed to the other members could not be undone from within
+    /// the app, and one that did not cross would leave the copies disagreeing
+    /// about which documents exist, so it is not offered in a shared
+    /// workspace until a purged document can be shown and recovered (Q55).
+    /// Trashing and restoring work and cross.
+    Purge,
 }
 
 impl Refused {
@@ -193,6 +200,7 @@ impl Refused {
             Self::Attributes => "attributes",
             Self::Move => "move",
             Self::Usage => "usage",
+            Self::Purge => "purge",
         }
     }
 
@@ -209,6 +217,7 @@ impl Refused {
         Self::Attributes,
         Self::Move,
         Self::Usage,
+        Self::Purge,
     ];
 
     pub fn error(self) -> Error {

@@ -9,6 +9,7 @@ use crate::{Code, Error, Result};
 
 pub mod content;
 pub mod governance;
+pub mod manifest;
 mod reader;
 pub mod version;
 

@@ -749,7 +749,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// not do: change the workspace's own settings, or name a resource that is
     /// already described, held here as bytes, or owned by another workspace.
     /// `creating` is the one new document row the same commit plants.
-    fn manifest_change(
+    pub(super) fn manifest_change(
         &self,
         workspace: WorkspaceId,
         staged: &Manifest,
@@ -764,6 +764,32 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         if !staged.matches_shared(receipt) {
             return Err(Error::bare(Code::Forbidden));
+        }
+        // No entry disappears: a purge (Empty trash, Delete forever) is not
+        // offered in a shared workspace (Q55). Locally it is refused here,
+        // whoever sends it; from a collaborator it is refused the same way.
+        let listed: BTreeSet<DocumentId> = staged.entries().iter().map(|entry| entry.id).collect();
+        if open
+            .manifest
+            .entries()
+            .iter()
+            .any(|entry| !listed.contains(&entry.id))
+        {
+            return Err(Refused::Purge.error());
+        }
+        // One kind per id, the rule a Join's capture applies: a note link
+        // naming a page lists one id as a "page" and as a "note", and from
+        // then on the sharer's device refuses to capture the workspace, so
+        // nobody new can join it. Refused from a collaborator and locally
+        // alike (a local client reaches it through the Manifest room; the app
+        // itself attaches notes only to files, which a shared workspace
+        // refuses). A Manifest already past it is not made worse, but is not
+        // wedged either: its later changes are judged as before.
+        if staged.listed_kinds().is_none() && open.manifest.listed_kinds().is_some() {
+            return Err(Error::new(
+                Code::Forbidden,
+                "a document cannot be listed under two kinds",
+            ));
         }
         let before = open.manifest.resource_ids();
         let added: BTreeSet<DocumentId> =
@@ -977,7 +1003,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// after it. Never on a read (reads write nothing) and never pruning: the
     /// journal and its provenance stay whole. Best effort, like a private
     /// checkpoint: a failure leaves the full replay, never a failed commit.
-    fn checkpoint_shared(
+    pub(super) fn checkpoint_shared(
         &mut self,
         workspace: WorkspaceId,
         document: DocumentId,

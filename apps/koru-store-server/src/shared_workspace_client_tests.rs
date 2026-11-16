@@ -1077,9 +1077,10 @@ fn a_private_workspace_answers_as_before_and_a_stamp_keeps_it_too_new() {
 
 // ------------------------------------------------------------------ 2
 
-/// An Owner, an Admin and an Editor each create, rename, move, trash and
-/// empty the trash through the app's client; closed and reopened, client and
-/// Store agree.
+/// An Owner, an Admin and an Editor each create, rename, move and trash
+/// through the app's client, and are refused emptying the trash (Q55: not
+/// offered in a shared workspace); closed and reopened, client and Store
+/// agree.
 #[test]
 fn writers_change_a_shared_workspace_and_client_and_store_agree_after_reopening() {
     let mut f = Fixture::new();
@@ -1121,12 +1122,17 @@ fn writers_change_a_shared_workspace_and_client_and_store_agree_after_reopening(
             .rename_document(a, &format!("{role:?} A renamed"))
             .unwrap();
         window.trash_document(b).unwrap();
-        assert_eq!(window.empty_trashed_documents().unwrap(), 1);
+        let refused = window.empty_trashed_documents().unwrap_err();
+        assert_eq!(
+            koru_store_core::shared_local::Refused::of(&refused),
+            Some(koru_store_core::shared_local::Refused::Purge),
+            "{role:?}: {refused:?}"
+        );
         settle(&mut window);
         assert_eq!(listing(&window), store_listing(&f.store_manifest(f.shared)));
         assert!(
-            window.trashed_entries().is_empty(),
-            "{role:?}: the trash was not emptied"
+            window.trashed_entries().iter().any(|entry| entry.id == b),
+            "{role:?}: the refused purge emptied the trash"
         );
         kept.push((a, format!("{role:?} A renamed")));
         drop(window);
@@ -4329,6 +4335,7 @@ fn a_document_holding_refused_work_opens_in_the_copy_with_its_work_preserved() {
 /// document, so the session is held instead of stopping, and the window
 /// reports no store problem and owes nothing.
 #[test]
+#[ignore = "Q55: Empty trash is not offered in a shared workspace, so a shared document can no longer be purged from another window; kept for when purge returns with a way to show and recover a purged document"]
 fn a_document_purged_from_another_window_is_held_not_failed() {
     let mut f = Fixture::new();
     let mut keeping = f.open(f.shared).unwrap();
@@ -4373,6 +4380,7 @@ fn a_document_purged_from_another_window_is_held_not_failed() {
 /// document in place; another window purges it; after the Store restarts the
 /// refusal stays visible as a store problem, and the tab is not held.
 #[test]
+#[ignore = "Q55: Empty trash is not offered in a shared workspace, so a shared document can no longer be purged from another window; kept for when purge returns with a way to show and recover a purged document"]
 fn a_purged_document_in_another_workspaces_window_keeps_its_failure() {
     let mut f = Fixture::new();
     let mut owner = f.open(f.shared).unwrap();

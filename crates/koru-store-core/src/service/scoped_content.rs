@@ -14,6 +14,24 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         authority: &dyn Authority,
         write: bool,
     ) -> Result<(ResourceDescriptor, DocumentId, loro::VersionVector)> {
+        self.scoped_basis(target, context, authority, write, ResourceKind::Content)
+    }
+
+    /// [`Self::scoped_content_basis`] for `kind`: a content resource, or the
+    /// workspace's own shared Manifest (its list of documents), which is
+    /// admitted on exactly the same membership terms. Governance is never a
+    /// scoped resource.
+    pub(super) fn scoped_basis(
+        &mut self,
+        target: Target,
+        context: &Context,
+        authority: &dyn Authority,
+        write: bool,
+        kind: ResourceKind,
+    ) -> Result<(ResourceDescriptor, DocumentId, loro::VersionVector)> {
+        if kind == ResourceKind::Governance {
+            return Err(Error::bare(Code::Forbidden));
+        }
         context.check_target(target)?;
         if matches!(
             context.carrier,
@@ -68,11 +86,17 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
         if descriptor.workspace != target.workspace
             || descriptor.genesis != target.genesis
-            || descriptor.kind != ResourceKind::Content
+            || descriptor.kind != kind
+            || (kind == ResourceKind::Manifest
+                && descriptor.resource != receipt.genesis.body.manifest)
         {
             return Err(Error::bare(Code::Forbidden));
         }
-        if descriptor.format != 1 {
+        let format = match kind {
+            ResourceKind::Manifest => crate::collaboration::SHARED_MANIFEST_FORMAT,
+            _ => 1,
+        };
+        if descriptor.format != format {
             return Err(Error::bare(Code::SchemaTooNew));
         }
         Ok((

@@ -5474,8 +5474,8 @@ async fn live_content_by_hand_unsupported_pending_idempotent_and_crafted() {
     let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 102).await;
     assert!(matches!(reply, Some(Frame::Ready)));
     let cut = owner_cut(&mut transport).await;
-    // Kind 2: answered unsupported before assembly (raw bytes: the codec
-    // never encodes it).
+    // Kind 2 (a Manifest change) named for a content document: answered
+    // before assembly (raw bytes: the codec never encodes it so).
     let (_, frames) = content_transfer(
         &a,
         document,
@@ -5493,7 +5493,7 @@ async fn live_content_by_hand_unsupported_pending_idempotent_and_crafted() {
     let answer = transfer_answer(&mut transport, Vec::new(), transfer).await;
     assert_eq!(
         refused_for(&answer),
-        Some(UnavailableReason::Unsupported),
+        Some(UnavailableReason::ResourceUnavailable),
         "{}",
         describe(&answer)
     );
@@ -8722,4 +8722,563 @@ async fn live_a_made_up_have_does_not_restart_a_stopped_document() {
     a.stop().await;
     assert_eq!(refused, 2, "the Owner did not try the document twice");
     assert_eq!(resent, 0, "a made-up Have restarted a stopped document");
+}
+
+// ------------------------------------------------- the Manifest (payload 04)
+
+use koru_store_core::collaborator_live::manifest::ManifestChange;
+use koru_store_core::manifest::Manifest;
+use koru_store_core::model::DocumentEntry;
+
+/// `node` creates a document in its shared workspace through its own Store,
+/// as the document route does, then wakes its live sessions as the route
+/// does (after the Store turn).
+fn create_on(node: &LiveNode, workspace: WorkspaceId, title: &str) -> DocumentId {
+    let (created, delta) = node
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .create_document(
+            workspace,
+            title,
+            koru_core::explore::KIND_DOCUMENT,
+            None,
+            None,
+            at(),
+        )
+        .unwrap();
+    node.fixture.state.broadcast_manifest(workspace, delta);
+    created
+}
+
+fn rename_on(node: &LiveNode, workspace: WorkspaceId, document: DocumentId, title: &str) {
+    let delta = node
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .rename_document_entry(workspace, document, title, at())
+        .unwrap();
+    node.fixture.state.broadcast_manifest(workspace, delta);
+}
+
+fn trash_on(node: &LiveNode, workspace: WorkspaceId, document: DocumentId) {
+    let delta = node
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .trash_document_entry(workspace, document, at(), None)
+        .unwrap();
+    node.fixture.state.broadcast_manifest(workspace, delta);
+}
+
+fn listed_on(node: &LiveNode, workspace: WorkspaceId) -> Vec<DocumentEntry> {
+    node.fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .documents(workspace)
+        .unwrap()
+}
+
+fn manifest_id_of(node: &LiveNode, workspace: WorkspaceId) -> DocumentId {
+    node.fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .manifest_id(workspace)
+        .unwrap()
+}
+
+/// A writable replica of `node`'s shared Manifest, under its own Loro peer,
+/// as a member's device would hold it.
+fn manifest_replica(node: &LiveNode, workspace: WorkspaceId, peer: u64) -> Manifest {
+    let id = manifest_id_of(node, workspace);
+    let snapshot = node
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .snapshot(workspace, id)
+        .unwrap();
+    let mut replica = Manifest::from_snapshot(&snapshot).unwrap();
+    replica.set_peer_id(peer).unwrap();
+    let receipt = node.fixture.receipt();
+    replica
+        .accept_sharing(receipt.genesis.body.governance, receipt.genesis_id)
+        .unwrap();
+    replica
+}
+
+/// A Manifest transfer by hand: payload 04 of `replica`'s change beyond
+/// `before`, under a kind-2 header naming `manifest`, at `cut`.
+fn manifest_transfer(
+    a: &LiveNode,
+    manifest: DocumentId,
+    cut: GovernanceCut,
+    replica: &Manifest,
+    before: &loro::VersionVector,
+) -> (TransferId, Vec<Frame>) {
+    let payload = ManifestChange {
+        workspace: a.fixture.workspace,
+        genesis: a.fixture.receipt().genesis_id,
+        governance_cut: cut,
+        manifest,
+        source_version: replica.version(),
+        updates: replica.export_updates_since(before).unwrap(),
+    }
+    .encode()
+    .unwrap();
+    let transfer = TransferId::of_payload(&payload);
+    let mut frames = vec![Frame::ResourceHeader {
+        kind: ResourceHeaderKind::ManagedManifest,
+        transfer,
+        cut,
+        document: manifest,
+        total: payload.len() as u32,
+        frames: payload.len().div_ceil(CHUNK_BYTES) as u16,
+    }];
+    for (index, chunk) in payload.chunks(CHUNK_BYTES).enumerate() {
+        frames.push(Frame::Chunk {
+            transfer,
+            offset: (index * CHUNK_BYTES) as u32,
+            bytes: chunk.to_vec(),
+        });
+    }
+    (transfer, frames)
+}
+
+/// The hand test of payload 04 between two real Stores: a document created
+/// on one side is listed on the other within moments, empty, and its content
+/// follows as ordinary edits; a rename and a trash cross the other way; a
+/// document the member creates crosses too, and the member's typing in the
+/// Owner's new document reaches the Owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_new_renamed_and_trashed_documents_cross_both_ways_and_fill_in() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    // The Haves after Ready settle first.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // The Owner creates a document: the member lists it.
+    let started = Instant::now();
+    let created = create_on(&a, workspace, "Made by the Owner");
+    eventually_within(
+        Duration::from_secs(15),
+        || {
+            listed_on(&b, workspace)
+                .iter()
+                .any(|entry| entry.id == created && entry.title == "Made by the Owner")
+        },
+        "the Owner's new document did not reach the member",
+    )
+    .await;
+    let listed_in = started.elapsed();
+    // Its content follows as ordinary edits.
+    let started = Instant::now();
+    let typed = type_on(&a, workspace, created, "its first words");
+    eventually_within(
+        Duration::from_secs(15),
+        || document_of(&b, workspace, created).0.includes_vv(&typed),
+        "the new document's content did not follow",
+    )
+    .await;
+    let filled_in = started.elapsed();
+    assert!(
+        document_of(&b, workspace, created)
+            .1
+            .contains("its first words")
+    );
+
+    // The member renames it and trashes the first document: both cross.
+    rename_on(&b, workspace, created, "Renamed by the member");
+    trash_on(&b, workspace, document);
+    eventually_within(
+        Duration::from_secs(15),
+        || {
+            let entries = listed_on(&a, workspace);
+            entries
+                .iter()
+                .any(|entry| entry.id == created && entry.title == "Renamed by the member")
+                && entries
+                    .iter()
+                    .any(|entry| entry.id == document && entry.trashed_at.is_some())
+        },
+        "the member's rename and trash did not reach the Owner",
+    )
+    .await;
+
+    // The member's own new document, and its typing in the Owner's.
+    let theirs = create_on(&b, workspace, "Made by the member");
+    let in_theirs = type_on(&b, workspace, theirs, "the member's words");
+    let in_owners = type_on(&b, workspace, created, "the member was here too");
+    eventually_within(
+        Duration::from_secs(20),
+        || {
+            listed_on(&a, workspace)
+                .iter()
+                .any(|entry| entry.id == theirs)
+                && document_of(&a, workspace, theirs).0.includes_vv(&in_theirs)
+                && document_of(&a, workspace, created)
+                    .0
+                    .includes_vv(&in_owners)
+        },
+        "the member's document and typing did not reach the Owner",
+    )
+    .await;
+    // Both lists agree.
+    let ids = |node: &LiveNode| {
+        let mut ids: Vec<_> = listed_on(node, workspace)
+            .into_iter()
+            .map(|entry| (entry.id, entry.title, entry.trashed_at.is_some()))
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(ids(&a), ids(&b));
+    eprintln!(
+        "Live Manifest: a new document listed on the other side after {listed_in:?}; its first words after {filled_in:?}; sent {} / {}, accepted {} / {}",
+        a.hooks().content_sent.load(Ordering::SeqCst),
+        b.hooks().content_sent.load(Ordering::SeqCst),
+        a.hooks().content_accepted.load(Ordering::SeqCst),
+        b.hooks().content_accepted.load(Ordering::SeqCst)
+    );
+    assert_eq!(a.held().len(), 1);
+    assert_eq!(b.held().len(), 1);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    b.stop().await;
+    a.stop().await;
+}
+
+/// Payload 04 by hand from a Viewer: refused, nothing listed, the session
+/// stays (a Viewer is not misbehaving by asking).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_viewers_manifest_change_is_refused() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, _) = pair_with_document(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 104).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    let manifest = manifest_id_of(&a, workspace);
+    let mut replica = manifest_replica(&a, workspace, 4_404);
+    let before = replica.version();
+    let planted = DocumentId::new();
+    replica
+        .add_document(
+            planted,
+            "A Viewer's page",
+            koru_core::explore::KIND_DOCUMENT,
+            None,
+        )
+        .unwrap();
+    let (transfer, frames) = manifest_transfer(&a, manifest, cut, &replica, &before);
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    assert_eq!(
+        refused_for(&answer),
+        Some(UnavailableReason::PayloadRefused),
+        "{}",
+        describe(&answer)
+    );
+    assert!(
+        listed_on(&a, workspace)
+            .iter()
+            .all(|entry| entry.id != planted)
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(a.held().len(), 1, "a Viewer's refusal ended the session");
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+}
+
+/// Payload 04 by hand from an Editor: an honest change is accepted and its
+/// new document listed, empty; the same change again is held; a Manifest
+/// header naming a content document is answered before assembly; a change
+/// that rewrites a document's kind is what no honest device sends, and ends
+/// the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_manifest_changes_by_hand_honest_held_misnamed_and_crafted() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 105).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    let manifest = manifest_id_of(&a, workspace);
+
+    // Honest: accepted, listed, planted empty.
+    let mut replica = manifest_replica(&a, workspace, 5_505);
+    let before = replica.version();
+    let created = DocumentId::new();
+    replica
+        .add_document(created, "By hand", koru_core::explore::KIND_DOCUMENT, None)
+        .unwrap();
+    let (transfer, frames) = manifest_transfer(&a, manifest, cut, &replica, &before);
+    let again = frames.iter().map(clone_frame).collect::<Vec<_>>();
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    assert!(
+        matches!(
+            answer,
+            Some(Frame::Accepted {
+                kind: AcceptedKind::Resource,
+                ..
+            })
+        ),
+        "{}",
+        describe(&answer)
+    );
+    assert!(
+        listed_on(&a, workspace)
+            .iter()
+            .any(|entry| entry.id == created)
+    );
+    assert!(document_of(&a, workspace, created).0.is_empty());
+    // The same change again: held, acknowledged, nothing more.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let accepted = a.hooks().content_accepted.load(Ordering::SeqCst);
+    let answer = transfer_answer(&mut transport, again, transfer).await;
+    assert!(
+        matches!(answer, Some(Frame::Accepted { .. })),
+        "{}",
+        describe(&answer)
+    );
+    assert_eq!(a.hooks().content_accepted.load(Ordering::SeqCst), accepted);
+
+    // A Manifest header naming a content document: answered before assembly.
+    let unsupported = a.hooks().unsupported.load(Ordering::SeqCst);
+    let (transfer, mut frames) = manifest_transfer(&a, manifest, cut, &replica, &before);
+    if let Frame::ResourceHeader {
+        document: named, ..
+    } = &mut frames[0]
+    {
+        *named = document;
+    }
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    assert_eq!(
+        refused_for(&answer),
+        Some(UnavailableReason::ResourceUnavailable),
+        "{}",
+        describe(&answer)
+    );
+    assert_eq!(
+        a.hooks().unsupported.load(Ordering::SeqCst),
+        unsupported + 1
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(a.held().len(), 1, "a misnamed header ended the session");
+
+    // Crafted: the first document's kind rewritten. The session ends.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let replica = manifest_replica(&a, workspace, 5_506);
+    let before = replica.version();
+    let (doc, _) = replica.pending_source();
+    let tree = doc.get_tree("documents");
+    for node in tree.nodes() {
+        if tree.is_node_deleted(&node).unwrap() {
+            continue;
+        }
+        let meta = tree.get_meta(node).unwrap();
+        if meta
+            .get("doc_id")
+            .and_then(|value| value.into_value().ok())
+            .is_some_and(|value| value == loro::LoroValue::from(document.to_storage()))
+        {
+            meta.insert("kind", "canvas").unwrap();
+        }
+    }
+    doc.commit();
+    let (transfer, frames) = manifest_transfer(&a, manifest, cut, &replica, &before);
+    let answer = transfer_answer(&mut transport, frames, transfer).await;
+    assert!(
+        !matches!(answer, Some(Frame::Accepted { .. })),
+        "a rewritten kind was accepted"
+    );
+    eventually_within(
+        Duration::from_secs(10),
+        || a.held().is_empty(),
+        "a rewritten kind did not end the session",
+    )
+    .await;
+    assert!(
+        listed_on(&a, workspace)
+            .iter()
+            .any(|entry| entry.id == document && entry.kind == koru_core::explore::KIND_DOCUMENT),
+        "the rewritten kind reached the Owner's list"
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+}
+
+/// `bytes`, a change to `node`'s shared Manifest, applied as a local
+/// client's change through the Manifest room is, flushed, then the live
+/// sessions woken as the room does.
+fn manifest_edit_on(node: &LiveNode, workspace: WorkspaceId, bytes: Vec<u8>) {
+    let manifest = manifest_id_of(node, workspace);
+    {
+        let mut store = node.fixture.state.store.lock().unwrap();
+        let basis = store
+            .local_client()
+            .local_sharing(workspace)
+            .unwrap()
+            .and_then(|sharing| sharing.publication_basis)
+            .expect("the local member may write");
+        let publication = koru_store_core::local_pending::LocalPublicationV1 {
+            branch_id: koru_store_core::local_pending::LocalPendingBranchId::new(),
+            basis,
+        };
+        store
+            .local_client()
+            .admit_local_pending_room(&publication, None, true, true)
+            .unwrap();
+        let mut client = store.local_client_with_publication(publication);
+        client
+            .apply_update(
+                workspace,
+                manifest,
+                bytes.clone(),
+                at(),
+                koru_store_core::ports::UpdateOrigin::Store,
+            )
+            .unwrap();
+        client.flush(workspace, manifest, at()).unwrap();
+    }
+    node.fixture.state.broadcast_manifest(workspace, bytes);
+}
+
+/// Review fix 2a: a list change one side refuses for a reason true only on
+/// that device (here, an id another workspace there holds) is recorded on
+/// both sides as the document list not syncing, under the Manifest's own
+/// id, where the delivery-state work reads it; and, as recorded and owed,
+/// the member's later list changes, which carry it, do not cross.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_list_change_refused_for_this_devices_own_reasons_is_recorded_on_both_sides() {
+    use crate::daemon::invitations::live::session::{LIST_NOT_RECEIVING, LIST_NOT_SENDING};
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let manifest = manifest_id_of(&a, workspace);
+    // An id the Owner's device holds in another workspace of its own.
+    let foreign = {
+        let mut store = a.fixture.state.store.lock().unwrap();
+        let private = store
+            .create_workspace(a.profile(), "Private", at())
+            .unwrap()
+            .id;
+        store
+            .local_client()
+            .create_document(
+                private,
+                "Elsewhere",
+                koru_core::explore::KIND_DOCUMENT,
+                None,
+                None,
+                at(),
+            )
+            .unwrap()
+            .0
+    };
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The member's device holds nothing under that id: it accepts the entry.
+    // The member's own replica of its Manifest; the sharing identity is the
+    // same on every member's device (the Owner's receipt states it).
+    let mut replica = {
+        let snapshot = b
+            .fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(workspace, manifest)
+            .unwrap();
+        let mut replica = Manifest::from_snapshot(&snapshot).unwrap();
+        replica.set_peer_id(6_606).unwrap();
+        let receipt = a.fixture.receipt();
+        replica
+            .accept_sharing(receipt.genesis.body.governance, receipt.genesis_id)
+            .unwrap();
+        replica
+    };
+    let before = replica.version();
+    replica
+        .add_document(
+            foreign,
+            "Named twice",
+            koru_core::explore::KIND_DOCUMENT,
+            None,
+        )
+        .unwrap();
+    manifest_edit_on(
+        &b,
+        workspace,
+        replica.export_updates_since(&before).unwrap(),
+    );
+    assert!(
+        listed_on(&b, workspace)
+            .iter()
+            .any(|entry| entry.id == foreign)
+    );
+    let (to_a, to_b) = ((workspace, a.profile()), (workspace, b.profile()));
+    eventually_within(
+        Duration::from_secs(20),
+        || {
+            a.host.live().not_syncing(&to_b, manifest) == Some(LIST_NOT_RECEIVING)
+                && b.host.live().not_syncing(&to_a, manifest) == Some(LIST_NOT_SENDING)
+        },
+        "the refused list change was not recorded on both sides",
+    )
+    .await;
+    // Recorded and owed: the member's next list change carries the refused
+    // one, and does not cross either. Content still does.
+    rename_on(&b, workspace, document, "Renamed by the member");
+    let typed = type_on(&b, workspace, document, "still crossing");
+    eventually_within(
+        Duration::from_secs(15),
+        || document_of(&a, workspace, document).0.includes_vv(&typed),
+        "content stopped crossing too",
+    )
+    .await;
+    assert!(
+        listed_on(&a, workspace)
+            .iter()
+            .all(|entry| entry.title != "Renamed by the member" && entry.id != foreign)
+    );
+    assert_eq!(a.held().len(), 1, "a refusal ended the session");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    b.stop().await;
+    a.stop().await;
 }

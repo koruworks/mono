@@ -80,6 +80,7 @@ pub(crate) mod collaboration;
 pub use collaboration::GovernancePublication;
 pub use workspace_admission::InvitationPreviewAvailability;
 mod collaborator_content;
+mod collaborator_manifest;
 mod collaborator_session;
 pub use collaborator_session::{CollaboratorIdentity, CollaboratorMember, CollaboratorRead};
 mod creation;
@@ -98,6 +99,10 @@ mod scoped_content;
 pub use collaborator_content::{
     CollaboratorStaging, CommittedCollaboratorImport, PreparedCollaboratorHave,
     PreparedCollaboratorImport, PreparedCollaboratorSnapshot, StagedCollaboratorImport,
+};
+pub use collaborator_manifest::{
+    CommittedManifestImport, ManifestStaging, PreparedManifestImport, PreparedManifestSnapshot,
+    StagedManifestImport,
 };
 mod shared_blobs;
 mod shared_local;

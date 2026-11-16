@@ -611,17 +611,25 @@ fn the_owner_edits_creates_renames_moves_deletes_and_reopens_cleanly() {
         .local_client()
         .trash_document_entry(f.workspace, seeded.document, at(), None)
         .unwrap();
-    // Delete for good (empty trash) from the client.
+    // Delete for good (empty trash) from the client: not offered in a shared
+    // workspace (Q55), and refused whoever sends it. The trashed document
+    // stays, in the bin.
     let mut client = f.manifest_client(778);
     let before = client.version();
     client.remove_document(seeded.document).unwrap();
-    f.send_manifest(&client, &before).unwrap();
+    let refused = f.send_manifest(&client, &before).unwrap_err();
+    assert_eq!(Refused::of(&refused), Some(Refused::Purge), "{refused:?}");
 
     let entries = f.store.local_client().documents(f.workspace).unwrap();
     let renamed = entries.iter().find(|entry| entry.id == created).unwrap();
     assert_eq!(renamed.title, "Renamed");
     assert_eq!(renamed.parent, Some(f.page));
-    assert!(entries.iter().all(|entry| entry.id != seeded.document));
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.id == seeded.document && entry.trashed_at.is_some()),
+        "the refused purge removed the trashed document"
+    );
 
     // Restart: the workspace opens, lists and reads, with no CorruptState.
     let mut reopened = f.reopen();
@@ -914,7 +922,8 @@ fn a_manifest_change_cannot_name_another_workspace_or_reuse_a_deleted_id() {
     );
     assert!(f.descriptor(foreign).is_none());
 
-    // Delete a document for good, then try to bring its id back.
+    // A document cannot be deleted for good (Q55). Bringing a purged id back
+    // (one an older build deleted for good) is in `live_manifest`.
     let (gone, _) = f
         .store
         .local_client()
@@ -923,20 +932,17 @@ fn a_manifest_change_cannot_name_another_workspace_or_reuse_a_deleted_id() {
     let mut client = f.manifest_client(782);
     let before = client.version();
     client.remove_document(gone).unwrap();
-    f.send_manifest(&client, &before).unwrap();
-    let mut client = f.manifest_client(783);
-    let before = client.version();
-    client
-        .add_document(gone, "Back again", "canvas", None)
-        .unwrap();
-    assert_eq!(code(f.send_manifest(&client, &before)), Code::Forbidden);
+    assert_eq!(
+        Refused::of(&f.send_manifest(&client, &before).unwrap_err()),
+        Some(Refused::Purge)
+    );
     assert!(
         f.store
             .local_client()
             .documents(f.workspace)
             .unwrap()
             .iter()
-            .all(|entry| entry.id != gone)
+            .any(|entry| entry.id == gone)
     );
 
     // The manifest and governance ids are never content.
@@ -1176,6 +1182,8 @@ fn closed_features_answer_their_typed_refusal() {
 
 mod adversarial;
 mod live_content;
+mod live_manifest;
+mod live_manifest_review;
 mod live_session;
 mod local_pending;
 mod measure;
