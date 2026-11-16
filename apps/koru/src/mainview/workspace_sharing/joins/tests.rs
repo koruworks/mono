@@ -454,9 +454,19 @@ fn a_copy_of_the_workspace_says_rejoin_or_why_it_is_refused() {
     };
     let base = attempt.preview.clone().expect("a ready preview");
     let rejoin = Some(koru_api_client::WorkspaceRejoin { trashed: true });
-    attempt.preview = Some(with(&base, rejoin, None, koru_api_client::MemberRole::Viewer));
+    attempt.preview = Some(with(
+        &base,
+        rejoin,
+        None,
+        koru_api_client::MemberRole::Viewer,
+    ));
     assert_eq!(status(Some(&attempt), false, true), Words::JoinRejoinViewer);
-    attempt.preview = Some(with(&base, rejoin, None, koru_api_client::MemberRole::Editor));
+    attempt.preview = Some(with(
+        &base,
+        rejoin,
+        None,
+        koru_api_client::MemberRole::Editor,
+    ));
     assert_eq!(status(Some(&attempt), false, true), Words::JoinRejoin);
     // A copy this Join cannot use: the preview's reason, and no Accept.
     for (problem, word) in [

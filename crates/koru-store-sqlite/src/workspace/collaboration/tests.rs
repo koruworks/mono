@@ -922,8 +922,11 @@ fn a_rejoin_rebuilds_the_membership_record_from_one_snapshot_and_nothing_else() 
     use koru_store_core::ports::{UpdateBatch, UpdateOrigin, WorkspaceRepo};
     let uri = format!("file:rejoin-{}?mode=memory&cache=shared", DocumentId::new());
     let connection = connect(&uri);
-    let mut store = Store::open(crate::SqliteCatalog::in_memory().unwrap(), Memory(uri.clone()))
-        .unwrap();
+    let mut store = Store::open(
+        crate::SqliteCatalog::in_memory().unwrap(),
+        Memory(uri.clone()),
+    )
+    .unwrap();
     let profile = store
         .create_profile("Owner", None, None, Locale::default(), at())
         .unwrap();
@@ -1033,7 +1036,8 @@ fn a_rejoin_rebuilds_the_membership_record_from_one_snapshot_and_nothing_else() 
         Code::IdempotencyConflict
     );
     assert_eq!(rows_of(governance), before);
-    repo.rebuild_governance(&receipt, &batch, &expected).unwrap();
+    repo.rebuild_governance(&receipt, &batch, &expected)
+        .unwrap();
     assert_eq!(rows_of(governance), 1, "one row: the incoming record");
     let seq: i64 = connection
         .query_row(

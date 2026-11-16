@@ -409,8 +409,11 @@ impl SqliteWorkspace {
         same_position(&tx, batch.document, expected)?;
         let head = SqliteWorkspace::head(&tx, batch.document)?;
         let key = batch.document.to_storage();
-        tx.execute("DELETE FROM loro_checkpoints WHERE document_id = ?1", [&key])
-            .map_err(sql_failed)?;
+        tx.execute(
+            "DELETE FROM loro_checkpoints WHERE document_id = ?1",
+            [&key],
+        )
+        .map_err(sql_failed)?;
         tx.execute("DELETE FROM loro_updates WHERE document_id = ?1", [&key])
             .map_err(sql_failed)?;
         let origin =

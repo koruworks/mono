@@ -990,7 +990,10 @@ fn slot(catalog: &SqliteCatalog, job: &Job) -> Option<String> {
 fn a_rejoin_runs_beside_the_copys_join_and_never_takes_its_slot() {
     let (mut catalog, custodian, promoted, complete) = rejoin_fixture(true);
     let custodian_key = job_key(custodian.intent.expected_profile, custodian.intent.id);
-    assert_eq!(slot(&catalog, &custodian).as_deref(), Some(custodian_key.as_str()));
+    assert_eq!(
+        slot(&catalog, &custodian).as_deref(),
+        Some(custodian_key.as_str())
+    );
     catalog
         .finish_rejoin(&promoted, &complete, None, &mut || Ok(()))
         .unwrap();
@@ -1000,7 +1003,10 @@ fn a_rejoin_runs_beside_the_copys_join_and_never_takes_its_slot() {
             .unwrap(),
         Some(complete.clone())
     );
-    assert_eq!(slot(&catalog, &custodian).as_deref(), Some(custodian_key.as_str()));
+    assert_eq!(
+        slot(&catalog, &custodian).as_deref(),
+        Some(custodian_key.as_str())
+    );
     // An exact retry is read-only and answers the same.
     catalog
         .finish_rejoin(&promoted, &complete, None, &mut || Ok(()))
@@ -1015,7 +1021,10 @@ fn a_rejoin_runs_beside_the_copys_join_and_never_takes_its_slot() {
     catalog
         .transition_adoption(None, &again, &mut || Ok(()))
         .unwrap();
-    assert_eq!(slot(&catalog, &custodian).as_deref(), Some(custodian_key.as_str()));
+    assert_eq!(
+        slot(&catalog, &custodian).as_deref(),
+        Some(custodian_key.as_str())
+    );
 }
 
 /// **Only one unfinished rejoin per workspace and Profile**: the slot no
@@ -1128,7 +1137,10 @@ fn a_failed_rejoin_is_superseded_while_the_copy_row_exists() {
     );
     assert_eq!(
         slot(&catalog, &custodian),
-        Some(job_key(custodian.intent.expected_profile, custodian.intent.id))
+        Some(job_key(
+            custodian.intent.expected_profile,
+            custodian.intent.id
+        ))
     );
 }
 
@@ -1170,8 +1182,8 @@ fn a_rejoin_finish_restores_routes_of_its_own_workspace_only() {
         .collect();
     assert!(!own.is_empty());
     // A document routed to another workspace.
-    let mut elsewhere = Workspace::new(workspace.owner, "Elsewhere", Timestamp::from_millis(5))
-        .unwrap();
+    let mut elsewhere =
+        Workspace::new(workspace.owner, "Elsewhere", Timestamp::from_millis(5)).unwrap();
     elsewhere.id = WorkspaceId::new();
     catalog.put_workspace(&elsewhere).unwrap();
     let foreign = DocumentId::new();
@@ -1207,7 +1219,11 @@ fn a_rejoin_finish_restores_routes_of_its_own_workspace_only() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(routed, elsewhere.id.to_storage(), "the other workspace keeps its route");
+    assert_eq!(
+        routed,
+        elsewhere.id.to_storage(),
+        "the other workspace keeps its route"
+    );
     assert_eq!(
         catalog
             .adoption_job(promoted.intent.expected_profile, promoted.intent.id)

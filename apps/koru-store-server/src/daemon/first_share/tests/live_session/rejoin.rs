@@ -124,7 +124,12 @@ async fn settled(
     let joins = b.fixture.state.join_service().unwrap();
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            match joins.status(b.fixture.profile, operation).await.unwrap().state {
+            match joins
+                .status(b.fixture.profile, operation)
+                .await
+                .unwrap()
+                .state
+            {
                 koru_store_wire::WorkspaceJoinState::Pending { .. } => {
                     tokio::time::sleep(Duration::from_millis(10)).await
                 }
@@ -237,7 +242,11 @@ async fn live_rejoin_as_an_editor_after_an_untold_removal_reconciles_everything(
 
     rejoin(&a, &b, MemberRole::Editor).await;
     assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
-    assert_ne!(b.generation(workspace), before, "the rejoin is a new generation");
+    assert_ne!(
+        b.generation(workspace),
+        before,
+        "the rejoin is a new generation"
+    );
     assert!(
         !ids_of(&b, workspace).contains(&unaccepted),
         "a fact nobody accepted stayed in the rebuilt record"
@@ -261,7 +270,9 @@ async fn live_rejoin_as_an_editor_after_an_untold_removal_reconciles_everything(
         || {
             holds_document(&a, workspace, document, &from_b)
                 && holds_document(&b, workspace, document, &from_a)
-                && listed_on(&b, workspace).iter().any(|entry| entry.id == created)
+                && listed_on(&b, workspace)
+                    .iter()
+                    .any(|entry| entry.id == created)
         },
         "the copies did not reconcile after the rejoin",
     )
@@ -449,7 +460,10 @@ async fn live_rejoin_stopped_after_the_merge_is_finished_on_retry() {
     let operation = accept(&b, code, ready, true).await.unwrap();
     let state = settled(&b, operation).await;
     assert!(
-        matches!(state, koru_store_wire::WorkspaceJoinState::RetryLocal { .. }),
+        matches!(
+            state,
+            koru_store_wire::WorkspaceJoinState::RetryLocal { .. }
+        ),
         "{state:?}"
     );
     let job = b
@@ -461,7 +475,10 @@ async fn live_rejoin_stopped_after_the_merge_is_finished_on_retry() {
         .adoption_job(b.profile(), operation)
         .unwrap()
         .unwrap();
-    assert!(matches!(job.phase, koru_store_core::adoption::Phase::Ready { .. }));
+    assert!(matches!(
+        job.phase,
+        koru_store_core::adoption::Phase::Ready { .. }
+    ));
     // Merged: the copy itself admits B again.
     assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
 
@@ -475,7 +492,10 @@ async fn live_rejoin_stopped_after_the_merge_is_finished_on_retry() {
             Code::WorkspaceExists
         );
     }
-    assert!(!listed_on(&b, workspace).is_empty(), "the copy no longer opens");
+    assert!(
+        !listed_on(&b, workspace).is_empty(),
+        "the copy no longer opens"
+    );
 
     let joins = b.fixture.state.join_service().unwrap();
     joins
@@ -513,7 +533,11 @@ async fn live_rejoin_stopped_after_the_merge_is_finished_on_retry() {
         .finish_rejoin(&complete, None)
         .unwrap();
     assert_eq!(again, complete, "a second finish changed the job");
-    assert_eq!(ids_of(&b, workspace), after, "a second finish changed the record");
+    assert_eq!(
+        ids_of(&b, workspace),
+        after,
+        "a second finish changed the record"
+    );
     b.stop().await;
     a.stop().await;
 }
@@ -525,5 +549,7 @@ fn holds_document(
     document: DocumentId,
     version: &loro::VersionVector,
 ) -> bool {
-    document_of(node, workspace, document).0.includes_vv(version)
+    document_of(node, workspace, document)
+        .0
+        .includes_vv(version)
 }

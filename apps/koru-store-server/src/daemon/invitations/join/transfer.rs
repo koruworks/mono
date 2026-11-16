@@ -643,7 +643,10 @@ async fn complete_rejoin(
             #[cfg(test)]
             if REJOIN_STOP_AFTER_MERGE.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 // A crash between the copy's commit and the catalog step.
-                return Err(Error::new(Code::StorageFailed, "test: stopped after the merge"));
+                return Err(Error::new(
+                    Code::StorageFailed,
+                    "test: stopped after the merge",
+                ));
             }
             Some(installation.governance().version.clone())
         } else {

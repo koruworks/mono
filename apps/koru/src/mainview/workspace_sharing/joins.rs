@@ -257,18 +257,20 @@ impl MainView {
         };
         // A completed rejoin: this window's copy of the workspace, open
         // read-only, asks the Store for its standing again (Q66), once.
-        let rejoined = attempt.as_ref().and_then(|a| match (&a.preview, &a.status) {
-            (
-                Some(Preview::Ready {
-                    rejoin: Some(_), ..
-                }),
-                Some(status),
-            ) => match status.state {
-                State::Complete { workspace } => Some(workspace),
+        let rejoined = attempt
+            .as_ref()
+            .and_then(|a| match (&a.preview, &a.status) {
+                (
+                    Some(Preview::Ready {
+                        rejoin: Some(_), ..
+                    }),
+                    Some(status),
+                ) => match status.state {
+                    State::Complete { workspace } => Some(workspace),
+                    _ => None,
+                },
                 _ => None,
-            },
-            _ => None,
-        });
+            });
         if let Some(workspace) = rejoined
             && !join.rejoin_rechecked
         {

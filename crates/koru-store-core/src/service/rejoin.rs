@@ -34,12 +34,12 @@
 //! and Export, Q53), and keeping them anywhere else would be a new stored
 //! format.
 
+use super::root_lifecycle::RestorePlan;
 use super::*;
 use crate::adoption::{Job, Phase, active_key, job_prefix};
 use crate::bootstrap::VerifiedInstallation;
 use crate::ids::WorkspaceAdoptionId;
 use crate::ports::{RootProjection, RootPublication, UpdateBatch, UpdateOrigin};
-use super::root_lifecycle::RestorePlan;
 
 /// What this device holds under the id an invitation names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,7 +181,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if admitted.is_err() {
             return Ok(RejoinCopy::Refused(RejoinRefusal::NotThisMember));
         }
-        let trashed = self.effective_deleted_at(workspace, row.deleted_at)?.is_some();
+        let trashed = self
+            .effective_deleted_at(workspace, row.deleted_at)?
+            .is_some();
         Ok(RejoinCopy::Rejoin(RejoinPlan {
             trashed,
             custodian: custodian.intent.id,
@@ -241,7 +243,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// routed to another workspace refuses the rejoin.
     fn rejoin_restore_plan(&mut self, workspace: WorkspaceId) -> Result<Option<RestorePlan>> {
         let row = self.workspace_including_deleted(workspace)?;
-        if self.effective_deleted_at(workspace, row.deleted_at)?.is_none() {
+        if self
+            .effective_deleted_at(workspace, row.deleted_at)?
+            .is_none()
+        {
             return Ok(None);
         }
         let plan = self.plan_former_copy_restore(workspace, row)?;
@@ -278,7 +283,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         installation: &VerifiedInstallation,
     ) -> Result<()> {
         self.check_adoption_job_actor(job)?;
-        if self.adoption_job(job.intent.expected_profile, job.intent.id)?.as_ref() != Some(job) {
+        if self
+            .adoption_job(job.intent.expected_profile, job.intent.id)?
+            .as_ref()
+            != Some(job)
+        {
             return Err(Error::bare(Code::IdempotencyConflict));
         }
         if !acknowledged_ready(job) {
@@ -345,7 +354,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         staged: Option<&loro::VersionVector>,
     ) -> Result<Job> {
         self.check_adoption_job_actor(job)?;
-        if self.adoption_job(job.intent.expected_profile, job.intent.id)?.as_ref() != Some(job) {
+        if self
+            .adoption_job(job.intent.expected_profile, job.intent.id)?
+            .as_ref()
+            != Some(job)
+        {
             return Err(Error::bare(Code::IdempotencyConflict));
         }
         let workspace = job.intent.consent.workspace;
@@ -403,16 +416,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             _ => None,
         };
         let restored = restore.is_some();
-        let publication = restore.as_ref().map(|(projected, documents, write)| {
-            RootPublication {
+        let publication = restore
+            .as_ref()
+            .map(|(projected, documents, write)| RootPublication {
                 units: vec![(write.0, write.1.clone())],
                 projections: vec![RootProjection::WorkspaceRestored {
                     workspace: projected,
                     documents,
                 }],
                 state: Vec::new(),
-            }
-        });
+            });
         let local = self.local_access.clone().ok_or_else(forbidden)?;
         let actor = complete.intent.actor.clone();
         let catalog = &mut self.catalog;
@@ -426,4 +439,3 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(complete)
     }
 }
-

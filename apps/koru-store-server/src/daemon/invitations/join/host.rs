@@ -394,7 +394,10 @@ impl JoinService for Host {
                     confirmed_member,
                     rejoin,
                     ..
-                } => (Some(code), Some((consent(&held)?, confirmed_member, rejoin))),
+                } => (
+                    Some(code),
+                    Some((consent(&held)?, confirmed_member, rejoin)),
+                ),
                 AcceptWorkspaceJoin::Resume { code, .. } => (Some(code), None),
                 AcceptWorkspaceJoin::ResumeLocal { .. } => (None, None),
             };
