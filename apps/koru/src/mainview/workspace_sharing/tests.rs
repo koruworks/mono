@@ -341,7 +341,13 @@ fn a_member_change_is_offered_confirmed_sent_and_its_refusal_told() {
         },
         status.clone(),
     );
-    assert_eq!(asked, MemberAction::Remove { target: editor });
+    assert_eq!(
+        asked,
+        MemberAction::Remove {
+            target: editor,
+            tell: true
+        }
+    );
     view.workspace_controller.borrow_mut().poll();
     paint_share(&mut view);
     let draft = view

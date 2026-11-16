@@ -8800,7 +8800,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "End `target`'s membership.",
+            "description": "End `target`'s membership. `tell` (default true): whether the removed\nperson is told, at once when connected or when they next connect.\nKept on this device only. Sent only when false, so an older Store\nrefuses a removal it would otherwise tell rather than tell it.",
             "properties": {
               "action": {
                 "enum": [
@@ -8810,6 +8810,9 @@
               },
               "target": {
                 "$ref": "#/components/schemas/ProfileId"
+              },
+              "tell": {
+                "type": "boolean"
               }
             },
             "required": [

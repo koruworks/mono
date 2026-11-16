@@ -49,7 +49,10 @@ fn the_panel_offers_only_the_actions_the_acting_person_may_take() {
                     vec![
                         change(admin, Editor),
                         change(admin, Viewer),
-                        Remove { target: admin },
+                        Remove {
+                            target: admin,
+                            tell: true,
+                        },
                     ],
                 ),
                 (
@@ -57,7 +60,10 @@ fn the_panel_offers_only_the_actions_the_acting_person_may_take() {
                     vec![
                         change(editor, Admin),
                         change(editor, Viewer),
-                        Remove { target: editor },
+                        Remove {
+                            target: editor,
+                            tell: true,
+                        },
                     ],
                 ),
                 (
@@ -65,7 +71,10 @@ fn the_panel_offers_only_the_actions_the_acting_person_may_take() {
                     vec![
                         change(viewer, Admin),
                         change(viewer, Editor),
-                        Remove { target: viewer },
+                        Remove {
+                            target: viewer,
+                            tell: true,
+                        },
                     ],
                 ),
             ],
@@ -77,11 +86,23 @@ fn the_panel_offers_only_the_actions_the_acting_person_may_take() {
                 (admin, vec![]),
                 (
                     editor,
-                    vec![change(editor, Viewer), Remove { target: editor }],
+                    vec![
+                        change(editor, Viewer),
+                        Remove {
+                            target: editor,
+                            tell: true,
+                        },
+                    ],
                 ),
                 (
                     viewer,
-                    vec![change(viewer, Editor), Remove { target: viewer }],
+                    vec![
+                        change(viewer, Editor),
+                        Remove {
+                            target: viewer,
+                            tell: true,
+                        },
+                    ],
                 ),
             ],
         ),
@@ -170,7 +191,7 @@ fn every_refusal_has_its_own_words_and_a_change_that_applied_says_nothing() {
 fn the_copy_is_rechecked_when_the_answer_says_the_membership_ended() {
     let target = ProfileId::new();
     let leave = MemberAction::Leave;
-    let remove = MemberAction::Remove { target };
+    let remove = MemberAction::Remove { target, tell: true };
     let promote = MemberAction::ChangeRole {
         target,
         role: MemberRole::Editor,

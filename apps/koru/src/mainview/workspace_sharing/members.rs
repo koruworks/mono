@@ -64,8 +64,10 @@ pub(super) fn offered(status: &WorkspaceSharing, member: &WorkspaceMember) -> Ve
             });
         }
     }
+    // Told by default; the confirmation lets the person choose otherwise.
     offered.push(MemberAction::Remove {
         target: member.profile,
+        tell: true,
     });
     offered
 }

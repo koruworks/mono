@@ -277,7 +277,10 @@ async fn a_role_change_and_a_removal_are_one_signed_fact_each_and_the_list_shows
     assert_eq!(editor.role, MemberRole::Viewer);
 
     let removed = c
-        .change(MemberAction::Remove { target: c.viewer })
+        .change(MemberAction::Remove {
+            target: c.viewer,
+            tell: true,
+        })
         .await
         .unwrap();
     assert_eq!(removed.outcome, MemberChangeOutcome::Applied);
@@ -296,7 +299,10 @@ async fn a_role_change_and_a_removal_are_one_signed_fact_each_and_the_list_shows
             target: c.editor,
             role: MemberRole::Viewer,
         },
-        MemberAction::Remove { target: c.viewer },
+        MemberAction::Remove {
+            target: c.viewer,
+            tell: true,
+        },
     ] {
         assert_eq!(
             c.change(action).await.unwrap().outcome,
@@ -304,6 +310,55 @@ async fn a_role_change_and_a_removal_are_one_signed_fact_each_and_the_list_shows
         );
     }
     assert_eq!((c.facts(), c.signed_facts()), (facts + 2, signed + 2));
+    c.f.stop().await;
+}
+
+/// Whether a removal is told is kept in this device's catalog, for exactly
+/// the generation removed, and written before the removal is signed: the
+/// Viewer removed without telling is untold, the Editor removed and told is
+/// not, and another generation of the Viewer is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_not_to_be_told_is_remembered_on_this_device_for_that_generation() {
+    let c = crew(Role::Owner).await;
+    let generation = |profile| {
+        let authority = c.f.state.collaboration_authority().unwrap();
+        let (_, unit) =
+            c.f.state
+                .store
+                .lock()
+                .unwrap()
+                .read_shared_governance_unit(c.f.workspace, authority.as_ref())
+                .unwrap();
+        unit.project(authority.as_ref()).unwrap().members[&profile].0
+    };
+    let untold = |profile, generation| {
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .removal_untold(c.f.workspace, profile, generation)
+    };
+    let (viewer, editor) = (generation(c.viewer), generation(c.editor));
+    assert!(!untold(c.viewer, viewer));
+    let removed = c
+        .change(MemberAction::Remove {
+            target: c.viewer,
+            tell: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(removed.outcome, MemberChangeOutcome::Applied);
+    assert!(untold(c.viewer, viewer));
+    assert!(!untold(c.viewer, Generation::Granted(FactId([9; 32]))));
+    let removed = c
+        .change(MemberAction::Remove {
+            target: c.editor,
+            tell: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(removed.outcome, MemberChangeOutcome::Applied);
+    assert!(!untold(c.editor, editor));
     c.f.stop().await;
 }
 
@@ -335,6 +390,7 @@ impl Crew {
             Ask::Leave => MemberAction::Leave,
             Ask::Remove(who) => MemberAction::Remove {
                 target: self.who(who),
+                tell: true,
             },
             Ask::ChangeRole(who, role) => MemberAction::ChangeRole {
                 target: self.who(who),
@@ -420,7 +476,11 @@ async fn leaving_ends_only_the_leavers_membership_and_their_writes() {
     assert!(!c.writes(), "a member who left still writes");
     let signed = c.signed_facts();
     assert_eq!(
-        c.refused(MemberAction::Remove { target: c.viewer }).await,
+        c.refused(MemberAction::Remove {
+            target: c.viewer,
+            tell: true
+        })
+        .await,
         MemberRefusal::NotMember
     );
     assert_eq!(c.signed_facts(), signed);
@@ -438,7 +498,11 @@ async fn a_removal_made_elsewhere_refuses_this_devices_next_write() {
     assert!(!c.writes(), "a removed member's write was accepted");
     assert_eq!(c.f.status().await.eligibility, Eligibility::NotMember);
     assert_eq!(
-        c.refused(MemberAction::Remove { target: c.viewer }).await,
+        c.refused(MemberAction::Remove {
+            target: c.viewer,
+            tell: true
+        })
+        .await,
         MemberRefusal::NotMember
     );
     assert_eq!(c.role(c.viewer), Some(Role::Viewer));
@@ -556,7 +620,13 @@ async fn acting_on_oneself_by_role_or_removal_is_refused_and_signs_nothing() {
                 None => assert!(answer.is_err(), "{local:?}: an unknown role was accepted"),
             }
         }
-        let removed = c.change(MemberAction::Remove { target: me }).await.unwrap();
+        let removed = c
+            .change(MemberAction::Remove {
+                target: me,
+                tell: true,
+            })
+            .await
+            .unwrap();
         assert!(
             matches!(removed.outcome, MemberChangeOutcome::Refused { .. }),
             "{local:?} removed itself: {:?}",
@@ -605,7 +675,10 @@ async fn conflicting_changes_at_once_apply_at_most_one() {
     let c = crew(Role::Owner).await;
     let facts = c.facts();
     let (a, b) = tokio::join!(
-        c.change(MemberAction::Remove { target: c.viewer }),
+        c.change(MemberAction::Remove {
+            target: c.viewer,
+            tell: true
+        }),
         c.change(MemberAction::ChangeRole {
             target: c.viewer,
             role: MemberRole::Editor,
@@ -631,8 +704,14 @@ async fn conflicting_changes_at_once_apply_at_most_one() {
     let c2 = crew(Role::Owner).await;
     let facts = c2.facts();
     let (a, b) = tokio::join!(
-        c2.change(MemberAction::Remove { target: c2.editor }),
-        c2.change(MemberAction::Remove { target: c2.editor }),
+        c2.change(MemberAction::Remove {
+            target: c2.editor,
+            tell: true
+        }),
+        c2.change(MemberAction::Remove {
+            target: c2.editor,
+            tell: true
+        }),
     );
     assert!(a.is_ok() && b.is_ok(), "a double click errs: {a:?} / {b:?}");
     assert_eq!(c2.facts(), facts + 1);

@@ -826,9 +826,15 @@ impl Host {
         {
             return refused(koru_store_wire::MemberRefusal::NotMember, context.status);
         }
+        // Whether a removal is told to the removed person (kept on this
+        // device only, see `untold_removals`).
+        let mut tell = true;
         let request = match change.action {
             MemberAction::Leave => MemberChange::Leave,
-            MemberAction::Remove { target } => MemberChange::Remove { target },
+            MemberAction::Remove { target, tell: told } => {
+                tell = told;
+                MemberChange::Remove { target }
+            }
             MemberAction::ChangeRole { target, role } => MemberChange::SetRole {
                 target,
                 role: match role {
@@ -853,6 +859,15 @@ impl Host {
             },
             Ok(MemberPlan::AlreadyInEffect) => Outcome::AlreadyInEffect,
             Ok(MemberPlan::Sign(body)) => {
+                // The choice is stored before the removal exists, so no
+                // session or Begin ever sees the removal without it.
+                if let Action::Remove { target, expected } = &body.action {
+                    state
+                        .store
+                        .lock()
+                        .map_err(|_| Error::bare(Code::Internal))?
+                        .set_removal_told(workspace, *target, expected.generation, tell)?;
+                }
                 state.sign_and_commit_fact(body).await.map_err(signing)?;
                 Outcome::Applied
             }
