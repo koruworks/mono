@@ -99,6 +99,11 @@ pub trait Synced {
     fn export_all_updates(&self) -> Result<Vec<u8>, String>;
     fn export_updates_since(&self, from: &loro::VersionVector) -> Result<Vec<u8>, String>;
     fn import_frames(&mut self, frames: &[Vec<u8>]) -> Result<(), String>;
+    /// The same frames imported together, as one import would take them,
+    /// for a replica holding operations they did not see (see `drain`).
+    fn import_frames_together(&mut self, frames: &[Vec<u8>]) -> Result<(), String> {
+        self.import_frames(frames)
+    }
     /// This replica's Loro peer id — the name its outbox file takes.
     ///
     /// **Here because it names a replica, which is exactly what the outbox has
@@ -129,6 +134,9 @@ impl Synced for WorkspaceDoc {
     }
     fn import_frames(&mut self, frames: &[Vec<u8>]) -> Result<(), String> {
         WorkspaceDoc::import_frames(self, frames).map_err(|e| e.to_string())
+    }
+    fn import_frames_together(&mut self, frames: &[Vec<u8>]) -> Result<(), String> {
+        WorkspaceDoc::import_frames_together(self, frames).map_err(|e| e.to_string())
     }
 }
 
@@ -1333,7 +1341,36 @@ impl StoreSession {
         // `Updates` frame, which is content. Loro parks a delta whose
         // predecessor is missing and returns `Ok`, so losing one is silent.
         let mut failed = None;
-        for inbound in self.link.take(64)? {
+        // **Updates meet this window's own unconfirmed typing together.** A
+        // collaborator's long paste reaches the window as several causal
+        // pieces, cut against the Store's copy. When this replica also holds
+        // operations the Store has not confirmed (typing the pieces cannot
+        // have seen), Loro takes its slow concurrent path once per piece: a
+        // 1,500,000-character paste into a paragraph being typed in took
+        // 286 s in pieces against 11.3 s as one import. So such a window
+        // imports everything this drain brings in one batch (Loro imports
+        // the history, then brings the state up once: 10.7 s). Otherwise
+        // pieces go in one by one, the fast path, including the second poll
+        // of a paste longer than one poll: the first poll's pieces are
+        // confirmed source by then.
+        //
+        // Such a window also takes up to 256 messages in one poll, not 64:
+        // pieces split over two polls would be two batches, and the second
+        // pays for the first again (64 + 11 pieces of a 1.5 M paste took
+        // 17.3 s against 11.3 s for one import). One received commit is at
+        // most 100 pieces (2,000,000 operations at 20,000 each).
+        let together = !self.store_holds(doc);
+        let mut batched: Vec<Vec<u8>> = Vec::new();
+        let mut batched_source: Vec<Vec<u8>> = Vec::new();
+        let mut taken = self.link.take(64)?;
+        while together && taken.len() < 256 {
+            let more = self.link.take(64.min(256 - taken.len()))?;
+            if more.is_empty() {
+                break;
+            }
+            taken.extend(more);
+        }
+        for inbound in taken {
             let event = match inbound {
                 Inbound::Event(event) => event,
                 // **The connection died, and what was in flight is unknowable.**
@@ -1381,6 +1418,16 @@ impl StoreSession {
                 }
             };
             match event {
+                Event::Updates { room, updates } if together => {
+                    if !updates.is_empty() {
+                        crate::syncstats::imported(updates.len());
+                        if room == self.room {
+                            batched_source.extend(updates.iter().cloned());
+                        }
+                        batched.extend(updates);
+                        changed = true;
+                    }
+                }
                 Event::Updates { room, updates } => {
                     if !updates.is_empty() {
                         crate::syncstats::imported(updates.len());
@@ -1456,6 +1503,17 @@ impl StoreSession {
                     )));
                 }
                 Event::Joined { .. } => {}
+            }
+        }
+        if !batched.is_empty() {
+            doc.import_frames_together(&batched).map_err(|e| {
+                koru_store_core::errors::Error::new(
+                    koru_store_core::errors::Code::CrdtRejected,
+                    format!("import: {e}"),
+                )
+            })?;
+            for update in &batched_source {
+                self.accept_source_frame(update);
             }
         }
         match failed {

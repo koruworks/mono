@@ -23,6 +23,7 @@ use loro_protocol::UpdateStatusCode;
 use super::link::fake::FakeLink;
 use super::*;
 
+mod long_paste;
 mod manifest_now;
 mod own_undo;
 mod title_reconcile;
@@ -731,6 +732,15 @@ fn a_bounded_drain_rewakes_for_the_backlog() {
         }
     }));
 
+    // A window holding only the Store's copy, so its poll is the ordinary
+    // bounded one (one holding unconfirmed work of its own takes more at a
+    // time; see `long_paste`).
+    link.push(Event::Updates {
+        room: session.room().to_owned(),
+        updates: vec![doc.export_all_updates().expect("export")],
+    });
+    session.drain(&mut doc).expect("the Store's copy");
+    woken.store(0, Ordering::Release);
     let mut peer = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "P").expect("create");
     for i in 0..65 {
         write(&mut peer, &format!("row {i}"));
