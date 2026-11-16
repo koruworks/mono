@@ -23,8 +23,10 @@
 //! document (local) or one peer window's (remote). A *watcher* is a local
 //! window joined to a document's presence room: it receives every other
 //! source of that document, never its own. Per document at most
-//! [`MAX_SESSIONS_PER_DOCUMENT`] sources; per connection (a window's, or a
-//! live session's) at most [`MAX_SOURCES_PER_CONNECTION`]. Over a cap a new
+//! [`MAX_SESSIONS_PER_DOCUMENT`] sources, of which other members' never take
+//! the last [`LOCAL_PLACES`] and one peer holds at most
+//! [`PEER_SOURCES_PER_DOCUMENT`]; per connection (a window's, or a live
+//! session's) at most [`MAX_SOURCES_PER_CONNECTION`]. Over a cap a new
 //! source is refused, never evicted.
 //!
 //! **Ordering.** Each source's sequence only grows and its privacy
@@ -78,6 +80,14 @@ pub const MAX_QUEUED: usize = 512;
 /// heartbeats every five seconds and the app hides a caret after fifteen;
 /// this bounds what a peer that went quiet can leave behind.
 pub const REMOTE_SILENCE: Duration = Duration::from_secs(60);
+
+/// Sources one peer session may hold in one document: a person with a few
+/// windows on it. One member cannot fill a page with carets.
+pub const PEER_SOURCES_PER_DOCUMENT: usize = 4;
+
+/// Places in each document kept for this device's own windows: other
+/// members' sources together never take them.
+pub const LOCAL_PLACES: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Key {
@@ -626,7 +636,17 @@ impl Hub {
         if room.workspace != workspace {
             return Err(Refused::NotHeld);
         }
-        if room.sources.len() >= MAX_SESSIONS_PER_DOCUMENT {
+        let remote = room
+            .sources
+            .values()
+            .filter(|source| source.origin == Origin::Remote)
+            .count();
+        let this_peer = room.sources.keys().filter(|key| key.owner == owner).count();
+        if room.sources.len() >= MAX_SESSIONS_PER_DOCUMENT
+            || remote >= MAX_SESSIONS_PER_DOCUMENT - LOCAL_PLACES
+            || this_peer >= PEER_SOURCES_PER_DOCUMENT
+        {
+            Self::forget_empty(inner, document);
             return Err(Refused::Capacity);
         }
         let key = Key {

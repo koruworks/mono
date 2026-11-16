@@ -509,32 +509,78 @@ fn a_peer_is_capped_and_a_quiet_peer_source_expires() {
     let hub = Arc::new(Hub::default());
     let mut remote = peer(&hub, 7);
     let mut now = Instant::now();
-    for number in 1..=MAX_SOURCES_PER_CONNECTION as u128 {
-        let frame = LiveObservation {
-            document: document(),
+    let admit = |number: u128, document: DocumentId| {
+        LiveObservation {
+            document,
             window: PresenceId::from_u128(1000 + number),
             subscription: PresenceId::from_u128(number),
             operation: LiveOperation::Admit,
         }
         .encode()
-        .unwrap();
-        remote.receive(&frame, now, |_| true).unwrap();
+        .unwrap()
+    };
+    // A share of a few windows per document, across enough documents to
+    // reach the session's own cap.
+    let spread = |number: u128| {
+        DocumentId::from_uuid(PresenceId::from_u128(
+            7000 + (number - 1) / PEER_SOURCES_PER_DOCUMENT as u128,
+        ))
+    };
+    for number in 1..=MAX_SOURCES_PER_CONNECTION as u128 {
+        remote
+            .receive(&admit(number, spread(number)), now, |_| true)
+            .unwrap();
         now += Duration::from_millis(20);
     }
-    let over = LiveObservation {
-        document: document(),
-        window: PresenceId::from_u128(9999),
-        subscription: PresenceId::from_u128(9999),
-        operation: LiveOperation::Admit,
-    }
-    .encode()
-    .unwrap();
-    assert_eq!(remote.receive(&over, now, |_| true), Err(Refused::Capacity));
+    assert_eq!(
+        remote.receive(&admit(9999, document()), now, |_| true),
+        Err(Refused::Capacity)
+    );
     assert_eq!(
         remote.expire(now + REMOTE_SILENCE + Duration::from_secs(5)),
         128
     );
-    assert_eq!(hub.sources(document()), 0);
+    assert_eq!(remote.active(), 0);
+    assert_eq!(hub.sources(spread(1)), 0);
+}
+
+/// Other members together never take the places kept for this device's own
+/// windows, however many of them there are.
+#[test]
+fn many_peers_never_take_the_places_kept_for_this_devices_windows() {
+    let hub = Arc::new(Hub::default());
+    let mut peers: Vec<RemotePresence> = (1..=40).map(|who| peer(&hub, who)).collect();
+    let now = Instant::now();
+    let mut admitted = 0;
+    for (index, remote) in peers.iter_mut().enumerate() {
+        for number in 1..=PEER_SOURCES_PER_DOCUMENT as u128 {
+            let frame = LiveObservation {
+                document: document(),
+                window: PresenceId::from_u128(100 * index as u128 + number),
+                subscription: PresenceId::from_u128(number),
+                operation: LiveOperation::Admit,
+            }
+            .encode()
+            .unwrap();
+            if remote.receive(&frame, now, |_| true).is_ok() {
+                admitted += 1;
+            }
+        }
+    }
+    assert_eq!(admitted, MAX_SESSIONS_PER_DOCUMENT - LOCAL_PLACES);
+    for who in 0..LOCAL_PLACES as u64 {
+        let (sender, _frames) = mpsc::unbounded_channel();
+        hub.join_local(
+            ConnectionId(who),
+            &sender,
+            Subscription::speaking(Room::Document(document()), None, CRDT),
+            workspace(),
+            document(),
+            metadata(who as u8 + 1, 1),
+            now,
+        )
+        .unwrap();
+    }
 }
 
 /// Nothing goes to a peer until it has shown it understands presence; then
@@ -630,6 +676,47 @@ fn the_queue_keeps_only_the_latest_motion_and_every_boundary() {
     // Admit, the latest Update of 1 before its Clear, 2's Update, the Clear,
     // and the Update after it.
     assert_eq!(queue.len(), 5);
+}
+
+/// REVIEW (adversarial): one peer session may hold as many sources as a
+/// document holds in all (both caps are 128), so one member, a Viewer
+/// included, can fill a shared page's every slot with carets under its own
+/// name; this device's own windows are then refused the page's presence
+/// (the app reads `PayloadTooLarge` and keeps retrying), and so is every
+/// other member's caret arriving here.
+#[test]
+fn review_one_peer_cannot_take_every_slot_of_a_document() {
+    let hub = Arc::new(Hub::default());
+    let mut remote = peer(&hub, 7);
+    let mut now = Instant::now();
+    for number in 1..=MAX_SOURCES_PER_CONNECTION as u128 {
+        let frame = LiveObservation {
+            document: document(),
+            window: PresenceId::from_u128(1000 + number),
+            subscription: PresenceId::from_u128(number),
+            operation: LiveOperation::Admit,
+        }
+        .encode()
+        .unwrap();
+        // Paced under the flood limit, as an honest sender would be.
+        let _ = remote.receive(&frame, now, |_| true);
+        now += Duration::from_millis(20);
+    }
+    let (sender, _frames) = mpsc::unbounded_channel();
+    let joined = hub.join_local(
+        ConnectionId(1),
+        &sender,
+        Subscription::speaking(Room::Document(document()), None, CRDT),
+        workspace(),
+        document(),
+        metadata(11, 1),
+        now,
+    );
+    assert_eq!(
+        joined,
+        Ok(()),
+        "one peer's sources locked this device's own window out of the page"
+    );
 }
 
 /// Positions are the CRDT's stable cursors, carried byte for byte from one
