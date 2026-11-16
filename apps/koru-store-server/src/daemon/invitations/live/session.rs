@@ -3489,7 +3489,42 @@ async fn hold(
     // one sent again, and is ignored once.
     let mut content_gave_way: Option<TransferId> = None;
     let mut content_unconfirmed: Option<(koru_store_core::DocumentId, loro::VersionVector)> = None;
+    // Presence (W12, `super::presence`): this device's windows' carets to
+    // the peer and the peer's to this device's windows, in a slot of its own,
+    // never membership's or content's. The publisher is kept apart so the
+    // loop can await it while the rest is read.
+    let (mut presence, mut presence_publisher) = super::presence::Session::start(
+        &state,
+        workspace,
+        &peer,
+        generation,
+        peer_endpoint,
+        own.identity.clone(),
+    )
+    .await;
+    let mut presence_sending: Option<Pending<Result<()>>> = None;
     let end = loop {
+        // Presence: the next frame, through the same read fence as every
+        // frame after Ready, once its pacing allows.
+        if presence_sending.is_none()
+            && let Some(frame) = presence.due()
+            && let Some(state) = state.upgrade()
+        {
+            let (read, authority, sender, control) = (
+                read.clone(),
+                authority.clone(),
+                sender.clone(),
+                control.clone(),
+            );
+            presence_sending = Some(Box::pin(async move {
+                tokio::time::timeout(
+                    idle,
+                    publish_read(&state, &read, &authority, &sender, &control, Some(&frame)),
+                )
+                .await
+                .map_err(|_| refused())?
+            }));
+        }
         // Send what the peer lacks, once per pair of cuts, on the session in
         // use only, spaced by membership's own send back-off. Its frames are
         // worked out first: only when there is something to send does a
@@ -3757,6 +3792,20 @@ async fn hold(
                     }
                     #[cfg(test)]
                     shared.hooks.decoded.fetch_add(1, Ordering::SeqCst);
+                    // Presence: kind 12 and the peer's capability statement,
+                    // taken or refused here; a refused one never ends the
+                    // session and costs no Store turn.
+                    if let Some(taken) = presence.incoming(
+                        &bytes,
+                        presence_publisher.as_mut(),
+                        || authority.check_current(workspace, &peer).is_ok(),
+                        |document| ours.contains(&document) && Some(document) != manifest_id,
+                    ) {
+                        if taken {
+                            quiet_until = Instant::now() + silence;
+                        }
+                        continue;
+                    }
                     let Some(frame) = after_ready(&bytes) else {
                         break End::Refused;
                     };
@@ -4611,8 +4660,33 @@ async fn hold(
                     Recheck::Lost => break End::Fenced,
                 }
             }
+            // Presence: this device's own sources changed; the frames for the
+            // peer join presence's queue (sent only once it understands).
+            frames = async {
+                match presence_publisher.as_mut() {
+                    Some(publisher) => publisher.next().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(publisher) = presence_publisher.as_mut() {
+                    presence.queue(frames, publisher);
+                }
+            }
+            // Presence: a frame went out, or its fence refused it. A refused
+            // one is dropped, never held: the other slots notice a fence
+            // that will not return.
+            _sent = async { presence_sending.as_mut().expect("guarded").await }, if presence_sending.is_some() => {
+                presence_sending = None;
+            }
+            // Presence: the next frame's pacing has passed.
+            () = tokio::time::sleep_until(presence.send_at()), if presence_sending.is_none() && presence.waiting() => {}
         }
     };
+    // Presence: the peer's carets go from this device's windows now, not
+    // after the end's notices; nothing more of this side's goes out.
+    drop(presence_sending);
+    drop(presence_publisher);
+    drop(presence);
     // A content judgement still running for this session starts nothing
     // more, and its answer is dropped with its future.
     session_over.store(true, Ordering::SeqCst);
