@@ -158,6 +158,7 @@ pub(super) async fn serve(
     mut joins: tokio::sync::mpsc::Receiver<join::Work>,
     mut live_work: tokio::sync::mpsc::Receiver<live::session::Initiate>,
     live: Arc<live::session::Shared>,
+    offline: super::Offline,
 ) {
     struct Clear(Arc<AtomicBool>);
     impl Drop for Clear {
@@ -313,7 +314,12 @@ pub(super) async fn serve(
                         if list { list_due = false; listed_at = tokio::time::Instant::now(); }
                         // A Store that shares nothing only lists, now and then.
                         if list || !shared_workspaces.is_empty() {
-                            scans.spawn(live::session::scan(state, local.clone(), live.clone(), shared_workspaces.clone(), list));
+                            // A workspace held offline is not read every
+                            // second; a listing still sees it, and the scan
+                            // below holds it out.
+                            let held = held_offline(&offline);
+                            let known: Vec<WorkspaceId> = shared_workspaces.iter().copied().filter(|workspace| !held.contains(workspace)).collect();
+                            scans.spawn(live::session::scan(state, local.clone(), live.clone(), known, list));
                         }
                     }
                 }
@@ -324,6 +330,10 @@ pub(super) async fn serve(
             scanned = scans.join_next(), if !scans.is_empty() => {
                 if let Some(Ok(mut scan)) = scanned {
                     if let Some(listed) = scan.listed.take() { shared_workspaces = listed; }
+                    // Working offline: no roster for a workspace held
+                    // offline, so its sessions end, nobody is dialed and a
+                    // member's Begin is refused, until it is let go.
+                    scan.hold_offline(&held_offline(&offline), &live);
                     let applied = live.apply(&scan);
                     if let Some(state) = state.upgrade() {
                         for moved in live.take_reauthorize() {
@@ -534,6 +544,11 @@ fn spawn_dial(
             cancel,
         },
     );
+}
+
+/// The workspaces held offline now (a poisoned lock holds none).
+fn held_offline(offline: &super::Offline) -> std::collections::BTreeSet<WorkspaceId> {
+    offline.lock().map(|held| held.clone()).unwrap_or_default()
 }
 
 /// The `n`-th back-off: the n-th entry, then the last.

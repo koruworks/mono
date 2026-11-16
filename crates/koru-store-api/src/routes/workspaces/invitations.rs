@@ -41,6 +41,19 @@ pub trait InvitationService: Send + Sync {
         let _ = workspace;
         Box::pin(async { Err(Error::bare(Code::Forbidden)) })
     }
+    /// Take this device offline in `workspace`, or bring it back: the host
+    /// ends its sessions with the workspace's other members and opens none
+    /// while it lasts. In memory only. Answered, like [`Self::delivery`],
+    /// only to the current local member, with the delivery as it then
+    /// stands; a host without live sessions refuses.
+    fn set_working_offline(
+        &self,
+        workspace: WorkspaceId,
+        offline: bool,
+    ) -> InvitationFuture<'_, koru_store_wire::WorkspaceDelivery> {
+        let _ = (workspace, offline);
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
 }
 
 pub async fn prepare(

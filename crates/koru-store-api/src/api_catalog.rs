@@ -377,6 +377,19 @@ pub const ROUTES: &[Route] = &[
         returns: "whether this device can reach other members now, the members it has a live session with, and the documents recorded as not syncing with a member and which way; only the current local member is answered, and nothing in it is stored",
     },
     Route {
+        method: "PUT",
+        // The hand test's switch for one copy of the app (W14): internal,
+        // in memory, and no promise about its shape.
+        audience: Audience::Internal,
+        path: "/v1/workspaces/{id}/sharing/offline",
+        handler: || put(routes::workspaces::sharing::set_working_offline),
+        request: Some(|g| g.subschema_for::<koru_store_wire::SetWorkingOffline>()),
+        response: Some(|g| g.subschema_for::<koru_store_wire::WorkspaceDelivery>()),
+        scope: Some(Scope::ManageWorkspaces),
+        summary: "Take this device offline in a shared workspace, or bring it back",
+        returns: "the delivery as it then stands; while offline the device keeps no session with the workspace's other members and opens none. Held in memory only: nothing is stored or told to another member, and a Store restart brings it back online. Also takes read_documents; only the current local member is answered",
+    },
+    Route {
         method: "POST",
         audience: Audience::Public,
         path: "/v1/workspaces/{id}/sharing",

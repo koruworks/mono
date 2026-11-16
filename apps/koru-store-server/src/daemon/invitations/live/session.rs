@@ -1164,6 +1164,45 @@ impl Scan {
     }
 }
 
+// W14, working offline (the hand test's switch). Kept apart from the
+// session's own rules: it only edits a scan's result before it is applied.
+impl Scan {
+    /// Hold `offline` workspaces out of this scan: no new roster for them,
+    /// and the one this side holds, if any, removed, as for a workspace no
+    /// longer shared here. Every session of theirs then ends, nobody is
+    /// dialed and a member's Begin is refused before any Store turn, until
+    /// the workspace is let go and the next scan captures it again. A
+    /// removal this side decided for itself (its own Leave) is kept as it is.
+    pub(in crate::daemon) fn hold_offline(
+        &mut self,
+        offline: &BTreeSet<WorkspaceId>,
+        shared: &Shared,
+    ) {
+        if offline.is_empty() {
+            return;
+        }
+        self.changes
+            .retain(|change| change.roster.is_none() || !offline.contains(&change.workspace));
+        for workspace in offline {
+            if self
+                .changes
+                .iter()
+                .any(|change| change.workspace == *workspace)
+            {
+                continue;
+            }
+            if let Some(seen) = shared.roster(*workspace) {
+                self.changes.push(Change {
+                    workspace: *workspace,
+                    seen: Some(seen),
+                    roster: None,
+                    leaving: None,
+                });
+            }
+        }
+    }
+}
+
 /// The session owner's state: at most one session in use per pair, the
 /// rosters, the handshake and signing places.
 pub(in crate::daemon) struct Shared {

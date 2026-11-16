@@ -4,10 +4,12 @@
 //! membership change made meanwhile, then a session again. What crosses is
 //! decided by the membership each side holds at the moment it judges, so a
 //! change made apart is applied before anything it forbids is accepted, and
-//! work it forbids stays on the device that made it. Two real Stores, as
-//! the rest of this file.
+//! work it forbids stays on the device that made it. And the hand test's
+//! switch: one Store taken offline in one workspace and brought back, without
+//! stopping it. Two real Stores, as the rest of this file.
 
 use super::*;
+use koru_store_api::routes::workspaces::invitations::InvitationService;
 
 /// `a` and `b` held one session, then lost it: apart from here.
 async fn connected_then_apart(a: &LiveNode, b: &LiveNode) {
@@ -198,6 +200,116 @@ async fn live_reconnect_a_removal_made_apart_keeps_each_sides_edits_home() {
     eprintln!(
         "Live reconnect: the removed member's own copy says {:?}",
         role_in(&b, workspace, b.profile())
+    );
+    b.stop().await;
+    a.stop().await;
+}
+
+/// Two nodes that keep sessions on their own, `b` an Editor of a workspace
+/// `a` shared holding one document with content.
+async fn auto_pair_with_document(
+    root_a: &std::path::Path,
+    root_b: &std::path::Path,
+) -> (LiveNode, LiveNode, DocumentId) {
+    let a = LiveNode::create_auto(root_a, 81).await;
+    let b = LiveNode::create_auto(root_b, 82).await;
+    a.fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    let document = a
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .create_document(
+            a.fixture.workspace,
+            "Shared page",
+            koru_core::explore::KIND_DOCUMENT,
+            None,
+            None,
+            at(),
+        )
+        .unwrap()
+        .0;
+    type_on(&a, a.fixture.workspace, document, "first words");
+    join(&a, &b, MemberRole::Editor).await;
+    (a, b, document)
+}
+
+/// **Working offline in one workspace, without stopping anything.** With a
+/// session up, the Owner's Store is told to work offline: the session ends
+/// on both sides within seconds, the Owner's delivery reads offline, and
+/// nothing crosses while it lasts, however often the member dials. Told to
+/// come back, a session returns on its own and the edits made apart
+/// converge. The Store, its listener and the member's Store run throughout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live reconnect gate"]
+async fn live_working_offline_ends_the_sessions_and_going_back_online_converges() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) = auto_pair_with_document(root_a.path(), root_b.path()).await;
+    let workspace = a.fixture.workspace;
+    one_session(&a, &b).await;
+    assert!(!a.host.delivery(workspace).await.unwrap().working_offline);
+
+    let went = Instant::now();
+    let answer = a.host.set_working_offline(workspace, true).await.unwrap();
+    assert!(answer.working_offline && !answer.online, "{answer:?}");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !(a.held().is_empty() && b.held().is_empty()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("working offline did not end the session on both sides within 5 s");
+    eprintln!(
+        "Live offline: the session ended on both sides in {:?}",
+        went.elapsed()
+    );
+    let reading = a.host.delivery(workspace).await.unwrap();
+    assert!(
+        reading.working_offline && !reading.online && reading.connected.is_empty(),
+        "{reading:?}"
+    );
+    assert!(b.host.delivery(workspace).await.unwrap().online);
+
+    let from_a = type_on(&a, workspace, document, "the Owner, offline");
+    let from_b = type_on(
+        &b,
+        workspace,
+        document,
+        "the member, while the Owner is offline",
+    );
+    // The member keeps dialing on its own back-off; the Owner keeps no
+    // session and dials nobody.
+    let dials = a.dials();
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert!(
+        a.held().is_empty() && b.held().is_empty(),
+        "a session came back"
+    );
+    assert_eq!(a.dials(), dials, "the Store held offline dialed a member");
+    assert!(!holds(&a, workspace, document, &from_b) && !holds(&b, workspace, document, &from_a));
+
+    let back = Instant::now();
+    let answer = a.host.set_working_offline(workspace, false).await.unwrap();
+    assert!(!answer.working_offline && answer.online, "{answer:?}");
+    one_session(&a, &b).await;
+    eventually_within(
+        Duration::from_secs(30),
+        || {
+            let (held_a, _) = document_of(&a, workspace, document);
+            let (held_b, _) = document_of(&b, workspace, document);
+            held_a.includes_vv(&from_b) && held_b.includes_vv(&from_a) && held_a == held_b
+        },
+        "the edits made apart did not converge once back online",
+    )
+    .await;
+    eprintln!(
+        "Live offline: back online and converged in {:?}",
+        back.elapsed()
     );
     b.stop().await;
     a.stop().await;

@@ -61,6 +61,7 @@ fn answer(
             })
             .collect(),
         not_syncing: Vec::new(),
+        working_offline: false,
     }
 }
 

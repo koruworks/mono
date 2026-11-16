@@ -1293,6 +1293,20 @@ impl Client {
         ))
     }
 
+    /// Take this device offline in a shared workspace, or bring it back
+    /// (`koru_store_wire::SetWorkingOffline`), and answer how its work then
+    /// stands. In the Store's memory only: a Store restart brings it back.
+    pub fn set_working_offline(
+        &self,
+        workspace: WorkspaceId,
+        offline: bool,
+    ) -> Result<koru_store_wire::WorkspaceDelivery> {
+        self.put(
+            &format!("/v1/workspaces/{}/sharing/offline", workspace.to_storage()),
+            &koru_store_wire::SetWorkingOffline { offline },
+        )
+    }
+
     pub fn prepare_invitation(
         &self,
         workspace: WorkspaceId,
