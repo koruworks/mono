@@ -172,15 +172,24 @@ const TERMINAL_WAIT: Duration = Duration::from_secs(20);
 const TERMINAL_TRIES: usize = 15;
 
 /// A session's first terminal, as received: its id, its header (to judge it
-/// again), its payload once complete, the judgements it has had, and whether
-/// it has had a final answer (after which it is an ordinary transfer).
+/// again), its payload once complete, the judgements it has had, how many
+/// times its header arrived, and whether it is settled: it had a final
+/// answer, or forfeited its exemption (after which it is an ordinary
+/// transfer).
 struct TerminalIn {
     id: TransferId,
     header: Vec<u8>,
     payload: Option<Vec<u8>>,
     tries: usize,
+    headers: usize,
     settled: bool,
 }
+
+/// How many headers of a session's first terminal are exempt from waiting
+/// and from the flood limits: its first, and an honest remover's resends,
+/// at most one a second ([`REPLY_RETRY`]) for its whole wait
+/// ([`TERMINAL_WAIT`]).
+const TERMINAL_HEADERS: usize = 1 + (TERMINAL_WAIT.as_millis() / REPLY_RETRY.as_millis()) as usize;
 
 /// How long an opener waits for a free handshake place, within its deadline.
 const HANDSHAKE_POLL: Duration = Duration::from_millis(50);
@@ -3701,11 +3710,29 @@ async fn hold(
                             // back). Only this session's first terminal, and
                             // the same one sent again until it has a final
                             // answer, is so treated: a peer cannot buy
-                            // judgements with terminal headers.
-                            let terminal = matches!(frame, Frame::GovernanceHeader { terminal: Some(_), .. })
+                            // judgements with terminal headers. And only while
+                            // it makes progress: an honest remover sends it
+                            // again only after a pending answer to it sent
+                            // whole, about once a second for at most its wait,
+                            // so its header arriving again while its own last
+                            // assembly is unfinished made none. That forfeits
+                            // the exemption for good, and from then on it is
+                            // counted as any never-completing transfer is (the
+                            // flood limit ends the session in a few more). At
+                            // most `TERMINAL_HEADERS` headers of it are exempt.
+                            let first_terminal = matches!(frame, Frame::GovernanceHeader { terminal: Some(_), .. })
                                 && terminal_in
                                     .as_ref()
                                     .is_none_or(|first| first.id == transfer && !first.settled);
+                            let no_progress = matches!(&inbound, Some(Incoming::Governance(current)) if current.id == transfer);
+                            if first_terminal
+                                && let Some(first) = terminal_in.as_mut()
+                                && (no_progress || first.headers >= TERMINAL_HEADERS)
+                            {
+                                first.settled = true;
+                            }
+                            let terminal = first_terminal
+                                && terminal_in.as_ref().is_none_or(|first| !first.settled);
                             // Decided before any replacement below, so a
                             // replacing header itself is still judged.
                             let waiting = !terminal && (judged.is_some() || shared.judge_waiting(&key));
@@ -3765,13 +3792,24 @@ async fn hold(
                                 inbound_until = Instant::now() + silence;
                                 inbound_left = total as usize;
                                 if terminal {
-                                    terminal_in = Some(TerminalIn {
-                                        id: transfer,
-                                        header: bytes.clone(),
-                                        payload: None,
-                                        tries: 0,
-                                        settled: false,
-                                    });
+                                    match terminal_in.as_mut() {
+                                        // The same terminal again: counted, its
+                                        // judgements so far kept.
+                                        Some(first) => {
+                                            first.headers += 1;
+                                            first.payload = None;
+                                        }
+                                        None => {
+                                            terminal_in = Some(TerminalIn {
+                                                id: transfer,
+                                                header: bytes.clone(),
+                                                payload: None,
+                                                tries: 0,
+                                                headers: 1,
+                                                settled: false,
+                                            });
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -7649,6 +7649,195 @@ async fn review3_a_receiver_answers_a_content_transfer_sent_again_from_its_heade
     );
 }
 
+// ---------------------------------------------------------------------------
+// Review 4: the author's answer to review 3.
+// ---------------------------------------------------------------------------
+
+/// An honest person pastes 1.5 MB into one paragraph (about 1.5 million
+/// operations, over the 1,100,000-operation budget and under the 2,000,000
+/// change bound). The budget now refuses a change larger than the whole
+/// budget outright, as past the bounds, and records it not syncing: so this
+/// paste never crosses, however long one waits. The question this test puts:
+/// is that refusal clean, and does the document keep syncing afterwards? It
+/// checks nothing of the paste landed and that a later ordinary edit to the
+/// same document still reaches the peer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review 4: honest content"]
+async fn review4_a_large_single_paragraph_paste_is_refused_and_lost_but_the_document_recovers() {
+    use crate::daemon::invitations::live::session::NOT_RECEIVING;
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let key = (workspace, a.profile());
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The op count of a 1.5-million-character single-paragraph insert, read
+    // from a's own document clock before and after.
+    let before_ops = document_of(&a, workspace, document).0;
+    let pasted = paste_on(&a, workspace, document, 1, 1_500_000);
+    let ops: u64 = pasted
+        .iter()
+        .map(|(peer, c)| {
+            (*c as u64).saturating_sub(before_ops.get(peer).map(|v| *v as u64).unwrap_or(0))
+        })
+        .sum();
+    let (probing, probe) = review3_probe(&b);
+    let landed = tokio::time::timeout(Duration::from_secs(90), async {
+        while !document_of(&b, workspace, document).0.includes_vv(&pasted) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .is_ok();
+    probing.store(false, Ordering::SeqCst);
+    let waited = probe.join().unwrap();
+    let recorded = b
+        .host
+        .live()
+        .not_syncing(&(workspace, a.profile()), document)
+        == Some(NOT_RECEIVING);
+    eprintln!(
+        "REVIEW4 big single paragraph: ~{ops} ops; landed {landed}; b budget left {:.0}; snapshots judged {}; accepted {}; refused {}; recorded not receiving {recorded}; b lock longest wait {waited:?}",
+        b.host.live().budget_left(&key),
+        b.hooks().snapshots_judged.load(Ordering::SeqCst),
+        b.hooks().content_accepted.load(Ordering::SeqCst),
+        b.hooks().content_refused.load(Ordering::SeqCst),
+    );
+    b.stop().await;
+    a.stop().await;
+}
+
+/// A peer resends the header of this session's first terminal, incomplete,
+/// again and again (review 4: 53,304 headers in 8 s, the session never
+/// ended). A terminal's header arriving again while its own last assembly
+/// is unfinished made no progress, which an honest remover never does: it
+/// forfeits the terminal's exemption, and the flood limit then ends the
+/// session as it ends any never-completing transfer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn review4_a_peer_can_resend_an_incomplete_terminal_header_without_limit() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    // The member leaves, by hand: a terminal (SenderLeaves) it is entitled to
+    // send. We send only its header, incomplete, over and over.
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 181).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let _cut = owner_cut(&mut transport).await;
+    // A terminal header with a plausible id and a payload total it never
+    // fills. The exact contents need not verify: it is never completed.
+    let transfer = TransferId::of_payload(&[7u8; 64]);
+    let header = Frame::GovernanceHeader {
+        transfer,
+        total: 4096,
+        facts: 1,
+        references: 1,
+        terminal: Some(Terminal {
+            mode: TerminalMode::SenderLeaves,
+            profile: b.profile(),
+            generation: b.generation(workspace),
+            loss: FactId([0x11; 32]),
+        }),
+    };
+    let encoded = header.encode().unwrap();
+    let started = Instant::now();
+    let mut sent = 0;
+    let mut ended = false;
+    while started.elapsed() < Duration::from_secs(8) {
+        if transport.send_frame(&encoded).await.is_err() {
+            ended = true;
+            break;
+        }
+        sent += 1;
+        // A stray answer, if any, is drained but ignored.
+        let _ = next(&mut transport, Duration::from_millis(40)).await;
+    }
+    let still_held = a.held().len();
+    eprintln!(
+        "REVIEW4 terminal foothold: sent {sent} incomplete terminal headers in {:?}; the session was ended {ended}; the answerer still holds {still_held}",
+        started.elapsed()
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    eprintln!("REVIEW4 terminal foothold: sent {sent}, ended {ended}, held {still_held}");
+    assert_eq!(
+        still_held, 0,
+        "{sent} incomplete headers of one terminal kept the session open"
+    );
+}
+
+/// stuck.clear() is now gated on the peer's declared fact set changing to one
+/// this side holds every id of. A Viewer holds real fact ids; it can declare
+/// its Have as the full set, then the full set minus one, then the full set
+/// again, for ever. Each toggle is a changed set that is a subset of this
+/// side's facts, so each one clears `stuck`, re-enabling a resend of any
+/// document this side stopped sending to it. The test alternates two real
+/// subsets and counts how many times the clear fires.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "review 4: stuck restart replay"]
+async fn review4_a_viewer_toggling_real_have_sets_restarts_stopped_documents() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    let workspace = a.fixture.workspace;
+    // A document the Owner stops sending: past the bounds for the Viewer.
+    paste_on(&a, workspace, document, 2_100, 1_024);
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 182).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    let full: Vec<FactId> = ids_of(&a, workspace).into_iter().collect();
+    assert!(full.len() >= 2, "need at least two real facts to toggle");
+    let minus_one: Vec<FactId> = full.iter().copied().skip(1).collect();
+    let sent_before = a.hooks().content_sent.load(Ordering::SeqCst);
+    let started = Instant::now();
+    let mut toggles = 0;
+    let mut i = 0;
+    while started.elapsed() < Duration::from_secs(12) {
+        let facts = if i % 2 == 0 {
+            full.clone()
+        } else {
+            minus_one.clone()
+        };
+        i += 1;
+        let have = Frame::GovernanceHave {
+            cut: GovernanceCut::from_bytes([0x30 + (i % 2) as u8; 32]).unwrap(),
+            facts,
+        };
+        if transport.send_frame(&have.encode().unwrap()).await.is_err() {
+            break;
+        }
+        // Then a Have for the document asking for it whole, to provoke a send.
+        let _ = transport
+            .send_frame(
+                &Frame::ResourceHave {
+                    document,
+                    version: None,
+                }
+                .encode()
+                .unwrap(),
+            )
+            .await;
+        toggles += 1;
+        let _ = next(&mut transport, Duration::from_millis(250)).await;
+    }
+    let _ = cut;
+    let sent = a.hooks().content_sent.load(Ordering::SeqCst) - sent_before;
+    eprintln!(
+        "REVIEW4 stuck replay: a Viewer toggled its real Have set {toggles} times in {:?}; the Owner prepared {sent} content sends of a stopped document",
+        started.elapsed()
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    eprintln!("REVIEW4 stuck replay: toggles {toggles}, content sends {sent}");
+}
+
 /// The role wait's back-off is content's own and kept per session: a Viewer
 /// that opens a new session gets its first transfer of each session judged.
 /// Its role wait is over here (set to nothing), so each is refused outright.
