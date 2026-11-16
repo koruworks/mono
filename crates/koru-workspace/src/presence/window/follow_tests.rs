@@ -168,6 +168,46 @@ fn turning_the_pointer_off_withdraws_it_at_once() {
     assert_eq!(owner.extras(room).pointer, None, "off stays off");
 }
 
+/// W16 review: the pointer is withdrawn the moment it leaves the page or
+/// the window, without waiting for the hold-back, and a packet made before
+/// (still queued, or the one the heartbeat repeats) never carries it out
+/// again. A pointer that comes back is published as usual. Undo the epoch
+/// check in `Pending::outgoing` and the old packet still carries it.
+#[test]
+fn a_pointer_that_leaves_is_withdrawn_at_once_and_never_repeated() {
+    let mut owner = owner();
+    let room = scope(1, 2);
+    ready_room(&mut owner, room, DocumentSnapshot::empty(room));
+    look_at(&mut owner, Some(room), ViewDisposition::AcceptedDocument);
+    owner.view = View::Here {
+        top: PresenceId::from_u128(42),
+        offset: 0,
+    };
+    owner.set_pointer(Some(room), Some(pointer(1.0)));
+    let now = Instant::now();
+    published_here(&mut owner, room, now);
+    let before = owner.published.as_ref().unwrap().1.clone();
+    assert!(before.outgoing().unwrap().pointer.is_some());
+    owner.set_pointer(None, None);
+    let sent = queued(&owner, room).expect("withdrawn without waiting");
+    assert_eq!(sent.pointer, None);
+    assert_eq!(
+        before.outgoing().unwrap().pointer,
+        None,
+        "the heartbeat's repeat carries no pointer"
+    );
+    owner.set_pointer(Some(room), Some(pointer(7.0)));
+    owner.on_timers(Instant::now() + EXTRAS_SPACING * 2);
+    assert_eq!(
+        queued(&owner, room)
+            .unwrap()
+            .pointer
+            .map(|pointer| pointer.x),
+        Some(7),
+        "a pointer that came back goes out"
+    );
+}
+
 /// A window someone follows keeps the room of a document it stops showing
 /// for `LINGER`, so the follower reads where it went; with nobody following
 /// it lets the room go at once.

@@ -12538,10 +12538,23 @@ impl View for MainView {
         None
     }
 
+    fn pointer_left(&mut self) -> bool {
+        // The pointer is no longer over this window: the others stop seeing
+        // it at once (W16). Nothing here repaints.
+        if let Some(owner) = self.presence.as_mut() {
+            owner.set_pointer(None, None);
+        }
+        false
+    }
+
     fn set_window_focused(&mut self, focused: bool) {
         if !focused {
             self.canvas_focus_lost();
             self.dismiss_settings_menus();
+            // A window in the background shows the others no pointer (W16).
+            if let Some(owner) = self.presence.as_mut() {
+                owner.set_pointer(None, None);
+            }
         }
         if focused {
             match &mut self.tabs_mut().active_mut().view {

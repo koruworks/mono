@@ -39,6 +39,12 @@ pub(super) struct Pending {
     /// a pointer captured before the setting was turned off never goes out,
     /// whether it was queued or is the heartbeat's repeat.
     pointer_shared: Arc<AtomicBool>,
+    /// The window's pointer withdrawals so far, and how many there had been
+    /// when this packet was made: a packet older than the last withdrawal
+    /// (the mouse left the page or the window, the window lost focus) never
+    /// carries its pointer out, queued or repeated by the heartbeat.
+    pointer_epochs: Arc<AtomicU64>,
+    pointer_epoch: u64,
 }
 impl Pending {
     pub(super) fn location(
@@ -61,6 +67,8 @@ impl Pending {
             closed: shared.closed.clone(),
             current: shared.privacy.clone(),
             pointer_shared: shared.pointer_shared.clone(),
+            pointer_epochs: shared.pointer_epochs.clone(),
+            pointer_epoch: shared.pointer_epochs.load(Ordering::Acquire),
         }
     }
     /// The same location with other extras (a scroll, a pointer move, a
@@ -69,6 +77,7 @@ impl Pending {
         let selection = self.payload.as_ref()?.selection.clone();
         Some(Self {
             payload: Some(Arc::new(extras.over(selection))),
+            pointer_epoch: self.pointer_epochs.load(Ordering::Acquire),
             ..self.clone()
         })
     }
@@ -88,13 +97,17 @@ impl Pending {
             closed: shared.closed.clone(),
             current: shared.privacy.clone(),
             pointer_shared: shared.pointer_shared.clone(),
+            pointer_epochs: shared.pointer_epochs.clone(),
+            pointer_epoch: shared.pointer_epochs.load(Ordering::Acquire),
         }
     }
     /// What leaves now: the payload, without its pointer once the setting
     /// is off.
     pub(super) fn outgoing(&self) -> Option<Presence> {
         let mut state = (**self.payload.as_ref()?).clone();
-        if !self.pointer_shared.load(Ordering::Acquire) {
+        if !self.pointer_shared.load(Ordering::Acquire)
+            || self.pointer_epochs.load(Ordering::Acquire) != self.pointer_epoch
+        {
             state.pointer = None;
         }
         Some(state)
@@ -108,6 +121,8 @@ impl Pending {
             closed: shared.closed.clone(),
             current: shared.privacy.clone(),
             pointer_shared: shared.pointer_shared.clone(),
+            pointer_epochs: shared.pointer_epochs.clone(),
+            pointer_epoch: shared.pointer_epochs.load(Ordering::Acquire),
         }
     }
     fn online(source: PublicationSource, privacy: u64, shared: &Lifetimes) -> Self {

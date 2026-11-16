@@ -448,6 +448,11 @@ pub trait View {
     fn set_mods(&mut self, _mods: ModifiersState) {}
     /// Event-driven refresh seam; never a polling timer.
     fn set_window_focused(&mut self, _focused: bool) {}
+    /// The pointer left this window (winit's `CursorLeft`): there is no
+    /// position in it any more. Answers whether to redraw.
+    fn pointer_left(&mut self) -> bool {
+        false
+    }
 
     /// Whether the window now fills the screen, pushed whenever it changes.
     ///

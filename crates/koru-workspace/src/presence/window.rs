@@ -79,6 +79,7 @@ pub(super) struct Lifetimes {
     pub(super) closed: Arc<AtomicBool>,
     pub(super) privacy: Arc<AtomicU64>,
     pub(super) pointer_shared: Arc<AtomicBool>,
+    pub(super) pointer_epochs: Arc<AtomicU64>,
 }
 #[cfg(all(test, feature = "test-support"))]
 mod follow_tests;
@@ -245,6 +246,8 @@ pub struct WindowPresence {
     stop_recheck: Option<StopRecheck>,
     /// The mouse-pointer setting; packets read it again as they leave.
     pointer_shared: Arc<AtomicBool>,
+    /// How many times the pointer was withdrawn; see `Pending`.
+    pointer_epochs: Arc<AtomicU64>,
     /// Whom this window follows, said while following, and only in the
     /// rooms of a workspace where this window saw the target: a room of
     /// another workspace never learns the target's Profile or window.
@@ -289,6 +292,7 @@ impl WindowPresence {
             client_epoch: None,
             stop_recheck: None,
             pointer_shared: Arc::new(AtomicBool::new(true)),
+            pointer_epochs: Arc::new(AtomicU64::new(0)),
             following: None,
             follow_seen: HashSet::new(),
             view: View::Unstated,
@@ -344,6 +348,7 @@ impl WindowPresence {
             closed: self.closed.clone(),
             privacy: self.privacy.clone(),
             pointer_shared: self.pointer_shared.clone(),
+            pointer_epochs: self.pointer_epochs.clone(),
         }
     }
     pub fn window(&self) -> PresenceId {
@@ -900,6 +905,11 @@ impl WindowPresence {
             .filter(|pointer| !pointer.node.is_nil());
         if pointer == self.pointer {
             return;
+        }
+        if pointer.is_none() {
+            // Withdrawn: every packet made before now loses its pointer,
+            // including the one the heartbeat repeats.
+            self.pointer_epochs.fetch_add(1, Ordering::AcqRel);
         }
         self.pointer = pointer;
         self.republish_extras(std::time::Instant::now());

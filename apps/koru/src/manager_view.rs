@@ -797,6 +797,12 @@ impl View for ManagerView {
             Self::Document(_) => {}
         }
     }
+    fn pointer_left(&mut self) -> bool {
+        match self {
+            Self::Container(view) => view.pointer_left(),
+            Self::Document(_) => false,
+        }
+    }
     // The host holds this wrapper, not MainView. Forward the container's
     // prepared projection and action route; popout semantics remain unsupported.
     fn seat_accessibility(

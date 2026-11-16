@@ -18377,6 +18377,14 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.wake(id);
             }
 
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(pane) = self.panes.get_mut(&id)
+                    && pane.view.pointer_left()
+                {
+                    pane.window.request_redraw();
+                }
+            }
+
             // **Losing focus ends any press in flight.**
             //
             WindowEvent::CursorMoved { position, .. } => {
