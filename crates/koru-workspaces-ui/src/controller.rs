@@ -231,6 +231,16 @@ impl WorkspacesController {
         }
     }
 
+    /// Take this device offline in the open Share panel's workspace, or
+    /// bring it back (the hand test's switch: its sessions with the other
+    /// members stop and resume, nothing else does). The answer is the
+    /// delivery as it then stands.
+    pub fn set_working_offline(&mut self, offline: bool) {
+        if let Some(command) = self.sharing.set_working_offline(offline) {
+            self.links.sharing_delivery(command);
+        }
+    }
+
     pub fn refresh_sharing(&mut self) {
         if let Some(draft) = self.sharing.active() {
             let (workspace, profile) = (draft.workspace, draft.profile);

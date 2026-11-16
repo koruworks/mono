@@ -31,6 +31,10 @@ const FORMER_COPY_PARTS: [(&str, Words); 2] = [
     ("export-copy", Words::SharingExportCopy),
     ("remove-copy", Words::WorkspacesRemoveCopy),
 ];
+/// Work offline / Go back online: the hand test's switch for one copy of
+/// the app (W14).
+const OFFLINE_BUTTON: &str = "Working offline switch";
+const OFFLINE_PART: &str = "working-offline";
 const INPUT: &str = "Public name input";
 const CLOSE: &str = "Cancel sharing";
 const ACCEPT: &str = "Confirm sharing";
@@ -101,6 +105,7 @@ fn delivery_lines(draft: &ShareDraft) -> Vec<String> {
         State::WaitingForMember => Words::SharingDeliveryWaiting,
         State::WaitingForWriter => Words::SharingDeliveryWaitingForWriter,
         State::Offline => Words::SharingDeliveryOffline,
+        State::WorkingOffline => Words::SharingDeliveryWorkingOffline,
     };
     std::iter::once(words(state).to_owned())
         .chain(view.not_syncing.iter().map(|title| {
@@ -117,6 +122,24 @@ fn delivery_lines(draft: &ShareDraft) -> Vec<String> {
             )
         }))
         .collect()
+}
+
+/// The words on the switch that takes this device offline in the panel's
+/// workspace, or brings it back, when the panel offers it: once the Store
+/// has answered about delivery for a member, and only while that answer is
+/// online or working offline. A build that carries nothing between members
+/// always answers offline, so it is never offered a switch with nothing to
+/// stop; neither is a device whose transport is down.
+fn offline_switch(draft: &ShareDraft) -> Option<Words> {
+    draft.delivery_view()?;
+    let delivery = draft.delivery.as_ref()?;
+    if delivery.working_offline {
+        Some(Words::SharingGoBackOnline)
+    } else if delivery.online {
+        Some(Words::SharingWorkOffline)
+    } else {
+        None
+    }
 }
 
 /// The accessibility id of a member row: the Profile's two halves folded.
@@ -399,6 +422,14 @@ impl SharePanel {
                 .action(el::Action::Click)
                 .disabled(disabled)
         };
+        if let Some(label) = offline_switch(draft) {
+            tree = tree.child(row("Working offline").child(action(
+                OFFLINE_BUTTON,
+                OFFLINE_PART,
+                label,
+                draft.busy,
+            )));
+        }
         if offers_former_copy(draft, self.membership_ended) {
             let mut buttons = row("Former copy actions").gap(Space::S2);
             for (part, label) in FORMER_COPY_PARTS {
@@ -609,6 +640,16 @@ impl SharePanel {
                         },
                         None,
                     );
+                    if node.disabled {
+                        button.draw_disabled(canvas, root, engine, node.rect);
+                    } else {
+                        button.draw(canvas, root, engine, node.rect, false);
+                    }
+                }
+            }
+            OFFLINE_BUTTON => {
+                if let Some(label) = offline_switch(draft) {
+                    let button = ActionButton::new(words(label), ActionStyle::Secondary, None);
                     if node.disabled {
                         button.draw_disabled(canvas, root, engine, node.rect);
                     } else {
@@ -931,6 +972,9 @@ impl MainView {
             if offers_former_copy(&draft, panel.membership_ended) {
                 member_buttons.extend(FORMER_COPY_PARTS);
             }
+            if let Some(label) = offline_switch(&draft) {
+                member_buttons.push((OFFLINE_PART, label));
+            }
             for (part, label) in member_buttons {
                 if let Some(bounds) = frame
                     .node(el::Key::surface(SURFACE, part))
@@ -1068,7 +1112,8 @@ impl MainView {
                 }
                 rev.u64(panel.selected.map_or(0, member_id))
                     .str(panel.confirming.map_or("", members::part))
-                    .bool(offers_former_copy(draft, panel.membership_ended));
+                    .bool(offers_former_copy(draft, panel.membership_ended))
+                    .str(offline_switch(draft).map_or("", words));
                 if let Some(status) = &draft.status {
                     for member in &status.members {
                         rev.str(member.display_name.as_deref().unwrap_or(""));
@@ -1111,6 +1156,9 @@ impl MainView {
             if target.part == ControlPart::new(part) {
                 return action == accesskit::Action::Click && self.former_copy_action(part);
             }
+        }
+        if target.part == ControlPart::new(OFFLINE_PART) {
+            return action == accesskit::Action::Click && self.working_offline_switch();
         }
         for part in [
             "member-make-admin",
@@ -1499,6 +1547,29 @@ impl MainView {
         true
     }
 
+    /// Work offline or Go back online, from the pointer or accessibility:
+    /// the Store is told, off the drawing thread, and its answer is the
+    /// delivery line the panel shows next. Refused, answering `false`,
+    /// unless the panel is offering the switch right now.
+    fn working_offline_switch(&mut self) -> bool {
+        let draft = self.workspace_controller.borrow().sharing.active().cloned();
+        let Some(draft) = draft else {
+            return false;
+        };
+        if draft.busy || offline_switch(&draft).is_none() {
+            return false;
+        }
+        let offline = !draft
+            .delivery
+            .as_ref()
+            .is_some_and(|delivery| delivery.working_offline);
+        self.workspace_controller
+            .borrow_mut()
+            .set_working_offline(offline);
+        self.arm_workspaces_poll();
+        true
+    }
+
     /// Export copy or Remove copy on a former member's copy, from the pointer
     /// or accessibility. Both close the panel and hand the work to the paths
     /// every workspace already uses: Export to the host's export (its file
@@ -1752,6 +1823,9 @@ impl MainView {
             }
             Some(part @ ("export-copy" | "remove-copy")) => {
                 self.former_copy_action(part);
+            }
+            Some(OFFLINE_PART) => {
+                self.working_offline_switch();
             }
             Some(part) if part == "member" || part.starts_with("member-") => {
                 let profile = match hit.map(|key| key.object) {

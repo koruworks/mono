@@ -22,6 +22,15 @@ fn member(profile: ProfileId, role: MemberRole) -> WorkspaceMember {
 /// A Share panel's draft for a shared workspace whose local member is `me`
 /// with `role`, among `others`.
 fn shared_draft(me: ProfileId, role: MemberRole, others: &[(ProfileId, MemberRole)]) -> ShareDraft {
+    shared_model(me, role, others).0.active().unwrap().clone()
+}
+
+/// The Share panel's model with that draft open, and its workspace.
+fn shared_model(
+    me: ProfileId,
+    role: MemberRole,
+    others: &[(ProfileId, MemberRole)],
+) -> (Sharing, WorkspaceId) {
     let mut model = Sharing::default();
     let workspace = WorkspaceId::new();
     let Some(Command::Read { ticket, .. }) = model.open(workspace, me) else {
@@ -40,7 +49,7 @@ fn shared_draft(me: ProfileId, role: MemberRole, others: &[(ProfileId, MemberRol
         workspace,
         result: Ok(seen),
     }));
-    model.active().unwrap().clone()
+    (model, workspace)
 }
 
 /// The Store's answer: online or not, the local member's role now, and the
@@ -63,6 +72,49 @@ fn answer(
         not_syncing: Vec::new(),
         working_offline: false,
     }
+}
+
+/// **Working offline is asked of the Store and said apart from offline.**
+/// The panel's switch sends the Store the choice, as the delivery question's
+/// own command, superseding a question in flight; the answer that says the
+/// device works offline reads as working offline, not as unreachable.
+#[test]
+fn working_offline_is_asked_of_the_store_and_said_apart_from_offline() {
+    let (me, owner) = (ProfileId::new(), ProfileId::new());
+    let (mut model, workspace) =
+        shared_model(me, MemberRole::Editor, &[(owner, MemberRole::Owner)]);
+    let asked = model.ask_delivery().expect("a member's panel asks");
+    assert_eq!(asked.offline, None);
+    let set = model
+        .set_working_offline(true)
+        .expect("a member's panel takes the switch");
+    assert_eq!(set.offline, Some(true));
+    assert!(set.ticket > asked.ticket);
+    // The older question's answer is dropped; the switch's is taken.
+    assert!(!model.receive_delivery(DeliveryReply {
+        ticket: asked.ticket,
+        workspace,
+        result: Ok(answer(
+            true,
+            MemberRole::Editor,
+            &[(owner, MemberRole::Owner)]
+        )),
+    }));
+    let mut held = answer(false, MemberRole::Editor, &[]);
+    held.working_offline = true;
+    assert!(model.receive_delivery(DeliveryReply {
+        ticket: set.ticket,
+        workspace,
+        result: Ok(held),
+    }));
+    assert_eq!(
+        state(model.active().unwrap()),
+        Some(DeliveryState::WorkingOffline)
+    );
+    // Outside a shared workspace there is nothing to switch.
+    let mut private = Sharing::default();
+    let _ = private.open(WorkspaceId::new(), me);
+    assert!(private.set_working_offline(true).is_none());
 }
 
 fn state(draft: &ShareDraft) -> Option<DeliveryState> {
