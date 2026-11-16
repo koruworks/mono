@@ -1318,6 +1318,32 @@ pub trait WorkspaceRepo {
     ) -> Result<u64> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
+    /// [`Self::publish_collaborator_content`] for the shared Manifest: the
+    /// same ONE workspace writer and the same checks, the descriptor being
+    /// the activation's own Manifest descriptor and never a content one.
+    fn publish_collaborator_manifest(
+        &mut self,
+        _commit: &crate::scoped_content::Commit,
+        _local: &crate::local_read_publication::RepositoryReadBasis,
+        _publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    /// Final Live ingress of a collaborator's Manifest change, as
+    /// [`Self::commit_collaborator_content`] is for content: ONE workspace
+    /// writer, both positions compared, the local read checked, then, inside
+    /// the caller's reservation and in one transaction, a descriptor and an
+    /// empty document row for every added resource (refused when the id is
+    /// already described or its bytes are already held here) and the
+    /// Manifest's journal append. Nothing of it, or all of it.
+    fn commit_collaborator_manifest(
+        &mut self,
+        _commit: &crate::scoped_content::ManifestCommit,
+        _local: &crate::local_read_publication::RepositoryReadBasis,
+        _reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<u64> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
     fn shared_activation(&self) -> Result<Option<crate::collaboration::ActivationReceipt>> {
         Ok(None)
     }

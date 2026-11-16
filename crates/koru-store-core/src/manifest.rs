@@ -230,6 +230,120 @@ impl Manifest {
         }
         Ok(manifest)
     }
+    /// **A collaborator's change to a shared Manifest, judged.** `before` is
+    /// this device's accepted Manifest, `after` the same with the change the
+    /// update gate admitted. Answers the Manifest `after` describes, read with
+    /// the strict reader a Join's capture uses (one node per id, every node
+    /// with a readable id, title and kind, no unknown root), after refusing
+    /// what the change may not do to the nodes already there:
+    ///
+    /// - change a node's `doc_id`, `kind` or `mime` (a document's identity,
+    ///   or its type): what an honest device never writes;
+    /// - add a node naming an id another node already names, live or
+    ///   removed: a second node for one document would take over its row
+    ///   (the lowest `TreeID` wins), and a new node for a removed id would
+    ///   bring a purged document back;
+    /// - remove a node, or bring a removed node back: a purge, which is not
+    ///   offered in a shared workspace and does not cross (Q55);
+    /// - attach a note that is not an entry of the same Manifest.
+    ///
+    /// `CorruptState` for what no honest device writes (the session that
+    /// carried it ends); `Forbidden` for what an honest device's history can
+    /// hold but this device does not accept (a purge), and when `before`
+    /// itself is not a Manifest the strict reader accepts.
+    pub(crate) fn judge_received(before: &LoroDoc, after: LoroDoc) -> Result<Self> {
+        let crafted = |detail: &str| Error::new(Code::CorruptState, detail.to_owned());
+        let purge = || {
+            Error::new(
+                Code::Forbidden,
+                "a document deleted for good does not cross between members",
+            )
+        };
+        Self::from_strict_doc(before.fork()).map_err(|_| {
+            Error::new(
+                Code::Forbidden,
+                "this device's own manifest is not one a Join could read",
+            )
+        })?;
+        let after_tree = after.get_tree(C_DOCUMENTS);
+        let identity = |tree: &loro::LoroTree, tid: TreeID| -> Option<[Option<LoroValue>; 3]> {
+            let LoroValue::Map(meta) = tree.get_meta(tid).ok()?.get_value() else {
+                return None;
+            };
+            Some([K_DOC_ID, K_KIND, K_MIME].map(|key| meta.get(key).cloned()))
+        };
+        let before_tree = before.get_tree(C_DOCUMENTS);
+        // The ids the nodes already there name: on a live node, and on a
+        // removed one (a purged document's).
+        let mut live = std::collections::BTreeSet::new();
+        let mut removed = std::collections::BTreeSet::new();
+        let mut known = std::collections::HashSet::new();
+        for tid in before_tree.nodes() {
+            known.insert(tid);
+            let removed_before = before_tree
+                .is_node_deleted(&tid)
+                .map_err(|_| crafted("unreadable node"))?;
+            let was = identity(&before_tree, tid);
+            if let Some([Some(LoroValue::String(id)), ..]) = &was {
+                if removed_before {
+                    removed.insert(id.to_string());
+                } else {
+                    live.insert(id.to_string());
+                }
+            }
+            let removed_after = after_tree
+                .is_node_deleted(&tid)
+                .map_err(|_| crafted("a node vanished from the history"))?;
+            match (removed_before, removed_after) {
+                (false, true) | (true, false) => return Err(purge()),
+                (true, true) => continue,
+                (false, false) => {}
+            }
+            // A live node passed the strict reader above: its id is readable.
+            let was = was.ok_or_else(|| crafted("unreadable node"))?;
+            if identity(&after_tree, tid).as_ref() != Some(&was) {
+                return Err(crafted("a document's id, kind or type changed"));
+            }
+        }
+        for tid in after_tree.nodes() {
+            if known.contains(&tid) {
+                continue;
+            }
+            if after_tree
+                .is_node_deleted(&tid)
+                .map_err(|_| crafted("unreadable node"))?
+            {
+                // A document created and purged before this side heard of it:
+                // still a purge, which does not cross.
+                return Err(purge());
+            }
+            let is = identity(&after_tree, tid).ok_or_else(|| crafted("unreadable node"))?;
+            if let Some(LoroValue::String(id)) = &is[0] {
+                if live.contains(&id.to_string()) {
+                    return Err(crafted("a second node for a document's id"));
+                }
+                if removed.contains(&id.to_string()) {
+                    return Err(Error::new(
+                        Code::Forbidden,
+                        "a document deleted for good cannot come back as a new entry",
+                    ));
+                }
+            }
+        }
+        let after = Self::from_strict_doc(after)
+            .map_err(|_| crafted("not a manifest the strict reader accepts"))?;
+        let entries = after.entries();
+        let ids: std::collections::HashSet<DocumentId> = entries.iter().map(|e| e.id).collect();
+        if entries
+            .iter()
+            .filter_map(|entry| entry.note)
+            .any(|note| !ids.contains(&note))
+        {
+            return Err(crafted("a note that is not an entry"));
+        }
+        Ok(after)
+    }
+
     // ------------------------------------------------------------ lifecycle
 
     /// A brand-new manifest for a brand-new workspace.

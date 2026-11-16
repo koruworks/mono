@@ -162,6 +162,18 @@ pub struct Commit {
     pub batch: crate::ports::UpdateBatch,
 }
 
+/// Trusted repository input for a collaborator's change to the shared
+/// Manifest, after scoped staging, never a deserializable DTO. `check` names
+/// the Manifest's own descriptor and both positions the change was judged
+/// at (its `content_version` is the Manifest's); `added` are the content
+/// resources the change introduces, derived by the receiver: each gets its
+/// descriptor and an empty document row in the same transaction as the
+/// Manifest's journal append, and its content follows as ordinary edits.
+pub struct ManifestCommit {
+    pub check: Commit,
+    pub added: Vec<ResourceDescriptor>,
+}
+
 pub struct Snapshot {
     pub bytes: Vec<u8>,
     pub version: loro::VersionVector,

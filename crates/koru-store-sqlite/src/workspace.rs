@@ -610,6 +610,22 @@ impl WorkspaceRepo for SqliteWorkspace {
     ) -> Result<u64> {
         self.commit_live_content(commit, local, reserve)
     }
+    fn publish_collaborator_manifest(
+        &mut self,
+        commit: &koru_store_core::scoped_content::Commit,
+        local: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_live_manifest(commit, local, publish)
+    }
+    fn commit_collaborator_manifest(
+        &mut self,
+        commit: &koru_store_core::scoped_content::ManifestCommit,
+        local: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<u64> {
+        self.commit_live_manifest(commit, local, reserve)
+    }
     fn shared_activation(
         &self,
     ) -> Result<Option<koru_store_core::collaboration::ActivationReceipt>> {
