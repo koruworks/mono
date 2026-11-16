@@ -721,16 +721,24 @@ pub(in crate::daemon) async fn respond(
         let place = shared
             .handshake(remote, Direction::Incoming)
             .ok_or_else(refused)?;
-        if removal.is_some() && !shared.notices.reserve(&(workspace, peer.profile)) {
-            return Err(refused());
-        }
+        // One answer at a time on this device, and once a while per member.
+        let removal = match removal {
+            Some(removal) => Some((
+                removal,
+                shared
+                    .notices
+                    .reserve(&(workspace, peer.profile))
+                    .ok_or_else(refused)?,
+            )),
+            None => None,
+        };
         Ok::<_, Error>((peer, place, removal))
     };
     let (peer, _place, removal) = early().inspect_err(|_| {
         #[cfg(test)]
         shared.hooks.refused_early.fetch_add(1, Ordering::SeqCst);
     })?;
-    if removal.is_some() {
+    if let Some((_, answering)) = removal {
         let begun = notice::Begun {
             workspace,
             genesis,
@@ -741,7 +749,7 @@ pub(in crate::daemon) async fn respond(
             remote,
         };
         return Err(notice::answer(
-            &state, &local, shared, transport, begun, deadline, &lifetime,
+            &state, &local, shared, transport, begun, answering, deadline, &lifetime,
         )
         .await);
     }

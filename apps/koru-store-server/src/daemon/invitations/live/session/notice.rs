@@ -39,12 +39,14 @@
 //!
 //! **What it costs the remover.** One answer per removed member per
 //! [`NOTICE_EVERY`], none at all once one was accepted (for the life of this
-//! process), and one of the four incoming handshake places while it runs;
-//! every other Begin of theirs is refused by the same in-memory check as
-//! before. An answer is one cheap Store turn to check the roster is current,
-//! one live signature (the signer's own bound applies), and at most `4 + C`
-//! frame turns, `C` the closure's chunks (one for any ordinary workspace),
-//! all inside the handshake's 25 s deadline. Nothing is sent again.
+//! process), and one answer at a time on the whole device, so answers take
+//! at most one of the four incoming handshake places; every other Begin is
+//! refused by the same in-memory check as before. An answer is one cheap
+//! Store turn to check the roster is current, one live signature (the
+//! signer's own bound applies), and at most `3 + C` frame turns, `C` the
+//! closure's chunks (one for any ordinary workspace). It waits at most
+//! [`ANSWER_WAIT`] for each of the removed side's two answers, and the
+//! handshake's 25 s deadline bounds it all. Nothing is sent again.
 //!
 //! **What the removed member learns: its removal, as a connected member
 //! would.** The material is the removal's whole dependency closure
@@ -75,6 +77,13 @@ use super::*;
 /// honest one is answered on its first dial and, if that answer did not
 /// land, at most a minute later.
 const NOTICE_EVERY: Duration = Duration::from_secs(60);
+
+/// How long the remover waits for each of the removed side's answers (its
+/// Proof, then its answer to the removal). An honest device answers both in
+/// milliseconds; one whose signer or judging place is busy past this is
+/// answered again on a later dial. Short, so a removed member that stalls
+/// holds the one place answers may take for a few seconds only.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 /// A removal by this side's own Actor, at its current generation, that
 /// ended a membership: what a Begin must name exactly to be answered with
@@ -204,6 +213,8 @@ pub(in crate::daemon) fn removal(
 #[derive(Default)]
 pub(in crate::daemon) struct Notices {
     answered: Mutex<HashMap<Key, (Instant, bool)>>,
+    /// An answer runs ([`Answering`]).
+    busy: std::sync::atomic::AtomicBool,
     /// Test only: a shorter [`NOTICE_EVERY`], counts, and a remover that
     /// sends a wrong notice.
     #[cfg(test)]
@@ -244,28 +255,43 @@ impl Notices {
 
     /// Whether `key`'s Begin may be answered now, recording it if so: never
     /// after an accepted one, and at most once per [`NOTICE_EVERY`].
-    pub(in crate::daemon) fn reserve(&self, key: &Key) -> bool {
+    /// The answer's place, held until it is dropped: none while another
+    /// answer runs, whoever it is for, so answers take at most one of the
+    /// four incoming handshake places at a time.
+    pub(in crate::daemon) fn reserve(&self, key: &Key) -> Option<Answering<'_>> {
         let every = self.every();
         let Ok(mut answered) = self.answered.lock() else {
-            return false;
+            return None;
         };
         let now = Instant::now();
-        if answered
-            .get(key)
-            .is_some_and(|(at, told)| *told || now.duration_since(*at) < every)
+        if self.busy.load(Ordering::SeqCst)
+            || answered
+                .get(key)
+                .is_some_and(|(at, told)| *told || now.duration_since(*at) < every)
         {
-            return false;
+            return None;
         }
         // What is past its wait and not told holds nothing: let it go.
         answered.retain(|_, (at, told)| *told || now.duration_since(*at) < every);
         answered.insert(*key, (now, false));
-        true
+        self.busy.store(true, Ordering::SeqCst);
+        Some(Answering(self))
     }
 
     fn told(&self, key: &Key) {
         if let Ok(mut answered) = self.answered.lock() {
             answered.insert(*key, (Instant::now(), true));
         }
+    }
+}
+
+/// The one answer running at a time ([`Notices::reserve`]); dropping it,
+/// however the answer ended, lets the next one run.
+pub(in crate::daemon) struct Answering<'a>(&'a Notices);
+
+impl Drop for Answering<'_> {
+    fn drop(&mut self) {
+        self.0.busy.store(false, Ordering::SeqCst);
     }
 }
 
@@ -283,12 +309,14 @@ pub(in crate::daemon) struct Begun {
 /// The remover's side: answer a removed member's Begin with its removal
 /// (the frames in the module documentation). Always ends in a refusal, the
 /// session never reaching Ready; the caller resets what is left.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::daemon) async fn answer(
     state: &Arc<AppState>,
     local: &Arc<LocalAuthority>,
     shared: &Arc<Shared>,
     mut transport: CollaboratorSession,
     begun: Begun,
+    answering: Answering<'_>,
     deadline: Instant,
     lifetime: &Arc<authority::Lifetime>,
 ) -> Error {
@@ -356,7 +384,7 @@ pub(in crate::daemon) async fn answer(
             .encode()?,
         )
         .await?;
-        let Frame::Proof(proof) = tokio::time::timeout(PROOF_WAIT, receive(&mut transport))
+        let Frame::Proof(proof) = tokio::time::timeout(ANSWER_WAIT, receive(&mut transport))
             .await
             .map_err(|_| refused())??
         else {
@@ -410,24 +438,24 @@ pub(in crate::daemon) async fn answer(
         }
         #[cfg(test)]
         shared.notices.sent.fetch_add(1, Ordering::SeqCst);
-        // Its one answer, whatever it is: nothing is sent again.
-        loop {
-            match transport.recv_frame().await {
-                Ok(Some(bytes)) => match Frame::decode(&bytes) {
-                    Ok(Frame::Accepted {
-                        kind: AcceptedKind::Terminal,
-                        transfer: id,
-                    }) if id == transfer => return Ok(true),
-                    Ok(Frame::Unavailable {
-                        transfer: Some(id), ..
-                    }) if id == transfer => return Ok(false),
-                    _ => return Ok(false),
-                },
-                _ => return Ok(false),
-            }
+        // Its one answer, within a short wait: nothing is sent again, and
+        // anything else ends it at once.
+        let answer = tokio::time::timeout(ANSWER_WAIT, transport.recv_frame())
+            .await
+            .map_err(|_| refused())?;
+        match answer.map(|bytes| bytes.map(|bytes| Frame::decode(&bytes))) {
+            Ok(Some(Ok(Frame::Accepted {
+                kind: AcceptedKind::Terminal,
+                transfer: id,
+            }))) if id == transfer => Ok(true),
+            Ok(Some(Ok(Frame::Unavailable {
+                transfer: Some(id), ..
+            }))) if id == transfer => Ok(false),
+            _ => Err(refused()),
         }
     })
     .await;
+    drop(answering);
     match answered {
         Ok(Ok(accepted)) => {
             if accepted {

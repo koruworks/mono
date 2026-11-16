@@ -858,4 +858,58 @@ async fn review_rn_a_removed_member_that_never_answers_holds_a_handshake_place()
     );
     b.stop().await;
     a.stop().await;
+    // Each of the removed side's answers is waited for a few seconds only.
+    assert!(
+        held_silent_end < Duration::from_secs(8),
+        "a removed member that never answers its terminal held the place {held_silent_end:?}"
+    );
+    assert!(
+        held_before_have < Duration::from_secs(8),
+        "a removed member that stalls held the place {held_before_have:?}"
+    );
+}
+
+/// **Answers take one of the remover's incoming handshake places at a
+/// time.** Two members are removed. While the first stalls in its answer
+/// (it never answers the removal), the second's honest Begin is refused
+/// before any Store turn; once the first is let go, the second is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live reconnect gate"]
+async fn live_reconnect_removal_answers_take_one_handshake_place_at_a_time() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let c = LiveNode::create(root_c.path(), 85).await;
+    join(&a, &c, MemberRole::Editor).await;
+    remove(&a, b.profile()).await;
+    remove(&a, c.profile()).await;
+    a.settle(2).await;
+
+    let (mut stalled, reply) = removed_by_hand(&a, &b, 41).await;
+    assert!(
+        matches!(reply, Some(Frame::Unavailable { transfer: None, .. })),
+        "{}",
+        describe(&reply)
+    );
+    let early = a.hooks().refused_early.load(Ordering::SeqCst);
+    refused_before_challenge(&c, &a, opening(&a, &c, 42)).await;
+    assert!(a.hooks().refused_early.load(Ordering::SeqCst) > early);
+    assert_eq!(notices(&a).answered_begins.load(Ordering::SeqCst), 1);
+    // The first is let go after its short wait.
+    while next(&mut stalled, Duration::from_secs(10)).await.is_some() {}
+    drop(stalled);
+    let (transport, reply) = removed_by_hand(&a, &c, 43).await;
+    assert!(
+        matches!(reply, Some(Frame::Unavailable { transfer: None, .. })),
+        "the second removed member was not answered once the first was let go: {}",
+        describe(&reply)
+    );
+    drop(transport);
+    assert_eq!(notices(&a).answered_begins.load(Ordering::SeqCst), 2);
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
 }
