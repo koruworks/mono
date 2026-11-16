@@ -144,6 +144,7 @@ fn fixture() -> Fixture {
     let port = Port {
         search: Arc::new(Search::new(index, Queue::default(), Sweeps::default())),
         state: Arc::downgrade(&state),
+        reader: None,
     };
     Fixture {
         state,
@@ -324,6 +325,7 @@ fn cold_missing_storage_never_becomes_private_or_exposes_stale_index() {
     let port = Port {
         search: Arc::new(Search::new(index, Queue::default(), Sweeps::default())),
         state: Arc::downgrade(&state),
+        reader: None,
     };
     let answer = port
         .search(&WorkspaceSearchScope::AllLocal, &request("plan"))
