@@ -164,7 +164,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         at: Timestamp,
     ) -> Result<RemovedWorkspace> {
         let owner = self.workspace_including_deleted(workspace)?.owner;
-        self.require_private_workspace_deletion(workspace)?;
+        // Only one workspace's own Delete can be a former member's Remove
+        // copy. Archiving writes the manifest, and a Profile removal attempt
+        // is a whole-Profile action: both stay private-only.
+        let removable = match (&lifecycle, removal_attempt) {
+            (Lifecycle::Delete, None) => self.require_removable_workspace(workspace)?,
+            _ => {
+                self.require_private_workspace_deletion(workspace)?;
+                super::root_lifecycle::Removable::Private
+            }
+        };
         if let Some(attempt) = removal_attempt {
             self.removal_step(owner, attempt, at)?;
         } else {
@@ -173,6 +182,27 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         // Complete previous accepted frames before preparing or inspecting.
         // flush can evict an entry; all references below are obtained afresh.
         self.flush_workspace_manifest(workspace, at)?;
+        if let super::root_lifecycle::Removable::FormerCopy(_) = removable {
+            // A former member's copy has a shared manifest (format 3), which
+            // the private-manifest inspector below rightly refuses to verify,
+            // and nothing in it is the Store's to project: the catalog row is
+            // the listing, and the root decides whether it is in the Trash.
+            let row = self.workspace_including_deleted(workspace)?;
+            let mut projected = row.clone();
+            projected.deleted_at = self.effective_deleted_at(workspace, row.deleted_at)?;
+            let ready = self.prepare_removal_replacement(&row, at)?;
+            if projected.deleted_at.is_none() {
+                projected.deleted_at = Some(at);
+                self.delete_workspace_root(&projected, removable, at)?;
+            }
+            self.open.remove(&workspace);
+            return Ok(RemovedWorkspace {
+                workspace: projected,
+                authority_committed: true,
+                listing: ListingState::Applied,
+                replacement: adopt_replacement(ready),
+            });
+        }
         let row = self.workspace_including_deleted(workspace)?;
         let authority = self.verified_removal_authority(workspace)?;
         // The root decides whether the Workspace is in the Trash; the
@@ -194,7 +224,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             // nothing was deleted — rather than a pending listing.
             if deleted_at.is_none() {
                 projected.deleted_at = Some(at);
-                self.delete_workspace_root(&projected, at)?;
+                self.delete_workspace_root(&projected, removable, at)?;
             }
             self.open.remove(&workspace);
             return Ok(RemovedWorkspace {
@@ -235,14 +265,24 @@ impl<C: Catalog, B: Backend> Store<C, B> {
 
     /// The replacing delete's root half: `Store::delete_workspace`'s
     /// commit for an already-validated, already-projected row.
-    fn delete_workspace_root(&mut self, projected: &Workspace, at: Timestamp) -> Result<()> {
-        self.commit_workspace_deletion(projected, |unit| {
+    fn delete_workspace_root(
+        &mut self,
+        projected: &Workspace,
+        removable: super::root_lifecycle::Removable,
+        at: Timestamp,
+    ) -> Result<()> {
+        self.commit_workspace_deletion_as(projected, removable, |unit| {
             Ok(unit.record_deletion(
                 crate::ids::DeletionId::new(),
                 &DeletionRecord::new(at.millis(), None),
             )?)
         })?;
-        self.hint_manifest_deletion(projected.id, Some(at), at);
+        // The compatibility hint is for pre-13 private peers; a former
+        // member's copy has none, and its shared manifest is not the Store's
+        // to write.
+        if removable == super::root_lifecycle::Removable::Private {
+            self.hint_manifest_deletion(projected.id, Some(at), at);
+        }
         Ok(())
     }
 

@@ -352,6 +352,26 @@ pub trait Backend {
         ))
     }
 
+    /// The same reservation as [`Self::reserve_private_workspace`] — the
+    /// repository's one write connection, held until drop — for a former
+    /// member's copy: storage whose activation receipt names exactly
+    /// `genesis`. Anything else is refused: a private workspace (it takes the
+    /// private reservation), another genesis (the id was shared again under
+    /// a different activation since the caller checked), no receipt, or
+    /// storage that cannot be read. Holding the writer keeps a Join's staging
+    /// and a live session's imports out until the caller drops it. Default
+    /// refusal is intentional, as for the private reservation.
+    fn reserve_former_copy(
+        &self,
+        _id: WorkspaceId,
+        _genesis: crate::collaboration::FactId,
+    ) -> Result<WorkspaceDeletionReservation> {
+        Err(Error::new(
+            Code::ReadOnly,
+            "former copy reservation is unavailable",
+        ))
+    }
+
     /// Pin only existing committed content; never create, migrate, repair,
     /// adopt an unfiled document, or substitute a live cached document.
     fn prepare_document_inspection(
@@ -4294,9 +4314,20 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// A **snapshot** per document rather than its journal: a bundle is for
     /// moving a workspace, not auditing it, and a snapshot already carries the
     /// history Loro needs to converge.
+    ///
+    /// A shared workspace is exported only as a former member's own copy
+    /// ([`Self::export_own_copy`]); a current member's export stays refused.
     pub fn export_workspace(&mut self, workspace: WorkspaceId, at: Timestamp) -> Result<Bundle> {
-        self.ensure_open(workspace)
-            .map_err(|error| self.refused_if_shared(workspace, Refused::Export, error))?;
+        if let Err(error) = self.ensure_open(workspace) {
+            if self
+                .open
+                .get(&workspace)
+                .is_some_and(|open| open.shared.is_some())
+            {
+                return self.export_own_copy(workspace, at);
+            }
+            return Err(self.refused_if_shared(workspace, Refused::Export, error));
+        }
         let record = self.workspace(workspace)?;
         let lineage = self.catalog.lineage(workspace)?;
 
@@ -4315,54 +4346,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             snapshots.push((state.id, bytes));
         }
 
-        let mut history_versions = Vec::new();
-        let mut history_entries = Vec::new();
-        let mut history_snapshots = Vec::new();
-        let mut seen_versions = std::collections::HashSet::<DocumentVersionId>::new();
-        for document in &documents {
-            let mut before = None;
-            loop {
-                let page = self.open[&workspace]
-                    .repo
-                    .history_entries(document.id, before, 200)?;
-                if page.is_empty() {
-                    break;
-                }
-                for entry in &page {
-                    if seen_versions.insert(entry.version) {
-                        let version = self.open[&workspace]
-                            .repo
-                            .document_version(entry.version)?
-                            .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
-                        history_snapshots.push((version.id, version.snapshot.clone()));
-                        history_versions.push(BundleHistoryVersion {
-                            id: version.id,
-                            document: version.document,
-                            version_vector: version.version_vector,
-                            frontiers: version.frontiers,
-                            checksum: version.checksum,
-                            captured_at: version.captured_at,
-                        });
-                    }
-                    history_entries.push(BundleHistoryEntry {
-                        id: entry.id,
-                        document: entry.document,
-                        version: entry.version,
-                        reason: entry.reason,
-                        recorded_at: entry.recorded_at,
-                        label: entry.label.clone(),
-                        message: entry.message.clone(),
-                        boundary: entry.boundary.clone(),
-                        pinned: entry.pinned,
-                    });
-                }
-                if page.len() < 200 {
-                    break;
-                }
-                let last = page.last().expect("non-empty history page");
-                before = Some((last.recorded_at, last.id));
-            }
-        }
+        let ids: Vec<DocumentId> = documents.iter().map(|document| document.id).collect();
+        let (history_versions, history_entries, history_snapshots) =
+            self.bundle_history(workspace, &ids)?;
 
         // The rows are this Workspace's own, so the association is settled and
         // what is in question is only the bytes — which on a store written by
@@ -4407,6 +4393,203 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             history_snapshots,
             blobs,
         })
+    }
+
+    /// **A former member's own copy, as an ordinary private bundle**
+    /// (proposal §4, option A; Q53 4–6). The existing bundle format,
+    /// unchanged: a bundle that imports as a new, unshared workspace with no
+    /// membership.
+    ///
+    /// Admitted as the copy's reads are ([`shared_local::Access::OwnCopy`],
+    /// through a local client), and only for a former member: a current
+    /// member, a never-member, another device and a non-local caller keep the
+    /// export refusal every shared workspace had.
+    ///
+    /// What goes in: every content document the shared manifest still lists
+    /// — live and in its Trash — as its current snapshot, with its history.
+    /// The manifest is rebuilt as a private one with the same ids, names,
+    /// tree and Trash, as a Duplicate import rebuilds one.
+    ///
+    /// What stays out: the governance document and its facts; the resource
+    /// descriptors and the activation receipt (no bundle section carries
+    /// either); the manifest's sharing stamp and its shared history, because
+    /// only the rebuilt manifest is written; pending-branch rows and the
+    /// branches' preserved bytes (no bundle section carries them); bytes the
+    /// repository keeps for a document the manifest no longer lists;
+    /// attachments, because a shared workspace's blobs stay closed (Q11) —
+    /// the app says "attachments not included"; and lineage, so the bundle
+    /// says nothing about where it came from.
+    ///
+    /// The bundle keeps the workspace's id, so a Restore of it on this
+    /// device always refuses: the copy's row, its Trash entry or its purge
+    /// evidence holds that id. Duplicate is the import that works.
+    fn export_own_copy(&mut self, workspace: WorkspaceId, at: Timestamp) -> Result<Bundle> {
+        let admitted = self
+            .ensure_member_open(workspace, shared_local::Access::OwnCopy)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Export, error))?;
+        let Some(admitted) = admitted.filter(shared_local::Admitted::is_former_member) else {
+            // A current member's copy is still the shared workspace: its
+            // export stays refused exactly as before.
+            return Err(Refused::Export.error());
+        };
+        let record = self.workspace(workspace)?;
+        let (manifest_id, content, entries) = {
+            let open = &self.open[&workspace];
+            let content: BTreeSet<DocumentId> = open
+                .repo
+                .resource_descriptors()?
+                .into_iter()
+                .filter(|descriptor| {
+                    descriptor.kind == crate::collaboration::ResourceKind::Content
+                        && descriptor.workspace == workspace
+                        && descriptor.genesis == admitted.genesis
+                })
+                .map(|descriptor| descriptor.resource)
+                .collect();
+            (open.manifest_id, content, open.manifest.entries())
+        };
+        if content.contains(&manifest_id) {
+            return Err(Error::bare(Code::CorruptState));
+        }
+
+        // The private manifest: the shared one's entries, in tree order so a
+        // parent is always written before its children, under the same ids.
+        let mut private = Manifest::create(workspace, &record.name, record.created_at)?;
+        let mut listed = Vec::new();
+        for entry in entries {
+            if !content.contains(&entry.id) {
+                continue;
+            }
+            let parent = entry.parent.filter(|parent| listed.contains(parent));
+            private.add_document_at_with_mime(
+                entry.id,
+                &entry.title,
+                &entry.kind,
+                entry.mime.as_deref(),
+                parent,
+                None,
+            )?;
+            if let Some(trashed) = entry.trashed_at {
+                private.trash_document(entry.id, trashed, entry.trashed_by.as_deref())?;
+            }
+            listed.push(entry.id);
+        }
+        let manifest_bytes = private.export_snapshot()?;
+
+        let mut documents = Vec::with_capacity(listed.len() + 1);
+        let mut snapshots = Vec::with_capacity(listed.len() + 1);
+        documents.push(BundleDocument {
+            id: manifest_id,
+            kind: DocumentKind::Manifest,
+            checksum: crate::lifecycle::checksum(&manifest_bytes),
+        });
+        snapshots.push((manifest_id, manifest_bytes));
+        let mut exported = Vec::with_capacity(listed.len());
+        for id in listed {
+            let Some(state) = self.open[&workspace].repo.document(id)? else {
+                // Listed but never received here: there is nothing to copy,
+                // and the entry stays in the manifest as it is in the copy.
+                continue;
+            };
+            if state.kind != DocumentKind::Document {
+                return Err(Error::bare(Code::CorruptState));
+            }
+            let bytes = self.snapshot(workspace, id)?;
+            documents.push(BundleDocument {
+                id,
+                kind: state.kind,
+                checksum: crate::lifecycle::checksum(&bytes),
+            });
+            snapshots.push((id, bytes));
+            exported.push(id);
+        }
+        let (history_versions, history_entries, history_snapshots) =
+            self.bundle_history(workspace, &exported)?;
+        tracing::info!(
+            workspace = %workspace,
+            documents = exported.len(),
+            "a former member's copy exported as a private bundle, without attachments"
+        );
+        Ok(Bundle {
+            manifest: BundleManifest {
+                format_version: crate::version::BUNDLE_FORMAT_VERSION,
+                workspace,
+                name: record.name,
+                created_at: record.created_at,
+                exported_at: at,
+                lineage: Vec::new(),
+                documents,
+                history_versions,
+                history_entries,
+                blobs: Vec::new(),
+            },
+            snapshots,
+            history_snapshots,
+            blobs: Vec::new(),
+        })
+    }
+
+    /// Every history marker and captured version of `documents`, in the
+    /// bundle's shape: versions once each, entries newest first per document.
+    #[allow(clippy::type_complexity)]
+    fn bundle_history(
+        &self,
+        workspace: WorkspaceId,
+        documents: &[DocumentId],
+    ) -> Result<(
+        Vec<BundleHistoryVersion>,
+        Vec<BundleHistoryEntry>,
+        Vec<(DocumentVersionId, Vec<u8>)>,
+    )> {
+        let mut history_versions = Vec::new();
+        let mut history_entries = Vec::new();
+        let mut history_snapshots = Vec::new();
+        let mut seen_versions = std::collections::HashSet::<DocumentVersionId>::new();
+        for document in documents {
+            let mut before = None;
+            loop {
+                let page = self.open[&workspace]
+                    .repo
+                    .history_entries(*document, before, 200)?;
+                if page.is_empty() {
+                    break;
+                }
+                for entry in &page {
+                    if seen_versions.insert(entry.version) {
+                        let version = self.open[&workspace]
+                            .repo
+                            .document_version(entry.version)?
+                            .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
+                        history_snapshots.push((version.id, version.snapshot.clone()));
+                        history_versions.push(BundleHistoryVersion {
+                            id: version.id,
+                            document: version.document,
+                            version_vector: version.version_vector,
+                            frontiers: version.frontiers,
+                            checksum: version.checksum,
+                            captured_at: version.captured_at,
+                        });
+                    }
+                    history_entries.push(BundleHistoryEntry {
+                        id: entry.id,
+                        document: entry.document,
+                        version: entry.version,
+                        reason: entry.reason,
+                        recorded_at: entry.recorded_at,
+                        label: entry.label.clone(),
+                        message: entry.message.clone(),
+                        boundary: entry.boundary.clone(),
+                        pinned: entry.pinned,
+                    });
+                }
+                if page.len() < 200 {
+                    break;
+                }
+                let last = page.last().expect("non-empty history page");
+                before = Some((last.recorded_at, last.id));
+            }
+        }
+        Ok((history_versions, history_entries, history_snapshots))
     }
 
     /// Bring a bundle in, as a replica or as an independent copy.
@@ -4469,12 +4652,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     scope,
                     crate::root_catalog::CatalogUnitRef::Workspace { workspace: origin },
                 )?;
-                if let Some(row) = &held {
-                    let unit = crate::root_catalog::WorkspaceCatalogUnit::from_snapshot(
-                        &row.snapshot,
-                        origin,
-                        self.peer_id,
-                    )?;
+                // The unit as this device reads it, private overlay included:
+                // a subject that may not be exported (a former member's copy,
+                // a Local-only workspace) keeps its deletion and purge
+                // evidence in the overlay, and the durable row alone would
+                // let an old bundle walk past both.
+                if let Some(unit) = self.effective_workspace_unit(origin)? {
                     if unit.is_deleted() || !unit.purged().is_empty() {
                         return Err(Error::new(
                             Code::WorkspaceExists,
@@ -5488,7 +5671,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             // manifest, and repairing it here means a crash between a
             // creation's commit and its `record_location` cannot leave that
             // document's room unreachable.
-            self.reconcile_document_locations(workspace)?;
+            //
+            // Not for a former member's copy in the Trash (Remove copy): the
+            // Trash removed its routes on purpose, and re-recording them here
+            // would make its documents locatable while they are in the
+            // Trash. The restore puts them back in its own transaction.
+            if row.as_ref().is_none_or(|row| row.deleted_at.is_none()) {
+                self.reconcile_document_locations(workspace)?;
+            }
             return Ok(());
         }
         self.reconcile_workspace_projection(workspace, manifest_workspace)?;

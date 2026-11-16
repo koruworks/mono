@@ -108,6 +108,25 @@ pub(super) fn read(
     .transpose()
 }
 
+/// Every document with at least one Held branch, each once. A read of the
+/// status column only; the branch's bytes live elsewhere and are not touched.
+pub(super) fn held_documents(connection: &Connection) -> Result<Vec<DocumentId>> {
+    let mut statement = connection
+        .prepare(
+            "SELECT DISTINCT document_id FROM local_pending_branches
+             WHERE status = 'held' ORDER BY document_id",
+        )
+        .map_err(sql_failed)?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, Vec<u8>>(0))
+        .map_err(sql_failed)?;
+    rows.map(|row| {
+        let id = bytes(row.map_err(sql_failed)?)?;
+        Ok(DocumentId::from_uuid(uuid::Uuid::from_bytes(id)))
+    })
+    .collect()
+}
+
 impl SqliteWorkspace {
     pub(super) fn register_pending(
         &mut self,

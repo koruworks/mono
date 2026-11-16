@@ -701,7 +701,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         authority: &dyn Authority,
     ) -> Result<Governance> {
-        self.open_workspace_state(workspace, false)?;
+        self.load_governance_opened(workspace, authority, false)
+    }
+
+    /// [`Self::load_governance`] for a caller that has already opened the
+    /// workspace under its own lifecycle rule. The local admission is one: a
+    /// live-only caller has refused a trashed workspace before it asks, and
+    /// a former member's copy in the Trash (Remove copy's purge) must still
+    /// be admitted to be purged.
+    pub(super) fn load_governance_opened(
+        &mut self,
+        workspace: WorkspaceId,
+        authority: &dyn Authority,
+        include_deleted: bool,
+    ) -> Result<Governance> {
+        self.open_workspace_state(workspace, include_deleted)?;
         let open = &self.open[&workspace];
         let receipt = open
             .shared

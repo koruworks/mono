@@ -738,14 +738,19 @@ pub async fn delete_workspace(
     // refuses.
     caller.require(Scope::DestroyWorkspaces)?;
     let id = WorkspaceId::parse(&id).ok_or_else(invalid_id)?;
-    let mut store = lock(&state)?;
+    let mut guard = lock(&state)?;
+    // A local client's request: a former member's own copy (Remove copy) is
+    // admitted through it, and nothing else changes for a private workspace.
+    let mut store = guard.local_client();
     store.validate_workspace_removal(id, None)?;
+    // The rooms to block, read without admitting anyone: the admitted
+    // document list refuses a shared workspace's former member.
     let mut rooms = vec![crate::rooms::Room::Manifest(id)];
     rooms.extend(
         store
-            .documents(id)?
+            .workspace_rooms(id)?
             .into_iter()
-            .map(|document| crate::rooms::Room::Document(document.id)),
+            .map(crate::rooms::Room::Document),
     );
     let occupied = state.rooms.occupants(&rooms);
     if occupied > 0 && !query.force {
@@ -759,6 +764,7 @@ pub async fn delete_workspace(
     match store.delete_workspace(id, now()) {
         Ok(workspace) => {
             drop(store);
+            drop(guard);
             state.notify_replication();
             state.notify_catalog_change();
             state.publish_catalog_event(koru_events::WorkspaceCatalogDeleted {
@@ -787,12 +793,14 @@ pub async fn restore_workspace(
     let id = WorkspaceId::parse(&id).ok_or_else(invalid_id)?;
     let mut store = lock(&state)?;
     let workspace = store.restore_workspace(id)?;
+    // Read without admitting anyone, so a former member's restored copy
+    // reopens its rooms too; the admitted list would refuse it here.
     let mut rooms = vec![crate::rooms::Room::Manifest(id)];
     rooms.extend(
         store
-            .documents(id)?
+            .workspace_rooms(id)?
             .into_iter()
-            .map(|document| crate::rooms::Room::Document(document.id)),
+            .map(crate::rooms::Room::Document),
     );
     state.rooms.unblock(&rooms);
     drop(store);

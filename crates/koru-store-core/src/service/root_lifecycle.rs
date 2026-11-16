@@ -271,6 +271,25 @@ enum Lifecycle {
     Restored,
 }
 
+/// Whose content a Trash step may later purge, and so which reservation the
+/// step holds. A private workspace takes the private reservation; a former
+/// member's copy takes the former-copy one, pinned to the activation genesis
+/// its admission saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Removable {
+    Private,
+    FormerCopy(crate::collaboration::FactId),
+}
+
+impl Removable {
+    /// Whether the manifest's compatibility hint applies. It exists for
+    /// pre-13 private peers; a former member's copy has no peers, and its
+    /// shared manifest is never written by the Store's own origin.
+    fn hints_manifest(self) -> bool {
+        matches!(self, Self::Private)
+    }
+}
+
 impl<C: Catalog, B: Backend> Store<C, B> {
     // ----------------------------------------------------------- readers
 
@@ -533,6 +552,42 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
     }
 
+    /// **The documents whose rooms a workspace's Trash or restore must block
+    /// or reopen**: the repository's document ids, read without admitting
+    /// anybody, so a shared workspace (a former member's copy) answers the
+    /// same as a private one. Ids only — no content, no standing — which is
+    /// all a room list needs. The routes used to ask the admitted document
+    /// list, which a shared workspace refuses to any caller that is not a
+    /// local client.
+    ///
+    /// A row the catalog routes to **another** workspace is left out: the
+    /// repository keeps the bytes of a document moved away, and blocking its
+    /// room here would disconnect the people editing it where it now lives.
+    pub fn workspace_rooms(&mut self, workspace: WorkspaceId) -> Result<Vec<DocumentId>> {
+        self.workspace_including_deleted(workspace)?;
+        let mut rooms = Vec::new();
+        for document in self.workspace_documents(workspace)? {
+            if self
+                .catalog
+                .locate(document)?
+                .is_none_or(|owner| owner == workspace)
+            {
+                rooms.push(document);
+            }
+        }
+        Ok(rooms)
+    }
+
+    /// Whether `workspace`'s storage carries a shared activation, read from
+    /// its metadata alone. `false` for private storage and for storage that
+    /// cannot be classified; it grants nothing.
+    pub fn is_shared_storage(&self, workspace: WorkspaceId) -> bool {
+        matches!(
+            self.backend.inspect_workspace_authority(workspace),
+            Ok(true)
+        )
+    }
+
     pub(super) fn workspace_documents(
         &mut self,
         workspace: WorkspaceId,
@@ -553,19 +608,26 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// the manifest hint, then the open state is evicted so no writer keeps
     /// a durably deleted Workspace usable. Idempotent on an already-deleted
     /// Workspace.
+    ///
+    /// A former member's copy (Remove copy) takes this same path: the
+    /// deletion fact and its 30-day retention are the ones every workspace
+    /// gets, the shared manifest is not written, and the purge that follows
+    /// is [`Self::purge_deleted`]'s.
     pub fn delete_workspace(&mut self, id: WorkspaceId, at: Timestamp) -> Result<Workspace> {
         let row = self.workspace_including_deleted(id)?;
-        self.require_private_workspace_deletion(id)?;
+        let removable = self.require_removable_workspace(id)?;
         self.refuse_profile_removal(row.owner)?;
         if self.effective_deleted_at(id, row.deleted_at)?.is_some() {
             return Ok(row);
         }
         let mut projected = row.clone();
         projected.deleted_at = Some(at);
-        self.commit_workspace_lifecycle(&projected, Lifecycle::Deleted, |unit| {
+        self.commit_workspace_deletion_as(&projected, removable, |unit| {
             Ok(unit.record_deletion(DeletionId::new(), &DeletionRecord::new(at.millis(), None))?)
         })?;
-        self.hint_manifest_deletion(id, Some(at), at);
+        if removable.hints_manifest() {
+            self.hint_manifest_deletion(id, Some(at), at);
+        }
         self.open.remove(&id);
         tracing::info!(workspace = %id, "root lifecycle: workspace trashed");
         Ok(projected)
@@ -576,9 +638,18 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// in the Trash here — and the one-way projection (`deleted_at` cleared,
     /// routing re-inserted). A deletion this device has not yet received
     /// stays active when it arrives (§6.2 "Restore versus unseen deletion").
+    ///
+    /// A former member's copy restores the same way, untouched: its Held
+    /// branches and content are exactly what went into the Trash. Nothing
+    /// admits anybody here, because a restore destroys nothing; the route
+    /// takes the destructive scope, as for every workspace. The shared
+    /// manifest is not written.
     pub fn restore_workspace(&mut self, id: WorkspaceId) -> Result<Workspace> {
         let row = self.workspace_including_deleted(id)?;
         self.refuse_profile_removal(row.owner)?;
+        if matches!(self.backend.inspect_workspace_authority(id), Ok(true)) {
+            return self.restore_former_copy(id, row);
+        }
         let at = Timestamp::now();
         match self.effective_workspace_unit(id)? {
             None => {
@@ -628,6 +699,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 self.commit_workspace_lifecycle_with_documents(
                     &projected,
                     Lifecycle::Restored,
+                    None,
                     &documents,
                     |unit| Ok(unit.record_restore(RestoreId::new(), &record)?),
                 )?;
@@ -638,38 +710,109 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
     }
 
-    fn commit_workspace_lifecycle(
-        &mut self,
-        projected: &Workspace,
-        lifecycle: Lifecycle,
-        mutate: impl Fn(&WorkspaceCatalogUnit) -> Result<()>,
-    ) -> Result<()> {
-        self.commit_workspace_lifecycle_with_documents(projected, lifecycle, &[], mutate)
+    /// A former member's copy out of the Trash. The same restore fact and
+    /// projection as any workspace, with the copy's own routes: every
+    /// document its manifest names, and the manifest, as
+    /// `reconcile_document_locations` routes a shared workspace — never the
+    /// governance document. Opened without the private-only check, because
+    /// nothing here reads or writes the copy's content.
+    fn restore_former_copy(&mut self, id: WorkspaceId, row: Workspace) -> Result<Workspace> {
+        let Some(unit) = self.effective_workspace_unit(id)? else {
+            // Every shared workspace was sealed at creation and has a unit;
+            // without one there is no lifecycle to restore, and nothing is
+            // guessed from the projection.
+            return Err(Error::new(
+                Code::CorruptState,
+                "a shared workspace has no root unit; nothing was restored",
+            ));
+        };
+        let active: Vec<DeletionId> = unit.active_deletions().into_iter().collect();
+        self.open_workspace_state(id, true)?;
+        let documents: Vec<DocumentId> = {
+            let open = &self.open[&id];
+            let mut members: BTreeSet<DocumentId> =
+                open.manifest.entries().into_iter().map(|e| e.id).collect();
+            members.insert(open.manifest_id);
+            open.repo
+                .documents()?
+                .into_iter()
+                .map(|state| state.id)
+                .filter(|document| members.contains(document))
+                .collect()
+        };
+        let mut projected = row.clone();
+        projected.deleted_at = None;
+        if active.is_empty() {
+            if row.deleted_at.is_some() {
+                // The projection lags the root: repair it one-way, as for a
+                // private workspace.
+                self.catalog.set_workspace_deleted(id, None, &documents)?;
+                return Ok(projected);
+            }
+            return Ok(row);
+        }
+        self.require_profile(row.owner)?;
+        let record = RestoreRecord {
+            at_ms: Timestamp::now().millis(),
+            observed_deletions: active,
+            batch_id: None,
+        };
+        self.commit_workspace_lifecycle_with_documents(
+            &projected,
+            Lifecycle::Restored,
+            None,
+            &documents,
+            |unit| Ok(unit.record_restore(RestoreId::new(), &record)?),
+        )?;
+        tracing::info!(workspace = %id, "root lifecycle: former member's copy restored");
+        Ok(projected)
     }
 
     /// A deletion fact with its projection, for the replacing delete route,
     /// which has already validated and projected the row.
-    pub(super) fn commit_workspace_deletion(
+    pub(super) fn commit_workspace_deletion_as(
         &mut self,
         projected: &Workspace,
+        removable: Removable,
         mutate: impl Fn(&WorkspaceCatalogUnit) -> Result<()>,
     ) -> Result<()> {
-        self.commit_workspace_lifecycle(projected, Lifecycle::Deleted, mutate)
+        self.commit_workspace_lifecycle_with_documents(
+            projected,
+            Lifecycle::Deleted,
+            Some(removable),
+            &[],
+            mutate,
+        )
+    }
+
+    /// The writer reservation a Trash or purge step holds: the private one,
+    /// or the former-copy one pinned to the genesis admission saw.
+    pub(super) fn reserve_removal(
+        &self,
+        workspace: WorkspaceId,
+        removable: Removable,
+    ) -> Result<WorkspaceDeletionReservation> {
+        match removable {
+            Removable::Private => self.backend.reserve_private_workspace(workspace),
+            Removable::FormerCopy(genesis) => self.backend.reserve_former_copy(workspace, genesis),
+        }
     }
 
     fn commit_workspace_lifecycle_with_documents(
         &mut self,
         projected: &Workspace,
         lifecycle: Lifecycle,
+        removable: Option<Removable>,
         documents: &[DocumentId],
         mutate: impl Fn(&WorkspaceCatalogUnit) -> Result<()>,
     ) -> Result<()> {
         // Lock order everywhere: workspace reservation, then catalog. The
         // activation transaction rechecks lifecycle after taking this lock.
-        let _reservation = if matches!(lifecycle, Lifecycle::Deleted) {
-            Some(self.backend.reserve_private_workspace(projected.id)?)
-        } else {
-            None
+        let _reservation = match lifecycle {
+            Lifecycle::Deleted => {
+                Some(self.reserve_removal(projected.id, removable.unwrap_or(Removable::Private))?)
+            }
+            Lifecycle::Restored => None,
         };
         let scope = self.catalog.local_user_scope()?;
         let write = self.plan_workspace_write(projected, mutate)?;
@@ -764,6 +907,47 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 .try_into()
                 .expect("a BLAKE3 digest has 32 bytes"),
         ))
+    }
+
+    /// **What one workspace's own Trash step may remove** (Remove copy,
+    /// proposal §3): a private workspace, as before; a shared one only when
+    /// it is a former member's copy — the request came through a local
+    /// client, and the placement Profile's acting member was admitted once,
+    /// has since left or been removed, and acts from the device the
+    /// membership was pinned to. A current member must Leave first; another
+    /// Profile, another device, a never-member and a caller that is not a
+    /// local client are refused, and so is storage that cannot be classified.
+    ///
+    /// Profile deletion, Profile removal attempts and their cleanup keep
+    /// [`Self::require_private_workspace_deletion`]: a whole-Profile action
+    /// never removes a shared workspace.
+    pub(super) fn require_removable_workspace(
+        &mut self,
+        workspace: WorkspaceId,
+    ) -> Result<Removable> {
+        match self.backend.inspect_workspace_retention(workspace) {
+            WorkspaceRetentionInspection::Private => Ok(Removable::Private),
+            WorkspaceRetentionInspection::Shared => {
+                if !self.local_caller {
+                    return Err(Error::new(
+                        Code::ReadOnly,
+                        "shared workspace retained; only its former member's own device can remove this copy",
+                    ));
+                }
+                match self.former_copy_genesis(workspace)? {
+                    Some(genesis) => Ok(Removable::FormerCopy(genesis)),
+                    None => Err(Error::new(
+                        Code::ReadOnly,
+                        "workspace authority changed; bytes retained",
+                    )),
+                }
+            }
+            WorkspaceRetentionInspection::Missing
+            | WorkspaceRetentionInspection::Unavailable(_) => Err(Error::new(
+                Code::ReadOnly,
+                "workspace authority unavailable; bytes retained and cleanup incomplete",
+            )),
+        }
     }
 
     pub(super) fn require_private_workspace_deletion(&self, workspace: WorkspaceId) -> Result<()> {
@@ -1133,6 +1317,25 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     ///
     /// The Store's start-up calls this with the current time.
     pub fn purge_deleted(&mut self, before: Timestamp) -> Result<PurgeOutcome> {
+        self.purge_deleted_matching(before, false)
+    }
+
+    /// [`Self::purge_deleted`] for former members' copies alone (Remove
+    /// copy), and nothing else: no private workspace and no Profile batch is
+    /// considered. The start-up purge runs before the host installs who acts
+    /// for this device, so a former copy can only be held there; the daemon
+    /// calls this once that member can be admitted, and the copy is then
+    /// purged under exactly the checks the start-up pass would have made.
+    /// Private workspaces keep being purged only at start-up, as before.
+    pub fn purge_deleted_former_copies(&mut self, before: Timestamp) -> Result<PurgeOutcome> {
+        self.purge_deleted_matching(before, true)
+    }
+
+    fn purge_deleted_matching(
+        &mut self,
+        before: Timestamp,
+        former_copies_only: bool,
+    ) -> Result<PurgeOutcome> {
         let scope = self.catalog.local_user_scope()?;
         let rows: BTreeMap<WorkspaceId, Workspace> = self
             .catalog
@@ -1169,6 +1372,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             if expired.is_empty() && !already_purged {
                 continue;
             }
+            if former_copies_only
+                && !matches!(
+                    self.backend.inspect_workspace_retention(workspace),
+                    WorkspaceRetentionInspection::Shared
+                )
+            {
+                continue;
+            }
             match self.purge_one(
                 scope,
                 row,
@@ -1186,7 +1397,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 }
             }
         }
-        outcome.profiles_purged = self.purge_expired_profiles(scope, before)?;
+        if !former_copies_only {
+            outcome.profiles_purged = self.purge_expired_profiles(scope, before)?;
+        }
         Ok(outcome)
     }
 
@@ -1202,8 +1415,20 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         at: Timestamp,
     ) -> Result<Option<PurgeHold>> {
         let workspace = row.id;
+        let mut removable = Removable::Private;
         let missing = match self.backend.inspect_workspace_retention(workspace) {
-            WorkspaceRetentionInspection::Shared => return Ok(Some(PurgeHold::SharedAuthority)),
+            WorkspaceRetentionInspection::Shared => {
+                match self.former_copy_purge_basis(scope, workspace, expired, already_purged) {
+                    Some(genesis) => removable = Removable::FormerCopy(genesis),
+                    None => {
+                        // The check opened the trashed copy; nothing keeps a
+                        // workspace in the Trash open.
+                        self.open.remove(&workspace);
+                        return Ok(Some(PurgeHold::SharedAuthority));
+                    }
+                }
+                false
+            }
             WorkspaceRetentionInspection::Unavailable(_) => {
                 return Ok(Some(PurgeHold::UnknownAuthority));
             }
@@ -1236,8 +1461,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let reservation = if missing {
             None
         } else {
-            Some(self.backend.reserve_private_workspace(workspace)?)
+            Some(self.reserve_removal(workspace, removable)?)
         };
+        if let Removable::FormerCopy(_) = removable {
+            // Under the copy's writer: nothing may be bringing the same id
+            // in or reading it live while its files go.
+            self.refuse_former_copy_purge_in_use(workspace)?;
+        }
         let current = self
             .effective_workspace_unit(workspace)?
             .ok_or_else(|| Error::bare(Code::IdempotencyConflict))?;
@@ -1333,6 +1563,85 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.catalog.purge_workspace(workspace)?;
         tracing::info!(workspace = %workspace, "root lifecycle: workspace purged");
         Ok(None)
+    }
+
+    /// **Whether a shared workspace's expired Trash entry is a Remove copy
+    /// this purge may finish**, and the genesis to reserve it under. No
+    /// deletion record says "Remove copy" (adding one would change the root
+    /// unit's stored format), so the purge asks again what the Trash step
+    /// asked: the workspace is a former member's copy on this device, by the
+    /// same admission. On top of that, every expired deletion must be a
+    /// single workspace's own (a Profile batch never targets shared storage),
+    /// and purge evidence already on the unit counts only with this device's
+    /// own retry receipt, so evidence that arrived from elsewhere never
+    /// starts a removal here. Anything less, including an admission that
+    /// cannot be made yet (no local member installed, the device's binding
+    /// not published), holds the copy for a later pass: holding is the
+    /// state that loses nothing.
+    fn former_copy_purge_basis(
+        &mut self,
+        scope: UserScopeId,
+        workspace: WorkspaceId,
+        expired: &[DeletionId],
+        already_purged: bool,
+    ) -> Option<crate::collaboration::FactId> {
+        let unit = self.effective_workspace_unit(workspace).ok().flatten()?;
+        let deletions = unit.deletions();
+        if expired.is_empty() && !already_purged
+            || expired.iter().any(|id| {
+                deletions
+                    .get(id)
+                    .is_none_or(|record| record.batch_id.is_some())
+            })
+        {
+            return None;
+        }
+        if already_purged {
+            let receipt = self.catalog.state(&private_purge_key(workspace)).ok()??;
+            let receipt: PrivatePurgeReceipt = serde_json::from_str(&receipt).ok()?;
+            if receipt.format != 1 || receipt.scope != scope || receipt.workspace != workspace {
+                return None;
+            }
+        }
+        match self.former_copy_genesis(workspace) {
+            Ok(Some(genesis)) => Some(genesis),
+            Ok(None) => None,
+            Err(error) => {
+                tracing::info!(workspace = %workspace, code = %error.code(),
+                    "a former member's copy in the Trash is held: its standing cannot be confirmed now");
+                None
+            }
+        }
+    }
+
+    /// Refuse, under the copy's writer reservation, while anything is
+    /// bringing the same workspace id in or reading it live: an active Join
+    /// or adoption job for the id, or any live read permit on one of its
+    /// documents (an open room, or the collaborator identity a live session
+    /// holds through its manifest permit). The purge stays pending and the
+    /// next pass tries again.
+    fn refuse_former_copy_purge_in_use(&mut self, workspace: WorkspaceId) -> Result<()> {
+        if self
+            .catalog
+            .state(&crate::adoption::active_key(workspace))?
+            .is_some()
+        {
+            return Err(Error::new(
+                Code::IdempotencyConflict,
+                "a Join for this workspace is in progress; its old copy is not purged now",
+            ));
+        }
+        if self
+            .local_read_permits
+            .iter()
+            .any(|((id, _), permit)| *id == workspace && permit.strong_count() != 0)
+        {
+            return Err(Error::new(
+                Code::WorkspaceInUse,
+                "the copy is being read; it is not purged now",
+            ));
+        }
+        Ok(())
     }
 
     /// Purge evidence on every Profile unit whose batch deletion has passed

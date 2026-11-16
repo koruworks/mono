@@ -328,6 +328,55 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }))
     }
 
+    /// **Whether `workspace` is a former member's own copy on this device**,
+    /// and if so the activation genesis it was admitted under: the same
+    /// [`Access::OwnCopy`] admission the copy's reads take (this placement
+    /// Profile's acting member, admitted once, membership since ended, on the
+    /// device it was pinned to), answered for the Store's own lifecycle — the
+    /// Trash step of Remove copy and the purge that follows it.
+    ///
+    /// `Ok(None)` for a private workspace. For a shared one, a current member
+    /// is refused (they must leave first), and so is everyone the copy's
+    /// reads refuse: a never-member, another device, no local member
+    /// installed. The local-client flag is raised only for this one
+    /// admission and restored before returning, so nothing else this call
+    /// makes admits anybody.
+    pub(super) fn former_copy_genesis(
+        &mut self,
+        workspace: WorkspaceId,
+    ) -> Result<Option<crate::collaboration::FactId>> {
+        self.open_workspace_state(workspace, true)?;
+        if self.open[&workspace].shared.is_none() {
+            if self.open[&workspace].repo.shared_activation()?.is_some() {
+                // Activated behind this cached repository: decide on a reopen.
+                return Err(Error::bare(Code::ReadOnly));
+            }
+            return Ok(None);
+        }
+        let previous = std::mem::replace(&mut self.local_caller, true);
+        let admitted = self.admit_local(workspace, Access::OwnCopy);
+        self.local_caller = previous;
+        let admitted = admitted?;
+        if !admitted.is_former_member() {
+            return Err(Error::new(
+                Code::ReadOnly,
+                "you are still a member of this shared workspace; leave it before removing its copy",
+            ));
+        }
+        Ok(Some(admitted.genesis))
+    }
+
+    /// **The documents of `workspace` holding work that was never sent**:
+    /// each document with at least one Held branch, once. This is the count a
+    /// Remove copy confirmation states (Q53). Admitted as the copy's reads
+    /// are ([`Access::OwnCopy`]: a member, or a former member on the pinned
+    /// device, through a local client); a private workspace answers its own
+    /// rows, which no publication ever writes. Status rows only, never bytes.
+    pub fn held_branch_documents(&mut self, workspace: WorkspaceId) -> Result<Vec<DocumentId>> {
+        self.ensure_member_open(workspace, Access::OwnCopy)?;
+        self.open[&workspace].repo.held_local_pending_documents()
+    }
+
     /// The feature refusal for `workspace`, if `error` is the old shared
     /// refusal. Every other error, and every private workspace, is unchanged.
     pub(super) fn refused_if_shared(
@@ -436,8 +485,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .as_ref()
             .is_some_and(|cut| cut.epoch == epoch && cut.row_version == row_version);
         if !fresh {
+            // Every caller has already opened this workspace under its own
+            // lifecycle rule (`self.open[&workspace]` above would not exist
+            // otherwise), so the read does not impose a second, live-only one.
             let projection = self
-                .load_governance(workspace, local.authority.as_ref())?
+                .load_governance_opened(workspace, local.authority.as_ref(), true)?
                 .project(local.authority.as_ref())?;
             let version = if row_version.is_empty() {
                 loro::VersionVector::default()

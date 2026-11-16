@@ -989,15 +989,47 @@ pub async fn retain(state: Arc<AppState>, local: Arc<LocalAuthority>) {
             .collect();
         if !pending.is_empty() {
             let store = Arc::clone(&state);
-            let kept = tokio::task::spawn_blocking(move || retain_now(&store, &pending))
-                .await
-                .unwrap_or_default();
+            let kept = tokio::task::spawn_blocking(move || {
+                let kept = retain_now(&store, &pending);
+                // A new binding list is when this device's member can first
+                // be admitted after start-up, so a former member's copy whose
+                // Trash retention ended is purged now rather than held until
+                // a later start finds the member already published.
+                purge_former_copies_now(&store);
+                kept
+            })
+            .await
+            .unwrap_or_default();
             retained.extend(kept);
         }
         local.retained.send_replace(change);
         if changes.changed().await.is_err() {
             return;
         }
+    }
+}
+
+/// One pass of `Store::purge_deleted_former_copies` under the Store mutex,
+/// logged and never fatal: a held or pending copy is retried on the next
+/// binding change or start, and nothing else is purged here.
+fn purge_former_copies_now(state: &AppState) {
+    let Ok(mut store) = state.store.lock() else {
+        return;
+    };
+    match store.purge_deleted_former_copies(koru_store_core::model::Timestamp::now()) {
+        Ok(outcome) if !outcome.purged.is_empty() || !outcome.pending.is_empty() => {
+            tracing::info!(
+                purged = outcome.purged.len(),
+                held = outcome.held.len(),
+                pending = outcome.pending.len(),
+                "local authority: former members' copies past their Trash retention"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => tracing::info!(
+            code = error.code().as_str(),
+            "local authority: the former-copy purge pass did not run; retried on the next change"
+        ),
     }
 }
 
