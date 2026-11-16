@@ -49,6 +49,26 @@ pub async fn delivery(
     Ok(Json(service.delivery(workspace).await?))
 }
 
+/// Take this device offline in one shared workspace, or bring it back,
+/// without stopping the app or the Store (the hand test's switch: two copies
+/// on one machine cannot unplug a cable). On `manage_workspaces`, as pausing
+/// a workspace's file transfers is; answers the delivery as it then stands.
+pub async fn set_working_offline(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(workspace): Path<WorkspaceId>,
+    Json(body): Json<koru_store_wire::SetWorkingOffline>,
+) -> ApiResult<Json<koru_store_wire::WorkspaceDelivery>> {
+    caller.require(Scope::ManageWorkspaces)?;
+    caller.require(Scope::ReadDocuments)?;
+    let service = state
+        .invitation_service()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    Ok(Json(
+        service.set_working_offline(workspace, body.offline).await?,
+    ))
+}
+
 pub async fn share(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,

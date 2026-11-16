@@ -70,7 +70,14 @@ pub(super) struct Host {
     joins: join::Queue,
     live: Arc<live::session::Shared>,
     live_work: live::session::Queue,
+    /// The shared workspaces this device was told to work offline in
+    /// ([`InvitationService::set_working_offline`]): the runtime keeps no
+    /// session with their other members while they are here. In memory
+    /// only, so a Store restart empties it.
+    offline: Offline,
 }
+/// The workspaces held offline on this device, shared with the runtime.
+pub(in crate::daemon) type Offline = Arc<std::sync::Mutex<std::collections::BTreeSet<WorkspaceId>>>;
 impl Drop for Host {
     fn drop(&mut self) {
         self.listening
@@ -128,6 +135,7 @@ fn install_host(
         joins: join::Queue::new(),
         live: Arc::default(),
         live_work: live::session::Queue::new(),
+        offline: Offline::default(),
     });
     assert!(state.set_invitation_service(host.clone()));
     assert!(state.set_join_service(host.clone()));
@@ -458,7 +466,8 @@ fn prepare(
 /// session now, and which document is recorded as not syncing with which
 /// member. Answered only to the current local member, admitted as any read
 /// of the workspace is; changes nothing. `online` is the caller's: the
-/// registration with the transport.
+/// registration with the transport, and the workspace not held offline here
+/// (`working_offline`, which reads as offline whatever the transport says).
 ///
 /// **What one call holds, asked every 2 s while a Share panel is open.**
 /// The not-syncing records are read first, from the session's table, with
@@ -474,6 +483,7 @@ fn delivery(
     live: &live::session::Shared,
     workspace: WorkspaceId,
     online: bool,
+    working_offline: bool,
 ) -> Result<koru_store_wire::WorkspaceDelivery> {
     use koru_store_wire::{ConnectedMember, DocumentNotSyncing, NotSyncingDirection};
     let on_wire = |role: Role| match role {
@@ -534,16 +544,23 @@ fn delivery(
     not_syncing
         .sort_by(|a, b| (&a.title, a.document, a.member).cmp(&(&b.title, b.document, b.member)));
     Ok(koru_store_wire::WorkspaceDelivery {
-        online,
+        online: online && !working_offline,
         local_role: on_wire(members.role),
         connected,
         not_syncing,
+        working_offline,
     })
 }
 
 impl Host {
     fn state(&self) -> Result<Arc<AppState>> {
         self.state.upgrade().ok_or_else(refused)
+    }
+    /// Whether this device was told to work offline in `workspace`.
+    fn is_offline(&self, workspace: WorkspaceId) -> bool {
+        self.offline
+            .lock()
+            .is_ok_and(|held| held.contains(&workspace))
     }
     /// Ask the session owner for a Live session to `peer`. Internal builds
     /// only; nothing in production asks yet.
@@ -581,6 +598,7 @@ impl InvitationService for Host {
             self.joins.take()?,
             self.live_work.take()?,
             self.live.clone(),
+            self.offline.clone(),
         )))
     }
     fn stop_listener(&self) {
@@ -643,7 +661,49 @@ impl InvitationService for Host {
             // and this build carries changes between members at all.
             let online = self.listening.load(std::sync::atomic::Ordering::Acquire)
                 && join::require_internal_foreign_governance().is_ok();
-            tokio::task::spawn_blocking(move || delivery(&state, &live, workspace, online))
+            let offline = self.is_offline(workspace);
+            tokio::task::spawn_blocking(move || delivery(&state, &live, workspace, online, offline))
+                .await
+                .map_err(|_| Error::bare(Code::Internal))?
+        })
+    }
+    fn set_working_offline(
+        &self,
+        workspace: WorkspaceId,
+        offline: bool,
+    ) -> InvitationFuture<'_, koru_store_wire::WorkspaceDelivery> {
+        Box::pin(async move {
+            // A build that carries nothing between members has no session
+            // to stop: refused, as the sessions themselves are.
+            join::require_internal_foreign_governance()?;
+            let state = self.state()?;
+            let live = self.live.clone();
+            let online = self.listening.load(std::sync::atomic::Ordering::Acquire);
+            // The current local member only: the delivery read checks it,
+            // before anything changes.
+            let check = state.clone();
+            let check_live = live.clone();
+            let was = self.is_offline(workspace);
+            tokio::task::spawn_blocking(move || {
+                delivery(&check, &check_live, workspace, online, was)
+            })
+            .await
+            .map_err(|_| Error::bare(Code::Internal))??;
+            {
+                let mut held = self
+                    .offline
+                    .lock()
+                    .map_err(|_| Error::bare(Code::Internal))?;
+                if offline {
+                    held.insert(workspace);
+                } else {
+                    held.remove(&workspace);
+                }
+            }
+            // The runtime's next scan, now rather than at the next tick:
+            // sessions end (or are dialed again) within a turn.
+            live.wake.notify_one();
+            tokio::task::spawn_blocking(move || delivery(&state, &live, workspace, online, offline))
                 .await
                 .map_err(|_| Error::bare(Code::Internal))?
         })

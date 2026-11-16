@@ -99,6 +99,28 @@ pub struct WorkspaceDelivery {
     /// over the budget, a document that cannot cross); cleared when the
     /// document syncs again, and forgotten when the Store restarts.
     pub not_syncing: Vec<DocumentNotSyncing>,
+    /// This device was told to work offline in this workspace
+    /// ([`SetWorkingOffline`]): it keeps no session with any other member of
+    /// it, and `online` is `false`. Held in the Store's memory only, so a
+    /// Store restart ends it. Absent while off, so an answer to a client that
+    /// predates the field reads exactly as before. While on, such a client
+    /// refuses the whole answer (`deny_unknown_fields`) and its delivery line
+    /// shows nothing: accepted for an internal hand-test switch, whose app
+    /// and Store come from one build.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub working_offline: bool,
+}
+
+/// Take this device offline in one shared workspace, or bring it back,
+/// without stopping anything else: the Store ends its sessions with the
+/// workspace's other members and opens none while it lasts; everything local
+/// goes on as before, and what is changed meanwhile is exchanged when the
+/// device is back. In memory only: nothing is stored, nothing is told to the
+/// other members, and a Store restart brings the workspace back online.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetWorkingOffline {
+    pub offline: bool,
 }
 
 /// A current member this device has a live session with now.

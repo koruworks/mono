@@ -295,9 +295,21 @@ pub(crate) struct Standing {
     /// **A room's notice is unanswered**: the number of the first probe
     /// whose answer may settle it, one started after the notice. Until a
     /// statement from such a probe arrives, the workspace's rooms stay
-    /// deferred (a writer's is let go on a failed answer) and no held room
-    /// rejoins: the notice may have been a removal.
+    /// deferred (a writer's is let go on a failed answer, unless the notice
+    /// is a reconnect) and no held room rejoins: the notice may have been a
+    /// removal.
     notice: Option<u64>,
+    /// The open notice is, or includes, a new socket. Only a statement asked
+    /// after it settles it, and a failed answer lets nothing go: the writer
+    /// stays deferred, its typing kept and owed, and the Store is asked
+    /// again on the retry schedule for as long as it does not answer.
+    reconnect_notice: bool,
+    /// **Pacing, for a writer.** A room's notice (not a reconnect) arrived
+    /// while a question asked after the open notice was already in flight:
+    /// that question's answer still settles the open notice, so notices
+    /// faster than an answer cannot keep a writer's typing unsent, and the
+    /// later notice is asked about afterwards, without holding the writer.
+    followup: bool,
     adopting_manifest: bool,
     /// A view asked whether it may edit and was told no: ask the Store again
     /// at the next spacing, as a refused write would.
@@ -330,6 +342,8 @@ impl Standing {
             next_probe: None,
             last_probe: None,
             notice: None,
+            reconnect_notice: false,
+            followup: false,
             adopting_manifest: false,
             edit_wanted: std::cell::Cell::new(false),
         }
@@ -753,6 +767,15 @@ impl Workspace {
             return OpenAs::Deferred;
         }
         if standing.writable() {
+            // A notice is waiting for its answer: the rooms already open
+            // wait deferred, and one opened now waits with them, or it would
+            // send before the Store has said this member still writes. The
+            // answer, or a failed one, lets them all go together; the
+            // question is made sure of, so the wait always has an end.
+            if standing.notice.is_some() {
+                standing.ask_for_notice();
+                return OpenAs::Deferred;
+            }
             OpenAs::Writable
         } else {
             OpenAs::Held
@@ -971,6 +994,16 @@ impl Workspace {
             if let Some(standing) = self.standings.get_mut(&workspace) {
                 if settles || standing.known == Known::Private {
                     standing.notice = None;
+                    standing.reconnect_notice = false;
+                    // A notice paced behind this answer is asked about now,
+                    // and the writer, just let go, is not held for it.
+                    if std::mem::take(&mut standing.followup)
+                        && standing.known != Known::Private
+                        && standing.writable()
+                    {
+                        standing.notice = Some(standing.started + 1);
+                        standing.ask_for_notice();
+                    }
                 } else if stated && standing.notice.is_some() {
                     // Asked before the notice: it cannot say what the
                     // notice was. Ask again.
@@ -1045,6 +1078,7 @@ impl Workspace {
         let stopped: Vec<_> = sessions
             .filter_map(|session| {
                 let hint = session.take_standing_hint();
+                let reconnect = session.take_reconnect_hint() && hint;
                 let unseen_stop = session.stopped().is_some()
                     && self
                         .standings
@@ -1058,13 +1092,14 @@ impl Workspace {
                         session.workspace(),
                         session.room().to_owned(),
                         hint,
+                        reconnect,
                         unseen_stop,
                     )
                 })
             })
             .collect();
         let mut defer = HashSet::new();
-        for (workspace, room, hint, unseen_stop) in stopped {
+        for (workspace, room, hint, reconnect, unseen_stop) in stopped {
             if let Some(standing) = self.standings.get_mut(&workspace) {
                 // Only a stop is asked about once. A hint is not a stop: were
                 // it recorded, this room's later refusal would never be asked
@@ -1074,10 +1109,24 @@ impl Workspace {
                 }
                 standing.retries = 0;
                 if hint {
-                    // Settled only by a probe started after this point; one
-                    // in flight was asked before, and its answer asks again.
-                    standing.notice = Some(standing.started + 1);
-                    standing.ask_for_notice();
+                    // A writer's room notice arriving while a question asked
+                    // after the open notice is in flight is paced behind
+                    // it: that answer settles the open notice, and this one
+                    // is asked about afterwards. Anything else, a reconnect
+                    // always, is settled only by a probe started after this
+                    // point; one in flight was asked before, and its answer
+                    // asks again.
+                    let covered = standing.probe.is_some()
+                        && standing
+                            .notice
+                            .is_some_and(|first| standing.probe_number >= first);
+                    if covered && !reconnect && standing.writable() {
+                        standing.followup = true;
+                    } else {
+                        standing.notice = Some(standing.started + 1);
+                        standing.reconnect_notice |= reconnect;
+                        standing.ask_for_notice();
+                    }
                     defer.insert(workspace);
                 }
                 if unseen_stop && standing.probe.is_none() {
@@ -1280,7 +1329,8 @@ impl Workspace {
                 // wait deferred and unjoined for an answer, and no later
                 // notice can reach a room that is not joined.
                 let keeps_asking = matches!(leaving, Some(SharedState::Unconfirmed { .. }))
-                    || (standing.notice.is_some() && !standing.writable());
+                    || (standing.notice.is_some()
+                        && (!standing.writable() || standing.reconnect_notice));
                 standing.next_probe = if standing.retries <= PROBE_RETRIES {
                     Some(Instant::now() + Duration::from_secs(1 << (standing.retries - 1)))
                 } else {
@@ -1290,14 +1340,15 @@ impl Workspace {
             }
         };
         let Some(next) = next else {
-            // No answer about the member. A writer keeps writing; a held
-            // room stays deferred, its notice open, until a statement from
-            // the bounded retries above (or a later notice's probe).
+            // No answer about the member. A writer keeps writing after a
+            // room's notice; after a reconnect it stays deferred, as a held
+            // room does, its notice open, until a statement from the retries
+            // above: the membership may have ended while the socket was down.
             if noticed
                 && self
                     .standings
                     .get(&workspace)
-                    .is_some_and(Standing::writable)
+                    .is_some_and(|standing| standing.writable() && !standing.reconnect_notice)
             {
                 self.undefer(workspace);
             }

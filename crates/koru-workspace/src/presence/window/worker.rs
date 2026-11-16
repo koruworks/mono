@@ -380,6 +380,35 @@ fn terminal_refusal(code: loro_protocol::protocol::JoinErrorCode, app: Option<&s
         && app == Some(Code::InvalidRequest.as_str())
 }
 
+/// When the worker opens its connection again after a failure: 1 s, doubling
+/// to 16 s while failures follow each other, and back to 1 s once a room is
+/// joined. Without the reset, a few membership changes (each one ends the
+/// connection) left a healthy window waiting 16 s for presence to return.
+struct Reconnect {
+    wait: Duration,
+}
+
+impl Reconnect {
+    const FIRST: Duration = Duration::from_secs(1);
+    const MOST: Duration = Duration::from_secs(16);
+
+    fn new() -> Self {
+        Self { wait: Self::FIRST }
+    }
+
+    /// A failure at `now`: when to try again, and the wait grows.
+    fn failed(&mut self, now: Instant) -> Instant {
+        let at = now + self.wait;
+        self.wait = (self.wait * 2).min(Self::MOST);
+        at
+    }
+
+    /// The Store admitted a room on this connection: it works again.
+    fn joined(&mut self) {
+        self.wait = Self::FIRST;
+    }
+}
+
 fn run(
     shared: &Shared,
     window: PresenceId,
@@ -391,7 +420,7 @@ fn run(
     let mut rooms: HashMap<PresenceScope, Room> = HashMap::new();
     let mut refusals = Refusals::default();
     let mut retry = Instant::now();
-    let mut backoff = Duration::from_secs(1);
+    let mut reconnect = Reconnect::new();
     while !shared.stop.load(Ordering::Acquire) && !closed.load(Ordering::Acquire) {
         let Some((desired, pending, reentered)) = shared.take() else {
             break;
@@ -430,7 +459,7 @@ fn run(
             match opened {
                 Ok(mut fresh) => {
                     if fresh.set_read_timeout(Some(READ)).is_err() {
-                        retry = now + backoff;
+                        retry = now + reconnect.wait;
                         continue;
                     }
                     *shared
@@ -440,8 +469,7 @@ fn run(
                     connection = Some(fresh);
                 }
                 _ => {
-                    retry = now + backoff;
-                    backoff = (backoff * 2).min(Duration::from_secs(16));
+                    retry = reconnect.failed(now);
                     continue;
                 }
             }
@@ -461,6 +489,7 @@ fn run(
             pending,
             &closed,
             &privacy,
+            &mut reconnect,
             now,
         );
         if step.is_err() {
@@ -471,8 +500,7 @@ fn run(
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = None;
             shared.reset();
-            retry = Instant::now() + backoff;
-            backoff = (backoff * 2).min(Duration::from_secs(16));
+            retry = reconnect.failed(Instant::now());
         }
     }
     drop(connection);
@@ -487,6 +515,7 @@ fn step(
     pending: HashMap<PresenceScope, PendingRoom>,
     closed: &Arc<AtomicBool>,
     privacy: &Arc<AtomicU64>,
+    reconnect: &mut Reconnect,
     now: Instant,
 ) -> Result<(), ()> {
     if shared.stop.load(Ordering::Acquire) || closed.load(Ordering::Acquire) {
@@ -609,6 +638,7 @@ fn step(
                 return Ok(());
             };
             refusals.accepted(&scope);
+            reconnect.joined();
             let ready = Ready {
                 source,
                 metadata: Arc::new(allocation.metadata),

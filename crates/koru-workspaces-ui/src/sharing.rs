@@ -60,6 +60,9 @@ pub enum DeliveryState {
     WaitingForWriter,
     /// This device reaches no other member at all now.
     Offline,
+    /// This device was told to work offline in this workspace: it keeps no
+    /// session with the other members until it is told to come back.
+    WorkingOffline,
 }
 
 impl ShareDraft {
@@ -83,7 +86,9 @@ impl ShareDraft {
         }
         use koru_api_client::MemberRole as Role;
         let writes = |role: Role| matches!(role, Role::Owner | Role::Admin | Role::Editor);
-        let state = if !delivery.online {
+        let state = if delivery.working_offline {
+            DeliveryState::WorkingOffline
+        } else if !delivery.online {
             DeliveryState::Offline
         } else if writes(role) {
             // Every current member reads, so anyone connected takes them.
@@ -164,11 +169,13 @@ pub(crate) enum Command {
 }
 
 /// Ask the Store how this device's work in `workspace` is reaching the
-/// other members.
+/// other members; with `offline`, first take this device offline there or
+/// bring it back.
 #[derive(Debug)]
 pub(crate) struct DeliveryCommand {
     ticket: u64,
     workspace: WorkspaceId,
+    offline: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -416,6 +423,29 @@ impl Sharing {
         Some(DeliveryCommand {
             ticket: self.next_ticket,
             workspace: draft.workspace,
+            offline: None,
+        })
+    }
+
+    /// Take this device offline in the open panel's workspace, or bring it
+    /// back, and read the delivery it answers. Only for a member of a shared
+    /// workspace, like the delivery question; a question in flight is
+    /// superseded, its answer dropped as older.
+    pub(crate) fn set_working_offline(&mut self, offline: bool) -> Option<DeliveryCommand> {
+        let draft = self.drafts.get_mut(&self.active?)?;
+        let member = draft
+            .status
+            .as_ref()
+            .is_some_and(|status| status.shared && status.local_role.is_some());
+        if !member {
+            return None;
+        }
+        self.next_ticket += 1;
+        draft.delivery_ticket = Some(self.next_ticket);
+        Some(DeliveryCommand {
+            ticket: self.next_ticket,
+            workspace: draft.workspace,
+            offline: Some(offline),
         })
     }
 
@@ -561,7 +591,12 @@ pub(crate) fn run_delivery(
     DeliveryReply {
         ticket: command.ticket,
         workspace: command.workspace,
-        result: client.store().sharing_delivery(command.workspace),
+        result: match command.offline {
+            Some(offline) => client
+                .store()
+                .set_working_offline(command.workspace, offline),
+            None => client.store().sharing_delivery(command.workspace),
+        },
     }
 }
 
