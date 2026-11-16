@@ -390,7 +390,8 @@ pub const REGISTRY: &[SettingSpec] = &[
               mouse pointer in the document they have open (collaboration W16). \
               On by default. Off withdraws the pointer at once and keeps the \
               caret, the selection and where the person looks, which following \
-              needs. Written as `share_pointer=0` only while off.",
+              needs. Written on every write, as `share_pointer=1` or `share_pointer=0`; \
+              absent (a file from before it) reads as on.",
     },
     // ------------------------------ Global, device-local: desktop-v1.json
     SettingSpec {
