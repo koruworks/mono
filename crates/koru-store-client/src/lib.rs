@@ -85,8 +85,8 @@ pub use koru_store_wire::{
     WorkspaceCreationContext,
 };
 pub use koru_store_wire::{
-    ChangeMember, DocumentNotSyncing, MemberAction, MemberChangeOutcome, MemberChanged,
-    MemberRefusal, MemberRole, MembershipEnded, NotSyncingDirection, ShareWorkspace,
+    ChangeMember, ConnectedMember, DocumentNotSyncing, MemberAction, MemberChangeOutcome,
+    MemberChanged, MemberRefusal, MemberRole, MembershipEnded, NotSyncingDirection, ShareWorkspace,
     SharedStanding, SharingEligibility, WorkspaceDelivery, WorkspaceMember, WorkspaceSharing,
 };
 pub use koru_store_wire::{

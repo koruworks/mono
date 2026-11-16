@@ -466,20 +466,30 @@ fn delivery(
     workspace: WorkspaceId,
     online: bool,
 ) -> Result<koru_store_wire::WorkspaceDelivery> {
-    use koru_store_wire::{DocumentNotSyncing, NotSyncingDirection};
+    use koru_store_wire::{ConnectedMember, DocumentNotSyncing, NotSyncingDirection};
+    let on_wire = |role: Role| match role {
+        Role::Owner => MemberRole::Owner,
+        Role::Admin => MemberRole::Admin,
+        Role::Editor => MemberRole::Editor,
+        Role::Viewer => MemberRole::Viewer,
+    };
     let context = context(state, local, workspace, None, false)?;
     let own = context.actor.profile;
-    let members: Vec<ProfileId> = context
+    let local_role = on_wire(context.projection.active_role(own).ok_or_else(refused)?);
+    let members: Vec<(ProfileId, Role)> = context
         .projection
         .members
         .keys()
-        .copied()
-        .filter(|profile| *profile != own && context.projection.active_role(*profile).is_some())
+        .filter(|profile| **profile != own)
+        .filter_map(|profile| Some((*profile, context.projection.active_role(*profile)?)))
         .collect();
     let connected = members
         .iter()
-        .copied()
-        .filter(|member| live.is_connected(&(workspace, *member)))
+        .filter(|(member, _)| live.is_connected(&(workspace, *member)))
+        .map(|(profile, role)| ConnectedMember {
+            profile: *profile,
+            role: on_wire(*role),
+        })
         .collect();
     let documents = state
         .store
@@ -489,7 +499,7 @@ fn delivery(
         .documents(workspace)?;
     let mut not_syncing = Vec::new();
     for entry in &documents {
-        for member in &members {
+        for (member, _) in &members {
             let direction = match live.not_syncing(&(workspace, *member), entry.id) {
                 Some(why) if why == live::session::NOT_SENDING => NotSyncingDirection::Sending,
                 Some(why) if why == live::session::NOT_RECEIVING => NotSyncingDirection::Receiving,
@@ -505,6 +515,7 @@ fn delivery(
     }
     Ok(koru_store_wire::WorkspaceDelivery {
         online,
+        local_role,
         connected,
         not_syncing,
     })

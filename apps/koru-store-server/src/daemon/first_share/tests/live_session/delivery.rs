@@ -8,7 +8,7 @@
 
 use super::*;
 use koru_store_api::routes::workspaces::invitations::InvitationService;
-use koru_store_wire::{DocumentNotSyncing, NotSyncingDirection};
+use koru_store_wire::{ConnectedMember, DocumentNotSyncing, NotSyncingDirection};
 
 /// Before a session: online, nobody connected, nothing recorded. With one:
 /// the other member is named. After a paste past the per-edit bounds, which
@@ -26,6 +26,7 @@ async fn live_delivery_names_the_connected_member_and_a_document_that_does_not_c
 
     let alone = a.host.delivery(workspace).await.unwrap();
     assert!(alone.online, "the listener holds its registration");
+    assert_eq!(alone.local_role, MemberRole::Owner);
     assert!(alone.connected.is_empty(), "{alone:?}");
     assert!(alone.not_syncing.is_empty(), "{alone:?}");
 
@@ -36,8 +37,19 @@ async fn live_delivery_names_the_connected_member_and_a_document_that_does_not_c
     wait_held(&b, 1).await;
     let on_a = a.host.delivery(workspace).await.unwrap();
     let on_b = b.host.delivery(workspace).await.unwrap();
-    assert_eq!(on_a.connected, [b.profile()]);
-    assert_eq!(on_b.connected, [a.profile()]);
+    let (b_editor, a_owner) = (
+        ConnectedMember {
+            profile: b.profile(),
+            role: MemberRole::Editor,
+        },
+        ConnectedMember {
+            profile: a.profile(),
+            role: MemberRole::Owner,
+        },
+    );
+    assert_eq!(on_a.connected, [b_editor]);
+    assert_eq!(on_b.connected, [a_owner]);
+    assert_eq!(on_b.local_role, MemberRole::Editor);
     assert!(on_a.not_syncing.is_empty() && on_b.not_syncing.is_empty());
 
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -72,7 +84,7 @@ async fn live_delivery_names_the_connected_member_and_a_document_that_does_not_c
             direction: NotSyncingDirection::Receiving,
         }]
     );
-    assert_eq!(on_a.connected, [b.profile()], "the session stayed");
+    assert_eq!(on_a.connected, [b_editor], "the session stayed");
     assert!(on_a.online && on_b.online);
     b.stop().await;
     a.stop().await;

@@ -86,14 +86,27 @@ pub struct WorkspaceDelivery {
     /// holds its registration with the transport and this build carries
     /// changes between members. `false` is offline, whatever else is here.
     pub online: bool,
-    /// The other current members this device has a live session with now:
-    /// a change accepted here is offered to each of them at once.
-    pub connected: Vec<ProfileId>,
+    /// The local member's role, from the governance this answer was read
+    /// under: what the answer is to be judged by, never a status read
+    /// earlier.
+    pub local_role: MemberRole,
+    /// The other current members this device has a live session with now,
+    /// each with their role: a change accepted here is offered to each of
+    /// them at once.
+    pub connected: Vec<ConnectedMember>,
     /// The documents recorded as not syncing with a member, and which way.
     /// Recorded in memory when a transfer is refused for its size (an edit
     /// over the budget, a document that cannot cross); cleared when the
     /// document syncs again, and forgotten when the Store restarts.
     pub not_syncing: Vec<DocumentNotSyncing>,
+}
+
+/// A current member this device has a live session with now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectedMember {
+    pub profile: ProfileId,
+    pub role: MemberRole,
 }
 
 /// One document that does not cross between this device and one member.

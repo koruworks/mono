@@ -66,10 +66,14 @@ impl ShareDraft {
     /// What the panel says about delivery, or nothing when the Store has not
     /// said: before its first answer, to a Store older than the question,
     /// and outside a shared workspace this person is still a member of.
+    ///
+    /// **Judged from that answer alone.** The roles in the status read when
+    /// the panel opened go stale: a member demoted, promoted or joined since
+    /// would be judged by the role they had then.
     pub fn delivery_view(&self) -> Option<DeliveryView> {
-        let status = self.status.as_ref().filter(|status| status.shared)?;
-        let role = status.local_role?;
+        self.status.as_ref().filter(|status| status.shared)?;
         let delivery = self.delivery.as_ref()?;
+        let role = delivery.local_role;
         let mut not_syncing: Vec<String> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for document in &delivery.not_syncing {
@@ -88,12 +92,11 @@ impl ShareDraft {
             } else {
                 DeliveryState::Connected
             }
-        } else if delivery.connected.iter().any(|connected| {
-            status
-                .members
-                .iter()
-                .any(|member| member.profile == *connected && writes(member.role))
-        }) {
+        } else if delivery
+            .connected
+            .iter()
+            .any(|connected| writes(connected.role))
+        {
             DeliveryState::Receiving
         } else {
             DeliveryState::WaitingForWriter
