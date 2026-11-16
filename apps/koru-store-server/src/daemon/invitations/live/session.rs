@@ -3616,14 +3616,20 @@ async fn hold(
                                     send_after = Instant::now() + send_delay;
                                 }
                             }
-                            // The peer's membership moved: what it refused
-                            // before may be judged differently now (a writer's
-                            // promotion reaching it from its author), so the
-                            // documents this side stopped sending are tried
-                            // again when the peer next states what it holds.
-                            // Bounded by how often membership moves; a whole
-                            // document is still judged at most once a minute.
-                            if peer_have.as_ref().is_some_and(|(before, _)| *before != cut) {
+                            // The peer's membership moved, and to facts this
+                            // side has accepted itself (checked against its own
+                            // copy, not taken on the peer's word: a made-up cut
+                            // or made-up ids move nothing): what the peer
+                            // refused before may be judged differently now (a
+                            // writer's promotion reaching it from its author),
+                            // so the documents this side stopped sending are
+                            // tried again when the peer next states what it
+                            // holds. Bounded by how often membership moves; a
+                            // whole document is still judged at most once a
+                            // minute.
+                            if peer_have.as_ref().is_some_and(|(_, before)| *before != held)
+                                && held.is_subset(own.ids.as_ref())
+                            {
                                 stuck.clear();
                             }
                             peer_have = Some((cut, held));

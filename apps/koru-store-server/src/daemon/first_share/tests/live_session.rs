@@ -7411,7 +7411,7 @@ async fn review3_two_large_paragraphs_are_charged_as_one() {
 /// is judged: the judgement is thrown away and done again, for as long as
 /// the typing goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "review 3: honest content"]
+#[ignore = "owed (review 3, O1): a large paste does not land while the receiver types in the same document; each judgement is thrown away by the content-position compare-and-swap. Needs a design: rebasing the staged change"]
 async fn review3_a_large_paste_does_not_land_while_the_receiver_types() {
     let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a, b, document) =
@@ -7839,7 +7839,7 @@ async fn review3_a_removal_right_after_a_role_change_reaches_the_removed_member(
 /// Every round costs the Owner's device a whole export and its upload. Counted
 /// over twenty seconds, on a document of 2,000 paragraphs of a kilobyte.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "review 3: measurement"]
+#[ignore = "owed (review 3, O3): any member can make a writer export and upload whole documents without limit; needs a bound on whole-document sends per pair"]
 async fn review3_a_viewer_makes_the_owner_send_the_whole_document_again_and_again() {
     let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a, b, document) =
@@ -8428,4 +8428,107 @@ async fn live_a_paste_gives_way_only_to_membership_frames_and_starts_again_after
         sequence.last().map(String::as_str),
         Some("content complete")
     );
+}
+
+/// A document the sender stopped sending (the member, by hand, refused it
+/// as an edit and then as a whole document) is not tried again on the
+/// member's say-so: a Have naming a made-up cut and made-up facts, then the
+/// member's clock for the document, and nothing is sent. Only a membership
+/// move to facts the sender itself holds restarts it (the test before shows
+/// that honest case).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_a_made_up_have_does_not_restart_a_stopped_document() {
+    use crate::daemon::invitations::live::session::NOT_SENDING;
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    let (mut transport, reply) = review_honest_by_hand(&a, &a, &b, 129).await;
+    assert!(matches!(reply, Some(Frame::Ready)));
+    let cut = owner_cut(&mut transport).await;
+    let held = document_of(&b, workspace, document).0;
+    send(
+        &transport,
+        Frame::GovernanceHave {
+            cut,
+            facts: ids_of(&a, workspace).into_iter().collect(),
+        },
+    )
+    .await;
+    send(
+        &transport,
+        Frame::ResourceHave {
+            document,
+            version: Some(held.clone()),
+        },
+    )
+    .await;
+    while next(&mut transport, Duration::from_millis(500))
+        .await
+        .is_some()
+    {}
+    type_on(&a, workspace, document, "refused by the member");
+    // Refuse every content transfer until the Owner stops sending.
+    let mut refused = 0;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while refused < 2 && Instant::now() < deadline {
+        let Some(frame) = next(&mut transport, Duration::from_secs(5)).await else {
+            continue;
+        };
+        if let Frame::ResourceHeader { transfer, .. } = frame {
+            refused += 1;
+            send(
+                &transport,
+                Frame::Unavailable {
+                    reason: UnavailableReason::PayloadRefused,
+                    transfer: Some(transfer),
+                },
+            )
+            .await;
+        }
+    }
+    let to_b = (workspace, b.profile());
+    eventually_within(
+        Duration::from_secs(10),
+        || a.host.live().not_syncing(&to_b, document) == Some(NOT_SENDING),
+        "the Owner never stopped sending the refused document",
+    )
+    .await;
+    let sent = a.hooks().content_sent.load(Ordering::SeqCst);
+    // Made-up membership, then the member's clock again.
+    send(
+        &transport,
+        Frame::GovernanceHave {
+            cut: GovernanceCut::from_bytes([0x6C; 32]).unwrap(),
+            facts: vec![FactId([0xEE; 32])],
+        },
+    )
+    .await;
+    send(
+        &transport,
+        Frame::ResourceHave {
+            document,
+            version: Some(held),
+        },
+    )
+    .await;
+    let mut headers = 0;
+    let until = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < until {
+        if let Some(Frame::ResourceHeader { .. }) =
+            next(&mut transport, Duration::from_millis(500)).await
+        {
+            headers += 1;
+        }
+    }
+    let resent = a.hooks().content_sent.load(Ordering::SeqCst) - sent;
+    eprintln!(
+        "Live content: after a made-up Have, a stopped document was sent {resent} more times ({headers} headers seen)"
+    );
+    drop(transport);
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(refused, 2, "the Owner did not try the document twice");
+    assert_eq!(resent, 0, "a made-up Have restarted a stopped document");
 }
