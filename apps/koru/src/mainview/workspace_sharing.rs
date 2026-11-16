@@ -24,6 +24,8 @@ const MEMBER_SURFACE: &str = "Workspace member";
 const MEMBER_BUTTON: &str = "Member action";
 const MEMBER_CONFIRM: &str = "Confirm member change";
 const MEMBER_CANCEL: &str = "Cancel member change";
+const MEMBER_TELL: &str = "Tell the removed member";
+const MEMBER_TELL_SWITCH: &str = "Tell the removed member switch";
 /// Export copy and Remove copy, offered on a former member's copy.
 const FORMER_COPY_BUTTON: &str = "Former copy action";
 /// The two former-copy actions, as their element parts.
@@ -465,28 +467,56 @@ impl SharePanel {
         if let Some((_, offered)) = self.selection(draft) {
             match self.confirming {
                 Some(pending) => {
-                    tree = tree
-                        .child(
-                            text(words(members::confirmation(pending)))
-                                .role(roles::HINT)
-                                .wrap(),
-                        )
-                        .child(
-                            row("Member change confirmation")
+                    tree = tree.child(
+                        text(words(members::confirmation(pending)))
+                            .role(roles::HINT)
+                            .wrap(),
+                    );
+                    // A removal: whether the removed person is told, on by
+                    // default.
+                    if let Some(tell) = members::tells(pending) {
+                        tree = tree.child(
+                            row(MEMBER_TELL)
                                 .gap(Space::S2)
-                                .child(action(
-                                    MEMBER_CANCEL,
-                                    "member-cancel",
-                                    Words::WorkspacesCancel,
-                                    draft.busy,
-                                ))
-                                .child(action(
-                                    MEMBER_CONFIRM,
-                                    "member-confirm",
-                                    members::label(pending),
-                                    draft.busy,
-                                )),
+                                .items_center()
+                                .id(key(members::TELL_PART))
+                                .semantics(Role::Button)
+                                .name(Words::MembersTellRemoved)
+                                .selected(tell)
+                                .hit()
+                                .focusable()
+                                .action(el::Action::Click)
+                                .disabled(draft.busy)
+                                .child(text(words(Words::MembersTellRemoved)).fill().wrap())
+                                .child(
+                                    el::leaf(MEMBER_TELL_SWITCH, members::TellSwitch(tell))
+                                        .decorative(),
+                                ),
                         );
+                        if !tell {
+                            tree = tree.child(
+                                text(words(Words::MembersUntoldHint))
+                                    .role(roles::HINT)
+                                    .wrap(),
+                            );
+                        }
+                    }
+                    tree = tree.child(
+                        row("Member change confirmation")
+                            .gap(Space::S2)
+                            .child(action(
+                                MEMBER_CANCEL,
+                                "member-cancel",
+                                Words::WorkspacesCancel,
+                                draft.busy,
+                            ))
+                            .child(action(
+                                MEMBER_CONFIRM,
+                                "member-confirm",
+                                members::label(pending),
+                                draft.busy,
+                            )),
+                    );
                 }
                 None => {
                     let mut buttons = row("Member actions").gap(Space::S2);
@@ -982,6 +1012,22 @@ impl MainView {
                     }
                 }
             }
+            // A removal's choice to tell the removed person: a switch.
+            if let Some(tell) = panel.confirming.and_then(members::tells)
+                && panel.selection(&draft).is_some()
+                && let Some(bounds) = frame
+                    .node(el::Key::surface(SURFACE, members::TELL_PART))
+                    .map(|node| node.rect)
+            {
+                children.push(
+                    SemanticNode::new(occurrence(members::TELL_PART), accesskit::Role::Switch)
+                        .with_label(words(Words::MembersTellRemoved))
+                        .with_toggled(tell)
+                        .with_bounds(bounds)
+                        .with_actions([accesskit::Action::Click])
+                        .disabled(draft.busy),
+                );
+            }
             if offers_former_copy(&draft, panel.membership_ended) {
                 member_buttons.extend(FORMER_COPY_PARTS);
             }
@@ -1125,6 +1171,7 @@ impl MainView {
                 }
                 rev.u64(panel.selected.map_or(0, member_id))
                     .str(panel.confirming.map_or("", members::part))
+                    .bool(panel.confirming.and_then(members::tells) == Some(false))
                     .bool(offers_former_copy(draft, panel.membership_ended))
                     .str(offline_switch(draft).map_or("", words));
                 if let Some(status) = &draft.status {
@@ -1181,6 +1228,7 @@ impl MainView {
             "member-leave",
             "member-cancel",
             "member-confirm",
+            members::TELL_PART,
         ] {
             if target.part == ControlPart::new(part) {
                 return action == accesskit::Action::Click && self.member_control(part, None);
@@ -1531,6 +1579,11 @@ impl MainView {
                 panel.confirming = None;
             }
             "member-cancel" => panel.confirming = None,
+            members::TELL_PART => {
+                if draft.busy || !panel.confirming.as_mut().is_some_and(members::toggle_tell) {
+                    return false;
+                }
+            }
             "member-confirm" => {
                 let Some(pending) = panel.confirming.take() else {
                     return false;

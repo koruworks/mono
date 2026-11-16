@@ -334,6 +334,18 @@ fn a_member_change_is_offered_confirmed_sent_and_its_refusal_told() {
     assert!(view.member_control("member-cancel", None));
     assert!(view.workspace_share.as_ref().unwrap().confirming.is_none());
     assert!(view.member_control("member-remove", None));
+    // Told by default; the person may choose not to tell them.
+    paint_share(&mut view);
+    assert!(
+        view.workspace_share
+            .as_ref()
+            .unwrap()
+            .frame
+            .as_ref()
+            .unwrap()
+            .contains(el::Key::surface(SURFACE, "member-tell"))
+    );
+    assert!(view.member_control("member-tell", None));
     assert!(view.member_control("member-confirm", None));
     let asked = fixture.settle_member_change(
         MemberChangeOutcome::Refused {
@@ -345,7 +357,7 @@ fn a_member_change_is_offered_confirmed_sent_and_its_refusal_told() {
         asked,
         MemberAction::Remove {
             target: editor,
-            tell: true
+            tell: false
         }
     );
     view.workspace_controller.borrow_mut().poll();

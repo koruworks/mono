@@ -123,6 +123,60 @@ pub(super) fn standing_may_have_ended(action: MemberAction, outcome: MemberChang
     }
 }
 
+/// The stable control part of a removal's choice to tell the removed person.
+pub(super) const TELL_PART: &str = "member-tell";
+
+/// Whether `action` is a removal, and if so whether it is told.
+pub(super) fn tells(action: MemberAction) -> Option<bool> {
+    match action {
+        MemberAction::Remove { tell, .. } => Some(tell),
+        _ => None,
+    }
+}
+
+/// Flip a pending removal's choice to tell; anything else is not changed and
+/// answers `false`.
+pub(super) fn toggle_tell(action: &mut MemberAction) -> bool {
+    match action {
+        MemberAction::Remove { tell, .. } => {
+            *tell = !*tell;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A removal's choice to tell, drawn as the shared switch
+/// (`koru_ui::toggle::Toggle`) at the end of its row.
+pub(super) struct TellSwitch(pub(super) bool);
+
+impl koru_draw::el::Leaf for TellSwitch {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        let toggle = koru_ui::toggle::Toggle::new(self.0);
+        (toggle.width(), koru_ui::toggle::Toggle::H)
+    }
+
+    fn paint(
+        &self,
+        canvas: &mut vello::Scene,
+        root: vello::kurbo::Affine,
+        engine: &mut koru_draw::text::TextEngine,
+        at: koru_draw::geometry::Rect,
+        _cx: &koru_draw::el::FrameCx,
+        state: koru_draw::el::ElState,
+    ) {
+        koru_ui::toggle::Toggle::new(self.0).draw(
+            canvas,
+            root,
+            engine,
+            at,
+            false,
+            state.hovered,
+            state.focused,
+        );
+    }
+}
+
 /// The stable control part for an action's button. Static, so the panel's
 /// accessibility occurrences stay stable; the member it acts on is the
 /// panel's selected member.
