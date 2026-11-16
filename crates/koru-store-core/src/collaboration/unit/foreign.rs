@@ -53,13 +53,11 @@
 //!   candidate, or nothing is;
 //! - with its own scope, pin and signature checks, and the same Grant, pin,
 //!   watermark, reserve, name and size rules as any new fact;
-//! - judged by replaying it under the membership model in causal order, never
-//!   by what its sender may do now: a membership fact must be one the model
-//!   found valid at its own basis (applied, or refused only by a later fact),
-//!   its author's generation must be the Owner's or a Grant the model
-//!   applied, and that generation must not have ended in the fact's own
-//!   causal past. A fact its author had no right to make, or made after
-//!   leaving or being removed, never rides in.
+//! - judged by replaying the candidate under the membership model, never by
+//!   what its sender may do now: every history fact must take effect there
+//!   ([`valid_history`]). A fact its author had no right to make, made after
+//!   leaving or being removed, or signed late at an old position, never
+//!   rides in, and neither is it stored.
 //!
 //! History never authorizes anything: the loss is judged against the unit as
 //! it stood before the transfer, exactly as before.
@@ -146,59 +144,25 @@ fn permits_now(projection: &GovernanceProjection, fact: &SignedFact) -> bool {
     }
 }
 
-/// Whether `id`, a history fact of a terminal transfer, is one its author
-/// could make where it sits, as the membership model replays the candidate:
-/// a membership fact the model found valid at its own basis (applied, or
-/// refused only by a later fact; never at its basis, pending or malformed);
-/// its author's generation the Owner's or a Grant the model applied; and that
-/// generation not ended (removed, or left) in the fact's own causal past.
-fn valid_history(
-    facts: &BTreeMap<FactId, SignedFact>,
-    projection: &GovernanceProjection,
-    id: FactId,
-) -> bool {
-    let Some(fact) = facts.get(&id) else {
-        return false;
-    };
-    if !fact.body.action.is_member_profile()
-        && !matches!(
-            projection.outcomes.get(&id),
-            Some(Outcome::Applied | Outcome::RejectedAtProjection(_))
-        )
-    {
-        return false;
-    }
-    let author = fact.body.actor.profile;
-    let generation = fact.body.issuer_generation;
-    if let Generation::Granted(grant) = generation
-        && projection.outcomes.get(&grant) != Some(&Outcome::Applied)
-    {
-        return false;
-    }
-    let mut seen = BTreeSet::new();
-    let mut pending: Vec<FactId> = fact.body.dependencies.iter().copied().collect();
-    while let Some(ancestor) = pending.pop() {
-        if !seen.insert(ancestor) {
-            continue;
-        }
-        let Some(earlier) = facts.get(&ancestor) else {
-            return false;
-        };
-        let ends = match &earlier.body.action {
-            Action::Remove { target, expected } => {
-                *target == author && expected.generation == generation
-            }
-            Action::Leave { expected } => {
-                earlier.body.actor.profile == author && expected.generation == generation
-            }
-            _ => false,
-        };
-        if ends && projection.outcomes.get(&ancestor) == Some(&Outcome::Applied) {
-            return false;
-        }
-        pending.extend(earlier.body.dependencies.iter().copied());
-    }
-    true
+/// Whether `id`, a history fact of a terminal transfer, may be taken in:
+/// only if the membership model, replaying the whole candidate, applies it.
+///
+/// Accepted outcomes, by kind of fact: a membership fact (Grant, SetRole,
+/// Remove, Leave, appearance, invitation policy) only `Outcome::Applied`; a
+/// name statement only `Outcome::Applied` too, which the projection gives
+/// only while its author holds, in the candidate, the generation it names (a
+/// generation ended anywhere in the candidate, by a removal or a Leave,
+/// refuses it). Nothing refused at its basis, at projection (a late fact by a
+/// removed or demoted Admin at an old position is
+/// `RejectedAtProjection(OutsideRemovalLine)`), pending or malformed is ever
+/// stored: such facts take no effect, and taking them would let one member
+/// fill every other device's record to its reserve.
+///
+/// The cost, accepted in the fail-safe direction: a rare honest terminal
+/// whose closure holds a fact the model now refuses (for example the name of
+/// a member removed since) is refused whole, and that member is not told.
+fn valid_history(projection: &GovernanceProjection, id: FactId) -> bool {
+    projection.outcomes.get(&id) == Some(&Outcome::Applied)
 }
 
 impl Governance {
@@ -433,15 +397,13 @@ impl Governance {
         if !projection.applied_all(new_ids.iter().copied().filter(|id| witnessed(id))) {
             return Err(ForeignRefusal::NotPermitted);
         }
-        if loss.is_some() {
-            let all = candidate.facts().map_err(not_permitted)?;
-            if !new_ids
+        if loss.is_some()
+            && !new_ids
                 .iter()
                 .filter(|id| !witnessed(id))
-                .all(|id| valid_history(&all, &projection, *id))
-            {
-                return Err(ForeignRefusal::NotPermitted);
-            }
+                .all(|id| valid_history(&projection, *id))
+        {
+            return Err(ForeignRefusal::NotPermitted);
         }
         Ok(Some(ForeignCandidate {
             unit: candidate,

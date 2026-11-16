@@ -261,13 +261,15 @@ fn a_history_fact_with_a_bad_signature_scope_or_pin_refuses_the_terminal() {
     }
 }
 
-/// The late-fabrication attack Q49 exists for: a member who never had the
-/// right (the Viewer "removes" the Admin) cannot have that fact taken in by
-/// riding a removal; nor can a statement the Viewer signed after it was
-/// removed, a name or a Leave. The Viewer's name stated before its removal
-/// is history like any other and rides in.
+/// Only history that takes effect rides a removal. A fact its author never
+/// had the right to make (the Viewer "removes" the Admin) is refused; so are
+/// a name and a Leave the Viewer signed after its removal, here listing the
+/// removal among their dependencies (the review's tests cover a name that
+/// leaves it out). The cost, accepted: the Viewer's name stated before its
+/// removal, honest but no longer in effect once the Viewer is removed,
+/// refuses the removal that carries it too.
 #[test]
-fn a_fact_its_author_could_not_make_never_rides_a_removal() {
+fn only_history_that_takes_effect_rides_a_removal() {
     let x = Fx::pinned();
     let (held, a, e, v) = copy(&x);
     let over = |history: &SignedFact| {
@@ -318,7 +320,8 @@ fn a_fact_its_author_could_not_make_never_rides_a_removal() {
             ForeignRefusal::NotPermitted
         );
     }
-    // Stated before the removal, which member 3 never heard of either.
+    // Stated before the removal, which member 3 never heard of either: no
+    // longer in effect, so refused (the accepted cost).
     let stated = x.fact(5, Generation::Granted(v), &[v], named("Five"));
     let later_removed = x.fact(
         1,
@@ -327,12 +330,10 @@ fn a_fact_its_author_could_not_make_never_rides_a_removal() {
         remove(5, Generation::Granted(v), v),
     );
     let removal = over(&later_removed);
-    let candidate = judged(&held, &x, &[stated, later_removed, removal])
-        .unwrap()
-        .expect("something new");
-    let projection = candidate.unit.project(&Evidence).unwrap();
-    assert_eq!(projection.active_role(actor(5).profile), None);
-    assert_eq!(projection.active_role(actor(3).profile), None);
+    assert_eq!(
+        refused(judged(&held, &x, &[stated, later_removed, removal])),
+        ForeignRefusal::NotPermitted
+    );
 }
 
 /// The name limit still applies to what history brings in: a newcomer's
