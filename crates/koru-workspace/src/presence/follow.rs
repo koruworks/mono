@@ -14,8 +14,8 @@
 //! a view that cannot be followed says "away" and the follower is told so,
 //! never shown where.
 
-use super::{FollowTarget, PresenceScope, View, ViewAnchor, ViewPlace, WindowPresence};
-use koru_core::{DocumentId, NodeId};
+use super::{FollowTarget, PresenceScope, View, ViewPlace, WindowPresence};
+use koru_core::DocumentId;
 
 /// What the follower's view does next.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,8 +25,8 @@ pub enum FollowStep {
     Stay,
     /// Move the focused view of the target's document to this place: for a
     /// page, the top of the anchor's row `offset` logical pixels above the
-    /// viewport's top. The view's adapter applies it, or ignores a place of
-    /// another kind of view.
+    /// viewport's top; for a canvas, its camera. The view's adapter applies
+    /// it, or ignores a place of another kind of view.
     Go(ViewPlace),
     /// Go to this document, which the follower's own workspace lists.
     Open(DocumentId),
@@ -61,19 +61,19 @@ fn step_for(
     focused: Option<PresenceScope>,
     listed: impl Fn(PresenceScope, DocumentId) -> bool,
 ) -> FollowStep {
+    if let Some(place) = super::window::place_of(view) {
+        // Here: on a page or a canvas of this room's document.
+        return if focused == Some(scope) {
+            FollowStep::Go(place)
+        } else if listed(scope, DocumentId::from_uuid(scope.document)) {
+            FollowStep::Open(DocumentId::from_uuid(scope.document))
+        } else {
+            FollowStep::Unreachable
+        };
+    }
     match view {
-        View::Here { top, offset } => {
-            if focused == Some(scope) {
-                FollowStep::Go(ViewPlace::Page(ViewAnchor {
-                    node: NodeId::from_uuid(top),
-                    offset: offset as f32,
-                }))
-            } else if listed(scope, DocumentId::from_uuid(scope.document)) {
-                FollowStep::Open(DocumentId::from_uuid(scope.document))
-            } else {
-                FollowStep::Unreachable
-            }
-        }
+        // A place, taken above.
+        View::Here { .. } | View::Canvas { .. } => FollowStep::Stay,
         View::Elsewhere { document } => {
             if focused.is_some_and(|focused| {
                 focused.workspace == scope.workspace && focused.document == document
@@ -86,9 +86,7 @@ fn step_for(
                 FollowStep::Unreachable
             }
         }
-        // Until the canvas has its view adapter (W17), a member on one is
-        // somewhere this window cannot follow.
-        View::Away | View::Canvas { .. } => FollowStep::Unreachable,
+        View::Away => FollowStep::Unreachable,
         View::Unstated => FollowStep::Stay,
     }
 }

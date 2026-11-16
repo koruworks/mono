@@ -367,3 +367,141 @@ fn review_a_new_owner_does_not_inherit_whom_the_old_one_followed() {
         "the following survived the change of Store client"
     );
 }
+
+/// W17: a canvas's camera goes out in whole canvas units and thousandths of
+/// zoom, and a value that is not a number never reaches the wire as one.
+#[test]
+fn a_canvas_camera_is_published_in_canvas_units() {
+    assert_eq!(
+        wire_view(ViewPlace::Canvas(CanvasCamera {
+            center_x: 10.6,
+            center_y: -3_000_000.4,
+            zoom: 1.25,
+        })),
+        View::Canvas {
+            center_x: 11,
+            center_y: -3_000_000,
+            zoom: 1250,
+        }
+    );
+    assert_eq!(
+        wire_view(ViewPlace::Canvas(CanvasCamera {
+            center_x: f64::NAN,
+            center_y: f64::INFINITY,
+            zoom: f64::NAN,
+        })),
+        View::Canvas {
+            center_x: 0,
+            center_y: 0,
+            zoom: CANVAS_ZOOM_ONE,
+        }
+    );
+    let View::Canvas { zoom, .. } = wire_view(ViewPlace::Canvas(CanvasCamera {
+        center_x: 0.0,
+        center_y: 0.0,
+        zoom: 0.0,
+    })) else {
+        unreachable!()
+    };
+    assert_eq!(zoom, CANVAS_ZOOM_ONE, "a zero zoom is no zoom");
+}
+
+/// W17: a pointer over a canvas goes out as a canvas point, only while the
+/// window looks at that canvas; a page's pointer never stands beside a
+/// canvas view, nor a canvas pointer beside a page. Undo `Pointer::fits` in
+/// `extras` and a row pointer leaves beside a camera.
+#[test]
+fn a_canvas_pointer_goes_only_over_the_canvas() {
+    let mut owner = owner();
+    let room = scope(1, 2);
+    ready_room(&mut owner, room, DocumentSnapshot::empty(room));
+    look_at(&mut owner, Some(room), ViewDisposition::AcceptedDocument);
+    owner.view = View::Canvas {
+        center_x: 0,
+        center_y: 0,
+        zoom: CANVAS_ZOOM_ONE,
+    };
+    let start = Instant::now();
+    published_here(&mut owner, room, start);
+    owner.set_pointer(Some(room), Some(PointerAt::Canvas { x: 10.4, y: -2.6 }));
+    assert_eq!(owner.pointer, Some(Pointer::Canvas { x: 10, y: -3 }));
+    owner.on_timers(start + EXTRAS_SPACING);
+    let sent = queued(&owner, room).expect("the pointer goes out");
+    assert_eq!(sent.pointer, Some(Pointer::Canvas { x: 10, y: -3 }));
+    assert!(sent.is_canvas());
+    // A row pointer beside the camera is none.
+    owner.pointer = Some(Pointer::Row {
+        node: PresenceId::from_u128(42),
+        x: 1,
+        y: 1,
+    });
+    assert_eq!(owner.extras(room).pointer, None);
+    // A canvas pointer beside a page is none.
+    owner.view = View::Here {
+        top: PresenceId::from_u128(42),
+        offset: 0,
+    };
+    owner.pointer = Some(Pointer::Canvas { x: 1, y: 1 });
+    assert_eq!(owner.extras(room).pointer, None);
+    assert!(
+        Extras {
+            view: owner.view,
+            pointer: owner.pointer,
+            following: None,
+        }
+        .over(PresenceV1::OnlineOnly)
+        .encode()
+        .is_ok()
+    );
+}
+
+/// W17: a member on a canvas is found there as on a page, before a room
+/// that only says where they went.
+#[test]
+fn a_target_on_a_canvas_is_found_on_it() {
+    let mut owner = owner();
+    let (canvas, page) = (scope(1, 2), scope(1, 3));
+    let on = |room: PresenceScope, view: View| {
+        presence_snapshot(
+            room,
+            vec![(
+                7,
+                8,
+                presence_member(room, 2, 600, None),
+                Arc::new(Presence {
+                    view,
+                    ..Presence::online()
+                }),
+            )],
+        )
+    };
+    ready_room(
+        &mut owner,
+        page,
+        on(
+            page,
+            View::Elsewhere {
+                document: canvas.document,
+            },
+        ),
+    );
+    ready_room(
+        &mut owner,
+        canvas,
+        on(
+            canvas,
+            View::Canvas {
+                center_x: 1,
+                center_y: 2,
+                zoom: 500,
+            },
+        ),
+    );
+    let (found, _) = owner
+        .locate(FollowTarget {
+            profile: PresenceId::from_u128(2),
+            window: PresenceId::from_u128(600),
+        })
+        .expect("found");
+    assert_eq!(found, canvas);
+}

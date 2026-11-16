@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
+use crate::presence::{CanvasCamera, ViewAnchor};
+use koru_core::NodeId;
 use koru_store_core::presence::PresenceId;
 
 fn scope(workspace: u128, document: u128) -> PresenceScope {
@@ -94,5 +96,33 @@ fn away_unstated_and_arrived_stay_put() {
             |_, _| true
         ),
         FollowStep::Stay
+    );
+}
+
+/// W17: a canvas camera in the follower's focused room moves its camera, in
+/// canvas units and as a zoom factor; in another of its rooms it opens the
+/// canvas first; a canvas the follower does not list is never opened.
+#[test]
+fn a_canvas_view_moves_the_camera_or_opens() {
+    let canvas = View::Canvas {
+        center_x: -40,
+        center_y: 900,
+        zoom: 2500,
+    };
+    assert_eq!(
+        step_for(scope(1, 2), canvas, Some(scope(1, 2)), |_, _| true),
+        FollowStep::Go(ViewPlace::Canvas(CanvasCamera {
+            center_x: -40.0,
+            center_y: 900.0,
+            zoom: 2.5,
+        }))
+    );
+    assert_eq!(
+        step_for(scope(1, 2), canvas, Some(scope(1, 3)), |_, _| true),
+        FollowStep::Open(DocumentId::from_uuid(PresenceId::from_u128(2)))
+    );
+    assert_eq!(
+        step_for(scope(1, 2), canvas, None, |_, _| false),
+        FollowStep::Unreachable
     );
 }

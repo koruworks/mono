@@ -4,7 +4,8 @@
 //!
 //! Click a person's avatar in a shared document's strip to follow the window
 //! they are in: this window's focused view goes to the document they look at
-//! and scrolls where they scroll. Click it again, or *Stop*, to stop. Typing,
+//! and scrolls where they scroll (on a canvas, pans and zooms where they do:
+//! W17). Click it again, or *Stop*, to stop. Typing,
 //! selecting, clicking in the document or scrolling it stops following too,
 //! visibly, with *Resume*. Following is a view matter: it opens only a
 //! document this window's own workspace lists, through the ordinary
@@ -25,7 +26,7 @@ use koru_draw::geometry::Rect;
 use koru_i18n::{Key, fill, t};
 use koru_workspace::Workspace;
 use koru_workspace::presence::{
-    FollowTarget, OwnerWitness, PeerView, PresenceScope, View, ViewPlace,
+    FollowTarget, OwnerWitness, PeerView, PresenceScope, ViewPlace,
     follow::{FollowStep, follow_step},
 };
 use std::time::{Duration, Instant};
@@ -124,7 +125,7 @@ pub(super) fn target_in(peers: &[PeerView], profile: u128) -> Option<(FollowTarg
         if peer.metadata().actor.profile.as_uuid().as_u128() != profile {
             continue;
         }
-        let here = matches!(peer.state().view, View::Here { .. });
+        let here = peer.state().view.is_here();
         if best.is_none() || here {
             best = Some(peer);
             if here {
@@ -185,8 +186,7 @@ impl MainView {
             .panes
             .group(self.panes.focused_path())
             .map(|group| group.active_tab())?;
-        if tab.view.presence_adapter().is_none() || tab.draft.is_some() || tab.whats_new.is_some()
-        {
+        if tab.view.presence_adapter().is_none() || tab.draft.is_some() || tab.whats_new.is_some() {
             return None;
         }
         workspace.presence_scope_for_document(tab.document?)

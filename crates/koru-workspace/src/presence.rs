@@ -20,7 +20,7 @@ pub use capture::{LocalSelection, ViewDisposition};
 mod received;
 pub use received::{DocumentSnapshot, PeerKey, PeerView};
 mod window;
-pub use window::{OwnerWitness, PointerAt, ViewAnchor, ViewPlace, WindowPresence};
+pub use window::{CanvasCamera, OwnerWitness, PointerAt, ViewAnchor, ViewPlace, WindowPresence};
 pub mod follow;
 
 const LIFETIME: Duration = Duration::from_secs(15);

@@ -9,8 +9,9 @@
 //! its mouse pointer is, in the view's own terms. A view that can be followed
 //! implements [`ViewAdapter`] to say both and to go where someone else is;
 //! the container (`mainview/presence.rs`, `mainview/follow.rs`,
-//! `mainview/draw.rs`) reaches a tab only through it. The page ([`Leaf`]) is
-//! one implementation; it is not a special case anywhere else.
+//! `mainview/draw.rs`) reaches a tab only through it. The page ([`Leaf`],
+//! here) and the canvas (`canvas_view/presence.rs`) are its two
+//! implementations; neither is a special case anywhere else.
 //!
 //! **Every other view is "away", deliberately.** [`TabView::presence_arm`] is
 //! one exhaustive match over the tab arms: a new arm does not compile until it
@@ -98,8 +99,7 @@ impl TabView {
     pub(crate) fn presence_arm(&self) -> PresenceArm {
         use Away::{Excluded, Private, Unavailable};
         match self {
-            Self::Leaf(_) => PresenceArm::Adapter,
-            Self::Canvas(_) => PresenceArm::Away(Unavailable),
+            Self::Leaf(_) | Self::Canvas(_) => PresenceArm::Adapter,
             Self::Tasks(_) | Self::Trash(_) | Self::Diff(_) => PresenceArm::Away(Unavailable),
             Self::Socials(_) | Self::Run(_) | Self::Result(_) => PresenceArm::Away(Excluded),
             Self::Welcome(_) | Self::Manage(_) | Self::Settings(_) | Self::Feedback(_) => {
@@ -119,6 +119,7 @@ impl TabView {
         }
         match self {
             Self::Leaf(leaf) => Some(leaf),
+            Self::Canvas(canvas) => Some(canvas),
             _ => {
                 debug_assert!(false, "an adapter arm without an adapter");
                 None
@@ -132,6 +133,7 @@ impl TabView {
         }
         match self {
             Self::Leaf(leaf) => Some(leaf),
+            Self::Canvas(canvas) => Some(canvas),
             _ => {
                 debug_assert!(false, "an adapter arm without an adapter");
                 None
@@ -180,7 +182,9 @@ impl ViewAdapter for Leaf {
     }
 
     fn go_to(&mut self, place: ViewPlace) -> bool {
-        let ViewPlace::Page(anchor) = place;
+        let ViewPlace::Page(anchor) = place else {
+            return false;
+        };
         let Some(scroll) =
             koru_editor::presence::anchor_scroll(self.body(), anchor.node, anchor.offset)
         else {
