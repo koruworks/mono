@@ -453,6 +453,63 @@ fn prepare(
     })
 }
 
+/// How this device's work in `workspace` stands with the other members, from
+/// what the live sessions already hold in memory: which current member has a
+/// session now, and which document is recorded as not syncing with which
+/// member. Answered only to the current, pinned local member ([`context`]);
+/// reads nothing but governance and the document listing, and changes
+/// nothing. `online` is the caller's: the registration with the transport.
+fn delivery(
+    state: &AppState,
+    local: &LocalAuthority,
+    live: &live::session::Shared,
+    workspace: WorkspaceId,
+    online: bool,
+) -> Result<koru_store_wire::WorkspaceDelivery> {
+    use koru_store_wire::{DocumentNotSyncing, NotSyncingDirection};
+    let context = context(state, local, workspace, None, false)?;
+    let own = context.actor.profile;
+    let members: Vec<ProfileId> = context
+        .projection
+        .members
+        .keys()
+        .copied()
+        .filter(|profile| *profile != own && context.projection.active_role(*profile).is_some())
+        .collect();
+    let connected = members
+        .iter()
+        .copied()
+        .filter(|member| live.is_ready(&(workspace, *member)))
+        .collect();
+    let documents = state
+        .store
+        .lock()
+        .map_err(|_| Error::bare(Code::Internal))?
+        .local_client()
+        .documents(workspace)?;
+    let mut not_syncing = Vec::new();
+    for entry in &documents {
+        for member in &members {
+            let direction = match live.not_syncing(&(workspace, *member), entry.id) {
+                Some(why) if why == live::session::NOT_SENDING => NotSyncingDirection::Sending,
+                Some(why) if why == live::session::NOT_RECEIVING => NotSyncingDirection::Receiving,
+                _ => continue,
+            };
+            not_syncing.push(DocumentNotSyncing {
+                document: entry.id,
+                title: entry.title.clone(),
+                member: *member,
+                direction,
+            });
+        }
+    }
+    Ok(koru_store_wire::WorkspaceDelivery {
+        online,
+        connected,
+        not_syncing,
+    })
+}
+
 impl Host {
     fn state(&self) -> Result<Arc<AppState>> {
         self.state.upgrade().ok_or_else(refused)
@@ -542,6 +599,23 @@ impl InvitationService for Host {
             }
             prepared.redeemer_available = prepared.redeemer.is_some();
             Ok(prepared)
+        })
+    }
+    fn delivery(
+        &self,
+        workspace: WorkspaceId,
+    ) -> InvitationFuture<'_, koru_store_wire::WorkspaceDelivery> {
+        Box::pin(async move {
+            let state = self.state()?;
+            let local = self.local.clone();
+            let live = self.live.clone();
+            // Offline unless the transport holds this device's registration
+            // and this build carries changes between members at all.
+            let online = self.listening.load(std::sync::atomic::Ordering::Acquire)
+                && join::require_internal_foreign_governance().is_ok();
+            tokio::task::spawn_blocking(move || delivery(&state, &local, &live, workspace, online))
+                .await
+                .map_err(|_| Error::bare(Code::Internal))?
         })
     }
     fn read(

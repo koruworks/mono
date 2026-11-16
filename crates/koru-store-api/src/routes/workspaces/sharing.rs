@@ -34,6 +34,21 @@ pub async fn status(
     Ok(Json(service.status(workspace).await?))
 }
 
+/// How this device's work in a shared workspace stands with the other
+/// members now. A read, on `read_documents` like the status beside it; the
+/// live sessions it reports on belong to the invitation host.
+pub async fn delivery(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(workspace): Path<WorkspaceId>,
+) -> ApiResult<Json<koru_store_wire::WorkspaceDelivery>> {
+    caller.require(Scope::ReadDocuments)?;
+    let service = state
+        .invitation_service()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    Ok(Json(service.delivery(workspace).await?))
+}
+
 pub async fn share(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,

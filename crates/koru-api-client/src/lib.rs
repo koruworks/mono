@@ -142,8 +142,9 @@ pub use koru_store_client::{
     WorkspaceCreationContext,
 };
 pub use koru_store_client::{
-    ChangeMember, MemberAction, MemberChangeOutcome, MemberChanged, MemberRefusal, ShareWorkspace,
-    SharingEligibility, WorkspaceMember, WorkspaceSharing,
+    ChangeMember, DocumentNotSyncing, MemberAction, MemberChangeOutcome, MemberChanged,
+    MemberRefusal, NotSyncingDirection, ShareWorkspace, SharingEligibility, WorkspaceDelivery,
+    WorkspaceMember, WorkspaceSharing,
 };
 /// A shared workspace as the Store states it, and the closed-feature refusal.
 pub use koru_store_client::{

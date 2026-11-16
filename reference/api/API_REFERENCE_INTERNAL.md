@@ -11,6 +11,7 @@ Generated from the route catalog. Do not edit.
 - POST `/v1/workspaces/{id}/invitations/commit` — Commit or replay the exact prepared Issue or Cancel (Public)
 - GET `/v1/workspaces/{id}/invitations/{instance}` — Read retained invitation definitions as a current workspace member (Public)
 - GET `/v1/workspaces/{id}/sharing` — Read local sharing eligibility and current authorized members (Public)
+- GET `/v1/workspaces/{id}/sharing/delivery` — Read how this device's work in a shared workspace is reaching the other members (Public)
 - POST `/v1/workspaces/{id}/sharing` — Share a creation-sealed workspace as its current local Owner (Public)
 - POST `/v1/workspaces/{id}/sharing/members` — Change a member's role, remove a member, or leave, as the local member (Public)
 - GET `/v1/status` — What this store is and what it can do (Public)

@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! What a member's app reads to say how their work is reaching the others
+//! (`GET /v1/workspaces/{id}/sharing/delivery`): whether this device is
+//! online, the members it has a live session with now, and the documents
+//! recorded as not syncing with a member and which way. Two real Stores, as
+//! the rest of this file.
+
+use super::*;
+use koru_store_api::routes::workspaces::invitations::InvitationService;
+use koru_store_wire::{DocumentNotSyncing, NotSyncingDirection};
+
+/// Before a session: online, nobody connected, nothing recorded. With one:
+/// the other member is named. After a paste past the per-edit bounds, which
+/// the receiver refuses and the sender then stops sending: each side names
+/// the document, its title, the member, and its own direction; the session
+/// is still there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live content gate"]
+async fn live_delivery_names_the_connected_member_and_a_document_that_does_not_cross() {
+    use crate::daemon::invitations::live::session::{NOT_RECEIVING, NOT_SENDING};
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+
+    let alone = a.host.delivery(workspace).await.unwrap();
+    assert!(alone.online, "the listener holds its registration");
+    assert!(alone.connected.is_empty(), "{alone:?}");
+    assert!(alone.not_syncing.is_empty(), "{alone:?}");
+
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let on_a = a.host.delivery(workspace).await.unwrap();
+    let on_b = b.host.delivery(workspace).await.unwrap();
+    assert_eq!(on_a.connected, [b.profile()]);
+    assert_eq!(on_b.connected, [a.profile()]);
+    assert!(on_a.not_syncing.is_empty() && on_b.not_syncing.is_empty());
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    paste_on(&a, workspace, document, 2_100, 1_024);
+    let (to_b, to_a) = ((workspace, b.profile()), (workspace, a.profile()));
+    eventually_within(
+        Duration::from_secs(90),
+        || {
+            a.host.live().not_syncing(&to_b, document) == Some(NOT_SENDING)
+                && b.host.live().not_syncing(&to_a, document) == Some(NOT_RECEIVING)
+        },
+        "the document past the bounds was not recorded as not syncing on both sides",
+    )
+    .await;
+    let on_a = a.host.delivery(workspace).await.unwrap();
+    let on_b = b.host.delivery(workspace).await.unwrap();
+    assert_eq!(
+        on_a.not_syncing,
+        [DocumentNotSyncing {
+            document,
+            title: "Shared page".into(),
+            member: b.profile(),
+            direction: NotSyncingDirection::Sending,
+        }]
+    );
+    assert_eq!(
+        on_b.not_syncing,
+        [DocumentNotSyncing {
+            document,
+            title: "Shared page".into(),
+            member: a.profile(),
+            direction: NotSyncingDirection::Receiving,
+        }]
+    );
+    assert_eq!(on_a.connected, [b.profile()], "the session stayed");
+    assert!(on_a.online && on_b.online);
+    b.stop().await;
+    a.stop().await;
+}

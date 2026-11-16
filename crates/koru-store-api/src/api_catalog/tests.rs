@@ -362,6 +362,7 @@ fn exactly_the_sharing_mutations_take_the_sharing_scope() {
     );
     for (method, path) in [
         ("GET", "/v1/workspaces/{id}/sharing"),
+        ("GET", "/v1/workspaces/{id}/sharing/delivery"),
         ("GET", "/v1/workspaces/{id}/invitations/{instance}"),
         ("GET", "/v1/profiles/{profile}/workspace-joins"),
         ("GET", "/v1/profiles/{profile}/workspace-joins/{operation}"),
@@ -461,9 +462,10 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // Join routes (list, preview, accept, observe, supersede), the three
     // invitation routes (prepare, commit, read), sharing's read and first
     // share (one path), member changes, and the local pending probe — 130
-    // rows over 106 paths.
-    assert_eq!(ROUTES.len(), 130, "a row was added or removed");
-    assert_eq!(paths.len(), 106, "a path was added or removed");
+    // rows over 106 paths. Delivery state adds one read on a path of its own
+    // — 131 rows over 107 paths.
+    assert_eq!(ROUTES.len(), 131, "a row was added or removed");
+    assert_eq!(paths.len(), 107, "a path was added or removed");
 }
 
 #[test]
