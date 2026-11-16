@@ -24,6 +24,7 @@ use super::link::fake::FakeLink;
 use super::*;
 
 mod manifest_now;
+mod own_undo;
 mod title_reconcile;
 
 /// A session over a fake link, and a document to drive it with.

@@ -1205,7 +1205,34 @@ impl WorkspaceDoc {
             self.doc.commit();
             self.doc.detach();
         }
+        self.follow_undo_group();
         out
+    }
+
+    /// **Keep [`grouping`](Self::in_group) true to Loro's own group.** An
+    /// import that touches what the open undo group touched (another member
+    /// typing in the paragraph this person is typing in) ends Loro's group
+    /// silently: its later edits cannot merge across a remote change. Left
+    /// believing the group is open, [`begin_group`](Self::begin_group) opened
+    /// none, and every keystroke after the import became its own undo step,
+    /// so Ctrl+Z took back one character at a time. Asked after each import:
+    /// starting a group succeeds only when none is open, and is then undone
+    /// at once, so the next keystroke opens a fresh one.
+    fn follow_undo_group(&mut self) {
+        if !self.grouping {
+            return;
+        }
+        let Some(undo) = &mut self.undo else {
+            return;
+        };
+        match undo.group_start() {
+            Err(loro::LoroError::UndoGroupAlreadyStarted) => {}
+            Ok(()) => {
+                undo.group_end();
+                self.grouping = false;
+            }
+            Err(_) => self.grouping = false,
+        }
     }
 
     pub fn doc(&self) -> &LoroDoc {
@@ -1762,6 +1789,13 @@ impl WorkspaceDoc {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take();
+        }
+        // **A read-only replica undoes nothing, and keeps its history.** Loro
+        // takes the step off its stack before the detached document refuses
+        // the edit, so an undo asked while a document is held would throw
+        // that step away for good: released again, Ctrl+Z did nothing.
+        if self.doc.is_detached() {
+            return Ok(false);
         }
         let Some(undo) = &mut self.undo else {
             return Ok(false);

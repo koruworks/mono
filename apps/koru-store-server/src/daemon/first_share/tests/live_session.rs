@@ -21,6 +21,8 @@ use koru_store_api::signer::{RecordSigner, SignerFuture, SigningError, SigningPu
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+mod delivery;
+
 /// The gateway's adapter (`koru-api-gateway` `BridgeSigner`), purpose for
 /// purpose; refusals are not told apart here.
 struct BridgeSigner(Link);

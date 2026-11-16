@@ -291,6 +291,68 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }))
     }
 
+    /// **Who the members of `workspace` are now, as the cached admission
+    /// holds them**: the local member, their role, and every other current
+    /// member with theirs. Admitted exactly as a read is, so only a current
+    /// member through a local client is answered. Costs what any shared read
+    /// costs: the catalog and placement rows and the governance row's stored
+    /// position; the governance unit is replayed and verified again only
+    /// when that position moved since the last admission. A private
+    /// workspace answers `None`.
+    pub fn local_member_roles(
+        &mut self,
+        workspace: WorkspaceId,
+    ) -> Result<Option<crate::shared_local::LocalMembers>> {
+        let Some(admitted) = self.ensure_member_open(workspace, Access::Read)? else {
+            return Ok(None);
+        };
+        let role = admitted.role.ok_or_else(no_local_member)?;
+        let cut = self.open[&workspace]
+            .local
+            .cut
+            .as_ref()
+            .ok_or_else(no_local_member)?;
+        let others = cut
+            .members
+            .iter()
+            .filter(|(profile, _)| **profile != admitted.actor.profile)
+            .filter_map(|(profile, (_, _, role, _))| Some((*profile, (*role)?)))
+            .collect();
+        Ok(Some(crate::shared_local::LocalMembers {
+            member: admitted.actor.profile,
+            role,
+            others,
+        }))
+    }
+
+    /// The titles of `documents` in `workspace`'s listing, each looked up by
+    /// id rather than by walking the listing: a document the listing does
+    /// not hold is left out, one with no title answers an empty string.
+    /// Admitted as a read of this device's own copy is.
+    pub fn document_titles(
+        &mut self,
+        workspace: WorkspaceId,
+        documents: &[DocumentId],
+    ) -> Result<Vec<(DocumentId, String)>> {
+        let shared = self
+            .ensure_member_open(workspace, Access::OwnCopy)?
+            .is_some();
+        if !shared {
+            // A private workspace's listing is its index, as `documents` reads it.
+            let entries = self.open[&workspace].repo.entries()?;
+            return Ok(entries
+                .into_iter()
+                .filter(|entry| documents.contains(&entry.id))
+                .map(|entry| (entry.id, entry.title))
+                .collect());
+        }
+        let manifest = &self.open[&workspace].manifest;
+        Ok(documents
+            .iter()
+            .filter_map(|document| Some((*document, manifest.title(*document)?)))
+            .collect())
+    }
+
     /// [`Self::local_sharing`], and for a former member reading their own
     /// copy (the [`Access::OwnCopy`] widening) the statement that the
     /// membership ended: how, the role held when it ended, no write

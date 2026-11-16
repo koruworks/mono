@@ -1022,6 +1022,13 @@ impl Manifest {
         self.index.contains_key(&id)
     }
 
+    /// One document's title, by its id, without walking the tree: `None`
+    /// when the manifest does not list it, an empty string when it has none.
+    pub fn title(&self, id: DocumentId) -> Option<String> {
+        let meta = self.meta_of(id).ok()?;
+        Some(meta.get(K_TITLE).and_then(as_string).unwrap_or_default())
+    }
+
     /// Every document, in tree order, as the rows the SQL mirror holds.
     ///
     /// This is the whole reason the manifest exists: a listing that costs one

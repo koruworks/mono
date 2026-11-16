@@ -1318,6 +1318,17 @@ impl Shared {
             .unwrap_or(true)
     }
 
+    /// Whether `key` has a session in use, for what a person is told. A
+    /// table that cannot be read answers no: unlike
+    /// [`is_ready`](Self::is_ready), whose yes keeps the dialer from dialing
+    /// a pair twice, this answer is a statement that work is reaching a
+    /// member.
+    pub(in crate::daemon) fn is_connected(&self, key: &Key) -> bool {
+        self.sessions
+            .lock()
+            .is_ok_and(|sessions| sessions.contains_key(key))
+    }
+
     /// Whether the session with `serial` is the one in use for `key`, not a
     /// candidate waiting beside it: only that one starts an exchange.
     fn is_main(&self, key: &Key, serial: u64) -> bool {
@@ -1539,6 +1550,26 @@ impl Shared {
             .lock()
             .ok()
             .and_then(|status| status.get(&(*key, document)).copied())
+    }
+
+    /// Every document recorded as not syncing in `workspace`, with the
+    /// member and why: what the delivery read lists, read once rather than
+    /// asked per document and member. A table that cannot be read answers
+    /// none.
+    pub(in crate::daemon) fn not_syncing_in(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Vec<(ProfileId, koru_store_core::DocumentId, &'static str)> {
+        self.content_status
+            .lock()
+            .map(|status| {
+                status
+                    .iter()
+                    .filter(|(((at, _), _), _)| *at == workspace)
+                    .map(|(((_, member), document), why)| (*member, *document, *why))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// This pair's judgement back-off grown as after `times` refusals.

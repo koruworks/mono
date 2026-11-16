@@ -85,9 +85,9 @@ pub use koru_store_wire::{
     WorkspaceCreationContext,
 };
 pub use koru_store_wire::{
-    ChangeMember, MemberAction, MemberChangeOutcome, MemberChanged, MemberRefusal, MemberRole,
-    MembershipEnded, ShareWorkspace, SharedStanding, SharingEligibility, WorkspaceMember,
-    WorkspaceSharing,
+    ChangeMember, ConnectedMember, DocumentNotSyncing, MemberAction, MemberChangeOutcome,
+    MemberChanged, MemberRefusal, MemberRole, MembershipEnded, NotSyncingDirection, ShareWorkspace,
+    SharedStanding, SharingEligibility, WorkspaceDelivery, WorkspaceMember, WorkspaceSharing,
 };
 pub use koru_store_wire::{
     CommitInvitation, InvitationMode, InvitationRedeemer, PrepareInvitation, PreparedInvitation,

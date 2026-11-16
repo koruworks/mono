@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! What the Share panel says about delivery, from the Store's answer alone,
+//! and the question that fetches it: asked apart from the status, never
+//! making the panel busy, an older answer never replacing a newer one.
+
+use super::*;
+use koru_api_client::{
+    ConnectedMember, DocumentNotSyncing, MemberRole, NotSyncingDirection, WorkspaceDelivery,
+    WorkspaceMember,
+};
+
+fn member(profile: ProfileId, role: MemberRole) -> WorkspaceMember {
+    WorkspaceMember {
+        profile,
+        role,
+        display_name: None,
+        color: None,
+    }
+}
+
+/// A Share panel's draft for a shared workspace whose local member is `me`
+/// with `role`, among `others`.
+fn shared_draft(me: ProfileId, role: MemberRole, others: &[(ProfileId, MemberRole)]) -> ShareDraft {
+    let mut model = Sharing::default();
+    let workspace = WorkspaceId::new();
+    let Some(Command::Read { ticket, .. }) = model.open(workspace, me) else {
+        panic!("the panel asked nothing")
+    };
+    let mut seen = observation(me);
+    seen.status.eligibility = SharingEligibility::Shared;
+    seen.status.shared = true;
+    seen.status.complete = true;
+    seen.status.local_role = Some(role);
+    seen.status.members = std::iter::once(member(me, role))
+        .chain(others.iter().map(|(profile, role)| member(*profile, *role)))
+        .collect();
+    assert!(model.receive(Reply {
+        ticket,
+        workspace,
+        result: Ok(seen),
+    }));
+    model.active().unwrap().clone()
+}
+
+/// The Store's answer: online or not, the local member's role now, and the
+/// members connected now with theirs.
+fn answer(
+    online: bool,
+    local: MemberRole,
+    connected: &[(ProfileId, MemberRole)],
+) -> WorkspaceDelivery {
+    WorkspaceDelivery {
+        online,
+        local_role: local,
+        connected: connected
+            .iter()
+            .map(|(profile, role)| ConnectedMember {
+                profile: *profile,
+                role: *role,
+            })
+            .collect(),
+        not_syncing: Vec::new(),
+    }
+}
+
+fn state(draft: &ShareDraft) -> Option<DeliveryState> {
+    draft.delivery_view().map(|view| view.state)
+}
+
+#[test]
+fn the_panel_says_connected_waiting_or_offline_from_the_stores_answer() {
+    let (me, owner, viewer) = (ProfileId::new(), ProfileId::new(), ProfileId::new());
+    let others = [(owner, MemberRole::Owner), (viewer, MemberRole::Viewer)];
+
+    // A writer: anyone connected takes the changes.
+    let mut editor = shared_draft(me, MemberRole::Editor, &others);
+    assert_eq!(
+        state(&editor),
+        None,
+        "nothing said before the Store answers"
+    );
+    editor.delivery = Some(answer(
+        true,
+        MemberRole::Editor,
+        &[(viewer, MemberRole::Viewer)],
+    ));
+    assert_eq!(state(&editor), Some(DeliveryState::Connected));
+    editor.delivery = Some(answer(true, MemberRole::Editor, &[]));
+    assert_eq!(state(&editor), Some(DeliveryState::WaitingForMember));
+    editor.delivery = Some(answer(
+        false,
+        MemberRole::Editor,
+        &[(owner, MemberRole::Owner)],
+    ));
+    assert_eq!(
+        state(&editor),
+        Some(DeliveryState::Offline),
+        "offline whatever the sessions say"
+    );
+
+    // A reader: only a member who may write can send anything new.
+    let mut reader = shared_draft(me, MemberRole::Viewer, &others);
+    reader.delivery = Some(answer(
+        true,
+        MemberRole::Viewer,
+        &[(viewer, MemberRole::Viewer)],
+    ));
+    assert_eq!(state(&reader), Some(DeliveryState::WaitingForWriter));
+    reader.delivery = Some(answer(
+        true,
+        MemberRole::Viewer,
+        &[(owner, MemberRole::Owner)],
+    ));
+    assert_eq!(state(&reader), Some(DeliveryState::Receiving));
+    reader.delivery = Some(answer(false, MemberRole::Viewer, &[]));
+    assert_eq!(state(&reader), Some(DeliveryState::Offline));
+
+    // Not shared: nothing about delivery. (A member no longer is refused
+    // by the Store, and the answer is then none.)
+    let mut private = editor.clone();
+    private.status.as_mut().unwrap().shared = false;
+    assert_eq!(state(&private), None);
+}
+
+#[test]
+fn a_document_that_does_not_cross_is_named_once_by_title() {
+    let (me, owner, viewer) = (ProfileId::new(), ProfileId::new(), ProfileId::new());
+    let mut draft = shared_draft(
+        me,
+        MemberRole::Editor,
+        &[(owner, MemberRole::Owner), (viewer, MemberRole::Viewer)],
+    );
+    let (big, other) = (
+        koru_store_core::DocumentId::new(),
+        koru_store_core::DocumentId::new(),
+    );
+    let mut delivery = answer(
+        true,
+        MemberRole::Editor,
+        &[(owner, MemberRole::Owner), (viewer, MemberRole::Viewer)],
+    );
+    delivery.not_syncing = vec![
+        DocumentNotSyncing {
+            document: big,
+            title: "Big paste".into(),
+            member: owner,
+            direction: NotSyncingDirection::Sending,
+        },
+        DocumentNotSyncing {
+            document: big,
+            title: "Big paste".into(),
+            member: viewer,
+            direction: NotSyncingDirection::Sending,
+        },
+        DocumentNotSyncing {
+            document: other,
+            title: "Their huge edit".into(),
+            member: owner,
+            direction: NotSyncingDirection::Receiving,
+        },
+    ];
+    draft.delivery = Some(delivery);
+    assert_eq!(
+        draft.delivery_view(),
+        Some(DeliveryView {
+            state: DeliveryState::Connected,
+            not_syncing: vec!["Big paste".into(), "Their huge edit".into()],
+        })
+    );
+}
+
+#[test]
+fn the_delivery_question_never_makes_the_panel_busy_and_an_old_answer_is_dropped() {
+    let mut model = Sharing::default();
+    let (workspace, me) = (WorkspaceId::new(), ProfileId::new());
+    let Some(Command::Read { ticket, .. }) = model.open(workspace, me) else {
+        panic!()
+    };
+    assert!(
+        model.ask_delivery().is_none(),
+        "asked before the workspace is known to be shared"
+    );
+    let mut seen = observation(me);
+    seen.status.shared = true;
+    seen.status.local_role = Some(MemberRole::Editor);
+    model.receive(Reply {
+        ticket,
+        workspace,
+        result: Ok(seen),
+    });
+
+    let first = model.ask_delivery().expect("asked once shared");
+    assert!(model.ask_delivery().is_none(), "one question at a time");
+    assert!(model.delivery_pending());
+    assert!(!model.active().unwrap().busy, "the panel stays as it was");
+    assert!(!model.busy());
+    assert!(!model.receive_delivery(DeliveryReply {
+        ticket: first.ticket + 1,
+        workspace,
+        result: Ok(answer(true, MemberRole::Editor, &[])),
+    }));
+    assert!(model.receive_delivery(DeliveryReply {
+        ticket: first.ticket,
+        workspace,
+        result: Ok(answer(true, MemberRole::Editor, &[])),
+    }));
+    assert!(!model.delivery_pending());
+    assert_eq!(
+        model.active().unwrap().delivery,
+        Some(answer(true, MemberRole::Editor, &[]))
+    );
+
+    // A refusal (an older Store, a member no longer) shows nothing, not the
+    // old answer.
+    let second = model.ask_delivery().unwrap();
+    assert!(model.receive_delivery(DeliveryReply {
+        ticket: second.ticket,
+        workspace,
+        result: Err(koru_store_core::Error::bare(Code::Forbidden)),
+    }));
+    assert_eq!(model.active().unwrap().delivery, None);
+
+    // Losing the link forgets what was said; so does closing the panel.
+    let third = model.ask_delivery().unwrap();
+    model.receive_delivery(DeliveryReply {
+        ticket: third.ticket,
+        workspace,
+        result: Ok(answer(true, MemberRole::Editor, &[])),
+    });
+    let unanswered = model.ask_delivery().unwrap();
+    assert!(model.disconnected());
+    assert_eq!(model.active().unwrap().delivery, None);
+    assert!(!model.delivery_pending(), "nothing will answer it now");
+    assert!(!model.receive_delivery(DeliveryReply {
+        ticket: unanswered.ticket,
+        workspace,
+        result: Ok(answer(true, MemberRole::Editor, &[])),
+    }));
+    let fourth = model.ask_delivery().unwrap();
+    model.close();
+    assert!(!model.delivery_pending());
+    assert!(!model.receive_delivery(DeliveryReply {
+        ticket: fourth.ticket,
+        workspace,
+        result: Ok(answer(true, MemberRole::Editor, &[])),
+    }));
+}
+
+/// Review: the roles the delivery line is judged by are the status read when
+/// the panel opened; the delivery answer carries none. A member who joined
+/// (or was promoted) since, and is connected now, is unknown to that status,
+/// so a reader is told "No member who can edit is online now, so no new
+/// changes can reach you" while that member's edits are arriving. The same
+/// staleness tells a person demoted to Viewer with the panel open
+/// "Connected. Your changes reach the members who are online now."
+#[test]
+fn review_a_connected_member_the_panel_has_not_read_is_not_said_to_be_absent() {
+    let (me, owner, joined) = (ProfileId::new(), ProfileId::new(), ProfileId::new());
+    let mut reader = shared_draft(me, MemberRole::Viewer, &[(owner, MemberRole::Owner)]);
+    // `joined` became an Editor after the panel read the status, and has a
+    // live session with this device now.
+    reader.delivery = Some(answer(
+        true,
+        MemberRole::Viewer,
+        &[(joined, MemberRole::Editor)],
+    ));
+    assert_ne!(
+        state(&reader),
+        Some(DeliveryState::WaitingForWriter),
+        "the panel states no writer is online while a connected member it cannot judge may be one"
+    );
+}
+
+/// The Store's answer judges the local member too: a person demoted to
+/// Viewer while the panel is open is not told their changes reach anyone,
+/// and a person promoted to Editor is not told to wait for a writer.
+#[test]
+fn a_role_changed_with_the_panel_open_is_judged_by_the_stores_answer() {
+    let (me, viewer) = (ProfileId::new(), ProfileId::new());
+    let mut demoted = shared_draft(me, MemberRole::Editor, &[(viewer, MemberRole::Viewer)]);
+    demoted.delivery = Some(answer(
+        true,
+        MemberRole::Viewer,
+        &[(viewer, MemberRole::Viewer)],
+    ));
+    assert_eq!(state(&demoted), Some(DeliveryState::WaitingForWriter));
+    let mut promoted = shared_draft(me, MemberRole::Viewer, &[(viewer, MemberRole::Viewer)]);
+    promoted.delivery = Some(answer(
+        true,
+        MemberRole::Editor,
+        &[(viewer, MemberRole::Viewer)],
+    ));
+    assert_eq!(state(&promoted), Some(DeliveryState::Connected));
+}

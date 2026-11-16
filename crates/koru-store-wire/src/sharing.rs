@@ -75,6 +75,70 @@ pub struct WorkspaceSharing {
     pub members: Vec<WorkspaceMember>,
 }
 
+/// How this device's work in a shared workspace stands with the other
+/// members, as its Store knows it at the moment of asking. Read only by the
+/// workspace's current member; nothing in it is stored, and nothing in it
+/// crosses to another member.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceDelivery {
+    /// Whether this device can reach other members at all now: the Store
+    /// holds its registration with the transport and this build carries
+    /// changes between members. `false` is offline, whatever else is here.
+    pub online: bool,
+    /// The local member's role, from the governance this answer was read
+    /// under: what the answer is to be judged by, never a status read
+    /// earlier.
+    pub local_role: MemberRole,
+    /// The other current members this device has a live session with now,
+    /// each with their role: a change accepted here is offered to each of
+    /// them at once.
+    pub connected: Vec<ConnectedMember>,
+    /// The documents recorded as not syncing with a member, and which way.
+    /// Recorded in memory when a transfer is refused for its size (an edit
+    /// over the budget, a document that cannot cross); cleared when the
+    /// document syncs again, and forgotten when the Store restarts.
+    pub not_syncing: Vec<DocumentNotSyncing>,
+}
+
+/// A current member this device has a live session with now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectedMember {
+    pub profile: ProfileId,
+    pub role: MemberRole,
+}
+
+/// One document that does not cross between this device and one member.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentNotSyncing {
+    pub document: DocumentId,
+    /// The document's title in this device's listing, for the person to
+    /// recognise it.
+    pub title: String,
+    pub member: ProfileId,
+    pub direction: NotSyncingDirection,
+}
+impl std::fmt::Debug for DocumentNotSyncing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentNotSyncing")
+            .field("document", &self.document)
+            .field("member", &self.member)
+            .field("direction", &self.direction)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotSyncingDirection {
+    /// This device stopped sending it: the member refused it, even whole.
+    Sending,
+    /// This device refused an edit to it from the member: past its bounds.
+    Receiving,
+}
+
 /// What a member asks of another member, or of their own membership.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]

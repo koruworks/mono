@@ -4,7 +4,8 @@
 //! GET only observes; a retained attempt is resumed by an explicit action.
 
 use koru_api_client::{
-    ChangeMember, MemberAction, MemberChangeOutcome, ShareWorkspace, WorkspaceSharing,
+    ChangeMember, MemberAction, MemberChangeOutcome, ShareWorkspace, WorkspaceDelivery,
+    WorkspaceSharing,
 };
 use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
 use std::collections::BTreeMap;
@@ -23,7 +24,85 @@ pub struct ShareDraft {
     /// The last member change this panel asked for, and what the Store
     /// answered. Cleared by the next read or change.
     pub change: Option<(MemberAction, MemberChangeOutcome)>,
+    /// How this device's work is reaching the other members, as the Store
+    /// last answered. `None` until it has, when it could not say (a Store
+    /// older than the question, a member no longer), and for a workspace not
+    /// shared. Read apart from the status, so it never makes the panel busy.
+    pub delivery: Option<WorkspaceDelivery>,
     ticket: u64,
+    delivery_ticket: Option<u64>,
+}
+
+/// What the Share panel says about how this person's work is reaching the
+/// other members, derived from what the Store answered and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliveryView {
+    pub state: DeliveryState,
+    /// Documents that do not cross between this device and some member,
+    /// once each, by title, in the order the Store listed them.
+    pub not_syncing: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryState {
+    /// A member who writes, with a live session to at least one other
+    /// member: every current member reads, so the changes go to them as
+    /// they are made.
+    Connected,
+    /// A member who only reads, with a live session to a member who may
+    /// write: what that member changes arrives as it is made.
+    Receiving,
+    /// Online, and no other member who would take the changes is reachable
+    /// now; changes wait on this device and go when one is.
+    WaitingForMember,
+    /// A reader, online, and no member who may write is reachable now:
+    /// nothing new can arrive until one is.
+    WaitingForWriter,
+    /// This device reaches no other member at all now.
+    Offline,
+}
+
+impl ShareDraft {
+    /// What the panel says about delivery, or nothing when the Store has not
+    /// said: before its first answer, to a Store older than the question,
+    /// and outside a shared workspace this person is still a member of.
+    ///
+    /// **Judged from that answer alone.** The roles in the status read when
+    /// the panel opened go stale: a member demoted, promoted or joined since
+    /// would be judged by the role they had then.
+    pub fn delivery_view(&self) -> Option<DeliveryView> {
+        self.status.as_ref().filter(|status| status.shared)?;
+        let delivery = self.delivery.as_ref()?;
+        let role = delivery.local_role;
+        let mut not_syncing: Vec<String> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for document in &delivery.not_syncing {
+            if seen.insert(document.document) {
+                not_syncing.push(document.title.clone());
+            }
+        }
+        use koru_api_client::MemberRole as Role;
+        let writes = |role: Role| matches!(role, Role::Owner | Role::Admin | Role::Editor);
+        let state = if !delivery.online {
+            DeliveryState::Offline
+        } else if writes(role) {
+            // Every current member reads, so anyone connected takes them.
+            if delivery.connected.is_empty() {
+                DeliveryState::WaitingForMember
+            } else {
+                DeliveryState::Connected
+            }
+        } else if delivery
+            .connected
+            .iter()
+            .any(|connected| writes(connected.role))
+        {
+            DeliveryState::Receiving
+        } else {
+            DeliveryState::WaitingForWriter
+        };
+        Some(DeliveryView { state, not_syncing })
+    }
 }
 
 fn eligible_private(status: &WorkspaceSharing) -> bool {
@@ -84,6 +163,21 @@ pub(crate) enum Command {
     },
 }
 
+/// Ask the Store how this device's work in `workspace` is reaching the
+/// other members.
+#[derive(Debug)]
+pub(crate) struct DeliveryCommand {
+    ticket: u64,
+    workspace: WorkspaceId,
+}
+
+#[derive(Debug)]
+pub(crate) struct DeliveryReply {
+    ticket: u64,
+    workspace: WorkspaceId,
+    result: Result<WorkspaceDelivery>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Reply {
     pub ticket: u64,
@@ -113,6 +207,12 @@ impl Sharing {
         self.active.and_then(|id| self.drafts.get(&id))
     }
     pub fn close(&mut self) {
+        // What was said about delivery holds only while the panel keeps
+        // asking: a panel opened later shows nothing until it is answered.
+        if let Some(draft) = self.active.and_then(|id| self.drafts.get_mut(&id)) {
+            draft.delivery = None;
+            draft.delivery_ticket = None;
+        }
         self.active = None;
     }
     pub fn busy(&self) -> bool {
@@ -142,7 +242,9 @@ impl Sharing {
             error: None,
             attempt: None,
             change: None,
+            delivery: None,
             ticket: 0,
+            delivery_ticket: None,
         });
         draft.busy = true;
         draft.error = None;
@@ -274,12 +376,64 @@ impl Sharing {
 
     pub(crate) fn disconnected(&mut self) -> bool {
         let mut changed = false;
-        for draft in self.drafts.values_mut().filter(|draft| draft.busy) {
-            changed = true;
-            draft.busy = false;
-            draft.error = Some(Code::StorageFailed);
+        for draft in self.drafts.values_mut() {
+            // Nothing answers a question in flight now, and what was last
+            // said about delivery is no longer known to hold.
+            let asked = draft.delivery_ticket.take().is_some();
+            let said = draft.delivery.take().is_some();
+            changed |= asked || said;
+            if draft.busy {
+                changed = true;
+                draft.busy = false;
+                draft.error = Some(Code::StorageFailed);
+            }
         }
         changed
+    }
+
+    /// Whether a delivery question is in flight: the host keeps collecting
+    /// answers until it is answered.
+    pub(crate) fn delivery_pending(&self) -> bool {
+        self.drafts
+            .values()
+            .any(|draft| draft.delivery_ticket.is_some())
+    }
+
+    /// Ask the Store about delivery for the open panel's workspace, unless it
+    /// is not shared (or not yet known to be), its member is no longer one,
+    /// or a question is already in flight. Never makes the panel busy.
+    pub(crate) fn ask_delivery(&mut self) -> Option<DeliveryCommand> {
+        let draft = self.drafts.get_mut(&self.active?)?;
+        let member = draft
+            .status
+            .as_ref()
+            .is_some_and(|status| status.shared && status.local_role.is_some());
+        if !member || draft.delivery_ticket.is_some() {
+            return None;
+        }
+        self.next_ticket += 1;
+        draft.delivery_ticket = Some(self.next_ticket);
+        Some(DeliveryCommand {
+            ticket: self.next_ticket,
+            workspace: draft.workspace,
+        })
+    }
+
+    /// The Store's answer about delivery. An answer to an older question is
+    /// dropped; a refusal (a Store older than the route, a member no longer)
+    /// leaves nothing to show rather than an old answer.
+    pub(crate) fn receive_delivery(&mut self, reply: DeliveryReply) -> bool {
+        let Some(draft) = self.drafts.get_mut(&reply.workspace) else {
+            return false;
+        };
+        if draft.delivery_ticket != Some(reply.ticket) {
+            return false;
+        }
+        draft.delivery_ticket = None;
+        let delivery = reply.result.ok();
+        let moved = draft.delivery != delivery;
+        draft.delivery = delivery;
+        moved
     }
 }
 
@@ -397,6 +551,17 @@ pub(crate) fn run(client: &koru_api_client::Client, command: Command) -> Reply {
         ticket,
         workspace,
         result,
+    }
+}
+
+pub(crate) fn run_delivery(
+    client: &koru_api_client::Client,
+    command: DeliveryCommand,
+) -> DeliveryReply {
+    DeliveryReply {
+        ticket: command.ticket,
+        workspace: command.workspace,
+        result: client.store().sharing_delivery(command.workspace),
     }
 }
 

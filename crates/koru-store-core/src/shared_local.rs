@@ -108,6 +108,16 @@ pub fn states_no_standing(error: &Error) -> bool {
 /// whether it may write instead of learning it from refusals. Only an
 /// admitted member is ever told: a caller who may not read the workspace is
 /// refused as any read is, and learns neither.
+/// The local member of a shared workspace and every other current member,
+/// each with their role, as the cached admission holds them
+/// ([`Store::local_member_roles`](crate::service::Store::local_member_roles)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalMembers {
+    pub member: crate::ProfileId,
+    pub role: crate::collaboration::Role,
+    pub others: Vec<(crate::ProfileId, crate::collaboration::Role)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalSharing {
     pub publication_basis: Option<crate::local_pending::LocalPublicationBasisV1>,

@@ -15221,6 +15221,7 @@ impl View for MainView {
         }
         self.arm_workspaces_poll_at(now);
         self.maintain_join(now);
+        self.maintain_delivery(now);
         // A deep-link caption follows a heading nobody here is editing, and
         // nothing announces that. Two seconds is the same tick the pane context
         // already runs on, and the work is one indexed query per linked

@@ -30,6 +30,17 @@ pub trait InvitationService: Send + Sync {
         workspace: WorkspaceId,
         instance: AdmissionInvitationId,
     ) -> InvitationFuture<'_, WorkspaceInvitation>;
+    /// How this device's work in `workspace` stands with the other members:
+    /// the host owns the live sessions between members, so it is the one
+    /// that knows. Only the workspace's current local member is answered; a
+    /// host without live sessions refuses.
+    fn delivery(
+        &self,
+        workspace: WorkspaceId,
+    ) -> InvitationFuture<'_, koru_store_wire::WorkspaceDelivery> {
+        let _ = workspace;
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
 }
 
 pub async fn prepare(

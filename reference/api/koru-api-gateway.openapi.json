@@ -8954,6 +8954,25 @@
           }
         ]
       },
+      "MembershipEnded": {
+        "description": "How the caller's membership of a shared workspace ended.",
+        "oneOf": [
+          {
+            "description": "The member's own Leave.",
+            "enum": [
+              "left"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Removed by someone who manages members.",
+            "enum": [
+              "removed"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "Message": {
         "properties": {
           "chat_id": {
@@ -15828,6 +15847,20 @@
       "SharedStanding": {
         "description": "What the Store states about a shared workspace to a member that may read\nit: the sharing identity its activation receipt holds, and the caller's\nown standing.\n\nThe identity is what a client gives `Manifest::accept_sharing` before its\nreplica of the shared manifest will write. It comes from the Store's\nreceipt, never from the manifest's own content.",
         "properties": {
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MembershipEnded"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Present only when the caller is a former member reading their own\ncopy: the membership ended, and how. `role` is then the role held when\nit ended, `may_write` is false and there is no publication basis. An\nolder client that does not know the field reads a member who may not\nwrite, which is read-only too."
+          },
           "genesis": {
             "description": "The activation genesis fact id: 64 lowercase hexadecimal characters.",
             "type": "string"

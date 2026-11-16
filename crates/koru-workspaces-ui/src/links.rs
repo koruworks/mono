@@ -72,6 +72,7 @@ enum Command {
     Join(crate::joins::Command),
     Invitation(crate::invitations::Command),
     Sharing(crate::sharing::Command),
+    SharingDelivery(crate::sharing::DeliveryCommand),
     Keyed(crate::CommandId, Box<Command>),
     /// Read the including-deleted catalog.
     Catalog,
@@ -181,6 +182,9 @@ impl WorkspaceLinks {
     }
     pub(crate) fn sharing(&self, command: crate::sharing::Command) {
         self.send(Command::Sharing(command));
+    }
+    pub(crate) fn sharing_delivery(&self, command: crate::sharing::DeliveryCommand) {
+        self.send(Command::SharingDelivery(command));
     }
     /// No link. The host feeds every row and nothing dials anything.
     pub fn disabled() -> Self {
@@ -664,6 +668,9 @@ fn run(client: &Client, command: Command) -> Answer {
             Answer::Invitation(crate::invitations::run(client, command))
         }
         Command::Sharing(command) => Answer::Sharing(crate::sharing::run(client, command)),
+        Command::SharingDelivery(command) => {
+            Answer::SharingDelivery(crate::sharing::run_delivery(client, command))
+        }
         Command::Create(request) => Answer::Created(request.execute(client)),
         Command::Keyed(id, command) => Answer::Settled(id, Box::new(run(client, *command))),
         Command::Pin(workspace, pinned) => {

@@ -1281,6 +1281,18 @@ impl Client {
         ))
     }
 
+    /// How this device's work in a shared workspace is reaching the other
+    /// members now. A Store older than this route answers not found.
+    pub fn sharing_delivery(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<koru_store_wire::WorkspaceDelivery> {
+        self.get(&format!(
+            "/v1/workspaces/{}/sharing/delivery",
+            workspace.to_storage()
+        ))
+    }
+
     pub fn prepare_invitation(
         &self,
         workspace: WorkspaceId,

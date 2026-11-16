@@ -364,6 +364,19 @@ pub const ROUTES: &[Route] = &[
         returns: "typed eligibility, local role, completion state and members; an incomplete Owner operation supplies its exact pending attempt for an authorized management retry",
     },
     Route {
+        method: "GET",
+        // The app's own panel read, like the Cloud-sync waiting list: no
+        // compatibility promise while its shape grows (W14, W15).
+        audience: Audience::Internal,
+        path: "/v1/workspaces/{id}/sharing/delivery",
+        handler: || get(routes::workspaces::sharing::delivery),
+        request: None,
+        response: Some(|g| g.subschema_for::<koru_store_wire::WorkspaceDelivery>()),
+        scope: Some(Scope::ReadDocuments),
+        summary: "Read how this device's work in a shared workspace is reaching the other members",
+        returns: "whether this device can reach other members now, the members it has a live session with, and the documents recorded as not syncing with a member and which way; only the current local member is answered, and nothing in it is stored",
+    },
+    Route {
         method: "POST",
         audience: Audience::Public,
         path: "/v1/workspaces/{id}/sharing",
