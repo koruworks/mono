@@ -918,3 +918,199 @@ async fn deleting_a_workspace_already_in_the_trash_answers_not_found() {
         );
     }
 }
+
+// ------------------------------------------- review round 2: attack tests
+
+/// Every form in which a shared id could be written into a bundle: the
+/// canonical storage string and the raw 16 bytes.
+fn id_forms(uuid: uuid::Uuid, storage: String) -> Vec<Vec<u8>> {
+    vec![
+        storage.into_bytes(),
+        uuid.to_string().into_bytes(),
+        uuid.simple().to_string().into_bytes(),
+        uuid.as_bytes().to_vec(),
+    ]
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// **Nothing in the bundle names the shared workspace or its documents.**
+/// Scans the bundle manifest as serialized and every snapshot it carries
+/// (manifest, content, history) for the shared workspace id, the shared
+/// manifest id, the governance id and the content document id, in string
+/// and raw form.
+#[tokio::test]
+async fn review2_no_shared_id_anywhere_in_the_bundle() {
+    let f = Fixture::new();
+    removed_editor_holding(&f, 0);
+    let shared_manifest = f.store().local_client().manifest_id(f.workspace).unwrap();
+    let bundle = f
+        .store()
+        .local_client()
+        .export_workspace(f.workspace, at())
+        .unwrap();
+    let mut forms = id_forms(f.workspace.as_uuid(), f.workspace.to_storage());
+    for document in [shared_manifest, f.page, f.genesis.body.governance] {
+        forms.extend(id_forms(document.as_uuid(), document.to_storage()));
+    }
+    let mut parts: Vec<(String, Vec<u8>)> = vec![(
+        "bundle manifest".into(),
+        serde_json::to_vec(&bundle.manifest).unwrap(),
+    )];
+    for (id, bytes) in &bundle.snapshots {
+        parts.push((format!("snapshot {id:?}"), bytes.clone()));
+    }
+    for (id, bytes) in &bundle.history_snapshots {
+        parts.push((format!("history {id:?}"), bytes.clone()));
+    }
+    for (what, bytes) in &parts {
+        for form in &forms {
+            assert!(
+                !contains(bytes, form),
+                "{what} still names a shared id ({} bytes form)",
+                form.len()
+            );
+        }
+    }
+}
+
+/// **Two exports are two workspaces.** The ids are minted per export, so a
+/// Restore of each lists its own private workspace, beside the copy and
+/// beside each other; each opens, lists the page and serves its content,
+/// and the shared copy's routes are untouched.
+#[tokio::test]
+async fn review2_two_exports_restore_side_by_side_and_open() {
+    let f = Fixture::new();
+    removed_editor_holding(&f, 0);
+    let content = f
+        .store()
+        .local_client()
+        .snapshot(f.workspace, f.page)
+        .unwrap();
+    let owner = f.store().workspace(f.private).unwrap().owner;
+    let mut restored = Vec::new();
+    for _ in 0..2 {
+        let bundle = f
+            .store()
+            .local_client()
+            .export_workspace(f.workspace, at())
+            .unwrap();
+        let workspace = f
+            .store()
+            .import_workspace(&bundle, ImportMode::Restore, owner, at())
+            .expect("a Restore of each export")
+            .workspace;
+        let manifest = bundle.manifest_document().unwrap();
+        let page = bundle
+            .manifest
+            .documents
+            .iter()
+            .find(|document| document.id != manifest)
+            .unwrap()
+            .id;
+        let listed: Vec<DocumentId> = f
+            .store()
+            .documents(workspace)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        assert_eq!(listed, vec![page], "the restored manifest lists the page");
+        assert_eq!(f.store().snapshot(workspace, page).unwrap(), content);
+        assert_eq!(f.store().locate(page).unwrap(), Some(workspace));
+        restored.push((workspace, page));
+    }
+    assert_ne!(restored[0], restored[1], "two exports shared their ids");
+    assert_eq!(f.store().locate(f.page).unwrap(), Some(f.workspace));
+}
+
+/// A manifest entry with no document row in a private workspace: what an
+/// own-device sync leaves while the manifest has arrived and the bytes of
+/// that document have not.
+fn listed_without_a_row(f: &Fixture) -> DocumentId {
+    let manifest_id = f.store().manifest_id(f.private).unwrap();
+    let bytes = f.store().snapshot(f.private, manifest_id).unwrap();
+    let mut manifest = koru_store_core::manifest::Manifest::from_snapshot(&bytes).unwrap();
+    manifest.set_peer_id(9_191).unwrap();
+    let before = manifest.version();
+    let ghost = DocumentId::new();
+    manifest
+        .add_document_at(ghost, "Arriving", "page", None, None)
+        .unwrap();
+    let delta = manifest.export_updates_since(&before).unwrap();
+    let mut store = f.store();
+    store
+        .apply_update(
+            f.private,
+            manifest_id,
+            delta,
+            at(),
+            koru_store_core::ports::UpdateOrigin::Store,
+        )
+        .unwrap();
+    store.flush(f.private, manifest_id, at()).unwrap();
+    ghost
+}
+
+fn joinable(f: &Fixture, room: Room) -> bool {
+    let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let who = f.state.rooms.next_connection();
+    let joined = f.state.rooms.join(room.clone(), who, sender);
+    f.state.rooms.leave(&room, who);
+    joined
+}
+
+/// **Released path: a private workspace's Trash and restore block and
+/// reopen the same rooms.** DELETE blocks every listed document's room
+/// (`documents`), restore reopens only rooms of documents with a row here
+/// (`workspace_rooms`). A listed document whose bytes have not arrived stays
+/// blocked after the restore, so its room refuses every join until the
+/// Store restarts. On the base both routes used the listing.
+#[tokio::test]
+async fn review2_restore_reopens_every_room_the_private_delete_blocked() {
+    let f = Fixture::new();
+    let ghost = listed_without_a_row(&f);
+    assert!(joinable(&f, Room::Document(ghost)), "open before the Trash");
+    let uri = format!("/v1/workspaces/{}", f.private.to_storage());
+    let (status, body) = status_and_body(&f.state, "DELETE", uri.clone(), None).await;
+    assert!(status.is_success(), "{status}: {body}");
+    assert!(!joinable(&f, Room::Document(ghost)), "blocked by the Trash");
+    let (status, body) = status_and_body(&f.state, "POST", format!("{uri}/restore"), None).await;
+    assert!(status.is_success(), "{status}: {body}");
+    assert!(
+        joinable(&f, Room::Document(f.private_page)),
+        "a restored document room stayed blocked"
+    );
+    assert!(
+        joinable(&f, Room::Document(ghost)),
+        "a listed document room stayed blocked after the restore"
+    );
+}
+
+/// **Remove copy still disconnects the copy's own rooms.** The DELETE route
+/// lists the former member's copy through the admitted listing, blocks the
+/// page room and the manifest room, and the restore reopens both.
+#[tokio::test]
+async fn review2_remove_copy_blocks_the_copys_rooms_and_restore_reopens_them() {
+    let f = Fixture::new();
+    removed_editor_holding(&f, 0);
+    assert!(joinable(&f, Room::Document(f.page)));
+    let (status, body) = delete_route(&f).await;
+    assert!(status.is_success(), "{status}: {body}");
+    assert!(
+        !joinable(&f, Room::Document(f.page)),
+        "the page room is open"
+    );
+    assert!(
+        !joinable(&f, Room::Manifest(f.workspace)),
+        "the manifest room is open"
+    );
+    let (status, body) = restore_route(&f).await;
+    assert!(status.is_success(), "{status}: {body}");
+    assert!(joinable(&f, Room::Document(f.page)));
+    assert!(joinable(&f, Room::Manifest(f.workspace)));
+}
