@@ -75,9 +75,7 @@ impl Extras {
         Presence {
             selection,
             view: self.view,
-            pointer: self
-                .pointer
-                .filter(|_| matches!(self.view, View::Here { .. })),
+            pointer: self.pointer.filter(|pointer| pointer.fits(self.view)),
             following: self.following,
         }
     }
@@ -564,7 +562,7 @@ impl WindowPresence {
         let view_state = place.map_or(View::Unstated, wire_view);
         if view_state != self.view {
             self.view = view_state;
-            if !matches!(view_state, View::Here { .. }) {
+            if self.pointer.is_some_and(|pointer| !pointer.fits(view_state)) {
                 self.pointer = None;
             }
         }
@@ -799,7 +797,7 @@ impl WindowPresence {
             pointer: self
                 .pointer
                 .filter(|_| self.pointer_shared.load(Ordering::Acquire))
-                .filter(|_| matches!(self.view, View::Here { .. })),
+                .filter(|pointer| pointer.fits(self.view)),
             following: self.following_in(room),
         }
     }
@@ -998,7 +996,7 @@ impl WindowPresence {
                     continue;
                 }
                 let rank = match peer.state().view {
-                    View::Here { .. } => 3,
+                    View::Here { .. } | View::Canvas { .. } => 3,
                     View::Elsewhere { .. } | View::Away => 2,
                     View::Unstated => 1,
                 };
@@ -1079,12 +1077,11 @@ fn wire_view(place: ViewPlace) -> View {
 /// A pointer as the payload says it; `None` for one naming no node.
 fn wire_pointer(pointer: PointerAt) -> Option<Pointer> {
     match pointer {
-        PointerAt::Page { node, x, y } => Some(Pointer {
+        PointerAt::Page { node, x, y } => (!node.as_uuid().is_nil()).then(|| Pointer::Row {
             node: node.as_uuid(),
             x: wire_coordinate(x),
             y: wire_coordinate(y),
-        })
-        .filter(|pointer| !pointer.node.is_nil()),
+        }),
     }
 }
 

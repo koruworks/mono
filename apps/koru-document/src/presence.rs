@@ -13,7 +13,7 @@ use koru_workspace::{
     Workspace,
     presence::{
         DocumentSnapshot, LocalSelection, MAX_BLOCKS, MAX_SESSIONS_PER_DOCUMENT, OwnerWitness,
-        PeerKey, PeerView, Presence, PresenceScope, PresenceV1, SourceMeta, View, ViewAnchor,
+        PeerKey, PeerView, Pointer, Presence, PresenceScope, PresenceV1, SourceMeta, View, ViewAnchor,
         ViewDisposition, ViewPlace, WindowPresence,
     },
 };
@@ -248,14 +248,12 @@ impl PresenceView {
 /// A peer's mouse pointer as the editor places it: only over the document
 /// it says it looks at.
 fn pointer_of(state: &Presence) -> Option<(NodeId, f32, f32)> {
-    let pointer = state
-        .pointer
-        .filter(|_| matches!(state.view, View::Here { .. }))?;
-    Some((
-        NodeId::from_uuid(pointer.node),
-        f32::from(pointer.x),
-        f32::from(pointer.y),
-    ))
+    match (state.view, state.pointer?) {
+        (View::Here { .. }, Pointer::Row { node, x, y }) => {
+            Some((NodeId::from_uuid(node), f32::from(x), f32::from(y)))
+        }
+        _ => None,
+    }
 }
 
 /// Where a document view looks, for the window controller to publish.

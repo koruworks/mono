@@ -62,6 +62,14 @@ fn published_here(owner: &mut WindowPresence, room: PresenceScope, at: Instant) 
     owner.deferred.clear();
 }
 
+/// A row pointer's `x`, as it left.
+fn row_x(pointer: Option<Pointer>) -> Option<i16> {
+    match pointer? {
+        Pointer::Row { x, .. } => Some(x),
+        Pointer::Canvas { .. } => None,
+    }
+}
+
 fn pointer(x: f32) -> PointerAt {
     PointerAt::Page {
         node: NodeId::from_uuid(PresenceId::from_u128(42)),
@@ -123,7 +131,7 @@ fn extras_alone_are_coalesced_to_ten_a_second() {
     assert_eq!(owner.maintenance_deadline(), Some(due));
     owner.on_timers(due);
     let sent = queued(&owner, room).unwrap();
-    assert_eq!(sent.pointer.map(|p| p.x), Some(2), "only the latest move");
+    assert_eq!(row_x(sent.pointer), Some(2), "only the latest move");
     // A pointer over another document than the one looked at is no pointer.
     owner.set_pointer(Some(scope(1, 3)), Some(pointer(5.0)));
     assert_eq!(owner.pointer, None);
@@ -144,7 +152,7 @@ fn turning_the_pointer_off_withdraws_it_at_once() {
         top: PresenceId::from_u128(42),
         offset: 0,
     };
-    owner.pointer = Some(Pointer {
+    owner.pointer = Some(Pointer::Row {
         node: PresenceId::from_u128(42),
         x: 1,
         y: 1,
@@ -199,10 +207,7 @@ fn a_pointer_that_leaves_is_withdrawn_at_once_and_never_repeated() {
     owner.set_pointer(Some(room), Some(pointer(7.0)));
     owner.on_timers(Instant::now() + EXTRAS_SPACING * 2);
     assert_eq!(
-        queued(&owner, room)
-            .unwrap()
-            .pointer
-            .map(|pointer| pointer.x),
+        row_x(queued(&owner, room).unwrap().pointer),
         Some(7),
         "a pointer that came back goes out"
     );

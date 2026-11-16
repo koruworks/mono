@@ -86,7 +86,9 @@ fn step_for(
                 FollowStep::Unreachable
             }
         }
-        View::Away => FollowStep::Unreachable,
+        // Until the canvas has its view adapter (W17), a member on one is
+        // somewhere this window cannot follow.
+        View::Away | View::Canvas { .. } => FollowStep::Unreachable,
         View::Unstated => FollowStep::Stay,
     }
 }

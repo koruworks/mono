@@ -102,7 +102,7 @@ fn here() -> Presence {
             top: Uuid::from_u128(1),
             offset: -2,
         },
-        pointer: Some(Pointer {
+        pointer: Some(Pointer::Row {
             node: Uuid::from_u128(2),
             x: 3,
             y: -4,
@@ -297,4 +297,172 @@ fn block_bounds_and_canonical_order_are_enforced() {
     let encoded = value.encode().unwrap();
     assert_eq!(encoded.len(), 4117);
     assert_eq!(PresenceV1::decode(&encoded).unwrap(), value);
+}
+
+// ------------------------------------------------------------------ W17
+
+/// A canvas view: its camera, a pointer over it, following someone.
+fn on_canvas() -> Presence {
+    Presence {
+        selection: PresenceV1::OnlineOnly,
+        view: View::Canvas {
+            center_x: -300,
+            center_y: 1_500_000,
+            zoom: 2500,
+        },
+        pointer: Some(Pointer::Canvas { x: -1, y: 70_000 }),
+        following: Some(FollowTarget {
+            profile: Uuid::from_u128(5),
+            window: Uuid::from_u128(6),
+        }),
+    }
+}
+
+/// W17: a canvas view is payload version 3, exactly these bytes; a page's
+/// state keeps its version-2 bytes (`frozen_view_payload_vectors`).
+#[test]
+fn frozen_canvas_payload_vectors() {
+    // v3 | OnlineOnly | canvas x -300 y 1,500,000 zoom 2500 | pointer canvas
+    // x -1 y 70,000 | following profile ..05 window ..06.
+    let mut expected = vec![3, 0, 4];
+    expected.extend_from_slice(&[0xff, 0xff, 0xfe, 0xd4]);
+    expected.extend_from_slice(&[0x00, 0x16, 0xe3, 0x60]);
+    expected.extend_from_slice(&[0x09, 0xc4]);
+    expected.push(2);
+    expected.extend_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+    expected.extend_from_slice(&[0x00, 0x01, 0x11, 0x70]);
+    expected.push(1);
+    expected.extend_from_slice(Uuid::from_u128(5).as_bytes());
+    expected.extend_from_slice(Uuid::from_u128(6).as_bytes());
+    assert_eq!(expected.len(), 55);
+    assert_eq!(on_canvas().encode().unwrap(), expected);
+    assert_eq!(Presence::decode(&expected).unwrap(), on_canvas());
+
+    let bare = Presence {
+        pointer: None,
+        following: None,
+        ..on_canvas()
+    };
+    let bytes = [
+        3, 0, 4, 0xff, 0xff, 0xfe, 0xd4, 0x00, 0x16, 0xe3, 0x60, 0x09, 0xc4, 0, 0,
+    ];
+    assert_eq!(bare.encode().unwrap(), bytes);
+    assert_eq!(Presence::decode(&bytes).unwrap(), bare);
+    assert_eq!(here().encode().unwrap()[0], VIEW_VERSION, "a page is still 2");
+}
+
+/// What the builds before W17 do with a canvas payload. The first rung's
+/// decoder refuses it whole; W16's decoder took versions 1 and 2 only, so it
+/// refuses it too, and even read as version 2 its view kind (4) is one that
+/// version never had. A Store therefore sends such builds the state cut
+/// down (`Presence::without_canvas`, or the first rung).
+#[test]
+fn builds_before_the_canvas_refuse_its_payload() {
+    let bytes = on_canvas().encode().unwrap();
+    assert_eq!(bytes[0], CANVAS_VERSION);
+    assert!(PresenceV1::decode(&bytes).is_err());
+    let mut as_version_2 = bytes.clone();
+    as_version_2[0] = VIEW_VERSION;
+    assert!(Presence::decode(&as_version_2).is_err());
+}
+
+/// W17: what a reader of version 2 is sent instead: the member is "away",
+/// with no pointer, and keeps the selection and whom they follow; in that
+/// version's bytes. Every state that is not a canvas is left as it is.
+#[test]
+fn without_the_canvas_a_member_on_one_is_away() {
+    let cut = on_canvas().without_canvas();
+    assert_eq!(cut.view, View::Away);
+    assert_eq!(cut.pointer, None);
+    assert_eq!(cut.following, on_canvas().following);
+    assert_eq!(cut.selection, on_canvas().selection);
+    let bytes = cut.encode().unwrap();
+    assert_eq!(&bytes[..4], &[VIEW_VERSION, 0, 3, 0]);
+    assert_eq!(Presence::decode(&bytes).unwrap(), cut);
+    assert_eq!(here().without_canvas(), here());
+    assert_eq!(Presence::online().without_canvas(), Presence::online());
+    // With nobody followed, "away" is all that is left past the selection.
+    let alone = Presence {
+        following: None,
+        ..on_canvas()
+    }
+    .without_canvas();
+    assert_eq!(
+        alone,
+        Presence {
+            view: View::Away,
+            ..Presence::online()
+        }
+    );
+}
+
+/// W17: each version carries only its own view and pointer kinds, a canvas
+/// zoom is never zero, and a pointer stands only beside the view it belongs
+/// to. Undo any of the checks in `Presence::decode` and its line here reads.
+#[test]
+fn malformed_canvas_payloads_are_refused() {
+    let good = on_canvas().encode().unwrap();
+    // Version 3 without a canvas view must be version 2.
+    for view in [0u8, 1, 2, 3] {
+        let mut invalid = good.clone();
+        invalid[2] = view;
+        assert!(Presence::decode(&invalid).is_err(), "view kind {view}");
+    }
+    assert!(Presence::decode(&[3, 0, 3, 0, 0]).is_err());
+    // A canvas view under version 2.
+    assert!(Presence::decode(&[2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0xe8, 0, 0]).is_err());
+    // Zoom zero.
+    let mut zero = good.clone();
+    zero[11..13].fill(0);
+    assert!(Presence::decode(&zero).is_err());
+    assert!(
+        Presence {
+            view: View::Canvas {
+                center_x: 0,
+                center_y: 0,
+                zoom: 0
+            },
+            ..on_canvas()
+        }
+        .encode()
+        .is_err()
+    );
+    // A row pointer over a canvas, a canvas pointer over a page or nowhere.
+    let mut row = good[..13].to_vec();
+    row.push(1);
+    row.extend_from_slice(Uuid::from_u128(2).as_bytes());
+    row.extend_from_slice(&[0, 0, 0, 0, 0]);
+    assert!(Presence::decode(&row).is_err());
+    assert!(
+        Presence {
+            pointer: here().pointer,
+            ..on_canvas()
+        }
+        .encode()
+        .is_err()
+    );
+    let mut page = here().encode().unwrap()[..23].to_vec();
+    page.push(2);
+    page.extend_from_slice(&[0; 8]);
+    page.push(0);
+    assert!(Presence::decode(&page).is_err());
+    for view in [View::Away, here().view, View::Unstated] {
+        assert!(
+            Presence {
+                view,
+                ..on_canvas()
+            }
+            .encode()
+            .is_err(),
+            "{view:?}"
+        );
+    }
+    // Trailing and truncated.
+    let mut trailing = good.clone();
+    trailing.push(0);
+    assert!(Presence::decode(&trailing).is_err());
+    assert!(Presence::decode(&good[..good.len() - 1]).is_err());
+    let mut flag = good.clone();
+    flag[13] = 3;
+    assert!(Presence::decode(&flag).is_err());
 }

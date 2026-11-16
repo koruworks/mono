@@ -894,7 +894,7 @@ fn looking() -> Presence {
             top: PresenceId::from_bytes([9; 16]),
             offset: 4,
         },
-        pointer: Some(Pointer {
+        pointer: Some(Pointer::Row {
             node: PresenceId::from_bytes([9; 16]),
             x: 1,
             y: 2,
@@ -1246,7 +1246,7 @@ fn an_update_the_cut_leaves_unchanged_is_not_sent_again() {
             sequence,
             privacy: 0,
             state: Presence {
-                pointer: Some(Pointer {
+                pointer: Some(Pointer::Row {
                     node: PresenceId::from_bytes([9; 16]),
                     x,
                     y: 0,
@@ -1263,4 +1263,251 @@ fn an_update_the_cut_leaves_unchanged_is_not_sent_again() {
     queue.set_extended(true);
     assert!(queue.push([frame(3, 3)]));
     assert!(queue.pop().is_some(), "a peer that reads the view gets it");
+}
+
+// ------------------------------------------------------------------ W17
+
+/// A member on a canvas: its camera, a pointer over it, following someone.
+/// Each call is a fresh caret (see `caret`): move one with `pointed`.
+fn on_canvas(x: i32) -> Presence {
+    Presence {
+        view: View::Canvas {
+            center_x: 120,
+            center_y: -40,
+            zoom: 1500,
+        },
+        pointer: Some(Pointer::Canvas { x, y: 7 }),
+        ..looking()
+    }
+}
+
+/// The same state with its pointer at `x`.
+fn pointed(state: &Presence, x: i32) -> Presence {
+    Presence {
+        pointer: Some(Pointer::Canvas { x, y: 7 }),
+        ..state.clone()
+    }
+}
+
+fn canvas_frame(sequence: u64, state: Presence) -> LiveObservation {
+    LiveObservation {
+        document: document(),
+        window: PresenceId::from_bytes([21; 16]),
+        subscription: PresenceId::from_u128(1),
+        operation: LiveOperation::Change(OwnChange::Update {
+            sequence,
+            privacy: 0,
+            state,
+        }),
+    }
+}
+
+fn sent_state(bytes: &[u8]) -> Presence {
+    match LiveObservation::decode(bytes).unwrap().operation {
+        LiveOperation::Change(OwnChange::Update { state, .. }) => state,
+        other => panic!("not an update: {other:?}"),
+    }
+}
+
+/// W17: a peer that stated the view payload (W16) but not the canvas reads a
+/// member on a canvas as "away", in version 2's bytes, with no pointer and
+/// whom they follow kept; one that stated the canvas gets the whole state;
+/// one that stated neither gets the first rung. Undo the cut in
+/// `LiveQueue::pop` and the W16 peer is sent a payload it refuses whole.
+#[test]
+fn a_peer_without_the_canvas_reads_a_member_on_one_as_away() {
+    let state = on_canvas(3);
+    let frame = canvas_frame(1, state.clone());
+    let mut queue = LiveQueue::default();
+    queue.set_extended(true);
+    assert!(queue.push([frame.clone()]));
+    let bytes = queue.pop().unwrap();
+    assert_eq!(bytes[71], koru_store_core::presence::VIEW_VERSION);
+    let cut = sent_state(&bytes);
+    assert_eq!(cut.view, View::Away);
+    assert_eq!(cut.pointer, None);
+    assert_eq!(cut.following, state.following);
+    assert_eq!(cut.selection, state.selection);
+
+    queue.set_canvas(true);
+    assert!(queue.push([frame.clone()]));
+    let bytes = queue.pop().unwrap();
+    assert_eq!(bytes[71], koru_store_core::presence::CANVAS_VERSION);
+    assert_eq!(LiveObservation::decode(&bytes).unwrap(), frame);
+
+    // The canvas statement alone does not stand for the view statement.
+    let mut first = LiveQueue::default();
+    first.set_canvas(true);
+    assert!(first.push([frame]));
+    let bytes = first.pop().unwrap();
+    assert_eq!(bytes[71], koru_store_core::presence::VERSION);
+}
+
+/// W17: a camera or a pointer moving on a canvas, which a peer without the
+/// canvas cannot see, is not sent again to it while the cut leaves it
+/// unchanged; a state the cut does not touch goes, and resets that.
+#[test]
+fn a_canvas_motion_a_peer_cannot_see_is_not_sent_again() {
+    let base = on_canvas(0);
+    let page = Presence {
+        view: View::Here {
+            top: PresenceId::from_bytes([9; 16]),
+            offset: 4,
+        },
+        pointer: None,
+        ..base.clone()
+    };
+    let mut queue = LiveQueue::default();
+    queue.set_extended(true);
+    assert!(queue.push([canvas_frame(1, pointed(&base, 1))]));
+    assert!(queue.pop().is_some(), "the first goes");
+    assert!(queue.push([canvas_frame(2, pointed(&base, 2))]));
+    assert!(queue.pop().is_none(), "the same 'away' again does not");
+    assert!(queue.push([canvas_frame(3, page)]));
+    assert!(queue.pop().is_some(), "a page view goes");
+    assert!(queue.push([canvas_frame(4, pointed(&base, 3))]));
+    assert!(queue.pop().is_some(), "and 'away' is new again after it");
+    queue.set_canvas(true);
+    assert!(queue.push([canvas_frame(5, pointed(&base, 4))]));
+    assert!(queue.pop().is_some(), "a peer with the canvas gets each move");
+}
+
+/// W17: a window that joined with version 2 (an app before the canvas) is
+/// sent a member on a canvas as "away", in its catch-up and afterwards; a
+/// window that joined with version 3 gets the camera and the pointer.
+#[test]
+fn a_window_without_the_canvas_reads_a_member_on_one_as_away() {
+    let hub = Hub::default();
+    let current = open(&hub, 1, 11, 1);
+    let join = |who: u64, window: u8, person: u8, reads: Reads| {
+        let (sender, mut frames) = mpsc::unbounded_channel();
+        hub.join_local_reading(
+            ConnectionId(who),
+            &sender,
+            Subscription::speaking(Room::Document(document()), None, CRDT),
+            workspace(),
+            document(),
+            metadata(window, person),
+            reads,
+            Instant::now(),
+        )
+        .unwrap();
+        let _ = frames.try_recv();
+        let mut joined = Window {
+            who: ConnectionId(who),
+            frames,
+            sender,
+            subscription: PresenceId::nil(),
+        };
+        observed(&mut joined);
+        joined
+    };
+    let mut older = join(2, 12, 2, Reads::Views);
+    let mut newer = join(3, 13, 3, Reads::Canvas);
+    let state = on_canvas(5);
+    hub.change_local(
+        current.who,
+        document(),
+        OwnRequest {
+            subscription: current.subscription,
+            change: OwnChange::Update {
+                sequence: 1,
+                privacy: 0,
+                state: state.clone(),
+            },
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    let last = |window: &mut Window| match observed(window).pop() {
+        Some(ServerObservation::Update { state, .. }) => state,
+        other => panic!("{other:?}"),
+    };
+    let seen = last(&mut older);
+    assert_eq!(seen.view, View::Away);
+    assert_eq!(seen.pointer, None);
+    assert_eq!(seen.following, state.following);
+    assert_eq!(seen.selection, state.selection);
+    assert_eq!(last(&mut newer), state);
+    // A later window's catch-up is cut the same way.
+    let (sender, mut frames) = mpsc::unbounded_channel();
+    hub.join_local_reading(
+        ConnectionId(4),
+        &sender,
+        Subscription::speaking(Room::Document(document()), None, CRDT),
+        workspace(),
+        document(),
+        metadata(14, 4),
+        Reads::Views,
+        Instant::now(),
+    )
+    .unwrap();
+    let _ = frames.try_recv();
+    let mut late = Window {
+        who: ConnectionId(4),
+        frames,
+        sender,
+        subscription: PresenceId::nil(),
+    };
+    let updates: Vec<_> = observed(&mut late)
+        .into_iter()
+        .filter_map(|seen| match seen {
+            ServerObservation::Update { state, .. } => Some(state),
+            _ => None,
+        })
+        .collect();
+    assert!(!updates.is_empty());
+    assert!(updates.iter().all(|state| !state.is_canvas()), "{updates:?}");
+}
+
+/// W17: the guards hold for a member on a canvas. Whom they follow is kept
+/// only when it is a member of the workspace, by the receiving Store and by
+/// the sending one; and the camera names no document, so nothing of it is
+/// checked against what this side holds.
+#[test]
+fn a_canvas_state_keeps_the_follow_guards() {
+    let member = PresenceId::from_bytes([1; 16]);
+    let stranger = FollowTarget {
+        profile: PresenceId::from_bytes([5; 16]),
+        window: PresenceId::from_bytes([6; 16]),
+    };
+    let members = Arc::new(HashSet::from([member]));
+    let with = |following| Presence {
+        following,
+        ..on_canvas(9)
+    };
+    let mut queue = LiveQueue::default();
+    queue.set_extended(true);
+    queue.set_canvas(true);
+    queue.set_members(members.clone());
+    for (sequence, following, kept) in [(1, looking().following, true), (2, Some(stranger), false)]
+    {
+        assert!(queue.push([canvas_frame(sequence, with(following))]));
+        let state = sent_state(&queue.pop().unwrap());
+        assert_eq!(state.following.is_some(), kept, "sent: {following:?}");
+        assert!(state.is_canvas());
+    }
+
+    let hub = Arc::new(Hub::default());
+    let mut window = open(&hub, 1, 11, 1);
+    let mut remote = peer(&hub, 7);
+    remote.set_members(members);
+    let now = Instant::now();
+    remote
+        .receive(&live(1, LiveOperation::Admit), now, |_| true)
+        .unwrap();
+    for (sequence, following, kept) in [(1, looking().following, true), (2, Some(stranger), false)]
+    {
+        let frame = canvas_frame(sequence, with(following)).encode().unwrap();
+        // The canvas names no document: nothing of it asks what is held.
+        remote
+            .receive(&frame, now, |named| named == document())
+            .unwrap();
+        let saw = observed(&mut window);
+        let Some(ServerObservation::Update { state, .. }) = saw.last() else {
+            panic!("{saw:?}");
+        };
+        assert_eq!(state.following.is_some(), kept, "received: {following:?}");
+        assert_eq!(state.view, on_canvas(9).view);
+    }
 }

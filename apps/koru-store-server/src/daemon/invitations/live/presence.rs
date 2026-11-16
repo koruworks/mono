@@ -29,6 +29,16 @@
 //! cut to the first rung, which it reads as before. A view naming a document
 //! this side does not hold arrives as "away", naming nothing.
 //!
+//! **Peers without the canvas (W17).** The payload's version 3 adds where a
+//! window looks on a canvas (its camera) and a pointer in canvas
+//! coordinates. A build of W16 refuses a version-3 payload whole, so each
+//! side states, before the view statement, that it reads version 3
+//! ([`canvas_capability`], the reserved id `00..00 0C 03`); a peer that has
+//! not is sent a member on a canvas as "away", with no pointer, which it
+//! reads as before. The camera names no document, so nothing of it is
+//! checked against what this side holds; whom the member follows is checked
+//! as for every other state.
+//!
 //! **Its own place.** Presence has its own sending slot, paced at
 //! `SEND_SPACING`, its own flood limit on receipt, and no Store turn on
 //! receipt. It never takes membership's or content's slot, back-off, budget
@@ -78,10 +88,25 @@ pub(in crate::daemon) fn view_capability() -> Vec<u8> {
     VIEW_STATEMENT.to_vec()
 }
 
-/// The statements a session sends first, as a stack: the view statement
-/// leaves first, then the presence one.
+/// "This side reads the presence payload's version 3" (a canvas's camera
+/// and a pointer over it: package W17). The same Have for the reserved id
+/// `00..00 0C 03`. 23 bytes: `01 12 01 08 | 00 x14 0C 03 | 02 | 00 00`.
+///
+/// Sent **before** [`VIEW_STATEMENT`], for the reason that one goes before
+/// [`STATEMENT`]. A build without it (W16 and before) takes it for a Have of
+/// a document it does not hold and ignores it.
+pub(in crate::daemon) fn canvas_capability() -> Vec<u8> {
+    CANVAS_STATEMENT.to_vec()
+}
+
+const CANVAS_STATEMENT: [u8; 23] = [
+    0x01, 0x12, 0x01, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0c, 0x03, 0x02, 0x00, 0x00,
+];
+
+/// The statements a session sends first, as a stack: the canvas statement
+/// leaves first, then the view one, then the presence one.
 fn statements() -> Vec<Vec<u8>> {
-    vec![capability(), view_capability()]
+    vec![capability(), view_capability(), canvas_capability()]
 }
 
 const VIEW_STATEMENT: [u8; 23] = [
@@ -94,7 +119,7 @@ pub(super) struct Session {
     remote: RemotePresence,
     queue: LiveQueue,
     /// The capability statements still to go out (first, once each): the
-    /// view statement, then the presence one.
+    /// canvas statement, the view statement, then the presence one.
     announce: Vec<Vec<u8>>,
     peer_understands: bool,
     next_at: Instant,
@@ -251,12 +276,16 @@ impl Session {
         holds: impl Fn(DocumentId) -> bool,
     ) -> Option<bool> {
         let view_statement = bytes == VIEW_STATEMENT;
-        let statement = view_statement || bytes == STATEMENT;
+        let canvas_statement = bytes == CANVAS_STATEMENT;
+        let statement = view_statement || canvas_statement || bytes == STATEMENT;
         if !statement && bytes.get(..LIVE_PREFIX.len()) != Some(&LIVE_PREFIX[..]) {
             return None;
         }
         if view_statement {
             self.queue.set_extended(true);
+        }
+        if canvas_statement {
+            self.queue.set_canvas(true);
         }
         if !self.peer_understands {
             self.peer_understands = true;
