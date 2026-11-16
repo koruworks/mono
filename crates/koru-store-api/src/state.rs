@@ -984,35 +984,7 @@ impl AppState {
         self.broadcast_loro(crate::rooms::Room::Document(document), delta);
     }
 
-    /// [`Self::broadcast_document`] for one durable change handed on in
-    /// several updates (a collaborator's commit in causal pieces): each is
-    /// relayed in order as its own message, and the live sessions are woken
-    /// once, after the last, rather than once per piece. Nothing for none.
-    pub fn broadcast_document_pieces(
-        &self,
-        document: koru_store_core::ids::DocumentId,
-        deltas: Vec<Vec<u8>>,
-    ) {
-        if deltas.is_empty() {
-            return;
-        }
-        let room = crate::rooms::Room::Document(document);
-        for delta in deltas {
-            self.relay_loro(&room, delta);
-        }
-        self.notify_document_change(document);
-    }
-
     fn broadcast_loro(&self, room: crate::rooms::Room, delta: Vec<u8>) {
-        self.relay_loro(&room, delta);
-        match room {
-            crate::rooms::Room::Document(document) => self.notify_document_change(document),
-            crate::rooms::Room::Manifest(workspace) => self.notify_manifest_change(workspace),
-        }
-    }
-
-    /// One update to a room's subscribers, without waking anyone.
-    fn relay_loro(&self, room: &crate::rooms::Room, delta: Vec<u8>) {
         use loro_protocol::protocol::{BatchId, CrdtType, ProtocolMessage};
         // Each broadcast its own batch id, so a fragmented one's pieces are
         // never confused with another's.
@@ -1034,7 +1006,11 @@ impl AppState {
         // by falling behind — see TECHDEBT 21.
         if let Ok(frames) = crate::routes::sync::encode_frames(&message) {
             self.rooms
-                .broadcast_many(room, crate::rooms::ConnectionId(u64::MAX), &frames);
+                .broadcast_many(&room, crate::rooms::ConnectionId(u64::MAX), &frames);
+        }
+        match room {
+            crate::rooms::Room::Document(document) => self.notify_document_change(document),
+            crate::rooms::Room::Manifest(workspace) => self.notify_manifest_change(workspace),
         }
     }
 }

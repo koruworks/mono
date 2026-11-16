@@ -189,9 +189,9 @@ fn through_the_store(title: &str, paragraphs: usize, chars: usize, send: Send) {
         crate::workspace::collaboration::append(&tx, &batch).unwrap();
         tx.commit().unwrap();
     });
-    // (b) The import into the cached open document: the copy before the
-    // commit, used, then the committed bytes: as one export (what the commit
-    // imported before it took pieces), then as the pieces it takes now.
+    // (b) The import into the cached open document as one export: what the
+    // commit did before it took pieces (the commit's own row above is what it
+    // does now).
     let open = loro::LoroDoc::new();
     open.import(&before).unwrap();
     let _ = open.get_deep_value();
@@ -199,23 +199,7 @@ fn through_the_store(title: &str, paragraphs: usize, chars: usize, send: Send) {
         "  part  import into the open document, one export (before)",
         || open.import(&row.bytes).unwrap(),
     );
-    let pieces = loro::LoroDoc::new();
-    pieces.import(&before).unwrap();
-    let _ = pieces.get_deep_value();
-    rows.time(
-        format!(
-            "  part  import into the open document, {} pieces (now)",
-            room.len()
-        ),
-        || {
-            for piece in &room {
-                assert!(pieces.import(piece).unwrap().pending.is_none());
-            }
-        },
-    );
-    assert_eq!(pieces.get_deep_value(), open.get_deep_value());
     drop(open);
-    drop(pieces);
 
     // What follows. First a restart before anything else is written: the
     // Store opens the page from its last checkpoint and replays the journal.
@@ -257,27 +241,14 @@ fn through_the_store(title: &str, paragraphs: usize, chars: usize, send: Send) {
 
     // The window's own copy: what the app's `drain` does with the bytes the
     // Room hands it (`WorkspaceDoc::import_frames`, which reindexes), on the
-    // window's event-loop thread.
+    // window's event-loop thread. The Room is handed the journal row, as
+    // before pieces, so this is unchanged.
+    assert_eq!(room, vec![row.bytes.clone()], "the Room's one update");
     let mut window = WorkspaceDoc::from_snapshot(&before).unwrap();
     let _ = window.doc().get_deep_value();
     rows.time(
-        "APP   window copy: import_frames, one export (before)",
-        || window.import_frames(&[row.bytes.clone()]).unwrap(),
-    );
-    // The Room sends each piece as its own message, and `drain` imports and
-    // reindexes once per message.
-    let mut window = WorkspaceDoc::from_snapshot(&before).unwrap();
-    let _ = window.doc().get_deep_value();
-    rows.time(
-        format!(
-            "APP   window copy: import_frames per Room piece (now, {})",
-            room.len()
-        ),
-        || {
-            for piece in &room {
-                window.import_frames(std::slice::from_ref(piece)).unwrap();
-            }
-        },
+        "APP   window copy: import_frames of the Room's update (unchanged)",
+        || window.import_frames(&room).unwrap(),
     );
     let after = f
         .store
@@ -298,11 +269,11 @@ fn through_the_store(title: &str, paragraphs: usize, chars: usize, send: Send) {
 
 /// A long paste from a collaborator is committed as before (one journal row
 /// holding the gate's bytes, the same accepted clock) while the open
-/// document takes it, and the Rooms are handed it, in causal pieces: each
-/// imports in order into the copy the receiver held, and they rebuild
-/// exactly the document the Store accepted and replays after a restart.
+/// document takes it in causal pieces: the open document ends exactly where a
+/// restart's replay of the journal does, and the Room's one update rebuilds
+/// it in the copy the receiver held.
 #[test]
-fn a_long_paste_commits_one_row_and_reaches_the_open_document_in_pieces() {
+fn a_long_paste_commits_one_row_and_the_open_document_matches_a_replay() {
     let mut f = Fixture::format_three();
     let (editor, grant) = f.member(Role::Editor);
     let peer = context(&f, editor, grant);
@@ -356,14 +327,12 @@ fn a_long_paste_commits_one_row_and_reaches_the_open_document_in_pieces() {
         loro::VersionVector::decode(&state.version_vector).unwrap(),
         writer.doc().oplog_vv()
     );
-    // Handed on in pieces, each importing in order into what was held.
-    let pieces = committed.updates();
-    assert!(pieces.len() > 1, "{} pieces", pieces.len());
+    // Handed on as one update, as before pieces.
+    let updates = committed.updates();
+    assert_eq!(updates.len(), 1);
     let window = loro::LoroDoc::new();
     window.import(&before).unwrap();
-    for piece in pieces {
-        assert!(window.import(piece).unwrap().pending.is_none());
-    }
+    assert!(window.import(&updates[0]).unwrap().pending.is_none());
     let accepted = |bytes: &[u8]| {
         let doc = loro::LoroDoc::new();
         doc.import(bytes).unwrap();
@@ -385,7 +354,7 @@ fn a_long_paste_commits_one_row_and_reaches_the_open_document_in_pieces() {
     assert_eq!(
         (window.oplog_vv(), window.get_deep_value()),
         open,
-        "the pieces rebuild the accepted document"
+        "the Room's update rebuilds the accepted document"
     );
     assert_eq!(
         open.1,

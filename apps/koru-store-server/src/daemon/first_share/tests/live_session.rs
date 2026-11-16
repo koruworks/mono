@@ -9291,12 +9291,13 @@ async fn live_a_list_change_refused_for_this_devices_own_reasons_is_recorded_on_
 // ---------------------------------------------------------------------------
 
 /// Between two real Stores: a 300,000-character one-paragraph paste reaches
-/// the receiver's Room subscriber as several update messages, which, imported
-/// in the order they arrive into the window's copy, never park as pending and
-/// rebuild exactly the document the receiver's Store accepted.
+/// the receiver's Room subscriber as one update, as before the receiver's
+/// open document took pieces (fragmented on the way, as any large update
+/// is), which, imported into the window's copy, rebuilds exactly the document
+/// the receiver's Store accepted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "review: big document"]
-async fn reviewbd_a_long_paste_reaches_a_window_as_ordered_pieces() {
+async fn reviewbd_a_long_paste_reaches_a_window_as_one_update_equal_to_the_stores_copy() {
     use loro_protocol::protocol::ProtocolMessage;
     let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (a, b, document) =
@@ -9322,36 +9323,51 @@ async fn reviewbd_a_long_paste_reaches_a_window_as_ordered_pieces() {
     let _ = window.get_deep_value();
     let mut room = subscribe(&b, workspace, document);
     let pasted = paste_on(&a, workspace, document, 1, 300_000);
-    let mut messages = 0;
-    let mut fragments = 0;
+    let mut updates = 0;
+    let mut fragmented: Option<(u64, Vec<Option<Vec<u8>>>)> = None;
     let mut pending = 0;
     let started = Instant::now();
     while !window.oplog_vv().includes_vv(&pasted) && started.elapsed() < Duration::from_secs(90) {
-        match room_frame(&mut room, Duration::from_secs(5)).await {
-            Some(ProtocolMessage::DocUpdate { updates, .. }) => {
-                messages += 1;
-                for update in updates {
-                    if window.import(&update).unwrap().pending.is_some() {
-                        pending += 1;
-                    }
-                }
+        let whole = match room_frame(&mut room, Duration::from_secs(5)).await {
+            Some(ProtocolMessage::DocUpdate { updates: list, .. }) => list,
+            Some(ProtocolMessage::DocUpdateFragmentHeader { fragment_count, .. }) => {
+                fragmented = Some((fragment_count, vec![None; fragment_count as usize]));
+                continue;
             }
-            Some(ProtocolMessage::DocUpdateFragmentHeader { .. }) => fragments += 1,
-            Some(_) | None => {}
+            Some(ProtocolMessage::DocUpdateFragment { index, fragment, .. }) => {
+                let Some((_, parts)) = fragmented.as_mut() else {
+                    continue;
+                };
+                if let Some(slot) = parts.get_mut(index as usize) {
+                    *slot = Some(fragment);
+                }
+                if parts.iter().any(Option::is_none) {
+                    continue;
+                }
+                let (_, parts) = fragmented.take().unwrap();
+                vec![parts.into_iter().flatten().flatten().collect()]
+            }
+            Some(_) | None => continue,
+        };
+        for update in whole {
+            updates += 1;
+            if window.import(&update).unwrap().pending.is_some() {
+                pending += 1;
+            }
         }
     }
     let landed = window.oplog_vv().includes_vv(&pasted);
     let (stored_vv, stored) = document_of(&b, workspace, document);
     let same = landed && window.oplog_vv() == stored_vv && format!("{:?}", window.get_deep_value()) == stored;
     eprintln!(
-        "REVIEWBD room: a 300,000-character paste reached the window as {messages} update messages ({fragments} fragmented), {pending} parked as pending, landed {landed} in {:?}, equal to the Store's copy {same}",
+        "REVIEWBD room: a 300,000-character paste reached the window as {updates} update(s), {pending} parked as pending, landed {landed} in {:?}, equal to the Store's copy {same}",
         started.elapsed()
     );
     drop(room);
     b.stop().await;
     a.stop().await;
     assert!(landed, "the paste never reached the window");
-    assert_eq!(pending, 0, "a piece reached the window before what it needs");
+    assert_eq!(pending, 0, "the update reached the window before what it needs");
     assert!(same, "the window's copy differs from the Store's");
-    assert!(messages > 1, "the paste arrived as {messages} message(s): not in pieces");
+    assert_eq!(updates, 1, "the paste arrived as {updates} updates: not one");
 }

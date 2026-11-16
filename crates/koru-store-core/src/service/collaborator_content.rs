@@ -95,8 +95,6 @@ pub struct StagedCollaboratorImport {
     /// (pieces into a document holding concurrent edits are slower than one
     /// import). Empty when `cache_pieces` is already that one export.
     cache_whole: Vec<u8>,
-    /// What was committed, in causal pieces, for this device's Rooms.
-    room_pieces: Vec<Vec<u8>>,
 }
 
 /// Exists only after the combined durable commit returned successfully. A
@@ -114,11 +112,11 @@ impl CommittedCollaboratorImport {
     pub fn source_version(&self) -> &loro::VersionVector {
         &self.source_version
     }
-    /// What was committed, for this device's Rooms: the operations the
-    /// journal row holds (empty when everything was already held), exported
-    /// by Loro from the gate's merged copy in causal pieces to be imported in
-    /// order, so an open window never imports one long insert whole. Never
-    /// the peer's raw bytes.
+    /// What was committed: the bytes Loro computed for what the import
+    /// added (empty when everything was already held), for this device's
+    /// Rooms. Never the peer's raw bytes. The journal row's bytes, one update
+    /// as before the open document took pieces: a window imports what it
+    /// always did (its own import of one very long insert is a known limit).
     pub fn updates(&self) -> &[Vec<u8>] {
         &self.updates
     }
@@ -254,20 +252,12 @@ impl PreparedCollaboratorImport {
         } else {
             Vec::new()
         };
-        let room_pieces = if scope.check.batch.updates.is_empty() {
-            Vec::new()
-        } else if cached == known {
-            cache_pieces.clone()
-        } else {
-            pieces_of(&staged, &known)?
-        };
         Ok(CollaboratorStaging::Staged(StagedCollaboratorImport {
             scope,
             source_version: self.source_version,
             cache_version: self.cache_version,
             cache_pieces,
             cache_whole,
-            room_pieces,
         }))
     }
 }
@@ -559,7 +549,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         outcome?;
         Ok(CommittedCollaboratorImport {
-            updates: staged.room_pieces,
+            updates: staged.scope.check.batch.updates.clone(),
             scope: staged.scope,
             source_version: staged.source_version,
             sequence: sequence.ok_or_else(|| Error::bare(Code::Internal))?,

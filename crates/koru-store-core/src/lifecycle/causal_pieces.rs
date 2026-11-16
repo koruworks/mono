@@ -615,3 +615,167 @@ fn many_short_paragraphs_are_exactly_the_single_export() {
         pieces.len()
     );
 }
+
+// ---------------------------------------------------------------------------
+// Second review of the big-document fix: attacks on the guard and the cutter.
+// ---------------------------------------------------------------------------
+
+/// A page whose paragraph already holds `chars` characters, committed by
+/// peer 1: what the receiver holds.
+fn reviewbd2_base(chars: usize) -> LoroDoc {
+    let base = LoroDoc::new();
+    base.set_peer_id(1).unwrap();
+    paragraph(&base, &"b".repeat(chars.max(1)));
+    base.commit();
+    base
+}
+
+/// Time one import of `whole` and the import of `pieces` one by one into
+/// copies of `base` that have been read (as the open document is).
+fn reviewbd2_times(
+    base: &LoroDoc,
+    whole: &[u8],
+    pieces: &[Vec<u8>],
+) -> (std::time::Duration, std::time::Duration) {
+    use std::time::Instant;
+    let one = base.fork();
+    let _ = one.get_deep_value();
+    let started = Instant::now();
+    one.import(whole).unwrap();
+    let whole_in = started.elapsed();
+    let cut = base.fork();
+    let _ = cut.get_deep_value();
+    let started = Instant::now();
+    for piece in pieces {
+        assert!(cut.import(piece).unwrap().pending.is_none());
+    }
+    let pieces_in = started.elapsed();
+    assert_same(&cut, &one);
+    (whole_in, pieces_in)
+}
+
+/// A fast-forward chain that is not one long run: one change of 120,000
+/// single-character inserts at scattered places in a 60,000-character
+/// paragraph. The guard cuts it (one writer, one chain from `known`, one text
+/// receiving more than a piece). Pieces must not be slower than one import.
+#[test]
+#[ignore = "review measurement: big document"]
+fn reviewbd2_scattered_inserts_in_one_change_are_not_slower_in_pieces() {
+    let base = reviewbd2_base(60_000);
+    let writer = base.fork();
+    writer.set_peer_id(2).unwrap();
+    let text = text_of(&writer);
+    let mut seed = 11u64;
+    for _ in 0..120_000 {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let len = text.len_unicode();
+        text.insert((seed >> 33) as usize % (len + 1), "s").unwrap();
+    }
+    writer.commit();
+    let pieces = causal_pieces(&writer, &base.oplog_vv()).unwrap();
+    let whole = writer
+        .export(ExportMode::updates(&base.oplog_vv()))
+        .unwrap();
+    let (whole_in, pieces_in) = reviewbd2_times(&base, &whole, &pieces);
+    eprintln!(
+        "REVIEWBD2 scattered: 120,000 scattered inserts in {} pieces: one import {whole_in:?}, pieces {pieces_in:?}",
+        pieces.len()
+    );
+    assert!(
+        pieces_in <= whole_in + whole_in / 5 + std::time::Duration::from_millis(50),
+        "pieces {pieces_in:?} slower than one import {whole_in:?}"
+    );
+}
+
+/// One change: a 300,000-character paste, then 100,000 of those characters
+/// deleted from its middle. Cut (a chain); the same document; not slower.
+#[test]
+#[ignore = "review measurement: big document"]
+fn reviewbd2_a_delete_inside_the_pasted_range_in_the_same_change() {
+    let base = reviewbd2_base(20);
+    let writer = base.fork();
+    writer.set_peer_id(2).unwrap();
+    let text = text_of(&writer);
+    text.insert(text.len_unicode(), &"p".repeat(300_000))
+        .unwrap();
+    text.delete(100_000, 100_000).unwrap();
+    writer.commit();
+    let pieces = causal_pieces(&writer, &base.oplog_vv()).unwrap();
+    let whole = writer
+        .export(ExportMode::updates(&base.oplog_vv()))
+        .unwrap();
+    let (whole_in, pieces_in) = reviewbd2_times(&base, &whole, &pieces);
+    eprintln!(
+        "REVIEWBD2 delete inside: {} pieces: one import {whole_in:?}, pieces {pieces_in:?}",
+        pieces.len()
+    );
+    assert!(
+        pieces_in <= whole_in + whole_in / 5 + std::time::Duration::from_millis(50),
+        "pieces {pieces_in:?} slower than one import {whole_in:?}"
+    );
+}
+
+/// When nothing passes the limit, what the Rooms are handed is exactly what
+/// they were handed before pieces: the gate's own bytes (the journal row),
+/// byte for byte. Three shapes through the real gate.
+#[test]
+fn reviewbd2_an_uncut_commit_hands_on_exactly_the_gates_bytes() {
+    let shapes: [(&str, Box<dyn Fn(&LoroDoc)>); 4] = [
+        (
+            "one keystroke",
+            Box::new(|doc: &LoroDoc| {
+                text_of(doc).insert(2, "k").unwrap();
+            }),
+        ),
+        (
+            "a 15,000-character paste",
+            Box::new(|doc: &LoroDoc| {
+                text_of(doc).insert(0, &"q".repeat(15_000)).unwrap();
+            }),
+        ),
+        (
+            "300 short paragraphs",
+            Box::new(|doc: &LoroDoc| {
+                for index in 0..300 {
+                    paragraph(doc, &format!("row {index}"));
+                }
+            }),
+        ),
+        (
+            "a mark and a map write",
+            Box::new(|doc: &LoroDoc| {
+                text_of(doc).mark(0..3, "bold", true).unwrap();
+                doc.get_map("meta").insert("k", 1).unwrap();
+            }),
+        ),
+    ];
+    for (what, edit) in shapes {
+        let base = reviewbd2_base(40);
+        let writer = base.fork();
+        writer.set_peer_id(2).unwrap();
+        edit(&writer);
+        writer.commit();
+        let bytes = writer
+            .export(ExportMode::updates(&base.oplog_vv()))
+            .unwrap();
+        let admitted = match crate::bootstrap::admit_received_updates(
+            base.fork(),
+            vec![bytes],
+            u64::MAX,
+            &mut 0,
+        )
+        .unwrap()
+        {
+            crate::bootstrap::Admission::Admitted(admitted) => admitted,
+            crate::bootstrap::Admission::OverBudget { .. } => unreachable!(),
+        };
+        let pieces = causal_pieces(&admitted.doc, &base.oplog_vv()).unwrap();
+        assert_eq!(
+            pieces,
+            vec![admitted.updates.clone()],
+            "{what}: the Room's bytes differ from the gate's (the journal row)"
+        );
+    }
+}
