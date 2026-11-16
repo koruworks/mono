@@ -1182,6 +1182,9 @@ pub(in crate::daemon) struct Shared {
     silence_ms: AtomicU64,
     /// Each pair's judgement back-off and bar ([`Strike`]).
     strikes: Mutex<HashMap<Key, Strike>>,
+    /// Each pair's content judgement back-off ([`ContentStrike`]), apart from
+    /// membership's; survives reconnects.
+    content_strikes: Mutex<HashMap<Key, ContentStrike>>,
     /// Each pair's content budget ([`Budget`]); survives reconnects.
     budgets: Mutex<HashMap<Key, Budget>>,
     /// When each pair's role refusals began to be answered as a wait (its
@@ -1228,6 +1231,7 @@ impl Default for Shared {
             strikes: Mutex::default(),
             content_verifying: Arc::new(tokio::sync::Semaphore::new(1)),
             budgets: Mutex::default(),
+            content_strikes: Mutex::default(),
             role_waits: Mutex::default(),
             snapshots: Mutex::default(),
             content_status: Mutex::default(),
@@ -1323,6 +1327,43 @@ impl Shared {
         let wait = self.hooks.longest_backoff.lock().unwrap().unwrap_or(wait);
         if let Ok(mut strikes) = self.strikes.lock() {
             strikes.entry(*key).or_default().barred_until = Some(Instant::now() + wait);
+        }
+    }
+
+    /// A content judgement of `key`'s refused (`role`: for its role, or told
+    /// to wait for it): the next waits longer, and headers inside the wait
+    /// are refused for role when it followed a role refusal, else told to
+    /// wait.
+    fn content_back_off(&self, key: &Key, role: bool) {
+        if let Ok(mut strikes) = self.content_strikes.lock() {
+            let strike = strikes.entry(*key).or_insert(ContentStrike {
+                delay: Duration::ZERO,
+                until: Instant::now(),
+                role,
+            });
+            strike.delay = grown(strike.delay, JUDGE_BACKOFF);
+            strike.until = Instant::now() + strike.delay;
+            strike.role = role;
+        }
+        #[cfg(test)]
+        self.hooks.content_backoffs.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Whether `key` is inside content's back-off now, and if so whether it
+    /// followed a role refusal.
+    fn content_backing_off(&self, key: &Key) -> Option<bool> {
+        self.content_strikes.lock().ok().and_then(|strikes| {
+            strikes
+                .get(key)
+                .filter(|strike| Instant::now() < strike.until)
+                .map(|strike| strike.role)
+        })
+    }
+
+    /// A content transfer of `key`'s accepted or already held: no back-off.
+    fn content_judged_well(&self, key: &Key) {
+        if let Ok(mut strikes) = self.content_strikes.lock() {
+            strikes.remove(key);
         }
     }
 
@@ -2709,6 +2750,17 @@ const CONTENT_BUDGET_REFILL: Duration = Duration::from_secs(60);
 /// acceptance of the pair's opens a new window; a reconnect does not.
 const ROLE_WAIT: Duration = Duration::from_secs(30);
 
+/// One pair's content judgement back-off: its last step, until when it
+/// runs, and whether it followed a role refusal (headers inside it are then
+/// refused the same way, not told to wait: an honest sender never sends
+/// inside it, its own back-off grown by the same answer being at least as
+/// long).
+struct ContentStrike {
+    delay: Duration,
+    until: Instant,
+    role: bool,
+}
+
 /// One pair's content budget, in operations: what is left (below zero while
 /// more was imported than its headers declared is paid back), when that was
 /// worked out, and how much a change over budget waits for (zero when none
@@ -3202,11 +3254,6 @@ async fn hold(
     // Set when this session ends: a content judgement still running for it
     // starts no further phase (see `content::judge`).
     let session_over = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    // Whether content's back-off now running follows a role refusal: headers
-    // inside it are then refused the same way, not told to wait, so a peer
-    // that may not write is told so. An honest sender never sends inside it:
-    // its own back-off, grown by the same answer, is at least as long.
-    let mut refused_for_role = false;
     let parties = |own: &Own| exchange::Parties {
         own: own.identity.actor.clone(),
         own_generation: own.identity.generation,
@@ -3252,12 +3299,11 @@ async fn hold(
         .collect(),
         None => BTreeSet::new(),
     };
-    // Content's own receiver back-off (never membership's), the answers to
-    // content headers not assembled in the last ten seconds, the last whole
-    // snapshot judged, and documents this side stopped sending (refused for a
-    // bound by the peer even as a whole snapshot) until the session changes.
-    let mut content_delay = Duration::ZERO;
-    let mut content_after = Instant::now();
+    // The answers to content headers not assembled in the last ten seconds,
+    // and documents this side stopped sending (refused for a bound by the
+    // peer even as a whole snapshot) until the session changes. Content's own
+    // receiver back-off (never membership's) is kept per pair in `Shared`, so
+    // a reconnect does not reset it.
     let mut content_answered: std::collections::VecDeque<Instant> =
         std::collections::VecDeque::new();
     let mut stuck: BTreeSet<koru_store_core::DocumentId> = BTreeSet::new();
@@ -3702,7 +3748,10 @@ async fn hold(
                             // declared cut is information, not a gate: each
                             // side judges by the governance it holds.
                             let _ = cut;
-                            let backing_off = Instant::now() < content_after;
+                            // Inside content's back-off for this pair, and
+                            // whether it follows a role refusal.
+                            let backing = shared.content_backing_off(&key);
+                            let backing_off = backing.is_some();
                             // A membership assembly in progress is never
                             // displaced by content: the content header waits
                             // (answered pending) and membership's chunks go on.
@@ -3729,11 +3778,7 @@ async fn hold(
                                 if abandoned.id() != transfer {
                                     skipping.add(abandoned.id(), inbound_left);
                                 }
-                                content_delay = grown(content_delay, JUDGE_BACKOFF);
-                                content_after = Instant::now() + content_delay;
-                                refused_for_role = false;
-                                #[cfg(test)]
-                                shared.hooks.content_backoffs.fetch_add(1, Ordering::SeqCst);
+                                shared.content_back_off(&key, false);
                                 replaced += 1;
                                 outbox.push_back(unavailable(UnavailableReason::PayloadRefused, abandoned.id()));
                             }
@@ -3743,7 +3788,7 @@ async fn hold(
                                 Some(UnavailableReason::Unsupported)
                             } else if !ours.contains(&document) {
                                 Some(UnavailableReason::ResourceUnavailable)
-                            } else if backing_off && refused_for_role {
+                            } else if backing == Some(true) {
                                 // Inside the back-off of a role refusal: the
                                 // same answer, not a wait.
                                 Some(UnavailableReason::PayloadRefused)
@@ -4132,13 +4177,7 @@ async fn hold(
                 // Content's own back-off; this side's own lag is not the
                 // peer's fault. `role` says whether headers inside it are
                 // refused for role rather than told to wait.
-                let mut back_off = |role: bool| {
-                    content_delay = grown(content_delay, JUDGE_BACKOFF);
-                    content_after = Instant::now() + content_delay;
-                    refused_for_role = role;
-                    #[cfg(test)]
-                    shared.hooks.content_backoffs.fetch_add(1, Ordering::SeqCst);
-                };
+                let back_off = |role: bool| shared.content_back_off(&key, role);
                 match verdict {
                     content::Verdict::Malformed => break End::Refused,
                     content::Verdict::Refused(reason) => {
@@ -4176,15 +4215,13 @@ async fn hold(
                         outbox.push_back(unavailable(UnavailableReason::PayloadRefused, transfer));
                     }
                     content::Verdict::Held(source) => {
-                        content_delay = Duration::ZERO;
-                        refused_for_role = false;
+                        shared.content_judged_well(&key);
                         shared.content_status(&key, document, None);
                         held(&mut documents, &source);
                         outbox.push_back(accepted(AcceptedKind::Resource, transfer));
                     }
                     content::Verdict::Committed(source, updates) => {
-                        content_delay = Duration::ZERO;
-                        refused_for_role = false;
+                        shared.content_judged_well(&key);
                         shared.content_status(&key, document, None);
                         // What the peer holds first, so the wake this
                         // change gives every session sends it back to
