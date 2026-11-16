@@ -115,6 +115,12 @@ pub struct WorkspacesController {
     /// the catalog and authorization rather than falling back to the host's
     /// unscoped Store route.
     pending_host_action: Option<Action>,
+    /// The waiting host intent is a former member's Remove copy: the same
+    /// soft delete, worded as removing their copy.
+    pending_remove_copy: bool,
+    /// The lifecycle question in flight is a Remove copy of this workspace,
+    /// so its confirmation says what removing a copy does.
+    asking_remove_copy: Option<WorkspaceId>,
     requests: Vec<Request>,
     next_command: u64,
     pending: std::collections::BTreeMap<CommandId, Pending>,
@@ -253,6 +259,8 @@ impl WorkspacesController {
             notice_owner: None,
             lifecycle_owner: None,
             pending_host_action: None,
+            pending_remove_copy: false,
+            asking_remove_copy: None,
             requests: Vec::new(),
             next_command: 0,
             pending: std::collections::BTreeMap::new(),
@@ -683,6 +691,18 @@ impl WorkspacesController {
 
     /// Carry a host-owned Delete Workspace choice into the supervised flow.
     pub fn delete_workspace(&mut self, workspace: WorkspaceId) -> bool {
+        self.pending_remove_copy = false;
+        self.queue_host_action(Action::SoftDelete(workspace))
+    }
+
+    /// **A former member's Remove copy** (Q53), offered only where the
+    /// Store has stated that the membership ended. It is the ordinary soft
+    /// delete — the gateway's consequence and token, the Trash, its 30 days
+    /// — under a confirmation that says it removes this device's copy and
+    /// what goes with it. The Store refuses it for anyone who is still a
+    /// member, so a stale offer cannot remove a current member's workspace.
+    pub fn remove_copy(&mut self, workspace: WorkspaceId) -> bool {
+        self.pending_remove_copy = true;
         self.queue_host_action(Action::SoftDelete(workspace))
     }
 
@@ -692,6 +712,9 @@ impl WorkspacesController {
     }
 
     fn queue_host_action(&mut self, action: Action) -> bool {
+        if !matches!(action, Action::SoftDelete(_)) {
+            self.pending_remove_copy = false;
+        }
         self.selected = Some(match action {
             Action::Archive(workspace, _)
             | Action::SoftDelete(workspace)
@@ -713,11 +736,13 @@ impl WorkspacesController {
         };
         if self.availability.is_down() || self.authorization == Authorization::Refused {
             self.pending_host_action = None;
+            self.pending_remove_copy = false;
             return true;
         }
         if self.availability.is_loading() || self.authorization == Authorization::Unknown {
             return false;
         }
+        let remove_copy = std::mem::take(&mut self.pending_remove_copy);
         let workspace = match action {
             Action::Archive(workspace, _)
             | Action::SoftDelete(workspace)
@@ -741,6 +766,9 @@ impl WorkspacesController {
         self.pending_host_action = None;
         if valid {
             self.perform(action);
+            if remove_copy && let Action::SoftDelete(workspace) = action {
+                self.asking_remove_copy = Some(workspace);
+            }
         }
         true
     }
@@ -1088,6 +1116,25 @@ impl WorkspacesController {
             .row(consequence.workspace)
             .map(|row| row.name.clone())
             .unwrap_or_default();
+        let terminals = self.terminals_sentence(&consequence.terminals);
+        if consequence.action == WorkspaceLifecycleAction::SoftDelete
+            && self.asking_remove_copy == Some(consequence.workspace)
+        {
+            // **Remove copy.** Still row two: the copy goes to the Trash and
+            // can be restored for 30 days, so it is reversible. The body says
+            // what goes with it, including work that was never sent, which
+            // only this confirmation can warn about (Q53, choice 2).
+            return koru_ui::Confirm::localized(
+                fill(t(self.lang, Key::WorkspacesRemoveCopyTitle), &[&name]),
+                format!(
+                    "{} {terminals}",
+                    t(self.lang, Key::WorkspacesRemoveCopyBody)
+                ),
+                t(self.lang, Key::WorkspacesRemoveCopy),
+                t(self.lang, Key::WorkspacesCancel),
+            )
+            .defaulting_to_confirm();
+        }
         let (title, body, answer) = match consequence.action {
             WorkspaceLifecycleAction::SoftDelete => (
                 Key::WorkspacesDeleteTitle,
@@ -1102,7 +1149,6 @@ impl WorkspacesController {
                 Key::WorkspacesArchiveAction,
             ),
         };
-        let terminals = self.terminals_sentence(&consequence.terminals);
         koru_ui::Confirm::localized(
             fill(t(self.lang, title), &[&name]),
             format!("{} {terminals}", t(self.lang, body)),
@@ -1607,7 +1653,11 @@ impl WorkspacesController {
                 // what makes the second dialog say *no terminals are open
                 // in it* rather than repeating the first one's list.
                 Some(Retry::Lifecycle(workspace, action)) => {
+                    let remove_copy = self.asking_remove_copy == Some(workspace);
                     self.begin(workspace, action, true);
+                    if remove_copy {
+                        self.asking_remove_copy = Some(workspace);
+                    }
                 }
                 // The same, and it covers two cases at once: a move whose Store
                 // write refused after the terminals closed, and a move that
@@ -1685,6 +1735,9 @@ impl WorkspacesController {
     }
 
     fn begin(&mut self, workspace: WorkspaceId, action: WorkspaceLifecycleAction, confirm: bool) {
+        // Each question decides its own wording; only a Remove copy intent
+        // (`run_pending_host_action`) or its retry marks it again.
+        self.asking_remove_copy = None;
         self.notice = None;
         self.lifecycle_owner = self.row(workspace).map(|row| row.owner);
         self.stage = Some(Stage::Asking { confirm });
