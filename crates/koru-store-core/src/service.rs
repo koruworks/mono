@@ -4407,8 +4407,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     ///
     /// What goes in: every content document the shared manifest still lists
     /// — live and in its Trash — as its current snapshot, with its history.
-    /// The manifest is rebuilt as a private one with the same ids, names,
-    /// tree and Trash, as a Duplicate import rebuilds one.
+    /// The manifest is rebuilt as a private one with the same names, tree
+    /// and Trash, as a Duplicate import rebuilds one, but without the label
+    /// of whoever trashed an entry: that is another member's display name.
     ///
     /// What stays out: the governance document and its facts; the resource
     /// descriptors and the activation receipt (no bundle section carries
@@ -4470,7 +4471,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 None,
             )?;
             if let Some(trashed) = entry.trashed_at {
-                private.trash_document(entry.id, trashed, entry.trashed_by.as_deref())?;
+                // When, but not by whom: the label is the display name of
+                // whichever member trashed it, and another member's name is
+                // not this person's to carry into a workspace of their own.
+                private.trash_document(entry.id, trashed, None)?;
             }
             listed.push(entry.id);
         }

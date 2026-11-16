@@ -790,3 +790,36 @@ async fn review_a_restored_former_copy_is_still_read_only() {
     assert!(ended.ended.is_some());
     assert!(!client.local_member_may_write(f.workspace));
 }
+
+/// **What the private bundle says about other members.** The Owner trashed
+/// the page under their own display label while the Editor was a member.
+/// The rebuilt private manifest keeps that the page is in the Trash and
+/// when, and drops whose label trashed it.
+#[tokio::test]
+async fn review_the_exported_manifest_carries_no_other_members_label() {
+    let f = Fixture::new();
+    f.store()
+        .local_client()
+        .trash_document_entry(f.workspace, f.page, at(), Some("Alice (the Owner)"))
+        .expect("the Owner trashes the page");
+    removed_editor_holding(&f, 0);
+    let bundle = f
+        .store()
+        .local_client()
+        .export_workspace(f.workspace, at())
+        .expect("a former member exports their copy");
+    let manifest_id = f.store().local_client().manifest_id(f.workspace).unwrap();
+    let exported = koru_store_core::manifest::Manifest::from_snapshot(
+        bundle.snapshot_of(manifest_id).unwrap(),
+    )
+    .unwrap();
+    let labels: Vec<String> = exported
+        .entries()
+        .into_iter()
+        .filter_map(|entry| entry.trashed_by)
+        .collect();
+    assert!(
+        labels.is_empty(),
+        "another member's label left in the bundle: {labels:?}"
+    );
+}
