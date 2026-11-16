@@ -82,6 +82,8 @@ pub(super) struct SharePanel {
     /// The Join being reviewed names a workspace already in this device's
     /// catalog (a former member's copy), set before each Join draw.
     join_copy_present: bool,
+    /// The Profile holding that copy, for a refusal that names it.
+    join_copy_owner: Option<String>,
     /// When the Store is next asked how this person's work is reaching the
     /// other members, while the panel shows a shared workspace they are a
     /// member of. `None` otherwise: nothing is asked.
@@ -309,6 +311,7 @@ impl SharePanel {
             scope_refused: false,
             membership_ended: false,
             join_copy_present: false,
+            join_copy_owner: None,
             delivery_due: None,
         }
     }

@@ -2754,3 +2754,67 @@ fn w14_a_tab_opened_during_a_notice_is_let_go_by_a_failed_answer() {
         "the tab opened during the notice stayed deferred after a failed answer"
     );
 }
+
+/// **A former member's open copy turns editable when a rejoin completes**
+/// (Q66). The copy is open read-only, its rooms not joined, so no room notice
+/// can reach it; the Join panel, on seeing the rejoin complete, asks the
+/// window to recheck its standing. The Store now states an Editor: the copy
+/// turns writable, is put back to the Store's copy first (which carries the
+/// rebuilt membership and everything that syncs after it), joins its room,
+/// and takes typing.
+#[test]
+fn a_former_members_open_copy_turns_editable_when_a_rejoin_completes() {
+    let workspace = WorkspaceId::new();
+    let (governance, genesis) = (DocumentId::new(), FactId([7; 32]));
+    let former = SharedStanding {
+        ended: Some(koru_api_client::MembershipEnded::Removed),
+        ..standing(governance, genesis, false)
+    };
+    let mut tab = open_under(workspace, &former);
+    tab.settle();
+    assert!(matches!(
+        tab.window.shared().unwrap().state,
+        SharedState::Refused { ended: true, .. }
+    ));
+    assert!(tab.type_line("the former member types").is_err());
+    assert_eq!(tab.joins(), 0, "a former member's copy joined its room");
+
+    // The rejoin completed: the Join panel asks this window again.
+    tab.window
+        .recheck_sharing(koru_core::WorkspaceId::from_uuid(workspace.as_uuid()));
+    tab.answer_the_question(stated(with_basis(
+        standing(governance, genesis, true),
+        workspace,
+    )));
+    assert_eq!(
+        tab.window.shared().unwrap(),
+        &Shared {
+            role: MemberRole::Editor,
+            state: SharedState::Writable,
+        }
+    );
+    let copy = WorkspaceDoc::from_snapshot(&tab.window.ws.export_snapshot().unwrap()).unwrap();
+    let (restored, answer) = mpsc::channel();
+    tab.window.restores.push(Restore {
+        document: Some(tab.id),
+        workspace,
+        release: true,
+        answer,
+        copy: None,
+    });
+    preserved_and_held(
+        tab.window.doc_sessions.get_mut(&tab.id).unwrap(),
+        &tab.window.ws,
+    );
+    let mut copy = copy;
+    copy.set_read_only(true);
+    restored.send(Some(Restored::Document(copy))).unwrap();
+    tab.window.tick();
+    assert!(
+        tab.window.may_edit_quietly(tab.id),
+        "the rejoined member's open copy stayed read-only"
+    );
+    assert!(!tab.window.ws.is_read_only());
+    tab.type_line("the rejoined member writes").unwrap();
+    assert!(tab.joins() > 0, "the rejoined copy did not join its room");
+}

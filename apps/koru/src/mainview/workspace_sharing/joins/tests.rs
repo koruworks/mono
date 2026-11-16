@@ -386,40 +386,27 @@ fn a_join_refused_for_a_missing_scope_says_so() {
     assert_eq!(status(Some(&attempt), true, false), Words::JoinUnknown);
 }
 
-/// **Joining again while an old copy is here says why it failed, and only
-/// then.** The Join's catalog step refuses a workspace id already in this
-/// device's catalog, whichever Profile holds it and whether or not it is in
-/// the Trash; the Join reports that as a storage conflict, which the panel
-/// used to show as joining being unavailable. With such a row present, that
-/// refusal names the copy. Before the Join runs, after it completes (a
-/// current member's Join completes on the workspace it already has), or
-/// without such a row, nothing changes.
+/// **A copy of the workspace on this device says what happens, and why a
+/// Join it refuses is refused** (Q66). A rejoin says what it does before
+/// Accept, for a writer and for a viewer; a copy the Join cannot use names the
+/// reason the preview gives (another Profile, named; shared again; removed);
+/// an Accept the Store refused because a copy is here reads as the copy being
+/// in the way, not as an unconfirmed result. Without such a row nothing
+/// changes.
 #[test]
-fn a_join_refused_at_the_catalog_names_the_copy_in_the_way() {
-    let (mut view, fixture, profile) = panel();
+fn a_copy_of_the_workspace_says_rejoin_or_why_it_is_refused() {
+    let (mut view, fixture, _profile) = panel();
     settle_preview(&mut view, &fixture, ready(false));
     let (attempt, _, _) = view.join_snapshot();
     let mut attempt = attempt.expect("a Join attempt");
     let code = koru_store_core::admission::code::InvitationCode::parse(CODE).unwrap();
-    let status_of = |state| koru_api_client::WorkspaceJoinStatus {
-        operation: WorkspaceAdoptionId::new(),
-        expected_profile: profile,
-        target_workspace: code.workspace(),
-        invitation_instance: code.instance(),
-        may_resume_locally: false,
-        captured_workspace_name: None,
-        state,
-    };
-    let refused = || {
-        status_of(State::Refused {
-            reason: Problem::StorageConflict,
-        })
-    };
-    // No such row: the refusal reads as before, and nothing names a copy.
+    // No such row: an ordinary Join, and an Accept refused for a copy reads
+    // as before.
     assert!(!view.join_copy_present(Some(&attempt)));
-    attempt.status = Some(refused());
-    assert_eq!(status(Some(&attempt), false, false), Words::JoinUnavailable);
-    // A row of another Profile, in the Trash, is still in the way.
+    attempt.error = Some(koru_store_core::Code::WorkspaceExists);
+    assert_eq!(status(Some(&attempt), false, false), Words::JoinUnknown);
+    attempt.error = None;
+    assert_eq!(status(Some(&attempt), false, false), Words::JoinAccept);
     let other = ProfileId::new();
     view.workspace_controller
         .borrow_mut()
@@ -438,16 +425,58 @@ fn a_join_refused_at_the_catalog_names_the_copy_in_the_way() {
             listing_differs: false,
         }]);
     assert!(view.join_copy_present(Some(&attempt)));
+    // The Store refused an Accept because the copy is here.
+    attempt.error = Some(koru_store_core::Code::WorkspaceExists);
     assert_eq!(status(Some(&attempt), false, true), Words::JoinCopyPresent);
-    // Before the Join runs, the preview says nothing about a copy.
-    attempt.status = None;
-    assert_eq!(status(Some(&attempt), false, true), Words::JoinAccept);
-    // Another refusal is still that refusal.
-    attempt.status = Some(status_of(State::Refused {
-        reason: Problem::Expired,
-    }));
+    attempt.error = None;
+    // A rejoin, as a viewer and as a writer.
+    let with = |preview: &Preview, rejoin, blocker, role| match preview.clone() {
+        Preview::Ready {
+            mut consent,
+            workspace_name,
+            inviter_name,
+            inviter_color,
+            member,
+            ..
+        } => {
+            consent.role = role;
+            Preview::Ready {
+                consent,
+                workspace_name,
+                inviter_name,
+                inviter_color,
+                member,
+                blocker,
+                rejoin,
+            }
+        }
+        other => other,
+    };
+    let base = attempt.preview.clone().expect("a ready preview");
+    let rejoin = Some(koru_api_client::WorkspaceRejoin { trashed: true });
+    attempt.preview = Some(with(&base, rejoin, None, koru_api_client::MemberRole::Viewer));
+    assert_eq!(status(Some(&attempt), false, true), Words::JoinRejoinViewer);
+    attempt.preview = Some(with(&base, rejoin, None, koru_api_client::MemberRole::Editor));
+    assert_eq!(status(Some(&attempt), false, true), Words::JoinRejoin);
+    // A copy this Join cannot use: the preview's reason, and no Accept.
+    for (problem, word) in [
+        (Problem::CopyInOtherProfile, Words::JoinCopyOtherProfile),
+        (Problem::CopySharedAgain, Words::JoinCopySharedAgain),
+        (Problem::CopyRemoved, Words::JoinCopyRemoved),
+        (Problem::CopyPresent, Words::JoinCopyPresent),
+    ] {
+        attempt.preview = Some(with(
+            &base,
+            None,
+            Some(problem),
+            koru_api_client::MemberRole::Editor,
+        ));
+        assert_eq!(status(Some(&attempt), false, true), word);
+        assert!(!attempt.may_accept(), "{problem:?} must not offer Accept");
+    }
+    // The other Profile is named.
     assert_eq!(
-        status(Some(&attempt), false, true),
-        Words::InvitationExpired
+        said(Words::JoinCopyOtherProfile, Some("Work")),
+        words(Words::JoinCopyOtherProfile).replace("{}", &public_text("Work"))
     );
 }
