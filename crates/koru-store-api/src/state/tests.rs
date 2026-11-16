@@ -166,3 +166,39 @@ fn catalog_changes_are_sticky_and_coalesced_by_generation() {
     let late = state.subscribe_catalog_changes();
     assert_eq!(*late.borrow(), 2, "a late subscriber sees the sticky head");
 }
+
+/// A commit handed on in pieces reaches a Room subscriber as one message per
+/// piece, in order, and wakes the live sessions once, after the last; one
+/// update handed on alone still wakes them once each, as before.
+#[test]
+fn pieces_of_one_commit_are_relayed_in_order_and_wake_the_sessions_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let document = koru_store_core::ids::DocumentId::new();
+    let (sender, mut room) = tokio::sync::mpsc::unbounded_channel();
+    assert!(state.rooms.join(
+        crate::rooms::Room::Document(document),
+        state.rooms.next_connection(),
+        sender,
+    ));
+    let mut wakes = state.subscribe_document_changes();
+    let drain = |room: &mut tokio::sync::mpsc::UnboundedReceiver<crate::rooms::QueuedFrame>| {
+        std::iter::from_fn(|| room.try_recv().ok()).count()
+    };
+    let woken = |wakes: &mut tokio::sync::broadcast::Receiver<_>| {
+        std::iter::from_fn(|| wakes.try_recv().ok()).count()
+    };
+
+    state.broadcast_document_pieces(document, vec![vec![1], vec![2], vec![3]]);
+    assert_eq!(drain(&mut room), 3, "one message per piece");
+    assert_eq!(woken(&mut wakes), 1, "one wake for the commit");
+
+    state.broadcast_document_pieces(document, Vec::new());
+    assert_eq!(drain(&mut room), 0);
+    assert_eq!(woken(&mut wakes), 0, "nothing handed on, nobody woken");
+
+    state.broadcast_document(document, vec![4]);
+    state.broadcast_document(document, vec![5]);
+    assert_eq!(drain(&mut room), 2);
+    assert_eq!(woken(&mut wakes), 2, "a lone update still wakes once each");
+}

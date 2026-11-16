@@ -4580,10 +4580,9 @@ async fn hold(
                         outbox.push_back(accepted(AcceptedKind::Resource, transfer));
                         #[cfg(test)]
                         shared.hooks.content_accepted.fetch_add(1, Ordering::SeqCst);
+                        // The commit's causal pieces in order, then one wake.
                         if let Some(state) = state.upgrade() {
-                            for update in updates {
-                                state.broadcast_document(document, update);
-                            }
+                            state.broadcast_document_pieces(document, updates);
                         }
                     }
                     content::Verdict::ManifestCommitted(source, updates, added) => {
