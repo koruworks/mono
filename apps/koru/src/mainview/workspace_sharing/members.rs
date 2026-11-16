@@ -85,11 +85,14 @@ pub(super) fn label(action: MemberAction) -> Words {
     }
 }
 
-/// The confirmation the person reads before the action is sent.
+/// The confirmation the person reads before the action is sent. A removal
+/// not told leaves the removed person's copy editable on their device, so it
+/// does not say they keep a read-only copy.
 pub(super) fn confirmation(action: MemberAction) -> Words {
     match action {
         MemberAction::ChangeRole { .. } => Words::MembersConfirmRole,
-        MemberAction::Remove { .. } => Words::MembersConfirmRemove,
+        MemberAction::Remove { tell: true, .. } => Words::MembersConfirmRemove,
+        MemberAction::Remove { tell: false, .. } => Words::MembersConfirmRemoveUntold,
         MemberAction::Leave => Words::MembersConfirmLeave,
     }
 }

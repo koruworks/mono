@@ -493,13 +493,6 @@ impl SharePanel {
                                         .decorative(),
                                 ),
                         );
-                        if !tell {
-                            tree = tree.child(
-                                text(words(Words::MembersUntoldHint))
-                                    .role(roles::HINT)
-                                    .wrap(),
-                            );
-                        }
                     }
                     tree = tree.child(
                         row("Member change confirmation")

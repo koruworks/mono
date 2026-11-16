@@ -182,6 +182,25 @@ fn every_refusal_has_its_own_words_and_a_change_that_applied_says_nothing() {
     assert_eq!(answer(MemberChangeOutcome::AlreadyInEffect), None);
 }
 
+/// A removal not told does not say the removed person keeps a read-only
+/// copy: theirs stays editable on their device. Turning the choice back on
+/// says it again.
+#[test]
+fn a_removal_not_told_does_not_promise_a_read_only_copy() {
+    let mut remove = MemberAction::Remove {
+        target: ProfileId::new(),
+        tell: true,
+    };
+    assert_eq!(confirmation(remove), Words::MembersConfirmRemove);
+    assert!(toggle_tell(&mut remove));
+    assert_eq!(tells(remove), Some(false));
+    assert_eq!(confirmation(remove), Words::MembersConfirmRemoveUntold);
+    assert!(!koru_i18n::t(koru_i18n::Lang::En, confirmation(remove)).contains("read-only"));
+    assert!(toggle_tell(&mut remove));
+    assert_eq!(confirmation(remove), Words::MembersConfirmRemove);
+    assert!(!toggle_tell(&mut MemberAction::Leave));
+}
+
 /// The copy is rechecked when the answer says the local member's standing
 /// may have ended: their own Leave applied or was already in effect, or any
 /// change was refused as not a member (a retried Leave from an older Store,
