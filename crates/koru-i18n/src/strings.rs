@@ -3341,6 +3341,9 @@ pub enum Key {
     SyncModePeerHint,
     SyncModeCloudHint,
     SyncModeCeiling,
+    /// Sync settings, a shared workspace's row in place of its sync choices
+    /// (Q64): its content moves between its members, never through Cloud.
+    SyncModeSharedWorkspace,
     SyncModeReadFailed,
     SyncModeSaveFailed,
     SyncChannelDevices,
@@ -3661,7 +3664,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2598] = [
+    pub const ALL: [Key; 2599] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -6057,6 +6060,7 @@ impl Key {
         Key::SyncModePeerHint,
         Key::SyncModeCloudHint,
         Key::SyncModeCeiling,
+        Key::SyncModeSharedWorkspace,
         Key::SyncModeReadFailed,
         Key::SyncModeSaveFailed,
         Key::SyncChannelDevices,
@@ -17449,6 +17453,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::SyncModePeerHint, en: "P2P syncs with linked devices. Connect this profile to Koru Cloud to enable Cloud sync.", es: "P2P sincroniza con dispositivos vinculados. Conecta este perfil a Koru Cloud para activar la sincronización en la nube.", pt_br: "P2P sincroniza com dispositivos vinculados. Conecte este perfil ao Koru Cloud para ativar a sincronização na nuvem.", de: "P2P synchronisiert mit verknüpften Geräten. Verbinden Sie dieses Profil mit Koru Cloud, um Cloud-Synchronisierung zu aktivieren.", fr: "P2P synchronise avec les appareils associés. Connectez ce profil à Koru Cloud pour activer la synchronisation Cloud.", ar: "تزامن P2P مع الأجهزة المرتبطة. اربط هذا الملف الشخصي بـ Koru Cloud لتفعيل المزامنة السحابية.", zh_hans: "P2P 与已关联的设备同步。将此个人资料连接到 Koru Cloud 以启用云同步。", ja: "P2P はリンクしたデバイスと同期します。クラウド同期を有効にするには、このプロファイルを Koru Cloud に接続してください。" },
     Row { key: Key::SyncModeCloudHint, en: "Cloud sync also uses P2P with your linked devices. These settings apply on this device.", es: "La sincronización en la nube también usa P2P con tus dispositivos vinculados. Estos ajustes se aplican en este dispositivo.", pt_br: "A sincronização na nuvem também usa P2P com seus dispositivos vinculados. Estas configurações se aplicam neste dispositivo.", de: "Cloud-Synchronisierung nutzt auch P2P mit Ihren verknüpften Geräten. Diese Einstellungen gelten auf diesem Gerät.", fr: "La synchronisation Cloud utilise aussi P2P avec vos appareils associés. Ces réglages s’appliquent à cet appareil.", ar: "تستخدم المزامنة السحابية أيضًا P2P مع أجهزتك المرتبطة. تنطبق هذه الإعدادات على هذا الجهاز.", zh_hans: "云同步也会通过 P2P 与已关联的设备同步。这些设置适用于此设备。", ja: "クラウド同期でもリンクしたデバイスとの P2P を使用します。この設定はこのデバイスに適用されます。" },
     Row { key: Key::SyncModeCeiling, en: "Workspace sync cannot exceed the profile's sync mode.", es: "La sincronización del espacio no puede superar el modo de sincronización del perfil.", pt_br: "A sincronização do espaço não pode exceder o modo de sincronização do perfil.", de: "Der Synchronisierungsmodus des Arbeitsbereichs kann nicht über dem des Profils liegen.", fr: "Le mode de synchronisation de l’espace ne peut pas dépasser celui du profil.", ar: "لا يمكن أن يتجاوز وضع مزامنة مساحة العمل وضع مزامنة الملف الشخصي.", zh_hans: "工作区的同步模式不能高于个人资料的同步模式。", ja: "ワークスペースの同期モードはプロファイルの同期モードを超えることはできません。" },
+    Row { key: Key::SyncModeSharedWorkspace, en: "Shared with members. Not synced through Cloud.", es: "Compartido con miembros. No se sincroniza a través de la nube.", pt_br: "Compartilhado com membros. Não é sincronizado pela nuvem.", de: "Mit Mitgliedern geteilt. Wird nicht über die Cloud synchronisiert.", fr: "Partagé avec des membres. Non synchronisé via le Cloud.", ar: "مشترك مع الأعضاء. لا تتم مزامنته عبر السحابة.", zh_hans: "已与成员共享。不通过云同步。", ja: "メンバーと共有しています。クラウドでは同期されません。" },
     Row { key: Key::SyncModeReadFailed, en: "Could not read sync settings. Try again.", es: "No se pudieron leer los ajustes de sincronización. Inténtalo de nuevo.", pt_br: "Não foi possível ler as configurações de sincronização. Tente novamente.", de: "Synchronisierungseinstellungen konnten nicht gelesen werden. Versuchen Sie es erneut.", fr: "Impossible de lire les réglages de synchronisation. Réessayez.", ar: "تعذرت قراءة إعدادات المزامنة. حاول مجددًا.", zh_hans: "无法读取同步设置。请重试。", ja: "同期設定を読み込めませんでした。再試行してください。" },
     Row { key: Key::SyncModeSaveFailed, en: "Could not save sync settings. Try again.", es: "No se pudieron guardar los ajustes de sincronización. Inténtalo de nuevo.", pt_br: "Não foi possível salvar as configurações de sincronização. Tente novamente.", de: "Synchronisierungseinstellungen konnten nicht gespeichert werden. Versuchen Sie es erneut.", fr: "Impossible d’enregistrer les réglages de synchronisation. Réessayez.", ar: "تعذر حفظ إعدادات المزامنة. حاول مجددًا.", zh_hans: "无法保存同步设置。请重试。", ja: "同期設定を保存できませんでした。再試行してください。" },
     Row { key: Key::SyncChannelDevices, en: "Devices linked to this computer", es: "Dispositivos vinculados a este equipo", pt_br: "Dispositivos vinculados a este computador", de: "Mit diesem Computer verknüpfte Geräte", fr: "Appareils liés à cet ordinateur", ar: "الأجهزة المرتبطة بهذا الكمبيوتر", zh_hans: "与此电脑关联的设备", ja: "このコンピューターにリンクされたデバイス" },

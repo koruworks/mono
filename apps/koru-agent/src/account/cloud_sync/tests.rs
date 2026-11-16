@@ -139,3 +139,24 @@ fn the_state_file_sits_beside_the_agents_other_durable_state() {
         paths.identity_db().parent()
     );
 }
+
+/// **A shared workspace is never activated for Cloud** (Q64): its content
+/// moves between members only, so the Workspaces Cloud sync may activate
+/// leave out every one the Store's sync choices mark shared, and keep every
+/// other one.
+#[test]
+fn shared_workspaces_are_left_out_of_cloud_activation() {
+    let owner = koru_account_core::ProfileId::new();
+    let (private, shared) = (
+        koru_account_core::WorkspaceId::new(),
+        koru_account_core::WorkspaceId::new(),
+    );
+    assert_eq!(
+        cloud_candidates(vec![(owner, private), (owner, shared)], &[shared]),
+        vec![(owner, private)]
+    );
+    assert_eq!(
+        cloud_candidates(vec![(owner, private)], &[]),
+        vec![(owner, private)]
+    );
+}

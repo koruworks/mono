@@ -6,32 +6,79 @@ use koru_store_wire::{
     ProfileTransportSettings, SetWorkspaceTransportMode, WorkspaceTransportSettings,
 };
 
+/// Which listed workspaces are shared, still to be looked at: each row's
+/// index with the look at its storage's metadata.
+type SharedLooks = Vec<(usize, koru_store_core::service::PreparedAuthorityLook)>;
+
+/// The Profile's sync choices, read in the Store's turn, and the looks that
+/// say which of its workspaces are shared (Q64), named in the same turn and
+/// run outside it ([`mark_shared`]): looking at each workspace's storage
+/// never holds the Store.
 fn settings(
     store: &crate::state::KoruStore,
     id: ProfileId,
-) -> koru_store_core::errors::Result<ProfileTransportSettings> {
+) -> koru_store_core::errors::Result<(ProfileTransportSettings, SharedLooks)> {
     let group = store.transport_mode_group(id)?;
     let workspaces = store.workspaces()?;
-    Ok(ProfileTransportSettings {
-        mode: group.profile.mode.as_storage().into(),
-        explicit_choice: group.profile.explicit_choice,
-        revision: group.profile.revision,
-        workspaces: group
-            .children
-            .iter()
-            .filter_map(|row| {
-                let id = row.subject.workspace()?;
-                let workspace = workspaces.iter().find(|workspace| workspace.id == id)?;
-                Some(WorkspaceTransportSettings {
-                    id: id.to_storage(),
-                    name: workspace.name.clone(),
-                    mode: row.mode.as_storage().into(),
-                    explicit_choice: row.explicit_choice,
-                    revision: row.revision,
-                })
+    let rows: Vec<WorkspaceTransportSettings> = group
+        .children
+        .iter()
+        .filter_map(|row| {
+            let id = row.subject.workspace()?;
+            let workspace = workspaces.iter().find(|workspace| workspace.id == id)?;
+            Some(WorkspaceTransportSettings {
+                id: id.to_storage(),
+                name: workspace.name.clone(),
+                mode: row.mode.as_storage().into(),
+                explicit_choice: row.explicit_choice,
+                revision: row.revision,
+                shared: false,
             })
-            .collect(),
+        })
+        .collect();
+    let looks = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let workspace = WorkspaceId::parse(&row.id)?;
+            Some((index, store.prepare_shared_authority_look(workspace).ok()?))
+        })
+        .collect();
+    Ok((
+        ProfileTransportSettings {
+            mode: group.profile.mode.as_storage().into(),
+            explicit_choice: group.profile.explicit_choice,
+            revision: group.profile.revision,
+            workspaces: rows,
+        },
+        looks,
+    ))
+}
+
+/// Run the looks [`settings`] named and mark each shared workspace. A look
+/// that fails (storage that cannot be read) marks nothing: the row reads as
+/// before.
+fn mark_shared(settings: &mut ProfileTransportSettings, looks: SharedLooks) {
+    for (index, look) in looks {
+        if let Some(row) = settings.workspaces.get_mut(index) {
+            row.shared = look().unwrap_or(false);
+        }
+    }
+}
+
+/// [`mark_shared`] off the async runtime, as reading files is.
+async fn finish(
+    (mut settings, looks): (ProfileTransportSettings, SharedLooks),
+) -> ApiResult<ProfileTransportSettings> {
+    if looks.is_empty() {
+        return Ok(settings);
+    }
+    tokio::task::spawn_blocking(move || {
+        mark_shared(&mut settings, looks);
+        settings
     })
+    .await
+    .map_err(|_| ApiError::new(Code::Internal, "the sync settings read stopped"))
 }
 
 pub async fn get_profile_transport_mode(
@@ -41,8 +88,8 @@ pub async fn get_profile_transport_mode(
 ) -> ApiResult<Json<ProfileTransportSettings>> {
     caller.require(Scope::ManageWorkspaces)?;
     let id = ProfileId::parse(&id).ok_or_else(invalid_id)?;
-    let store = lock(&state)?;
-    Ok(Json(settings(&store, id)?))
+    let read = settings(&*lock(&state)?, id)?;
+    Ok(Json(finish(read).await?))
 }
 
 pub async fn initialize_profile_transport_mode(
@@ -66,7 +113,7 @@ pub async fn initialize_profile_transport_mode(
         state.notify_catalog_change();
         state.notify_replication();
     }
-    Ok(Json(result))
+    Ok(Json(finish(result).await?))
 }
 
 pub async fn set_workspace_transport_mode(
@@ -102,7 +149,7 @@ pub async fn set_workspace_transport_mode(
     {
         blobs.enabled(id);
     }
-    Ok(Json(result))
+    Ok(Json(finish(result).await?))
 }
 
 fn parse_mode(value: &str) -> ApiResult<TransportMode> {

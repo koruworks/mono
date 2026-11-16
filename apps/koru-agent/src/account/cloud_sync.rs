@@ -48,18 +48,42 @@ impl AgentCloudSync {
 }
 
 impl CloudSyncPort for AgentCloudSync {
+    /// Every Workspace this device holds **except shared ones** (Q64): a
+    /// shared workspace's content moves between its members, never through
+    /// Cloud (the Store leaves it out of what Cloud replicates), so
+    /// activating it for Cloud would only make a switch look as if it did
+    /// something. Which are shared is read from each owning Profile's sync
+    /// choices, whose rows say so; a Profile whose choices cannot be read
+    /// keeps its Workspaces listed as before, so a failed read never stops
+    /// a private Workspace from reaching Cloud.
     fn workspaces(
         &self,
     ) -> Result<Vec<(koru_account_core::ProfileId, koru_account_core::WorkspaceId)>, ServiceError>
     {
-        Ok(self
-            .store_client()?
+        let client = self.store_client()?;
+        let listed: Vec<_> = client
             .store()
             .workspaces()
             .map_err(|_| ServiceError::retryable("store_unavailable"))?
             .into_iter()
             .map(|workspace| (workspace.owner, workspace.id))
-            .collect())
+            .collect();
+        let mut owners: Vec<_> = listed.iter().map(|(owner, _)| *owner).collect();
+        owners.sort_unstable();
+        owners.dedup();
+        let mut shared = Vec::new();
+        for owner in owners {
+            if let Ok(settings) = client.store().profile_transport_mode(owner) {
+                shared.extend(
+                    settings
+                        .workspaces
+                        .iter()
+                        .filter(|row| row.shared)
+                        .filter_map(|row| koru_account_core::WorkspaceId::parse(&row.id)),
+                );
+            }
+        }
+        Ok(cloud_candidates(listed, &shared))
     }
 
     fn load(&self) -> Result<DeviceCloudSync, ServiceError> {
@@ -133,6 +157,18 @@ impl CloudSyncPort for AgentCloudSync {
             })
             .map_err(|_| ServiceError::retryable("store_unavailable"))
     }
+}
+
+/// The Workspaces Cloud sync may activate: those listed, less the shared
+/// ones.
+fn cloud_candidates(
+    listed: Vec<(koru_account_core::ProfileId, koru_account_core::WorkspaceId)>,
+    shared: &[koru_account_core::WorkspaceId],
+) -> Vec<(koru_account_core::ProfileId, koru_account_core::WorkspaceId)> {
+    listed
+        .into_iter()
+        .filter(|(_, workspace)| !shared.contains(workspace))
+        .collect()
 }
 
 /// Write `body` and replace `destination` with it, or leave `destination`

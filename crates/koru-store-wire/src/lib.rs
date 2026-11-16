@@ -847,6 +847,14 @@ pub struct WorkspaceTransportSettings {
     pub mode: String,
     pub explicit_choice: bool,
     pub revision: i64,
+    /// The workspace is shared with members (its storage carries a shared
+    /// activation): its content moves between its members and never
+    /// through Cloud, which leaves it out of what it replicates, so its
+    /// sync choice moves nothing (Q64). Absent while false, and read as
+    /// false when absent, so a reader or a Store from before the field is
+    /// unaffected.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

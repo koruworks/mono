@@ -136,3 +136,39 @@ async fn sync_modes_routes_commit_wake_preserve_choices_and_refuse_stale_writes(
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+/// **A shared workspace's row says so** (Q64): each listed workspace whose
+/// storage look answers shared is marked, one that answers private or
+/// cannot be looked at is not, and a row that is not marked leaves the
+/// field off the answer, so an older reader sees exactly what it did.
+#[test]
+fn a_shared_workspace_row_is_marked_and_a_private_one_reads_as_before() {
+    let row = |name: &str| WorkspaceTransportSettings {
+        id: WorkspaceId::new().to_storage(),
+        name: name.into(),
+        mode: "p2p".into(),
+        explicit_choice: false,
+        revision: 1,
+        shared: false,
+    };
+    let mut settings = ProfileTransportSettings {
+        mode: "cloud".into(),
+        explicit_choice: false,
+        revision: 1,
+        workspaces: vec![row("Team"), row("Mine"), row("Unreadable")],
+    };
+    let looks: SharedLooks = vec![
+        (0, Box::new(|| Ok(true))),
+        (1, Box::new(|| Ok(false))),
+        (
+            2,
+            Box::new(|| Err(koru_store_core::errors::Error::bare(Code::StorageFailed))),
+        ),
+    ];
+    mark_shared(&mut settings, looks);
+    let shared: Vec<bool> = settings.workspaces.iter().map(|row| row.shared).collect();
+    assert_eq!(shared, [true, false, false]);
+    let json = serde_json::to_value(&settings).unwrap();
+    assert_eq!(json["workspaces"][0]["shared"], serde_json::json!(true));
+    assert!(json["workspaces"][1].get("shared").is_none(), "{json}");
+}

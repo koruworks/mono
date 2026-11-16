@@ -77,6 +77,16 @@ impl ProfilesController {
         {
             return false;
         }
+        // A shared workspace has no sync choice here (Q64): none is offered,
+        // and none is sent should something still ask.
+        if let Some(id) = workspace
+            && settings
+                .workspaces
+                .iter()
+                .any(|row| row.shared && row.id == id.to_storage())
+        {
+            return false;
+        }
         mode != TransportMode::Cloud
             || self.selected_profile().is_some_and(|profile| {
                 self.cloud_sync_availability(profile) == SyncAvailability::Enabled

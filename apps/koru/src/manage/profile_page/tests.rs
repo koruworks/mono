@@ -285,6 +285,63 @@ fn a_synced_profile_lists_its_google_accounts_and_the_account_actions() {
     );
 }
 
+/// **A shared workspace says what it is and offers no sync choice** (Q64):
+/// its row reads "Shared with members. Not synced through Cloud.", none of
+/// Off, P2P or Cloud is placed for it, and asking for one anyway is
+/// refused; a private workspace beside it keeps its choices.
+#[test]
+fn sync_modes_a_shared_workspace_is_labelled_and_offers_no_choice() {
+    use koru_store_core::TransportMode;
+    let synced = profile("Synced", Some(IDENTITY));
+    let mut view = manage(std::slice::from_ref(&synced));
+    signed_in(&mut view, &synced, vec![identity(1, "one@example.test")]);
+    view.c.set_cloud_status(profiles::CloudStatus::Manage);
+    view.delegate(|_| ());
+    let (shared, private) = (
+        koru_store_core::ids::WorkspaceId::new(),
+        koru_store_core::ids::WorkspaceId::new(),
+    );
+    let row = |id: koru_store_core::ids::WorkspaceId, name: &str, shared: bool| {
+        koru_store_wire::WorkspaceTransportSettings {
+            id: id.to_storage(),
+            name: name.into(),
+            mode: "cloud".into(),
+            explicit_choice: false,
+            revision: 1,
+            shared,
+        }
+    };
+    view.c
+        .set_sync_settings_for_test(koru_store_wire::ProfileTransportSettings {
+            mode: "cloud".into(),
+            explicit_choice: false,
+            revision: 1,
+            workspaces: vec![row(shared, "Team", true), row(private, "Mine", false)],
+        });
+    view.delegate(|_| ());
+    let placed = controls(&view);
+    for mode in [
+        TransportMode::LocalOnly,
+        TransportMode::P2p,
+        TransportMode::Cloud,
+    ] {
+        assert!(!placed.contains(&Control::SyncMode(Some(shared), mode)));
+        assert!(!view.c.sync_mode_enabled(Some(shared), mode));
+    }
+    assert!(placed.contains(&Control::SyncMode(Some(private), TransportMode::P2p)));
+    let label = koru_i18n::t(
+        crate::format::lang(),
+        koru_i18n::Key::SyncModeSharedWorkspace,
+    );
+    assert!(
+        view.laid().sign_in.as_ref().is_some_and(|section| section
+            .rows
+            .iter()
+            .any(|row| row.hint.as_deref() == Some(label))),
+        "the shared row says what it is"
+    );
+}
+
 #[test]
 fn sync_modes_profile_and_workspace_choices_show_saved_state_and_ceiling() {
     use koru_store_core::TransportMode;
@@ -305,6 +362,7 @@ fn sync_modes_profile_and_workspace_choices_show_saved_state_and_ceiling() {
                 mode: "local_only".into(),
                 explicit_choice: true,
                 revision: 3,
+                shared: false,
             }],
         });
     view.delegate(|_| ());
