@@ -10,7 +10,7 @@ use koru_workspace::{Workspace, presence::ViewDisposition};
 use koru_workspace_host::routing::Blockers;
 
 #[cfg(test)]
-use {super::tab::TabView, koru_editor::Editing};
+use super::tab::TabView;
 
 #[cfg(test)]
 mod tests;
