@@ -52,8 +52,24 @@ fn frozen_allocation_and_join_vectors() {
     assert_eq!(allocation.encode().unwrap(), golden);
     assert_eq!(SourceAllocation::decode(&golden).unwrap(), allocation);
     let join = hex("0105050505050505050505050505050505");
-    assert_eq!(JoinAuth { window: id(5) }.encode().unwrap(), join);
-    assert_eq!(JoinAuth::decode(&join).unwrap().window, id(5));
+    let first = JoinAuth {
+        window: id(5),
+        views: false,
+    };
+    assert_eq!(first.encode().unwrap(), join);
+    assert_eq!(JoinAuth::decode(&join).unwrap(), first);
+    // W16: the same join from a window that reads the view payload.
+    let mut views = join.clone();
+    views[0] = 2;
+    let second = JoinAuth {
+        window: id(5),
+        views: true,
+    };
+    assert_eq!(second.encode().unwrap(), views);
+    assert_eq!(JoinAuth::decode(&views).unwrap(), second);
+    let mut unknown = join.clone();
+    unknown[0] = 3;
+    assert!(JoinAuth::decode(&unknown).is_err());
 }
 
 #[test]

@@ -27,22 +27,40 @@ pub struct SourceMeta {
     pub member: Option<MemberProfile>,
 }
 
+/// A window's presence join: `version | window:16`. Version 1 is the first
+/// rung; version 2 (`views`) also says the window reads the payload's
+/// version 2 (where a window looks, its pointer, whom it follows), and is
+/// the only kind of window a Store sends one to. A Store before W16 refuses
+/// a version-2 join (an invalid request), so a newer app on it has no
+/// presence rather than a connection ended over and over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JoinAuth {
     pub window: PresenceId,
+    pub views: bool,
 }
 
 impl JoinAuth {
     pub fn encode(self) -> Result<Vec<u8>, InvalidPresence> {
         nonzero(self.window)?;
-        let mut out = vec![VERSION];
+        let mut out = vec![if self.views {
+            super::VIEW_VERSION
+        } else {
+            VERSION
+        }];
         out.extend_from_slice(self.window.as_bytes());
         Ok(out)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, InvalidPresence> {
         let mut read = Read::bounded(bytes, 17)?;
-        read.version()?;
-        let value = Self { window: read.id()? };
+        let views = match read.byte()? {
+            VERSION => false,
+            super::VIEW_VERSION => true,
+            _ => return Err(InvalidPresence),
+        };
+        let value = Self {
+            window: read.id()?,
+            views,
+        };
         read.finish()?;
         Ok(value)
     }

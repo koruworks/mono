@@ -54,6 +54,7 @@ impl Window {
                 room_id: room.clone(),
                 auth: JoinAuth {
                     window: PresenceId::from_bytes([window; 16]),
+                views: true,
                 }
                 .encode()
                 .unwrap(),
@@ -257,6 +258,7 @@ async fn live_carets_cross_both_ways_under_the_sessions_identity_and_go_on_remov
             room_id: format!("document:{}", document.to_storage()),
             auth: JoinAuth {
                 window: PresenceId::from_bytes([3; 16]),
+                views: true,
             }
             .encode()
             .unwrap(),

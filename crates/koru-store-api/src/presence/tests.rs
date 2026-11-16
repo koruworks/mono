@@ -1153,3 +1153,81 @@ async fn the_sending_store_keeps_a_document_it_holds_in_the_workspace() {
     }
     assert!(named, "a document held in the workspace was not named");
 }
+
+/// W16 review: a window of an older app joins with version 1 and is sent
+/// every Update cut to the first rung (what its client decodes), in its
+/// catch-up and afterwards; a current window gets the whole state.
+#[test]
+fn an_older_window_is_sent_only_the_first_rung() {
+    let hub = Hub::default();
+    let current = open(&hub, 1, 11, 1);
+    let (sender, mut frames) = mpsc::unbounded_channel();
+    hub.join_local_as(
+        ConnectionId(2),
+        &sender,
+        Subscription::speaking(Room::Document(document()), None, CRDT),
+        workspace(),
+        document(),
+        metadata(12, 2),
+        false,
+        Instant::now(),
+    )
+    .unwrap();
+    let _ = frames.try_recv();
+    let mut older = Window {
+        who: ConnectionId(2),
+        frames,
+        sender,
+        subscription: PresenceId::nil(),
+    };
+    observed(&mut older);
+    hub.change_local(
+        current.who,
+        document(),
+        OwnRequest {
+            subscription: current.subscription,
+            change: OwnChange::Update {
+                sequence: 1,
+                privacy: 0,
+                state: looking(),
+            },
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    let saw = observed(&mut older);
+    let Some(ServerObservation::Update { state, .. }) = saw.last() else {
+        panic!("{saw:?}");
+    };
+    assert!(state.is_first_rung(), "{state:?}");
+    // And a later older window's catch-up is cut too.
+    let (sender, mut frames) = mpsc::unbounded_channel();
+    hub.join_local_as(
+        ConnectionId(3),
+        &sender,
+        Subscription::speaking(Room::Document(document()), None, CRDT),
+        workspace(),
+        document(),
+        metadata(13, 3),
+        false,
+        Instant::now(),
+    )
+    .unwrap();
+    let _ = frames.try_recv();
+    let mut late = Window {
+        who: ConnectionId(3),
+        frames,
+        sender,
+        subscription: PresenceId::nil(),
+    };
+    let caught = observed(&mut late);
+    assert!(caught.iter().all(|seen| match seen {
+        ServerObservation::Update { state, .. } => state.is_first_rung(),
+        _ => true,
+    }));
+    assert!(
+        caught
+            .iter()
+            .any(|seen| matches!(seen, ServerObservation::Update { .. }))
+    );
+}

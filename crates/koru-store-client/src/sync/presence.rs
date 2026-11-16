@@ -148,7 +148,12 @@ fn room_name(document: DocumentId) -> String {
 
 impl State {
     fn new(window: PresenceId) -> Result<Self> {
-        JoinAuth { window }.encode().map_err(|_| stale())?;
+        JoinAuth {
+            window,
+            views: true,
+        }
+        .encode()
+        .map_err(|_| stale())?;
         Ok(Self {
             connection: PresenceId::new_v4(),
             window,
@@ -195,8 +200,10 @@ impl State {
         Ok(ProtocolMessage::JoinRequest {
             crdt: CrdtType::LoroEphemeralStore,
             room_id: room,
+            // This client reads the view payload (W16).
             auth: JoinAuth {
                 window: self.window,
+                views: true,
             }
             .encode()
             .map_err(|_| stale())?,

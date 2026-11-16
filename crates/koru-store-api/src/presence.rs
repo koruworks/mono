@@ -235,6 +235,30 @@ struct Watcher {
     own: Key,
     sender: mpsc::UnboundedSender<QueuedFrame>,
     subscription: Arc<Subscription>,
+    /// The window said it reads the payload's version 2 (`JoinAuth`). An
+    /// older app's window is sent every Update cut to the first rung.
+    views: bool,
+}
+
+/// An Update cut to the first rung, for a window that does not read the
+/// view payload; `None` when the observation is already what it reads.
+fn first_rung_of(observation: &ServerObservation) -> Option<ServerObservation> {
+    match observation {
+        ServerObservation::Update {
+            owner,
+            subscription,
+            sequence,
+            privacy,
+            state,
+        } if !state.is_first_rung() => Some(ServerObservation::Update {
+            owner: *owner,
+            subscription: *subscription,
+            sequence: *sequence,
+            privacy: *privacy,
+            state: state.first_rung(),
+        }),
+        _ => None,
+    }
 }
 
 struct DocumentRoom {
@@ -325,7 +349,18 @@ impl DocumentRoom {
         let Some(bytes) = frame(document, observation) else {
             return;
         };
+        let first_rung = self
+            .watchers
+            .values()
+            .any(|watcher| !watcher.views)
+            .then(|| first_rung_of(observation))
+            .flatten()
+            .and_then(|cut| frame(document, &cut));
         self.watchers.retain(|_, watcher| {
+            let bytes = match &first_rung {
+                Some(cut) if !watcher.views => cut,
+                _ => &bytes,
+            };
             watcher.own == key
                 || watcher
                     .sender
@@ -424,6 +459,32 @@ impl Hub {
         metadata: SourceMeta,
         now: Instant,
     ) -> Result<(), Refused> {
+        self.join_local_as(
+            who,
+            sender,
+            subscription,
+            workspace,
+            document,
+            metadata,
+            true,
+            now,
+        )
+    }
+
+    /// [`Self::join_local`], for a window that does (`views`) or does not
+    /// read the payload's version 2.
+    #[allow(clippy::too_many_arguments)]
+    fn join_local_as(
+        &self,
+        who: ConnectionId,
+        sender: &mpsc::UnboundedSender<QueuedFrame>,
+        subscription: Arc<Subscription>,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        metadata: SourceMeta,
+        views: bool,
+        now: Instant,
+    ) -> Result<(), Refused> {
         let mut inner = self.inner.lock().map_err(|_| Refused::Capacity)?;
         let inner = &mut *inner;
         // A second join of the same room replaces the first.
@@ -476,6 +537,10 @@ impl Hub {
         let mut frames = vec![reply];
         for (other, source) in &room.sources {
             for observation in source.catch_up(*other) {
+                let observation = match first_rung_of(&observation) {
+                    Some(cut) if !views => cut,
+                    _ => observation,
+                };
                 frames.extend(frame(document, &observation));
             }
         }
@@ -499,6 +564,7 @@ impl Hub {
                 own: key,
                 sender: sender.clone(),
                 subscription,
+                views,
             },
         );
         connection.rooms.insert(document, key.subscription);
@@ -849,9 +915,8 @@ fn join(
     let Some(Room::Document(document)) = Room::parse(room_id) else {
         return Err(app(Code::InvalidRequest));
     };
-    let window = JoinAuth::decode(auth)
-        .map_err(|_| app(Code::InvalidRequest))?
-        .window;
+    let JoinAuth { window, views } =
+        JoinAuth::decode(auth).map_err(|_| app(Code::InvalidRequest))?;
     if !version.is_empty() {
         return Err(app(Code::InvalidRequest));
     }
@@ -887,13 +952,14 @@ fn join(
     let subscription = Subscription::speaking(Room::Document(document), Some(permit), CRDT);
     state
         .presence
-        .join_local(
+        .join_local_as(
             who,
             outgoing,
             subscription,
             workspace,
             document,
             metadata,
+            views,
             Instant::now(),
         )
         .map_err(|refused| match refused {
