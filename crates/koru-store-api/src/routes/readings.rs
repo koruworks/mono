@@ -113,6 +113,17 @@ pub async fn items(
     Ok(Json(answer))
 }
 
+/// **A shared workspace is not read here yet**, as it is not searched: the
+/// readings mirror is a derived read model like the search index, and a
+/// member's file is read through the scoped blob path, which admits only a
+/// current member. Words this device read out of a file before its workspace
+/// was shared would otherwise still answer here, to anyone with
+/// `read_documents`, whatever their standing now. The same typed refusal
+/// search gives, so a surface hides the action rather than offering a retry.
+fn refuse_shared(state: &AppState, workspace: WorkspaceId) -> Result<(), Error> {
+    state.refuse_shared_scope(&[workspace], koru_store_core::shared_local::Refused::Search)
+}
+
 /// `GET /v1/readings/{workspace}/{hash}` — the winning reading, or `null`.
 ///
 /// Live unread items return local facts with no status or pages. `null` means
@@ -137,6 +148,7 @@ pub async fn reading(
             )
         })?
         .workspace(workspace)?;
+    refuse_shared(&state, workspace)?;
     let service = state.reading_service().ok_or_else(|| {
         ApiError::new(
             Code::ProjectionUnavailable,
@@ -160,6 +172,7 @@ pub async fn correct(
     let workspace =
         WorkspaceId::parse(&workspace).ok_or_else(|| ApiError::bare(Code::InvalidId))?;
     let hash = BlobHash::parse(&hash).map_err(|_| ApiError::bare(Code::InvalidRequest))?;
+    refuse_shared(&state, workspace)?;
     let service = state
         .reading_service()
         .ok_or_else(|| ApiError::bare(Code::ProjectionUnavailable))?;
@@ -218,6 +231,7 @@ fn request(
             )
         })?
         .workspace(workspace)?;
+    refuse_shared(&state, workspace)?;
     let service = state.reading_service().ok_or_else(|| {
         ApiError::new(
             Code::ReaderUnavailable,
