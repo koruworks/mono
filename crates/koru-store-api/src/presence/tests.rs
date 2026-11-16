@@ -982,6 +982,54 @@ fn a_peers_view_names_only_a_document_this_side_holds() {
     }
 }
 
+/// REVIEW (adversarial): the check that a view names only a document of
+/// the room's workspace is made by the sending app and by the receiving
+/// Store, never by the sending Store, which holds the truth on its side
+/// (the session knows the documents it shares, as the receiver's `holds`
+/// does). A window that names a document of a private workspace (a bug, or
+/// any local client holding `ReadDocuments`) has that id carried across the
+/// session to the other member's Store as it was sent.
+#[tokio::test]
+async fn review_the_sending_store_never_carries_a_foreign_document_id() {
+    let hub = Arc::new(Hub::default());
+    let mut publisher = LivePublisher::new(hub.clone(), workspace());
+    publisher.enable();
+    let a = open(&hub, 1, 11, 1);
+    let mut queue = LiveQueue::default();
+    queue.set_extended(true);
+    queue.push(publisher.next().await);
+    let private = PresenceId::from_bytes([77; 16]);
+    let state = Presence {
+        view: View::Elsewhere { document: private },
+        pointer: None,
+        following: None,
+        selection: PresenceV1::OnlineOnly,
+    };
+    hub.change_local(
+        a.who,
+        document(),
+        OwnRequest {
+            subscription: a.subscription,
+            change: OwnChange::Update {
+                sequence: 1,
+                privacy: 0,
+                state,
+            },
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    queue.push(publisher.next().await);
+    let mut carried = false;
+    while let Some(bytes) = queue.pop() {
+        carried |= bytes.windows(16).any(|window| window == private.as_bytes());
+    }
+    assert!(
+        !carried,
+        "a document id the shared workspace does not hold went to the peer"
+    );
+}
+
 /// W16 review: whom someone follows is told only to the members of the
 /// room's workspace, about one of them. A target naming any other Profile
 /// is dropped by the sending Store (on its way to the peer) and by the
@@ -1040,4 +1088,68 @@ fn a_follow_target_names_only_a_member_of_the_workspace() {
         };
         assert_eq!(state.following.is_some(), kept, "received: {following:?}");
     }
+}
+
+/// W16 review, the other half: a document this Store holds a presence room
+/// for in the session's workspace (where a local window went) is named to
+/// the peer as it was, so following still crosses documents.
+#[tokio::test]
+async fn the_sending_store_keeps_a_document_it_holds_in_the_workspace() {
+    let hub = Arc::new(Hub::default());
+    let mut publisher = LivePublisher::new(hub.clone(), workspace());
+    publisher.enable();
+    let a = open(&hub, 1, 11, 1);
+    let held = DocumentId::from_uuid(PresenceId::from_bytes([78; 16]));
+    let (sender, _frames) = mpsc::unbounded_channel();
+    hub.join_local(
+        ConnectionId(2),
+        &sender,
+        Subscription::speaking(Room::Document(held), None, CRDT),
+        workspace(),
+        held,
+        SourceMeta {
+            document: held,
+            ..metadata(12, 1)
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    let mut queue = LiveQueue::default();
+    queue.set_extended(true);
+    queue.push(publisher.next().await);
+    queue.push(publisher.next().await);
+    hub.change_local(
+        a.who,
+        document(),
+        OwnRequest {
+            subscription: a.subscription,
+            change: OwnChange::Update {
+                sequence: 1,
+                privacy: 0,
+                state: Presence {
+                    view: View::Elsewhere {
+                        document: held.as_uuid(),
+                    },
+                    pointer: None,
+                    following: None,
+                    selection: PresenceV1::OnlineOnly,
+                },
+            },
+        },
+        Instant::now(),
+    )
+    .unwrap();
+    queue.push(publisher.next().await);
+    let mut named = false;
+    while let Some(bytes) = queue.pop() {
+        if let LiveOperation::Change(OwnChange::Update { state, .. }) =
+            LiveObservation::decode(&bytes).unwrap().operation
+        {
+            named |= state.view
+                == View::Elsewhere {
+                    document: held.as_uuid(),
+                };
+        }
+    }
+    assert!(named, "a document held in the workspace was not named");
 }

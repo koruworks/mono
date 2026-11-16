@@ -375,6 +375,16 @@ impl Hub {
         out
     }
 
+    /// Whether a presence room for `document` exists here in `workspace`.
+    fn holds_room(&self, workspace: WorkspaceId, document: DocumentId) -> bool {
+        self.inner.lock().is_ok_and(|inner| {
+            inner
+                .rooms
+                .get(&document)
+                .is_some_and(|room| room.workspace == workspace)
+        })
+    }
+
     /// How many of `document`'s sources are other members' (tests).
     pub fn remote_sources(&self, document: DocumentId) -> usize {
         self.inner
@@ -1158,10 +1168,13 @@ impl LivePublisher {
 
     fn catch_up(&mut self) -> Vec<LiveObservation> {
         let mut frames = Vec::new();
-        for source in self.hub.local_sources(self.workspace) {
+        for mut source in self.hub.local_sources(self.workspace) {
             if self.out.contains_key(&source.source) {
                 continue;
             }
+            source.latest = source
+                .latest
+                .map(|state| self.checked(source.document, state));
             let Some(out) = self.admit(source.source, source.document, source.window, &mut frames)
             else {
                 break;
@@ -1262,6 +1275,22 @@ impl LivePublisher {
         frames
     }
 
+    /// A view may name only another document of this session's workspace
+    /// that this Store holds a presence room for there (the room a local
+    /// window joined when it went to that document, which the Store located
+    /// in that workspace). Anything else, a private workspace's document
+    /// included, leaves as "away", naming nothing: the sending Store is
+    /// where that truth is, so a window cannot carry a foreign id across.
+    fn checked(&self, room: DocumentId, mut state: Presence) -> Presence {
+        if let View::Elsewhere { document } = state.view {
+            let document = DocumentId::from_uuid(document);
+            if document == room || !self.hub.holds_room(self.workspace, document) {
+                state.view = View::Away;
+            }
+        }
+        state
+    }
+
     /// The next change to this device's own sources, as frames for the peer
     /// (none when not enabled or not this workspace's).
     pub async fn next(&mut self) -> Vec<LiveObservation> {
@@ -1288,10 +1317,22 @@ impl LivePublisher {
             }
             LocalEvent::Changed {
                 workspace,
+                document,
                 source,
                 change,
-                ..
             } if workspace == self.workspace => {
+                let change = match change {
+                    OwnChange::Update {
+                        sequence,
+                        privacy,
+                        state,
+                    } => OwnChange::Update {
+                        sequence,
+                        privacy,
+                        state: self.checked(document, state),
+                    },
+                    other => other,
+                };
                 let Some(out) = self.out.get_mut(&source) else {
                     return frames;
                 };
