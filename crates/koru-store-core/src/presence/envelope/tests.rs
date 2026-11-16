@@ -55,20 +55,44 @@ fn frozen_allocation_and_join_vectors() {
     let first = JoinAuth {
         window: id(5),
         views: false,
+        canvas: false,
     };
     assert_eq!(first.encode().unwrap(), join);
     assert_eq!(JoinAuth::decode(&join).unwrap(), first);
+    assert_eq!(first.reads(), crate::presence::Reads::FirstRung);
     // W16: the same join from a window that reads the view payload.
     let mut views = join.clone();
     views[0] = 2;
     let second = JoinAuth {
         window: id(5),
         views: true,
+        canvas: false,
     };
     assert_eq!(second.encode().unwrap(), views);
     assert_eq!(JoinAuth::decode(&views).unwrap(), second);
+    assert_eq!(second.reads(), crate::presence::Reads::Views);
+    // W17: and from one that also reads a canvas.
+    let mut canvas = join.clone();
+    canvas[0] = 3;
+    let third = JoinAuth {
+        window: id(5),
+        views: true,
+        canvas: true,
+    };
+    assert_eq!(third.encode().unwrap(), canvas);
+    assert_eq!(JoinAuth::decode(&canvas).unwrap(), third);
+    assert_eq!(third.reads(), crate::presence::Reads::Canvas);
+    assert!(
+        JoinAuth {
+            views: false,
+            ..third
+        }
+        .encode()
+        .is_err(),
+        "a canvas reader reads the view payload"
+    );
     let mut unknown = join.clone();
-    unknown[0] = 3;
+    unknown[0] = 4;
     assert!(JoinAuth::decode(&unknown).is_err());
 }
 

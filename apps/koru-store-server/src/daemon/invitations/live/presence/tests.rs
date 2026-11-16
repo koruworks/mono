@@ -112,6 +112,9 @@ fn a_refused_statement_is_sent_again_a_bounded_number_of_times() {
 #[tokio::test]
 async fn the_view_statement_goes_first_and_only_it_extends_the_queue() {
     let mut session = bare_session();
+    // W17: the canvas statement leaves before it.
+    assert_eq!(session.due(), Some(canvas_capability()));
+    tokio::time::sleep(SEND_SPACING * 2).await;
     assert_eq!(session.due(), Some(view_capability()));
     tokio::time::sleep(SEND_SPACING * 2).await;
     assert_eq!(session.due(), Some(capability()));
@@ -156,4 +159,41 @@ fn a_kind_12_frame_has_its_frozen_bytes_and_an_older_build_refuses_it() {
     assert_eq!(frame, golden);
     assert_eq!(frame.len(), 71);
     assert!(Frame::decode(&frame).is_err());
+}
+
+/// The canvas statement (W17): the same Have for `00..00 0C 03`, which a
+/// build of W16 or before reads as a Have of a document it does not hold.
+#[test]
+fn the_canvas_statement_is_a_have_an_older_build_ignores() {
+    let bytes = canvas_capability();
+    let mut golden = vec![0x01, 0x12, 0x01, 0x08];
+    golden.extend_from_slice(&[0; 14]);
+    golden.extend_from_slice(&[0x0c, 0x03, 0x02, 0x00, 0x00]);
+    assert_eq!(bytes, golden);
+    let Ok(Frame::ResourceHave { document, version }) = Frame::decode(&bytes) else {
+        panic!("an older build does not read it as a Have");
+    };
+    assert!(version.is_none());
+    assert_eq!(document.as_uuid().get_version_num(), 0);
+    assert_ne!(bytes, capability());
+    assert_ne!(bytes, view_capability());
+}
+
+/// W17: only the canvas statement says the peer reads a canvas; the view
+/// statement alone leaves a member on a canvas cut to "away". Undo the
+/// check in `Session::incoming` and a W16 peer is sent payloads it refuses.
+#[test]
+fn only_the_canvas_statement_lets_a_canvas_through() {
+    let mut session = bare_session();
+    assert_eq!(
+        session.incoming(&view_capability(), None, || true, |_| true),
+        Some(true)
+    );
+    assert!(session.queue.is_extended());
+    assert!(!session.queue.is_canvas(), "the view statement alone");
+    assert_eq!(
+        session.incoming(&canvas_capability(), None, || true, |_| true),
+        Some(true)
+    );
+    assert!(session.queue.is_canvas());
 }

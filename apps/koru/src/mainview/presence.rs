@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Concrete first-rung document leaves. Embedded result/task editors and other
-//! view kinds remain unsupported; no method is added to the shared View trait.
-use super::{
-    MainView,
-    panes::PanePath,
-    tab::{Tab, TabView},
-};
+//! The views a window publishes presence for: those whose arm has a view
+//! adapter (`view_adapter.rs`). Embedded result/task editors and every other
+//! view kind remain unsupported; no method is added to the shared View trait.
+use super::{MainView, panes::PanePath, tab::Tab, view_adapter::PresenceArm};
 use koru_core::DocumentId;
 use koru_document::presence::Context;
-use koru_editor::Editing;
 use koru_workspace::{Workspace, presence::ViewDisposition};
 use koru_workspace_host::routing::Blockers;
+
+#[cfg(test)]
+use super::tab::TabView;
 
 #[cfg(test)]
 mod tests;
@@ -19,10 +18,11 @@ mod tests;
 fn disposition(tab: &Tab) -> ViewDisposition {
     if tab.draft.is_some() || tab.whats_new.is_some() {
         ViewDisposition::PrivateRecovery
-    } else if matches!(tab.view, TabView::Leaf(_)) {
-        ViewDisposition::AcceptedDocument
     } else {
-        ViewDisposition::Unsupported
+        match tab.view.presence_arm() {
+            PresenceArm::Adapter => ViewDisposition::AcceptedDocument,
+            PresenceArm::Away(_) => ViewDisposition::Unsupported,
+        }
     }
 }
 
@@ -121,9 +121,9 @@ impl MainView {
                 for tab in group.iter_tabs_mut() {
                     if stale.contains(&tab.id)
                         && !fed.contains(&tab.id)
-                        && let TabView::Leaf(leaf) = &mut tab.view
+                        && let Some(adapter) = tab.view.presence_adapter_mut()
                     {
-                        leaf.set_presence_context(None, false);
+                        adapter.set_presence_context(None, false);
                     }
                 }
             }
@@ -152,7 +152,7 @@ impl MainView {
             owner.clear_location();
             return;
         }
-        let TabView::Leaf(leaf) = &tab.view else {
+        let Some(adapter) = tab.view.presence_adapter() else {
             owner.clear_location();
             return;
         };
@@ -163,7 +163,7 @@ impl MainView {
             owner.clear_location();
             return;
         };
-        let Some(version) = &leaf.body().synced_version else {
+        let Some(capture) = adapter.presence_capture() else {
             owner.clear_location();
             return;
         };
@@ -172,9 +172,9 @@ impl MainView {
             workspace,
             actual,
             ViewDisposition::AcceptedDocument,
-            koru_document::presence::local_selection(leaf.body()),
-            version,
-            koru_document::presence::view_anchor(leaf.body(), leaf.view()),
+            capture.selection,
+            capture.version,
+            capture.place,
         );
     }
 }

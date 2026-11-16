@@ -529,6 +529,7 @@ impl Publisher {
                 auth: JoinAuth {
                     window: PresenceId::from_bytes([window; 16]),
                     views: true,
+                    canvas: true,
                 }
                 .encode()
                 .unwrap(),
@@ -569,7 +570,7 @@ impl Publisher {
                 top: PresenceId::from_bytes([42; 16]),
                 offset: step as i32,
             },
-            pointer: Some(Pointer {
+            pointer: Some(Pointer::Row {
                 node: PresenceId::from_bytes([42; 16]),
                 x: (step % 500) as i16,
                 y: self.window as i16,
@@ -704,16 +705,18 @@ async fn watch(
                     watched.unknown += 1;
                     continue;
                 };
-                let (View::Here { offset, .. }, Some(pointer)) = (state.view, state.pointer) else {
+                let (View::Here { offset, .. }, Some(Pointer::Row { y: pointer_y, .. })) =
+                    (state.view, state.pointer)
+                else {
                     // The caret alone: the first rung, as a build before
                     // following is sent.
                     watched.first_rung.insert(window);
                     continue;
                 };
-                if pointer.y != window as i16 {
+                if pointer_y != window as i16 {
                     watched.misnamed.push(format!(
                         "a move of window {} shown as window {window}",
-                        pointer.y
+                        pointer_y
                     ));
                     continue;
                 }

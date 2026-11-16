@@ -166,17 +166,9 @@ impl Layer {
         let clip = view.content_clip();
         let viewport = Rect::new(clip.x - view.content_x, clip.y, clip.w, clip.h);
         let root = root * vello::kurbo::Affine::translate((view.content_x as f64, 0.0));
-        let palette = koru_draw::theme::p();
         for peer in &mut self.peers {
             let name = peer.value.public_name.as_deref().unwrap_or(unnamed);
-            let color = match peer.value.color.as_deref() {
-                None => palette.text,
-                Some(name) => palette
-                    .workspace_colors
-                    .iter()
-                    .find(|(token, _)| *token == name)
-                    .map_or(palette.chip_bg, |(_, color)| *color),
-            };
+            let color = peer_color(peer.value.color.as_deref());
             peer.caret.draw(
                 canvas,
                 root,
@@ -192,27 +184,15 @@ impl Layer {
             if let Some(at) = peer
                 .pointer
                 .and_then(|pointer| pointer_point(body, view.scroll, pointer))
-                .filter(|(x, y)| viewport.contains(*x, *y))
             {
-                draw_pointer(canvas, root, at, color, palette.bg);
-                peer.pointer_label.draw(
+                draw_named_pointer(
                     canvas,
                     root,
                     &mut view.engine,
-                    &Geometry {
-                        label_anchor: Some(Rect::new(
-                            at.0 + POINTER_W,
-                            at.1 + POINTER_H * 2.0,
-                            1.0,
-                            1.0,
-                        )),
-                        ..Geometry::default()
-                    },
-                    &Appearance {
-                        public_name: name,
-                        caret: color,
-                        selection: color,
-                    },
+                    &mut peer.pointer_label,
+                    at,
+                    name,
+                    color,
                     viewport,
                 );
             }
@@ -279,6 +259,63 @@ fn pointer_point(body: &Body, scroll: f32, (node, x, y): (NodeId, f32, f32)) -> 
         return None;
     }
     Some((row.text_x() + x, row.y + y - scroll))
+}
+
+/// A member's color as the palette paints it: their workspace color token,
+/// the chip ground for a token this palette does not know, the text color
+/// when they have none.
+pub fn peer_color(token: Option<&str>) -> peniko::Color {
+    let palette = koru_draw::theme::p();
+    match token {
+        None => palette.text,
+        Some(name) => palette
+            .workspace_colors
+            .iter()
+            .find(|(token, _)| *token == name)
+            .map_or(palette.chip_bg, |(_, color)| *color),
+    }
+}
+
+/// **A member's mouse pointer**, tip at `at`, with their name beside it —
+/// the page's pointer, for any view that places one (a canvas places it
+/// from its own camera). Nothing is drawn unless `at` is inside `viewport`;
+/// `label` keeps the name's layout between frames, so a settled pointer
+/// lays out nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_named_pointer(
+    canvas: &mut vello::Scene,
+    root: vello::kurbo::Affine,
+    engine: &mut koru_draw::text::TextEngine,
+    label: &mut NamedCaret,
+    at: (f32, f32),
+    name: &str,
+    color: peniko::Color,
+    viewport: Rect,
+) {
+    if !viewport.contains(at.0, at.1) {
+        return;
+    }
+    draw_pointer(canvas, root, at, color, koru_draw::theme::p().bg);
+    label.draw(
+        canvas,
+        root,
+        engine,
+        &Geometry {
+            label_anchor: Some(Rect::new(
+                at.0 + POINTER_W,
+                at.1 + POINTER_H * 2.0,
+                1.0,
+                1.0,
+            )),
+            ..Geometry::default()
+        },
+        &Appearance {
+            public_name: name,
+            caret: color,
+            selection: color,
+        },
+        viewport,
+    );
 }
 
 /// A plain arrow with its tip at `at`, in the member's color, outlined in the

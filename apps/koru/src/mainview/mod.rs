@@ -130,6 +130,7 @@ pub(crate) mod tasks;
 mod terminal_look;
 pub(crate) mod trash;
 mod update_ui;
+pub(crate) mod view_adapter;
 mod welcome_progress;
 mod workspace_controller;
 mod workspace_icon;

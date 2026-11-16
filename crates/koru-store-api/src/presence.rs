@@ -46,7 +46,7 @@ use koru_store_core::presence::envelope::{
     SourceAllocation, SourceMeta,
 };
 use koru_store_core::presence::{
-    MAX_SESSIONS_PER_DOCUMENT, MAX_SOURCES_PER_CONNECTION, Presence, PresenceId, View,
+    MAX_SESSIONS_PER_DOCUMENT, MAX_SOURCES_PER_CONNECTION, Presence, PresenceId, Reads, View,
 };
 use loro_protocol::protocol::{BatchId, CrdtType, JoinErrorCode, Permission, ProtocolMessage};
 use tokio::sync::{broadcast, mpsc};
@@ -235,14 +235,15 @@ struct Watcher {
     own: Key,
     sender: mpsc::UnboundedSender<QueuedFrame>,
     subscription: Arc<Subscription>,
-    /// The window said it reads the payload's version 2 (`JoinAuth`). An
-    /// older app's window is sent every Update cut to the first rung.
-    views: bool,
+    /// What the window said it reads of the payload (`JoinAuth`). An older
+    /// app's window is sent every Update cut to what it reads: the first
+    /// rung (before W16), or a member on a canvas as "away" (before W17).
+    reads: Reads,
 }
 
-/// An Update cut to the first rung, for a window that does not read the
-/// view payload; `None` when the observation is already what it reads.
-fn first_rung_of(observation: &ServerObservation) -> Option<ServerObservation> {
+/// An Update cut to what `reads` understands; `None` when the observation
+/// is already what it reads.
+fn cut_for(reads: Reads, observation: &ServerObservation) -> Option<ServerObservation> {
     match observation {
         ServerObservation::Update {
             owner,
@@ -250,13 +251,16 @@ fn first_rung_of(observation: &ServerObservation) -> Option<ServerObservation> {
             sequence,
             privacy,
             state,
-        } if !state.is_first_rung() => Some(ServerObservation::Update {
-            owner: *owner,
-            subscription: *subscription,
-            sequence: *sequence,
-            privacy: *privacy,
-            state: state.first_rung(),
-        }),
+        } => {
+            let cut = state.read_as(reads);
+            (cut != *state).then(|| ServerObservation::Update {
+                owner: *owner,
+                subscription: *subscription,
+                sequence: *sequence,
+                privacy: *privacy,
+                state: cut,
+            })
+        }
         _ => None,
     }
 }
@@ -349,16 +353,20 @@ impl DocumentRoom {
         let Some(bytes) = frame(document, observation) else {
             return;
         };
-        let first_rung = self
-            .watchers
-            .values()
-            .any(|watcher| !watcher.views)
-            .then(|| first_rung_of(observation))
-            .flatten()
-            .and_then(|cut| frame(document, &cut));
+        // Cut once per kind of older reader present, not per watcher.
+        let cut = |reads: Reads| {
+            self.watchers
+                .values()
+                .any(|watcher| watcher.reads == reads)
+                .then(|| cut_for(reads, observation))
+                .flatten()
+                .and_then(|cut| frame(document, &cut))
+        };
+        let first_rung = cut(Reads::FirstRung);
+        let views = cut(Reads::Views);
         self.watchers.retain(|_, watcher| {
-            let bytes = match &first_rung {
-                Some(cut) if !watcher.views => cut,
+            let bytes = match (watcher.reads, &first_rung, &views) {
+                (Reads::FirstRung, Some(cut), _) | (Reads::Views, _, Some(cut)) => cut,
                 _ => &bytes,
             };
             watcher.own == key
@@ -448,6 +456,8 @@ impl Hub {
 
     /// Register a window's join. Answers the allocation, or why not. The
     /// reply and the catch-up go to the joiner before any later observation.
+    /// A window that reads everything; `join` names what each one reads.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn join_local(
         &self,
@@ -459,20 +469,21 @@ impl Hub {
         metadata: SourceMeta,
         now: Instant,
     ) -> Result<(), Refused> {
-        self.join_local_as(
+        self.join_local_reading(
             who,
             sender,
             subscription,
             workspace,
             document,
             metadata,
-            true,
+            Reads::Canvas,
             now,
         )
     }
 
-    /// [`Self::join_local`], for a window that does (`views`) or does not
-    /// read the payload's version 2.
+    /// [`Self::join_local`], for a window that reads everything (`views`)
+    /// or only the first rung.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn join_local_as(
         &self,
@@ -483,6 +494,36 @@ impl Hub {
         document: DocumentId,
         metadata: SourceMeta,
         views: bool,
+        now: Instant,
+    ) -> Result<(), Refused> {
+        let reads = if views {
+            Reads::Canvas
+        } else {
+            Reads::FirstRung
+        };
+        self.join_local_reading(
+            who,
+            sender,
+            subscription,
+            workspace,
+            document,
+            metadata,
+            reads,
+            now,
+        )
+    }
+
+    /// [`Self::join_local`], for a window that reads `reads` of the payload.
+    #[allow(clippy::too_many_arguments)]
+    fn join_local_reading(
+        &self,
+        who: ConnectionId,
+        sender: &mpsc::UnboundedSender<QueuedFrame>,
+        subscription: Arc<Subscription>,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        metadata: SourceMeta,
+        reads: Reads,
         now: Instant,
     ) -> Result<(), Refused> {
         let mut inner = self.inner.lock().map_err(|_| Refused::Capacity)?;
@@ -537,10 +578,7 @@ impl Hub {
         let mut frames = vec![reply];
         for (other, source) in &room.sources {
             for observation in source.catch_up(*other) {
-                let observation = match first_rung_of(&observation) {
-                    Some(cut) if !views => cut,
-                    _ => observation,
-                };
+                let observation = cut_for(reads, &observation).unwrap_or(observation);
                 frames.extend(frame(document, &observation));
             }
         }
@@ -564,7 +602,7 @@ impl Hub {
                 own: key,
                 sender: sender.clone(),
                 subscription,
-                views,
+                reads,
             },
         );
         connection.rooms.insert(document, key.subscription);
@@ -961,8 +999,8 @@ fn join(
     let Some(Room::Document(document)) = Room::parse(room_id) else {
         return Err(app(Code::InvalidRequest));
     };
-    let JoinAuth { window, views } =
-        JoinAuth::decode(auth).map_err(|_| app(Code::InvalidRequest))?;
+    let auth = JoinAuth::decode(auth).map_err(|_| app(Code::InvalidRequest))?;
+    let window = auth.window;
     if !version.is_empty() {
         return Err(app(Code::InvalidRequest));
     }
@@ -998,14 +1036,14 @@ fn join(
     let subscription = Subscription::speaking(Room::Document(document), Some(permit), CRDT);
     state
         .presence
-        .join_local_as(
+        .join_local_reading(
             who,
             outgoing,
             subscription,
             workspace,
             document,
             metadata,
-            views,
+            auth.reads(),
             Instant::now(),
         )
         .map_err(|refused| match refused {
@@ -1547,18 +1585,22 @@ impl LivePublisher {
 /// stated it reads the view payload, every Update leaves as the first rung
 /// alone ([`Presence::first_rung`]): a build without following refuses a
 /// version-2 payload whole, so sending it would freeze that peer's view of
-/// this side's carets. Frames are kept whole in the queue and cut down only
-/// as they leave.
+/// this side's carets. Until [`Self::set_canvas`] says it also reads the
+/// canvas payload (W17), a member on a canvas leaves as "away"
+/// ([`Presence::without_canvas`]), for the same reason one version up.
+/// Frames are kept whole in the queue and cut down only as they leave.
 #[derive(Default)]
 pub struct LiveQueue {
     frames: VecDeque<LiveObservation>,
     extended: bool,
+    canvas: bool,
     /// The Profiles a follow target sent to this peer may name: the
     /// session's workspace's members. `None` until the session says (tests).
     members: Option<Arc<HashSet<PresenceId>>>,
-    /// For a peer that reads only the first rung: the payload last sent per
-    /// subscription, and when. An Update the cut leaves byte-identical to it
-    /// (a scroll or a pointer move, which that peer cannot see) is not sent,
+    /// For a peer that reads only the first rung, and for an Update cut for
+    /// a peer without the canvas: the payload last sent per subscription,
+    /// and when. An Update the cut leaves byte-identical to it (a scroll, a
+    /// camera or a pointer move, which that peer cannot see) is not sent,
     /// unless [`FIRST_RUNG_REPEAT`] has passed, so the peer's liveness keeps
     /// its refresh.
     first_rung_sent: HashMap<PresenceId, (Vec<u8>, Instant)>,
@@ -1624,28 +1666,55 @@ impl LiveQueue {
         self.extended
     }
 
+    /// The peer stated it reads the canvas payload (W17). Counts only with
+    /// [`Self::set_extended`]: a canvas reader reads the view payload.
+    pub fn set_canvas(&mut self, canvas: bool) {
+        self.canvas = canvas;
+    }
+
+    pub fn is_canvas(&self) -> bool {
+        self.canvas
+    }
+
+    fn reads(&self) -> Reads {
+        match (self.extended, self.canvas) {
+            (true, true) => Reads::Canvas,
+            (true, false) => Reads::Views,
+            (false, _) => Reads::FirstRung,
+        }
+    }
+
     /// The next frame's bytes, as the peer reads them.
     pub fn pop(&mut self) -> Option<Vec<u8>> {
         while let Some(mut frame) = self.frames.pop_front() {
             if let LiveOperation::Change(OwnChange::Update { state, .. }) = &mut frame.operation {
                 keep_members_only(state, self.members.as_deref());
             }
-            if !self.extended {
+            let reads = self.reads();
+            if reads != Reads::Canvas {
                 match &mut frame.operation {
                     LiveOperation::Change(OwnChange::Update { state, .. }) => {
-                        *state = state.first_rung();
-                        let now = Instant::now();
-                        let payload = state.encode().unwrap_or_default();
-                        if self.first_rung_sent.get(&frame.subscription).is_some_and(
-                            |(last, at)| {
-                                *last == payload
-                                    && now.saturating_duration_since(*at) < FIRST_RUNG_REPEAT
-                            },
-                        ) {
-                            continue;
+                        let cut = state.read_as(reads);
+                        let was_cut = cut != *state;
+                        *state = cut;
+                        // A state a reader of the view payload sees whole
+                        // moves its view: whatever follows is new to it.
+                        if reads == Reads::Views && !was_cut {
+                            self.first_rung_sent.remove(&frame.subscription);
+                        } else {
+                            let now = Instant::now();
+                            let payload = state.encode().unwrap_or_default();
+                            if self.first_rung_sent.get(&frame.subscription).is_some_and(
+                                |(last, at)| {
+                                    *last == payload
+                                        && now.saturating_duration_since(*at) < FIRST_RUNG_REPEAT
+                                },
+                            ) {
+                                continue;
+                            }
+                            self.first_rung_sent
+                                .insert(frame.subscription, (payload, now));
                         }
-                        self.first_rung_sent
-                            .insert(frame.subscription, (payload, now));
                     }
                     // A Clear or a Retire moves the peer's state: whatever
                     // follows is new to it.
