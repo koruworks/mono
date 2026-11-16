@@ -54,7 +54,7 @@ impl Window {
                 room_id: room.clone(),
                 auth: JoinAuth {
                     window: PresenceId::from_bytes([window; 16]),
-                views: true,
+                    views: true,
                 }
                 .encode()
                 .unwrap(),
