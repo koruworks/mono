@@ -9,7 +9,10 @@ fn every_code_is_in_all() {
     // code missing from it is a code no client is told about. There is no
     // reflection over enum variants in Rust, so this is the guard: add a
     // variant, forget `ALL`, and the count assertion below fails.
-    assert_eq!(Code::ALL.len(), 54, "a new Code was not added to Code::ALL");
+    // 57: the reader's three (`reader_unavailable`, `reader_terms_changed`,
+    // `blob_not_here`, OCR Plans 2.4 and 3.2) and the shared workspace's two
+    // (`shared_workspace_unsupported`, `creation_unavailable`).
+    assert_eq!(Code::ALL.len(), 57, "a new Code was not added to Code::ALL");
 }
 
 #[test]

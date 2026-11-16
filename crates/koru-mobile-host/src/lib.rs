@@ -1071,6 +1071,14 @@ impl MobileHost {
             if entry.kind == SCHEDULE_KIND {
                 return Err("document_is_schedule".to_owned());
             }
+            // Anything else the listing hides — the system document, the
+            // tasks document, a reading document, a kind this build does not
+            // know — is not something a person opens here: the same rule the
+            // inventory filters by, and the answer an id that no listing
+            // names already gets.
+            if !koru_core::explore::listed(&entry.kind) {
+                return Err("document_not_listed".to_owned());
+            }
             let revision = store
                 .version(workspace, document)
                 .map_err(|error| error.code().as_str().to_owned())?

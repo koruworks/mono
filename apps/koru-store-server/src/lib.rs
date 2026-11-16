@@ -18,6 +18,7 @@ pub mod host;
 mod legacy_private;
 pub mod log;
 mod projection;
+mod readings;
 mod replication;
 mod root_inspection;
 mod search;

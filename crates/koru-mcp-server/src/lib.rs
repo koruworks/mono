@@ -1726,6 +1726,7 @@ impl LocalBackend {
                         updating_workspaces: vec![],
                         request_seq: request.query.request_seq,
                         corrected_query: None,
+                        reading: None,
                     },
                     facets: request.include_facets.then(Default::default),
                     recent_queries: None,
@@ -13070,6 +13071,7 @@ mod tests {
                     updating_workspaces: Vec::new(),
                     request_seq: 0,
                     corrected_query: None,
+                    reading: None,
                 },
                 facets: None,
                 recent_queries: None,
@@ -13484,6 +13486,8 @@ mod tests {
             score: 1.0,
             observed_modified_at_ms: None,
             workspace_last_used_at_ms: None,
+            page: None,
+            picture_name: None,
         }
     }
 
