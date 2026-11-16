@@ -64,7 +64,7 @@ fn bare_session() -> Session {
             WorkspaceId::from_uuid(PresenceId::from_u128(4)),
             Actor {
                 profile: koru_store_core::ProfileId::from_uuid(PresenceId::from_u128(1)),
-                device: [2; 32],
+                device: [2; 16],
                 binding: koru_store_core::collaboration::BindingEvidenceId([3; 32]),
             },
             Generation::Initial,
