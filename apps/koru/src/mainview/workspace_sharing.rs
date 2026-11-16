@@ -104,6 +104,13 @@ fn delivery_lines(draft: &ShareDraft) -> Vec<String> {
     };
     std::iter::once(words(state).to_owned())
         .chain(view.not_syncing.iter().map(|title| {
+            // A document with no title reads as every untitled one does,
+            // not as an empty pair of quotes.
+            let title = if title.trim().is_empty() {
+                words(Words::DocUntitled)
+            } else {
+                title.as_str()
+            };
             koru_i18n::fill(
                 words(Words::SharingDeliveryNotSyncing),
                 &[public_text(title).as_str()],
