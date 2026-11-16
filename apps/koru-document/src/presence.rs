@@ -158,10 +158,6 @@ impl PresenceView {
                 // the selection: nothing is decoded again for it.
                 let selection_changed = state_changed
                     && old.is_none_or(|old| old.source.state().selection != peer.state().selection);
-                if state_changed {
-                    self.layer
-                        .set_pointer(peer.key().bytes(), pointer_of(peer.state()));
-                }
                 let retry = version_changed && old.is_some_and(|old| old.retry_text);
                 if appearance_changed {
                     let member = peer.metadata().member.as_ref();
@@ -180,6 +176,12 @@ impl PresenceView {
                     } else {
                         self.layer.set_appearance(peer.key().bytes(), name, color);
                     }
+                }
+                // After `set_peer`: a fresh peer has no place in the layer
+                // to hold a pointer before it.
+                if state_changed {
+                    self.layer
+                        .set_pointer(peer.key().bytes(), pointer_of(peer.state()));
                 }
                 let mut retry_text = old.is_some_and(|old| old.retry_text);
                 if selection_changed || retry {
