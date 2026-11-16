@@ -2435,7 +2435,7 @@ async fn review_w18_typing_in_one_document_holds_back_a_document_with_a_higher_i
 /// member the instant its new session is held, a dozen times; every session
 /// should still carry the member's whole moves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "W18 finding: a governance commit between Ready and the capability statements drops the view statement for that session's whole life (the peer is sent the caret alone)"]
+#[ignore = "explicit disposable two-native-Store Live presence gate"]
 async fn review_w18_a_membership_change_as_a_session_starts_cuts_the_peers_presence_to_the_caret() {
     let (rounds, raced, cut, silent) = sessions_restarted(true).await;
     assert!(

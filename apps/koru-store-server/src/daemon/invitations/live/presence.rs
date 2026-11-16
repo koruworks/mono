@@ -51,6 +51,15 @@ mod tests;
 /// How often the peer's quiet sources are looked at.
 const EXPIRY_CHECK: Duration = Duration::from_secs(20);
 
+/// A frame the session's read fence refused (the governance moved under the
+/// session; the next roster replaces its read) is followed up after this
+/// long: a statement sent again, presence resynced (W18).
+const REFUSED_RETRY: Duration = Duration::from_secs(1);
+
+/// How many times a session follows up a refused frame. A fence that does
+/// not come back ends the session through the other slots meanwhile.
+const REFUSED_RETRIES: usize = 20;
+
 /// "This side understands presence v1": `ResourceHave` (kind 8) for
 /// the reserved id `00..00 0C 01` (frame kind 12, presence version 1),
 /// asking for a whole snapshot (mode 2, no clock). 23 bytes:
@@ -99,7 +108,10 @@ pub(super) struct Session {
     peer_understands: bool,
     /// The peer's Profile, for its name and color (W18).
     peer: koru_store_core::ProfileId,
-
+    /// The frame in flight: a statement (its bytes), or presence.
+    in_flight: Option<Option<Vec<u8>>>,
+    /// Follow-ups of refused frames left on this session.
+    retries: usize,
     next_at: Instant,
     expire_at: Instant,
 }
@@ -207,7 +219,8 @@ impl Session {
                 announce: statements(),
                 peer_understands: false,
                 peer: peer.profile,
-
+                in_flight: None,
+                retries: REFUSED_RETRIES,
                 next_at: now,
                 expire_at: now + EXPIRY_CHECK,
             },
@@ -237,13 +250,40 @@ impl Session {
         if now < self.next_at {
             return None;
         }
-        let frame = if let Some(statement) = self.announce.pop() {
-            Some(statement)
-        } else {
-            self.queue.pop()
-        }?;
+        let (frame, statement) = match self.announce.pop() {
+            Some(statement) => (statement.clone(), Some(statement)),
+            None => (self.queue.pop()?, None),
+        };
+        self.in_flight = Some(statement);
         self.next_at = now + SEND_SPACING;
         Some(frame)
+    }
+
+    /// The frame from [`Self::due`] went out (`true`), or the session's read
+    /// fence refused it: the governance moved as it was sent, which as a
+    /// session starts would cost the peer this side's presence for the
+    /// session's life (W18). A refused statement is sent again, a refused
+    /// presence frame is followed by a resync the peer accepts (`resync`),
+    /// each once the fence may pass and at most [`REFUSED_RETRIES`] times. A
+    /// frame of kind 12 still goes only to a peer that stated it understands.
+    pub(super) fn sent(&mut self, ok: bool, publisher: Option<&mut LivePublisher>) {
+        let Some(in_flight) = self.in_flight.take() else {
+            return;
+        };
+        if ok || self.retries == 0 {
+            return;
+        }
+        self.retries -= 1;
+        match in_flight {
+            Some(statement) => self.announce.push(statement),
+            None => {
+                if let Some(publisher) = publisher.filter(|_| self.peer_understands) {
+                    self.queue.clear();
+                    self.queue.push(publisher.resync());
+                }
+            }
+        }
+        self.next_at = Instant::now() + REFUSED_RETRY;
     }
 
     /// The governance this side holds moved (a fact accepted on this

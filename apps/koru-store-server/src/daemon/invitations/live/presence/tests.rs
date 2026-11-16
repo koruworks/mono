@@ -75,9 +75,38 @@ fn bare_session() -> Session {
         announce: statements(),
         peer_understands: false,
         peer: koru_store_core::ProfileId::from_uuid(PresenceId::from_u128(1)),
+        in_flight: None,
+        retries: REFUSED_RETRIES,
         next_at: now,
         expire_at: now + EXPIRY_CHECK,
     }
+}
+
+/// W18: a statement the session's read fence refused (the governance moved
+/// as the session started) is sent again, in its place before the next,
+/// and only a bounded number of times.
+#[test]
+fn a_refused_statement_is_sent_again_a_bounded_number_of_times() {
+    let mut session = bare_session();
+    assert_eq!(session.due(), Some(view_capability()));
+    session.sent(false, None);
+    assert!(session.due().is_none(), "not before the fence may pass");
+    session.next_at = Instant::now();
+    assert_eq!(session.due(), Some(view_capability()), "sent again");
+    session.sent(true, None);
+    session.next_at = Instant::now();
+    assert_eq!(session.due(), Some(capability()));
+    let mut sent = 0;
+    loop {
+        session.sent(false, None);
+        session.next_at = Instant::now();
+        match session.due() {
+            Some(_) => sent += 1,
+            None => break,
+        }
+    }
+    assert_eq!(sent, REFUSED_RETRIES - 1, "at most the bound");
+    assert!(!session.waiting());
 }
 
 #[tokio::test]

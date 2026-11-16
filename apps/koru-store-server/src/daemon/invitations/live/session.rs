@@ -4734,10 +4734,12 @@ async fn hold(
                 }
             }
             // Presence: a frame went out, or its fence refused it. A refused
-            // one is dropped, never held: the other slots notice a fence
-            // that will not return.
-            _sent = async { presence_sending.as_mut().expect("guarded").await }, if presence_sending.is_some() => {
+            // statement is sent again, other presence resynced, once the fence
+            // may pass and a bounded number of times (W18); a fence that will
+            // not return ends the session through the other slots.
+            sent = async { presence_sending.as_mut().expect("guarded").await }, if presence_sending.is_some() => {
                 presence_sending = None;
+                presence.sent(sent.is_ok(), presence_publisher.as_mut());
             }
             // Presence: the next frame's pacing has passed.
             () = tokio::time::sleep_until(presence.send_at()), if presence_sending.is_none() && presence.waiting() => {}
