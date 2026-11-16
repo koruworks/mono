@@ -784,3 +784,52 @@ fn big_document_pieces_against_concurrent_edits_by_place() {
         );
     }
 }
+
+/// Whether a long change to a list (not a text) also takes the slow import:
+/// one change of `items` pushes to a list and to a movable list the
+/// receiver already holds, imported as one update into a used copy, against
+/// the same operations in ranges of 20,000.
+#[test]
+#[ignore = "measurement: a long list change"]
+fn big_document_long_list_change() {
+    for items in [100_000i64, 300_000] {
+        for movable in [false, true] {
+            let base = LoroDoc::new();
+            base.set_peer_id(1).unwrap();
+            if movable {
+                base.get_movable_list("items").push(0).unwrap();
+            } else {
+                base.get_list("items").push(0).unwrap();
+            }
+            base.commit();
+            let writer = base.fork();
+            writer.set_peer_id(2).unwrap();
+            for index in 0..items {
+                if movable {
+                    writer.get_movable_list("items").push(index).unwrap();
+                } else {
+                    writer.get_list("items").push(index).unwrap();
+                }
+            }
+            writer.commit();
+            let update = writer
+                .export(ExportMode::updates(&base.oplog_vv()))
+                .unwrap();
+            let one = materialized(&base);
+            let started = Instant::now();
+            one.import(&update).unwrap();
+            let whole = started.elapsed();
+            let from = base.oplog_vv().get(&2).copied().unwrap_or(0);
+            let end = writer.oplog_vv().get(&2).copied().unwrap_or(0);
+            let ranged = materialized(&base);
+            let started = Instant::now();
+            for piece in slices(&writer, 2, from, end, 20_000) {
+                ranged.import(&piece).unwrap();
+            }
+            let in_ranges = started.elapsed();
+            eprintln!(
+                "long list change: {items} pushes, movable {movable}: one import {whole:.1?}, in ranges of 20,000 {in_ranges:.1?}"
+            );
+        }
+    }
+}

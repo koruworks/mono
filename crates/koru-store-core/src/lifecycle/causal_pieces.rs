@@ -585,3 +585,33 @@ fn a_chain_across_two_writers_is_cut_in_order() {
     assert!(pieces.len() >= 4, "{} pieces", pieces.len());
     assert_same(&imported(&base, &pieces), &second);
 }
+
+/// A large commit of ordinary shape, many short paragraphs and far more than
+/// a piece's operations in all, is exactly the single export, byte for byte:
+/// only a text or list receiving more than a piece is cut.
+#[test]
+fn many_short_paragraphs_are_exactly_the_single_export() {
+    let base = LoroDoc::new();
+    base.set_peer_id(1).unwrap();
+    paragraph(&base, "first words");
+    base.commit();
+    let writer = base.fork();
+    writer.set_peer_id(2).unwrap();
+    for index in 0..2_000 {
+        paragraph(&writer, &format!("paragraph {index} {}", "w".repeat(40)));
+        writer.commit();
+    }
+    let total = writer.oplog_vv().get(&2).copied().unwrap_or(0);
+    assert!(total > 3 * IMPORT_PIECE_OPS, "{total} operations in all");
+    let pieces = causal_pieces(&writer, &base.oplog_vv()).unwrap();
+    assert_eq!(
+        pieces,
+        vec![
+            writer
+                .export(loro::ExportMode::updates(&base.oplog_vv()))
+                .unwrap()
+        ],
+        "{} pieces",
+        pieces.len()
+    );
+}

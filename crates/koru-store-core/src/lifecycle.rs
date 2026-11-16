@@ -246,7 +246,8 @@ impl LiveDocument {
     }
 }
 
-/// The most operations [`causal_pieces`] puts in one piece.
+/// The most operations [`causal_pieces`] lets one text or list container
+/// receive in one piece.
 ///
 /// **Why there are pieces at all.** Loro 1.13 imports one long insert into a
 /// document that already has content in time that grows with the *square* of
@@ -271,22 +272,29 @@ pub(crate) const IMPORT_PIECE_OPS: i32 = 20_000;
 /// Changes go in Lamport order, which every dependency respects (a change's
 /// dependencies all have smaller Lamport timestamps, and an operation's
 /// timestamp is its change's plus its offset), so each piece needs only what
-/// went before it. Each piece holds at most [`IMPORT_PIECE_OPS`] operations in
-/// all: consecutive changes share a piece until it is full, and a change is
-/// cut by operation range where a piece fills, so neither one long change nor
-/// many changes just under the size reach the slow path. Empty when `doc`
-/// holds nothing beyond `known`.
+/// went before it.
 ///
-/// Cut only when the operations are one causal chain starting on all of
-/// `known` (one writer who had seen everything `known` holds); otherwise one
-/// piece, the single export: see [`fast_forward_chain`]. A caller importing
-/// into a document that holds anything beyond `known` must not use the
-/// pieces (the same slow path), and imports the single export instead.
+/// **Only the slow shape is cut.** Unless some text or list container receives
+/// more than [`IMPORT_PIECE_OPS`] operations from these changes, the answer
+/// is exactly the single export, as before pieces: a document of many short
+/// paragraphs is never cut (cut by a total per piece, 20,000 paragraphs made
+/// 65 pieces and the window, which reindexes per Room message, took 0.92 s
+/// instead of 0.37 s). When one does, a piece closes before any of them would
+/// receive more than that many operations in it, and a single longer change
+/// writing one is cut into ranges of that many: one long insert, or many
+/// commits just under the size into one paragraph.
+///
+/// Cut only when the operations are also one causal chain starting on all of
+/// `known` (one writer who had seen everything `known` holds); otherwise the
+/// single export: see [`fast_forward_chain`]. A caller importing into a
+/// document that holds anything beyond `known` must not use the pieces (the
+/// same slow path), and imports the single export instead.
 pub(crate) fn causal_pieces(
     doc: &LoroDoc,
     known: &loro::VersionVector,
 ) -> std::result::Result<Vec<Vec<u8>>, String> {
-    use loro::{ID, IdSpan};
+    use loro::{ContainerID, ContainerType, ID, IdSpan};
+    use std::collections::HashMap;
     let mut spans = Vec::new();
     for (peer, end) in doc.oplog_vv().iter() {
         let mut at = known.get(peer).copied().unwrap_or(0).max(0);
@@ -308,34 +316,86 @@ pub(crate) fn causal_pieces(
     if spans.is_empty() {
         return Ok(Vec::new());
     }
-    if !fast_forward_chain(doc, known, &spans) {
-        return doc
-            .export(ExportMode::updates(known))
+    let whole = || {
+        doc.export(ExportMode::updates(known))
             .map(|whole| vec![whole])
-            .map_err(|e| format!("export: {e}"));
+            .map_err(|e| format!("export: {e}"))
+    };
+    // The text and list containers each span writes to (the kinds whose
+    // long imports were measured slow). A span's length is counted against
+    // every one it touches (an overcount when it writes several).
+    let texts: Vec<Vec<ContainerID>> = spans
+        .iter()
+        .map(|&(_, peer, from, to)| {
+            doc.get_changed_containers_in(ID::new(peer, from), (to - from) as usize)
+                .into_iter()
+                .filter(|id| {
+                    matches!(
+                        id.container_type(),
+                        ContainerType::Text | ContainerType::List
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let mut received: HashMap<&ContainerID, i64> = HashMap::new();
+    for ((_, _, from, to), texts) in spans.iter().zip(&texts) {
+        for text in texts {
+            *received.entry(text).or_default() += i64::from(to - from);
+        }
+    }
+    // No text receives more than a piece: exactly the single export, as
+    // before pieces, whatever the size of the commit.
+    if received
+        .values()
+        .all(|ops| *ops <= i64::from(IMPORT_PIECE_OPS))
+    {
+        return whole();
+    }
+    if !fast_forward_chain(doc, known, &spans) {
+        return whole();
     }
     let export = |spans: Vec<IdSpan>| {
         doc.export(ExportMode::updates_in_range(spans))
             .map_err(|e| format!("export a piece: {e}"))
     };
-    // Fill each piece to IMPORT_PIECE_OPS in that order, cutting a change
-    // where the piece fills: a total per piece, not a size per change, so
-    // many changes just under the size (one long insert made as many
-    // commits) are never imported whole either.
+    // A piece closes before any one text or list would receive more than
+    // IMPORT_PIECE_OPS operations in it; a single change longer than that
+    // which writes one is cut into ranges of that many, each its own
+    // piece. Operations that write neither never close a piece.
     let mut pieces = Vec::new();
     let mut group = Vec::new();
-    let mut filled = 0;
-    for (_, peer, from, to) in spans {
-        let mut at = from;
-        while at < to {
-            let next = (at + (IMPORT_PIECE_OPS - filled)).min(to);
-            group.push(IdSpan::new(peer, at, next));
-            filled += next - at;
-            at = next;
-            if filled == IMPORT_PIECE_OPS {
+    let mut load: HashMap<&ContainerID, i32> = HashMap::new();
+    for ((_, peer, from, to), texts) in spans.iter().zip(&texts) {
+        let (peer, from, to) = (*peer, *from, *to);
+        let len = to - from;
+        if texts.is_empty() {
+            group.push(IdSpan::new(peer, from, to));
+            continue;
+        }
+        if len > IMPORT_PIECE_OPS {
+            if !group.is_empty() {
                 pieces.push(export(std::mem::take(&mut group))?);
-                filled = 0;
             }
+            load.clear();
+            let mut at = from;
+            while at < to {
+                let next = (at + IMPORT_PIECE_OPS).min(to);
+                pieces.push(export(vec![IdSpan::new(peer, at, next)])?);
+                at = next;
+            }
+            continue;
+        }
+        if texts
+            .iter()
+            .any(|text| load.get(text).copied().unwrap_or(0) + len > IMPORT_PIECE_OPS)
+        {
+            pieces.push(export(std::mem::take(&mut group))?);
+            load.clear();
+        }
+        group.push(IdSpan::new(peer, from, to));
+        for text in texts {
+            *load.entry(text).or_default() += len;
         }
     }
     if !group.is_empty() {
