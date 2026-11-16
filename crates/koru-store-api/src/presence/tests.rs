@@ -1231,3 +1231,36 @@ fn an_older_window_is_sent_only_the_first_rung() {
             .any(|seen| matches!(seen, ServerObservation::Update { .. }))
     );
 }
+
+/// W16 review: a peer that reads only the first rung is not sent an Update
+/// the cut leaves byte-identical to the last one (a pointer move it cannot
+/// see); one that reads the view payload is sent each.
+#[test]
+fn an_update_the_cut_leaves_unchanged_is_not_sent_again() {
+    let base = looking();
+    let frame = |sequence, x| LiveObservation {
+        document: document(),
+        window: PresenceId::from_bytes([21; 16]),
+        subscription: PresenceId::from_u128(1),
+        operation: LiveOperation::Change(OwnChange::Update {
+            sequence,
+            privacy: 0,
+            state: Presence {
+                pointer: Some(Pointer {
+                    node: PresenceId::from_bytes([9; 16]),
+                    x,
+                    y: 0,
+                }),
+                ..base.clone()
+            },
+        }),
+    };
+    let mut queue = LiveQueue::default();
+    assert!(queue.push([frame(1, 1)]));
+    assert!(queue.pop().is_some(), "the first goes");
+    assert!(queue.push([frame(2, 2)]));
+    assert!(queue.pop().is_none(), "the same caret again does not");
+    queue.set_extended(true);
+    assert!(queue.push([frame(3, 3)]));
+    assert!(queue.pop().is_some(), "a peer that reads the view gets it");
+}

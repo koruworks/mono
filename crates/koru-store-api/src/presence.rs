@@ -1490,7 +1490,18 @@ pub struct LiveQueue {
     /// The Profiles a follow target sent to this peer may name: the
     /// session's workspace's members. `None` until the session says (tests).
     members: Option<Arc<HashSet<PresenceId>>>,
+    /// For a peer that reads only the first rung: the payload last sent per
+    /// subscription, and when. An Update the cut leaves byte-identical to it
+    /// (a scroll or a pointer move, which that peer cannot see) is not sent,
+    /// unless [`FIRST_RUNG_REPEAT`] has passed, so the peer's liveness keeps
+    /// its refresh.
+    first_rung_sent: HashMap<PresenceId, (Vec<u8>, Instant)>,
 }
+
+/// How long an unchanged first-rung Update may be held back from a peer
+/// that reads only that: under the app's five-second heartbeat, so every
+/// heartbeat still reaches it.
+pub const FIRST_RUNG_REPEAT: Duration = Duration::from_secs(4);
 
 impl LiveQueue {
     /// Queue `frames`. Answers false when the queue is over [`MAX_QUEUED`]
@@ -1522,6 +1533,7 @@ impl LiveQueue {
 
     pub fn clear(&mut self) {
         self.frames.clear();
+        self.first_rung_sent.clear();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1552,10 +1564,29 @@ impl LiveQueue {
             if let LiveOperation::Change(OwnChange::Update { state, .. }) = &mut frame.operation {
                 keep_members_only(state, self.members.as_deref());
             }
-            if !self.extended
-                && let LiveOperation::Change(OwnChange::Update { state, .. }) = &mut frame.operation
-            {
-                *state = state.first_rung();
+            if !self.extended {
+                match &mut frame.operation {
+                    LiveOperation::Change(OwnChange::Update { state, .. }) => {
+                        *state = state.first_rung();
+                        let now = Instant::now();
+                        let payload = state.encode().unwrap_or_default();
+                        if self.first_rung_sent.get(&frame.subscription).is_some_and(
+                            |(last, at)| {
+                                *last == payload
+                                    && now.saturating_duration_since(*at) < FIRST_RUNG_REPEAT
+                            },
+                        ) {
+                            continue;
+                        }
+                        self.first_rung_sent
+                            .insert(frame.subscription, (payload, now));
+                    }
+                    // A Clear or a Retire moves the peer's state: whatever
+                    // follows is new to it.
+                    _ => {
+                        self.first_rung_sent.remove(&frame.subscription);
+                    }
+                }
             }
             if let Ok(bytes) = frame.encode() {
                 return Some(bytes);
