@@ -8904,7 +8904,11 @@ async fn live_new_renamed_and_trashed_documents_cross_both_ways_and_fill_in() {
     )
     .await;
     let filled_in = started.elapsed();
-    assert!(document_of(&b, workspace, created).1.contains("its first words"));
+    assert!(
+        document_of(&b, workspace, created)
+            .1
+            .contains("its first words")
+    );
 
     // The member renames it and trashes the first document: both cross.
     rename_on(&b, workspace, created, "Renamed by the member");
@@ -8931,9 +8935,13 @@ async fn live_new_renamed_and_trashed_documents_cross_both_ways_and_fill_in() {
     eventually_within(
         Duration::from_secs(20),
         || {
-            listed_on(&a, workspace).iter().any(|entry| entry.id == theirs)
+            listed_on(&a, workspace)
+                .iter()
+                .any(|entry| entry.id == theirs)
                 && document_of(&a, workspace, theirs).0.includes_vv(&in_theirs)
-                && document_of(&a, workspace, created).0.includes_vv(&in_owners)
+                && document_of(&a, workspace, created)
+                    .0
+                    .includes_vv(&in_owners)
         },
         "the member's document and typing did not reach the Owner",
     )
@@ -8978,7 +8986,12 @@ async fn live_a_viewers_manifest_change_is_refused() {
     let before = replica.version();
     let planted = DocumentId::new();
     replica
-        .add_document(planted, "A Viewer's page", koru_core::explore::KIND_DOCUMENT, None)
+        .add_document(
+            planted,
+            "A Viewer's page",
+            koru_core::explore::KIND_DOCUMENT,
+            None,
+        )
         .unwrap();
     let (transfer, frames) = manifest_transfer(&a, manifest, cut, &replica, &before);
     let answer = transfer_answer(&mut transport, frames, transfer).await;
@@ -8988,7 +9001,11 @@ async fn live_a_viewers_manifest_change_is_refused() {
         "{}",
         describe(&answer)
     );
-    assert!(listed_on(&a, workspace).iter().all(|entry| entry.id != planted));
+    assert!(
+        listed_on(&a, workspace)
+            .iter()
+            .all(|entry| entry.id != planted)
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(a.held().len(), 1, "a Viewer's refusal ended the session");
     drop(transport);
@@ -9034,7 +9051,11 @@ async fn live_manifest_changes_by_hand_honest_held_misnamed_and_crafted() {
         "{}",
         describe(&answer)
     );
-    assert!(listed_on(&a, workspace).iter().any(|entry| entry.id == created));
+    assert!(
+        listed_on(&a, workspace)
+            .iter()
+            .any(|entry| entry.id == created)
+    );
     assert!(document_of(&a, workspace, created).0.is_empty());
     // The same change again: held, acknowledged, nothing more.
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -9050,7 +9071,10 @@ async fn live_manifest_changes_by_hand_honest_held_misnamed_and_crafted() {
     // A Manifest header naming a content document: answered before assembly.
     let unsupported = a.hooks().unsupported.load(Ordering::SeqCst);
     let (transfer, mut frames) = manifest_transfer(&a, manifest, cut, &replica, &before);
-    if let Frame::ResourceHeader { document: named, .. } = &mut frames[0] {
+    if let Frame::ResourceHeader {
+        document: named, ..
+    } = &mut frames[0]
+    {
         *named = document;
     }
     let answer = transfer_answer(&mut transport, frames, transfer).await;
@@ -9060,7 +9084,10 @@ async fn live_manifest_changes_by_hand_honest_held_misnamed_and_crafted() {
         "{}",
         describe(&answer)
     );
-    assert_eq!(a.hooks().unsupported.load(Ordering::SeqCst), unsupported + 1);
+    assert_eq!(
+        a.hooks().unsupported.load(Ordering::SeqCst),
+        unsupported + 1
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(a.held().len(), 1, "a misnamed header ended the session");
 

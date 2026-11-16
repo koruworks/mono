@@ -109,7 +109,9 @@ pub enum ManifestStaging {
     Staged(StagedManifestImport),
     /// Its operations are past the budget the caller gave: it waits.
     /// Nothing was imported.
-    OverBudget { ops: u64 },
+    OverBudget {
+        ops: u64,
+    },
 }
 
 /// Exists only after the durable commit returned successfully.
@@ -224,13 +226,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .actor()
             .cloned()
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
-        let (descriptor, governance, governance_version) = self.scoped_basis(
-            target,
-            peer,
-            authority,
-            peer_writes,
-            ResourceKind::Manifest,
-        )?;
+        let (descriptor, governance, governance_version) =
+            self.scoped_basis(target, peer, authority, peer_writes, ResourceKind::Manifest)?;
         if local_writes {
             let sharing = self
                 .local_client()
@@ -250,13 +247,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 carrier: Carrier::Store {},
                 fence: peer.fence.clone(),
             };
-            let (local_descriptor, local_governance, local_version) = self.scoped_basis(
-                target,
-                &writer,
-                authority,
-                true,
-                ResourceKind::Manifest,
-            )?;
+            let (local_descriptor, local_governance, local_version) =
+                self.scoped_basis(target, &writer, authority, true, ResourceKind::Manifest)?;
             if local_descriptor != descriptor
                 || local_governance != governance
                 || local_version != governance_version
@@ -330,7 +322,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         peer: &Context,
         authority: &dyn Authority,
     ) -> Result<PreparedManifestSnapshot> {
-        let (scope, frontiers) = self.prepare_manifest_scope(target, peer, authority, false, true)?;
+        let (scope, frontiers) =
+            self.prepare_manifest_scope(target, peer, authority, false, true)?;
         let resources = self.collaborator_content_resources(target.workspace)?;
         let (source, _) = self.open[&target.workspace].manifest.pending_source();
         Ok(PreparedManifestSnapshot {
@@ -383,7 +376,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return Err(Error::bare(Code::PayloadTooLarge));
         }
         version::encode(&source_version)?;
-        let (scope, frontiers) = self.prepare_manifest_scope(target, peer, authority, true, false)?;
+        let (scope, frontiers) =
+            self.prepare_manifest_scope(target, peer, authority, true, false)?;
         if self.open[&target.workspace].manifest.version() != scope.check.content_version {
             return Err(Error::bare(Code::IdempotencyConflict));
         }

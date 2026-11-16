@@ -3607,9 +3607,7 @@ async fn hold(
         // after Ready and after every new cut, or for the documents a Manifest
         // change just brought; one Store turn per document on a blocking
         // thread.
-        if (haves_due || !have_targets.is_empty())
-            && listing.is_none()
-            && state.strong_count() > 0
+        if (haves_due || !have_targets.is_empty()) && listing.is_none() && state.strong_count() > 0
         {
             let only = if haves_due {
                 haves_due = false;
@@ -3643,9 +3641,10 @@ async fn hold(
             && let Some(document) = dirty.iter().copied().find(|document| {
                 // The Manifest only to a peer that stated its clock (a whole
                 // Manifest is never sent).
-                documents.get(document).is_some_and(|known| {
-                    known.is_some() || Some(*document) != manifest_id
-                }) && !stuck.contains(document)
+                documents
+                    .get(document)
+                    .is_some_and(|known| known.is_some() || Some(*document) != manifest_id)
+                    && !stuck.contains(document)
             })
             && state.strong_count() > 0
         {

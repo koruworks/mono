@@ -71,7 +71,8 @@ pub(super) fn outgoing(
         updates: snapshot.bytes,
     }
     .encode()?;
-    let (transfer, frames) = frames_of(ResourceHeaderKind::ManagedManifest, manifest, cut, &payload)?;
+    let (transfer, frames) =
+        frames_of(ResourceHeaderKind::ManagedManifest, manifest, cut, &payload)?;
     let resources = prepared.resources().to_vec();
     Ok(Some(Outgoing {
         prepared: Arc::new(Prepared::Manifest(prepared)),

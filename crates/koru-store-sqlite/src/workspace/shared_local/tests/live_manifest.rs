@@ -5,9 +5,11 @@
 //! is on arrival. Store policy under a controlled LocalMember/authority, as
 //! `live_content` is; not a claim about the network.
 use super::*;
-use koru_store_core::ports::{Catalog, UpdateBatch};
-use koru_store_core::scoped_content::{AccessFence, Carrier, Ceiling, ContentBatch, Context, Target};
 use koru_store_core::model::DocumentEntry;
+use koru_store_core::ports::{Catalog, UpdateBatch};
+use koru_store_core::scoped_content::{
+    AccessFence, Carrier, Ceiling, ContentBatch, Context, Target,
+};
 use koru_store_core::service::{CommittedManifestImport, ManifestStaging};
 
 fn remove(f: &mut Fixture, profile: ProfileId, grant: FactId) {
@@ -116,7 +118,9 @@ fn an_editors_create_rename_trash_and_restore_cross_and_the_new_document_is_empt
     replica
         .add_document(created, "Made over there", "page", None)
         .unwrap();
-    replica.rename_document(f.page, "Renamed over there").unwrap();
+    replica
+        .rename_document(f.page, "Renamed over there")
+        .unwrap();
     let committed = receive(&mut f, &peer, &replica, &before).unwrap();
     assert_eq!(committed.added(), &[created]);
     assert_eq!(committed.source_version(), &replica.version());
@@ -154,11 +158,17 @@ fn an_editors_create_rename_trash_and_restore_cross_and_the_new_document_is_empt
     assert!(opened.oplog_vv().is_empty());
     // The journal row records the delivering peer as a collaborator.
     let manifest = f.manifest_id();
-    assert!(f.repo().updates_after(manifest, None).unwrap().iter().any(|row| matches!(
-        &row.origin,
-        UpdateOrigin::SharedContentV1 { delivery }
-            if delivery.actor == peer.actor && delivery.carrier == peer.carrier
-    )));
+    assert!(
+        f.repo()
+            .updates_after(manifest, None)
+            .unwrap()
+            .iter()
+            .any(|row| matches!(
+                &row.origin,
+                UpdateOrigin::SharedContentV1 { delivery }
+                    if delivery.actor == peer.actor && delivery.carrier == peer.carrier
+            ))
+    );
 
     // The same change again is held; trash and restore cross too.
     let staged = f
@@ -182,10 +192,12 @@ fn an_editors_create_rename_trash_and_restore_cross_and_the_new_document_is_empt
     );
     let before = replica.version();
     replica.restore_document(created).unwrap();
-    assert!(receive(&mut f, &peer, &replica, &before)
-        .unwrap()
-        .added()
-        .is_empty());
+    assert!(
+        receive(&mut f, &peer, &replica, &before)
+            .unwrap()
+            .added()
+            .is_empty()
+    );
     assert!(
         listed(&mut f)
             .iter()
@@ -471,7 +483,9 @@ fn a_document_deleted_for_good_cannot_come_back_through_a_manifest_change() {
     // Locally too, whoever sends it.
     let mut client = f.manifest_client(991);
     let before = client.version();
-    client.add_document(gone, "Back again", "page", None).unwrap();
+    client
+        .add_document(gone, "Back again", "page", None)
+        .unwrap();
     assert_eq!(code(f.send_manifest(&client, &before)), Code::Forbidden);
 }
 
