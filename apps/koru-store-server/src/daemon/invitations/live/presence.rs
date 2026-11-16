@@ -363,6 +363,13 @@ impl Session {
         }
         if canvas_statement {
             self.queue.set_canvas(true);
+            // A build that reads the canvas payload reads the view payload
+            // too (W17 came after W16). The canvas statement leaves first and
+            // enables presence here: without this, the catch-up would go out
+            // cut to the caret until the view statement arrived, and for
+            // good on a session whose view statement was refused and sent
+            // again later (W18).
+            self.queue.set_extended(true);
         }
         if !self.peer_understands {
             self.peer_understands = true;
