@@ -992,9 +992,10 @@ pub async fn retain(state: Arc<AppState>, local: Arc<LocalAuthority>) {
             let kept = tokio::task::spawn_blocking(move || {
                 let kept = retain_now(&store, &pending);
                 // A new binding list is when this device's member can first
-                // be admitted after start-up, so a former member's copy whose
-                // Trash retention ended is purged now rather than held until
-                // a later start finds the member already published.
+                // be admitted after start-up, so this is when a former
+                // member's copy past its Trash retention can be decided. The
+                // Store holds every such copy today, until it can tell that
+                // the copy was removed on this device (Q58).
                 purge_former_copies_now(&store);
                 kept
             })

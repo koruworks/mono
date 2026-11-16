@@ -611,8 +611,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     ///
     /// A former member's copy (Remove copy) takes this same path: the
     /// deletion fact and its 30-day retention are the ones every workspace
-    /// gets, the shared manifest is not written, and the purge that follows
-    /// is [`Self::purge_deleted`]'s.
+    /// gets and the shared manifest is not written. The purge holds it in
+    /// the Trash, restorable, until this device can tell that it was removed
+    /// here ([`Self::purge_deleted`]).
     pub fn delete_workspace(&mut self, id: WorkspaceId, at: Timestamp) -> Result<Workspace> {
         let row = self.workspace_including_deleted(id)?;
         let removable = self.require_removable_workspace(id)?;
@@ -1324,9 +1325,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// copy), and nothing else: no private workspace and no Profile batch is
     /// considered. The start-up purge runs before the host installs who acts
     /// for this device, so a former copy can only be held there; the daemon
-    /// calls this once that member can be admitted, and the copy is then
-    /// purged under exactly the checks the start-up pass would have made.
-    /// Private workspaces keep being purged only at start-up, as before.
+    /// calls this once that member can be admitted, under exactly the checks
+    /// the start-up pass makes. Today those checks hold every former copy
+    /// (nothing can say it was removed on this device), so this purges
+    /// nothing yet; it is the pass a device-only mark (Q58) would make
+    /// effective. Private workspaces keep being purged only at start-up.
     pub fn purge_deleted_former_copies(&mut self, before: Timestamp) -> Result<PurgeOutcome> {
         self.purge_deleted_matching(before, true)
     }
@@ -1578,6 +1581,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// cannot be made yet (no local member installed, the device's binding
     /// not published), holds the copy for a later pass: holding is the
     /// state that loses nothing.
+    ///
+    /// **Before all of that, the copy must have been removed on this
+    /// device**, and today nothing can say so ([`Self::removed_here`]), so
+    /// every former copy is held: it stays in the Trash, restorable, and is
+    /// never purged automatically.
     fn former_copy_purge_basis(
         &mut self,
         scope: UserScopeId,
@@ -1585,6 +1593,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         expired: &[DeletionId],
         already_purged: bool,
     ) -> Option<crate::collaboration::FactId> {
+        if !Self::removed_here(workspace, expired) {
+            return None;
+        }
         let unit = self.effective_workspace_unit(workspace).ok().flatten()?;
         let deletions = unit.deletions();
         if expired.is_empty() && !already_purged
@@ -1612,6 +1623,25 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 None
             }
         }
+    }
+
+    /// **Whether these expired deletions of a former member's copy were
+    /// made by Remove copy on this device.** Only such a deletion may lead to
+    /// its bytes being destroyed: a Trash fact for the same workspace id can
+    /// also arrive from the person's other device or from Cloud through the
+    /// root exchange, and nobody pressed Remove copy here for that one.
+    ///
+    /// Nothing stored today tells the two apart. The deletion record holds
+    /// only its time, retention and batch; the Loro writer of a local fact is
+    /// not a reliable sign either, because a fact written to a private
+    /// overlay is authored by that overlay's own writer, which is forgotten
+    /// once the overlay is published. A device-only mark written with the
+    /// Trash step would answer it, and is the user's decision (Q58), so this
+    /// answers `false` and every former copy is held. The purge code after
+    /// this check — the admission, the former-copy reservation, the Join and
+    /// live-read refusals — is kept for that mark to switch on.
+    fn removed_here(_workspace: WorkspaceId, _expired: &[DeletionId]) -> bool {
+        false
     }
 
     /// Refuse, under the copy's writer reservation, while anything is

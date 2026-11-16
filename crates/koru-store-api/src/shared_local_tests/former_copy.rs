@@ -136,10 +136,11 @@ async fn restore_route(f: &Fixture) -> (axum::http::StatusCode, serde_json::Valu
 /// Trash through the ordinary route without the shared manifest being
 /// written; nothing is destroyed one millisecond before the retention ends;
 /// a restore brings the copy back with its Held branches and content as they
-/// were; removed again, the purge after the retention takes the copy, its
-/// Held rows and its row, and keeps the root's purge evidence.
+/// were; removed again, the purge after the retention still holds it in the
+/// Trash, because nothing can yet say it was removed on this device (Q58),
+/// and a restore then brings it back whole once more.
 #[tokio::test]
-async fn a_former_members_copy_trashes_restores_intact_and_purges_only_after_retention() {
+async fn a_former_members_copy_trashes_restores_intact_and_is_never_purged_automatically() {
     let f = Fixture::new();
     let (other, _) = f.member(Role::Viewer);
     f.act_as(other);
@@ -211,23 +212,34 @@ async fn a_former_members_copy_trashes_restores_intact_and_purges_only_after_ret
     let (status, body) = delete_route(&f).await;
     assert!(status.is_success(), "{status}: {body}");
     let trashed = deleted_at(&f).expect("the plain route trashed the copy");
-    let outcome = f
-        .store()
-        .purge_deleted(Timestamp::from_millis(
-            trashed.millis() + TRASH_RETENTION_MS,
-        ))
-        .unwrap();
-    assert_eq!(outcome.purged, vec![f.workspace], "{outcome:?}");
+    let long_after = Timestamp::from_millis(trashed.millis() + 10 * TRASH_RETENTION_MS);
+    // One lock at a time: each guard ends with its own statement.
+    let start_up = f.store().purge_deleted(long_after).unwrap();
+    let former_only = f.store().purge_deleted_former_copies(long_after).unwrap();
+    for outcome in [start_up, former_only] {
+        assert!(outcome.purged.is_empty(), "{outcome:?}");
+        assert_eq!(
+            outcome.held,
+            vec![(
+                f.workspace,
+                koru_store_core::ports::PurgeHold::SharedAuthority
+            )],
+            "{outcome:?}"
+        );
+    }
+    assert!(
+        !f.store().workspace_rooms(f.workspace).unwrap().is_empty(),
+        "the copy's storage is intact long after its retention"
+    );
+    let (status, body) = restore_route(&f).await;
+    assert!(status.is_success(), "{status}: {body}");
+    assert_eq!(held(&f), vec![f.page], "the Held branches are still there");
     assert_eq!(
         f.store()
-            .workspace_including_deleted(f.workspace)
-            .unwrap_err()
-            .code(),
-        Code::WorkspaceNotFound
-    );
-    assert!(
-        f.store().workspace_rooms(f.workspace).is_err(),
-        "the copy's storage is gone"
+            .local_client()
+            .snapshot(f.workspace, f.page)
+            .unwrap(),
+        content
     );
     // The private workspace beside it is untouched.
     assert!(f.store().workspace(f.private).is_ok());
@@ -387,13 +399,15 @@ fn join_in_flight(f: &Fixture, profile: ProfileId) -> koru_store_core::adoption:
     job
 }
 
-/// **The purge waits for whatever still uses the id.** With the copy's
-/// retention over, a Join in flight for the same workspace id keeps it
-/// pending, and so does a live read of one of its documents (an own-copy
-/// room's permit, which a live session's identity also holds). Nothing is
-/// deleted while either holds; once both are gone the next pass purges.
+/// **No purge runs while a Join or a live read holds the workspace, nor
+/// after.** With the copy's retention over, a live read of one of its
+/// documents (an own-copy room's permit, which a live session's identity
+/// also holds) and then a Join in flight for the same workspace id each find
+/// the copy held and intact; once both are gone it is still held, because
+/// nothing can yet say it was removed on this device (Q58). The in-use
+/// refusals behind that check are not reached until it can.
 #[tokio::test]
-async fn a_purge_waits_while_a_join_or_a_live_read_holds_the_workspace() {
+async fn a_purge_never_runs_while_a_join_or_a_live_read_holds_the_workspace() {
     let f = Fixture::new();
     let editor = removed_editor_holding(&f, 1);
     let permit = f
@@ -405,31 +419,30 @@ async fn a_purge_waits_while_a_join_or_a_live_read_holds_the_workspace() {
     assert!(status.is_success(), "{status}: {body}");
     let expired = Timestamp::from_millis(deleted_at(&f).unwrap().millis() + TRASH_RETENTION_MS);
 
-    let outcome = f.store().purge_deleted(expired).unwrap();
-    assert!(
-        outcome.purged.is_empty(),
-        "purged under a live read: {outcome:?}"
-    );
-    assert_eq!(
-        outcome.pending,
-        vec![(f.workspace, Code::WorkspaceInUse)],
-        "{outcome:?}"
-    );
-    assert!(!f.store().workspace_rooms(f.workspace).unwrap().is_empty());
+    let held_intact = |f: &Fixture, why: &str| {
+        let outcome = f.store().purge_deleted(expired).unwrap();
+        assert!(outcome.purged.is_empty(), "purged {why}: {outcome:?}");
+        assert_eq!(
+            outcome.held,
+            vec![(
+                f.workspace,
+                koru_store_core::ports::PurgeHold::SharedAuthority
+            )],
+            "{why}: {outcome:?}"
+        );
+        // Read from the storage's own metadata: this fixture's Join belongs
+        // to another Profile than the copy's placement, which the ordinary
+        // reopen (rightly) treats as inconsistent.
+        assert!(
+            f.store().is_shared_storage(f.workspace),
+            "the copy's storage went {why}"
+        );
+    };
+    held_intact(&f, "under a live read");
     drop(permit);
 
     let job = join_in_flight(&f, editor);
-    let outcome = f.store().purge_deleted(expired).unwrap();
-    assert!(
-        outcome.purged.is_empty(),
-        "purged under a Join: {outcome:?}"
-    );
-    assert_eq!(
-        outcome.pending,
-        vec![(f.workspace, Code::IdempotencyConflict)],
-        "{outcome:?}"
-    );
-    assert!(!f.store().workspace_rooms(f.workspace).unwrap().is_empty());
+    held_intact(&f, "under a Join");
 
     let mut cancelled = job.clone();
     cancelled.revision += 1;
@@ -437,34 +450,7 @@ async fn a_purge_waits_while_a_join_or_a_live_read_holds_the_workspace() {
     f.store()
         .transition_adoption(Some(&job), &cancelled, &mut || Ok(()))
         .unwrap();
-    let outcome = f.store().purge_deleted(expired).unwrap();
-    assert_eq!(outcome.purged, vec![f.workspace], "{outcome:?}");
-}
-
-/// **The purge re-asks the Trash step's question.** A copy whose member
-/// standing cannot be confirmed now — here the former member's device is no
-/// longer current — is held, not purged, however long ago it expired.
-#[tokio::test]
-async fn a_purge_that_cannot_confirm_the_former_member_holds_the_copy() {
-    let f = Fixture::new();
-    removed_editor_holding(&f, 0);
-    let (status, body) = delete_route(&f).await;
-    assert!(status.is_success(), "{status}: {body}");
-    let expired = Timestamp::from_millis(deleted_at(&f).unwrap().millis() + TRASH_RETENTION_MS);
-    f.keys.current.store(false, Ordering::SeqCst);
-    let outcome = f.store().purge_deleted(expired).unwrap();
-    assert_eq!(
-        outcome.held,
-        vec![(
-            f.workspace,
-            koru_store_core::ports::PurgeHold::SharedAuthority
-        )],
-        "{outcome:?}"
-    );
-    assert!(!f.store().workspace_rooms(f.workspace).unwrap().is_empty());
-    f.keys.current.store(true, Ordering::SeqCst);
-    let outcome = f.store().purge_deleted(expired).unwrap();
-    assert_eq!(outcome.purged, vec![f.workspace], "{outcome:?}");
+    held_intact(&f, "once nothing held it");
 }
 
 /// **Export is an ordinary private bundle.** A removed Editor's export holds
@@ -560,18 +546,6 @@ async fn a_former_members_export_is_a_private_bundle_that_never_restores_over_th
         Code::WorkspaceExists,
         "restored over a copy in the Trash"
     );
-    let expired = Timestamp::from_millis(deleted_at(&f).unwrap().millis() + TRASH_RETENTION_MS);
-    // The duplicate trashed above is past its retention too, and goes with it.
-    let purged = f.store().purge_deleted(expired).unwrap().purged;
-    assert!(purged.contains(&f.workspace), "{purged:?}");
-    assert_eq!(
-        f.store()
-            .import_workspace(&bundle, ImportMode::Restore, owner, at())
-            .unwrap_err()
-            .code(),
-        Code::WorkspaceExists,
-        "restored over a purged copy's id"
-    );
 }
 
 /// **A current member's export is still refused**, as is a never-member's
@@ -628,13 +602,14 @@ async fn a_current_member_a_never_member_and_a_non_local_caller_cannot_export() 
     assert!(status.is_success(), "the former member's own export route");
 }
 
-/// **The daemon's former-copy pass purges former copies and nothing else.**
-/// With both a removed copy and a private workspace past their retention,
-/// the pass the daemon runs once this device's member can be admitted takes
-/// the copy and leaves the private workspace in the Trash for the start-up
-/// purge, exactly as before this pass existed.
+/// **The daemon's former-copy pass touches former copies and nothing
+/// else.** With both a removed copy and a private workspace past their
+/// retention, the pass the daemon runs once this device's member can be
+/// admitted holds the copy (nothing can say it was removed here) and leaves
+/// the private workspace in the Trash for the start-up purge, exactly as
+/// before this pass existed.
 #[tokio::test]
-async fn the_former_copy_pass_purges_only_former_copies() {
+async fn the_former_copy_pass_considers_only_former_copies() {
     let f = Fixture::new();
     removed_editor_holding(&f, 0);
     let (status, body) = delete_route(&f).await;
@@ -643,7 +618,15 @@ async fn the_former_copy_pass_purges_only_former_copies() {
     f.store().delete_workspace(f.private, trashed).unwrap();
     let expired = Timestamp::from_millis(trashed.millis() + TRASH_RETENTION_MS);
     let outcome = f.store().purge_deleted_former_copies(expired).unwrap();
-    assert_eq!(outcome.purged, vec![f.workspace], "{outcome:?}");
+    assert!(outcome.purged.is_empty(), "{outcome:?}");
+    assert_eq!(
+        outcome.held,
+        vec![(
+            f.workspace,
+            koru_store_core::ports::PurgeHold::SharedAuthority
+        )],
+        "{outcome:?}"
+    );
     assert!(outcome.profiles_purged.is_empty());
     assert!(
         f.store()
@@ -657,4 +640,153 @@ async fn the_former_copy_pass_purges_only_former_copies() {
         f.store().purge_deleted(expired).unwrap().purged,
         vec![f.private]
     );
+}
+
+// ------------------------------------------------- review: attack tests
+
+/// A Trash fact for the workspace's root unit, authored on another device of
+/// the same person and delivered through the root exchange (the path the
+/// replication and Cloud adapters use). Returns the deletion's time.
+fn deliver_remote_trash(f: &Fixture) -> Timestamp {
+    use koru_store_core::root_catalog::{CatalogUnitRef, DeletionRecord, WorkspaceCatalogUnit};
+    use koru_store_core::transport::TransportPath;
+    let unit = CatalogUnitRef::Workspace {
+        workspace: f.workspace,
+    };
+    let relationship = uuid::Uuid::new_v4();
+    let at_ms = 1_000;
+    let mut store = f.store();
+    // The person paired a second device and chose P2P for this Profile: the
+    // root unit of every workspace placed under it travels between them.
+    {
+        use koru_store_core::transport::{SetTransportMode, TransportMode, TransportSubject};
+        let owner = store
+            .workspace_including_deleted(f.workspace)
+            .unwrap()
+            .owner;
+        let mut requests = Vec::new();
+        for subject in [
+            TransportSubject::Profile(owner),
+            TransportSubject::Workspace(f.workspace),
+        ] {
+            requests.push(SetTransportMode {
+                subject,
+                expected_revision: store.transport_admission(subject).unwrap().revision,
+                mode: TransportMode::P2p,
+            });
+        }
+        store.set_transport_modes(&requests).unwrap();
+    }
+    store.bind_peer_scope(relationship).unwrap();
+    let snapshot = store
+        .eligible_export_source(unit, TransportPath::Peer)
+        .unwrap()
+        .expect("the shared workspace's root unit is exportable to a paired device");
+    let remote = WorkspaceCatalogUnit::from_snapshot(&snapshot, f.workspace, 4_242).unwrap();
+    let before = remote.version();
+    remote
+        .record_deletion(
+            koru_store_core::ids::DeletionId::new(),
+            &DeletionRecord::new(at_ms, None),
+        )
+        .unwrap();
+    let update = remote.updates_since(&before).unwrap();
+    let staged = store
+        .stage_root_unit(relationship, unit, &[update])
+        .unwrap();
+    store
+        .commit_staged_root_unit(relationship, staged, None)
+        .unwrap();
+    Timestamp::from_millis(at_ms)
+}
+
+/// **The residual risk the author names, shown.** The former member never
+/// pressed Remove copy on this device. A single (non-batch) Trash fact for
+/// the same workspace id arrives from another device of the same person
+/// through the root exchange. Nothing distinguishes it from a local Remove
+/// copy, so 30 days later the purge re-asks "is this a former member's copy",
+/// gets yes, and destroys the copy and its Held branches. The person was
+/// never asked here. The purge therefore holds every former copy until it
+/// can tell that the copy was removed on this device (Q58).
+#[tokio::test]
+async fn review_a_remote_trash_fact_never_purges_a_copy_nobody_removed_here() {
+    let f = Fixture::new();
+    removed_editor_holding(&f, 1);
+    let trashed = deliver_remote_trash(&f);
+    assert!(
+        deleted_at(&f).is_some(),
+        "the remote Trash fact landed here"
+    );
+    let outcome = f
+        .store()
+        .purge_deleted(Timestamp::from_millis(
+            trashed.millis() + TRASH_RETENTION_MS,
+        ))
+        .unwrap();
+    assert!(
+        outcome.purged.is_empty(),
+        "a copy this device never removed was purged by a Trash fact from elsewhere: {outcome:?}"
+    );
+}
+
+/// **The same remote Trash fact on a CURRENT member's workspace holds.** The
+/// purge re-asks the member question, gets "still a member", and keeps the
+/// workspace; the restore (newly allowed for shared storage) brings it back
+/// live. Expected to pass: a current member's workspace is never purged this
+/// way.
+#[tokio::test]
+async fn review_a_remote_trash_fact_on_a_current_members_workspace_is_held_and_restorable() {
+    let f = Fixture::new();
+    let trashed = deliver_remote_trash(&f);
+    assert!(deleted_at(&f).is_some());
+    let expired = Timestamp::from_millis(trashed.millis() + TRASH_RETENTION_MS);
+    let outcome = f.store().purge_deleted(expired).unwrap();
+    assert!(outcome.purged.is_empty(), "{outcome:?}");
+    assert_eq!(
+        outcome.held,
+        vec![(
+            f.workspace,
+            koru_store_core::ports::PurgeHold::SharedAuthority
+        )],
+        "{outcome:?}"
+    );
+    let outcome = f.store().purge_deleted_former_copies(expired).unwrap();
+    assert!(outcome.purged.is_empty(), "{outcome:?}");
+    let (status, body) = restore_route(&f).await;
+    assert!(status.is_success(), "{status}: {body}");
+    assert_eq!(deleted_at(&f), None);
+    assert!(
+        f.store()
+            .local_client()
+            .local_sharing(f.workspace)
+            .unwrap()
+            .is_some_and(|sharing| sharing.may_write),
+        "the Owner's restored workspace is not writable again"
+    );
+}
+
+/// **A restored former copy stays read-only and unshared for its member.**
+/// Restore admits nobody; the copy must come back exactly as a former
+/// member's copy: no write, no live session standing, no publication basis.
+#[tokio::test]
+async fn review_a_restored_former_copy_is_still_read_only() {
+    let f = Fixture::new();
+    removed_editor_holding(&f, 0);
+    let (status, body) = delete_route(&f).await;
+    assert!(status.is_success(), "{status}: {body}");
+    let (status, body) = restore_route(&f).await;
+    assert!(status.is_success(), "{status}: {body}");
+    let mut store = f.store();
+    let mut client = store.local_client();
+    assert!(
+        client.local_sharing(f.workspace).is_err(),
+        "a restored former copy states a current standing"
+    );
+    let ended = client
+        .local_sharing_or_ended(f.workspace)
+        .unwrap()
+        .expect("a shared statement");
+    assert!(!ended.may_write && ended.publication_basis.is_none());
+    assert!(ended.ended.is_some());
+    assert!(!client.local_member_may_write(f.workspace));
 }
