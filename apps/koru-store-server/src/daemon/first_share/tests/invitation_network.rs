@@ -249,6 +249,7 @@ async fn join_native_recovery_cases(boundaries: &[&'static str]) {
                     code: code.clone(),
                     consent,
                     confirmed_member: member,
+                    rejoin: false,
                 },
             )
             .await
@@ -1298,6 +1299,7 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
                 code,
                 consent,
                 confirmed_member: member.clone(),
+                rejoin: false,
             },
         )
         .await

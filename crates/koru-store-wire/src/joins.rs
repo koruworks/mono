@@ -49,10 +49,24 @@ pub enum WorkspaceJoinPreview {
         /// Accept. Initialize it through the existing public identity API.
         member: Option<MemberProfile>,
         blocker: Option<WorkspaceJoinProblem>,
+        /// This device holds the person's copy of the workspace, and this
+        /// Join will rejoin into it (Q66): only the membership record is
+        /// merged, everything else then syncs as for any member who was
+        /// away. Show the rejoin message, and acknowledge it on Accept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rejoin: Option<WorkspaceRejoin>,
     },
     Refused {
         reason: WorkspaceJoinProblem,
     },
+}
+
+/// A rejoin into the copy this device holds (Q66).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceRejoin {
+    /// The copy is in the Trash; the rejoin restores it once it is complete.
+    pub trashed: bool,
 }
 impl std::fmt::Debug for WorkspaceJoinPreview {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -68,6 +82,11 @@ pub enum AcceptWorkspaceJoin {
         code: InvitationCodeText,
         consent: WorkspaceJoinConsent,
         confirmed_member: MemberProfile,
+        /// The person was shown the rejoin message of the preview's `rejoin`
+        /// (Q66). A Start for a workspace whose copy this device holds is
+        /// refused without it, so a rejoin is never made unseen.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rejoin: bool,
     },
     /// Load the exact existing Request/consent/name intent after restart; the
     /// new connection challenge is fresh and no secret is read from storage.
@@ -108,6 +127,17 @@ pub enum WorkspaceJoinProblem {
     MembershipChanged,
     ResourceUnavailable,
     StorageConflict,
+    /// This device holds a copy of the workspace, and the Start did not
+    /// acknowledge the rejoin message (Q66).
+    CopyPresent,
+    /// This device's copy of the workspace is in another Profile.
+    CopyInOtherProfile,
+    /// The workspace was shared again from the start since the person left;
+    /// their old copy must be exported or removed first.
+    CopySharedAgain,
+    /// The person's old copy was removed from this device; joining it again
+    /// here is not possible yet (Q59).
+    CopyRemoved,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

@@ -45,6 +45,7 @@ fn ready() -> WorkspaceJoinPreview {
             color: None,
         }),
         blocker: None,
+        rejoin: None,
     }
 }
 
@@ -102,12 +103,14 @@ fn successful_explicit_supersession_unlocks_only_exact_outer_retry() {
                 code,
                 consent,
                 confirmed_member,
+                ..
             },
             koru_api_client::AcceptWorkspaceJoin::Start {
                 expected_profile: old_profile,
                 code: old_code,
                 consent: old_consent,
                 confirmed_member: old_member,
+                ..
             },
         ) => {
             assert_eq!(*expected_profile, old_profile);
@@ -262,12 +265,14 @@ fn worker_commit_reply_loss_retries_the_same_owned_consent_and_operation() {
                     code,
                     consent,
                     confirmed_member,
+                    ..
                 },
                 koru_api_client::AcceptWorkspaceJoin::Start {
                     expected_profile: old,
                     code: old_code,
                     consent: old_consent,
                     confirmed_member: old_member,
+                    ..
                 },
             ) => {
                 assert_eq!(*expected_profile, old);

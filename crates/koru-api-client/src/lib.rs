@@ -126,7 +126,7 @@ pub use koru_store_client::{
     AcceptWorkspaceJoin, InvitationCodeText, JoinDraft, LocalJoinResume, PreviewWorkspaceJoin,
     SupersedeWorkspaceJoin, WorkspaceAdoptionId, WorkspaceJoinConsent, WorkspaceJoinPage,
     WorkspaceJoinPreview, WorkspaceJoinProblem, WorkspaceJoinProgress, WorkspaceJoinQuery,
-    WorkspaceJoinState, WorkspaceJoinStatus, WorkspaceJoinStep,
+    WorkspaceJoinState, WorkspaceJoinStatus, WorkspaceJoinStep, WorkspaceRejoin,
 };
 pub use koru_store_client::{
     Ack, BatchId, Connection, CreateProfileWithWorkspace, Created, CreatedProfile, CreationAttempt,

@@ -43,7 +43,7 @@ pub use koru_store_core::ids::WorkspaceAdoptionId;
 pub use koru_store_wire::{
     AcceptWorkspaceJoin, PreviewWorkspaceJoin, SupersedeWorkspaceJoin, WorkspaceJoinConsent,
     WorkspaceJoinPage, WorkspaceJoinPreview, WorkspaceJoinProblem, WorkspaceJoinProgress,
-    WorkspaceJoinQuery, WorkspaceJoinState, WorkspaceJoinStatus, WorkspaceJoinStep,
+    WorkspaceJoinQuery, WorkspaceJoinState, WorkspaceJoinStatus, WorkspaceJoinStep, WorkspaceRejoin,
 };
 pub mod sync;
 

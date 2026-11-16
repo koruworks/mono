@@ -48,6 +48,7 @@ fn ready(name_required: bool) -> Preview {
             color: None,
         }),
         blocker: name_required.then_some(Problem::NameRequired),
+        rejoin: None,
     }
 }
 fn settle_preview(

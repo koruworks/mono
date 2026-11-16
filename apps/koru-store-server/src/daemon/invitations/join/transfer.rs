@@ -569,7 +569,101 @@ pub(super) async fn run(
     let promotion = tokio::task::spawn_blocking(move || stage.close())
         .await
         .map_err(|_| refused())??;
+    if is_rejoin(state.clone(), &job).await? {
+        // The stage is never moved into place: its lease goes, and only its
+        // membership record is used (Q66).
+        drop(promotion);
+        return complete_rejoin(state, job, lifetime).await;
+    }
     publish_installation(state, job, installation, promotion, lifetime).await
+}
+
+/// Whether `job` rejoins into a copy this device holds (Q66), worked out from
+/// stored state.
+async fn is_rejoin(state: Arc<AppState>, job: &Job) -> Result<bool> {
+    let job = job.clone();
+    tokio::task::spawn_blocking(move || {
+        Ok(state
+            .store
+            .lock()
+            .map_err(|_| refused())?
+            .rejoin_plan(&job)?
+            .is_some())
+    })
+    .await
+    .map_err(|_| refused())?
+}
+
+/// Test seam: the next rejoin stops after its merge and before the catalog
+/// records it, as a crash there would.
+#[cfg(test)]
+pub(in crate::daemon) static REJOIN_STOP_AFTER_MERGE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// **A rejoin's local end** (Q66), once the job is Ready with the sharer's
+/// acknowledgement of the person's name. At Ready the stage is verified
+/// again where it lies (its membership record now holds that name), the
+/// copy's membership record is rebuilt from it, and the finish records the
+/// merge and then Complete, restoring a copy that was in the Trash. At
+/// Promoted the merge is already recorded and only the finish remains. The
+/// staged documents are never used: the document list, edits made apart and
+/// new documents reconcile through the live sessions.
+async fn complete_rejoin(
+    state: Arc<AppState>,
+    job: Job,
+    lifetime: Arc<authority::Lifetime>,
+) -> Result<Job> {
+    let workspace = job.intent.consent.workspace;
+    let finish_state = state.clone();
+    let complete = tokio::task::spawn_blocking(move || {
+        let state = finish_state;
+        lifetime.check()?;
+        let staged = if matches!(job.phase, Phase::Ready { .. }) {
+            let authority = state.collaboration_authority().ok_or_else(refused)?;
+            let (mut promotion, objects) = {
+                let store = state.store.lock().map_err(|_| refused())?;
+                (
+                    store.recover_adoption_promotion(&job)?,
+                    crate::daemon::shared_blobs::SqliteObjects::new(store.adoption_objects(&job)?),
+                )
+            };
+            let installation = promotion.recover_installation(
+                &job,
+                authority.as_ref(),
+                &crate::daemon::shared_blobs::KoruReferences,
+                &objects,
+            )?;
+            drop(promotion);
+            lifetime.check()?;
+            state
+                .store
+                .lock()
+                .map_err(|_| refused())?
+                .merge_rejoin_membership(&job, &installation)?;
+            #[cfg(test)]
+            if REJOIN_STOP_AFTER_MERGE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                // A crash between the copy's commit and the catalog step.
+                return Err(Error::new(Code::StorageFailed, "test: stopped after the merge"));
+            }
+            Some(installation.governance().version.clone())
+        } else {
+            None
+        };
+        lifetime.check()?;
+        state
+            .store
+            .lock()
+            .map_err(|_| refused())?
+            .finish_rejoin(&job, staged.as_ref())
+    })
+    .await
+    .map_err(|_| refused())??;
+    // Open documents of the copy are authorized afresh, now as a member; the
+    // live sessions are woken for what each side lacks.
+    state.reauthorize_workspace_rooms(workspace);
+    state.notify_manifest_change(workspace);
+    state.notify_catalog_change();
+    Ok(complete)
 }
 
 pub(super) fn may_finish_locally(job: &Job) -> bool {
@@ -587,6 +681,9 @@ pub(super) async fn recover_local(
 ) -> Result<Job> {
     if !may_finish_locally(&job) {
         return Err(refused());
+    }
+    if is_rejoin(state.clone(), &job).await? {
+        return complete_rejoin(state, job, lifetime).await;
     }
     let recover_state = state.clone();
     let recover_job = job.clone();

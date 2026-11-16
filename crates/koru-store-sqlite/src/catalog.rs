@@ -1067,110 +1067,7 @@ impl Catalog for SqliteCatalog {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_failed)?;
-        for (unit, write) in &publication.units {
-            match write {
-                RootUnitWrite::Durable {
-                    commit,
-                    clear_overlay,
-                } => {
-                    if commit.unit != *unit {
-                        return Err(Error::new(
-                            Code::InvalidRequest,
-                            "a root unit write names a different unit than its address",
-                        ));
-                    }
-                    root_catalog::commit_root_catalog_unit(&tx, scope, commit)?;
-                    if *clear_overlay {
-                        root_catalog::clear_root_catalog_overlay(&tx, scope, *unit)?;
-                    }
-                }
-                RootUnitWrite::Overlay(overlay) => {
-                    root_catalog::commit_root_catalog_overlay(&tx, scope, *unit, overlay)?;
-                }
-            }
-        }
-        for projection in &publication.projections {
-            match projection {
-                // Owner and position, and the Workspace's
-                // `local_transport_modes` row re-keyed to the new owner with
-                // its `mode`, `explicit_choice` and `revision` exactly as they
-                // were: a stored choice above the new Profile's ceiling is
-                // reported by the effective read, never repaired here.
-                RootProjection::Placement(workspace) => {
-                    require_workspace_row(&tx, workspace.id)?;
-                    write_workspace_projection(&tx, workspace)?;
-                }
-                // `deleted_at` from the row and routing removed, as a delete
-                // always did (`publish_removal(Delete)`).
-                RootProjection::WorkspaceDeleted(workspace) => {
-                    require_workspace_row(&tx, workspace.id)?;
-                    write_workspace_projection(&tx, workspace)?;
-                    tx.execute(
-                        "DELETE FROM document_locations WHERE workspace_id = ?1",
-                        [workspace.id.to_storage()],
-                    )
-                    .map_err(sql_failed)?;
-                }
-                RootProjection::WorkspaceRestored {
-                    workspace,
-                    documents,
-                } => {
-                    require_workspace_row(&tx, workspace.id)?;
-                    write_workspace_projection(&tx, workspace)?;
-                    tx.execute(
-                        "DELETE FROM document_locations WHERE workspace_id = ?1",
-                        [workspace.id.to_storage()],
-                    )
-                    .map_err(sql_failed)?;
-                    for document in *documents {
-                        tx.execute(
-                            "INSERT OR REPLACE INTO document_locations (document_id, workspace_id) VALUES (?1, ?2)",
-                            params![document.to_storage(), workspace.id.to_storage()],
-                        )
-                        .map_err(sql_failed)?;
-                    }
-                }
-                // The row is kept; it leaves the ordinary listings through the
-                // same column a device-local removal uses. The unit says which.
-                RootProjection::ProfileHidden { profile, at } => {
-                    let changed = tx
-                        .execute(
-                            "UPDATE profiles SET removed_at = COALESCE(removed_at, ?2) WHERE id = ?1",
-                            params![profile.to_storage(), at.millis()],
-                        )
-                        .map_err(sql_failed)?;
-                    if changed == 0 {
-                        return Err(Error::bare(Code::ProfileNotFound));
-                    }
-                    profile_removal::clear(&tx, *profile)?;
-                }
-                RootProjection::ProfileVisible { profile } => {
-                    let changed = tx
-                        .execute(
-                            "UPDATE profiles SET removed_at = NULL WHERE id = ?1",
-                            params![profile.to_storage()],
-                        )
-                        .map_err(sql_failed)?;
-                    if changed == 0 {
-                        return Err(Error::bare(Code::ProfileNotFound));
-                    }
-                }
-            }
-        }
-        for (key, value) in &publication.state {
-            match value {
-                Some(value) => tx
-                    .execute(
-                        "INSERT INTO store_state (key, value) VALUES (?1, ?2)
-                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        params![key, value],
-                    )
-                    .map_err(sql_failed)?,
-                None => tx
-                    .execute("DELETE FROM store_state WHERE key = ?1", params![key])
-                    .map_err(sql_failed)?,
-            };
-        }
+        write_root_publication(&tx, scope, publication)?;
         tx.commit().map_err(sql_failed)
     }
 
@@ -1674,6 +1571,15 @@ impl Catalog for SqliteCatalog {
             publication,
             recheck,
         )
+    }
+    fn finish_rejoin(
+        &mut self,
+        expected: &koru_store_core::adoption::Job,
+        complete: &koru_store_core::adoption::Job,
+        restore: Option<&RootPublication<'_>>,
+        recheck: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        adoption::finish_rejoin(&mut self.connection, expected, complete, restore, recheck)
     }
 
     fn sync_document_digests(&self, workspace: WorkspaceId) -> Result<Vec<SyncDocumentDigest>> {
@@ -2617,3 +2523,118 @@ fn write_workspace_projection(tx: &Connection, workspace: &Workspace) -> Result<
 
 #[cfg(test)]
 mod tests;
+
+/// [`Catalog::publish_root`]'s writes, inside a transaction the caller owns:
+/// the same publication can then share one transaction with another step
+/// (a rejoin's finish publishes a former copy's restore with its job).
+pub(super) fn write_root_publication(
+    tx: &Connection,
+    scope: UserScopeId,
+    publication: &RootPublication<'_>,
+) -> Result<()> {
+    for (unit, write) in &publication.units {
+        match write {
+            RootUnitWrite::Durable {
+                commit,
+                clear_overlay,
+            } => {
+                if commit.unit != *unit {
+                    return Err(Error::new(
+                        Code::InvalidRequest,
+                        "a root unit write names a different unit than its address",
+                    ));
+                }
+                root_catalog::commit_root_catalog_unit(&tx, scope, commit)?;
+                if *clear_overlay {
+                    root_catalog::clear_root_catalog_overlay(&tx, scope, *unit)?;
+                }
+            }
+            RootUnitWrite::Overlay(overlay) => {
+                root_catalog::commit_root_catalog_overlay(&tx, scope, *unit, overlay)?;
+            }
+        }
+    }
+    for projection in &publication.projections {
+        match projection {
+            // Owner and position, and the Workspace's
+            // `local_transport_modes` row re-keyed to the new owner with
+            // its `mode`, `explicit_choice` and `revision` exactly as they
+            // were: a stored choice above the new Profile's ceiling is
+            // reported by the effective read, never repaired here.
+            RootProjection::Placement(workspace) => {
+                require_workspace_row(&tx, workspace.id)?;
+                write_workspace_projection(&tx, workspace)?;
+            }
+            // `deleted_at` from the row and routing removed, as a delete
+            // always did (`publish_removal(Delete)`).
+            RootProjection::WorkspaceDeleted(workspace) => {
+                require_workspace_row(&tx, workspace.id)?;
+                write_workspace_projection(&tx, workspace)?;
+                tx.execute(
+                    "DELETE FROM document_locations WHERE workspace_id = ?1",
+                    [workspace.id.to_storage()],
+                )
+                .map_err(sql_failed)?;
+            }
+            RootProjection::WorkspaceRestored {
+                workspace,
+                documents,
+            } => {
+                require_workspace_row(&tx, workspace.id)?;
+                write_workspace_projection(&tx, workspace)?;
+                tx.execute(
+                    "DELETE FROM document_locations WHERE workspace_id = ?1",
+                    [workspace.id.to_storage()],
+                )
+                .map_err(sql_failed)?;
+                for document in *documents {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO document_locations (document_id, workspace_id) VALUES (?1, ?2)",
+                        params![document.to_storage(), workspace.id.to_storage()],
+                    )
+                    .map_err(sql_failed)?;
+                }
+            }
+            // The row is kept; it leaves the ordinary listings through the
+            // same column a device-local removal uses. The unit says which.
+            RootProjection::ProfileHidden { profile, at } => {
+                let changed = tx
+                    .execute(
+                        "UPDATE profiles SET removed_at = COALESCE(removed_at, ?2) WHERE id = ?1",
+                        params![profile.to_storage(), at.millis()],
+                    )
+                    .map_err(sql_failed)?;
+                if changed == 0 {
+                    return Err(Error::bare(Code::ProfileNotFound));
+                }
+                profile_removal::clear(&tx, *profile)?;
+            }
+            RootProjection::ProfileVisible { profile } => {
+                let changed = tx
+                    .execute(
+                        "UPDATE profiles SET removed_at = NULL WHERE id = ?1",
+                        params![profile.to_storage()],
+                    )
+                    .map_err(sql_failed)?;
+                if changed == 0 {
+                    return Err(Error::bare(Code::ProfileNotFound));
+                }
+            }
+        }
+    }
+    for (key, value) in &publication.state {
+        match value {
+            Some(value) => tx
+                .execute(
+                    "INSERT INTO store_state (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, value],
+                )
+                .map_err(sql_failed)?,
+            None => tx
+                .execute("DELETE FROM store_state WHERE key = ?1", params![key])
+                .map_err(sql_failed)?,
+        };
+    }
+    Ok(())
+}

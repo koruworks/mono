@@ -911,3 +911,158 @@ fn durable_activation_survives_catalog_repair_failure_and_cold_retry() {
             .is_err()
     );
 }
+
+/// **A rejoin rebuilds the copy's membership record from one snapshot**
+/// (Q66): afterwards the governance document holds exactly the incoming
+/// record, with no row, checkpoint or operation of the old one, its sequence
+/// keeps rising, and no other document changes. A wrong activation or a moved
+/// record refuses and changes nothing.
+#[test]
+fn a_rejoin_rebuilds_the_membership_record_from_one_snapshot_and_nothing_else() {
+    use koru_store_core::ports::{UpdateBatch, UpdateOrigin, WorkspaceRepo};
+    let uri = format!("file:rejoin-{}?mode=memory&cache=shared", DocumentId::new());
+    let connection = connect(&uri);
+    let mut store = Store::open(crate::SqliteCatalog::in_memory().unwrap(), Memory(uri.clone()))
+        .unwrap();
+    let profile = store
+        .create_profile("Owner", None, None, Locale::default(), at())
+        .unwrap();
+    let workspace = store
+        .create_workspace(profile.id, "Private", at())
+        .unwrap()
+        .id;
+    let authority = Evidence(Cell::new(true));
+    let basis = ActivationBasis {
+        workspace,
+        authority_id: [1; 32],
+        actor: Actor {
+            profile: profile.id,
+            device: [2; 16],
+            binding: BindingEvidenceId([3; 32]),
+        },
+    };
+    let body = store
+        .prepare_shared_activation(basis, [4; 16], DocumentId::new(), &authority, at())
+        .unwrap();
+    let genesis = SignedGenesis {
+        signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
+        body,
+    };
+    let receipt = store
+        .activate_shared_workspace(&genesis, &authority, at())
+        .unwrap();
+    let governance = receipt.genesis.body.governance;
+    let mut repo = SqliteWorkspace::from_connection(connect(&uri)).unwrap();
+    let rows_of = |id: DocumentId| -> i64 {
+        connection
+            .query_row(
+                "SELECT count(*) FROM loro_updates WHERE document_id = ?1",
+                [id.to_storage()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    // A stored checkpoint of the old record, as an ordinary policy writes.
+    let head: i64 = connection
+        .query_row(
+            "SELECT max(seq) FROM loro_updates WHERE document_id = ?1",
+            [governance.to_storage()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let old = koru_store_core::recovery::open_document(&repo, governance)
+        .unwrap()
+        .into_value();
+    let old_snapshot = old.export_snapshot().unwrap();
+    connection
+        .execute(
+            "INSERT INTO loro_checkpoints (document_id, seq, snapshot, version_vector, frontiers, checksum, created_at) VALUES (?1, ?2, ?3, x'', x'', ?4, 1)",
+            params![
+                governance.to_storage(),
+                head,
+                old_snapshot,
+                koru_store_core::lifecycle::checksum(&old_snapshot)
+            ],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE loro_documents SET latest_checkpoint_seq = ?2 WHERE id = ?1",
+            params![governance.to_storage(), head],
+        )
+        .unwrap();
+    let others: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM loro_updates WHERE document_id != ?1",
+            [governance.to_storage()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let stored = repo.document(governance).unwrap().unwrap().version_vector;
+    let expected = loro::VersionVector::decode(&stored).unwrap();
+    // The incoming record: any one snapshot (the repository checks storage,
+    // not meaning; meaning was verified before the merge).
+    let incoming = loro::LoroDoc::new();
+    incoming.set_peer_id(77).unwrap();
+    incoming.get_map("incoming").insert("record", 1).unwrap();
+    incoming.commit();
+    let snapshot = incoming.export(loro::ExportMode::Snapshot).unwrap();
+    let batch = UpdateBatch {
+        document: governance,
+        updates: vec![snapshot],
+        version_vector: incoming.oplog_vv().encode(),
+        frontiers: incoming.oplog_frontiers().encode(),
+        received_at: at(),
+        origins: vec![UpdateOrigin::Store],
+    };
+    let before = rows_of(governance);
+    // Another activation: refused, nothing changed.
+    let mut wrong = receipt.clone();
+    wrong.genesis_id = FactId([9; 32]);
+    assert_eq!(
+        repo.rebuild_governance(&wrong, &batch, &expected)
+            .unwrap_err()
+            .code(),
+        Code::Forbidden
+    );
+    // The record moved since it was read: refused, nothing changed.
+    assert_eq!(
+        repo.rebuild_governance(&receipt, &batch, &loro::VersionVector::default())
+            .unwrap_err()
+            .code(),
+        Code::IdempotencyConflict
+    );
+    assert_eq!(rows_of(governance), before);
+    repo.rebuild_governance(&receipt, &batch, &expected).unwrap();
+    assert_eq!(rows_of(governance), 1, "one row: the incoming record");
+    let seq: i64 = connection
+        .query_row(
+            "SELECT seq FROM loro_updates WHERE document_id = ?1",
+            [governance.to_storage()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(seq, head + 1, "the sequence keeps rising");
+    let checkpoints: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM loro_checkpoints WHERE document_id = ?1",
+            [governance.to_storage()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(checkpoints, 0, "no checkpoint of the old record survives");
+    let rebuilt = koru_store_core::recovery::open_document(&repo, governance).unwrap();
+    let koru_store_core::ports::Opened::Normal(rebuilt) = rebuilt else {
+        panic!("the rebuilt record opens normally");
+    };
+    assert_eq!(rebuilt.doc().get_deep_value(), incoming.get_deep_value());
+    assert_eq!(rebuilt.doc().oplog_vv(), incoming.oplog_vv());
+    let others_after: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM loro_updates WHERE document_id != ?1",
+            [governance.to_storage()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(others_after, others, "no other document changed");
+}

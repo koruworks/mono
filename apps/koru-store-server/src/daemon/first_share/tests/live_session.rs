@@ -431,6 +431,7 @@ async fn join(a: &LiveNode, b: &LiveNode, role: MemberRole) {
                 code,
                 consent,
                 confirmed_member: member,
+                rejoin: false,
             },
         )
         .await
@@ -1103,6 +1104,7 @@ async fn join_without_resume(
                 code,
                 consent,
                 confirmed_member: member,
+                rejoin: false,
             },
         )
         .await

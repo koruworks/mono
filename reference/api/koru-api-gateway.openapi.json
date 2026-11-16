@@ -23,6 +23,10 @@
               },
               "expected_profile": {
                 "$ref": "#/components/schemas/ProfileId"
+              },
+              "rejoin": {
+                "description": "The person was shown the rejoin message of the preview's `rejoin`\n(Q66). A Start for a workspace whose copy this device holds is\nrefused without it, so a rejoin is never made unseen.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -19807,6 +19811,20 @@
                 ],
                 "description": "This device's already confirmed public identity, local-only until\nAccept. Initialize it through the existing public identity API."
               },
+              "rejoin": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WorkspaceRejoin"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "This device holds the person's copy of the workspace, and this\nJoin will rejoin into it (Q66): only the membership record is\nmerged, everything else then syncs as for any member who was\naway. Show the rejoin message, and acknowledge it on Accept."
+              },
               "state": {
                 "enum": [
                   "ready"
@@ -19846,21 +19864,53 @@
         ]
       },
       "WorkspaceJoinProblem": {
-        "enum": [
-          "invalid_code",
-          "expired",
-          "cancelled",
-          "consumed",
-          "unsupported_policy",
-          "unsupported_build",
-          "name_required",
-          "local_unavailable",
-          "redeemer_unavailable",
-          "membership_changed",
-          "resource_unavailable",
-          "storage_conflict"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "invalid_code",
+              "expired",
+              "cancelled",
+              "consumed",
+              "unsupported_policy",
+              "unsupported_build",
+              "name_required",
+              "local_unavailable",
+              "redeemer_unavailable",
+              "membership_changed",
+              "resource_unavailable",
+              "storage_conflict"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "This device holds a copy of the workspace, and the Start did not\nacknowledge the rejoin message (Q66).",
+            "enum": [
+              "copy_present"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "This device's copy of the workspace is in another Profile.",
+            "enum": [
+              "copy_in_other_profile"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The workspace was shared again from the start since the person left;\ntheir old copy must be exported or removed first.",
+            "enum": [
+              "copy_shared_again"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person's old copy was removed from this device; joining it again\nhere is not possible yet (Q59).",
+            "enum": [
+              "copy_removed"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "WorkspaceJoinProgress": {
         "additionalProperties": false,
@@ -20417,6 +20467,20 @@
         },
         "required": [
           "pinned"
+        ],
+        "type": "object"
+      },
+      "WorkspaceRejoin": {
+        "additionalProperties": false,
+        "description": "A rejoin into the copy this device holds (Q66).",
+        "properties": {
+          "trashed": {
+            "description": "The copy is in the Trash; the rejoin restores it once it is complete.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "trashed"
         ],
         "type": "object"
       },

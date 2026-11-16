@@ -377,6 +377,73 @@ impl SqliteWorkspace {
     }
 }
 
+impl SqliteWorkspace {
+    /// [`WorkspaceRepo::rebuild_governance`](koru_store_core::ports::WorkspaceRepo::rebuild_governance):
+    /// the governance document's whole journal and every checkpoint replaced
+    /// by one verified snapshot, one transaction. Its sequence numbers keep
+    /// rising (the snapshot lands after the old head), so nothing that
+    /// remembers a position can mistake the new record for the old one.
+    pub(super) fn rebuild_governance_atomic(
+        &mut self,
+        receipt: &koru_store_core::collaboration::ActivationReceipt,
+        batch: &UpdateBatch,
+        expected: &loro::VersionVector,
+    ) -> Result<()> {
+        if batch.updates.len() != 1 || batch.origins.len() != 1 {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_failed)?;
+        let held = activation(&tx)?.ok_or_else(|| Error::bare(Code::Forbidden))?;
+        let descriptor =
+            descriptor(&tx, batch.document)?.ok_or_else(|| Error::bare(Code::Forbidden))?;
+        if held != *receipt
+            || batch.document != receipt.genesis.body.governance
+            || descriptor.kind != ResourceKind::Governance
+            || descriptor.genesis != receipt.genesis_id
+        {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        same_position(&tx, batch.document, expected)?;
+        let head = SqliteWorkspace::head(&tx, batch.document)?;
+        let key = batch.document.to_storage();
+        tx.execute("DELETE FROM loro_checkpoints WHERE document_id = ?1", [&key])
+            .map_err(sql_failed)?;
+        tx.execute("DELETE FROM loro_updates WHERE document_id = ?1", [&key])
+            .map_err(sql_failed)?;
+        let origin =
+            serde_json::to_vec(&batch.origins[0]).map_err(|_| Error::bare(Code::Internal))?;
+        tx.execute(
+            "INSERT INTO loro_updates (document_id, seq, update_bytes, received_at, from_client, origin_json) VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
+            params![
+                key,
+                head as i64 + 1,
+                batch.updates[0],
+                batch.received_at.millis(),
+                origin
+            ],
+        )
+        .map_err(sql_failed)?;
+        let changed = tx
+            .execute(
+                "UPDATE loro_documents SET version_vector = ?2, frontiers = ?3, updated_at = ?4, latest_checkpoint_seq = NULL WHERE id = ?1",
+                params![
+                    key,
+                    &batch.version_vector,
+                    &batch.frontiers,
+                    batch.received_at.millis()
+                ],
+            )
+            .map_err(sql_failed)?;
+        if changed != 1 {
+            return Err(Error::bare(Code::DocumentNotFound));
+        }
+        tx.commit().map_err(sql_failed)
+    }
+}
+
 /// Journal and position writer shared by ordinary commits and atomic activation.
 /// The caller owns the transaction; this helper never begins or commits one.
 pub(super) fn append(connection: &Connection, batch: &UpdateBatch) -> Result<u64> {

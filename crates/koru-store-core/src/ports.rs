@@ -803,6 +803,20 @@ pub trait Catalog {
         Err(crate::admission::refused())
     }
 
+    /// **A rejoin's finish** (Q66): Promoted -> Complete for a job running
+    /// beside the copy's own finished Join, with a restore of a copy that was
+    /// in the Trash in the same transaction. The workspace's active slot is
+    /// left naming the copy's Join.
+    fn finish_rejoin(
+        &mut self,
+        _expected: &crate::adoption::Job,
+        _complete: &crate::adoption::Job,
+        _restore: Option<&RootPublication<'_>>,
+        _recheck: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::admission::refused())
+    }
+
     /// Disposable anti-entropy leaves. They are derived from authoritative
     /// document version vectors and may be replaced wholesale after a crash or
     /// schema change.
@@ -1404,6 +1418,23 @@ pub trait WorkspaceRepo {
         _batch: &UpdateBatch,
         _expected: &loro::VersionVector,
     ) -> Result<u64> {
+        Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
+    }
+    /// **A rejoin rebuilds this copy's membership record from the incoming
+    /// one** (Q66). In one transaction under this repository's writer, the
+    /// governance document's journal and checkpoints are replaced by the one
+    /// verified snapshot `batch` carries, so the live record holds nothing
+    /// the incoming record lacks: an old fact nobody accepted would otherwise
+    /// sit among the heads every later fact of this device depends on, and
+    /// the other members would refuse those facts. Refused unless the stored
+    /// activation is exactly `receipt` and the record is still at
+    /// `expected`. Nothing else in the repository changes.
+    fn rebuild_governance(
+        &mut self,
+        _receipt: &crate::collaboration::ActivationReceipt,
+        _batch: &UpdateBatch,
+        _expected: &loro::VersionVector,
+    ) -> Result<()> {
         Err(crate::errors::Error::bare(crate::errors::Code::Forbidden))
     }
     /// Issue/Cancel owns the same governance append/CAS with final custody,

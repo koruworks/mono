@@ -689,6 +689,14 @@ impl WorkspaceRepo for SqliteWorkspace {
     ) -> Result<u64> {
         self.commit_governance_atomic(batch, expected)
     }
+    fn rebuild_governance(
+        &mut self,
+        receipt: &koru_store_core::collaboration::ActivationReceipt,
+        batch: &UpdateBatch,
+        expected: &loro::VersionVector,
+    ) -> Result<()> {
+        self.rebuild_governance_atomic(receipt, batch, expected)
+    }
     fn commit_invitation_fact(
         &mut self,
         batch: &UpdateBatch,

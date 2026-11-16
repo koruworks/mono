@@ -25,7 +25,7 @@ pub use history::{
 mod resource;
 pub use resource::{PreparedResource, ResourceView, prepare_resource};
 mod installation;
-pub use installation::{VerifiedInstallation, verify_installation};
+pub use installation::{StagedGovernance, VerifiedInstallation, verify_installation};
 mod display;
 pub use display::{CapturedAdoptionDisplay, PreparedAdoptionDisplay};
 mod name;
