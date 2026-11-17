@@ -497,7 +497,7 @@ impl MainView {
 
     /// Drain answers for this window independently of the selected tab.
     pub(super) fn poll_manage_workspaces(&mut self) -> bool {
-        let (changed, notice) = {
+        let (changed, notice, ended) = {
             let mut controller = self.workspace_controller.borrow_mut();
             controller.set_lang(crate::format::lang());
             let previous = controller.notice().cloned();
@@ -508,8 +508,19 @@ impl MainView {
             let notice = (controller.notice() != previous.as_ref())
                 .then(|| controller.notice().map(|notice| notice.text().to_owned()))
                 .flatten();
-            (changed, notice)
+            (changed, notice, controller.take_ended_memberships())
         };
+        // Removed while connected: the delivery question (the mark's or the
+        // panel's) is where this window hears it first. The copy reads its
+        // standing again, goes read-only, and `refresh_shared_read_only`
+        // says "No longer shared with you", as for a removal found on
+        // reconnecting.
+        for workspace in ended {
+            tracing::info!(target: "koru::workspaces", %workspace, "the Store says this person is no longer a member; reading the copy's standing again");
+            self.ask_pane(koru_workspace_host::PaneRequest::RecheckSharing(
+                koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+            ));
+        }
         if let Some(notice) = notice {
             tracing::info!(target: "koru::workspaces", reason = %notice, "workspace operation needs attention");
             if self.menu.is_none() && !self.explore.popover_open() {

@@ -360,6 +360,11 @@ pub struct Sharing {
     /// entry, and at most one question in flight, per workspace, however
     /// many of its documents or tabs are shown.
     watched: BTreeMap<WorkspaceId, Watched>,
+    /// Workspaces the Store said, refusing a delivery question, this person
+    /// is no longer a member of, not yet handed to the window: it asks its
+    /// own copy's standing again, so the copy goes read-only and says so
+    /// (`Sharing::take_ended`).
+    ended: Vec<WorkspaceId>,
 }
 
 /// One watched workspace's delivery: the last answer held, the ticket that
@@ -661,6 +666,16 @@ impl Sharing {
         self.watched_delivery(workspace)?.mark_for(document)
     }
 
+    /// The workspaces a delivery refusal said this person is no longer a
+    /// member of since the last call, each once: the window asks its copy's
+    /// standing again for each. A member removed while connected is told
+    /// this way within one delivery question (two seconds in front, ten
+    /// behind) whenever a document of the workspace is shown, even when
+    /// nothing else reaches that window's rooms.
+    pub(crate) fn take_ended(&mut self) -> Vec<WorkspaceId> {
+        std::mem::take(&mut self.ended)
+    }
+
     /// Ask the Store about delivery for the open panel's workspace, unless it
     /// is not shared (or not yet known to be), its member is no longer one,
     /// or a question is already in flight. Never makes the panel busy.
@@ -729,6 +744,19 @@ impl Sharing {
         let delivery = reply.result.ok();
         let mut moved = false;
         let mut taken = false;
+        // The membership ended, as the Store states it to whichever question
+        // asked: the window is told once, so its copy reads its standing
+        // again instead of waiting for a room or a write to be refused.
+        let first_ended = no_standing == Some(true)
+            && !self.ended.contains(&reply.workspace)
+            && (self.watched.get(&reply.workspace).is_some_and(|watched| {
+                watched.ticket == Some(reply.ticket) && !watched.refused
+            }) || self.drafts.get(&reply.workspace).is_some_and(|draft| {
+                draft.delivery_ticket == Some(reply.ticket) && !draft.membership_ended
+            }));
+        if first_ended {
+            self.ended.push(reply.workspace);
+        }
         if let Some(draft) = self.drafts.get_mut(&reply.workspace)
             && draft.delivery_ticket == Some(reply.ticket)
         {

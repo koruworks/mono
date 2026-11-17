@@ -482,6 +482,59 @@ fn a_role_the_delivery_answer_contradicts_has_the_status_read_again() {
     assert!(model.ask_delivery().is_some());
 }
 
+/// Smoke run 3, step i: a member removed while connected, the Share panel
+/// closed and a shared page shown, was told nothing; only opening the panel
+/// said so. The mark's question is refused with "no longer a member", and
+/// that is handed to the window once, so its copy reads its standing again
+/// and says "No longer shared with you". "Not a member" (never one) and a
+/// plain refusal hand over nothing; the panel's own refusal is handed over
+/// too, once.
+#[test]
+fn a_member_removed_while_connected_is_handed_to_the_window_once() {
+    use koru_store_core::shared_local::Standing;
+    let (me, owner) = (ProfileId::new(), ProfileId::new());
+    let (mut model, workspace) =
+        shared_model(me, MemberRole::Editor, &[(owner, MemberRole::Owner)]);
+    model.close();
+    model.watch(&[workspace]);
+    assert!(model.take_ended().is_empty());
+    let asked = model.ask_watched(workspace).expect("the mark asks");
+    model.receive_delivery(DeliveryReply {
+        ticket: asked.ticket,
+        workspace,
+        result: Err(refused(Standing::NO_LONGER_A_MEMBER)),
+    });
+    assert_eq!(model.take_ended(), vec![workspace], "the window is told");
+    assert!(model.take_ended().is_empty(), "once");
+
+    for error in [
+        refused(Standing::NOT_A_MEMBER),
+        koru_store_core::Error::bare(Code::Forbidden),
+    ] {
+        let (mut model, workspace) =
+            shared_model(me, MemberRole::Editor, &[(owner, MemberRole::Owner)]);
+        model.close();
+        model.watch(&[workspace]);
+        let asked = model.ask_watched(workspace).unwrap();
+        model.receive_delivery(DeliveryReply {
+            ticket: asked.ticket,
+            workspace,
+            result: Err(error),
+        });
+        assert!(model.take_ended().is_empty());
+    }
+
+    let (mut model, workspace) =
+        shared_model(me, MemberRole::Editor, &[(owner, MemberRole::Owner)]);
+    let asked = model.ask_delivery().expect("the panel asks");
+    model.receive_delivery(DeliveryReply {
+        ticket: asked.ticket,
+        workspace,
+        result: Err(refused(Standing::NO_LONGER_A_MEMBER)),
+    });
+    assert_eq!(model.take_ended(), vec![workspace]);
+}
+
 /// The always-visible mark's question stops too once the Store refuses this
 /// person standing, until a read says they are a member again.
 #[test]
