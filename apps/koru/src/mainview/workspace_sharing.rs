@@ -238,18 +238,24 @@ fn status_key(draft: &ShareDraft, scope_refused: bool, membership_ended: bool) -
     }
     match draft.status.as_ref().map(|status| status.eligibility) {
         Some(E::Ready) => Words::SharingIdentity,
+        // Resume is the sharer's own unfinished share; a member who joined
+        // never has one, whatever the activation's steps say on this device.
         Some(E::Shared) => {
-            if draft.status.as_ref().is_some_and(|status| status.complete) {
-                Words::SharingShared
-            } else {
+            if draft.finishing_own_share() {
                 Words::SharingResume
+            } else {
+                Words::SharingShared
             }
         }
         Some(E::NeedsName) => Words::SharingNameNeeded,
         Some(E::PendingAuthority) => Words::SharingAuthorityPending,
         Some(E::CreationSealMissing | E::NotLocalOrigin) => Words::SharingSealMissing,
         Some(E::UnsupportedContent) => Words::SharingUnsupported,
-        Some(E::NotMember) if membership_ended => Words::SharingNoLongerShared,
+        // The window's standing for an open copy, or the Store's own typed
+        // refusal to this panel: either states the membership ended.
+        Some(E::NotMember) if membership_ended || draft.membership_ended() => {
+            Words::SharingNoLongerShared
+        }
         Some(E::NotMember) => Words::SharingNotMember,
         Some(E::AdmissionRecoveryRequired) => Words::SharingRecovery,
         None => Words::SharingChecking,
@@ -359,9 +365,19 @@ impl SharePanel {
             Words::SharingResume
         } else if may_publish(draft) {
             Words::SharingShare
+        } else if draft.shared_settled() {
+            // A member who may not invite sees the shared workspace's own
+            // action, dimmed, never the sharer's activation controls.
+            Words::InvitePeople
         } else {
             Words::CreationRetry
         }
+    }
+
+    /// The primary action is dimmed: busy, or a settled shared workspace
+    /// whose member may not invite.
+    fn primary_disabled(draft: &ShareDraft) -> bool {
+        draft.busy || (draft.shared_settled() && !invitations::may_invite(draft))
     }
 
     fn tree(&self, draft: &ShareDraft, body_height: f32) -> El {
@@ -569,22 +585,26 @@ impl SharePanel {
                     .scrollbar()
                     .child(tree),
             )
-            .child(
-                row("Sharing actions")
-                    .gap(Space::S2)
-                    .child(action(CLOSE, "close", Words::WorkspacesCancel, false))
-                    .child(action(
+            .child({
+                let actions = row("Sharing actions").gap(Space::S2).child(action(
+                    CLOSE,
+                    "close",
+                    Words::WorkspacesCancel,
+                    false,
+                ));
+                // A former member is offered Export copy and Remove copy
+                // above, and nothing to retry or share here.
+                if offers_former_copy(draft, self.membership_ended) {
+                    actions
+                } else {
+                    actions.child(action(
                         ACCEPT,
                         "accept",
                         Self::primary(draft),
-                        draft.busy
-                            || draft
-                                .status
-                                .as_ref()
-                                .is_some_and(|status| status.shared && status.complete)
-                                && !invitations::may_invite(draft),
-                    )),
-            )
+                        Self::primary_disabled(draft),
+                    ))
+                }
+            })
     }
 
     fn draw(
@@ -973,13 +993,7 @@ impl MainView {
                             .with_label(words(label))
                             .with_bounds(bounds)
                             .with_actions([accesskit::Action::Click, accesskit::Action::Focus])
-                            .disabled(
-                                part == "accept"
-                                    && (draft.busy
-                                        || draft.status.as_ref().is_some_and(|status| {
-                                            status.shared && status.complete
-                                        }) && !invitations::may_invite(&draft)),
-                            ),
+                            .disabled(part == "accept" && SharePanel::primary_disabled(&draft)),
                     );
                 }
             }
@@ -1291,18 +1305,7 @@ impl MainView {
                 .borrow()
                 .sharing
                 .active()
-                .is_some_and(|draft| {
-                    draft
-                        .status
-                        .as_ref()
-                        .is_some_and(|status| status.shared && status.complete)
-                })
-            && !self
-                .workspace_controller
-                .borrow()
-                .sharing
-                .active()
-                .is_some_and(invitations::may_invite)
+                .is_some_and(|draft| draft.shared_settled() && !invitations::may_invite(draft))
         {
             return false;
         }
@@ -1524,13 +1527,14 @@ impl MainView {
     /// is collected with the others; the panel is never made busy for it.
     /// Answers whether a question was asked.
     pub(super) fn maintain_delivery(&mut self, now: Instant) -> bool {
+        // A member's delivery, or the one standing question for a member no
+        // longer; never again once the Store said they have no standing.
         let wanted = self
             .workspace_controller
             .borrow()
             .sharing
             .active()
-            .and_then(|draft| draft.status.as_ref())
-            .is_some_and(|status| status.shared && status.local_role.is_some());
+            .is_some_and(|draft| draft.wants_delivery());
         let Some(panel) = self.workspace_share.as_mut() else {
             return false;
         };

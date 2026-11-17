@@ -285,6 +285,41 @@ fn a_cloud_or_peer_frame_into_a_shared_workspace_answers_read_only_whatever_the_
     }
 }
 
+/// The read the Store's authority answer (and so the window's switcher and
+/// open) is built on. Activation stamps the manifest with the shared format,
+/// which a private reader calls too new; a repository whose own receipt
+/// vouches for that stamp is verified, and the same stamp with no receipt is
+/// still refused.
+#[test]
+fn the_authority_read_verifies_a_shared_manifest_only_under_its_receipt() {
+    use koru_store_core::service::WorkspaceManifestInspection;
+    for f in [Fixture::new(), Fixture::format_three()] {
+        let inspect = || {
+            crate::SqliteWorkspace::prepare_manifest_inspection(connect(
+                &f.backend.uri(f.workspace),
+            ))
+            .and_then(|repo| repo.inspect_prepared_manifest(f.workspace))
+        };
+        match inspect().unwrap() {
+            WorkspaceManifestInspection::Verified(verified) => {
+                assert_eq!(verified.name, "Shared");
+                assert!(verified.documents.contains(&f.page));
+            }
+            WorkspaceManifestInspection::Pending { .. } => panic!("pending"),
+            WorkspaceManifestInspection::Recovered(_) => panic!("recovered"),
+            WorkspaceManifestInspection::Unavailable(error) => panic!("{error:?}"),
+        }
+        // Planted: no Store path removes a receipt.
+        connect(&f.backend.uri(f.workspace))
+            .execute_batch(
+                "DROP TRIGGER shared_activation_no_delete; DELETE FROM shared_activation;",
+            )
+            .unwrap();
+        let refused = inspect().err().expect("a stamp no receipt vouches for");
+        assert_eq!(refused.code(), Code::CorruptState);
+    }
+}
+
 #[test]
 fn opening_a_shared_workspace_repairs_a_missing_document_location() {
     let mut f = Fixture::new();

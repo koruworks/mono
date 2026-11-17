@@ -202,6 +202,72 @@ fn durable_incomplete_status_waits_for_explicit_resume_and_stale_answers_are_ign
     assert_eq!(model.active().unwrap().ticket, publishing);
 }
 
+/// A member who joined holds none of the activation's admission steps, so
+/// the Store never calls their copy complete; that is not an unfinished
+/// share of theirs. Only the sharer, whose attempt the Store names, is
+/// finishing one.
+#[test]
+fn only_the_sharer_is_finishing_a_share_and_a_joined_member_is_settled() {
+    let mut model = Sharing::default();
+    let workspace = WorkspaceId::new();
+    let profile = ProfileId::new();
+    let read = |model: &mut Sharing, status: Observation| {
+        let Some(Command::Read { ticket, .. }) = model.open(workspace, profile) else {
+            panic!()
+        };
+        model.receive(Reply {
+            ticket,
+            workspace,
+            result: Ok(status),
+        });
+        model.active().unwrap().clone()
+    };
+    let shared = |role, complete, pending: Option<ShareWorkspace>| {
+        let mut status = observation(profile);
+        status.status.shared = true;
+        status.status.eligibility = SharingEligibility::Shared;
+        status.status.local_role = Some(role);
+        status.status.may_manage = role == koru_api_client::MemberRole::Owner;
+        status.status.complete = complete;
+        status.status.pending_attempt = pending;
+        status
+    };
+    // A joined Editor: incomplete on this device, no attempt of theirs.
+    let joined = read(
+        &mut model,
+        shared(koru_api_client::MemberRole::Editor, false, None),
+    );
+    assert!(!joined.finishing_own_share());
+    assert!(joined.shared_settled());
+    assert!(model.accept("").is_none(), "a member has nothing to resume");
+    // The sharer whose activation is not finished: the Store names the attempt.
+    let mut model = Sharing::default();
+    let sharer = read(
+        &mut model,
+        shared(
+            koru_api_client::MemberRole::Owner,
+            false,
+            Some(ShareWorkspace::fresh(profile)),
+        ),
+    );
+    assert!(sharer.finishing_own_share());
+    assert!(!sharer.shared_settled());
+    // The sharer once complete is settled like everyone else.
+    let mut model = Sharing::default();
+    let done = read(
+        &mut model,
+        shared(koru_api_client::MemberRole::Owner, true, None),
+    );
+    assert!(!done.finishing_own_share());
+    assert!(done.shared_settled());
+    // A former member is not settled: the panel says why instead.
+    let mut model = Sharing::default();
+    let mut former = shared(koru_api_client::MemberRole::Editor, false, None);
+    former.status.eligibility = SharingEligibility::NotMember;
+    former.status.local_role = None;
+    assert!(!read(&mut model, former).shared_settled());
+}
+
 #[test]
 fn absent_store_capability_cannot_activate_and_missing_name_is_never_profile_label() {
     let mut model = Sharing::default();

@@ -406,12 +406,21 @@ impl StoreSource {
                 .store
                 .lock()
                 .map_err(|_| "the store lock is poisoned".to_string())
-                .and_then(|mut store| {
-                    store
-                        .fork_document(workspace, document)
-                        .map_err(|e| e.to_string())
+                .and_then(|mut store| match store.fork_document(workspace, document) {
+                    Ok(fork) => Ok(Some(fork)),
+                    // Version history is closed for a shared workspace
+                    // (`Refused::History`): its private readers answer
+                    // read-only by design. Not a failure, so not a warning.
+                    Err(_) if store.has_shared_authority(workspace).unwrap_or(false) => Ok(None),
+                    Err(e) => Err(e.to_string()),
                 }) {
-                Ok(fork) => fork,
+                Ok(Some(fork)) => fork,
+                Ok(None) => {
+                    if let Ok(mut schedule) = self.history.lock() {
+                        schedule.remove(&(workspace, document));
+                    }
+                    continue;
+                }
                 Err(error) => {
                     tracing::warn!(%workspace, %document, "automatic history fork failed: {error}");
                     continue;
@@ -797,6 +806,34 @@ fn report(stats: &koru_projection::ProjectorStats) -> serde_json::Value {
         "write_millis": stats.write_millis,
         "last_error": stats.last_error,
     })
+}
+
+#[cfg(test)]
+impl StoreSource {
+    /// Make `document`'s automatic history due now, run one pass, and answer
+    /// whether the document is still scheduled afterwards.
+    pub(crate) fn run_due_history_for_tests(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> bool {
+        let mut revision = loro::VersionVector::default();
+        revision.insert(1, 1);
+        self.history.lock().unwrap().insert(
+            (workspace, document),
+            AutoHistory {
+                first_change: 0,
+                last_change: 0,
+                revision,
+                captured_revision: None,
+            },
+        );
+        self.automatic_history(&[], IDLE_HISTORY_MS * 2);
+        self.history
+            .lock()
+            .unwrap()
+            .contains_key(&(workspace, document))
+    }
 }
 
 #[cfg(test)]

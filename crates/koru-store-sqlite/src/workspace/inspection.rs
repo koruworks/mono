@@ -229,12 +229,18 @@ impl SqliteWorkspace {
         if manifest.version().is_empty() {
             return Ok(WorkspaceManifestInspection::Pending { manifest: state.id });
         }
-        if manifest.workspace_id() != Some(workspace)
-            || !matches!(
-                manifest.schema_version(),
-                Some(1..=koru_store_core::version::CRDT_SCHEMA_VERSION)
-            )
-        {
+        // Activation stamps the manifest with the shared format, which reads
+        // as too new to a private reader. It is a known format here exactly
+        // when this repository's own activation receipt names that stamp; a
+        // stamp on a manifest no receipt vouches for stays refused.
+        let format_known = match manifest.schema_version() {
+            Some(1..=koru_store_core::version::CRDT_SCHEMA_VERSION) => true,
+            Some(koru_store_core::collaboration::SHARED_MANIFEST_FORMAT) => repo
+                .shared_activation()?
+                .is_some_and(|receipt| manifest.matches_shared(&receipt)),
+            _ => false,
+        };
+        if manifest.workspace_id() != Some(workspace) || !format_known {
             return Err(Error::new(
                 Code::CorruptState,
                 "manifest identity or format is invalid",

@@ -2177,6 +2177,7 @@ pub enum Key {
     ProfileWaitUncertain,
     ProfileWaitListing,
     WorkspaceArchivedUnavailable,
+    WorkspaceOpenUncertain,
     ProfileWaitRemoving,
     ProfileWaitUnavailable,
     ProfileWaitRetrying,
@@ -3674,7 +3675,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2609] = [
+    pub const ALL: [Key; 2610] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5221,6 +5222,7 @@ impl Key {
         Key::ProfileWaitUncertain,
         Key::ProfileWaitListing,
         Key::WorkspaceArchivedUnavailable,
+        Key::WorkspaceOpenUncertain,
         Key::ProfileWaitRemoving,
         Key::ProfileWaitUnavailable,
         Key::ProfileWaitRetrying,
@@ -16566,6 +16568,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::ProfileWaitUncertain, en: "Koru couldn’t safely read these workspaces. Open Manage workspaces to review recovery.", es: "Koru no pudo leer estos espacios de trabajo de forma segura. Abre Administrar espacios de trabajo para revisar la recuperación.", pt_br: "O Koru não conseguiu ler estes espaços de trabalho com segurança. Abra Gerenciar espaços de trabalho para revisar a recuperação.", de: "Koru konnte diese Arbeitsbereiche nicht sicher lesen. Öffne Arbeitsbereiche verwalten, um die Wiederherstellung zu prüfen.", fr: "Koru n’a pas pu lire ces espaces de travail en toute sécurité. Ouvrez Gérer les espaces de travail pour examiner la récupération.", ar: "تعذّر على Koru قراءة مساحات العمل هذه بأمان. افتح إدارة مساحات العمل لمراجعة الاسترداد.", zh_hans: "Koru 无法安全读取这些工作区。请打开“管理工作区”查看恢复选项。", ja: "これらのワークスペースを安全に読み取れませんでした。「ワークスペースを管理」で復旧を確認してください。" },
     Row { key: Key::ProfileWaitListing, en: "Workspace content is saved, but its listing needs repair.", es: "El contenido del espacio de trabajo está guardado, pero su listado necesita reparación.", pt_br: "O conteúdo do espaço de trabalho está salvo, mas sua listagem precisa de reparo.", de: "Der Inhalt des Arbeitsbereichs ist gespeichert, aber sein Verzeichniseintrag muss repariert werden.", fr: "Le contenu de l’espace de travail est enregistré, mais sa liste doit être réparée.", ar: "تم حفظ محتوى مساحة العمل، لكن قائمتها تحتاج إلى إصلاح.", zh_hans: "工作区内容已保存，但其列表需要修复。", ja: "コンテンツは保存されていますが、ワークスペースの一覧を修復する必要があります。" },
     Row { key: Key::WorkspaceArchivedUnavailable, en: "Unarchive this workspace to open it.", es: "Desarchiva este espacio de trabajo para abrirlo.", pt_br: "Desarquive este espaço de trabalho para abri-lo.", de: "Hebe die Archivierung dieses Arbeitsbereichs auf, um ihn zu öffnen.", fr: "Désarchivez cet espace de travail pour l’ouvrir.", ar: "ألغِ أرشفة مساحة العمل هذه لفتحها.", zh_hans: "请取消归档此工作区以打开它。", ja: "このワークスペースを開くにはアーカイブを解除してください。" },
+    Row { key: Key::WorkspaceOpenUncertain, en: "Koru couldn’t safely read this workspace, so it can’t be opened. Open Manage workspaces to review it.", es: "Koru no pudo leer este espacio de trabajo de forma segura, así que no se puede abrir. Abre Administrar espacios de trabajo para revisarlo.", pt_br: "O Koru não conseguiu ler este espaço de trabalho com segurança, então ele não pode ser aberto. Abra Gerenciar espaços de trabalho para revisá-lo.", de: "Koru konnte diesen Arbeitsbereich nicht sicher lesen, daher kann er nicht geöffnet werden. Öffne Arbeitsbereiche verwalten, um ihn zu prüfen.", fr: "Koru n’a pas pu lire cet espace de travail en toute sécurité ; il ne peut donc pas être ouvert. Ouvrez Gérer les espaces de travail pour l’examiner.", ar: "تعذّر على Koru قراءة مساحة العمل هذه بأمان، لذا لا يمكن فتحها. افتح إدارة مساحات العمل لمراجعتها.", zh_hans: "Koru 无法安全读取此工作区，因此无法打开它。请打开“管理工作区”进行查看。", ja: "このワークスペースを安全に読み取れなかったため、開けません。「ワークスペースを管理」で確認してください。" },
     Row { key: Key::ProfileWaitRemoving, en: "Removing this profile in another window…", es: "Eliminando este perfil en otra ventana…", pt_br: "Removendo este perfil em outra janela…", de: "Dieses Profil wird in einem anderen Fenster entfernt…", fr: "Suppression de ce profil dans une autre fenêtre…", ar: "تجري إزالة هذا الملف الشخصي في نافذة أخرى…", zh_hans: "正在另一个窗口中移除此配置…", ja: "別のウィンドウでこのプロフィールを削除しています…" },
     Row { key: Key::ProfileWaitUnavailable, en: "Koru couldn’t prepare this workspace. You can try again.", es: "Koru no pudo preparar este espacio de trabajo. Puedes volver a intentarlo.", pt_br: "O Koru não conseguiu preparar este espaço de trabalho. Você pode tentar novamente.", de: "Koru konnte diesen Arbeitsbereich nicht vorbereiten. Du kannst es erneut versuchen.", fr: "Koru n’a pas pu préparer cet espace de travail. Vous pouvez réessayer.", ar: "تعذّر على Koru تجهيز مساحة العمل هذه. يمكنك المحاولة مجددًا.", zh_hans: "Koru 无法准备此工作区。您可以重试。", ja: "ワークスペースを準備できませんでした。再試行できます。" },
     Row { key: Key::ProfileWaitRetrying, en: "Koru is retrying.", es: "Koru lo está reintentando.", pt_br: "O Koru está tentando novamente.", de: "Koru versucht es erneut.", fr: "Koru réessaie.", ar: "يحاول Koru مجددًا.", zh_hans: "Koru 正在重试。", ja: "Koru が再試行しています。" },

@@ -1063,6 +1063,41 @@ async fn join_from_a_sender_holding_history_no_store_writes_is_refused_before_pu
     join_two_native_stores_with_history_mode(true, true).await;
 }
 
+/// The Store's authority read for `workspace`, as the window asks it for the
+/// switcher and before opening: verified, live, and its listing in agreement.
+pub(super) fn assert_openable(
+    state: &AppState,
+    owner: ProfileId,
+    workspace: WorkspaceId,
+    which: &str,
+) {
+    use koru_store_core::service::WorkspaceAuthorityState;
+    let rows = state
+        .store
+        .lock()
+        .unwrap()
+        .workspace_authority(owner)
+        .unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row.workspace.id == workspace)
+        .unwrap_or_else(|| panic!("{which}: not listed for its Profile"));
+    assert!(
+        matches!(
+            row.authority,
+            WorkspaceAuthorityState::Read {
+                applied: true,
+                deleted_at: None,
+                archived: false,
+                ..
+            }
+        ),
+        "{which}: {:?}",
+        row.authority
+    );
+    assert!(!row.listing_differs, "{which}: its listing differs");
+}
+
 async fn join_two_native_stores_with_history(include_history: bool) {
     join_two_native_stores_with_history_mode(include_history, false).await;
 }
@@ -1377,6 +1412,13 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
     assert!(
         matches!(status.state, WorkspaceJoinState::Complete { workspace } if workspace == af.workspace)
     );
+    // The window lists, switches to and opens a workspace only when this read
+    // verifies it and its listing agrees (smoke run 2). Both copies are a
+    // shared manifest, stamped with the shared format, which a private
+    // reader calls too new; and the joined copy's routes must be exactly what
+    // the manifest lists, without the governance record.
+    assert_openable(&af.state, af.profile, af.workspace, "the sharer's copy");
+    assert_openable(&bf.state, bf.profile, af.workspace, "the joined copy");
     let authority = bf.state.collaboration_authority().unwrap();
     if let Some((document, first, second, version, live)) = &history {
         use koru_store_core::ports::WorkspaceRepo;

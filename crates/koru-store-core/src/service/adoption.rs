@@ -311,17 +311,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.check_adoption_job_actor(complete)?;
         complete.follows(expected)?;
         installation.allocation().check_job(complete)?;
-        let mut routes: Vec<_> = installation
-            .index()
-            .index()
-            .entries
-            .iter()
-            .filter_map(|entry| match entry.identity {
-                crate::bootstrap::Identity::Current { document } => Some(document),
-                _ => None,
-            })
-            .collect();
-        routes.sort_unstable();
+        let routes = crate::adoption::routed_documents(installation.index());
         if publication.locations() != routes.as_slice()
             || installation.receipt().genesis_id != complete.intent.consent.genesis
             || !matches!(complete.phase, crate::adoption::Phase::Complete { cut, .. } if cut == installation.index().digest())

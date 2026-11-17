@@ -604,6 +604,33 @@ pub fn active_key(workspace: WorkspaceId) -> String {
     )
 }
 
+/// The documents a published Join routes to its workspace, sorted: every
+/// current resource except the governance record. The catalog routes what
+/// the manifest lists (and the manifest itself), exactly what the Store's
+/// authority read projects and its listing repair writes; the sharer's own
+/// activation never routes the governance record either. Routing it here
+/// made every joined copy's listing "differ", so the window refused to open
+/// the workspace (smoke run 2).
+pub fn routed_documents(index: &crate::bootstrap::VerifiedIndex) -> Vec<crate::DocumentId> {
+    let mut routes: Vec<_> = index
+        .index()
+        .entries
+        .iter()
+        .filter_map(|entry| match entry.identity {
+            crate::bootstrap::Identity::Current { document }
+                if entry.descriptor.as_ref().is_none_or(|descriptor| {
+                    descriptor.kind != crate::collaboration::ResourceKind::Governance
+                }) =>
+            {
+                Some(document)
+            }
+            _ => None,
+        })
+        .collect();
+    routes.sort_unstable();
+    routes
+}
+
 /// Final local listing and all resource routes. Constructed only after the
 /// owned stage is promoted; the catalog commits it with the Complete job.
 /// No creation custody, admission coordinator or derived lineage is planted.
@@ -643,16 +670,7 @@ impl Publication {
         {
             return Err(invalid());
         }
-        let mut locations: Vec<_> = index
-            .index()
-            .entries
-            .iter()
-            .filter_map(|entry| match entry.identity {
-                crate::bootstrap::Identity::Current { document } => Some(document),
-                _ => None,
-            })
-            .collect();
-        locations.sort_unstable();
+        let locations = routed_documents(index);
         if locations.is_empty() || locations.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(invalid());
         }

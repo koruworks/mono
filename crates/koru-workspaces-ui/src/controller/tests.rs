@@ -1171,6 +1171,41 @@ fn stale_navigation_actions_recheck_authority_and_connection() {
     }
 }
 
+/// A workspace the Store cannot read is never opened silently: the person is
+/// told why in the singular, and the Store's cause is handed to the host's
+/// log once per change of cause, never on every catalog answer.
+#[test]
+fn an_unreadable_workspace_says_why_and_its_cause_reaches_the_log_once() {
+    let mut controller = controller();
+    let uncertain = |cause: &str| {
+        let mut changed = row("Notes", 'a');
+        changed.authority = crate::Authority::Uncertain {
+            cause: cause.into(),
+            recovery: None,
+        };
+        changed
+    };
+    controller.adopt_rows(&[uncertain("corrupt_state")]);
+    assert_eq!(
+        controller.take_uncertain_news(),
+        vec![(id('a'), "corrupt_state".to_owned())]
+    );
+    controller.adopt_rows(&[uncertain("corrupt_state")]);
+    assert!(controller.take_uncertain_news().is_empty());
+    controller.adopt_rows(&[uncertain("storage_failed")]);
+    assert_eq!(
+        controller.take_uncertain_news(),
+        vec![(id('a'), "storage_failed".to_owned())]
+    );
+    let unreadable = controller.row(id('a')).unwrap().clone();
+    assert_eq!(
+        controller.reason_for(&Action::Open(id('a')), &unreadable),
+        Some(t(Lang::En, Key::WorkspaceOpenUncertain).to_owned())
+    );
+    controller.adopt_rows(&[row("Notes", 'a')]);
+    assert!(controller.take_uncertain_news().is_empty());
+}
+
 /// **Everything that needs a window is a request; everything else is not.**
 #[test]
 fn only_the_things_that_need_a_window_become_requests() {

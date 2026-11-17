@@ -427,16 +427,27 @@ impl MainView {
         {
             return false;
         }
-        if self
-            .workspace_controller
-            .borrow()
-            .catalog_rows()
-            .is_some_and(|rows| {
-                !rows
-                    .iter()
-                    .any(|row| row.id == catalog_workspace(id) && row.navigation_ready())
+        // A listed workspace that is not ready says why, rather than the
+        // click doing nothing; the Store's own cause went to the log when
+        // the catalog answered.
+        let refusal = {
+            let controller = self.workspace_controller.borrow();
+            controller.catalog_rows().and_then(|rows| {
+                let row = rows.iter().find(|row| row.id == catalog_workspace(id));
+                match row {
+                    Some(row) if row.navigation_ready() => None,
+                    Some(row) => {
+                        Some(controller.reason_for(&Action::Open(catalog_workspace(id)), row))
+                    }
+                    None => Some(None),
+                }
             })
-        {
+        };
+        if let Some(reason) = refusal {
+            if let Some(reason) = reason {
+                tracing::info!(target: "koru::workspaces", workspace = %id, %reason, "a workspace that is not ready was not opened");
+                self.show_notice(reason);
+            }
             return false;
         }
         let owner = self.workspace_facts(id).and_then(|facts| facts.owner);
@@ -491,6 +502,9 @@ impl MainView {
             controller.set_lang(crate::format::lang());
             let previous = controller.notice().cloned();
             let changed = controller.poll();
+            for (workspace, cause) in controller.take_uncertain_news() {
+                tracing::warn!(target: "koru::workspaces", %workspace, %cause, "the Store could not read this workspace's authority; it is not offered for opening");
+            }
             let notice = (controller.notice() != previous.as_ref())
                 .then(|| controller.notice().map(|notice| notice.text().to_owned()))
                 .flatten();
