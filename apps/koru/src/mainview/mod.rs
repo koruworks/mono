@@ -1016,6 +1016,10 @@ pub struct MainView {
     /// scrolled into view again (`keep_active_tab_in_view`).
     strip_seen: Option<(panes::PanePath, f32)>,
     shared_workspaces: std::collections::BTreeSet<WorkspaceId>,
+    /// The shared workspaces this person is the Owner of, as the Store last
+    /// stated their role: the only ones whose name, icon and color they may
+    /// change (`shared_action_closed`).
+    owned_shared_workspaces: std::collections::BTreeSet<WorkspaceId>,
     shared_documents: std::collections::BTreeSet<koru_core::DocumentId>,
     known_documents: std::collections::BTreeSet<koru_core::DocumentId>,
     /// One workspace controller for this window, also borrowed by Manage.
@@ -2042,6 +2046,7 @@ impl MainView {
             shared_read_only_kind: None,
             strip_seen: None,
             shared_workspaces: std::collections::BTreeSet::new(),
+            owned_shared_workspaces: std::collections::BTreeSet::new(),
             shared_documents: std::collections::BTreeSet::new(),
             known_documents: std::collections::BTreeSet::new(),
             profile_wait: profile_wait::WaitPane::default(),
@@ -6582,6 +6587,11 @@ impl MainView {
     /// Begin renaming a workspace in place — over its Manage row, where the
     /// field goes (`workspace_rename_row`).
     fn start_workspace_rename(&mut self, id: WorkspaceId) -> bool {
+        // F2 on a Manage row, a controller request: the menu's rule holds
+        // for every way in.
+        if self.appearance_not_ours(id) {
+            return false;
+        }
         let Some(facts) = self.workspace_facts(id) else {
             return false;
         };
@@ -7112,6 +7122,9 @@ impl MainView {
 
     /// Open the emoji-and-colour modal for a workspace.
     fn start_workspace_icon(&mut self, id: WorkspaceId) -> bool {
+        if self.appearance_not_ours(id) {
+            return false;
+        }
         let Some(w) = self.workspace_facts(id) else {
             return false;
         };

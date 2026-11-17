@@ -235,6 +235,47 @@ fn closed_actions_follow_the_menu_document_and_workspace_not_the_active_tab() {
     );
 }
 
+/// The name, icon and color of a shared workspace are its Owner's to change:
+/// open to the Owner, and to nobody else, who is not offered them and cannot
+/// start either from another way in. Everything else closed in a shared
+/// workspace stays closed for the Owner too.
+#[test]
+fn only_the_owner_renames_and_restyles_a_shared_workspace() {
+    let (mut view, _) = container();
+    let workspace = WorkspaceId::new();
+    view.shared_workspaces.insert(workspace);
+    let appearance = [MenuAction::Rename, MenuAction::ChangeIconAndColor];
+    for action in appearance {
+        assert!(
+            view.shared_action_closed(&MenuSubject::Workspace(workspace), action),
+            "{action:?} is open to a member who is not the Owner"
+        );
+    }
+    assert!(view.appearance_not_ours(workspace));
+    assert!(!view.start_workspace_rename(workspace));
+    assert!(!view.start_workspace_icon(workspace));
+
+    view.note_owner(workspace, true);
+    assert!(!view.appearance_not_ours(workspace));
+    for action in appearance {
+        assert!(
+            !view.shared_action_closed(&MenuSubject::Workspace(workspace), action),
+            "{action:?} is closed to the Owner"
+        );
+    }
+    for action in [MenuAction::Export, MenuAction::Delete] {
+        assert!(
+            view.shared_action_closed(&MenuSubject::Workspace(workspace), action),
+            "{action:?} is open on a shared workspace"
+        );
+    }
+    // Demoted, or the standing says another role: closed again.
+    view.note_owner(workspace, false);
+    assert!(view.appearance_not_ours(workspace));
+    // A private workspace was never anyone's but its own.
+    assert!(!view.appearance_not_ours(WorkspaceId::new()));
+}
+
 /// Q55: in a shared workspace the workspace bin's Empty Trash and Delete
 /// permanently are dimmed (with the shared-workspace reason), not offered
 /// and then refused; a private workspace's bin, and an open document's own

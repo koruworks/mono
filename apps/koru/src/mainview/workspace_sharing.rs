@@ -842,8 +842,32 @@ fn person(name: &str, detail: Option<Words>, id: el::Key, avatar: el::Key) -> El
 }
 
 impl MainView {
+    /// Remember whether this person is the Owner of shared `workspace`, as
+    /// its standing last said.
+    fn note_owner(&mut self, workspace: WorkspaceId, owner: bool) {
+        if owner {
+            self.owned_shared_workspaces.insert(workspace);
+        } else {
+            self.owned_shared_workspaces.remove(&workspace);
+        }
+    }
+
+    /// A shared workspace whose name, icon and color this person may not
+    /// change: anyone's but its Owner's. Those rows are left out of its menu
+    /// rather than dimmed, as a private workspace never dims them for want
+    /// of permission; the Store refuses them from anyone else regardless.
+    pub(super) fn appearance_not_ours(&self, workspace: WorkspaceId) -> bool {
+        self.shared_workspaces.contains(&workspace)
+            && !self.owned_shared_workspaces.contains(&workspace)
+    }
+
     pub(super) fn shared_action_closed(&self, subject: &MenuSubject, action: MenuAction) -> bool {
         if let MenuSubject::Workspace(workspace) = subject {
+            // The name, icon and color are the Owner's to change: their
+            // signed governance fact, which reaches every member.
+            if matches!(action, MenuAction::Rename | MenuAction::ChangeIconAndColor) {
+                return self.appearance_not_ours(*workspace);
+            }
             // Delete is closed too. A current member cannot delete a shared
             // workspace (the Store refuses; they leave instead), and a former
             // member removes their copy from the Share panel, whose
@@ -852,9 +876,7 @@ impl MainView {
             return self.shared_workspaces.contains(workspace)
                 && matches!(
                     action,
-                    MenuAction::Rename
-                        | MenuAction::ChangeIconAndColor
-                        | MenuAction::Export
+                    MenuAction::Export
                         | MenuAction::Delete
                         | MenuAction::MoveToProfile
                         | MenuAction::MoveWorkspaceTo(_)
@@ -1943,16 +1965,24 @@ impl MainView {
                 });
         }
         self.shared_workspace_current = workspace.shared().is_some();
-        if self.shared_workspace_current
+        let owner = |shared: &koru_workspace::shared::Shared| {
+            shared.role == koru_api_client::MemberRole::Owner
+        };
+        if let Some(shared) = workspace.shared()
             && let Some(id) = workspace.active_workspace()
         {
             self.shared_workspaces.insert(id);
+            self.note_owner(id, owner(shared));
         }
-        if let Some((_, _, entries, _)) = &self.pane_context {
-            for entry in entries {
-                if workspace.shared_in(entry.id).is_some() {
-                    self.shared_workspaces.insert(entry.id);
-                }
+        let listed: Vec<WorkspaceId> = self
+            .pane_context
+            .as_ref()
+            .map(|(_, _, entries, _)| entries.iter().map(|entry| entry.id).collect())
+            .unwrap_or_default();
+        for id in listed {
+            if let Some(shared) = workspace.shared_in(id) {
+                self.shared_workspaces.insert(id);
+                self.note_owner(id, owner(shared));
             }
         }
         self.shared_document_current = {
