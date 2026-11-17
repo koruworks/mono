@@ -62,6 +62,29 @@ pub use lifecycle::{
     init_logging, start,
 };
 
+/// **What a supervised gateway installs on its Store from the Agent bridge,
+/// for a host's start-up order tests (`koru-agent`).** Off in every product
+/// build.
+#[cfg(feature = "test-support")]
+pub mod test_support {
+    use std::sync::Arc;
+
+    /// The creation issuer and the membership-record signer [`crate::start`]
+    /// composes over a registered bridge Link, the same adapters, so a test
+    /// drives the Store with exactly what a supervised gateway hands it.
+    pub fn bridge_store_services(
+        link: koru_network_bridge::wire::Link,
+    ) -> (
+        koru_store_api::creation::Composition,
+        Arc<dyn koru_store_api::signer::RecordSigner>,
+    ) {
+        (
+            crate::composition::creation_composition(true, Some(link.clone())),
+            Arc::new(crate::composition::BridgeSigner(link)),
+        )
+    }
+}
+
 /// A `.env` in the working directory, for a developer's session.
 ///
 /// **Ordering (1): call this before you build a runtime.** Setting a process

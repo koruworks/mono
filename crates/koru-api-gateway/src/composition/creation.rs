@@ -10,7 +10,7 @@ use koru_store_core::{
 };
 use std::sync::Arc;
 
-pub(super) fn composition(supervised: bool, link: Option<Link>) -> Composition {
+pub(crate) fn composition(supervised: bool, link: Option<Link>) -> Composition {
     if supervised {
         Composition::required(
             link.map(|link| Arc::new(BridgeIssuer(link)) as Arc<dyn CreationIssuer>),
