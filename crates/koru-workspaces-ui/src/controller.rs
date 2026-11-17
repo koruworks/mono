@@ -125,6 +125,10 @@ pub struct WorkspacesController {
     next_command: u64,
     pending: std::collections::BTreeMap<CommandId, Pending>,
     pin_repairs: std::collections::BTreeMap<WorkspaceId, pins::PinRepair>,
+    /// Workspaces the Store's last catalog answered as unreadable whose cause
+    /// is new since the answer before, for the host's log. Never for the
+    /// person: the row already says it cannot be read.
+    uncertain_news: Vec<(WorkspaceId, String)>,
 }
 
 impl WorkspacesController {
@@ -305,6 +309,7 @@ impl WorkspacesController {
             next_command: 0,
             pending: std::collections::BTreeMap::new(),
             pin_repairs: std::collections::BTreeMap::new(),
+            uncertain_news: Vec::new(),
         };
         // **Both, at construction.** The catalog is what it presents and the
         // authorization is what it may offer, and a controller that asked for
@@ -461,6 +466,18 @@ impl WorkspacesController {
         let moved =
             !self.catalog_received || self.rows != rows || self.availability != Availability::Live;
         self.catalog_received = true;
+        for row in rows {
+            if let crate::Authority::Uncertain { cause, .. } = &row.authority {
+                let known = self.rows.iter().any(|old| {
+                    old.id == row.id
+                        && matches!(&old.authority,
+                            crate::Authority::Uncertain { cause: before, .. } if before == cause)
+                });
+                if !known {
+                    self.uncertain_news.push((row.id, cause.clone()));
+                }
+            }
+        }
         self.rows = rows.to_vec();
         self.adopt_pin_repairs();
         self.availability = Availability::Live;
@@ -473,6 +490,13 @@ impl WorkspacesController {
             self.selected = None;
         }
         moved | self.run_pending_host_action()
+    }
+
+    /// The workspaces the Store newly answered as unreadable, each with the
+    /// Store's machine-readable cause, once per change of cause. The host
+    /// writes them to its log; the person sees the row's own reason.
+    pub fn take_uncertain_news(&mut self) -> Vec<(WorkspaceId, String)> {
+        std::mem::take(&mut self.uncertain_news)
     }
 
     /// **Take a profile list the host read.** Same reason as `adopt_rows`.
@@ -1546,6 +1570,12 @@ impl WorkspacesController {
                 .or_else(|| {
                     row.archived
                         .then(|| t(lang, Key::WorkspaceArchivedUnavailable).to_owned())
+                })
+                // One workspace, told in the singular; the Store's cause
+                // went to the host's log (`take_uncertain_news`).
+                .or_else(|| {
+                    matches!(row.authority, crate::Authority::Uncertain { .. })
+                        .then(|| t(lang, Key::WorkspaceOpenUncertain).to_owned())
                 })
                 .or_else(|| row.authority_reason(lang)),
             Action::Rename(_) | Action::Appearance(_) | Action::MoveUp(_) | Action::MoveDown(_) => {
