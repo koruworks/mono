@@ -727,7 +727,7 @@ pub(in crate::daemon) async fn respond(
                 removal,
                 shared
                     .notices
-                    .reserve(&(workspace, peer.profile))
+                    .reserve(&(workspace, peer.profile), generation)
                     .ok_or_else(refused)?,
             )),
             None => None,

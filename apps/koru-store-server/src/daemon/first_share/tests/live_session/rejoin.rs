@@ -542,6 +542,105 @@ async fn live_rejoin_stopped_after_the_merge_is_finished_on_retry() {
     a.stop().await;
 }
 
+/// `b` is removed by `a` and told on reconnect (the remover's notice).
+async fn removed_and_told(a: &LiveNode, b: &LiveNode, what: &str) {
+    let workspace = a.fixture.workspace;
+    remove(a, b.profile()).await;
+    a.settle(2).await;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(15),
+        || role_in(b, workspace, b.profile()).is_none(),
+        what,
+    )
+    .await;
+    b.host.live().cancel_all();
+}
+
+/// B rejoins with a one-off code, through the real Join; answers the code.
+async fn rejoined_with(a: &LiveNode, b: &LiveNode) -> admission::code::InvitationCodeText {
+    let workspace = a.fixture.workspace;
+    let (code, ready) = preview(a, b, MemberRole::Editor).await;
+    let operation = accept(b, code.clone(), ready, true).await.unwrap();
+    assert!(matches!(
+        settled(b, operation).await,
+        koru_store_wire::WorkspaceJoinState::Complete { .. }
+    ));
+    assert_eq!(role_in(b, workspace, b.profile()), Some(Role::Editor));
+    code
+}
+
+/// **Review (2026-11-16), a finding: a member removed again after a rejoin
+/// is never told on reconnect.** The remover remembers, per workspace and
+/// Profile and for as long as its Store runs, that it told this Profile of a
+/// removal; the new membership's removal is never answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live rejoin gate"]
+async fn live_rejoin_review_a_member_removed_again_after_a_rejoin_is_told() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, _document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    removed_and_told(&a, &b, "B was not told of its first removal").await;
+    rejoined_with(&a, &b).await;
+    removed_and_told(&a, &b, "REVIEW: B was not told of its second removal").await;
+    b.stop().await;
+    a.stop().await;
+}
+
+/// **Review (2026-11-16): a replayed invitation cannot make a copy writable
+/// again or change it.** B rejoins with a one-off code and is removed again
+/// (told or not: the copy is compared before and after); the same code,
+/// presented again, changes nothing in the copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live rejoin gate"]
+async fn live_rejoin_review_a_replayed_code_leaves_the_copy_untouched() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, _document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    removed_and_told(&a, &b, "B was not told of its first removal").await;
+    let code = rejoined_with(&a, &b).await;
+    remove(&a, b.profile()).await;
+    a.settle(2).await;
+    let role_before = role_in(&b, workspace, b.profile());
+    let copy = copy_state(&b, root_b.path(), workspace);
+
+    let bf = &b.fixture;
+    let replayed = bf
+        .state
+        .join_service()
+        .unwrap()
+        .preview(
+            bf.profile,
+            koru_store_wire::PreviewWorkspaceJoin {
+                expected_profile: bf.profile,
+                code: code.clone(),
+            },
+        )
+        .await;
+    eprintln!("the replayed code's preview: {replayed:?}");
+    if let Ok(ready @ koru_store_wire::WorkspaceJoinPreview::Ready { .. }) = replayed {
+        if let Ok(operation) = accept(&b, code, ready, true).await {
+            let state = settled(&b, operation).await;
+            eprintln!("the replayed code's Join: {state:?}");
+            assert!(
+                !matches!(state, koru_store_wire::WorkspaceJoinState::Complete { .. }),
+                "a replayed one-off code rejoined"
+            );
+        }
+    }
+    assert_eq!(
+        copy_state(&b, root_b.path(), workspace),
+        copy,
+        "a replayed code changed the copy"
+    );
+    assert_eq!(role_in(&b, workspace, b.profile()), role_before);
+    b.stop().await;
+    a.stop().await;
+}
+
 /// Whether `node`'s copy of `document` holds everything up to `version`.
 fn holds_document(
     node: &LiveNode,

@@ -209,11 +209,25 @@ pub(in crate::daemon) fn removal(
     )
 }
 
-/// Per removed member: when its Begin was last answered with its removal,
-/// and whether it accepted one. In memory: a restart answers each once more.
+/// One removed membership: the workspace, the Profile and the generation
+/// that was removed. A person admitted again and removed again (a rejoin,
+/// Q66) is another membership, told of its own removal.
+type Membership = (WorkspaceId, ProfileId, [u8; 32]);
+
+fn membership(key: &Key, generation: Generation) -> Membership {
+    let generation = match generation {
+        Generation::Initial => [0; 32],
+        Generation::Granted(grant) => grant.0,
+    };
+    (key.0, key.1, generation)
+}
+
+/// Per removed membership: when its Begin was last answered with its
+/// removal, and whether it accepted one. In memory: a restart answers each
+/// once more.
 #[derive(Default)]
 pub(in crate::daemon) struct Notices {
-    answered: Mutex<HashMap<Key, (Instant, bool)>>,
+    answered: Mutex<HashMap<Membership, (Instant, bool)>>,
     /// An answer runs ([`Answering`]).
     busy: std::sync::atomic::AtomicBool,
     /// Test only: a shorter [`NOTICE_EVERY`], counts, and a remover that
@@ -259,7 +273,12 @@ impl Notices {
     /// The answer's place, held until it is dropped: none while another
     /// answer runs, whoever it is for, so answers take at most one of the
     /// four incoming handshake places at a time.
-    pub(in crate::daemon) fn reserve(&self, key: &Key) -> Option<Answering<'_>> {
+    pub(in crate::daemon) fn reserve(
+        &self,
+        key: &Key,
+        generation: Generation,
+    ) -> Option<Answering<'_>> {
+        let key = &membership(key, generation);
         let every = self.every();
         let Ok(mut answered) = self.answered.lock() else {
             return None;
@@ -279,9 +298,9 @@ impl Notices {
         Some(Answering(self))
     }
 
-    fn told(&self, key: &Key) {
+    fn told(&self, key: &Key, generation: Generation) {
         if let Ok(mut answered) = self.answered.lock() {
-            answered.insert(*key, (Instant::now(), true));
+            answered.insert(membership(key, generation), (Instant::now(), true));
         }
     }
 }
@@ -464,7 +483,7 @@ pub(in crate::daemon) async fn answer(
     match answered {
         Ok(Ok(accepted)) => {
             if accepted {
-                shared.notices.told(&key);
+                shared.notices.told(&key, generation);
                 #[cfg(test)]
                 shared.notices.accepted.fetch_add(1, Ordering::SeqCst);
             }
