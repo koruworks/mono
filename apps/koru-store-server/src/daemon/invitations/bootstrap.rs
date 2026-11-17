@@ -234,7 +234,6 @@ pub(super) async fn handle(
                             bytes,
                         )
                     }
-                    _ => return Err(Error::bare(Code::SharedWorkspaceUnsupported)),
                 });
                 Ok(())
             })?;

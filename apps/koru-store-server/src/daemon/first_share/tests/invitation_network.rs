@@ -1600,7 +1600,6 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
         };
         let allocation = koru_store_core::adoption::AllocationReceipt::for_job(&job).unwrap();
         let receipt = af.receipt();
-        let objects = crate::daemon::shared_blobs::SqliteObjects::new(backend.objects());
         let seal = || {
             koru_store_core::bootstrap::verify_installation(
                 &allocation,
@@ -1610,7 +1609,6 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
                 &receipt,
                 authority.as_ref(),
                 &crate::daemon::shared_blobs::KoruReferences,
-                &objects,
             )
         };
         seal().unwrap();
@@ -1712,7 +1710,6 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
                 &receipt,
                 authority.as_ref(),
                 &crate::daemon::shared_blobs::KoruReferences,
-                &objects,
             )
         };
         // The repository's set check runs first in the seal and refuses it for

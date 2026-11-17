@@ -768,7 +768,6 @@ pub trait OwnedStage<W>: Send {
         _receipt: &crate::collaboration::ActivationReceipt,
         _authority: &dyn crate::collaboration::Authority,
         _extractor: &dyn crate::shared_blobs::ReferenceExtractor,
-        _objects: &dyn crate::shared_blobs::ObjectReader,
         _recheck: &mut dyn FnMut() -> Result<()>,
     ) -> Result<crate::bootstrap::VerifiedInstallation> {
         Err(Error::bare(Code::SharedWorkspaceUnsupported))
@@ -794,7 +793,6 @@ pub trait OwnedPromotion: Send {
         _job: &Job,
         _authority: &dyn crate::collaboration::Authority,
         _extractor: &dyn crate::shared_blobs::ReferenceExtractor,
-        _objects: &dyn crate::shared_blobs::ObjectReader,
     ) -> Result<crate::bootstrap::VerifiedInstallation> {
         Err(Error::bare(Code::SharedWorkspaceUnsupported))
     }

@@ -8,6 +8,14 @@ use koru_store_core::bootstrap::{Entry, ResourceHeader};
 use koru_store_core::collaboration::{Action, Generation, SignedFact};
 
 pub const CHUNK_BYTES: usize = MAX_FRAME - 2 - 32 - 8 - 8;
+/// The bootstrap frames' own version byte, in the place every frame on
+/// `koru/collab/1` keeps one. **2 since the Join stopped carrying blob
+/// entries** (Q68, phase 2): an index from a build at 1 may list pictures and
+/// files as blob entries, and a build at 1 requires them. Either side refuses
+/// the other's first frame, so a copy on an older build fails to join at
+/// once, before any proof, capture or stage, instead of after receiving
+/// everything. Invitation messages and Live sessions keep [`VERSION`].
+pub const BOOTSTRAP_VERSION: u8 = 2;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum Direction {
     ToProvider,
@@ -84,7 +92,7 @@ impl Frame {
         Ok(frame)
     }
     pub fn encode(&self) -> Result<Vec<u8>> {
-        let mut out = vec![VERSION];
+        let mut out = vec![BOOTSTRAP_VERSION];
         match self {
             Self::Begin {
                 workspace,
@@ -214,7 +222,7 @@ impl Frame {
         Ok(out)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() < 2 || bytes.len() > MAX_FRAME || bytes[0] != VERSION {
+        if bytes.len() < 2 || bytes.len() > MAX_FRAME || bytes[0] != BOOTSTRAP_VERSION {
             return Err(invalid());
         }
         let mut r = Reader(&bytes[2..]);

@@ -10,7 +10,8 @@
 //! digest32), followed by tag8 chunks containing only exact WorkspaceResult.
 //! No governance/member list/reference map is sent before explicit Accept.
 //! Bootstrap uses10 Begin,11 Challenge,12 Proof,13 IndexPage,14 ResourceHeader,
-//! 15 ResourceChunk,16 Complete;17 is closed own-name Submit1/Committed2.
+//! 15 ResourceChunk,16 Complete;17 is closed own-name Submit1/Committed2, under
+//! its own version byte (`bootstrap::BOOTSTRAP_VERSION`, 2).
 use koru_store_core::admission::code::InvitationSecret;
 use koru_store_core::admission::{Digest, Outcome, Request};
 use koru_store_core::collaboration::{Disclosure, FactId, Role};

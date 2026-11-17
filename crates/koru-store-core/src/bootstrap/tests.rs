@@ -166,6 +166,34 @@ fn failed_media_write_poisoned_resource_and_hash_mismatch_cannot_complete() {
     large.check(&index).unwrap(); // The blob limit is not a whole-document cap.
 }
 
+/// **The Join cannot carry bytes** (Q68, phase 2): an index entry naming a
+/// blob, as an older build listed every sealed picture and file, does not
+/// parse, so an index holding one is refused whole before anything is staged.
+#[test]
+fn an_index_naming_a_blob_is_refused_whole() {
+    let index = index();
+    let canonical = index.canonical().unwrap();
+    Index::decode(&canonical).unwrap();
+    let prefix = b"koru:workspace-bootstrap-index:v1\0";
+    let mut value: serde_json::Value =
+        serde_json::from_slice(canonical.strip_prefix(&prefix[..]).unwrap()).unwrap();
+    let mut blob = value["entries"][0].clone();
+    blob["identity"] = serde_json::json!({
+        "kind": "blob",
+        "hash": format!("b3:{}", blake3::hash(b"picture").to_hex()),
+    });
+    blob["descriptor"] = serde_json::Value::Null;
+    blob["application_kind"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<Entry>(blob.clone()).is_err());
+    value["entries"].as_array_mut().unwrap().push(blob);
+    let mut forged = prefix.to_vec();
+    forged.extend(serde_json::to_vec(&value).unwrap());
+    assert_eq!(
+        Index::decode(&forged).err().map(|error| error.code()),
+        Some(Code::InvalidRequest)
+    );
+}
+
 /// A Join audits only the kinds in the shared table. Any other kind is
 /// installed with no references and never reaches the application auditor,
 /// which would refuse it and so stop every Join of the workspace.

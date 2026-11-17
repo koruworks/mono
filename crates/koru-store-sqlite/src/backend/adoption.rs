@@ -564,7 +564,6 @@ mod native {
             receipt: &koru_store_core::collaboration::ActivationReceipt,
             authority: &dyn koru_store_core::collaboration::Authority,
             extractor: &dyn koru_store_core::shared_blobs::ReferenceExtractor,
-            objects: &dyn koru_store_core::shared_blobs::ObjectReader,
             recheck: &mut dyn FnMut() -> Result<()>,
         ) -> Result<koru_store_core::bootstrap::VerifiedInstallation> {
             self.receipt.check_job(job)?;
@@ -592,7 +591,6 @@ mod native {
                 receipt,
                 authority,
                 extractor,
-                objects,
             )
         }
         fn close(mut self: Box<Self>) -> Result<Box<dyn OwnedPromotion>> {
@@ -624,7 +622,6 @@ mod native {
             job: &Job,
             authority: &dyn koru_store_core::collaboration::Authority,
             extractor: &dyn koru_store_core::shared_blobs::ReferenceExtractor,
-            objects: &dyn koru_store_core::shared_blobs::ObjectReader,
         ) -> Result<koru_store_core::bootstrap::VerifiedInstallation> {
             self.receipt.check_job(job)?;
             let directory = if self.source.try_exists().map_err(storage)? {
@@ -655,7 +652,6 @@ mod native {
                 &receipt,
                 authority,
                 extractor,
-                objects,
             )?;
             drop(repo);
             Ok(verified)
