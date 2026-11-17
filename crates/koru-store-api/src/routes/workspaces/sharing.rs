@@ -2,7 +2,7 @@
 
 //! First-share orchestration belongs to the host's bounded worker port.
 use super::*;
-use koru_store_core::collaboration::Appearance;
+use koru_store_core::collaboration::AppearanceChange;
 use koru_store_wire::{ChangeMember, MemberChanged, ShareWorkspace, WorkspaceSharing};
 use std::{future::Future, pin::Pin};
 
@@ -23,17 +23,18 @@ pub trait SharingService: Send + Sync {
         let _ = (workspace, change);
         Box::pin(async { Err(Error::bare(Code::Forbidden)) })
     }
-    /// The Owner's new name, icon and color for a shared workspace: planned
-    /// against governance as it stands, signed by this device as one
+    /// The Owner's change of a shared workspace's name, or of its icon and
+    /// color: planned against governance as it stands (the part not changed
+    /// stays what governance projects), signed by this device as one
     /// `SetAppearance` fact and applied, or nothing when it is already in
     /// effect. Anyone else is refused with the shared appearance refusal,
     /// and so is everything by a service that cannot sign.
     fn set_appearance(
         &self,
         workspace: WorkspaceId,
-        appearance: Appearance,
+        change: AppearanceChange,
     ) -> AppearanceFuture<'_> {
-        let _ = (workspace, appearance);
+        let _ = (workspace, change);
         Box::pin(async { Err(koru_store_core::shared_local::Refused::Appearance.error()) })
     }
 }
@@ -45,39 +46,78 @@ pub trait SharingService: Send + Sync {
 /// projection. `None` for a private workspace, which the caller handles as
 /// before.
 ///
-/// `change` turns the current row into the appearance asked for, or into
+/// **The sharing scope, once shared.** Each change is a fact in the
+/// membership record, which is bounded; `manage_workspaces`, which every
+/// ordinary token holds, must not be able to spend it. A window that shares
+/// holds `manage_sharing`; any other caller is refused before anything else.
+///
+/// `change` reads the current row and answers the change asked for, or
 /// `None` when the body also moves a lifecycle flag (pinned, archived): those
 /// are not governance's, and stay closed exactly as before.
 pub(super) async fn shared_appearance(
     state: &Arc<AppState>,
+    caller: &Caller,
     id: WorkspaceId,
-    change: impl FnOnce(&Workspace) -> koru_store_core::Result<Option<Appearance>>,
+    change: impl FnOnce(&Workspace) -> Option<AppearanceChange>,
 ) -> ApiResult<Option<Workspace>> {
     use koru_store_core::shared_local::Refused;
-    let appearance = {
+    let change = {
         let store = lock(state)?;
         if !store.has_shared_authority(id)? {
             return Ok(None);
         }
-        change(&store.workspace(id)?)?.ok_or_else(|| Refused::Appearance.error())?
+        caller.require(Scope::ManageSharing)?;
+        change(&store.workspace(id)?).ok_or_else(|| Refused::Appearance.error())?
     };
-    // An uploaded picture is a blob, and blobs do not cross to the other
-    // members yet: only an emoji or a color token is a shared icon.
-    if appearance
-        .icon
-        .as_deref()
-        .is_some_and(|icon| icon.starts_with("blob:"))
-    {
-        return Err(Refused::Blobs.error().into());
+    match &change {
+        AppearanceChange::Name(name) => shared_name_is_plain(name)?,
+        // An uploaded picture is a blob, and blobs do not cross to the other
+        // members yet: only an emoji or a color token is a shared icon.
+        AppearanceChange::Look { icon, .. } => {
+            if icon
+                .as_deref()
+                .is_some_and(|icon| icon.starts_with("blob:"))
+            {
+                return Err(Refused::Blobs.error().into());
+            }
+        }
     }
     // Asked even when nothing changes: only the Owner is told it is already
     // in effect, and anyone else is refused whatever they send.
     let service = state
         .sharing_service()
         .ok_or_else(|| Refused::Appearance.error())?;
-    service.set_appearance(id, appearance).await?;
+    service.set_appearance(id, change).await?;
     state.notify_catalog_change();
     Ok(Some(lock(state)?.workspace(id)?))
+}
+
+/// A shared workspace's name is shown to every member, so this device does
+/// not send one that can hide or reorder what is shown: control characters,
+/// bidirectional marks, overrides and isolates, and zero-width characters
+/// (the emoji joiner among them). A rule for what this Store signs only:
+/// what a receiver accepts is `Appearance::validate`, unchanged, so two
+/// Stores never judge a fact that already exists differently.
+fn shared_name_is_plain(name: &str) -> koru_store_core::Result<()> {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    };
+    if name.chars().any(hidden) {
+        return Err(Error::new(
+            Code::InvalidRequest,
+            "a shared workspace name cannot hold control, direction or zero-width characters",
+        ));
+    }
+    Ok(())
 }
 
 pub async fn status(

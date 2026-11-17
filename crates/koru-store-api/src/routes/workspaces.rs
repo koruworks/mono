@@ -556,17 +556,12 @@ pub async fn rename_workspace(
 ) -> ApiResult<Json<Workspace>> {
     caller.require(Scope::ManageWorkspaces)?;
     let id = WorkspaceId::parse(&id).ok_or_else(invalid_id)?;
-    // A shared workspace's name is its Owner's signed governance fact; the
-    // icon and color travel with it unchanged.
-    let shared = sharing::shared_appearance(&state, id, |row| {
-        // The same trimming and bounds a private rename applies.
-        let mut renamed = row.clone();
-        renamed.rename(body.name.clone())?;
-        Ok(Some(koru_store_core::collaboration::Appearance {
-            name: renamed.name,
-            icon: row.icon.clone(),
-            color: row.color.clone(),
-        }))
+    // A shared workspace's name is its Owner's signed governance fact; its
+    // icon and color stay what governance projects.
+    let shared = sharing::shared_appearance(&state, &caller, id, |_| {
+        Some(koru_store_core::collaboration::AppearanceChange::Name(
+            body.name.clone(),
+        ))
     })
     .await?;
     if let Some(workspace) = shared {
@@ -598,17 +593,16 @@ pub async fn set_appearance(
     caller.require(Scope::ManageWorkspaces)?;
     let id = WorkspaceId::parse(&id).ok_or_else(invalid_id)?;
     // A shared workspace's icon and color are its Owner's signed governance
-    // fact, with the name unchanged. Pinned and archived are not governance's
-    // and stay closed there: a body that moves either is refused as before.
-    let shared = sharing::shared_appearance(&state, id, |row| {
-        if body.pinned != row.pinned || body.archived != row.archived {
-            return Ok(None);
-        }
-        Ok(Some(koru_store_core::collaboration::Appearance {
-            name: row.name.clone(),
-            icon: body.icon.clone(),
-            color: body.color.clone(),
-        }))
+    // fact; its name stays what governance projects. Pinned and archived are
+    // not governance's and stay closed there: a body that moves either is
+    // refused as before.
+    let shared = sharing::shared_appearance(&state, &caller, id, |row| {
+        (body.pinned == row.pinned && body.archived == row.archived).then(|| {
+            koru_store_core::collaboration::AppearanceChange::Look {
+                icon: body.icon.clone(),
+                color: body.color.clone(),
+            }
+        })
     })
     .await?;
     if let Some(workspace) = shared {

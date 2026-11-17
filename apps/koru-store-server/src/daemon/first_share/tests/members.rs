@@ -1335,14 +1335,27 @@ async fn anyone_but_the_owner_is_refused_a_shared_workspaces_name_icon_and_color
 
 /// Q9's bounds hold for the Owner too, before anything is signed: an empty
 /// name and one past 200 characters, an icon or color past 4 KiB. An
-/// uploaded picture is not a shared icon: blobs do not cross yet.
+/// uploaded picture is not a shared icon: blobs do not cross yet. Nor is a
+/// name that hides or reorders what every member is shown: a control
+/// character, a direction override or isolate, a zero-width character.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_appearance_outside_its_bounds_is_refused_and_signs_nothing() {
     let c = crew(Role::Owner).await;
     let (facts, signed) = (c.facts(), c.signed_facts());
     let before = c.appearance();
     let long = "n".repeat(201);
-    for name in ["", "   ", long.as_str()] {
+    for name in [
+        "",
+        "   ",
+        long.as_str(),
+        "Bell\u{7}",
+        "Line\nbreak",
+        "gnp.\u{202E}exe",
+        "Left\u{2066}isolated\u{2069}",
+        "Zero\u{200B}width",
+        "Mark\u{200F}",
+        "Bom\u{FEFF}",
+    ] {
         let answer = c.rename(name).await;
         assert_eq!(
             answer.1["code"],
@@ -1374,5 +1387,111 @@ async fn a_shared_appearance_outside_its_bounds_is_refused_and_signs_nothing() {
         axum::http::StatusCode::OK
     );
     assert_eq!(c.facts(), facts + 2);
+    c.f.stop().await;
+}
+
+/// Every ordinary local token holds `manage_workspaces`. Once a workspace is
+/// shared, its rename and its icon and color spend the bounded membership
+/// record, so they take the sharing scope: without it the Owner's own
+/// device refuses before planning or signing anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_token_cannot_spend_the_membership_record_on_a_rename() {
+    use koru_store_core::model::Scope;
+    let c = crew(Role::Owner).await;
+    let (facts, signed) = (c.facts(), c.signed_facts());
+    let ordinary: Vec<Scope> = Scope::ALL
+        .iter()
+        .copied()
+        .filter(|scope| *scope != Scope::ManageSharing)
+        .collect();
+    let uri = format!("/v1/workspaces/{}", c.f.workspace.to_storage());
+    for (uri, body) in [
+        (
+            uri.clone(),
+            serde_json::json!({ "name": "Renamed by a script" }),
+        ),
+        (
+            format!("{uri}/appearance"),
+            serde_json::json!({ "icon": "\u{1F334}", "color": null, "pinned": false, "archived": false }),
+        ),
+    ] {
+        let answer = call_as(&c.f.state, &ordinary, "PATCH", uri, body).await;
+        assert_eq!(answer.0, axum::http::StatusCode::FORBIDDEN, "{}", answer.1);
+        assert_eq!(answer.1["code"], Code::Forbidden.as_str(), "{}", answer.1);
+    }
+    assert_eq!((c.facts(), c.signed_facts()), (facts, signed));
+    assert_eq!(c.row().name, "Shared");
+    c.f.stop().await;
+}
+
+/// Renames never take the room the record keeps for joins, invitations and
+/// role changes: past `APPEARANCE_LIMIT` membership facts this device stops
+/// signing them, with the full-record refusal, and signs nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renames_stop_at_their_share_of_the_membership_record() {
+    let c = crew(Role::Owner).await;
+    // Fill to one short of the limit with the Owner's renames, made "on
+    // another device" and applied as they would arrive.
+    let owner = c.receipt.genesis.body.basis.actor.clone();
+    let mut last = {
+        let projection =
+            c.f.state
+                .store
+                .lock()
+                .unwrap()
+                .read_shared_governance(c.f.workspace, &Replica)
+                .unwrap()
+                .1;
+        *projection.order.last().unwrap()
+    };
+    for i in c.facts()..APPEARANCE_LIMIT - 1 {
+        let fact = signed(FactBody {
+            workspace: c.f.workspace,
+            governance: c.receipt.genesis.body.governance,
+            genesis: c.receipt.genesis_id,
+            actor: owner.clone(),
+            issuer_generation: Generation::Initial,
+            dependencies: [last].into(),
+            action: Action::SetAppearance(Appearance {
+                name: format!("Name {i}"),
+                icon: None,
+                color: None,
+            }),
+        });
+        last = fact.id().unwrap();
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .apply_governance_fact(&fact, &Replica, at())
+            .unwrap();
+    }
+    assert_eq!(c.facts(), APPEARANCE_LIMIT - 1);
+    let signed = c.signed_facts();
+    // The last one that fits.
+    assert_eq!(
+        c.rename("The last rename").await.0,
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(
+        (c.facts(), c.signed_facts()),
+        (APPEARANCE_LIMIT, signed + 1)
+    );
+    for answer in [
+        c.rename("One too many").await,
+        c.restyle(Some("\u{1F334}"), None, false).await,
+    ] {
+        assert_eq!(
+            answer.1["code"],
+            Code::PayloadTooLarge.as_str(),
+            "{}",
+            answer.1
+        );
+    }
+    assert_eq!(
+        (c.facts(), c.signed_facts()),
+        (APPEARANCE_LIMIT, signed + 1)
+    );
+    assert_eq!(c.appearance().name, "The last rename");
     c.f.stop().await;
 }

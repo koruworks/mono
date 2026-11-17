@@ -1139,6 +1139,17 @@ async fn call(
     uri: String,
     body: serde_json::Value,
 ) -> (axum::http::StatusCode, serde_json::Value) {
+    call_as(state, koru_store_core::model::Scope::ALL, method, uri, body).await
+}
+
+/// [`call`] as a caller holding only `scopes`.
+async fn call_as(
+    state: &Arc<AppState>,
+    scopes: &[koru_store_core::model::Scope],
+    method: &str,
+    uri: String,
+    body: serde_json::Value,
+) -> (axum::http::StatusCode, serde_json::Value) {
     use tower::ServiceExt;
     let mut request = axum::http::Request::builder()
         .method(method)
@@ -1149,7 +1160,7 @@ async fn call(
     request
         .extensions_mut()
         .insert(koru_store_api::auth::Caller {
-            scopes: koru_store_core::model::Scope::ALL.to_vec(),
+            scopes: scopes.to_vec(),
             label: "test".into(),
         });
     let response = tokio::time::timeout(
@@ -1424,6 +1435,7 @@ impl Fixture {
             client: self.client.clone(),
             local: self.local.clone(),
             admission: self.admission.clone(),
+            appearance_turns: AppearanceTurns::default(),
         }
     }
     async fn bind(&self, profiles: &[ProfileId]) {
