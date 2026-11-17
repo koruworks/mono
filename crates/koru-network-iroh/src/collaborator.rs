@@ -1178,7 +1178,11 @@ pub(crate) async fn open(
     let (connection, send, recv, live) = match opened {
         Ok(opened) => opened,
         Err(code) => {
-            tracing::debug!(code, "collaborator dial refused");
+            if dial_failure_worth_saying(code) {
+                tracing::info!(target: "koru::collaboration", code, "a collaborator dial failed");
+            } else {
+                tracing::debug!(code, "collaborator dial refused");
+            }
             let _ = answer.send(Err(EdgeError::Closed));
             return;
         }
@@ -1191,6 +1195,28 @@ pub(crate) async fn open(
     let mut live = live;
     run_session(&connection, send, recv, pump, limits, &mut live, false).await;
     drop(live);
+}
+
+/// Whether a failed dial with `code` may be logged at INFO now: once a minute
+/// per code, so a member that cannot be reached for an hour is named by its
+/// reason without a line every few seconds. Codes only; never an address.
+fn dial_failure_worth_saying(code: &'static str) -> bool {
+    static LAST: Mutex<Vec<(&'static str, Instant)>> = Mutex::new(Vec::new());
+    let Ok(mut last) = LAST.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    match last.iter_mut().find(|(said, _)| *said == code) {
+        Some((_, at)) if now.duration_since(*at) < Duration::from_secs(60) => false,
+        Some((_, at)) => {
+            *at = now;
+            true
+        }
+        None => {
+            last.push((code, now));
+            true
+        }
+    }
 }
 
 type Opened = (

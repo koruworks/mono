@@ -382,12 +382,21 @@ impl Session {
             return Some(true);
         }
         if !current() {
+            if super::session::once_a_minute("presence_not_current") {
+                tracing::info!(target: "koru::collaboration", "a member's presence frame was refused: the member is not current on this session");
+            }
             return Some(false);
         }
         match self.remote.receive(bytes, std::time::Instant::now(), holds) {
             Ok(()) => Some(true),
             Err(refused) => {
-                tracing::debug!(?refused, "a peer's presence frame was refused");
+                // Once a minute at INFO: a member's carets that never show
+                // here are read from this line (the kind only, no names).
+                if super::session::once_a_minute("presence_refused") {
+                    tracing::info!(target: "koru::collaboration", ?refused, "a member's presence frame was refused");
+                } else {
+                    tracing::debug!(?refused, "a peer's presence frame was refused");
+                }
                 Some(false)
             }
         }
