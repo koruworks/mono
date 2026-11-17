@@ -129,14 +129,39 @@ impl Pending {
         Self::state(source, privacy, Presence::online(), shared)
     }
     fn current(&self) -> bool {
-        !self.closed.load(Ordering::Acquire)
-            && self.current.load(Ordering::Acquire) == self.privacy
-            && self.lease.as_ref().is_none_or(|(scope, lease)| {
-                lease.is_current_for(
-                    StoreWorkspaceId::from_uuid(scope.workspace),
-                    StoreDocumentId::from_uuid(scope.document),
-                )
-            })
+        self.stale_because().is_none()
+    }
+    /// Why this packet may no longer leave, as the sentence the log says;
+    /// `None` while it may. Each is a packet made obsolete, never one that
+    /// is owed: a newer packet, or the window's own Clear, says what is true.
+    fn stale_because(&self) -> Option<&'static str> {
+        if self.closed.load(Ordering::Acquire) {
+            return Some("a presence publication was dropped: its window closed");
+        }
+        if self.current.load(Ordering::Acquire) != self.privacy {
+            return Some("a presence publication was dropped: a newer one replaced it");
+        }
+        if self.lease.as_ref().is_some_and(|(scope, lease)| {
+            !lease.is_current_for(
+                StoreWorkspaceId::from_uuid(scope.workspace),
+                StoreDocumentId::from_uuid(scope.document),
+            )
+        }) {
+            return Some(
+                "a presence publication was dropped: its position is no longer vouched for",
+            );
+        }
+        None
+    }
+    /// A Clear the room has already been told: the last thing said there
+    /// came from the same source at this privacy or a later one. The client
+    /// refuses such a Clear as stale, so it is not offered. This is the
+    /// window's Clear after a join, whose own Clear at the same privacy the
+    /// worker already sent: it was refused on every page opening and logged
+    /// as a publication that no longer matched its room.
+    fn already_said(&self, last: Option<&Pending>) -> bool {
+        self.payload.is_none()
+            && last.is_some_and(|last| last.source == self.source && last.privacy >= self.privacy)
     }
     fn send(
         &self,
@@ -414,21 +439,47 @@ impl Refusals {
     }
 }
 
-/// One INFO line about this window's presence, at most once a minute across
-/// every window of the process: what made carets go missing is then in the
-/// log, and a refusal repeated every frame is not. Fixed sentences only.
-fn say_once_a_minute(what: &'static str) {
-    static LAST: Mutex<Vec<(&'static str, Instant)>> = Mutex::new(Vec::new());
-    let Ok(mut last) = LAST.lock() else {
+/// **One INFO line per reason a window's presence went unsaid**, with how
+/// many times it happened: the first at once, then at most one a minute per
+/// reason across every window of the process, counting every occurrence
+/// since that reason's last line. What made carets go missing is then in
+/// the log, and a refusal repeated every frame is one line a minute. Fixed
+/// sentences only: no name, no id, no content.
+pub(in crate::presence) fn tally(what: &'static str) {
+    static REASONS: Mutex<Tally> = Mutex::new(Tally(Vec::new()));
+    let Ok(mut reasons) = REASONS.lock() else {
         return;
     };
-    let now = Instant::now();
-    match last.iter_mut().find(|(said, _)| *said == what) {
-        Some((_, at)) if now.duration_since(*at) < Duration::from_secs(60) => return,
-        Some((_, at)) => *at = now,
-        None => last.push((what, now)),
+    let count = reasons.note(what, Instant::now());
+    drop(reasons);
+    if let Some(count) = count {
+        tracing::info!(target: "koru::presence", count, "{what}");
     }
-    tracing::info!(target: "koru::presence", "{what}");
+}
+
+/// Per reason: when its last line was written, and how many times it
+/// happened since then.
+struct Tally(Vec<(&'static str, Option<Instant>, u64)>);
+impl Tally {
+    const EVERY: Duration = Duration::from_secs(60);
+    /// One more `what` at `now`: the count to write now, or `None` while
+    /// its last line is less than a minute old.
+    fn note(&mut self, what: &'static str, now: Instant) -> Option<u64> {
+        let index = match self.0.iter().position(|(said, ..)| *said == what) {
+            Some(index) => index,
+            None => {
+                self.0.push((what, None, 0));
+                self.0.len() - 1
+            }
+        };
+        let (_, at, since) = &mut self.0[index];
+        *since += 1;
+        if at.is_some_and(|at| now.duration_since(at) < Self::EVERY) {
+            return None;
+        }
+        *at = Some(now);
+        Some(std::mem::take(since))
+    }
 }
 
 fn terminal_refusal(code: loro_protocol::protocol::JoinErrorCode, app: Option<&str>) -> bool {
@@ -612,10 +663,17 @@ fn step(
     }
     for (scope, packets) in pending {
         let Some(room) = rooms.get_mut(&scope).filter(|room| room.ready.is_some()) else {
+            // Made for a room of a connection that has since gone: the window
+            // was reset with it and captures again for the new one.
+            tally("a presence publication was dropped: its room is not joined on this connection");
             continue;
         };
         for packet in packets.take() {
-            if !packet.current() {
+            if let Some(why) = packet.stale_because() {
+                tally(why);
+                continue;
+            }
+            if packet.already_said(room.last.as_ref()) {
                 continue;
             }
             match packet.send(socket, shared) {
@@ -628,7 +686,7 @@ fn step(
                     room.heartbeat = now + HEARTBEAT;
                 }
                 Err(error) if error.code() == koru_store_core::Code::InvalidRequest => {
-                    say_once_a_minute("a presence publication was not sent: it no longer matched the room");
+                    tally("a presence publication was not sent: it no longer matched the room");
                 }
                 Err(_) => return Err(()),
             }
@@ -667,6 +725,7 @@ fn step(
                     room.heartbeat = now + HEARTBEAT;
                 }
                 Err(error) if error.code() == koru_store_core::Code::InvalidRequest => {
+                    tally("a repeated presence state was not sent: it no longer matched the room");
                     room.heartbeat = now + READ
                 }
                 Err(_) => return Err(()),
@@ -709,7 +768,9 @@ fn step(
                         room.last = Some(Pending::online(source, current, lives));
                         room.heartbeat = Instant::now() + HEARTBEAT;
                     }
-                    Err(error) if error.code() == koru_store_core::Code::InvalidRequest => {}
+                    Err(error) if error.code() == koru_store_core::Code::InvalidRequest => {
+                        tally("a presence Clear on joining a room was not sent");
+                    }
                     Err(_) => return Err(()),
                 }
             }
@@ -743,7 +804,7 @@ fn step(
                 .find(|scope| scope.document == document.as_uuid())
                 .copied()
             {
-                say_once_a_minute("a presence room join was refused; asked again after a pause");
+                tally("a presence room join was refused; asked again after a pause");
                 rooms.remove(&scope);
                 refusals.refused(
                     scope,

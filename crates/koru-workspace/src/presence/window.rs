@@ -620,11 +620,18 @@ impl WindowPresence {
         // newer replica. Validate only when the captured input changes; equal
         // cached frames never decode vectors or walk text again, and neither
         // do equal frames that were refused under the same acceptance stamp.
-        let location = actual
-            .matches_version(prepared_version)
+        let prepared = actual.matches_version(prepared_version);
+        let location = prepared
             .then(|| workspace.capture_presence_location(actual, disposition, selection.clone()))
             .flatten();
         let Some(location) = location else {
+            // Asked only when the inputs or the replica's answer changed, so
+            // a keystroke's refusal is counted once, not every frame.
+            worker::tally(if prepared {
+                "a caret was not published: the accepted copy does not hold it yet"
+            } else {
+                "a caret was not published: the view's rows are behind its document"
+            });
             self.clear_location();
             self.refused = Some(Refusal {
                 source: ready.source,
