@@ -2042,10 +2042,10 @@ impl MainView {
                 match (document, view) {
                     (Some(document), TabView::Leaf(leaf)) => {
                         leaf.set_shared_read_only(!owner.may_edit_quietly(document));
-                        leaf.set_images_offline(
-                            owner.shared_for_document(document).is_some()
-                                || owner.store_trouble().is_some(),
-                        );
+                        leaf.set_images_blocked(koru_editor::ImagesBlocked::of(
+                            owner.shared_for_document(document).is_some(),
+                            owner.store_trouble().is_some(),
+                        ));
                     }
                     (_, TabView::Tasks(tasks)) => {
                         let document = tasks.page_document();
@@ -2057,10 +2057,10 @@ impl MainView {
                         }
                         if let (Some(document), Some(leaf)) = (document, tasks.body_leaf_mut()) {
                             leaf.set_shared_read_only(!owner.may_edit_quietly(document));
-                            leaf.set_images_offline(
-                                owner.shared_for_document(document).is_some()
-                                    || owner.store_trouble().is_some(),
-                            );
+                            leaf.set_images_blocked(koru_editor::ImagesBlocked::of(
+                                owner.shared_for_document(document).is_some(),
+                                owner.store_trouble().is_some(),
+                            ));
                         }
                     }
                     _ => {}

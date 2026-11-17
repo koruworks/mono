@@ -188,15 +188,15 @@ impl Leaf {
         d.editor.body.focus = 0;
     }
 
-    /// Whether images can be stored right now.
+    /// Why images cannot be added right now, or `None` when they can.
     ///
     /// Pushed down from the container each tick rather than asked for, because a
     /// leaf holds no workspace and no store. It is a *condition*, unlike
     /// `ViewState::images_enabled` beside it, which is a capability of the view
     /// and never changes while it is open.
-    pub fn set_images_offline(&mut self, offline: bool) {
+    pub fn set_images_blocked(&mut self, blocked: Option<koru_editor::ImagesBlocked>) {
         let Self::Document(d) = self;
-        d.editor.view_mut().images_offline = offline;
+        d.editor.view_mut().images_blocked = blocked;
     }
 
     /// Whether this tab is drawing the placeholder for `ticket` — so the

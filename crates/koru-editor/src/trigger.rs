@@ -566,7 +566,7 @@ mod tests {
     /// opens, not about what the picker lists.
     const ALL_ALLOWED: command_menu::Allows = command_menu::Allows {
         image: true,
-        image_offline: false,
+        image_blocked: None,
         divider: true,
         quote: true,
         headings: true,
