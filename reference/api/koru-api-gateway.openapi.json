@@ -20474,6 +20474,16 @@
         "additionalProperties": false,
         "description": "A rejoin into the copy this device holds (Q66).",
         "properties": {
+          "member": {
+            "default": false,
+            "description": "The copy still counts the person a member (already a member, or\nremoved without being told): say so rather than the rejoin message.",
+            "type": "boolean"
+          },
+          "set_aside": {
+            "default": false,
+            "description": "The copy holds typing set aside when the person lost access; it stays\non this device.",
+            "type": "boolean"
+          },
           "trashed": {
             "description": "The copy is in the Trash; the rejoin restores it once it is complete.",
             "type": "boolean"

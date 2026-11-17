@@ -66,6 +66,13 @@ pub struct RejoinPlan {
     pub trashed: bool,
     /// The copy's own finished Join, which keeps the workspace's slot.
     pub custodian: WorkspaceAdoptionId,
+    /// The copy still counts this person a member: a current member, or one
+    /// removed without being told. The Join then either closes as already a
+    /// member, or completes as a rejoin.
+    pub member: bool,
+    /// The copy holds typing that was set aside (Held branches) when the
+    /// person lost access: it stays on this device, a rejoin sends none of it.
+    pub set_aside: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,15 +192,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let previous = std::mem::replace(&mut self.local_caller, true);
         let admitted = self.admit_local(workspace, super::shared_local::Access::OwnCopy);
         self.local_caller = previous;
-        if admitted.is_err() {
+        let Ok(admitted) = admitted else {
             return Ok(RejoinCopy::Refused(RejoinRefusal::NotThisMember));
-        }
+        };
         let trashed = self
             .effective_deleted_at(workspace, row.deleted_at)?
             .is_some();
+        let set_aside = !self.open[&workspace]
+            .repo
+            .held_local_pending_documents()?
+            .is_empty();
         Ok(RejoinCopy::Rejoin(RejoinPlan {
             trashed,
             custodian: custodian.intent.id,
+            member: !admitted.is_former_member(),
+            set_aside,
         }))
     }
 

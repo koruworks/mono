@@ -391,7 +391,11 @@ async fn live_rejoin_refusals_leave_a_trashed_copy_trashed_and_the_rejoin_restor
     assert!(matches!(
         ready,
         koru_store_wire::WorkspaceJoinPreview::Ready {
-            rejoin: Some(koru_store_wire::WorkspaceRejoin { trashed: true }),
+            rejoin: Some(koru_store_wire::WorkspaceRejoin {
+                trashed: true,
+                member: false,
+                ..
+            }),
             ..
         }
     ));

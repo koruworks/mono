@@ -67,6 +67,14 @@ pub enum WorkspaceJoinPreview {
 pub struct WorkspaceRejoin {
     /// The copy is in the Trash; the rejoin restores it once it is complete.
     pub trashed: bool,
+    /// The copy still counts the person a member (already a member, or
+    /// removed without being told): say so rather than the rejoin message.
+    #[serde(default)]
+    pub member: bool,
+    /// The copy holds typing set aside when the person lost access; it stays
+    /// on this device.
+    #[serde(default)]
+    pub set_aside: bool,
 }
 impl std::fmt::Debug for WorkspaceJoinPreview {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

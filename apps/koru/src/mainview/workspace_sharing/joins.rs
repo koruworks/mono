@@ -97,6 +97,10 @@ fn status(attempt: Option<&Attempt>, scope_refused: bool, copy_present: bool) ->
                 ..
             }) => refusal(*reason),
             Some(Preview::Ready {
+                rejoin: Some(rejoin),
+                ..
+            }) if rejoin.member => Words::JoinAlreadyMember,
+            Some(Preview::Ready {
                 rejoin: Some(_),
                 consent,
                 ..
@@ -1266,7 +1270,7 @@ impl SharePanel {
                 && matches!(
                     a.preview,
                     Some(Preview::Ready {
-                        rejoin: Some(koru_api_client::WorkspaceRejoin { trashed: true }),
+                        rejoin: Some(koru_api_client::WorkspaceRejoin { trashed: true, .. }),
                         blocker: None,
                         ..
                     })
@@ -1274,6 +1278,29 @@ impl SharePanel {
         }) {
             body = body.child(
                 text(words(Words::JoinRejoinTrashed))
+                    .role(roles::HINT)
+                    .wrap(),
+            );
+        }
+        // The Store knows this copy holds typing set aside when access was
+        // lost: a rejoin does not send it, and the panel says so.
+        if a.is_some_and(|a| {
+            !a.sent()
+                && matches!(
+                    a.preview,
+                    Some(Preview::Ready {
+                        rejoin: Some(koru_api_client::WorkspaceRejoin {
+                            set_aside: true,
+                            member: false,
+                            ..
+                        }),
+                        blocker: None,
+                        ..
+                    })
+                )
+        }) {
+            body = body.child(
+                text(words(Words::JoinRejoinSetAside))
                     .role(roles::HINT)
                     .wrap(),
             );

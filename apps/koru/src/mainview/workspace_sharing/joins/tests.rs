@@ -453,7 +453,11 @@ fn a_copy_of_the_workspace_says_rejoin_or_why_it_is_refused() {
         other => other,
     };
     let base = attempt.preview.clone().expect("a ready preview");
-    let rejoin = Some(koru_api_client::WorkspaceRejoin { trashed: true });
+    let rejoin = Some(koru_api_client::WorkspaceRejoin {
+        trashed: true,
+        member: false,
+        set_aside: true,
+    });
     attempt.preview = Some(with(
         &base,
         rejoin,
@@ -468,6 +472,23 @@ fn a_copy_of_the_workspace_says_rejoin_or_why_it_is_refused() {
         koru_api_client::MemberRole::Editor,
     ));
     assert_eq!(status(Some(&attempt), false, true), Words::JoinRejoin);
+    // A copy that still counts the person a member: already a member, not
+    // the rejoin message.
+    let member = Some(koru_api_client::WorkspaceRejoin {
+        trashed: false,
+        member: true,
+        set_aside: false,
+    });
+    attempt.preview = Some(with(
+        &base,
+        member,
+        None,
+        koru_api_client::MemberRole::Editor,
+    ));
+    assert_eq!(
+        status(Some(&attempt), false, true),
+        Words::JoinAlreadyMember
+    );
     // A copy this Join cannot use: the preview's reason, and no Accept.
     for (problem, word) in [
         (Problem::CopyInOtherProfile, Words::JoinCopyOtherProfile),

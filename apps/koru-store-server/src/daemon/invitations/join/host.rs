@@ -253,6 +253,8 @@ fn rejoin_preview(
         Some(RejoinCopy::Rejoin(plan)) => (
             Some(WorkspaceRejoin {
                 trashed: plan.trashed,
+                member: plan.member,
+                set_aside: plan.set_aside,
             }),
             None,
         ),
