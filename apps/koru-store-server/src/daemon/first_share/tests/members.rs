@@ -616,6 +616,13 @@ async fn a_former_member_still_reads_their_own_copy() {
         listed.err(),
         manifest.err()
     );
+    // And the window may list and open it: the authority read verifies it.
+    super::invitation_network::assert_openable(
+        &c.f.state,
+        c.f.profile,
+        c.f.workspace,
+        "a former member's copy",
+    );
     c.f.stop().await;
 }
 

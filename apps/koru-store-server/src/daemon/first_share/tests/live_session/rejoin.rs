@@ -241,6 +241,14 @@ async fn live_rejoin_as_an_editor_after_an_untold_removal_reconciles_everything(
     assert!(ids_of(&b, workspace).contains(&unaccepted));
 
     rejoin(&a, &b, MemberRole::Editor).await;
+    // The window lists and opens the rejoined copy only when this read
+    // verifies it and its listing agrees.
+    crate::daemon::first_share::tests::invitation_network::assert_openable(
+        &b.fixture.state,
+        b.profile(),
+        workspace,
+        "the rejoined copy",
+    );
     assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
     assert_ne!(
         b.generation(workspace),

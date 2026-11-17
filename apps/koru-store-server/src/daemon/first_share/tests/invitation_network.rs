@@ -1419,6 +1419,43 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
     // the manifest lists, without the governance record.
     assert_openable(&af.state, af.profile, af.workspace, "the sharer's copy");
     assert_openable(&bf.state, bf.profile, af.workspace, "the joined copy");
+    // A copy joined by an earlier build also routed the governance record,
+    // so its listing differed. Planted as that build wrote it, the next
+    // Profile start (`ensure_live_workspace`) repairs it.
+    {
+        let governance = af.receipt().genesis.body.governance;
+        rusqlite::Connection::open(root_b.path().join("catalog.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO document_locations(document_id, workspace_id) VALUES (?1, ?2)",
+                rusqlite::params![governance.to_storage(), af.workspace.to_storage()],
+            )
+            .unwrap();
+        let differs = bf
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .workspace_authority(bf.profile)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.workspace.id == af.workspace)
+            .unwrap()
+            .listing_differs;
+        assert!(differs, "the planted route makes the listing differ");
+        bf.state
+            .store
+            .lock()
+            .unwrap()
+            .ensure_live_workspace(bf.profile, "", at())
+            .unwrap();
+        assert_openable(
+            &bf.state,
+            bf.profile,
+            af.workspace,
+            "an earlier build's copy",
+        );
+    }
     let authority = bf.state.collaboration_authority().unwrap();
     if let Some((document, first, second, version, live)) = &history {
         use koru_store_core::ports::WorkspaceRepo;
