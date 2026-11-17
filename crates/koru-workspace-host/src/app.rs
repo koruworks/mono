@@ -6648,6 +6648,39 @@ Nothing was written. The store starts on demand, so this usually means it could 
         true
     }
 
+    /// Whether the document in front is in a shared workspace, where pictures
+    /// and files cannot be added yet (the shared-files proposal, phase 6).
+    ///
+    /// A question about this window's own standing, answered from memory: no
+    /// Store call, so it is safe on the event loop. The Store refuses the
+    /// upload either way; this only says so before a placeholder appears.
+    fn files_refused_as_shared(&self) -> bool {
+        self.runtime.workspace.active().is_some_and(|document| {
+            self.runtime
+                .workspace
+                .shared_for_document(document)
+                .is_some()
+        })
+    }
+
+    /// Say, in the words the slash menu's dimmed row uses, that a picture or a
+    /// file cannot be added to a shared workspace yet.
+    fn report_files_refused_as_shared(&mut self, window: WindowId) {
+        use koru_i18n::{Key, t};
+        let lang = koru_i18n::current();
+        let error = ErrorReport::new(
+            t(lang, Key::ImagesNotInSharedWorkspaces),
+            t(lang, Key::ImagesNotAddedSharedBody),
+        );
+        if let Some(pane) = self.panes.get_mut(&window)
+            && pane.view.report_error(error.clone())
+        {
+            pane.window.request_redraw();
+            return;
+        }
+        self.report(error);
+    }
+
     /// Say that a picture could not be added, in the window that asked.
     fn report_image_failures(
         &mut self,
@@ -7365,6 +7398,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .collect();
         let n_image_req = requests.len();
         for (id, node) in requests {
+            // The slash menu dims `/image` in a shared page, but a canvas's
+            // *Insert image* asks through here with no menu in between: no
+            // picker for a picture that cannot be kept.
+            if self.files_refused_as_shared() {
+                self.report_files_refused_as_shared(id);
+                continue;
+            }
             if let Some(path) = pick_image_file() {
                 self.import_image(id, Some(node), path);
             }
@@ -19554,6 +19594,11 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 let format = dropped_content_format(&path);
                 if let Some(format) = format {
                     queue_content_drop(&mut self.pending_content_drops, id, format, path);
+                } else if self.files_refused_as_shared() {
+                    // A picture or a plain file, which would land as an
+                    // image row or an attachment: said up front, before a
+                    // placeholder appears for an upload the Store refuses.
+                    self.report_files_refused_as_shared(id);
                 } else if dropped_image(&path) {
                     // Lands later, through the image service, which marks
                     // the document touched and adopts it everywhere.
