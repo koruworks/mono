@@ -8,8 +8,7 @@
 //! Store would refuse for these roles. The Store still decides: a role that
 //! changed since the status was read is refused there, with its rule.
 use koru_api_client::{
-    MemberAction, MemberChangeOutcome, MemberRefusal, MemberRole, SharingEligibility,
-    WorkspaceMember, WorkspaceSharing,
+    MemberAction, MemberChangeOutcome, MemberRefusal, MemberRole, WorkspaceMember, WorkspaceSharing,
 };
 use koru_i18n::Key as Words;
 use koru_store_core::collaboration::{Role, can_leave, can_manage_member, can_offer_role};
@@ -30,10 +29,13 @@ fn core(role: MemberRole) -> Option<Role> {
 /// The actions this panel offers on `member`, in display order: for the
 /// local member, Leave unless they are the Owner; for anyone else, each role
 /// the local member may give that `member` does not hold, then Remove. Only
-/// in a complete shared workspace whose local member is a member now.
+/// while the local member's own standing opens them
+/// ([`member_actions_open`](koru_workspaces_ui::sharing::member_actions_open)):
+/// a current member, on any device, the sharer's unfinished activation
+/// aside — never whether the activation completed on this device.
 pub(super) fn offered(status: &WorkspaceSharing, member: &WorkspaceMember) -> Vec<MemberAction> {
     let mut offered = Vec::new();
-    if !status.shared || !status.complete || status.eligibility != SharingEligibility::Shared {
+    if !koru_workspaces_ui::sharing::member_actions_open(status) {
         return offered;
     }
     let (Some(local), Some(acting)) = (status.local_profile, status.local_role.and_then(core))

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
+use koru_api_client::SharingEligibility;
 use koru_store_core::ProfileId;
 
 fn status(local: MemberRole, members: &[(ProfileId, MemberRole)]) -> WorkspaceSharing {
@@ -138,9 +139,32 @@ fn nothing_is_offered_outside_a_complete_shared_membership() {
         &[(me, MemberRole::Owner), (other, MemberRole::Editor)],
     );
     assert!(!offered(&full, &full.members[1]).is_empty());
+    // A member who joined: the activation's admission steps are the sharer's,
+    // so this device never reads it complete. Their own standing opens the
+    // actions all the same: Leave, and an Admin's changes to an Editor.
+    let joined = WorkspaceSharing {
+        complete: false,
+        may_manage: false,
+        ..status(
+            MemberRole::Admin,
+            &[(me, MemberRole::Admin), (other, MemberRole::Editor)],
+        )
+    };
+    assert_eq!(
+        offered(&joined, &joined.members[0]),
+        vec![MemberAction::Leave]
+    );
+    assert!(
+        offered(&joined, &joined.members[1]).contains(&MemberAction::Remove {
+            target: other,
+            tell: true,
+        })
+    );
     for broken in [
+        // The sharer's own activation still finishing on this device.
         WorkspaceSharing {
             complete: false,
+            pending_attempt: Some(koru_api_client::ShareWorkspace::fresh(me)),
             ..full.clone()
         },
         WorkspaceSharing {
