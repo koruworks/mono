@@ -32,8 +32,9 @@ pub struct ShareDraft {
     ticket: u64,
     delivery_ticket: Option<u64>,
     /// A delivery answer showed the status read is out of date: the Store
-    /// says this person is no member now. The panel reads the status again
-    /// and asks nothing more about delivery until it has.
+    /// says this person is no member now, or their role (or a connected
+    /// member's) is not the one the status holds. The panel reads the status
+    /// again and asks nothing more about delivery until it has.
     reread: bool,
     /// The Store stated, in a refusal carrying the typed standing, that this
     /// person's membership ended. Held until a read says they are a member.
@@ -193,6 +194,20 @@ impl ShareDraft {
                 status.shared && (status.local_role.is_some() || self.standing_probe)
             })
     }
+}
+
+/// Whether a delivery answer shows the status read is out of date: the role
+/// it was read under, or a connected member's, is not the status's, or it
+/// names a connected member the status does not list.
+fn status_outdated(status: &WorkspaceSharing, delivery: &WorkspaceDelivery) -> bool {
+    status.local_role != Some(delivery.local_role)
+        || delivery.connected.iter().any(|connected| {
+            status
+                .members
+                .iter()
+                .find(|member| member.profile == connected.profile)
+                .is_none_or(|member| member.role != connected.role)
+        })
 }
 
 fn eligible_private(status: &WorkspaceSharing) -> bool {
@@ -677,7 +692,9 @@ impl Sharing {
     /// **A refusal that states this person has no standing stops the
     /// asking**: the mark asks nothing more, and the panel reads its status
     /// again (which then says they are no member) instead of asking every
-    /// two seconds for ever.
+    /// two seconds for ever. An answer under another role than the status
+    /// holds, for them or a connected member, also has the status read again
+    /// (a promotion, a demotion, a rejoin or a new member).
     pub(crate) fn receive_delivery(&mut self, reply: DeliveryReply) -> bool {
         let no_standing = reply
             .result
@@ -706,6 +723,8 @@ impl Sharing {
                 moved |= draft.membership_ended != ended;
                 draft.membership_ended = ended;
                 draft.reread |= member;
+            } else if let (Some(status), Some(delivery)) = (&draft.status, &delivery) {
+                draft.reread |= status_outdated(status, delivery);
             }
         }
         if let Some(watched) = self.watched.get_mut(&reply.workspace) {

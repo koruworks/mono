@@ -872,8 +872,8 @@ impl WorkspacesController {
             Answer::Sharing(reply) => self.sharing.receive(reply),
             Answer::SharingDelivery(reply) => {
                 let moved = self.sharing.receive_delivery(reply);
-                // A removal the status has not seen: read it again,
-                // reusing the delivery poll's news.
+                // A removal, a role change or a rejoin the status has not
+                // seen: read it again, reusing the delivery poll's news.
                 if self.sharing.needs_reread() {
                     self.refresh_sharing();
                 }

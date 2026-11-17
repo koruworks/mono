@@ -434,6 +434,54 @@ fn a_former_member_asks_the_standing_question_once() {
     }
 }
 
+/// Smoke run 2, defect 5: a promotion reached the Store while the panel was
+/// open, and the panel kept the old role until reopened. The delivery
+/// answer carries the role it was read under; one that differs from the
+/// status has the status read again, as does a connected member it holds
+/// under another role.
+#[test]
+fn a_role_the_delivery_answer_contradicts_has_the_status_read_again() {
+    let (me, owner, other) = (ProfileId::new(), ProfileId::new(), ProfileId::new());
+    for (local, connected) in [
+        (MemberRole::Admin, MemberRole::Owner),
+        (MemberRole::Editor, MemberRole::Viewer),
+    ] {
+        let (mut model, workspace) = shared_model(
+            me,
+            MemberRole::Editor,
+            &[(owner, MemberRole::Owner), (other, MemberRole::Editor)],
+        );
+        let asked = model.ask_delivery().unwrap();
+        let peer = if connected == MemberRole::Owner {
+            owner
+        } else {
+            other
+        };
+        model.receive_delivery(DeliveryReply {
+            ticket: asked.ticket,
+            workspace,
+            result: Ok(answer(true, local, &[(peer, connected)])),
+        });
+        assert!(model.needs_reread(), "{local:?} {connected:?}");
+        assert!(model.ask_delivery().is_none(), "read first, then ask");
+    }
+    // An answer that agrees reads nothing again.
+    let (mut model, workspace) =
+        shared_model(me, MemberRole::Editor, &[(owner, MemberRole::Owner)]);
+    let asked = model.ask_delivery().unwrap();
+    model.receive_delivery(DeliveryReply {
+        ticket: asked.ticket,
+        workspace,
+        result: Ok(answer(
+            true,
+            MemberRole::Editor,
+            &[(owner, MemberRole::Owner)],
+        )),
+    });
+    assert!(!model.needs_reread());
+    assert!(model.ask_delivery().is_some());
+}
+
 /// The always-visible mark's question stops too once the Store refuses this
 /// person standing, until a read says they are a member again.
 #[test]
