@@ -749,20 +749,35 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let projection = self
             .load_governance(workspace, authority)?
             .project(authority)?;
+        self.follow_governance_appearance(workspace, &projection.appearance)?;
+        Ok(projection)
+    }
+
+    /// Put governance's name, icon and color on the workspace's catalog row
+    /// (trashed rows included), which is what every switcher, list and window
+    /// title reads. Answers whether the row changed. Called after every
+    /// governance commit; also a repair for a row left behind by a crash
+    /// between a governance commit and this write.
+    pub fn follow_governance_appearance(
+        &mut self,
+        workspace: WorkspaceId,
+        appearance: &Appearance,
+    ) -> Result<bool> {
         let mut row = self
             .catalog
             .workspace(workspace)?
             .ok_or_else(|| Error::bare(Code::WorkspaceNotFound))?;
-        if row.name != projection.appearance.name
-            || row.icon != projection.appearance.icon
-            || row.color != projection.appearance.color
-        {
-            row.rename(&projection.appearance.name)?;
-            row.icon = projection.appearance.icon.clone();
-            row.color = projection.appearance.color.clone();
-            self.catalog.put_workspace(&row)?;
+        let same = row.name == appearance.name
+            && row.icon == appearance.icon
+            && row.color == appearance.color;
+        if same {
+            return Ok(false);
         }
-        Ok(projection)
+        row.rename(&appearance.name)?;
+        row.icon = appearance.icon.clone();
+        row.color = appearance.color.clone();
+        self.catalog.put_workspace(&row)?;
+        Ok(true)
     }
 
     /// Trusted host retry/recovery input, validated against the stored unit.
@@ -894,14 +909,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         &mut self,
         workspace: WorkspaceId,
         actor: &crate::collaboration::Actor,
-        appearance: Appearance,
+        change: crate::collaboration::AppearanceChange,
         authority: &dyn Authority,
     ) -> Result<
         std::result::Result<crate::collaboration::MemberPlan, crate::collaboration::MemberRefusal>,
     > {
         self.workspace(workspace)?;
         self.load_governance(workspace, authority)?
-            .plan_appearance(actor, appearance, authority)
+            .plan_appearance(actor, change, authority)
     }
 
     fn apply_governance(

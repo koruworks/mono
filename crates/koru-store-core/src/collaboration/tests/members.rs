@@ -394,3 +394,225 @@ fn an_ended_membership_names_how_it_ended_and_the_role_held() {
         None
     );
 }
+
+fn plan_look(
+    unit: &Governance,
+    actor: &Actor,
+    change: AppearanceChange,
+) -> std::result::Result<MemberPlan, MemberRefusal> {
+    unit.plan_appearance(actor, change, &Evidence).unwrap()
+}
+
+/// The Owner's rename is one fact of the projected appearance with only the
+/// name changed; signed by the Owner it applies and is what is projected.
+/// The same change again is in effect. Anyone else is refused, and so is
+/// the Owner from a device the membership is not pinned to.
+#[test]
+fn only_the_owner_on_its_pinned_device_plans_an_appearance() {
+    let x = Fx::pinned();
+    let unit = crew(&x);
+    let Ok(MemberPlan::Sign(body)) = plan_look(
+        &unit,
+        &pinned(OWNER),
+        AppearanceChange::Name("  Renamed  ".into()),
+    ) else {
+        panic!("the Owner's rename was not planned");
+    };
+    assert_eq!(
+        body.action,
+        Action::SetAppearance(Appearance {
+            name: "Renamed".into(),
+            icon: None,
+            color: None,
+        })
+    );
+    let unit = x.add(&unit, &sign(body, OWNER)).unwrap();
+    assert_eq!(unit.project(&Evidence).unwrap().appearance.name, "Renamed");
+    let Ok(MemberPlan::Sign(body)) = plan_look(
+        &unit,
+        &pinned(OWNER),
+        AppearanceChange::Look {
+            icon: Some("\u{1F334}".into()),
+            color: Some("purple".into()),
+        },
+    ) else {
+        panic!("the Owner's icon and color were not planned");
+    };
+    // The name is the projected one, not anything the caller held.
+    assert_eq!(
+        body.action,
+        Action::SetAppearance(Appearance {
+            name: "Renamed".into(),
+            icon: Some("\u{1F334}".into()),
+            color: Some("purple".into()),
+        })
+    );
+    assert_eq!(
+        plan_look(
+            &unit,
+            &pinned(OWNER),
+            AppearanceChange::Name("Renamed".into())
+        ),
+        Ok(MemberPlan::AlreadyInEffect)
+    );
+    for n in [ADMIN, EDITOR, VIEWER] {
+        assert_eq!(
+            plan_look(&unit, &pinned(n), AppearanceChange::Name("Mine".into())),
+            Err(MemberRefusal::NotPermitted),
+            "{n}"
+        );
+    }
+    assert_eq!(
+        plan_look(
+            &unit,
+            &pinned(STRANGER),
+            AppearanceChange::Name("Mine".into())
+        ),
+        Err(MemberRefusal::NotMember)
+    );
+    assert_eq!(
+        plan_look(
+            &unit,
+            &pinned_with(OWNER, 99),
+            AppearanceChange::Name("From elsewhere".into())
+        ),
+        Err(MemberRefusal::NotMember),
+        "the Owner from a second device"
+    );
+    // Bounds, for the Owner, as errors before any plan.
+    assert!(
+        unit.plan_appearance(
+            &pinned(OWNER),
+            AppearanceChange::Name("n".repeat(201)),
+            &Evidence
+        )
+        .is_err()
+    );
+    assert!(
+        unit.plan_appearance(
+            &pinned(OWNER),
+            AppearanceChange::Look {
+                icon: Some("x".repeat(4097)),
+                color: None,
+            },
+            &Evidence
+        )
+        .is_err()
+    );
+}
+
+/// At `APPEARANCE_LIMIT` membership facts the Owner's device plans no more
+/// appearance changes; the record keeps the rest for membership.
+#[test]
+fn appearance_planning_stops_at_its_share_of_the_record() {
+    let x = Fx::pinned();
+    let mut unit = crew(&x);
+    let mut i = 0;
+    while unit.facts().unwrap().len() < APPEARANCE_LIMIT {
+        let Ok(MemberPlan::Sign(body)) = plan_look(
+            &unit,
+            &pinned(OWNER),
+            AppearanceChange::Name(format!("Name {i}")),
+        ) else {
+            panic!("refused at {} facts", unit.facts().unwrap().len());
+        };
+        unit = x.add(&unit, &sign(body, OWNER)).unwrap();
+        i += 1;
+    }
+    assert_eq!(
+        plan_look(
+            &unit,
+            &pinned(OWNER),
+            AppearanceChange::Name("One more".into())
+        ),
+        Err(MemberRefusal::MembershipFull)
+    );
+    // A change already in effect is still told so, not refused.
+    assert_eq!(
+        plan_look(
+            &unit,
+            &pinned(OWNER),
+            AppearanceChange::Name(format!("Name {}", i - 1))
+        ),
+        Ok(MemberPlan::AlreadyInEffect)
+    );
+}
+
+/// What a receiving copy accepts is unchanged by the sending rules: an
+/// Editor's appearance is refused as not permitted, an Owner's name past
+/// 200 characters (signed by a device that skipped the bounds) as invalid,
+/// and the Owner's valid change after both is taken and projected.
+#[test]
+fn a_receiving_copy_judges_appearance_facts_as_before() {
+    let x = Fx::pinned();
+    let held = crew(&x);
+    let editor_grant = held.project(&Evidence).unwrap().members[&actor(EDITOR).profile].0;
+    let Generation::Granted(grant) = editor_grant else {
+        panic!("the Editor has no Grant");
+    };
+    let editors = x.fact(
+        EDITOR,
+        editor_grant,
+        &[grant],
+        Action::SetAppearance(appearance("The Editor's")),
+    );
+    assert_eq!(
+        held.foreign_candidate(
+            &x.g,
+            &[],
+            &[editors],
+            &pinned(EDITOR),
+            editor_grant,
+            &Evidence
+        )
+        .err(),
+        Some(ForeignRefusal::NotPermitted)
+    );
+    let long = FactBody {
+        workspace: x.g.body.basis.workspace,
+        governance: x.g.body.governance,
+        genesis: x.g.id().unwrap(),
+        actor: pinned(OWNER),
+        issuer_generation: Generation::Initial,
+        dependencies: Default::default(),
+        action: Action::SetAppearance(appearance(&"n".repeat(201))),
+    };
+    let unchecked = canonical(b"koru:workspace-governance:fact:v1\0", &long).unwrap();
+    let long = SignedFact {
+        signature: ed_sign(OWNER as u8, &unchecked),
+        body: long,
+    };
+    assert_eq!(
+        held.foreign_candidate(
+            &x.g,
+            &[],
+            &[long],
+            &pinned(OWNER),
+            Generation::Initial,
+            &Evidence
+        )
+        .err(),
+        Some(ForeignRefusal::Invalid)
+    );
+    let valid = x.fact(
+        OWNER,
+        Generation::Initial,
+        &[],
+        Action::SetAppearance(appearance("Valid")),
+    );
+    let candidate = held
+        .foreign_candidate(
+            &x.g,
+            &[],
+            &[valid],
+            &pinned(OWNER),
+            Generation::Initial,
+            &Evidence,
+        )
+        .unwrap()
+        .expect("something new");
+    assert_eq!(
+        candidate.unit.project(&Evidence).unwrap().appearance.name,
+        "Valid"
+    );
+}

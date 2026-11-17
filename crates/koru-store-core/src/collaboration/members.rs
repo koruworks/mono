@@ -53,6 +53,42 @@ pub enum MemberRefusal {
     MembershipFull,
 }
 
+/// What the Owner asks of a shared workspace's appearance: one part of it,
+/// the rest staying exactly what governance projects when it is planned.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AppearanceChange {
+    /// A new name, as the person typed it (trimmed here, as any name is).
+    Name(String),
+    /// A new icon and color, both sent whole, as the appearance route takes
+    /// them.
+    Look {
+        icon: Option<String>,
+        color: Option<String>,
+    },
+}
+
+impl AppearanceChange {
+    /// `current` with this part changed. A name that `validate_name` would
+    /// refuse is refused here, with its words.
+    pub fn applied_to(self, current: &Appearance) -> Result<Appearance> {
+        let mut next = current.clone();
+        match self {
+            Self::Name(name) => next.name = crate::model::validate_name(name, "workspace name")?,
+            Self::Look { icon, color } => {
+                next.icon = icon;
+                next.color = color;
+            }
+        }
+        Ok(next)
+    }
+}
+
+/// How many membership facts a unit may hold before this device stops
+/// signing appearance changes into it: half the reserve's start, so renames
+/// can never use the room admissions, invitations and role changes need. A
+/// sending rule only: what a receiver accepts is unchanged.
+pub const APPEARANCE_LIMIT: usize = super::history::RESERVE_LIMIT / 2;
+
 /// What to do about a change that is not refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MemberPlan {
@@ -166,15 +202,17 @@ impl Governance {
     }
 
     /// Plan the Owner's change of the workspace's name, icon and color by
-    /// `actor` against this unit as it stands: one `SetAppearance` fact, or
-    /// nothing when the projected appearance is already exactly `appearance`.
-    /// Anyone but the Owner is refused (`NotPermitted`), a non-member as
-    /// `NotMember`, both before the bounds are looked at; `Err(_)` is an
-    /// appearance outside Q9's bounds (`Appearance::validate`) or a failure.
+    /// `actor` against this unit as it stands: one `SetAppearance` fact of
+    /// the projected appearance with `change` applied, or nothing when that
+    /// is what is projected already. Anyone but the Owner is refused
+    /// (`NotPermitted`), a non-member as `NotMember`, both before the bounds
+    /// are looked at; a unit at [`APPEARANCE_LIMIT`] membership facts is
+    /// `MembershipFull`. `Err(_)` is a name or an appearance outside Q9's
+    /// bounds (`Appearance::validate`) or a failure.
     pub fn plan_appearance(
         &self,
         actor: &Actor,
-        appearance: Appearance,
+        change: AppearanceChange,
         authority: &dyn Authority,
     ) -> Result<std::result::Result<MemberPlan, MemberRefusal>> {
         authority.check_current(self.genesis()?.body.basis.workspace, actor)?;
@@ -188,9 +226,18 @@ impl Governance {
         if !can_set_appearance(actor_role) {
             return Ok(Err(MemberRefusal::NotPermitted));
         }
+        let appearance = change.applied_to(&projection.appearance)?;
         appearance.validate()?;
         if projection.appearance == appearance {
             return Ok(Ok(MemberPlan::AlreadyInEffect));
+        }
+        let membership = self
+            .facts()?
+            .values()
+            .filter(|fact| !fact.body.action.is_member_profile())
+            .count();
+        if membership >= APPEARANCE_LIMIT {
+            return Ok(Err(MemberRefusal::MembershipFull));
         }
         let required = match actor_generation {
             Generation::Granted(id) => Some(id),
