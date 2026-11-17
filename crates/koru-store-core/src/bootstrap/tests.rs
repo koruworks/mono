@@ -165,3 +165,44 @@ fn failed_media_write_poisoned_resource_and_hash_mismatch_cannot_complete() {
     };
     large.check(&index).unwrap(); // The blob limit is not a whole-document cap.
 }
+
+/// A Join audits only the kinds in the shared table. Any other kind is
+/// installed with no references and never reaches the application auditor,
+/// which would refuse it and so stop every Join of the workspace.
+#[test]
+fn a_join_skips_the_audit_of_a_kind_outside_the_shared_table() {
+    struct Audit(std::sync::atomic::AtomicUsize);
+    impl crate::shared_blobs::ReferenceExtractor for Audit {
+        fn extract(&self, kind: &str, _: loro::LoroDoc) -> Result<Vec<String>> {
+            assert!(is_shared_kind(kind), "{kind} reached the auditor");
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(vec![format!("b3:{}", blake3::hash(b"named").to_hex())])
+        }
+    }
+    let audit = Audit(Default::default());
+    for kind in [
+        "koru-run",
+        "koru-schedule",
+        "koru-social-post",
+        "a-newer-kind",
+    ] {
+        assert!(
+            join_references(&audit, Some(kind), loro::LoroDoc::new())
+                .unwrap()
+                .is_empty()
+        );
+    }
+    for kind in SHARED_KINDS {
+        assert_eq!(
+            join_references(&audit, Some(kind), loro::LoroDoc::new())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    assert_eq!(
+        audit.0.load(std::sync::atomic::Ordering::SeqCst),
+        SHARED_KINDS.len()
+    );
+    assert!(join_references(&audit, None, loro::LoroDoc::new()).is_err());
+}

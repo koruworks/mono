@@ -2665,7 +2665,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         {
             // A shared workspace's index is rebuilt only by manifest commits,
             // not at open; the manifest itself is the listing's authority.
-            return Ok(self.open[&workspace].manifest.entries());
+            // A kind outside the shared table is not listed: nothing on this
+            // device finds, opens or runs it (Q27).
+            let mut entries = self.open[&workspace].manifest.entries();
+            entries.retain(|entry| crate::bootstrap::is_shared_kind(&entry.kind));
+            return Ok(entries);
         }
         self.open[&workspace].repo.entries()
     }
@@ -6350,6 +6354,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             Some(access) => self.ensure_member_open(workspace, access)?,
         };
         let open = &self.open[&workspace];
+        if admitted.is_some() && !open.is_manifest(document) {
+            // A kind outside the shared table stays inert here (Q27).
+            shared_local::served_kind(&open.manifest, document)?;
+        }
         if open.is_manifest(document) || open.documents.contains_key(&document) {
             return Ok(admitted);
         }

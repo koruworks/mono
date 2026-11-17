@@ -314,9 +314,11 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
                         }
                         // Historical-only references do not authorize exporting
                         // arbitrary retained blob objects (Q11/Q21).
-                        for hash in extractor
-                            .extract(application_kind.as_deref().ok_or_else(invalid)?, historic)?
-                        {
+                        for hash in super::join_references(
+                            extractor,
+                            application_kind.as_deref(),
+                            historic,
+                        )? {
                             crate::shared_blobs::canonical_hash(&hash)?;
                         }
                         let identity = Identity::HistoryVersion {

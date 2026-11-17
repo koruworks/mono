@@ -54,6 +54,39 @@ fn invalid() -> Error {
     Error::bare(Code::InvalidRequest)
 }
 
+/// The kinds of document a shared workspace runs: the shared table. A Join
+/// audits the references of these kinds only. A document of any other kind
+/// (a Run, a Schedule, a Social post, or a kind a newer build adds) is still
+/// installed when a Join carries it, contributes no references, and is never
+/// served to a local client of a shared workspace, so it stays inert on this
+/// device. This build never writes one into a shared workspace itself.
+///
+/// The same literals as `koru_core::explore`'s `KIND_SYSTEM`, `KIND_DOCUMENT`,
+/// `KIND_FILE`, `KIND_NOTE`, `KIND_CANVAS` and `KIND_TASK_LIST`, which this
+/// crate cannot name (ADR-80); the Store server pins them equal by a test.
+pub const SHARED_KINDS: [&str; 6] = ["koru-system", "page", "file", "note", "canvas", "task-list"];
+
+/// Whether `kind` is in the shared table ([`SHARED_KINDS`]).
+pub fn is_shared_kind(kind: &str) -> bool {
+    SHARED_KINDS.contains(&kind)
+}
+
+/// A Join's audit of one content document: the application auditor for a
+/// kind in the shared table, nothing for any other kind. A kind this build
+/// does not know is skipped, never refused: refusing it would make one
+/// document a newer build (or a hostile member) listed stop every Join.
+fn join_references(
+    extractor: &dyn crate::shared_blobs::ReferenceExtractor,
+    kind: Option<&str>,
+    doc: loro::LoroDoc,
+) -> Result<Vec<String>> {
+    let kind = kind.ok_or_else(invalid)?;
+    if !is_shared_kind(kind) {
+        return Ok(Vec::new());
+    }
+    extractor.extract(kind, doc)
+}
+
 /// Distinct namespaces prevent a history UUID or blob hash becoming a current
 /// document identity. Blob objects have no unsigned filename/MIME/origin data.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -213,8 +246,9 @@ pub fn verify_own_manifest_snapshot(
     crate::Manifest::from_bootstrap_doc(own_current(bytes, entry, ResourceKind::Manifest)?, receipt)
 }
 
-/// The application auditor rejects Run/Schedule/Social/AI and unknown retained
-/// roots. Returned references still need the original signed grant proof;
+/// For a kind in the shared table the application auditor rejects unknown
+/// retained roots; a kind outside it is skipped and returns nothing
+/// ([`join_references`]). Returned references still need the original signed grant proof;
 /// current snapshot bytes alone never establish blob disclosure authority.
 /// Bytes this Store holds, or a rebuild the gate produced; never bytes
 /// another device sent.
@@ -224,8 +258,7 @@ pub fn verify_own_content_snapshot(
     extractor: &dyn crate::shared_blobs::ReferenceExtractor,
 ) -> Result<Vec<String>> {
     let doc = own_current(bytes, entry, ResourceKind::Content)?;
-    let mut hashes =
-        extractor.extract(entry.application_kind.as_deref().ok_or_else(invalid)?, doc)?;
+    let mut hashes = join_references(extractor, entry.application_kind.as_deref(), doc)?;
     for hash in &hashes {
         crate::shared_blobs::canonical_hash(hash)?;
     }

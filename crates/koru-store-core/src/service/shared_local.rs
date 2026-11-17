@@ -702,6 +702,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             }
             let staged = self.open[&workspace].manifest.staged(&bytes)?;
             let added = self.manifest_change(workspace, &staged, None)?;
+            refuse_unshared_kind(&self.open[&workspace].manifest, &staged)?;
             let open = self.open.get_mut(&workspace).expect("opened");
             open.manifest.import(&bytes)?;
             open.local.pending.extend(added);
@@ -1116,6 +1117,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             (staged, delta)
         };
         let added = self.manifest_change(workspace, &staged, create.as_ref().map(|new| new.id))?;
+        refuse_unshared_kind(&self.open[&workspace].manifest, &staged)?;
         if let Some(new) = &create
             && !added.contains(&new.id)
         {
@@ -1435,6 +1437,58 @@ pub(super) fn content_descriptor<W: WorkspaceRepo>(
     }
     if descriptor.format != 1 {
         return Err(Error::bare(Code::SchemaTooNew));
+    }
+    Ok(())
+}
+
+/// Every (id, kind) a document list names: each entry, and a file's note.
+fn kinds_listed(manifest: &Manifest) -> Vec<(DocumentId, String)> {
+    manifest
+        .entries()
+        .into_iter()
+        .flat_map(|entry| {
+            std::iter::once((entry.id, entry.kind))
+                .chain(entry.note.map(|note| (note, "note".to_owned())))
+        })
+        .collect()
+}
+
+/// **This device never sends a kind outside the shared table** (Q68 phase 2,
+/// review notes finding 3). A change made here that lists a document under a
+/// kind the shared table does not hold, where the list did not already list
+/// it so, is refused before anything is committed. Only on the writer's own
+/// device: a peer's list change is never refused for its kind (that would
+/// stop every later list change, Q63), and an entry a peer already listed is
+/// carried through this device's later changes unchanged.
+fn refuse_unshared_kind(current: &Manifest, staged: &Manifest) -> Result<()> {
+    let before: BTreeSet<(DocumentId, String)> = kinds_listed(current).into_iter().collect();
+    for (id, kind) in kinds_listed(staged) {
+        if !crate::bootstrap::is_shared_kind(&kind) && !before.contains(&(id, kind.clone())) {
+            return Err(Error::new(
+                Code::Forbidden,
+                format!("a document of kind {kind:?} cannot be added to a shared workspace yet"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a local client of a shared workspace may be served `document`:
+/// only a document the list names under a kind in the shared table. A
+/// document of another kind (a Run, a Schedule, a Social post, or a kind a
+/// newer build adds) can reach this device through a Join or a peer's list
+/// change; it is kept and carried, never opened or listed here, so nothing on
+/// this device runs it (Q27). One entry's lookup: this runs on every local
+/// read and write of a shared document.
+pub(super) fn served_kind(manifest: &Manifest, document: DocumentId) -> Result<()> {
+    if manifest
+        .kind_of(document)
+        .is_some_and(|kind| !crate::bootstrap::is_shared_kind(&kind))
+    {
+        return Err(Error::new(
+            Code::Forbidden,
+            "this kind of document is not opened in a shared workspace",
+        ));
     }
     Ok(())
 }
