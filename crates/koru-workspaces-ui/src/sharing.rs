@@ -208,6 +208,33 @@ impl ShareDraft {
     pub fn needs_public_name(&self) -> bool {
         self.display_name.is_none() && self.status.as_ref().is_some_and(eligible_private)
     }
+
+    /// **This person's own sharing is still finishing on this device**: the
+    /// workspace is shared, the activation's recoverable steps are not done,
+    /// and the attempt to resume is theirs — the Store names it only to the
+    /// Owner who shared from here, or this panel started it.
+    ///
+    /// A member who joined never holds the activation's admission steps, so
+    /// the Store's `complete` stays false on their device for good; that is
+    /// not an unfinished share of theirs, and they are never offered the
+    /// sharer's Resume or Retry.
+    pub fn finishing_own_share(&self) -> bool {
+        self.status.as_ref().is_some_and(|status| {
+            status.shared
+                && !status.complete
+                && (status.pending_attempt.is_some() || self.attempt.is_some())
+        })
+    }
+
+    /// A shared workspace this person is a current member of, with nothing
+    /// of their own left to finish: what the panel shows as shared.
+    pub fn shared_settled(&self) -> bool {
+        self.status.as_ref().is_some_and(|status| {
+            status.shared
+                && status.eligibility == koru_api_client::SharingEligibility::Shared
+                && !self.finishing_own_share()
+        })
+    }
 }
 
 type PublicIdentity = (Option<String>, Option<String>);
