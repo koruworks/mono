@@ -233,11 +233,12 @@ impl SqliteWorkspace {
         // as too new to a private reader. It is a known format here exactly
         // when this repository's own activation receipt names that stamp; a
         // stamp on a manifest no receipt vouches for stays refused.
+        let receipt = repo.shared_activation()?;
         let format_known = match manifest.schema_version() {
             Some(1..=koru_store_core::version::CRDT_SCHEMA_VERSION) => true,
-            Some(koru_store_core::collaboration::SHARED_MANIFEST_FORMAT) => repo
-                .shared_activation()?
-                .is_some_and(|receipt| manifest.matches_shared(&receipt)),
+            Some(koru_store_core::collaboration::SHARED_MANIFEST_FORMAT) => receipt
+                .as_ref()
+                .is_some_and(|receipt| manifest.matches_shared(receipt)),
             _ => false,
         };
         if manifest.workspace_id() != Some(workspace) || !format_known {
@@ -272,6 +273,7 @@ impl SqliteWorkspace {
                 archived: manifest.archived().unwrap_or(false),
                 deleted_at: manifest.workspace_deleted_at(),
                 documents: members,
+                governed: receipt.is_some(),
             },
         ))
     }
