@@ -777,3 +777,5 @@ fn insert_reference(doc: &LoroDoc, reference: &BindingReference) -> Result<()> {
 
 mod foreign;
 pub use foreign::{ForeignCandidate, ForeignRefusal};
+mod rejoin;
+pub use rejoin::RejoinRefusal as RejoinRecordRefusal;

@@ -641,6 +641,87 @@ async fn live_rejoin_review_a_replayed_code_leaves_the_copy_untouched() {
     a.stop().await;
 }
 
+/// **A Leave this device held and the sharer had not heard of survives the
+/// rejoin** (Q66 review). Owner A, Admin C, Editor B. B is removed without
+/// being told; C then leaves, and C's Leave reaches B (through a session
+/// between them) but not A. B rejoins from A, whose record lacks C's Leave:
+/// B's copy still counts C as gone, where rebuilding from A's record alone
+/// would have made C an Admin again on B's device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Live rejoin gate"]
+async fn live_rejoin_keeps_a_leave_the_sharer_had_not_heard_of() {
+    let (root_a, root_b, root_c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (a, c) = pair(root_a.path(), root_c.path(), MemberRole::Admin).await;
+    let b = LiveNode::create(root_b.path(), 83).await;
+    join(&a, &b, MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    // C learns of B from A.
+    c.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(30),
+        || role_in(&c, workspace, b.profile()) == Some(Role::Editor),
+        "the Admin did not learn of the Editor",
+    )
+    .await;
+    a.host.live().cancel_all();
+    c.host.live().cancel_all();
+    wait_held(&a, 0).await;
+    wait_held(&c, 0).await;
+
+    removed_untold(&a, &b).await;
+    // C's Leave reaches B, and not A.
+    b.host
+        .start_live(workspace, c.profile(), c.address().await)
+        .unwrap();
+    wait_held(&b, 1).await;
+    let body = body_by(
+        &c,
+        &c.persona,
+        workspace,
+        Action::Leave {
+            expected: expected_of(&c, workspace, c.profile()),
+        },
+    );
+    let leave = c
+        .fixture
+        .state
+        .sign_and_commit_fact(body)
+        .await
+        .unwrap()
+        .id()
+        .unwrap();
+    eventually_within(
+        Duration::from_secs(15),
+        || ids_of(&b, workspace).contains(&leave),
+        "the Admin's Leave did not reach B",
+    )
+    .await;
+    assert_eq!(role_in(&b, workspace, c.profile()), None);
+    b.host.live().cancel_all();
+    assert!(!ids_of(&a, workspace).contains(&leave));
+
+    rejoin(&a, &b, MemberRole::Editor).await;
+    assert_eq!(role_in(&b, workspace, b.profile()), Some(Role::Editor));
+    assert!(
+        ids_of(&b, workspace).contains(&leave),
+        "the rejoin dropped a Leave this device held"
+    );
+    assert_eq!(
+        role_in(&b, workspace, c.profile()),
+        None,
+        "the rejoin made the Admin who left a member again on B's device"
+    );
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+}
+
 /// Whether `node`'s copy of `document` holds everything up to `version`.
 fn holds_document(
     node: &LiveNode,

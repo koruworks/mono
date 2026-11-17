@@ -26,13 +26,20 @@
 //! finished Join and never takes its slot, so the copy is opened through it
 //! throughout, by this build and by an older one.
 //!
-//! **Old membership facts the copy held that the incoming record lacks are
-//! dropped from the live record**, not merged: every later fact this device
-//! signs depends on the record's heads, and a head the other members lack
-//! would make them refuse it (a Leave included). They are not kept for
-//! export either: an exported copy carries no membership at all (Remove copy
-//! and Export, Q53), and keeping them anywhere else would be a new stored
-//! format.
+//! **The record after a rejoin is the incoming one plus what of the copy's
+//! own still takes effect** ([`Governance::rejoin_union`]): a removal or a
+//! Leave that reached this device and not yet the sharer is kept, so this
+//! device never counts that person a member again; facts that no longer take
+//! effect on top of the incoming record (the person's own facts at the
+//! generation that ended, such as a name stated while removed and not told)
+//! are dropped, since every later fact this device signs depends on the
+//! record's heads. Dropped facts are not kept for export: an exported copy
+//! carries no membership at all (Remove copy and Export, Q53), and keeping
+//! them anywhere else would be a new stored format. An incoming record that
+//! would undo a removal, a Leave or a role change this device applied
+//! refuses the rejoin.
+//!
+//! [`Governance::rejoin_union`]: crate::collaboration::Governance::rejoin_union
 
 use super::root_lifecycle::RestorePlan;
 use super::*;
@@ -316,16 +323,36 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return Err(forbidden());
         }
         self.rejoin_restore_plan(workspace)?;
+        // The record after the rejoin: the staged one, plus every fact the
+        // copy held that still takes effect replayed on top of it (a removal
+        // or a Leave that reached this device and not yet the sharer), and
+        // refused if it would undo what this device holds.
+        let local = self.local_access.clone().ok_or_else(forbidden)?;
+        let receipt = installation.receipt().clone();
+        let incoming = crate::collaboration::Governance::from_snapshot(
+            &staged.snapshot,
+            &receipt,
+            local.authority.as_ref(),
+        )?;
+        let held = self.load_governance_opened(workspace, local.authority.as_ref(), true)?;
+        let merged = incoming
+            .rejoin_union(&held, job.intent.expected_profile, local.authority.as_ref())
+            .map_err(|refusal| refusal.error())?;
+        let projection = merged.project(local.authority.as_ref())?;
+        if projection.active_role(job.intent.expected_profile) != Some(job.intent.consent.role)
+            || projection.pin(job.intent.expected_profile) != Some(job.intent.actor.binding)
+            || !merged.version().includes_vv(&staged.version)
+        {
+            return Err(forbidden());
+        }
         let batch = UpdateBatch {
             document: governance,
-            updates: vec![staged.snapshot.clone()],
-            version_vector: staged.version.encode(),
-            frontiers: staged.frontiers.clone(),
+            updates: vec![merged.snapshot()?],
+            version_vector: merged.version().encode(),
+            frontiers: merged.frontiers(),
             received_at: Timestamp::now(),
             origins: vec![UpdateOrigin::Store],
         };
-        let receipt = installation.receipt().clone();
-        let local = self.local_access.clone().ok_or_else(forbidden)?;
         let actor = job.intent.actor.clone();
         let mut result = Ok(());
         let open = self.open.get_mut(&workspace).expect("opened above");
@@ -338,7 +365,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         // documents' standing and the live state are read afresh.
         self.open.remove(&workspace);
         result?;
-        tracing::info!(workspace = %workspace, "rejoin: the copy's membership record was rebuilt from the incoming one");
+        tracing::info!(workspace = %workspace, "rejoin: the copy's membership record was rebuilt from the incoming one and what still takes effect of its own");
         Ok(())
     }
 
