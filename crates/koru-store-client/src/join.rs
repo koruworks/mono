@@ -140,6 +140,7 @@ impl JoinDraft {
             consent,
             member: Some(member),
             blocker: None,
+            rejoin,
             ..
         } = preview
         else {
@@ -160,6 +161,9 @@ impl JoinDraft {
             code: self.code.clone(),
             consent: consent.clone(),
             confirmed_member: member.clone(),
+            // The preview the app displayed said this is a rejoin, and the
+            // app shows the rejoin message with it (Q66).
+            rejoin: rejoin.is_some(),
         });
         Ok(())
     }

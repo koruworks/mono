@@ -82,7 +82,7 @@ pub(super) fn transition(
     if matches!(next.phase, Phase::Complete { .. }) {
         return Err(conflict());
     }
-    transition_inner(connection, expected, next, None, effect)
+    transition_inner(connection, expected, next, Finish::None, effect)
 }
 
 pub(super) fn publish(
@@ -103,16 +103,109 @@ pub(super) fn publish(
         connection,
         Some(expected),
         complete,
-        Some(publication),
+        Finish::Join(publication),
         recheck,
     )
+}
+
+/// **The finish of a rejoin** (Q66): the job's Promoted -> Complete, and for a
+/// copy that was in the Trash its restore, in one transaction. The job runs
+/// beside the copy's own finished Join and leaves the active slot naming
+/// that Join, so the copy keeps opening exactly as before. No route is
+/// written but the restore's own, and a restore may not take a document that
+/// is routed to another workspace.
+pub(super) fn finish_rejoin(
+    connection: &mut Connection,
+    expected: &Job,
+    complete: &Job,
+    restore: Option<&RootPublication<'_>>,
+    recheck: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    if !matches!(expected.phase, Phase::Promoted { .. })
+        || !matches!(complete.phase, Phase::Complete { .. })
+    {
+        return Err(conflict());
+    }
+    transition_inner(
+        connection,
+        Some(expected),
+        complete,
+        Finish::Rejoin(restore),
+        recheck,
+    )
+}
+
+enum Finish<'a> {
+    None,
+    Join(&'a koru_store_core::adoption::Publication),
+    Rejoin(Option<&'a RootPublication<'a>>),
+}
+
+fn terminal(phase: &Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Complete { .. } | Phase::Closed { .. } | Phase::Cancelled | Phase::Superseded { .. }
+    )
+}
+
+/// **Whether `next` may run beside the job `owner` holding the workspace's
+/// active slot: a rejoin** (Q66). Only when the slot names this Profile's own
+/// finished Join of the same workspace (the job whose ownership receipt the
+/// copy's directory holds, and through which the copy is opened), the
+/// workspace's row is placed under this Profile, and no other unfinished job
+/// of this Profile names the workspace. Anything else is the ordinary
+/// conflict. A rejoin job never writes or removes the slot.
+fn rejoin_beside(tx: &Connection, next: &Job, owner: &str, key: &str) -> Result<()> {
+    let intent = &next.intent;
+    let workspace = intent.consent.workspace;
+    let prefix = job_prefix(intent.expected_profile);
+    let tail = owner.strip_prefix(&prefix).ok_or_else(conflict)?;
+    let id = WorkspaceAdoptionId::parse(tail).ok_or_else(conflict)?;
+    let custodian = read(tx, intent.expected_profile, id)?.ok_or_else(conflict)?;
+    if !matches!(custodian.phase, Phase::Complete { .. })
+        || custodian.intent.consent.workspace != workspace
+        || custodian.intent.id == intent.id
+    {
+        return Err(conflict());
+    }
+    let placed: Option<String> = tx
+        .query_row(
+            "SELECT owner FROM workspaces WHERE id=?1",
+            [workspace.to_storage()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_failed)?;
+    if placed != Some(intent.expected_profile.to_storage()) {
+        return Err(conflict());
+    }
+    let upper = format!("{prefix}~");
+    let mut query = tx
+        .prepare("SELECT key,value FROM store_state WHERE key>?1 AND key<?2")
+        .map_err(sql_failed)?;
+    let rows = query
+        .query_map(params![prefix, upper], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(sql_failed)?;
+    for row in rows {
+        let (other, value) = row.map_err(sql_failed)?;
+        if other == key || other == owner {
+            continue;
+        }
+        let job = Job::decode(&value)?;
+        if job.intent.consent.workspace == workspace && !terminal(&job.phase) {
+            return Err(conflict());
+        }
+    }
+    Ok(())
 }
 
 fn transition_inner(
     connection: &mut Connection,
     expected: Option<&Job>,
     next: &Job,
-    publication: Option<&koru_store_core::adoption::Publication>,
+    finish: Finish<'_>,
     effect: &mut dyn FnMut() -> Result<()>,
 ) -> Result<()> {
     let value = next.canonical()?;
@@ -173,13 +266,26 @@ fn transition_inner(
         return Err(conflict());
     }
     let active = active_key(intent.consent.workspace);
-    if raw(&tx, &active)?.is_some_and(|owner| owner != key) {
+    // A slot held by another job refuses, unless this is a rejoin beside the
+    // copy's own finished Join (Q66); that job never takes the slot.
+    let beside = match raw(&tx, &active)? {
+        Some(owner) if owner != key => {
+            rejoin_beside(&tx, next, &owner, &key)?;
+            true
+        }
+        _ => false,
+    };
+    if matches!(finish, Finish::Rejoin(_)) && !beside {
         return Err(conflict());
     }
-    if matches!(
-        next.phase,
-        Phase::Retiring { .. } | Phase::Superseded { .. }
-    ) {
+    // A rejoin's stage was never published: superseding it retires only the
+    // stage, and the copy's own row and root are the copy's, not this job's.
+    if !beside
+        && matches!(
+            next.phase,
+            Phase::Retiring { .. } | Phase::Superseded { .. }
+        )
+    {
         let occupied: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=?1) OR EXISTS(SELECT 1 FROM root_catalog_units WHERE unit_kind='workspace_catalog' AND subject_id=?1) OR EXISTS(SELECT 1 FROM root_catalog_overlays WHERE unit_kind='workspace_catalog' AND subject_id=?1)",
             [intent.consent.workspace.to_storage()], |row| row.get(0)).map_err(sql_failed)?;
@@ -188,7 +294,50 @@ fn transition_inner(
         }
     }
     effect()?;
-    if let Some(publication) = publication {
+    if let Finish::Rejoin(Some(restore)) = &finish {
+        // The restore's routes: a document routed to the copy's own
+        // workspace is the copy's; one routed elsewhere refuses the finish.
+        for projection in &restore.projections {
+            match projection {
+                RootProjection::WorkspaceRestored {
+                    workspace,
+                    documents,
+                } if workspace.id == intent.consent.workspace
+                    && workspace.owner == intent.expected_profile =>
+                {
+                    for document in *documents {
+                        let routed: Option<String> = tx
+                            .query_row(
+                                "SELECT workspace_id FROM document_locations WHERE document_id=?1",
+                                [document.to_storage()],
+                                |row| row.get(0),
+                            )
+                            .optional()
+                            .map_err(sql_failed)?;
+                        if routed.is_some_and(|owner| owner != workspace.id.to_storage()) {
+                            return Err(conflict());
+                        }
+                    }
+                }
+                _ => return Err(conflict()),
+            }
+        }
+        if !restore.state.is_empty()
+            || restore.units.iter().any(|(unit, _)| {
+                *unit
+                    != CatalogUnitRef::Workspace {
+                        workspace: intent.consent.workspace,
+                    }
+            })
+        {
+            return Err(conflict());
+        }
+        super::write_root_publication(&tx, intent.scope, restore)?;
+    }
+    if let Finish::Join(publication) = finish {
+        if beside {
+            return Err(conflict());
+        }
         let workspace = publication.workspace();
         // Any retained root history/overlay blocks resurrection, even when a
         // prior deletion/purge removed its ordinary listing. Never replace a
@@ -222,7 +371,10 @@ fn transition_inner(
         }
     }
     tx.execute("INSERT INTO store_state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(sql_failed)?;
-    if matches!(
+    if beside {
+        // The slot keeps naming the copy's own Join: the copy is opened
+        // through it, in this build and in an older one.
+    } else if matches!(
         next.phase,
         Phase::Cancelled | Phase::Closed { .. } | Phase::Superseded { .. }
     ) {

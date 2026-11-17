@@ -139,6 +139,7 @@ fn preview() -> WorkspaceJoinPreview {
             color: None,
         }),
         blocker: None,
+        rejoin: None,
     }
 }
 #[test]

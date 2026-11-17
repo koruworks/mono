@@ -14,8 +14,24 @@ pub struct VerifiedInstallation {
     receipt: ActivationReceipt,
     index: VerifiedIndex,
     appearance: crate::collaboration::Appearance,
+    /// The verified membership record as it stands in the stage (the
+    /// sharer's, plus this person's own name fact once committed), and the
+    /// role it gives this device's member. A rejoin rebuilds the copy's
+    /// record from exactly these bytes (Q66).
+    governance: StagedGovernance,
+}
+/// The stage's verified membership record, for a rejoin.
+#[derive(Clone)]
+pub struct StagedGovernance {
+    pub snapshot: Vec<u8>,
+    pub version: loro::VersionVector,
+    pub frontiers: Vec<u8>,
+    pub role: crate::collaboration::Role,
 }
 impl VerifiedInstallation {
+    pub fn governance(&self) -> &StagedGovernance {
+        &self.governance
+    }
     pub fn allocation(&self) -> &AllocationReceipt {
         &self.allocation
     }
@@ -289,5 +305,13 @@ pub fn verify_installation<R: WorkspaceRepo>(
         receipt: receipt.clone(),
         index: index.index().clone().verify()?,
         appearance: projection.appearance.clone(),
+        governance: StagedGovernance {
+            snapshot: held.snapshot()?,
+            version: held.version(),
+            frontiers: held.frontiers(),
+            role: projection
+                .active_role(job.intent.expected_profile)
+                .ok_or_else(|| Error::bare(Code::Forbidden))?,
+        },
     })
 }

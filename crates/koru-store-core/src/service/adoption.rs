@@ -87,7 +87,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         local.authority.check_current(workspace, &actor)?;
         Ok(actor)
     }
-    fn check_adoption_job_actor(&self, job: &Job) -> Result<()> {
+    pub(super) fn check_adoption_job_actor(&self, job: &Job) -> Result<()> {
         if self.adoption_actor(job.intent.expected_profile, job.intent.consent.workspace)?
             != job.intent.actor
         {

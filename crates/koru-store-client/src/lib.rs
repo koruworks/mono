@@ -44,6 +44,7 @@ pub use koru_store_wire::{
     AcceptWorkspaceJoin, PreviewWorkspaceJoin, SupersedeWorkspaceJoin, WorkspaceJoinConsent,
     WorkspaceJoinPage, WorkspaceJoinPreview, WorkspaceJoinProblem, WorkspaceJoinProgress,
     WorkspaceJoinQuery, WorkspaceJoinState, WorkspaceJoinStatus, WorkspaceJoinStep,
+    WorkspaceRejoin,
 };
 pub mod sync;
 

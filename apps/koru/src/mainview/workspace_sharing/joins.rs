@@ -20,6 +20,9 @@ pub(super) struct JoinPanel {
     selected_match: usize,
     confirm_supersede: Option<koru_store_core::ids::WorkspaceAdoptionId>,
     observe_due: Option<Instant>,
+    /// A completed rejoin asked this window's copy for its standing again
+    /// (Q66), once: an open read-only copy turns editable for a writer.
+    rejoin_rechecked: bool,
     pub(super) focus: &'static str,
 }
 impl JoinPanel {
@@ -32,6 +35,7 @@ impl JoinPanel {
             selected_match: 0,
             confirm_supersede: None,
             observe_due: None,
+            rejoin_rechecked: false,
             focus: "join-input",
         }
     }
@@ -39,11 +43,12 @@ impl JoinPanel {
 /// `scope_refused`: this window's sharing probe answered no, so a
 /// `forbidden` is a missing scope rather than an unconfirmed result.
 /// `copy_present`: the invitation names a workspace already in this device's
-/// catalog (any Profile's, in the Trash or not). The Join's adoption then
-/// fails at the catalog, which the Join reports as a storage conflict; only
-/// that refusal, with such a row present, reads as the copy being in the
-/// way. A current member's Join completes on the workspace it already has
-/// and is never told this.
+/// catalog (any Profile's, in the Trash or not). Such a copy is either
+/// rejoined (Q66: the preview says `rejoin`, and the message says what a
+/// rejoin does) or refuses this Join for a reason the preview names (another
+/// Profile's copy, a workspace shared again, a purged copy). The Store also
+/// refuses an Accept that did not acknowledge a rejoin; with such a row
+/// present, that refusal reads as the copy being in the way.
 fn status(attempt: Option<&Attempt>, scope_refused: bool, copy_present: bool) -> Words {
     let Some(a) = attempt else {
         return Words::JoinCode;
@@ -58,6 +63,9 @@ fn status(attempt: Option<&Attempt>, scope_refused: bool, copy_present: bool) ->
     if let Some(error) = a.error {
         if scope_refused && error == koru_store_core::Code::Forbidden {
             return Words::SharingNotAllowedHere;
+        }
+        if copy_present && error == koru_store_core::Code::WorkspaceExists {
+            return Words::JoinCopyPresent;
         }
         return if matches!(
             error,
@@ -77,9 +85,12 @@ fn status(attempt: Option<&Attempt>, scope_refused: bool, copy_present: bool) ->
         Some(State::NeedsSupersession { .. }) => Words::JoinSupersedeDisclosure,
         Some(State::Pending { .. } | State::RetryLocal { .. }) => Words::JoinLocalPending,
         Some(State::Cancelled | State::Superseded) => Words::JoinStopped,
+        // The sharer closed the Join because this person is a member
+        // already (the only closure that is not an expiry or a cancel): a
+        // plain outcome, nothing to retry.
         Some(State::Refused {
-            reason: Problem::StorageConflict,
-        }) if copy_present => Words::JoinCopyPresent,
+            reason: Problem::MembershipChanged,
+        }) => Words::JoinAlreadyMemberOutcome,
         Some(State::Refused { reason }) => refusal(*reason),
         None => match a.preview.as_ref() {
             Some(Preview::Refused { reason }) => refusal(*reason),
@@ -87,6 +98,26 @@ fn status(attempt: Option<&Attempt>, scope_refused: bool, copy_present: bool) ->
                 blocker: Some(Problem::NameRequired),
                 ..
             }) => Words::SharingPublicName,
+            Some(Preview::Ready {
+                blocker: Some(reason),
+                ..
+            }) => refusal(*reason),
+            // This device still counts the person a member: a current
+            // member, or one removed without being told, whose Accept is a
+            // rejoin. Both are said, truthfully.
+            Some(Preview::Ready {
+                rejoin: Some(rejoin),
+                consent,
+                ..
+            }) if rejoin.member => match rejoin_words(consent.role) {
+                Words::JoinRejoin => Words::JoinAlreadyMember,
+                _ => Words::JoinAlreadyMemberViewer,
+            },
+            Some(Preview::Ready {
+                rejoin: Some(_),
+                consent,
+                ..
+            }) => rejoin_words(consent.role),
             Some(Preview::Ready { .. }) => Words::JoinAccept,
             None => Words::JoinCode,
         },
@@ -99,7 +130,30 @@ fn refusal(reason: Problem) -> Words {
         Problem::InvalidCode => Words::JoinInvalidCode,
         Problem::NameRequired => Words::SharingNameNeeded,
         Problem::UnsupportedBuild | Problem::UnsupportedPolicy => Words::JoinUnsupported,
+        Problem::CopyPresent => Words::JoinCopyPresent,
+        Problem::CopyInOtherProfile => Words::JoinCopyOtherProfile,
+        Problem::CopySharedAgain => Words::JoinCopySharedAgain,
+        Problem::CopyRemoved => Words::JoinCopyRemoved,
         _ => Words::JoinUnavailable,
+    }
+}
+/// What a rejoin says before Accept (Q66): changes made away sync with a
+/// role that may write, and wait while the person can only view.
+fn rejoin_words(role: koru_api_client::MemberRole) -> Words {
+    match role {
+        koru_api_client::MemberRole::Owner
+        | koru_api_client::MemberRole::Admin
+        | koru_api_client::MemberRole::Editor => Words::JoinRejoin,
+        _ => Words::JoinRejoinViewer,
+    }
+}
+/// A status line as shown: the copy's Profile named where the words name it.
+fn said(word: Words, copy_owner: Option<&str>) -> String {
+    let text = words(word);
+    if word == Words::JoinCopyOtherProfile {
+        text.replace("{}", &public_text(copy_owner.unwrap_or("")))
+    } else {
+        text.to_string()
     }
 }
 fn button(part: &'static str, label: Words, disabled: bool) -> El {
@@ -218,6 +272,31 @@ impl MainView {
         let Some(join) = panel.joining.as_mut() else {
             return false;
         };
+        // A completed rejoin: this window's copy of the workspace, open
+        // read-only, asks the Store for its standing again (Q66), once.
+        let rejoined = attempt
+            .as_ref()
+            .and_then(|a| match (&a.preview, &a.status) {
+                (
+                    Some(Preview::Ready {
+                        rejoin: Some(_), ..
+                    }),
+                    Some(status),
+                ) => match status.state {
+                    State::Complete { workspace } => Some(workspace),
+                    _ => None,
+                },
+                _ => None,
+            });
+        if let Some(workspace) = rejoined
+            && !join.rejoin_rechecked
+        {
+            join.rejoin_rechecked = true;
+            self.ask_pane(koru_workspace_host::PaneRequest::RecheckSharing(
+                WorkspaceId::from_uuid(workspace.as_uuid()),
+            ));
+            return true;
+        }
         let pending = matching
             && attempt.as_ref().is_some_and(|a| {
                 !a.busy
@@ -283,6 +362,23 @@ impl MainView {
         };
         named.is_some_and(|workspace| self.workspace_controller.borrow().row(workspace).is_some())
     }
+    /// The name of the Profile holding this device's copy of the workspace the
+    /// Join names, for a refusal that names it.
+    pub(super) fn join_copy_owner(&self, a: Option<&Attempt>) -> Option<String> {
+        let a = a?;
+        let named = match (&a.preview, &a.status) {
+            (Some(Preview::Ready { consent, .. }), _) => consent.workspace,
+            (_, Some(status)) => status.target_workspace,
+            _ => return None,
+        };
+        let controller = self.workspace_controller.borrow();
+        let owner = controller.row(named)?.owner;
+        controller
+            .profiles()
+            .iter()
+            .find(|p| p.id == owner)
+            .map(|p| p.name.clone())
+    }
     fn join_pinned_label(&self, a: Option<&Attempt>) -> Option<String> {
         let profile = a?.profile;
         let controller = self.workspace_controller.borrow();
@@ -295,9 +391,11 @@ impl MainView {
         let retained = self.join_retained_count();
         let scope_refused = self.sharing_scope_refused();
         let copy_present = self.join_copy_present(attempt.as_ref());
+        let copy_owner = self.join_copy_owner(attempt.as_ref());
         let panel = self.workspace_share.as_mut().unwrap();
         panel.scope_refused = scope_refused;
         panel.join_copy_present = copy_present;
+        panel.join_copy_owner = copy_owner;
         let join = panel.joining.as_mut().unwrap();
         let needs_name = attempt.as_ref().is_some_and(|a| {
             !a.sent()
@@ -884,6 +982,9 @@ impl MainView {
                 Words::SharingProfileChanged
             })
         );
+        if let Some(owner) = self.join_copy_owner(attempt.as_ref()) {
+            label = label.replace("{}", &public_text(&owner));
+        }
         if !matching && let Some(pinned) = self.join_pinned_label(attempt.as_ref()) {
             label.push_str(&format!(". {pinned}"));
         }
@@ -1160,20 +1261,63 @@ impl SharePanel {
             }
         }
         body = body.child(
-            text(words(if panel.input_error {
-                if panel.name_input {
-                    Words::SharingNameNeeded
+            text(said(
+                if panel.input_error {
+                    if panel.name_input {
+                        Words::SharingNameNeeded
+                    } else {
+                        Words::JoinInvalidCode
+                    }
+                } else if matching || a.is_none() {
+                    status(a, self.scope_refused, self.join_copy_present)
                 } else {
-                    Words::JoinInvalidCode
-                }
-            } else if matching || a.is_none() {
-                status(a, self.scope_refused, self.join_copy_present)
-            } else {
-                Words::SharingProfileChanged
-            }))
+                    Words::SharingProfileChanged
+                },
+                self.join_copy_owner.as_deref(),
+            ))
             .role(roles::HINT)
             .wrap(),
         );
+        if a.is_some_and(|a| {
+            !a.sent()
+                && matches!(
+                    a.preview,
+                    Some(Preview::Ready {
+                        rejoin: Some(koru_api_client::WorkspaceRejoin { trashed: true, .. }),
+                        blocker: None,
+                        ..
+                    })
+                )
+        }) {
+            body = body.child(
+                text(words(Words::JoinRejoinTrashed))
+                    .role(roles::HINT)
+                    .wrap(),
+            );
+        }
+        // The Store knows this copy holds typing set aside when access was
+        // lost: a rejoin does not send it, and the panel says so.
+        if a.is_some_and(|a| {
+            !a.sent()
+                && matches!(
+                    a.preview,
+                    Some(Preview::Ready {
+                        rejoin: Some(koru_api_client::WorkspaceRejoin {
+                            set_aside: true,
+                            member: false,
+                            ..
+                        }),
+                        blocker: None,
+                        ..
+                    })
+                )
+        }) {
+            body = body.child(
+                text(words(Words::JoinRejoinSetAside))
+                    .role(roles::HINT)
+                    .wrap(),
+            );
+        }
         if retained > 0 {
             body = body.child(button("join-retained", Words::JoinReview, false));
         }

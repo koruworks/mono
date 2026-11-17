@@ -25,6 +25,7 @@ mod delivery;
 mod load;
 mod reconnect;
 mod presence;
+mod rejoin;
 
 /// The gateway's adapter (`koru-api-gateway` `BridgeSigner`), purpose for
 /// purpose; refusals are not told apart here.
@@ -431,6 +432,7 @@ async fn join(a: &LiveNode, b: &LiveNode, role: MemberRole) {
                 code,
                 consent,
                 confirmed_member: member,
+                rejoin: false,
             },
         )
         .await
@@ -1103,6 +1105,7 @@ async fn join_without_resume(
                 code,
                 consent,
                 confirmed_member: member,
+                rejoin: false,
             },
         )
         .await

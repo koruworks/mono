@@ -906,3 +906,367 @@ fn listing_rejects_a_valid_job_stored_under_the_wrong_cursor_key() {
         Code::CorruptState
     );
 }
+
+// ----------------------------------------------------------------- Rejoin
+// A rejoin (Q66) runs beside the copy's own finished Join. Each rule below
+// has a test that fails when the rule is undone.
+
+/// The copy's own Join, published Complete, and a rejoin job for the same
+/// workspace by the same Profile and actor, stored at `phase_of` (Ready or
+/// Promoted) beside it. Answers the catalog, the copy's Join, the rejoin job
+/// and the rejoin's Complete.
+fn rejoin_fixture(promoted: bool) -> (SqliteCatalog, Job, Job, Job) {
+    let (mut catalog, job, complete, publication) = promoted_fixture();
+    catalog
+        .publish_adoption(&job, &complete, &publication, &mut || Ok(()))
+        .unwrap();
+    let Phase::Promoted { cut, .. } = job.phase else {
+        unreachable!("the fixture is Promoted")
+    };
+    let mut rejoin = job.clone();
+    rejoin.intent.id = WorkspaceAdoptionId::new();
+    rejoin.phase = Phase::Receiving {
+        allocation: AllocationNonce([61; 32]),
+        receipt: Digest([30; 32]),
+        cut,
+    };
+    let receipt = koru_store_core::adoption::AllocationReceipt::for_job(&rejoin)
+        .unwrap()
+        .digest()
+        .unwrap();
+    rejoin.phase = if promoted {
+        Phase::Promoted {
+            allocation: AllocationNonce([61; 32]),
+            receipt,
+            cut,
+        }
+    } else {
+        Phase::Ready {
+            allocation: AllocationNonce([61; 32]),
+            receipt,
+            cut,
+        }
+    };
+    catalog
+        .connection
+        .execute(
+            "INSERT INTO store_state(key,value) VALUES(?1,?2)",
+            params![
+                job_key(rejoin.intent.expected_profile, rejoin.intent.id),
+                rejoin.canonical().unwrap()
+            ],
+        )
+        .unwrap();
+    let name = rejoin.member_name.as_ref().unwrap().committed.unwrap();
+    let done = next(
+        &rejoin,
+        Phase::Complete {
+            allocation: AllocationNonce([61; 32]),
+            receipt,
+            cut,
+            name,
+        },
+    );
+    (catalog, complete, rejoin, done)
+}
+
+fn slot(catalog: &SqliteCatalog, job: &Job) -> Option<String> {
+    catalog
+        .connection
+        .query_row(
+            "SELECT value FROM store_state WHERE key=?1",
+            [active_key(job.intent.consent.workspace)],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap()
+}
+
+/// **The active slot keeps naming the copy's own Join through a whole
+/// rejoin, its finish included.** The copy is opened through that slot
+/// (`open_workspace_storage`); a rejoin job that took it would leave the copy
+/// unopenable, in this build and in an older one.
+#[test]
+fn a_rejoin_runs_beside_the_copys_join_and_never_takes_its_slot() {
+    let (mut catalog, custodian, promoted, complete) = rejoin_fixture(true);
+    let custodian_key = job_key(custodian.intent.expected_profile, custodian.intent.id);
+    assert_eq!(
+        slot(&catalog, &custodian).as_deref(),
+        Some(custodian_key.as_str())
+    );
+    catalog
+        .finish_rejoin(&promoted, &complete, None, &mut || Ok(()))
+        .unwrap();
+    assert_eq!(
+        catalog
+            .adoption_job(complete.intent.expected_profile, complete.intent.id)
+            .unwrap(),
+        Some(complete.clone())
+    );
+    assert_eq!(
+        slot(&catalog, &custodian).as_deref(),
+        Some(custodian_key.as_str())
+    );
+    // An exact retry is read-only and answers the same.
+    catalog
+        .finish_rejoin(&promoted, &complete, None, &mut || Ok(()))
+        .unwrap();
+    // A fresh rejoin (the person rejoins once more later) starts beside the
+    // same finished Join, and still never takes the slot.
+    let again = Job::accepted(Intent {
+        id: WorkspaceAdoptionId::new(),
+        ..custodian.intent.clone()
+    })
+    .unwrap();
+    catalog
+        .transition_adoption(None, &again, &mut || Ok(()))
+        .unwrap();
+    assert_eq!(
+        slot(&catalog, &custodian).as_deref(),
+        Some(custodian_key.as_str())
+    );
+}
+
+/// **Only one unfinished rejoin per workspace and Profile**: the slot no
+/// longer serializes them, so the catalog does.
+#[test]
+fn a_second_unfinished_rejoin_of_the_same_copy_is_refused() {
+    let (mut catalog, custodian, _ready, _) = rejoin_fixture(false);
+    let second = Job::accepted(Intent {
+        id: WorkspaceAdoptionId::new(),
+        ..custodian.intent.clone()
+    })
+    .unwrap();
+    let mut called = false;
+    assert_eq!(
+        catalog
+            .transition_adoption(None, &second, &mut || {
+                called = true;
+                Ok(())
+            })
+            .unwrap_err()
+            .code(),
+        Code::IdempotencyConflict
+    );
+    assert!(!called);
+}
+
+/// **A rejoin needs the copy's finished Join and the copy's Profile.** A
+/// slot held by an unfinished Join, or a copy placed under another Profile,
+/// is the ordinary conflict, before any effect.
+#[test]
+fn a_rejoin_needs_the_copys_finished_join_and_its_profile() {
+    // The slot names a Join that is not finished.
+    let (mut catalog, job, _, _) = promoted_fixture();
+    let beside = Job::accepted(Intent {
+        id: WorkspaceAdoptionId::new(),
+        ..job.intent.clone()
+    })
+    .unwrap();
+    assert_eq!(
+        catalog
+            .transition_adoption(None, &beside, &mut || Ok(()))
+            .unwrap_err()
+            .code(),
+        Code::IdempotencyConflict
+    );
+    // The copy is placed under another Profile (and no other rejoin is
+    // unfinished, so only the placement can refuse).
+    let (mut catalog, job, custodian, publication) = promoted_fixture();
+    catalog
+        .publish_adoption(&job, &custodian, &publication, &mut || Ok(()))
+        .unwrap();
+    let own = Job::accepted(Intent {
+        id: WorkspaceAdoptionId::new(),
+        ..custodian.intent.clone()
+    })
+    .unwrap();
+    catalog
+        .transition_adoption(None, &own, &mut || Ok(()))
+        .expect("beside the copy of its own Profile, a rejoin starts");
+    let cancelled = next(&own, Phase::Cancelled);
+    catalog
+        .transition_adoption(Some(&own), &cancelled, &mut || Ok(()))
+        .unwrap();
+    let other = Profile::new(
+        "Other persona",
+        Locale::parse("en").unwrap(),
+        Timestamp::from_millis(1),
+    )
+    .unwrap();
+    catalog.put_profile(&other).unwrap();
+    catalog
+        .connection
+        .execute(
+            "UPDATE workspaces SET owner=?1 WHERE id=?2",
+            params![
+                other.id.to_storage(),
+                custodian.intent.consent.workspace.to_storage()
+            ],
+        )
+        .unwrap();
+    let beside = Job::accepted(Intent {
+        id: WorkspaceAdoptionId::new(),
+        ..custodian.intent.clone()
+    })
+    .unwrap();
+    assert_eq!(
+        catalog
+            .transition_adoption(None, &beside, &mut || Ok(()))
+            .unwrap_err()
+            .code(),
+        Code::IdempotencyConflict
+    );
+}
+
+/// **A failed rejoin is superseded while the copy's row exists**, and its
+/// supersession leaves the slot naming the copy's Join. An ordinary Join
+/// may not be superseded over a retained row (that refusal stays).
+#[test]
+fn a_failed_rejoin_is_superseded_while_the_copy_row_exists() {
+    let (mut catalog, custodian, ready, _) = rejoin_fixture(false);
+    let superseded = next(&ready, ready.phase.superseded().unwrap());
+    catalog
+        .transition_adoption(Some(&ready), &superseded, &mut || Ok(()))
+        .unwrap();
+    assert_eq!(
+        catalog
+            .adoption_job(ready.intent.expected_profile, ready.intent.id)
+            .unwrap(),
+        Some(superseded)
+    );
+    assert_eq!(
+        slot(&catalog, &custodian),
+        Some(job_key(
+            custodian.intent.expected_profile,
+            custodian.intent.id
+        ))
+    );
+}
+
+/// **The finish routes only the restore's documents, and none away from
+/// another workspace.** Documents are no longer merged at a rejoin, so the
+/// only routing its finish writes is a former copy's restore out of the
+/// Trash. A document already routed to the copy's own workspace is the
+/// copy's; one routed to another workspace refuses the whole finish.
+#[test]
+fn a_rejoin_finish_restores_routes_of_its_own_workspace_only() {
+    use koru_store_core::ports::{RootProjection, RootPublication, RootUnitWrite};
+    let (mut catalog, custodian, promoted, complete) = rejoin_fixture(true);
+    let workspace = catalog
+        .workspace(custodian.intent.consent.workspace)
+        .unwrap()
+        .unwrap();
+    let unit = CatalogUnitRef::Workspace {
+        workspace: workspace.id,
+    };
+    let row = catalog
+        .root_catalog_unit(custodian.intent.scope, unit)
+        .unwrap()
+        .unwrap();
+    let write = RootUnitWrite::Durable {
+        commit: koru_store_core::ports::RootCatalogUnitCommit {
+            unit,
+            snapshot: row.snapshot.clone(),
+            expected_revision: Some(row.revision),
+        },
+        clear_overlay: false,
+    };
+    let own: Vec<DocumentId> = catalog
+        .connection
+        .prepare("SELECT document_id FROM document_locations WHERE workspace_id=?1")
+        .unwrap()
+        .query_map([workspace.id.to_storage()], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|id| DocumentId::parse(&id.unwrap()).unwrap())
+        .collect();
+    assert!(!own.is_empty());
+    // A document routed to another workspace.
+    let mut elsewhere =
+        Workspace::new(workspace.owner, "Elsewhere", Timestamp::from_millis(5)).unwrap();
+    elsewhere.id = WorkspaceId::new();
+    catalog.put_workspace(&elsewhere).unwrap();
+    let foreign = DocumentId::new();
+    catalog
+        .connection
+        .execute(
+            "INSERT INTO document_locations(document_id,workspace_id) VALUES(?1,?2)",
+            params![foreign.to_storage(), elsewhere.id.to_storage()],
+        )
+        .unwrap();
+    let mut taking = own.clone();
+    taking.push(foreign);
+    let refused = RootPublication {
+        units: vec![(unit, write.clone())],
+        projections: vec![RootProjection::WorkspaceRestored {
+            workspace: &workspace,
+            documents: &taking,
+        }],
+        state: Vec::new(),
+    };
+    assert_eq!(
+        catalog
+            .finish_rejoin(&promoted, &complete, Some(&refused), &mut || Ok(()))
+            .unwrap_err()
+            .code(),
+        Code::IdempotencyConflict
+    );
+    let routed: String = catalog
+        .connection
+        .query_row(
+            "SELECT workspace_id FROM document_locations WHERE document_id=?1",
+            [foreign.to_storage()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        routed,
+        elsewhere.id.to_storage(),
+        "the other workspace keeps its route"
+    );
+    assert_eq!(
+        catalog
+            .adoption_job(promoted.intent.expected_profile, promoted.intent.id)
+            .unwrap(),
+        Some(promoted.clone())
+    );
+    // Only the copy's own documents: accepted, in the one transaction.
+    let accepted = RootPublication {
+        units: vec![(unit, write)],
+        projections: vec![RootProjection::WorkspaceRestored {
+            workspace: &workspace,
+            documents: &own,
+        }],
+        state: Vec::new(),
+    };
+    catalog
+        .finish_rejoin(&promoted, &complete, Some(&accepted), &mut || Ok(()))
+        .unwrap();
+    assert_eq!(
+        catalog
+            .adoption_job(complete.intent.expected_profile, complete.intent.id)
+            .unwrap(),
+        Some(complete)
+    );
+}
+
+/// **The rejoin finish is only for a job beside the copy's Join**: the Join
+/// that holds the slot (an ordinary Join) cannot complete through it, which
+/// would publish nothing.
+#[test]
+fn an_ordinary_join_cannot_finish_as_a_rejoin() {
+    let (mut catalog, job, complete, _) = promoted_fixture();
+    assert_eq!(
+        catalog
+            .finish_rejoin(&job, &complete, None, &mut || Ok(()))
+            .unwrap_err()
+            .code(),
+        Code::IdempotencyConflict
+    );
+    assert_eq!(
+        catalog
+            .adoption_job(job.intent.expected_profile, job.intent.id)
+            .unwrap(),
+        Some(job)
+    );
+}

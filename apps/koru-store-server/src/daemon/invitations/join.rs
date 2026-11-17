@@ -13,5 +13,7 @@ pub(in crate::daemon) static LAST_BOOTSTRAP_REFUSAL: std::sync::Mutex<Option<Str
 #[cfg(test)]
 pub(in crate::daemon) use host::CompletionObserver;
 pub(super) use host::{Queue, Work, execute};
+#[cfg(test)]
+pub(in crate::daemon) use transfer::REJOIN_STOP_AFTER_MERGE;
 
 pub(in crate::daemon) use crate::daemon::foreign_governance::require_internal_foreign_governance;

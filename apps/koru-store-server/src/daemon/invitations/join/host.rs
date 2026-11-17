@@ -10,6 +10,7 @@ use koru_store_core::admission::{
 };
 use koru_store_core::adoption::{Consent, Intent, Job, Phase};
 use koru_store_core::ids::WorkspaceAdoptionId;
+use koru_store_core::service::{RejoinCopy, RejoinRefusal};
 use koru_store_wire::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -242,17 +243,49 @@ fn observe(job: &Job, active: bool, failure: Option<WorkspaceJoinProblem>) -> Wo
     }
 }
 
+/// What the preview says of the copy this device holds (Q66): a rejoin, or
+/// the reason the copy refuses this Join.
+fn rejoin_preview(
+    copy: Option<&RejoinCopy>,
+) -> (Option<WorkspaceRejoin>, Option<WorkspaceJoinProblem>) {
+    match copy {
+        None | Some(RejoinCopy::None) => (None, None),
+        Some(RejoinCopy::Rejoin(plan)) => (
+            Some(WorkspaceRejoin {
+                trashed: plan.trashed,
+                member: plan.member,
+                set_aside: plan.set_aside,
+            }),
+            None,
+        ),
+        Some(RejoinCopy::Refused(refusal)) => (
+            None,
+            Some(match refusal {
+                RejoinRefusal::OtherProfile(_) => WorkspaceJoinProblem::CopyInOtherProfile,
+                RejoinRefusal::SharedAgain => WorkspaceJoinProblem::CopySharedAgain,
+                RejoinRefusal::Removed => WorkspaceJoinProblem::CopyRemoved,
+                RejoinRefusal::NotThisMember | RejoinRefusal::Storage => {
+                    WorkspaceJoinProblem::CopyPresent
+                }
+            }),
+        ),
+    }
+}
+
 async fn captured_name(state: Arc<AppState>, job: &Job) -> Result<Option<String>> {
     if !transfer::may_finish_locally(job) || super::require_internal_foreign_governance().is_err() {
         return Ok(None);
     }
     let job = job.clone();
     tokio::task::spawn_blocking(move || {
+        // A rejoin's stage is never moved into place (Q66), so after its
+        // merge the stage is read where it is or not at all: display-only.
         let prepared = state
             .store
             .lock()
             .map_err(|_| refused())?
-            .prepare_adoption_display(&job)?;
+            .prepare_adoption_display(&job)
+            .unwrap_or(None);
         // Missing/corrupt/unowned storage supplies no display label. It never
         // triggers allocation, repair, migration or operation progress.
         let mut name = match (prepared, state.collaboration_authority()) {
@@ -303,12 +336,17 @@ impl JoinService for Host {
                 });
             }
             let reply = connection::preview(state.clone(), &code).await?;
-            let after = tokio::task::spawn_blocking(move || {
-                state
-                    .store
-                    .lock()
-                    .map_err(|_| refused())?
-                    .prepare_adoption_context(profile, workspace)
+            let genesis = match &reply {
+                connection::PreviewReply::Summary(summary) => Some(summary.genesis),
+                connection::PreviewReply::Refused(_) => None,
+            };
+            let (after, copy) = tokio::task::spawn_blocking(move || {
+                let mut store = state.store.lock().map_err(|_| refused())?;
+                let after = store.prepare_adoption_context(profile, workspace)?;
+                let copy = genesis
+                    .map(|genesis| store.prepare_rejoin(profile, workspace, genesis))
+                    .transpose()?;
+                Ok::<_, Error>((after, copy))
             })
             .await
             .map_err(|_| refused())??;
@@ -316,17 +354,23 @@ impl JoinService for Host {
                 return Err(conflict());
             }
             Ok(match reply {
-                connection::PreviewReply::Summary(summary) => WorkspaceJoinPreview::Ready {
-                    consent: wire_consent(&summary),
-                    workspace_name: summary.workspace_name,
-                    inviter_name: summary.inviter_name,
-                    inviter_color: summary.inviter_color,
-                    member: after.member().cloned(),
-                    blocker: after
-                        .member()
-                        .is_none()
-                        .then_some(WorkspaceJoinProblem::NameRequired),
-                },
+                connection::PreviewReply::Summary(summary) => {
+                    let (rejoin, refusal) = rejoin_preview(copy.as_ref());
+                    WorkspaceJoinPreview::Ready {
+                        consent: wire_consent(&summary),
+                        workspace_name: summary.workspace_name,
+                        inviter_name: summary.inviter_name,
+                        inviter_color: summary.inviter_color,
+                        member: after.member().cloned(),
+                        blocker: refusal.or_else(|| {
+                            after
+                                .member()
+                                .is_none()
+                                .then_some(WorkspaceJoinProblem::NameRequired)
+                        }),
+                        rejoin,
+                    }
+                }
                 connection::PreviewReply::Refused(reason) => WorkspaceJoinPreview::Refused {
                     reason: problem(reason),
                 },
@@ -350,8 +394,12 @@ impl JoinService for Host {
                     code,
                     consent: held,
                     confirmed_member,
+                    rejoin,
                     ..
-                } => (Some(code), Some((consent(&held)?, confirmed_member))),
+                } => (
+                    Some(code),
+                    Some((consent(&held)?, confirmed_member, rejoin)),
+                ),
                 AcceptWorkspaceJoin::Resume { code, .. } => (Some(code), None),
                 AcceptWorkspaceJoin::ResumeLocal { .. } => (None, None),
             };
@@ -376,7 +424,7 @@ impl JoinService for Host {
                 {
                     return Err(refused());
                 }
-                if start.as_ref().is_some_and(|(consent, member)| {
+                if start.as_ref().is_some_and(|(consent, member, _)| {
                     old.intent.consent != *consent || old.intent.member_profile != *member
                 }) {
                     return Err(conflict());
@@ -384,7 +432,7 @@ impl JoinService for Host {
                 old
             } else {
                 let parsed = parsed.ok_or_else(refused)?;
-                let (accepted, member) = start.ok_or_else(refused)?;
+                let (accepted, member, acknowledged) = start.ok_or_else(refused)?;
                 if accepted.workspace != parsed.workspace()
                     || accepted.instance != parsed.instance()
                 {
@@ -392,19 +440,38 @@ impl JoinService for Host {
                 }
                 let before_state = state.clone();
                 let workspace = accepted.workspace;
+                let genesis = accepted.genesis;
                 let before = tokio::task::spawn_blocking(move || {
-                    let store = before_state.store.lock().map_err(|_| refused())?;
+                    let mut store = before_state.store.lock().map_err(|_| refused())?;
+                    let copy = store.prepare_rejoin(profile, workspace, genesis)?;
                     Ok::<_, Error>((
                         store.prepare_adoption_context(profile, workspace)?,
                         store.active_adoption(profile, workspace)?,
+                        copy,
                     ))
                 })
                 .await
                 .map_err(|_| refused())??;
-                let (before, active) = before;
+                let (before, active, copy) = before;
                 if before.member() != Some(&member) {
                     return Err(refused());
                 }
+                // A copy of this workspace on the device (Q66): only a rejoin
+                // the person was shown may use it; any other copy refuses.
+                let custodian = match copy {
+                    RejoinCopy::None => None,
+                    RejoinCopy::Refused(refusal) => return Err(refusal.error()),
+                    RejoinCopy::Rejoin(_) if !acknowledged => {
+                        return Err(Error::new(
+                            Code::WorkspaceExists,
+                            "this device holds a copy of the workspace; rejoin it from the app, which shows what a rejoin does",
+                        ));
+                    }
+                    RejoinCopy::Rejoin(plan) => Some(plan.custodian),
+                };
+                // The copy's own finished Join keeps the slot; the rejoin runs
+                // beside it.
+                let active = active.filter(|active| Some(active.intent.id) != custodian);
                 if let Some(active) = active {
                     if active.intent.id != operation && active.phase.may_supersede() {
                         return Ok(WorkspaceJoinStatus {
@@ -634,7 +701,14 @@ impl JoinService for Host {
                 if !job.phase.may_supersede() {
                     return Err(conflict());
                 }
-                if let Some(mut promotion) = store.prepare_adoption_retirement(&job)? {
+                // A rejoin's stage was never moved into place (Q66): nothing
+                // is retired, the copy stays exactly where it is.
+                let retirement = if store.rejoin_plan(&job)?.is_some() {
+                    None
+                } else {
+                    store.prepare_adoption_retirement(&job)?
+                };
+                if let Some(mut promotion) = retirement {
                     if !matches!(job.phase, Phase::Retiring { .. }) {
                         let retained = job.phase.retained().ok_or_else(conflict)?;
                         let mut retiring = job.clone();

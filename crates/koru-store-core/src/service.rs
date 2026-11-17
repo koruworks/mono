@@ -76,6 +76,8 @@ pub use availability::{
 mod admission;
 mod adoption;
 pub use adoption::AdoptionContext;
+mod rejoin;
+pub use rejoin::{RejoinCopy, RejoinPlan, RejoinRefusal};
 pub(crate) mod collaboration;
 pub use collaboration::GovernancePublication;
 pub use workspace_admission::InvitationPreviewAvailability;

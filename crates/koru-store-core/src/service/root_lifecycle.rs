@@ -718,6 +718,40 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// governance document. Opened without the private-only check, because
     /// nothing here reads or writes the copy's content.
     fn restore_former_copy(&mut self, id: WorkspaceId, row: Workspace) -> Result<Workspace> {
+        let (projected, documents, write) = match self.plan_former_copy_restore(id, row)? {
+            RestorePlan::Done(row) => return Ok(row),
+            RestorePlan::Restore {
+                projected,
+                documents,
+                write,
+            } => (projected, documents, write),
+        };
+        let scope = self.catalog.local_user_scope()?;
+        self.catalog.publish_root(
+            scope,
+            &RootPublication {
+                units: vec![write],
+                projections: vec![RootProjection::WorkspaceRestored {
+                    workspace: &projected,
+                    documents: &documents,
+                }],
+                state: Vec::new(),
+            },
+        )?;
+        tracing::info!(workspace = %id, "root lifecycle: former member's copy restored");
+        Ok(projected)
+    }
+
+    /// What [`Self::restore_former_copy`] would write, without writing it: a
+    /// rejoin publishes the same restore in its own finish's transaction
+    /// (Q66), after the membership record is rebuilt and never before. A
+    /// projection that only lags the root is repaired here and answered as
+    /// done, as the restore always did.
+    pub(super) fn plan_former_copy_restore(
+        &mut self,
+        id: WorkspaceId,
+        row: Workspace,
+    ) -> Result<RestorePlan> {
         let Some(unit) = self.effective_workspace_unit(id)? else {
             // Every shared workspace was sealed at creation and has a unit;
             // without one there is no lifecycle to restore, and nothing is
@@ -748,9 +782,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 // The projection lags the root: repair it one-way, as for a
                 // private workspace.
                 self.catalog.set_workspace_deleted(id, None, &documents)?;
-                return Ok(projected);
+                return Ok(RestorePlan::Done(projected));
             }
-            return Ok(row);
+            return Ok(RestorePlan::Done(row));
         }
         self.require_profile(row.owner)?;
         let record = RestoreRecord {
@@ -758,15 +792,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             observed_deletions: active,
             batch_id: None,
         };
-        self.commit_workspace_lifecycle_with_documents(
-            &projected,
-            Lifecycle::Restored,
-            None,
-            &documents,
-            |unit| Ok(unit.record_restore(RestoreId::new(), &record)?),
-        )?;
-        tracing::info!(workspace = %id, "root lifecycle: former member's copy restored");
-        Ok(projected)
+        let write = self.plan_workspace_write(&projected, |unit| {
+            Ok(unit.record_restore(RestoreId::new(), &record)?)
+        })?;
+        Ok(RestorePlan::Restore {
+            projected,
+            documents,
+            write,
+        })
     }
 
     /// A deletion fact with its projection, for the replacing delete route,
@@ -1800,3 +1833,16 @@ pub(super) fn earliest_active_deletion(unit: &WorkspaceCatalogUnit) -> Option<Ti
 
 #[cfg(test)]
 mod tests;
+
+/// [`Store::plan_former_copy_restore`]'s answer.
+pub(super) enum RestorePlan {
+    /// Nothing to restore (or a lagging projection repaired): the row as it
+    /// now stands.
+    Done(Workspace),
+    /// The restore fact and its projection, to publish in one transaction.
+    Restore {
+        projected: Workspace,
+        documents: Vec<DocumentId>,
+        write: (CatalogUnitRef, crate::ports::RootUnitWrite),
+    },
+}

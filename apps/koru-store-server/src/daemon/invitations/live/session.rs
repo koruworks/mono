@@ -342,6 +342,9 @@ pub(in crate::daemon) struct Own {
     /// This cut, and the id of every fact it holds.
     cut: GovernanceCut,
     ids: Arc<BTreeSet<FactId>>,
+    /// Whether this side's own member may write at this cut. A move that
+    /// gains it looks again at what the peer lacks ([`run`]).
+    writes: bool,
 }
 
 /// One shared workspace as this side's last capture states it: its own
@@ -417,6 +420,7 @@ async fn capture(
                 have: Arc::new(have),
                 cut,
                 ids,
+                writes: own_role.is_some_and(koru_store_core::collaboration::can_write_content),
             },
             members,
         })
@@ -727,7 +731,7 @@ pub(in crate::daemon) async fn respond(
                 removal,
                 shared
                     .notices
-                    .reserve(&(workspace, peer.profile))
+                    .reserve(&(workspace, peer.profile), generation)
                     .ok_or_else(refused)?,
             )),
             None => None,
@@ -3549,6 +3553,13 @@ async fn hold(
     let mut documents: BTreeMap<koru_store_core::DocumentId, Option<loro::VersionVector>> =
         BTreeMap::new();
     let mut dirty: BTreeSet<koru_store_core::DocumentId> = BTreeSet::new();
+    // Documents to look at again because this side just gained the right to
+    // write (a Viewer promoted, a member who rejoined, Q66): what the peer
+    // lacks of each is looked at once, one at a time, [`TURN_GAP`] apart, as
+    // the scan spaces its Store turns. Nothing else fills it.
+    let mut relook: std::collections::VecDeque<koru_store_core::DocumentId> =
+        std::collections::VecDeque::new();
+    let mut relook_after = Instant::now();
     // Content's fairness (W18): when each document last went out. Of the
     // changed documents the one sent longest ago (never, first) goes next,
     // and the shared Manifest before any document: typing in one document
@@ -3818,6 +3829,16 @@ async fn hold(
         // Content: what the peer lacks of a document it stated a Have for and
         // this side changed or was asked about, one transfer at a time, in
         // content's own outgoing slot and spaced by content's own back-off.
+        if dirty.is_empty()
+            && preparing.is_none()
+            && Instant::now() >= relook_after
+            && let Some(document) = relook.pop_front()
+        {
+            #[cfg(test)]
+            shared.hooks.relooks.fetch_add(1, Ordering::SeqCst);
+            dirty.insert(document);
+            relook_after = Instant::now() + TURN_GAP;
+        }
         if preparing.is_none()
             && content_ready.is_none()
             && content_sending.is_none()
@@ -4512,6 +4533,7 @@ async fn hold(
             // Wake the loop when a send back-off has passed.
             () = tokio::time::sleep_until(send_after), if sending.is_none() && outbound.is_none() && peer_have.is_some() && send_after > Instant::now() => {}
             () = tokio::time::sleep_until(content_send_after), if content_sending.is_none() && content_outbound.is_none() && !dirty.is_empty() && content_send_after > Instant::now() => {}
+            () = tokio::time::sleep_until(relook_after), if !relook.is_empty() && relook_after > Instant::now() => {}
             // This side's Haves, listed: they go out behind the answers.
             listed = async { listing.as_mut().expect("guarded").await }, if listing.is_some() => {
                 listing = None;
@@ -4709,6 +4731,13 @@ async fn hold(
                     Judged::Committed(transfer, Some((fresh, fresh_own))) => {
                         shared.set_role(&key, serial, fresh.role());
                         haves_due = true;
+                        // This side gained the right to write (promoted, or
+                        // rejoined, Q66): what it held and could not send
+                        // goes now. Only then; a name or a third member's
+                        // change costs nothing here.
+                        if !own.writes && fresh_own.writes {
+                            relook = documents.keys().copied().collect();
+                        }
                         read = fresh;
                         own = fresh_own;
                         replies_after = None;
@@ -4772,6 +4801,11 @@ async fn hold(
                         if moved {
                             beat_at = Instant::now();
                             haves_due = true;
+                            // As above: only a move that gains the right to
+                            // write looks again at what the peer lacks.
+                            if !own.writes && fresh_own.writes {
+                                relook = documents.keys().copied().collect();
+                            }
                         }
                         replies_after = None;
                         read = fresh;
@@ -5114,6 +5148,9 @@ pub(in crate::daemon) struct Hooks {
     /// Content transfers sent, accepted (committed), refused; kind 2
     /// headers answered unsupported.
     pub(in crate::daemon) content_sent: std::sync::atomic::AtomicUsize,
+    /// Documents looked at again because this side gained the right to
+    /// write.
+    pub(in crate::daemon) relooks: std::sync::atomic::AtomicUsize,
     pub(in crate::daemon) content_accepted: std::sync::atomic::AtomicUsize,
     pub(in crate::daemon) content_refused: std::sync::atomic::AtomicUsize,
     pub(in crate::daemon) unsupported: std::sync::atomic::AtomicUsize,

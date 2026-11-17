@@ -22,7 +22,7 @@ pub use history::{
 pub use members::{MemberChange, MemberPlan, MemberRefusal};
 pub use pins::{PinError, PinKind, check_actor_reference, check_pin_reference};
 pub use projection::{GovernanceProjection, InvitationState, IssuedInvitation, MemberView};
-pub use unit::{ForeignCandidate, ForeignRefusal, Governance};
+pub use unit::{ForeignCandidate, ForeignRefusal, Governance, RejoinRecordRefusal};
 
 pub const GOVERNANCE_FORMAT: i64 = 1;
 pub const SEALED_GOVERNANCE_FORMAT: i64 = 2;

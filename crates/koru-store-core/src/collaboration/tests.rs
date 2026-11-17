@@ -1238,4 +1238,5 @@ mod bounds;
 mod members;
 mod pinned;
 mod terminal;
+mod rejoin;
 mod terminal_review;
