@@ -143,7 +143,7 @@ async fn settled(
 
 /// `b` rejoins `a`'s shared workspace with `role`, through the real Join,
 /// having seen (acknowledged) the rejoin the preview announced.
-async fn rejoin(a: &LiveNode, b: &LiveNode, role: MemberRole) {
+pub(super) async fn rejoin(a: &LiveNode, b: &LiveNode, role: MemberRole) {
     let (code, preview) = preview(a, b, role).await;
     assert!(
         matches!(
@@ -197,7 +197,7 @@ async fn synced_then_apart(a: &LiveNode, b: &LiveNode, document: DocumentId) {
 
 /// `a` removes `b` without telling them: `b`'s copy still counts itself a
 /// member, and its Store takes what `b` types, which nobody accepts.
-async fn removed_untold(a: &LiveNode, b: &LiveNode) {
+pub(super) async fn removed_untold(a: &LiveNode, b: &LiveNode) {
     let workspace = a.fixture.workspace;
     a.fixture
         .state
