@@ -293,9 +293,28 @@ fn each_caret_stays_where_its_owner_is_while_both_type_lines_into_the_body() {
         "a caret in text Ben does not have yet is not drawn anywhere"
     );
 
-    // The Store relays her line to Ben and acknowledges it to her.
+    // The Store relays her line to Ben and acknowledges it to her. The
+    // acknowledgement moves no row: her window is told it owes a frame, and
+    // that frame says where her caret is.
     relay_text(&ana, &mut ben);
+    assert!(!ana.window.capture_owed(&ana.workspace), "nothing new yet");
     ana.store.acknowledges_all(&mut ana.workspace);
+    assert!(
+        ana.window.capture_owed(&ana.workspace),
+        "the acknowledgement makes her refused caret sayable"
+    );
+    frame(&mut ana);
+    assert!(
+        !ana.window.capture_owed(&ana.workspace),
+        "said; owed no more"
+    );
+    assert!(
+        matches!(
+            presence_queued(&ana.window, ana.scope).map(|said| said.selection),
+            Some(PresenceV1::Text { .. })
+        ),
+        "her caret is queued for the room"
+    );
     settle(&mut ana, &mut ben);
     assert_sees(&ben, &ana, "Ana's line acknowledged");
     assert_sees(&ana, &ben, "Ana's line acknowledged");
@@ -308,7 +327,9 @@ fn each_caret_stays_where_its_owner_is_while_both_type_lines_into_the_body() {
     assert_sees(&ben, &ana, "Ben's line not yet acknowledged");
     relay_text(&ben, &mut ana);
     ben.store.acknowledges_all(&mut ben.workspace);
+    assert!(ben.window.capture_owed(&ben.workspace));
     settle(&mut ana, &mut ben);
+    assert!(!ben.window.capture_owed(&ben.workspace));
     assert_sees(&ana, &ben, "Ben's line acknowledged");
     assert_sees(&ben, &ana, "Ben's line acknowledged");
 

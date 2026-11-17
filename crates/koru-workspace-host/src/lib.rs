@@ -1137,6 +1137,18 @@ pub trait View {
         false
     }
 
+    /// Whether this window owes a frame for its presence: a caret it was
+    /// refused to say may be sayable now (its replica's answer changed, as
+    /// when the Store acknowledged the person's own typing), and the
+    /// location is captured only in a frame. Asked after every turn of the
+    /// store loop; see `WindowPresence::capture_owed`. A view holds no
+    /// workspace, so it is handed one.
+    ///
+    /// Default `false`: a view with no presence owes nothing.
+    fn presence_capture_owed(&self, _workspace: &koru_workspace::Workspace) -> bool {
+        false
+    }
+
     /// **Tell the view what the Store has confirmed, per open document.**
     ///
     /// Pushed for [`set_store_trouble`](Self::set_store_trouble)'s reason — a

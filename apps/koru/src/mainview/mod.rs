@@ -13527,6 +13527,12 @@ impl View for MainView {
         opened
     }
 
+    fn presence_capture_owed(&self, workspace: &koru_workspace::Workspace) -> bool {
+        self.presence
+            .as_ref()
+            .is_some_and(|owner| owner.capture_owed(workspace))
+    }
+
     fn set_store_trouble(&mut self, trouble: Option<koru_workspace::StoreTrouble>) -> bool {
         // **Compared on what is drawn, not on the whole value.** `since` is an
         // `Instant` that never stops moving, so comparing the struct would

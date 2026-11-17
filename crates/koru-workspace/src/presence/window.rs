@@ -198,6 +198,10 @@ struct Refusal<S = PublicationSource> {
     version: Vec<u8>,
     selection: LocalSelection,
     stamp: Option<u64>,
+    /// The document whose replica was asked, so a changed answer (the
+    /// person's own typing acknowledged) can be noticed without a frame:
+    /// see [`WindowPresence::capture_owed`].
+    document: Option<DocumentId>,
 }
 impl<S: PartialEq> Refusal<S> {
     fn holds(
@@ -628,9 +632,13 @@ impl WindowPresence {
                 version: prepared_version.to_vec(),
                 selection,
                 stamp,
+                document: Some(DocumentId::from_uuid(scope.document)),
             });
             return;
         };
+        // Captured: whatever was refused before is answered, and no frame is
+        // owed for it any more (`capture_owed`).
+        self.refused = None;
         let has_location = matches!(
             location.payload,
             PresenceV1::Text { .. } | PresenceV1::Blocks { .. }
@@ -654,6 +662,24 @@ impl WindowPresence {
             selection,
             lease,
         });
+    }
+    /// **A refused location is captured again once the replica's answer
+    /// can have changed.** The focused view's caret is refused while it
+    /// names text the accepted copy lacks: the person's own typing, until
+    /// the Store acknowledges it. The acknowledgement moves no row and
+    /// asks for no frame, and the capture runs only in a frame, so the
+    /// caret stayed unsaid until something else drew the window (a blink
+    /// in a focused one, nothing at all in one in the background). Asked
+    /// after each turn of the store loop: the window draws once when this
+    /// is true, and that frame's capture either publishes or is refused
+    /// again under the new answer, which ends it. One map lookup.
+    pub fn capture_owed(&self, workspace: &Workspace) -> bool {
+        self.witness().is_current()
+            && self.refused.as_ref().is_some_and(|refusal| {
+                refusal
+                    .document
+                    .is_some_and(|document| workspace.presence_stamp_for(document) != refusal.stamp)
+            })
     }
     pub fn clear_location(&mut self) {
         if self.has_location || self.captured.is_some() {

@@ -20187,6 +20187,13 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             if pane.view.set_store_trouble(trouble.clone()) {
                 pane.window.request_redraw();
             }
+            // An acknowledgement moves no row, so nothing else draws the
+            // window that typed, and its caret is captured only in a frame.
+            // `needs_frame` too: a bare request is skipped by `redraw`.
+            if pane.view.presence_capture_owed(&self.runtime.workspace) {
+                pane.needs_frame.set(true);
+                pane.window.request_redraw();
+            }
         }
         if changed {
             // A peer may have added a picture, and its bytes arrive in `blobs/`

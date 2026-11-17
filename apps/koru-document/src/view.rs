@@ -219,6 +219,14 @@ impl View for BuiltInDocument {
     /// Compared on what is drawn, not on the whole value: `since` is an
     /// `Instant` that never stops moving, so comparing the struct would report
     /// a change every tick and redraw the window forever.
+    /// A window of its own owns its presence; a tab's is its container's.
+    fn presence_capture_owed(&self, workspace: &koru_workspace::Workspace) -> bool {
+        self.presence
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.capture_owed(workspace))
+    }
+
     fn set_store_trouble(&mut self, trouble: Option<koru_workspace::StoreTrouble>) -> bool {
         let shown = |t: &Option<koru_workspace::StoreTrouble>| {
             t.as_ref().map(|t| (t.fatal, t.unconfirmed.clone()))
