@@ -722,6 +722,66 @@ async fn live_rejoin_keeps_a_leave_the_sharer_had_not_heard_of() {
     a.stop().await;
 }
 
+/// **Only gaining the right to write looks again at what the peer lacks**
+/// (review of `0783c504`): a Store turn per document, per session, is spent
+/// only when this side becomes able to send what it holds, never on a name
+/// change or a role change that leaves its right to write as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live rejoin gate"]
+async fn live_only_gaining_the_right_to_write_looks_again_at_what_the_peer_lacks() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b, document) =
+        pair_with_document(root_a.path(), root_b.path(), MemberRole::Viewer).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let relooks = |node: &LiveNode| node.hooks().relooks.load(Ordering::SeqCst);
+    let names = ids_of(&b, workspace).len();
+    rename(&a, workspace, "the Owner, renamed").await;
+    eventually_within(
+        Duration::from_secs(15),
+        || ids_of(&b, workspace).len() > names,
+        "the name change did not reach B",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        (relooks(&a), relooks(&b)),
+        (0, 0),
+        "a name change looked again"
+    );
+
+    set_role(&a, b.profile(), Role::Editor).await;
+    eventually_within(
+        Duration::from_secs(15),
+        || relooks(&b) > 0,
+        "gaining the right to write did not look again",
+    )
+    .await;
+    let after = relooks(&b);
+    assert_eq!(relooks(&a), 0);
+
+    set_role(&a, b.profile(), Role::Admin).await;
+    eventually_within(
+        Duration::from_secs(15),
+        || role_in(&b, workspace, b.profile()) == Some(Role::Admin),
+        "the second role change did not reach B",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        relooks(&b),
+        after,
+        "a role change that kept the right to write looked again"
+    );
+    let _ = document;
+    b.stop().await;
+    a.stop().await;
+}
+
 /// Whether `node`'s copy of `document` holds everything up to `version`.
 fn holds_document(
     node: &LiveNode,
