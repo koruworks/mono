@@ -332,7 +332,16 @@ koru-ai-wire = { path = "../../crates/koru-ai-wire" }
 # router without a socket. Already in this package's graph through
 # `koru-api-gateway`; named here because a test cannot `use` what its own
 # package does not declare.
-koru-store-server = { path = "../koru-store-server" }
+#
+# `test-support` on both of these, and `koru-store-api` beside them, for the
+# first-share start-up order test (`service::start_order_tests`): the Store's
+# supervised collaboration composition in memory and the bridge adapters a
+# supervised gateway installs on it, so the Agent's own control loop step and
+# signer are driven against the Store that decides. Dev-only, so resolver 2+
+# keeps both features out of every shipped build.
+koru-store-server = { path = "../koru-store-server", features = ["test-support"] }
+koru-api-gateway = { path = "../../crates/koru-api-gateway", features = ["test-support"] }
+koru-store-api = { path = "../../crates/koru-store-api" }
 # `delegate_worker_process.rs` reads the Run document beside the worker to
 # prove it agrees with `runs.db`, which the package now depends on.
 koru-delegate-document = { path = "../../crates/koru-delegate-document" }

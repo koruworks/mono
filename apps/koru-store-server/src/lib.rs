@@ -49,6 +49,11 @@ pub use daemon::invitations::protocol as invitation_protocol;
 pub use daemon::local_authority;
 pub use daemon::memory;
 pub use daemon::shared_blobs;
+/// The supervised collaboration composition in memory, for a host's start-up
+/// order tests (`koru-agent`). Off in every product build: it installs
+/// whatever signer and issuer its caller hands it.
+#[cfg(feature = "test-support")]
+pub use daemon::supervised_memory;
 // The workspace ResourceOwner, exported as `admission` is: it awaits the
 // production evidence/signer provider and has no in-crate caller yet.
 pub use daemon::workspace_admission;

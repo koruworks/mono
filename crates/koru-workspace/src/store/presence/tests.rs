@@ -839,6 +839,43 @@ fn a_held_back_first_edit_counts_until_it_is_sent_and_acknowledged() {
     assert!(!session.holds_back());
 }
 
+/// **What closing asks: an untouched copy of the Store's snapshot owes
+/// nothing.** The first publish sends nothing for it (it is the Store's own
+/// copy), so no acknowledgement ever comes; `owes` — what the close prompt
+/// counts, the manifest of every open workspace first — must measure what the
+/// Store holds, not what it acknowledged. Typed work is owed until the Store
+/// acknowledges it. Held as a reader, an untouched copy strands nothing; a
+/// typed one does.
+#[test]
+fn an_untouched_copy_of_the_stores_snapshot_owes_nothing_when_closing() {
+    let (mut session, link, mut doc, node) = fixture();
+    install_snapshot(&mut session, &doc);
+    for _ in 0..3 {
+        assert_eq!(session.publish(&doc).unwrap(), None);
+        assert!(
+            !session.owes(&doc),
+            "an untouched copy of the Store's snapshot is owed for ever"
+        );
+    }
+    doc.insert_text(node, 0, "typed ").unwrap();
+    assert!(session.owes(&doc), "a typed edit read as confirmed");
+    let batch = session.publish(&doc).unwrap().expect("the edit is sent");
+    assert!(session.owes(&doc), "a sent edit read as confirmed");
+    link.acks(batch, UpdateStatusCode::Ok);
+    session.drain(&mut doc).unwrap();
+    assert!(!session.owes(&doc));
+
+    let (mut untouched, _, doc, _) = fixture();
+    install_snapshot(&mut untouched, &doc);
+    untouched.hold(&doc);
+    assert!(!untouched.is_stranded() && !untouched.owes(&doc));
+    let (mut typed, _, mut doc, node) = fixture();
+    install_snapshot(&mut typed, &doc);
+    doc.insert_text(node, 0, "typed ").unwrap();
+    typed.hold(&doc);
+    assert!(typed.is_stranded() && typed.owes(&doc));
+}
+
 /// **A held session holds nothing back**, typed work included: its work is
 /// preserved, never sent, so it is not owed.
 #[test]

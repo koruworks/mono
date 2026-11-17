@@ -619,6 +619,7 @@ fn request(core: &Arc<Core>, frame: WireFrame) {
         return;
     };
     let Some(handle) = core.signer.handle.clone() else {
+        tracing::warn!("bridge signer: this Agent has no signer; refused as unavailable");
         send_reply(core, id, Err(Refusal::Unavailable), place);
         return;
     };
@@ -655,6 +656,13 @@ fn request(core: &Arc<Core>, frame: WireFrame) {
         })
         .await
         .unwrap_or(Err(Refusal::Unavailable));
+        // The Agent's own log says why it did not sign. The Store only learns
+        // the closed token, and a person only that it failed; without this
+        // line a refusal that repeats for ever leaves nothing to read. No
+        // request bytes and no identity: the purpose and the token only.
+        if let Err(refusal) = answer {
+            tracing::warn!(?purpose, ?refusal, "bridge signer: the Agent did not sign");
+        }
         if !reply_core.closed.load(Ordering::Acquire) {
             send_reply(&reply_core, id, answer, place);
         }

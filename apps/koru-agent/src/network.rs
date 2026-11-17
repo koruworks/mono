@@ -372,18 +372,13 @@ async fn serve_bridge(
                         .is_ok()
                 });
             if accepted {
-                // A new Link is a new Store, which has acknowledged no
-                // binding list: the signer serves it none from the last one
-                // until its own control session's list is applied.
-                if let Some(published) = &published {
-                    published.link_registered();
-                }
                 let mut installed = active.write().unwrap_or_else(|error| error.into_inner());
-                match koru_network_bridge::wire::Link::attach_registered_agent(
+                match attach_registered(
                     stream.take().expect("owned handshake"),
                     Arc::clone(&egress),
                     creation.clone(),
                     signer.clone(),
+                    published.as_ref(),
                 ) {
                     Ok(link) => {
                         if let Some(old) = installed.replace(link) {
@@ -409,6 +404,29 @@ async fn serve_bridge(
             .await;
         }
     }
+}
+
+/// Attach a gateway whose registration was accepted. A new Link is a new
+/// Store, which has acknowledged no binding list: the signer serves it none
+/// from the last one, and no list a control session begun before this point
+/// acknowledged, until a session begun after it has its own list applied
+/// (`signer::Published::link_registered`). The generation moves before the
+/// Link writes its Accepted preamble, so a gateway is never serving — and
+/// `gateway_host::ensure` never returns for it — before this ran.
+pub(crate) fn attach_registered<S>(
+    stream: S,
+    egress: Arc<dyn NetworkEgress>,
+    creation: Option<Arc<koru_network_bridge::wire::creation::IssuerHandle>>,
+    signer: Option<Arc<koru_network_bridge::wire::signer::SignerHandle>>,
+    published: Option<&signer::Published>,
+) -> Result<koru_network_bridge::wire::Link, String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    if let Some(published) = published {
+        published.link_registered();
+    }
+    koru_network_bridge::wire::Link::attach_registered_agent(stream, egress, creation, signer)
 }
 
 /// This host's startup configuration through the one shared helper

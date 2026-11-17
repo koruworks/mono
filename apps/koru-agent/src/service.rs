@@ -363,6 +363,9 @@ pub fn start_sync_control(
     if std::thread::Builder::new()
         .name("koru-agent sync control".into())
         .spawn(move || {
+            // What the last session ended with, so a reason reaches the log
+            // once rather than every two seconds while it holds.
+            let mut last_error: Option<String> = None;
             loop {
                 if let Err(error) = run_sync_control(
                     &paths,
@@ -377,6 +380,13 @@ pub fn start_sync_control(
                     &published,
                 ) {
                     koru_ipc::ipc_debug!("sync control: {error}");
+                    // To the Agent's log too, not only stderr: a session that
+                    // keeps ending is the first thing to read when sharing or
+                    // sync fails, and stderr is usually nowhere.
+                    if last_error.as_deref() != Some(error.as_str()) {
+                        tracing::warn!(%error, "sync control: the control session ended; retrying in 2 s");
+                        last_error = Some(error);
+                    }
                 }
                 // The session ended with the connection: a Cloud request
                 // made from here on names no session until the next Welcome.
@@ -390,6 +400,37 @@ pub fn start_sync_control(
     }
     handle
 }
+
+/// One binding-list publication of a control session, in the order the
+/// signer's withdrawal rule needs (`network::signer`): a Profile leaving the
+/// list stops being signed for **before** the Store hears of it; `send` asks
+/// the Store and checks its acknowledgement; only then does the list widen
+/// the signer, in the Link generation `signer_session` began in.
+///
+/// A list the Store acknowledged that the signer refuses to install means a
+/// new bridge Link registered after this session began. Every list this
+/// session publishes would be refused the same way — the Store would say the
+/// Profile is bound while the signer answers `NotAnchored` — so the session
+/// ends here, and the control loop begins the next one in the current
+/// generation, two seconds later.
+pub(crate) fn publish_local_bindings(
+    published: &crate::network::signer::Published,
+    signer_session: crate::network::signer::Session,
+    bindings: &[koru_sync_control::LocalBinding],
+    send: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    published.narrow_to(bindings);
+    send()?;
+    if published.install(signer_session, bindings) {
+        Ok(())
+    } else {
+        Err(STALE_SIGNER_SESSION.into())
+    }
+}
+
+/// Why a control session ends when its Link was replaced under it.
+pub(crate) const STALE_SIGNER_SESSION: &str = "a new gateway bridge Link registered after this control session began; \
+     its binding lists cannot reach the membership-record signer, so it ends and the next session begins with that Link";
 
 #[allow(clippy::too_many_arguments)]
 fn run_sync_control(
@@ -412,10 +453,6 @@ fn run_sync_control(
     };
     use std::collections::{BTreeMap, BTreeSet};
 
-    // The membership-record signer signs for nothing this session has not
-    // had the Store acknowledge, and for nothing once it ends, however it ends.
-    let signer_session = published.begin_session();
-    let _signer_session_end = crate::network::signer::ClearOnExit(published.clone());
     // Supervision already owns when a gateway child exists. This coordinator
     // only waits for one and joins it; it never launches, adopts or stops one.
     crate::gateway_host::ensure(paths).map_err(|error| error.to_string())?;
@@ -443,6 +480,17 @@ fn run_sync_control(
     if version != CONTROL_FRAME_VERSION || !matches!(greeting, ControlGreeting::Welcome { .. }) {
         return Err(format!("Store refused sync control: {greeting:?}"));
     }
+    // The membership-record signer signs for nothing this session has not
+    // had the Store acknowledge, and for nothing once it ends, however it
+    // ends. Its Link generation is taken **here**, once this session has
+    // joined a serving Store, never before `ensure`: a gateway child is
+    // serving only after its bridge Link registered, and a generation taken
+    // before that registration could never install a list
+    // (`network::signer`'s header). The smoke run of 2026-11-16 began it at
+    // the top of this function, 3 to 4 seconds before the first gateway's
+    // Store registered, and every first share was refused `NotAnchored`.
+    let signer_session = published.begin_session();
+    let _signer_session_end = crate::network::signer::ClearOnExit(published.clone());
     *live_session
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session_id);
@@ -670,31 +718,32 @@ fn run_sync_control(
                         previous_bindings.as_deref(),
                         &bindings,
                     ) {
-                        // A Profile leaving the list stops being signed for
-                        // now; one joining it only once the Store has it.
-                        published.narrow_to(&bindings);
                         sequence += 1;
-                        let response = ask_control(
-                            &mut stream,
-                            &mut request_id,
-                            ControlRequest::ReplaceLocalBindings {
-                                snapshot: koru_sync_control::LocalBindingsSnapshot {
+                        publish_local_bindings(published, signer_session, &bindings, || {
+                            let response = ask_control(
+                                &mut stream,
+                                &mut request_id,
+                                ControlRequest::ReplaceLocalBindings {
+                                    snapshot: koru_sync_control::LocalBindingsSnapshot {
+                                        session_id,
+                                        sequence,
+                                        local_device,
+                                        bindings: bindings.clone(),
+                                    },
+                                },
+                            )?;
+                            if response
+                                != (ControlResponse::LocalBindingsApplied {
                                     session_id,
                                     sequence,
-                                    local_device,
-                                    bindings: bindings.clone(),
-                                },
-                            },
-                        )?;
-                        if response
-                            != (ControlResponse::LocalBindingsApplied {
-                                session_id,
-                                sequence,
-                            })
-                        {
-                            return Err(format!("local binding replacement failed: {response:?}"));
-                        }
-                        published.install(signer_session, &bindings);
+                                })
+                            {
+                                return Err(format!(
+                                    "local binding replacement failed: {response:?}"
+                                ));
+                            }
+                            Ok(())
+                        })?;
                         previous_bindings = Some(bindings);
                     }
                 }
@@ -1646,5 +1695,7 @@ pub fn open_location(path: &std::path::Path) -> std::io::Result<()> {
         .map(|_| ())
 }
 
+#[cfg(test)]
+mod start_order_tests;
 #[cfg(test)]
 mod tests;

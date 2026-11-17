@@ -11,7 +11,7 @@ use koru_store_api::signer::{
 };
 use koru_store_core::collaboration::Actor;
 
-pub(super) struct BridgeSigner(pub(super) Link);
+pub(crate) struct BridgeSigner(pub(crate) Link);
 
 impl RecordSigner for BridgeSigner {
     fn sign(&self, purpose: SigningPurpose, actor: Actor, input: Vec<u8>) -> SignerFuture<'_> {
