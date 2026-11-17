@@ -313,6 +313,51 @@ async fn a_role_change_and_a_removal_are_one_signed_fact_each_and_the_list_shows
     c.f.stop().await;
 }
 
+/// An Admin on a device that joined: the activation's admission steps are
+/// the sharer's, so this device never reads the share complete. What the
+/// Share panel now offers them on their own standing is what the Store
+/// serves here: a role change and a removal of an Editor or Viewer apply as
+/// one signed fact each, and their own Leave applies. (Invitations, which
+/// need this device's admission fence, are not offered to them.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_joined_admin_changes_and_removes_members_and_leaves_without_complete() {
+    let c = crew(Role::Admin).await;
+    let status = c.f.status().await;
+    assert!(
+        status.shared && !status.complete && status.pending_attempt.is_none(),
+        "a joined device: shared, never complete here, no attempt of its own"
+    );
+    let facts = c.facts();
+    assert_eq!(
+        c.change(MemberAction::ChangeRole {
+            target: c.editor,
+            role: MemberRole::Viewer,
+        })
+        .await
+        .unwrap()
+        .outcome,
+        MemberChangeOutcome::Applied
+    );
+    assert_eq!(c.role(c.editor), Some(Role::Viewer));
+    assert_eq!(
+        c.change(MemberAction::Remove {
+            target: c.viewer,
+            tell: true,
+        })
+        .await
+        .unwrap()
+        .outcome,
+        MemberChangeOutcome::Applied
+    );
+    assert_eq!(c.role(c.viewer), None);
+    assert_eq!(
+        c.change(MemberAction::Leave).await.unwrap().outcome,
+        MemberChangeOutcome::Applied
+    );
+    assert_eq!(c.facts(), facts + 3);
+    c.f.stop().await;
+}
+
 /// Whether a removal is told is kept in this device's catalog, for exactly
 /// the generation removed, and written before the removal is signed: the
 /// Viewer removed without telling is untold, the Editor removed and told is

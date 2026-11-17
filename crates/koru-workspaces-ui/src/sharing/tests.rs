@@ -366,3 +366,31 @@ fn a_member_change_is_asked_once_and_its_answer_reaches_the_draft() {
         ))
     );
 }
+
+/// A joined member's device never reads the activation complete; their
+/// member actions open on their own standing all the same. Only the sharer
+/// whose activation is still finishing here, a member no longer, and a
+/// workspace not shared keep them closed.
+#[test]
+fn member_actions_open_on_the_members_own_standing_not_on_complete() {
+    let profile = ProfileId::new();
+    let mut joined = observation(profile).status;
+    joined.shared = true;
+    joined.eligibility = SharingEligibility::Shared;
+    joined.local_role = Some(koru_api_client::MemberRole::Editor);
+    joined.complete = false;
+    assert!(member_actions_open(&joined));
+    let mut finishing = joined.clone();
+    finishing.local_role = Some(koru_api_client::MemberRole::Owner);
+    finishing.pending_attempt = Some(ShareWorkspace::fresh(profile));
+    assert!(!member_actions_open(&finishing));
+    finishing.complete = true;
+    assert!(member_actions_open(&finishing));
+    let mut former = joined.clone();
+    former.eligibility = SharingEligibility::NotMember;
+    former.local_role = None;
+    assert!(!member_actions_open(&former));
+    let mut private = joined.clone();
+    private.shared = false;
+    assert!(!member_actions_open(&private));
+}

@@ -252,6 +252,27 @@ impl ShareDraft {
     }
 }
 
+/// **Whether this person's membership actions are open**: Leave, and what
+/// their role lets them do to another member. They depend on the person's own
+/// standing — a current member of a shared workspace — and never on the
+/// sharer's activation being complete on this device. A member who joined
+/// never holds the activation's admission steps, so `complete` stays false on
+/// their device for good; gating on it left a joined member unable even to
+/// Leave. Only the sharer whose activation is still unfinished here (the
+/// Store names the attempt to resume) waits for it.
+///
+/// A member change needs no admission fence: the Store plans it against the
+/// governance this device holds, signs one fact with this device's key and
+/// applies it here; live sessions carry a fact its own device authored to
+/// the other members it reaches. Invitations are different and stay gated
+/// on `complete` (a joined Admin's device holds no admission fence).
+pub fn member_actions_open(status: &WorkspaceSharing) -> bool {
+    status.shared
+        && status.eligibility == koru_api_client::SharingEligibility::Shared
+        && status.local_role.is_some()
+        && (status.complete || status.pending_attempt.is_none())
+}
+
 type PublicIdentity = (Option<String>, Option<String>);
 
 /// Blocked status is useful independently of optional private identity reads.
