@@ -1998,6 +1998,17 @@ impl MainView {
             );
         }
         self.shared_read_only_current = read_only;
+        self.shared_read_only_kind = {
+            let tab = self.tabs_mut().active_mut();
+            let document = tab.document;
+            let (_, owner) = tab.workspace(workspace);
+            document
+                .filter(|_| read_only)
+                .and_then(|id| owner.shared_for_document(id))
+                .and_then(|shared| {
+                    accessibility::persistence::SharedReadOnly::of(&shared.state)
+                })
+        };
         self.shared_documents.clear();
         self.known_documents.clear();
         for (_, group) in self.panes.iter_groups_mut() {

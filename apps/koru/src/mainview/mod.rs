@@ -1006,6 +1006,10 @@ pub struct MainView {
     shared_workspace_current: bool,
     shared_document_current: bool,
     shared_read_only_current: bool,
+    /// Why the shared document in front is read-only, when its sharing is
+    /// why: what its accessible save status says instead of the newer-build
+    /// sentence. Set with `shared_read_only_current`.
+    shared_read_only_kind: Option<accessibility::persistence::SharedReadOnly>,
     shared_workspaces: std::collections::BTreeSet<WorkspaceId>,
     shared_documents: std::collections::BTreeSet<koru_core::DocumentId>,
     known_documents: std::collections::BTreeSet<koru_core::DocumentId>,
@@ -2030,6 +2034,7 @@ impl MainView {
             shared_workspace_current: false,
             shared_document_current: false,
             shared_read_only_current: false,
+            shared_read_only_kind: None,
             shared_workspaces: std::collections::BTreeSet::new(),
             shared_documents: std::collections::BTreeSet::new(),
             known_documents: std::collections::BTreeSet::new(),

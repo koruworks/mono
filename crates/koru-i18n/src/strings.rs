@@ -2462,6 +2462,12 @@ pub enum Key {
     A11ySaveStopped,
     /// Not a failed save: a document this build must not write back at all.
     A11ySaveReadOnly,
+    /// A shared document this person may only view: their role, not a
+    /// newer build, is why nothing they type is saved.
+    A11ySaveViewOnly,
+    /// A shared document whose sharing with this person ended (removed, or
+    /// left): the copy stays on this device and no longer receives changes.
+    A11ySaveNoLongerShared,
     A11ySaveNewsBuffered,
     A11ySaveNewsAtRisk,
     A11ySaveNewsStopped,
@@ -3675,7 +3681,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2610] = [
+    pub const ALL: [Key; 2612] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5447,6 +5453,8 @@ impl Key {
         Key::A11ySaveAtRisk,
         Key::A11ySaveStopped,
         Key::A11ySaveReadOnly,
+        Key::A11ySaveViewOnly,
+        Key::A11ySaveNoLongerShared,
         Key::A11ySaveNewsBuffered,
         Key::A11ySaveNewsAtRisk,
         Key::A11ySaveNewsStopped,
@@ -16800,6 +16808,8 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::A11ySaveAtRisk, en: "Not saved. Your latest changes could not be written to storage or to this computer.", es: "No guardado. Los últimos cambios no se pudieron escribir en el almacén ni en este equipo.", pt_br: "Não salvo. As últimas alterações não puderam ser gravadas no armazenamento nem neste computador.", de: "Nicht gespeichert. Die letzten Änderungen konnten weder im Speicher noch auf diesem Computer abgelegt werden.", fr: "Non enregistré. Les dernières modifications n’ont pu être écrites ni dans l’entrepôt ni sur cet ordinateur.", ar: "لم يتم الحفظ. تعذّرت كتابة آخر التغييرات في المخزن أو على هذا الحاسوب.", zh_hans: "未保存。最近的更改无法写入存储，也无法写入本机。", ja: "保存されていません。最近の変更をストアにもこのコンピューターにも書き込めませんでした。" },
     Row { key: Key::A11ySaveStopped, en: "Koru has stopped saving this document, and will not recover on its own.", es: "Koru dejó de guardar este documento y no se recuperará por sí solo.", pt_br: "O Koru parou de salvar este documento e não vai se recuperar sozinho.", de: "Koru speichert dieses Dokument nicht mehr und erholt sich nicht von selbst.", fr: "Koru a cessé d’enregistrer ce document et ne se rétablira pas tout seul.", ar: "توقّف Koru عن حفظ هذا المستند ولن يتعافى من تلقاء نفسه.", zh_hans: "Koru 已停止保存此文档，且不会自行恢复。", ja: "Koru はこの文書の保存を停止しており、自動的には復旧しません。" },
     Row { key: Key::A11ySaveReadOnly, en: "Read-only. This document was written by a newer version of Koru and will not be saved.", es: "Solo lectura. Este documento se escribió con una versión más reciente de Koru y no se guardará.", pt_br: "Somente leitura. Este documento foi escrito por uma versão mais recente do Koru e não será salvo.", de: "Schreibgeschützt. Dieses Dokument wurde von einer neueren Koru-Version geschrieben und wird nicht gespeichert.", fr: "Lecture seule. Ce document a été écrit par une version plus récente de Koru et ne sera pas enregistré.", ar: "للقراءة فقط. كُتب هذا المستند بإصدار أحدث من Koru ولن يتم حفظه.", zh_hans: "只读。此文档由较新版本的 Koru 写入，不会被保存。", ja: "読み取り専用です。この文書は新しいバージョンの Koru で書かれたため保存されません。" },
+    Row { key: Key::A11ySaveViewOnly, en: "Read-only. You can view this shared document but not change it.", es: "Solo lectura. Puedes ver este documento compartido, pero no cambiarlo.", pt_br: "Somente leitura. Você pode ver este documento compartilhado, mas não alterá-lo.", de: "Schreibgeschützt. Du kannst dieses geteilte Dokument ansehen, aber nicht ändern.", fr: "Lecture seule. Vous pouvez consulter ce document partagé, mais pas le modifier.", ar: "للقراءة فقط. يمكنك عرض هذا المستند المشترك لكن لا يمكنك تغييره.", zh_hans: "只读。您可以查看此共享文档，但不能更改它。", ja: "読み取り専用です。この共有文書は閲覧できますが、変更はできません。" },
+    Row { key: Key::A11ySaveNoLongerShared, en: "Read-only. This document is no longer shared with you. Your copy stays on this device and no longer receives changes.", es: "Solo lectura. Este documento ya no se comparte contigo. Tu copia se queda en este dispositivo y ya no recibe cambios.", pt_br: "Somente leitura. Este documento não está mais compartilhado com você. Sua cópia fica neste dispositivo e não recebe mais alterações.", de: "Schreibgeschützt. Dieses Dokument ist nicht mehr mit dir geteilt. Deine Kopie bleibt auf diesem Gerät und erhält keine Änderungen mehr.", fr: "Lecture seule. Ce document n’est plus partagé avec vous. Votre copie reste sur cet appareil et ne reçoit plus de modifications.", ar: "للقراءة فقط. لم يعد هذا المستند مشتركًا معك. تبقى نسختك على هذا الجهاز ولا تتلقى تغييرات بعد الآن.", zh_hans: "只读。此文档已不再与您共享。您的副本保留在此设备上，并且不再接收更改。", ja: "読み取り専用です。この文書はあなたとの共有が終了しました。コピーはこのデバイスに残り、以後の変更は届きません。" },
     Row { key: Key::A11ySaveNewsBuffered, en: "Storage is not answering. Your changes are being kept on this computer.", es: "El almacén no responde. Los cambios se están conservando en este equipo.", pt_br: "O armazenamento não responde. As alterações estão sendo mantidas neste computador.", de: "Der Speicher antwortet nicht. Die Änderungen werden auf diesem Computer aufbewahrt.", fr: "L’entrepôt ne répond pas. Les modifications sont conservées sur cet ordinateur.", ar: "المخزن لا يستجيب. يجري الاحتفاظ بالتغييرات على هذا الحاسوب.", zh_hans: "存储没有响应。更改正保留在本机。", ja: "ストアが応答していません。変更はこのコンピューターに保持されています。" },
     Row { key: Key::A11ySaveNewsAtRisk, en: "Your changes could not be saved to storage or to this computer.", es: "Los cambios no se pudieron guardar en el almacén ni en este equipo.", pt_br: "As alterações não puderam ser salvas no armazenamento nem neste computador.", de: "Die Änderungen konnten weder im Speicher noch auf diesem Computer gespeichert werden.", fr: "Les modifications n’ont pu être enregistrées ni dans l’entrepôt ni sur cet ordinateur.", ar: "تعذّر حفظ التغييرات في المخزن أو على هذا الحاسوب.", zh_hans: "更改无法保存到存储，也无法保存到本机。", ja: "変更をストアにもこのコンピューターにも保存できませんでした。" },
     Row { key: Key::A11ySaveNewsStopped, en: "Koru has stopped saving. The connection to storage will not recover on its own.", es: "Koru dejó de guardar. La conexión con el almacén no se recuperará por sí sola.", pt_br: "O Koru parou de salvar. A conexão com o armazenamento não vai se recuperar sozinha.", de: "Koru speichert nicht mehr. Die Verbindung zum Speicher erholt sich nicht von selbst.", fr: "Koru a cessé d’enregistrer. La connexion à l’entrepôt ne se rétablira pas toute seule.", ar: "توقّف Koru عن الحفظ. لن يتعافى الاتصال بالمخزن من تلقاء نفسه.", zh_hans: "Koru 已停止保存。与存储的连接不会自行恢复。", ja: "Koru は保存を停止しました。ストアへの接続は自動的には復旧しません。" },

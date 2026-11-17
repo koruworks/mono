@@ -332,6 +332,57 @@ impl Situation {
     }
 }
 
+/// **Why a shared document is read-only, when its sharing is the reason.**
+/// The Store bookkeeping reads the same for a Viewer, a former member and a
+/// document written by a newer build (`read_only` set, nothing owed), and
+/// the newer-build sentence is wrong for the first two: a Viewer reads that
+/// their page "will not be saved" because of a version they do not have.
+/// The window knows the shared state; this carries it to the sentence.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SharedReadOnly {
+    /// The member's role reads and does not write.
+    ViewOnly,
+    /// The membership ended (removed, or left): the copy stays here.
+    NoLongerShared,
+}
+
+impl SharedReadOnly {
+    /// The reason a shared state gives, or `None` when it is writable or its
+    /// read-only is not one of these two (a mismatch, an unconfirmed answer,
+    /// someone never a member), which keeps the general sentence.
+    pub(crate) fn of(state: &koru_workspace::shared::SharedState) -> Option<Self> {
+        use koru_workspace::shared::SharedState;
+        match state {
+            SharedState::ReadOnly => Some(Self::ViewOnly),
+            SharedState::Refused { ended: true, .. } => Some(Self::NoLongerShared),
+            _ => None,
+        }
+    }
+
+    fn key(self) -> Key {
+        match self {
+            Self::ViewOnly => Key::A11ySaveViewOnly,
+            Self::NoLongerShared => Key::A11ySaveNoLongerShared,
+        }
+    }
+
+    fn tag(self) -> u8 {
+        match self {
+            Self::ViewOnly => 1,
+            Self::NoLongerShared => 2,
+        }
+    }
+}
+
+/// The sentence for `status`: a read-only shared document says why in its
+/// own words (`shared`), everything else says what `Status` says.
+fn sentence(status: Status, shared: Option<SharedReadOnly>) -> Key {
+    match (status, shared) {
+        (Status::ReadOnly, Some(shared)) => shared.key(),
+        (status, _) => status.key(),
+    }
+}
+
 /// One document's answer to the question, as a sentence a person hears.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Status {
@@ -429,7 +480,7 @@ impl MainView {
         if let Some(status) = self.save_status.status(self.persistence_document()) {
             children.push(
                 SemanticNode::new(cx.surface(SAVE, part::DOCUMENT), Role::Label)
-                    .with_label(t(cx.lang, status.key())),
+                    .with_label(t(cx.lang, sentence(status, self.shared_read_only_kind))),
             );
         }
 
@@ -494,6 +545,7 @@ impl MainView {
                 .status(focused)
                 .map_or(0, |status| status.tag()),
         );
+        rev.byte(self.shared_read_only_kind.map_or(0, SharedReadOnly::tag));
         // The key's own ordinal, plus one so *no news* is distinguishable from
         // the first row in the table. `Key` has hundreds of variants, so this
         // is a `u64` and not a byte that would wrap two of them together.
