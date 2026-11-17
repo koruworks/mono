@@ -287,7 +287,15 @@ pub(crate) struct HubState {
     known_sequence: u64,
     /// Endpoints refused until the instant given.
     backoff: HashMap<EndpointId, Instant>,
+    /// The direct (IP) addresses each remote endpoint was last in a
+    /// collaborator session on, in memory for the life of this runtime and
+    /// never written anywhere ([`CollaboratorHub::route`]).
+    remembered: HashMap<EndpointId, Vec<std::net::SocketAddr>>,
 }
+
+/// Remote endpoints whose last direct addresses are remembered at once; one
+/// is forgotten when more arrive. Collaborators are a handful of people.
+const MAX_REMEMBERED: usize = 256;
 
 pub(crate) struct LiveEntry {
     pub(crate) connection: iroh::endpoint::Connection,
@@ -730,6 +738,87 @@ impl CollaboratorHub {
         Ok(live)
     }
 
+    /// Keep the direct addresses `connection`'s remote is reachable on now:
+    /// the IP paths of a session that got through its handshake. QUIC
+    /// authenticated the remote, so the addresses are filed under the
+    /// endpoint that answered on them. A session this side `dialed` is to an
+    /// endpoint the Store named; an incoming one is remembered only for an
+    /// endpoint the Store named as known, so strangers cannot crowd members
+    /// out of the memory.
+    fn remember(&self, connection: &iroh::endpoint::Connection, dialed: bool) {
+        let mut addresses: Vec<std::net::SocketAddr> = Vec::new();
+        for path in connection.paths().iter() {
+            if let iroh::TransportAddr::Ip(address) = path.remote_addr()
+                && !addresses.contains(address)
+            {
+                if path.is_selected() {
+                    addresses.insert(0, *address);
+                } else {
+                    addresses.push(*address);
+                }
+            }
+        }
+        addresses.truncate(koru_network_edge::collaborator::MAX_DIRECT_ADDRESSES);
+        if addresses.is_empty() {
+            return;
+        }
+        let remote = connection.remote_id();
+        let mut state = self.state();
+        if !dialed && !state.known.contains(&remote) {
+            return;
+        }
+        if !state.remembered.contains_key(&remote)
+            && state.remembered.len() >= MAX_REMEMBERED
+            && let Some(any) = state.remembered.keys().next().copied()
+        {
+            state.remembered.remove(&any);
+        }
+        state.remembered.insert(remote, addresses);
+    }
+
+    /// **The address to dial, with what this runtime remembers.** The Store
+    /// names a member by endpoint id alone, and an id-only dial needs the
+    /// endpoint's own memory of that remote or address lookup. Iroh forgets a
+    /// remote it has had no connection with for a minute (its remote-state
+    /// actor stops, `ACTOR_MAX_IDLE_TIMEOUT`), and with no Internet there is
+    /// no lookup and no relay: after a minute of Work offline the two copies
+    /// could never dial each other again. An address the Store gave no direct
+    /// addresses gets the ones the remote was last in a session on. Where
+    /// loopback is refused, a remembered loopback address and one of this
+    /// machine's own are left out, so this never turns a dial the rules would
+    /// let through into a refused one. Lookup still runs beside them.
+    fn route(&self, address: &CollaboratorAddress, own: &[std::net::IpAddr]) -> CollaboratorAddress {
+        let mut address = address.clone();
+        if !address.direct_addresses.is_empty() {
+            return address;
+        }
+        let Ok(remote) = EndpointId::from_bytes(address.endpoint_id.as_bytes()) else {
+            return address;
+        };
+        let allow_loopback = self.allow_loopback.load(Ordering::Acquire);
+        if let Some(remembered) = self.state().remembered.get(&remote) {
+            address.direct_addresses = remembered
+                .iter()
+                .filter(|direct| {
+                    allow_loopback
+                        || !(koru_network_edge::collaborator::is_loopback(*direct)
+                            || own.contains(&direct.ip().to_canonical()))
+                })
+                .copied()
+                .collect();
+        }
+        address
+    }
+
+    /// The direct addresses remembered for `remote` (tests).
+    #[cfg(test)]
+    pub(crate) fn remembered(&self, remote: &ReplicationEndpointId) -> Vec<std::net::SocketAddr> {
+        EndpointId::from_bytes(remote.as_bytes())
+            .ok()
+            .and_then(|remote| self.state().remembered.get(&remote).cloned())
+            .unwrap_or_default()
+    }
+
     /// Take an outgoing slot before dialing, so a burst of opens is bounded
     /// before any of them touches the network.
     fn reserve_outgoing(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
@@ -1048,6 +1137,7 @@ pub(crate) async fn serve_incoming(
         }
     };
     live.handshaken();
+    hub.remember(&connection, false);
     let Some(ingress) = ingress else {
         connection.close(1u32.into(), b"collaborators not accepted");
         return;
@@ -1187,8 +1277,10 @@ async fn dial(
     lookup_enabled: bool,
 ) -> Result<Opened, &'static str> {
     let allow_loopback = hub.allow_loopback.load(Ordering::Acquire);
+    let own = own_addresses(endpoint);
+    let address = &hub.route(address, &own);
     let (expected, exact) = dial_target(address, relays, allow_loopback)?;
-    if !allow_loopback && names_this_machine(address, &own_addresses(endpoint)) {
+    if !allow_loopback && names_this_machine(address, &own) {
         return Err("own_address_refused");
     }
     let permit = hub.reserve_outgoing().ok_or("unavailable")?;
@@ -1223,6 +1315,7 @@ async fn dial(
         connection.close(1u32.into(), b"collaborator handshake failed");
         return Err("handshake");
     };
+    hub.remember(&connection, true);
     Ok((connection, send, recv, live))
 }
 

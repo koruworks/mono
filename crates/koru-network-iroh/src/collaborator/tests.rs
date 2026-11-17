@@ -277,6 +277,83 @@ async fn two_endpoints_exchange_sessions_over_a_direct_path_by_full_address() {
     b.runtime.clear();
 }
 
+/// Smoke run 3: after about four minutes of Work offline the two copies
+/// never reconnected. The Store names a member by endpoint id alone; with
+/// no Internet there is no lookup and no relay, and iroh forgets a remote a
+/// minute after its last connection closes. Both sides of a session that got
+/// through its handshake now remember where the other was, and an id-only
+/// address is dialed on those addresses, so B reaches A by A's id alone with
+/// lookup off. An address that brings its own direct addresses is dialed as
+/// given, and where loopback is refused a remembered loopback address is
+/// left out rather than turning the dial into a refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_id_only_dial_uses_the_addresses_a_session_last_reached() {
+    let a = Node::start(Limits::default()).await;
+    let b = Node::start(Limits::default()).await;
+    a.listen().await;
+    b.listen().await;
+    // B's Store names A as a member's endpoint: an incoming session is
+    // remembered only for one of those.
+    b.runtime.collaborators.set_known(1, 1, &[a.endpoint]);
+
+    let to_b = a.open(b.address()).await.expect("A dials B by full address");
+    let at_b = b.ingress.next().await;
+    let a_direct = a.address().direct_addresses;
+    eventually(|| !b.runtime.collaborators.remembered(&a.endpoint).is_empty()).await;
+    let remembered = b.runtime.collaborators.remembered(&a.endpoint);
+    assert!(
+        remembered.iter().any(|seen| a_direct
+            .iter()
+            .any(|own| own.port() == seen.port())),
+        "B remembers the address A reached it from: {remembered:?} of {a_direct:?}"
+    );
+    assert!(!a.runtime.collaborators.remembered(&b.endpoint).is_empty());
+    drop(to_b);
+    drop(at_b);
+
+    // What the Store hands the dialer: the id and nothing else.
+    let id_only = CollaboratorAddress::new(a.endpoint);
+    let routed = b.runtime.collaborators.route(&id_only, &[]);
+    assert_eq!(routed.direct_addresses, remembered);
+    let (_, exact) = dial_target(&routed, None, true).expect("dialable");
+    assert!(!exact.addrs.is_empty(), "routed without lookup");
+    let to_a = b.open(id_only).await.expect("B dials A by id alone, no lookup");
+    assert_eq!(remote_of(&to_a), a.endpoint);
+    drop(to_a);
+
+    // A stranger's incoming session leaves nothing behind.
+    let c = Node::start(Limits::default()).await;
+    c.listen().await;
+    let _ = c.open(b.address()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(b.runtime.collaborators.remembered(&c.endpoint).is_empty());
+    c.runtime.clear();
+
+    // An address with its own routes is left as it is.
+    let given = a.address();
+    assert_eq!(b.runtime.collaborators.route(&given, &[]), given);
+    // A remote nobody was in a session with stays id-only.
+    let stranger_id = ReplicationEndpointSecret::generate().endpoint_id();
+    let unknown = CollaboratorAddress::new(stranger_id);
+    assert!(b.runtime.collaborators.route(&unknown, &[]).direct_addresses.is_empty());
+    // Where loopback is refused, a remembered loopback address is dropped.
+    b.runtime.collaborators.set_allow_loopback(false);
+    let loopback_only = b
+        .runtime
+        .collaborators
+        .route(&CollaboratorAddress::new(a.endpoint), &[])
+        .direct_addresses;
+    assert!(
+        loopback_only
+            .iter()
+            .all(|direct| !koru_network_edge::collaborator::is_loopback(direct)),
+        "{loopback_only:?}"
+    );
+
+    a.runtime.clear();
+    b.runtime.clear();
+}
+
 /// Decisive test 1, identity: an address whose routes lead to B but whose
 /// endpoint id is someone else's is refused, and B's Store sees nothing.
 #[tokio::test(flavor = "multi_thread")]
