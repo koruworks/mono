@@ -113,6 +113,8 @@ pub(super) struct Lifetimes {
 mod follow_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "test-support"))]
+mod typing_tests;
 
 #[derive(Clone)]
 pub struct OwnerWitness(Arc<AtomicBool>);
@@ -632,7 +634,14 @@ impl WindowPresence {
             } else {
                 "a caret was not published: the view's rows are behind its document"
             });
-            self.clear_location();
+            // **The caret said last stands; nothing is withdrawn.** It is a
+            // position the accepted copy holds, its lease still guards it
+            // (`CaptureKey::reuse` here, `Pending::stale_because` before each
+            // send and repeat), and the first capture the replica can answer
+            // replaces it in the same privacy. A refusal is not a boundary:
+            // withdrawing here queued a Clear at every keystroke not yet
+            // acknowledged, and the other members saw this window's caret,
+            // its name and its pointer blink out until the acknowledgement.
             self.refused = Some(Refusal {
                 source: ready.source,
                 privacy: self.privacy.load(Ordering::Acquire),
@@ -675,8 +684,9 @@ impl WindowPresence {
     /// names text the accepted copy lacks: the person's own typing, until
     /// the Store acknowledges it. The acknowledgement moves no row and
     /// asks for no frame, and the capture runs only in a frame, so the
-    /// caret stayed unsaid until something else drew the window (a blink
-    /// in a focused one, nothing at all in one in the background). Asked
+    /// new caret stayed unsaid (the one said before it standing) until
+    /// something else drew the window (a blink in a focused one, nothing
+    /// at all in one in the background). Asked
     /// after each turn of the store loop: the window draws once when this
     /// is true, and that frame's capture either publishes or is refused
     /// again under the new answer, which ends it. One map lookup.
