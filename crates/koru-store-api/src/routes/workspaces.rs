@@ -556,6 +556,20 @@ pub async fn rename_workspace(
 ) -> ApiResult<Json<Workspace>> {
     caller.require(Scope::ManageWorkspaces)?;
     let id = WorkspaceId::parse(&id).ok_or_else(invalid_id)?;
+    // A shared workspace's name is its Owner's signed governance fact; its
+    // icon and color stay what governance projects.
+    let shared = sharing::shared_appearance(&state, &caller, id, |_| {
+        Some(koru_store_core::collaboration::AppearanceChange::Name(
+            body.name.clone(),
+        ))
+    })
+    .await?;
+    if let Some(workspace) = shared {
+        state.publish_catalog_event(koru_events::WorkspaceCatalogRenamed {
+            workspace_id: id.as_uuid(),
+        });
+        return Ok(Json(workspace));
+    }
     let workspace = lock(&state)?.rename_workspace(id, &body.name, now())?;
     state.notify_replication();
     state.publish_catalog_event(koru_events::WorkspaceCatalogRenamed {
@@ -578,6 +592,25 @@ pub async fn set_appearance(
 ) -> ApiResult<Json<Workspace>> {
     caller.require(Scope::ManageWorkspaces)?;
     let id = WorkspaceId::parse(&id).ok_or_else(invalid_id)?;
+    // A shared workspace's icon and color are its Owner's signed governance
+    // fact; its name stays what governance projects. Pinned and archived are
+    // not governance's and stay closed there: a body that moves either is
+    // refused as before.
+    let shared = sharing::shared_appearance(&state, &caller, id, |row| {
+        (body.pinned == row.pinned && body.archived == row.archived).then(|| {
+            koru_store_core::collaboration::AppearanceChange::Look {
+                icon: body.icon.clone(),
+                color: body.color.clone(),
+            }
+        })
+    })
+    .await?;
+    if let Some(workspace) = shared {
+        state.publish_catalog_event(koru_events::WorkspaceCatalogAppearanceChanged {
+            workspace_id: id.as_uuid(),
+        });
+        return Ok(Json(workspace));
+    }
     // The archived flag before and after, read under the one lock the write
     // takes, so the transition reported is the transition that happened.
     // Re-sending `archived: true` for a workspace that already was is not news

@@ -379,6 +379,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.open.remove(&workspace);
         result?;
         tracing::info!(workspace = %workspace, "rejoin: the copy's membership record was rebuilt from the incoming one and what still takes effect of its own");
+        // The rebuilt record may name another appearance (the Owner renamed
+        // it while this copy was away): the catalog row follows it, as after
+        // any governance commit. The record is committed either way; a row
+        // left behind is repaired by the next sharing status read.
+        if let Err(error) = self.follow_governance_appearance(workspace, &projection.appearance) {
+            tracing::warn!(workspace = %workspace, code = error.code().as_str(), "rejoin: the catalog row did not follow the rebuilt record's appearance");
+        }
         Ok(())
     }
 

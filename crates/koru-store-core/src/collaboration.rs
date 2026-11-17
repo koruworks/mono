@@ -19,7 +19,7 @@ pub use history::{
     MEMBER_PROFILE_WATERMARK, NAMES_PER_MEMBER, OWNER_RESERVE, RESERVE_LIMIT, bounded_dependencies,
     names_fit, names_full, reserve_allows,
 };
-pub use members::{MemberChange, MemberPlan, MemberRefusal};
+pub use members::{APPEARANCE_LIMIT, AppearanceChange, MemberChange, MemberPlan, MemberRefusal};
 pub use pins::{PinError, PinKind, check_actor_reference, check_pin_reference};
 pub use projection::{GovernanceProjection, InvitationState, IssuedInvitation, MemberView};
 pub use unit::{ForeignCandidate, ForeignRefusal, Governance, RejoinRecordRefusal};
@@ -180,6 +180,12 @@ pub fn can_manage_member(issuer: Role, target: Role) -> bool {
         projection::to_role(issuer),
         projection::to_role(target),
     )
+}
+
+/// Store-role view of the model's rule for a shared workspace's name, icon
+/// and color (`SetAppearance`): the Owner alone.
+pub fn can_set_appearance(role: Role) -> bool {
+    koru_collab_governance::can_set_appearance(projection::to_role(role))
 }
 
 /// Store-role view of the model's Leave rule: everyone but the Owner.

@@ -268,7 +268,14 @@ impl MainView {
         let Some(facts) = self.workspace_facts(id) else {
             return false;
         };
-        let items = context_menu::workspace_items(facts.pinned, facts.archived, facts.deleted);
+        let mut items = context_menu::workspace_items(facts.pinned, facts.archived, facts.deleted);
+        // A shared workspace's name, icon and color are its Owner's: anyone
+        // else is not offered them at all (`appearance_not_ours`).
+        if self.appearance_not_ours(id) {
+            items.retain(|action| {
+                !matches!(action, MenuAction::Rename | MenuAction::ChangeIconAndColor)
+            });
+        }
         let destinations: Vec<(ProfileId, String)> = self
             .workspace_controller
             .borrow()

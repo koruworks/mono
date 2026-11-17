@@ -107,6 +107,13 @@ pub(crate) const REFUSAL_LISTING_PENDING: &str = "listing_pending";
 pub(crate) const REFUSAL_DOCUMENTS_OPEN: &str = "documents-open";
 pub(crate) const REFUSAL_NOT_PERMITTED: &str = "not-permitted";
 pub(crate) const REFUSAL_UNAVAILABLE: &str = "unavailable";
+/// A shared workspace's name, icon or color, which are its Owner's.
+pub(crate) const REFUSAL_APPEARANCE_NOT_OWNER: &str = "appearance-not-owner";
+/// The Owner's change of them, once the membership record keeps its room
+/// for membership.
+pub(crate) const REFUSAL_APPEARANCE_FULL: &str = "appearance-full";
+/// A name the Store does not sign for a shared workspace.
+pub(crate) const REFUSAL_APPEARANCE_NAME: &str = "appearance-name";
 /// The move's own three. They are separate tokens rather than reuses because
 /// each says something the lifecycle's version does not: which scope was
 /// refused, that the *move* did not happen rather than a catalog write, and

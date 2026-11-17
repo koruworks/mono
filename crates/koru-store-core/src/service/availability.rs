@@ -96,6 +96,12 @@ pub struct VerifiedWorkspaceManifest {
     /// Only physically retained documents claimed by the manifest, plus the
     /// manifest itself. Orphaned bytes cannot regain routing by inspection.
     pub documents: Vec<DocumentId>,
+    /// The workspace is shared (its repository holds an activation receipt).
+    /// Its name, icon and color are then governance's (the Owner's
+    /// `SetAppearance`, repaired into the catalog by
+    /// `Store::shared_governance_projection`), and the manifest's frozen
+    /// copy of them projects nothing onto the listing.
+    pub governed: bool,
 }
 
 /// Catalog facts and a pinned durable reader from the same Store turn.
@@ -421,14 +427,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
 /// The manifest's projection of a row. `deleted_at` here is the manifest's
 /// **hint**; every caller that has the Store overrides it with
 /// `Store::effective_deleted_at` before writing or deciding on it.
+///
+/// A shared workspace's name, icon and color are not the manifest's: they
+/// stay the row's, which follows governance. Projecting the manifest's here
+/// would put the name the workspace was shared under back over every rename
+/// its Owner made since, and call the listing stale until it did.
 pub(super) fn project(row: &Workspace, authority: &VerifiedWorkspaceManifest) -> Result<Workspace> {
     let mut projected = row.clone();
-    projected.rename(&authority.name)?;
-    if let Some(icon) = &authority.icon {
-        projected.icon = icon.clone();
-    }
-    if let Some(color) = &authority.color {
-        projected.color = color.clone();
+    if !authority.governed {
+        projected.rename(&authority.name)?;
+        if let Some(icon) = &authority.icon {
+            projected.icon = icon.clone();
+        }
+        if let Some(color) = &authority.color {
+            projected.color = color.clone();
+        }
     }
     projected.pinned = authority.pinned;
     projected.archived = authority.archived;

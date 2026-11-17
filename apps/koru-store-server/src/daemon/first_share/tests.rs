@@ -1131,6 +1131,52 @@ fn key() -> DeviceSigningKey {
     DeviceSigningKey::from_secret_bytes([71; 32])
 }
 
+/// One request to the Store's real routes as the trusted local caller the
+/// app is, with every scope: its status and its JSON body.
+async fn call(
+    state: &Arc<AppState>,
+    method: &str,
+    uri: String,
+    body: serde_json::Value,
+) -> (axum::http::StatusCode, serde_json::Value) {
+    call_as(state, koru_store_core::model::Scope::ALL, method, uri, body).await
+}
+
+/// [`call`] as a caller holding only `scopes`.
+async fn call_as(
+    state: &Arc<AppState>,
+    scopes: &[koru_store_core::model::Scope],
+    method: &str,
+    uri: String,
+    body: serde_json::Value,
+) -> (axum::http::StatusCode, serde_json::Value) {
+    use tower::ServiceExt;
+    let mut request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(koru_store_api::auth::Caller {
+            scopes: scopes.to_vec(),
+            label: "test".into(),
+        });
+    let response = tokio::time::timeout(
+        BOUND,
+        koru_store_api::router_for_trusted_requests(state.clone()).oneshot(request),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
 struct Issuer(DeviceIdentity);
 impl CreationIssuer for Issuer {
     fn context(&self) -> IssuerFuture<'_, DeviceIdentity> {
@@ -1389,6 +1435,7 @@ impl Fixture {
             client: self.client.clone(),
             local: self.local.clone(),
             admission: self.admission.clone(),
+            appearance_turns: AppearanceTurns::default(),
         }
     }
     async fn bind(&self, profiles: &[ProfileId]) {

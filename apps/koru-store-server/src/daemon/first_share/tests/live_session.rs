@@ -3943,6 +3943,102 @@ async fn live_an_owners_rename_reaches_the_members_catalog() {
     assert!(told, "the member's catalog watchers were not told");
 }
 
+/// The Owner renames the workspace and changes its icon and color through
+/// the routes the app uses; each arrives at the member's Store over the live
+/// session, and the member's switcher row shows all three and keeps them
+/// through the listing's repair. The member, an Editor, is refused the same
+/// change through the same route, and nothing of theirs crosses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Live governance gate"]
+async fn live_an_owners_rename_and_restyle_from_the_routes_reach_the_members_switcher() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = pair(root_a.path(), root_b.path(), MemberRole::Editor).await;
+    let workspace = a.fixture.workspace;
+    b.host
+        .start_live(workspace, a.profile(), a.address().await)
+        .unwrap();
+    wait_held(&a, 1).await;
+    wait_held(&b, 1).await;
+    let route = |path: &str| format!("/v1/workspaces/{}{path}", workspace.to_storage());
+    let renamed = call(
+        &a.fixture.state,
+        "PATCH",
+        route(""),
+        serde_json::json!({ "name": "Renamed by the Owner" }),
+    )
+    .await;
+    assert_eq!(renamed.0, axum::http::StatusCode::OK, "{}", renamed.1);
+    let restyled = call(
+        &a.fixture.state,
+        "PATCH",
+        route("/appearance"),
+        serde_json::json!({ "icon": "\u{1F334}", "color": "purple", "pinned": false, "archived": false }),
+    )
+    .await;
+    assert_eq!(restyled.0, axum::http::StatusCode::OK, "{}", restyled.1);
+    let row_of = |node: &LiveNode| {
+        node.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .workspace(workspace)
+            .map(|row| (row.name, row.icon, row.color))
+            .ok()
+    };
+    let want = Some((
+        "Renamed by the Owner".to_owned(),
+        Some("\u{1F334}".to_owned()),
+        Some("purple".to_owned()),
+    ));
+    assert_eq!(row_of(&a), want, "the Owner's own switcher");
+    eventually_within(
+        Duration::from_secs(20),
+        || row_of(&b) == want,
+        "the member's switcher never showed the Owner's appearance",
+    )
+    .await;
+    let listing = {
+        let mut store = b.fixture.state.store.lock().unwrap();
+        let owner = store.workspace(workspace).unwrap().owner;
+        let listing = store
+            .workspace_authority(owner)
+            .unwrap()
+            .into_iter()
+            .find(|authority| authority.workspace.id == workspace)
+            .unwrap()
+            .listing_differs;
+        store.reconcile_workspace_listing(workspace, at()).unwrap();
+        listing
+    };
+    assert!(!listing, "the member's listing reads as stale");
+    assert_eq!(row_of(&b), want, "the member's listing repair undid it");
+
+    let facts = ids_of(&a, workspace);
+    let refused = call(
+        &b.fixture.state,
+        "PATCH",
+        route(""),
+        serde_json::json!({ "name": "Renamed by the Editor" }),
+    )
+    .await;
+    assert_eq!(
+        (refused.1["code"].as_str(), refused.1["message"].as_str()),
+        (
+            Some(Code::SharedWorkspaceUnsupported.as_str()),
+            Some("appearance")
+        ),
+        "{}",
+        refused.1
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (after, owners) = (ids_of(&a, workspace), row_of(&a));
+    b.stop().await;
+    a.stop().await;
+    assert_eq!(after, facts, "the Editor's change crossed");
+    assert_eq!(owners, want);
+}
+
 /// The window between a demotion being stored and the session's recheck: an
 /// Admin demoted to Viewer a moment ago sends, at once, a role change it
 /// could make as an Admin, and again after the recheck. Neither is applied:

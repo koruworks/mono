@@ -555,3 +555,36 @@ fn a_controller_on_a_held_link_starts_unknown_and_loading() {
     assert_eq!(controller.authorization(), Authorization::Unknown);
     assert_eq!(controller.availability(), crate::Availability::Loading);
 }
+
+/// A shared workspace's rename or restyle refused by the Store is told for
+/// what it is: the role (only its Owner may), the full membership record,
+/// a name the Store will not sign for it; anything else is the connection.
+#[test]
+fn a_shared_appearance_refusal_is_told_for_what_it_is() {
+    use koru_store_core::{Code, Error, shared_local::Refused};
+    assert_eq!(
+        classify_appearance(&Refused::Appearance.error()),
+        crate::REFUSAL_APPEARANCE_NOT_OWNER
+    );
+    assert_eq!(
+        classify_appearance(&Error::new(
+            Code::PayloadTooLarge,
+            "the membership record is full"
+        )),
+        crate::REFUSAL_APPEARANCE_FULL
+    );
+    assert_eq!(
+        classify_appearance(&Error::bare(Code::InvalidRequest)),
+        crate::REFUSAL_APPEARANCE_NAME
+    );
+    // Another feature's refusal, or a scope this window lacks, is not the
+    // role's.
+    assert_eq!(
+        classify_appearance(&Refused::Blobs.error()),
+        crate::REFUSAL_UNAVAILABLE
+    );
+    assert_eq!(
+        classify_appearance(&Error::bare(Code::Forbidden)),
+        crate::REFUSAL_UNAVAILABLE
+    );
+}

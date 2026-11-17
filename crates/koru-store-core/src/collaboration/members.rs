@@ -2,7 +2,8 @@
 
 //! Managing members from the acting device: a role change, a removal, or the
 //! actor's own Leave, planned as the one fact that would make it, or refused
-//! with the reason a person can read.
+//! with the reason a person can read. The Owner's change of the workspace's
+//! name, icon and color is planned the same way.
 //!
 //! The membership model decides; this asks it. Every refusal below names a
 //! rule of `koru_collab_governance` (through the Store-role wrappers in the
@@ -12,8 +13,9 @@
 //! written on this device: a member removed by a fact that arrived from
 //! another device is refused as a non-member exactly as one removed here.
 use super::{
-    Action, Actor, Authority, Expected, FactBody, FactId, Generation, Governance, Outcome, Role,
-    bounded_dependencies, can_leave, can_manage_member, can_offer_role,
+    Action, Actor, Appearance, Authority, Expected, FactBody, FactId, Generation, Governance,
+    Outcome, Role, bounded_dependencies, can_leave, can_manage_member, can_offer_role,
+    can_set_appearance,
 };
 use crate::{Code, ProfileId, Result};
 use std::collections::BTreeSet;
@@ -50,6 +52,42 @@ pub enum MemberRefusal {
     /// again only in a copy of the workspace.
     MembershipFull,
 }
+
+/// What the Owner asks of a shared workspace's appearance: one part of it,
+/// the rest staying exactly what governance projects when it is planned.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AppearanceChange {
+    /// A new name, as the person typed it (trimmed here, as any name is).
+    Name(String),
+    /// A new icon and color, both sent whole, as the appearance route takes
+    /// them.
+    Look {
+        icon: Option<String>,
+        color: Option<String>,
+    },
+}
+
+impl AppearanceChange {
+    /// `current` with this part changed. A name that `validate_name` would
+    /// refuse is refused here, with its words.
+    pub fn applied_to(self, current: &Appearance) -> Result<Appearance> {
+        let mut next = current.clone();
+        match self {
+            Self::Name(name) => next.name = crate::model::validate_name(name, "workspace name")?,
+            Self::Look { icon, color } => {
+                next.icon = icon;
+                next.color = color;
+            }
+        }
+        Ok(next)
+    }
+}
+
+/// How many membership facts a unit may hold before this device stops
+/// signing appearance changes into it: half the reserve's start, so renames
+/// can never use the room admissions, invitations and role changes need. A
+/// sending rule only: what a receiver accepts is unchanged.
+pub const APPEARANCE_LIMIT: usize = super::history::RESERVE_LIMIT / 2;
 
 /// What to do about a change that is not refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -153,6 +191,82 @@ impl Governance {
             .into_iter()
             .chain(granted(expected.generation))
             .chain(expected.predecessor);
+        self.plan_fact(
+            actor,
+            actor_generation,
+            required,
+            action,
+            &projection,
+            authority,
+        )
+    }
+
+    /// Plan the Owner's change of the workspace's name, icon and color by
+    /// `actor` against this unit as it stands: one `SetAppearance` fact of
+    /// the projected appearance with `change` applied, or nothing when that
+    /// is what is projected already. Anyone but the Owner is refused
+    /// (`NotPermitted`), a non-member as `NotMember`, both before the bounds
+    /// are looked at; a unit at [`APPEARANCE_LIMIT`] membership facts is
+    /// `MembershipFull`. `Err(_)` is a name or an appearance outside Q9's
+    /// bounds (`Appearance::validate`) or a failure.
+    pub fn plan_appearance(
+        &self,
+        actor: &Actor,
+        change: AppearanceChange,
+        authority: &dyn Authority,
+    ) -> Result<std::result::Result<MemberPlan, MemberRefusal>> {
+        authority.check_current(self.genesis()?.body.basis.workspace, actor)?;
+        let projection = self.project(authority)?;
+        let pinned_here = !self.is_pinned()
+            || projection.pins.get(&actor.profile).map(|pin| pin.0) == Some(actor.binding);
+        let (actor_generation, actor_role) = match projection.members.get(&actor.profile).copied() {
+            Some((generation, _, Some(role))) if pinned_here => (generation, role),
+            _ => return Ok(Err(MemberRefusal::NotMember)),
+        };
+        if !can_set_appearance(actor_role) {
+            return Ok(Err(MemberRefusal::NotPermitted));
+        }
+        let appearance = change.applied_to(&projection.appearance)?;
+        appearance.validate()?;
+        if projection.appearance == appearance {
+            return Ok(Ok(MemberPlan::AlreadyInEffect));
+        }
+        let membership = self
+            .facts()?
+            .values()
+            .filter(|fact| !fact.body.action.is_member_profile())
+            .count();
+        if membership >= APPEARANCE_LIMIT {
+            return Ok(Err(MemberRefusal::MembershipFull));
+        }
+        let required = match actor_generation {
+            Generation::Granted(id) => Some(id),
+            Generation::Initial => None,
+        };
+        self.plan_fact(
+            actor,
+            actor_generation,
+            required,
+            Action::SetAppearance(appearance),
+            &projection,
+            authority,
+        )
+    }
+
+    /// The one fact `actor` would sign for `action`: what its basis check
+    /// reads is always named (`required`), then the heads, applied ones
+    /// first, as the admission Grant does, so refused junk cannot crowd out
+    /// what the fact observes; and only if [`Governance::would_apply`] says
+    /// the apply path would take it.
+    fn plan_fact(
+        &self,
+        actor: &Actor,
+        actor_generation: Generation,
+        required: impl IntoIterator<Item = FactId>,
+        action: Action,
+        projection: &super::GovernanceProjection,
+        authority: &dyn Authority,
+    ) -> Result<std::result::Result<MemberPlan, MemberRefusal>> {
         let facts = self.facts()?;
         let mut heads: BTreeSet<FactId> = facts.keys().copied().collect();
         for fact in facts.values() {
