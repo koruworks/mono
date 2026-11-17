@@ -233,12 +233,18 @@ impl SqliteWorkspace {
         // as too new to a private reader. It is a known format here exactly
         // when this repository's own activation receipt names that stamp; a
         // stamp on a manifest no receipt vouches for stays refused.
-        let receipt = repo.shared_activation()?;
+        // The receipt is read only for a manifest stamped shared, as before:
+        // a private inspection never depends on reading it. A shared one is
+        // known exactly when the receipt names its stamp.
+        let receipt = match manifest.schema_version() {
+            Some(koru_store_core::collaboration::SHARED_MANIFEST_FORMAT) => repo
+                .shared_activation()?
+                .filter(|receipt| manifest.matches_shared(receipt)),
+            _ => None,
+        };
         let format_known = match manifest.schema_version() {
             Some(1..=koru_store_core::version::CRDT_SCHEMA_VERSION) => true,
-            Some(koru_store_core::collaboration::SHARED_MANIFEST_FORMAT) => receipt
-                .as_ref()
-                .is_some_and(|receipt| manifest.matches_shared(receipt)),
+            Some(koru_store_core::collaboration::SHARED_MANIFEST_FORMAT) => receipt.is_some(),
             _ => false,
         };
         if manifest.workspace_id() != Some(workspace) || !format_known {
