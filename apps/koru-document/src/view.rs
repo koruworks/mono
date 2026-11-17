@@ -1235,6 +1235,10 @@ impl View for BuiltInDocument {
         // for the panes that did not make the edit). Free when nothing
         // changed: one tracker drain of an empty set.
         self.spelling.observe(&mut self.editor, ws);
+        // The same frame is where the rows are said to be settled at the
+        // version this view's own typing made, before the captured caret and
+        // the received ones are compared with it (`Body::settle_own_edits`).
+        self.settle_own_presence_edits(workspace);
         // The bubble needs current geometry before placement. Reuse the same
         // readiness guard as frame: caret/remote-overlay repaints must not
         // reflow the entire document when its prepared inputs are unchanged.

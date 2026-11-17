@@ -187,7 +187,7 @@ impl PendingRoom {
             self.latest = Some(pending);
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn latest(&self) -> Option<&Pending> {
         self.latest.as_ref()
     }

@@ -24,6 +24,8 @@ pub use avatars::AvatarStrip;
 pub use avatars::{header_slot, header_slots};
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod typing_tests;
 
 /// No source admission or publisher is carried into a tab.
 #[derive(Clone)]
@@ -273,6 +275,24 @@ pub fn local_selection(body: &Body) -> LocalSelection {
 }
 
 impl BuiltInDocument {
+    /// Settle this view's rows at its document's version over its own
+    /// typing, for a document whose presence it takes part in: received
+    /// carets resolve, and its own is captured, only against the version the
+    /// rows describe. Nothing for a document with no presence; one version
+    /// comparison on a frame where nothing moved.
+    pub(super) fn settle_own_presence_edits(&mut self, workspace: &Workspace) {
+        let document = self.presence.document().or_else(|| {
+            self.presence
+                .owner
+                .as_ref()
+                .and(self.presence.standalone)
+                .filter(|_| self.window_chrome)
+        });
+        if let Some(doc) = document.and_then(|document| workspace.document(document)) {
+            self.editor.body.settle_own_edits(doc);
+        }
+    }
+
     pub(super) fn refresh_owned_presence(&mut self, workspace: &Workspace) {
         if !self.window_chrome {
             return;

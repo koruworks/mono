@@ -1064,6 +1064,36 @@ impl WindowPresence {
             },
         );
     }
+    /// See `crate::testing::presence_ready_room`.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn install_ready_fixture_room(
+        &mut self,
+        scope: PresenceScope,
+        own: Arc<super::SourceMeta>,
+    ) {
+        let source = PublicationSource::fixture(
+            koru_store_core::WorkspaceId::from_uuid(scope.workspace),
+            koru_store_core::DocumentId::from_uuid(scope.document),
+            self.window,
+        );
+        self.rooms.insert(
+            scope,
+            Room {
+                ready: Some(Ready {
+                    source,
+                    metadata: own,
+                }),
+                snapshot: DocumentSnapshot::empty(scope),
+                fixture_own: None,
+            },
+        );
+        self.desired.insert(scope);
+    }
+    /// See `crate::testing::presence_queued`.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn queued_for_tests(&self, scope: PresenceScope) -> Option<Presence> {
+        self.deferred.get(&scope)?.latest()?.outgoing()
+    }
 }
 /// What a room other than the one looked at is told.
 fn away_state(

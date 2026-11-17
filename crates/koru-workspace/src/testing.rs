@@ -110,6 +110,76 @@ pub fn presence_room(
     window.install_fixture_room(scope, own, snapshot);
 }
 
+/// Give `window` a room for `scope` it is allocated in, as a positive join
+/// would, with its `own` metadata and no peers yet. Its source names ids no
+/// Store allocated and no worker exists, so what it captures is only queued:
+/// [`presence_queued`] reads it, and nothing is ever sent.
+pub fn presence_ready_room(
+    window: &mut crate::presence::WindowPresence,
+    scope: crate::presence::PresenceScope,
+    own: std::sync::Arc<crate::presence::SourceMeta>,
+) {
+    window.install_ready_fixture_room(scope, own);
+}
+
+/// What `window` would tell `scope`'s room now: the latest location or
+/// state it queued, as it would leave; `None` once a Clear withdrew it.
+pub fn presence_queued(
+    window: &crate::presence::WindowPresence,
+    scope: crate::presence::PresenceScope,
+) -> Option<crate::presence::Presence> {
+    window.queued_for_tests(scope)
+}
+
+/// A document `owner` holds as its active one, synced through a Store
+/// session over a link with no socket, whose accepted copy is what the
+/// document holds now (an installed snapshot). [`PresenceStore`] then plays
+/// the Store's half: what it relays from another member, and what it
+/// acknowledges of this one's.
+pub fn presence_store(owner: &mut Workspace, document: koru_core::DocumentId) -> PresenceStore {
+    let workspace = owner.ws.id().expect("the document names its workspace");
+    let (mut session, link) = store::StoreSession::for_system_test(
+        explore::store_workspace(workspace),
+        explore::store_document(document),
+    );
+    session.accept_restored_snapshot(&owner.ws, true);
+    owner.doc_sessions.insert(document, session);
+    PresenceStore { link, document }
+}
+
+/// The Store's half of [`presence_store`].
+pub struct PresenceStore {
+    link: std::sync::Arc<store::link::fake::FakeLink>,
+    document: koru_core::DocumentId,
+}
+impl PresenceStore {
+    /// Another member's update bytes arrive in this document's room and are
+    /// drained into the replica, as a window's tick drains them. Answers
+    /// whether the document changed (the shell then adopts every view).
+    pub fn delivers(&self, owner: &mut Workspace, updates: Vec<Vec<u8>>) -> bool {
+        let session = owner
+            .doc_sessions
+            .get_mut(&self.document)
+            .expect("presence_store opened this session");
+        self.link.push(koru_api_client::Event::Updates {
+            room: session.room_for_tests().to_owned(),
+            updates,
+        });
+        session
+            .drain(&mut owner.ws)
+            .expect("the relayed update imports")
+    }
+
+    /// The Store acknowledged everything the replica holds now.
+    pub fn acknowledges_all(&self, owner: &mut Workspace) {
+        owner
+            .doc_sessions
+            .get_mut(&self.document)
+            .expect("presence_store opened this session")
+            .acknowledge_all_for_tests(&owner.ws);
+    }
+}
+
 /// Peers are `(owner, subscription, metadata, state)`; the first two form the
 /// peer's key.
 pub fn presence_snapshot(
