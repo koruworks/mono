@@ -739,6 +739,39 @@ impl WorkspacesController {
         std::mem::take(&mut self.requests)
     }
 
+    /// **Rename a shared workspace**, on this window's worker and client.
+    ///
+    /// Its name is the Owner's signed governance fact: the Store waits on
+    /// the device signing it, and takes the sharing scope only this window's
+    /// client holds. The list refreshes from the Store's answer; a refusal is
+    /// told in the notice. Answers whether it was sent (the workspace is
+    /// listed here).
+    pub fn rename_shared(&mut self, workspace: WorkspaceId, name: String) -> bool {
+        if self.row(workspace).is_none() {
+            return false;
+        }
+        self.notice = None;
+        let command = self.start_command(Pending::Appearance);
+        self.links.rename(command, workspace, name);
+        true
+    }
+
+    /// **A shared workspace's icon and color**, as [`Self::rename_shared`].
+    pub fn restyle_shared(
+        &mut self,
+        workspace: WorkspaceId,
+        icon: Option<String>,
+        color: Option<String>,
+    ) -> bool {
+        let Some(row) = self.row(workspace).cloned() else {
+            return false;
+        };
+        self.notice = None;
+        let command = self.start_command(Pending::Appearance);
+        self.links.restyle(command, &row, icon, color);
+        true
+    }
+
     /// **Ask to rename whatever is selected**, for a host with a chord for it.
     ///
     /// Answers whether there was anything to rename, so a host can fall
@@ -1178,6 +1211,9 @@ impl WorkspacesController {
                 REFUSAL_MOVE_NOT_PERMITTED => Key::WorkspacesMoveNotPermitted,
                 REFUSAL_MOVE_NO_SUCH_PROFILE => Key::WorkspacesMoveNoSuchProfile,
                 NOTICE_MOVE_PROJECTS_PENDING => Key::WorkspacesMoveProjectsPending,
+                crate::REFUSAL_APPEARANCE_NOT_OWNER => Key::MembersRefusedNotPermitted,
+                crate::REFUSAL_APPEARANCE_FULL => Key::WorkspaceAppearanceFull,
+                crate::REFUSAL_APPEARANCE_NAME => Key::WorkspaceAppearanceName,
                 _ => Key::WorkspacesUnavailableReadOnly,
             },
         )

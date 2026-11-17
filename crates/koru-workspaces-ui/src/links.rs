@@ -103,6 +103,12 @@ enum Command {
     MoveConsequence(WorkspaceId, ProfileId, String),
     /// Perform the move, with the token that was accepted.
     Migrate(WorkspaceId, ProfileId, String, String),
+    /// A new name, on this window's own client: a shared workspace's rename
+    /// takes the sharing scope this window holds and the shell's does not.
+    Rename {
+        workspace: WorkspaceId,
+        name: String,
+    },
     /// The whole appearance set, which is how the route takes it.
     Appearance {
         workspace: WorkspaceId,
@@ -462,6 +468,35 @@ impl WorkspaceLinks {
         ));
     }
 
+    /// A shared workspace's rename, sent on this window's worker: the Owner's
+    /// governance fact waits on the device signing it, never on the window.
+    pub(crate) fn rename(&self, id: crate::CommandId, workspace: WorkspaceId, name: String) {
+        self.send(Command::Keyed(
+            id,
+            Box::new(Command::Rename { workspace, name }),
+        ));
+    }
+
+    /// A shared workspace's icon and color, the rest of the row as it is.
+    pub(crate) fn restyle(
+        &self,
+        id: crate::CommandId,
+        row: &Row,
+        icon: Option<String>,
+        color: Option<String>,
+    ) {
+        self.send(Command::Keyed(
+            id,
+            Box::new(Command::Appearance {
+                workspace: row.id,
+                icon,
+                color,
+                pinned: row.pinned,
+                archived: row.archived,
+            }),
+        ));
+    }
+
     pub(crate) fn reorder(&self, id: crate::CommandId, owner: ProfileId, order: Vec<WorkspaceId>) {
         self.send(Command::Keyed(id, Box::new(Command::Reorder(owner, order))));
     }
@@ -797,11 +832,20 @@ fn run(client: &Client, command: Command) -> Answer {
             archived,
         ) {
             Ok(_) => catalog_answer(client),
-            Err(_) => Answer::Refused(Notice {
-                text: crate::REFUSAL_UNAVAILABLE.into(),
+            Err(error) => Answer::Refused(Notice {
+                text: classify_appearance(&error).into(),
                 retry: None,
             }),
         },
+        Command::Rename { workspace, name } => {
+            match client.store().rename_workspace(workspace, &name) {
+                Ok(_) => catalog_answer(client),
+                Err(error) => Answer::Refused(Notice {
+                    text: classify_appearance(&error).into(),
+                    retry: None,
+                }),
+            }
+        }
         Command::Reorder(owner, order) => match client.store().reorder_workspaces(owner, &order) {
             Ok(_) => catalog_answer(client),
             Err(_) => Answer::Refused(Notice {
@@ -871,6 +915,22 @@ pub(crate) fn classify_move(error: &WorkspaceError) -> &'static str {
         return crate::REFUSAL_MOVE_NO_SUCH_PROFILE;
     }
     crate::REFUSAL_UNAVAILABLE
+}
+
+/// Why the Store refused a name, icon or color. In a shared workspace these
+/// are the Owner's: anyone else is told their role cannot, the Owner whose
+/// record has no room left for them is told that, and a name the Store will
+/// not sign for a shared workspace is told so. Anything else is the
+/// connection's.
+pub(crate) fn classify_appearance(error: &koru_store_core::Error) -> &'static str {
+    use koru_store_core::Code;
+    use koru_store_core::shared_local::Refused;
+    match (Refused::of(error), error.code()) {
+        (Some(Refused::Appearance), _) => crate::REFUSAL_APPEARANCE_NOT_OWNER,
+        (_, Code::PayloadTooLarge) => crate::REFUSAL_APPEARANCE_FULL,
+        (_, Code::InvalidRequest) => crate::REFUSAL_APPEARANCE_NAME,
+        _ => crate::REFUSAL_UNAVAILABLE,
+    }
 }
 
 /// The classification the surface turns into a sentence. A stable token rather

@@ -212,7 +212,8 @@ fn closed_actions_follow_the_menu_document_and_workspace_not_the_active_tab() {
     );
     assert!(!view.shared_action_closed(&subject(private), MenuAction::ExportAs));
     let workspace = WorkspaceId::new();
-    view.shared_workspaces.insert(workspace);
+    view.shared_workspaces
+        .insert(workspace, koru_api_client::MemberRole::Editor);
     for action in [
         MenuAction::Rename,
         MenuAction::Export,
@@ -243,7 +244,8 @@ fn closed_actions_follow_the_menu_document_and_workspace_not_the_active_tab() {
 fn only_the_owner_renames_and_restyles_a_shared_workspace() {
     let (mut view, _) = container();
     let workspace = WorkspaceId::new();
-    view.shared_workspaces.insert(workspace);
+    view.shared_workspaces
+        .insert(workspace, koru_api_client::MemberRole::Admin);
     let appearance = [MenuAction::Rename, MenuAction::ChangeIconAndColor];
     for action in appearance {
         assert!(
@@ -255,7 +257,8 @@ fn only_the_owner_renames_and_restyles_a_shared_workspace() {
     assert!(!view.start_workspace_rename(workspace));
     assert!(!view.start_workspace_icon(workspace));
 
-    view.note_owner(workspace, true);
+    view.shared_workspaces
+        .insert(workspace, koru_api_client::MemberRole::Owner);
     assert!(!view.appearance_not_ours(workspace));
     for action in appearance {
         assert!(
@@ -270,7 +273,8 @@ fn only_the_owner_renames_and_restyles_a_shared_workspace() {
         );
     }
     // Demoted, or the standing says another role: closed again.
-    view.note_owner(workspace, false);
+    view.shared_workspaces
+        .insert(workspace, koru_api_client::MemberRole::Viewer);
     assert!(view.appearance_not_ours(workspace));
     // A private workspace was never anyone's but its own.
     assert!(!view.appearance_not_ours(WorkspaceId::new()));

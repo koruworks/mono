@@ -13653,7 +13653,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return;
         }
         let _ = self.runtime.profile_session.flush(&self.runtime.profile);
-        if id == self.runtime.current {
+        // The open document's own name field is content. In a shared
+        // workspace it reaches every member, and the workspace's name is
+        // governance's, which the Store has just changed: nothing to mirror.
+        if id == self.runtime.current && self.runtime.workspace.shared_in(id).is_none() {
             let _ = self.runtime.workspace.ws.rename(name);
             self.runtime.workspace.touched();
         }
@@ -13749,6 +13752,41 @@ Nothing was written. The store starts on demand, so this usually means it could 
             let values = flag.applied_to(workspace);
             return self.set_other_profile_workspace_flag(id, values);
         }
+        // **A shared workspace's look is the Store's to accept first.** It is
+        // the Owner's signed governance fact, refused to anyone else, so the
+        // view changes only once the Store has said yes, and a refusal is
+        // told, the way a rename's is.
+        let shared = self.runtime.workspace.shared_in(id).is_some();
+        if shared {
+            let Some(values) = self
+                .runtime
+                .catalog_workspaces
+                .iter()
+                .find(|workspace| workspace.id.as_uuid() == id.as_uuid())
+                .map(|workspace| flag.applied_to(workspace))
+            else {
+                self.runtime.request_catalog_refresh();
+                return false;
+            };
+            if let Err(e) = koru_workspace::fromstore::set_workspace_appearance(
+                koru_workspace::fromstore::segment(),
+                self.gateway_root.as_deref(),
+                id,
+                values.icon.as_deref(),
+                values.color.as_deref(),
+                values.pinned,
+                values.archived,
+            ) {
+                self.report(
+                    ErrorReport::new(
+                        format!("Couldn't update \u{201c}{}\u{201d}", values.name),
+                        "Nothing was changed.",
+                    )
+                    .with_details(e),
+                );
+                return false;
+            }
+        }
         if let Err(e) = flag.apply(&mut self.runtime.profile, id) {
             let name = self.runtime.workspace_name(id);
             self.report(
@@ -13771,7 +13809,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // appeared to be set, survived as long as the window did, and were gone
         // by the next one. A rename never had the bug because it goes through
         // `fromstore::rename_workspace` to the store.
-        if let Some(entry) = self.runtime.profile.workspace(id) {
+        if let Some(entry) = self.runtime.profile.workspace(id).filter(|_| !shared) {
             let _ = koru_workspace::fromstore::set_workspace_appearance(
                 koru_workspace::fromstore::segment(),
                 self.gateway_root.as_deref(),

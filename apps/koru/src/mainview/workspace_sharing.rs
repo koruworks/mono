@@ -842,23 +842,14 @@ fn person(name: &str, detail: Option<Words>, id: el::Key, avatar: el::Key) -> El
 }
 
 impl MainView {
-    /// Remember whether this person is the Owner of shared `workspace`, as
-    /// its standing last said.
-    fn note_owner(&mut self, workspace: WorkspaceId, owner: bool) {
-        if owner {
-            self.owned_shared_workspaces.insert(workspace);
-        } else {
-            self.owned_shared_workspaces.remove(&workspace);
-        }
-    }
-
     /// A shared workspace whose name, icon and color this person may not
     /// change: anyone's but its Owner's. Those rows are left out of its menu
     /// rather than dimmed, as a private workspace never dims them for want
     /// of permission; the Store refuses them from anyone else regardless.
     pub(super) fn appearance_not_ours(&self, workspace: WorkspaceId) -> bool {
-        self.shared_workspaces.contains(&workspace)
-            && !self.owned_shared_workspaces.contains(&workspace)
+        self.shared_workspaces
+            .get(&workspace)
+            .is_some_and(|role| *role != koru_api_client::MemberRole::Owner)
     }
 
     pub(super) fn shared_action_closed(&self, subject: &MenuSubject, action: MenuAction) -> bool {
@@ -873,7 +864,7 @@ impl MainView {
             // member removes their copy from the Share panel, whose
             // confirmation says what removing a copy does; the generic
             // Delete confirmation would not.
-            return self.shared_workspaces.contains(workspace)
+            return self.shared_workspaces.contains_key(workspace)
                 && matches!(
                     action,
                     MenuAction::Export
@@ -1965,14 +1956,10 @@ impl MainView {
                 });
         }
         self.shared_workspace_current = workspace.shared().is_some();
-        let owner = |shared: &koru_workspace::shared::Shared| {
-            shared.role == koru_api_client::MemberRole::Owner
-        };
         if let Some(shared) = workspace.shared()
             && let Some(id) = workspace.active_workspace()
         {
-            self.shared_workspaces.insert(id);
-            self.note_owner(id, owner(shared));
+            self.shared_workspaces.insert(id, shared.role);
         }
         let listed: Vec<WorkspaceId> = self
             .pane_context
@@ -1981,8 +1968,7 @@ impl MainView {
             .unwrap_or_default();
         for id in listed {
             if let Some(shared) = workspace.shared_in(id) {
-                self.shared_workspaces.insert(id);
-                self.note_owner(id, owner(shared));
+                self.shared_workspaces.insert(id, shared.role);
             }
         }
         self.shared_document_current = {

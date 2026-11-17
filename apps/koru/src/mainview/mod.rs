@@ -1015,11 +1015,10 @@ pub struct MainView {
     /// and take part of the lane; when its width moves, the active tab is
     /// scrolled into view again (`keep_active_tab_in_view`).
     strip_seen: Option<(panes::PanePath, f32)>,
-    shared_workspaces: std::collections::BTreeSet<WorkspaceId>,
-    /// The shared workspaces this person is the Owner of, as the Store last
-    /// stated their role: the only ones whose name, icon and color they may
-    /// change (`shared_action_closed`).
-    owned_shared_workspaces: std::collections::BTreeSet<WorkspaceId>,
+    /// The shared workspaces this window has a standing for, with this
+    /// person's role in each as the Store last stated it: the Owner alone
+    /// may change a name, icon and color (`appearance_not_ours`).
+    shared_workspaces: std::collections::BTreeMap<WorkspaceId, koru_api_client::MemberRole>,
     shared_documents: std::collections::BTreeSet<koru_core::DocumentId>,
     known_documents: std::collections::BTreeSet<koru_core::DocumentId>,
     /// One workspace controller for this window, also borrowed by Manage.
@@ -2045,8 +2044,7 @@ impl MainView {
             shared_read_only_current: false,
             shared_read_only_kind: None,
             strip_seen: None,
-            shared_workspaces: std::collections::BTreeSet::new(),
-            owned_shared_workspaces: std::collections::BTreeSet::new(),
+            shared_workspaces: std::collections::BTreeMap::new(),
             shared_documents: std::collections::BTreeSet::new(),
             known_documents: std::collections::BTreeSet::new(),
             profile_wait: profile_wait::WaitPane::default(),
@@ -6751,6 +6749,17 @@ impl MainView {
                 match target {
                     Some(RenameTarget::Workspace(id)) => {
                         self.workspace_rename = None;
+                        // A shared workspace's name is the Owner's signed
+                        // governance fact: it goes on this window's worker,
+                        // whose client holds the sharing scope, and never
+                        // waits on the device signing it here.
+                        if self.shared_workspaces.contains_key(&id)
+                            && let Some(sent) =
+                                self.act_on_listed(id, |c, wid| c.rename_shared(wid, name.clone()))
+                        {
+                            self.arm_workspaces_poll();
+                            return sent;
+                        }
                         self.ask_pane(PaneRequest::RenameWorkspace(id, name))
                     }
                     Some(RenameTarget::Profile(id)) => {
@@ -7168,6 +7177,16 @@ impl MainView {
                 let target = self.workspace_icon.take().map(|m| m.target);
                 match target {
                     Some(IconTarget::Workspace(id)) => {
+                        // As a shared workspace's rename: on this window's
+                        // worker, the rest of the row as it is.
+                        if self.shared_workspaces.contains_key(&id)
+                            && let Some(sent) = self.act_on_listed(id, |c, wid| {
+                                c.restyle_shared(wid, icon.clone(), color.clone())
+                            })
+                        {
+                            self.arm_workspaces_poll();
+                            return sent;
+                        }
                         self.ask_pane(PaneRequest::SetWorkspaceIcon { id, icon, color })
                     }
                     Some(IconTarget::Profile(id)) => {
@@ -15826,7 +15845,7 @@ impl View for MainView {
                 let home = tab.home_workspace();
                 if let TabView::Tasks(t) = &mut tab.view {
                     let target_workspace = home.or(t.panel().workspace()).or(workspace);
-                    if target_workspace.is_some_and(|id| self.shared_workspaces.contains(&id)) {
+                    if target_workspace.is_some_and(|id| self.shared_workspaces.contains_key(&id)) {
                         if t.panel_mut().close_for_shared(crate::format::lang()) {
                             t.mark_stale();
                             page_changed = true;
