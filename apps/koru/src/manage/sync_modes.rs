@@ -73,6 +73,22 @@ impl ManageView {
                 let Some(id) = WorkspaceId::parse(&workspace.id) else {
                     continue;
                 };
+                // **A shared workspace says what it is, and offers no
+                // choice** (Q64): its content moves between its members and
+                // never through Cloud, so a switch here would do nothing
+                // and look as if it did.
+                if workspace.shared {
+                    self.lay_row(
+                        column,
+                        cy,
+                        rows,
+                        controls,
+                        &workspace.name,
+                        Some(t(lang, Key::SyncModeSharedWorkspace).into()),
+                        None,
+                    );
+                    continue;
+                }
                 self.lay_row(
                     column,
                     cy,

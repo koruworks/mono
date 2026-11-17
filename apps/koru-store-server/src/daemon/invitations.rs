@@ -469,15 +469,19 @@ fn prepare(
 /// registration with the transport, and the workspace not held offline here
 /// (`working_offline`, which reads as offline whatever the transport says).
 ///
-/// **What one call holds, asked every 2 s while a Share panel is open.**
+/// **What one call holds.** Asked every 2 s while a Share panel is open, and
+/// while a document of the workspace is shown (the window's delivery mark):
+/// once per workspace per window, every 10 s instead while nothing needs
+/// attention and the window is in the background.
 /// The not-syncing records are read first, from the session's table, with
 /// no Store lock. Then one Store turn: the local member's admission, which
 /// reads the catalog and placement rows and the governance row's stored
 /// position and answers the roles from the projection cached against it
 /// (the unit is replayed and verified again only when governance moved);
-/// and, only when something is recorded, the titles of those documents,
-/// each by id. Nothing walks the listing or rebuilds governance on an
-/// ordinary poll.
+/// and, only when a document is recorded, the titles of those documents,
+/// each by id. The document list's record needs no title and no Store read:
+/// it is told apart by its reason alone. Nothing walks the listing or
+/// rebuilds governance on an ordinary poll.
 fn delivery(
     state: &AppState,
     live: &live::session::Shared,
@@ -485,7 +489,7 @@ fn delivery(
     online: bool,
     working_offline: bool,
 ) -> Result<koru_store_wire::WorkspaceDelivery> {
-    use koru_store_wire::{ConnectedMember, DocumentNotSyncing, NotSyncingDirection};
+    use koru_store_wire::ConnectedMember;
     let on_wire = |role: Role| match role {
         Role::Owner => MemberRole::Owner,
         Role::Admin => MemberRole::Admin,
@@ -500,8 +504,11 @@ fn delivery(
             .map_err(|_| Error::bare(Code::Internal))?;
         let mut client = store.local_client();
         let members = client.local_member_roles(workspace)?.ok_or_else(refused)?;
-        let mut documents: Vec<koru_store_core::DocumentId> =
-            recorded.iter().map(|(_, document, _)| *document).collect();
+        let mut documents: Vec<koru_store_core::DocumentId> = recorded
+            .iter()
+            .filter(|(_, _, why)| document_direction(why).is_some())
+            .map(|(_, document, _)| *document)
+            .collect();
         documents.sort_unstable();
         documents.dedup();
         let titles = if documents.is_empty() {
@@ -520,37 +527,86 @@ fn delivery(
             role: on_wire(*role),
         })
         .collect();
-    let mut not_syncing: Vec<DocumentNotSyncing> = recorded
-        .into_iter()
-        .filter(|(member, _, _)| members.others.iter().any(|(other, _)| other == member))
-        .filter_map(|(member, document, why)| {
-            let direction = match why {
-                why if why == live::session::NOT_SENDING => NotSyncingDirection::Sending,
-                why if why == live::session::NOT_RECEIVING => NotSyncingDirection::Receiving,
-                _ => return None,
-            };
-            // A document the listing does not hold (a system document) has
-            // no title to show a person, and is left out as before.
-            let title = titles.iter().find(|(id, _)| *id == document)?.1.clone();
-            Some(DocumentNotSyncing {
-                document,
-                title,
-                member,
-                direction,
-            })
-        })
-        .collect();
-    // The session's table has no order: the listing a person reads does.
-    not_syncing
-        .sort_by(|a, b| (&a.title, a.document, a.member).cmp(&(&b.title, b.document, b.member)));
+    let others: Vec<ProfileId> = members.others.iter().map(|(other, _)| *other).collect();
+    let (not_syncing, list_not_syncing) = not_syncing_lines(recorded, &others, &titles);
     Ok(koru_store_wire::WorkspaceDelivery {
         online: online && !working_offline,
         local_role: on_wire(members.role),
         connected,
         not_syncing,
         working_offline,
+        list_not_syncing,
     })
 }
+
+/// Which way a document recorded as not syncing does not cross, by the
+/// session's reason; `None` for any other record.
+fn document_direction(why: &str) -> Option<koru_store_wire::NotSyncingDirection> {
+    use koru_store_wire::NotSyncingDirection as Direction;
+    match why {
+        why if why == live::session::NOT_SENDING => Some(Direction::Sending),
+        why if why == live::session::NOT_RECEIVING => Some(Direction::Receiving),
+        _ => None,
+    }
+}
+
+/// Which way the document list does not cross, by the session's reason; it
+/// is recorded under the list's own id, which no title is read for.
+fn list_direction(why: &str) -> Option<koru_store_wire::NotSyncingDirection> {
+    use koru_store_wire::NotSyncingDirection as Direction;
+    match why {
+        why if why == live::session::LIST_NOT_SENDING => Some(Direction::Sending),
+        why if why == live::session::LIST_NOT_RECEIVING => Some(Direction::Receiving),
+        _ => None,
+    }
+}
+
+/// What the delivery read says from the session's not-syncing records:
+/// one line per document and member, by the title this device lists it
+/// under, and one per member the document list does not cross with. Only
+/// current other members count; a document the listing does not hold (a
+/// system document) has no title to show a person and is left out.
+fn not_syncing_lines(
+    recorded: Vec<(ProfileId, koru_store_core::DocumentId, &'static str)>,
+    others: &[ProfileId],
+    titles: &[(koru_store_core::DocumentId, String)],
+) -> (
+    Vec<koru_store_wire::DocumentNotSyncing>,
+    Vec<koru_store_wire::ListNotSyncing>,
+) {
+    let mut documents = Vec::new();
+    let mut list = Vec::new();
+    for (member, document, why) in recorded {
+        if !others.contains(&member) {
+            continue;
+        }
+        if let Some(direction) = list_direction(why) {
+            list.push(koru_store_wire::ListNotSyncing { member, direction });
+        } else if let Some(direction) = document_direction(why)
+            && let Some((_, title)) = titles.iter().find(|(id, _)| *id == document)
+        {
+            documents.push(koru_store_wire::DocumentNotSyncing {
+                document,
+                title: title.clone(),
+                member,
+                direction,
+            });
+        }
+    }
+    // The session's table has no order: the listing a person reads does.
+    documents
+        .sort_by(|a, b| (&a.title, a.document, a.member).cmp(&(&b.title, b.document, b.member)));
+    list.sort_by_key(|line| {
+        (
+            line.member,
+            line.direction == koru_store_wire::NotSyncingDirection::Receiving,
+        )
+    });
+    (documents, list)
+}
+
+#[cfg(test)]
+mod tests;
 
 impl Host {
     fn state(&self) -> Result<Arc<AppState>> {
@@ -655,12 +711,16 @@ impl InvitationService for Host {
         workspace: WorkspaceId,
     ) -> InvitationFuture<'_, koru_store_wire::WorkspaceDelivery> {
         Box::pin(async move {
+            // A build that carries nothing between members is refused, as
+            // the sessions themselves are, rather than answered "offline"
+            // for ever: the app reads any refusal as nothing to say, so a
+            // shared document there carries no delivery mark for good and
+            // the Share panel has no delivery line.
+            join::require_internal_foreign_governance()?;
             let state = self.state()?;
             let live = self.live.clone();
-            // Offline unless the transport holds this device's registration
-            // and this build carries changes between members at all.
-            let online = self.listening.load(std::sync::atomic::Ordering::Acquire)
-                && join::require_internal_foreign_governance().is_ok();
+            // Offline unless the transport holds this device's registration.
+            let online = self.listening.load(std::sync::atomic::Ordering::Acquire);
             let offline = self.is_offline(workspace);
             tokio::task::spawn_blocking(move || delivery(&state, &live, workspace, online, offline))
                 .await

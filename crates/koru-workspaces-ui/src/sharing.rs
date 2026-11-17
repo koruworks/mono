@@ -7,7 +7,7 @@ use koru_api_client::{
     ChangeMember, MemberAction, MemberChangeOutcome, ShareWorkspace, WorkspaceDelivery,
     WorkspaceSharing,
 };
-use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
+use koru_store_core::{Code, DocumentId, Error, ProfileId, Result, WorkspaceId};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
@@ -39,8 +39,97 @@ pub struct ShareDraft {
 pub struct DeliveryView {
     pub state: DeliveryState,
     /// Documents that do not cross between this device and some member,
-    /// once each, by title, in the order the Store listed them.
-    pub not_syncing: Vec<String>,
+    /// once each, with their titles, in the order the Store listed them.
+    pub not_syncing: Vec<(DocumentId, String)>,
+    /// The workspace's document list does not cross between this device and
+    /// some member: new, renamed, moved and trashed documents stop crossing
+    /// that way, while content goes on crossing.
+    pub list_not_syncing: bool,
+}
+
+/// **The always-visible delivery mark** of one shared document (Q62): what
+/// needs attention about whether this person's work reaches the others,
+/// and nothing when nothing does. It never says "connected".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliveryMark {
+    /// Where the work stands, when that needs attention: waiting, offline
+    /// or working offline. `None` while connected or receiving.
+    pub state: Option<DeliveryState>,
+    /// This document's title, when it is the one recorded as not syncing.
+    /// Another document's record is not this document's mark.
+    pub document: Option<String>,
+    /// The workspace's document list is not syncing.
+    pub list_not_syncing: bool,
+}
+
+impl DeliveryState {
+    /// Whether this needs the person's attention: everything but connected
+    /// (or, for a reader, receiving).
+    pub fn needs_attention(self) -> bool {
+        !matches!(self, Self::Connected | Self::Receiving)
+    }
+}
+
+impl DeliveryView {
+    /// The mark `document` shows, or `None` when nothing about it needs
+    /// attention.
+    pub fn mark_for(&self, document: DocumentId) -> Option<DeliveryMark> {
+        let mark = DeliveryMark {
+            state: self.state.needs_attention().then_some(self.state),
+            document: self
+                .not_syncing
+                .iter()
+                .find(|(id, _)| *id == document)
+                .map(|(_, title)| title.clone()),
+            list_not_syncing: self.list_not_syncing,
+        };
+        (mark.state.is_some() || mark.document.is_some() || mark.list_not_syncing).then_some(mark)
+    }
+
+    /// Whether anything in the workspace needs attention: what keeps the
+    /// question at its quicker pace in a window in the background.
+    pub fn needs_attention(&self) -> bool {
+        self.state.needs_attention() || !self.not_syncing.is_empty() || self.list_not_syncing
+    }
+}
+
+/// What the Store's delivery answer says, judged from that answer alone: the
+/// panel's line and the mark both read it.
+pub fn judge(delivery: &WorkspaceDelivery) -> DeliveryView {
+    let role = delivery.local_role;
+    let mut not_syncing: Vec<(DocumentId, String)> = Vec::new();
+    for document in &delivery.not_syncing {
+        if !not_syncing.iter().any(|(id, _)| *id == document.document) {
+            not_syncing.push((document.document, document.title.clone()));
+        }
+    }
+    use koru_api_client::MemberRole as Role;
+    let writes = |role: Role| matches!(role, Role::Owner | Role::Admin | Role::Editor);
+    let state = if delivery.working_offline {
+        DeliveryState::WorkingOffline
+    } else if !delivery.online {
+        DeliveryState::Offline
+    } else if writes(role) {
+        // Every current member reads, so anyone connected takes them.
+        if delivery.connected.is_empty() {
+            DeliveryState::WaitingForMember
+        } else {
+            DeliveryState::Connected
+        }
+    } else if delivery
+        .connected
+        .iter()
+        .any(|connected| writes(connected.role))
+    {
+        DeliveryState::Receiving
+    } else {
+        DeliveryState::WaitingForWriter
+    };
+    DeliveryView {
+        state,
+        not_syncing,
+        list_not_syncing: !delivery.list_not_syncing.is_empty(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,38 +164,7 @@ impl ShareDraft {
     /// would be judged by the role they had then.
     pub fn delivery_view(&self) -> Option<DeliveryView> {
         self.status.as_ref().filter(|status| status.shared)?;
-        let delivery = self.delivery.as_ref()?;
-        let role = delivery.local_role;
-        let mut not_syncing: Vec<String> = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        for document in &delivery.not_syncing {
-            if seen.insert(document.document) {
-                not_syncing.push(document.title.clone());
-            }
-        }
-        use koru_api_client::MemberRole as Role;
-        let writes = |role: Role| matches!(role, Role::Owner | Role::Admin | Role::Editor);
-        let state = if delivery.working_offline {
-            DeliveryState::WorkingOffline
-        } else if !delivery.online {
-            DeliveryState::Offline
-        } else if writes(role) {
-            // Every current member reads, so anyone connected takes them.
-            if delivery.connected.is_empty() {
-                DeliveryState::WaitingForMember
-            } else {
-                DeliveryState::Connected
-            }
-        } else if delivery
-            .connected
-            .iter()
-            .any(|connected| writes(connected.role))
-        {
-            DeliveryState::Receiving
-        } else {
-            DeliveryState::WaitingForWriter
-        };
-        Some(DeliveryView { state, not_syncing })
+        Some(judge(self.delivery.as_ref()?))
     }
 }
 
@@ -207,6 +265,22 @@ pub struct Sharing {
     drafts: BTreeMap<WorkspaceId, ShareDraft>,
     active: Option<WorkspaceId>,
     next_ticket: u64,
+    /// The delivery of each shared workspace a document is shown from, apart
+    /// from the Share panel: what the always-visible mark reads (Q62). One
+    /// entry, and at most one question in flight, per workspace, however
+    /// many of its documents or tabs are shown.
+    watched: BTreeMap<WorkspaceId, Watched>,
+}
+
+/// One watched workspace's delivery: the last answer held, the ticket that
+/// asked for it, and the question in flight.
+#[derive(Default)]
+struct Watched {
+    delivery: Option<WorkspaceDelivery>,
+    /// The ticket of the answer held: an answer to an older question is
+    /// dropped, so a slow poll never undoes what the panel's switch said.
+    answered: u64,
+    ticket: Option<u64>,
 }
 
 impl Sharing {
@@ -383,6 +457,11 @@ impl Sharing {
 
     pub(crate) fn disconnected(&mut self) -> bool {
         let mut changed = false;
+        for watched in self.watched.values_mut() {
+            let asked = watched.ticket.take().is_some();
+            let said = watched.delivery.take().is_some();
+            changed |= asked || said;
+        }
         for draft in self.drafts.values_mut() {
             // Nothing answers a question in flight now, and what was last
             // said about delivery is no longer known to hold.
@@ -404,6 +483,64 @@ impl Sharing {
         self.drafts
             .values()
             .any(|draft| draft.delivery_ticket.is_some())
+            || self
+                .watched
+                .values()
+                .any(|watched| watched.ticket.is_some())
+    }
+
+    /// **The workspaces whose delivery the mark needs**: each shared
+    /// workspace a document is shown from, once. One no longer named is
+    /// forgotten with what was said about it, and is asked nothing more.
+    /// Answers whether anything was forgotten.
+    pub(crate) fn watch(&mut self, workspaces: &[WorkspaceId]) -> bool {
+        let before = self.watched.len();
+        self.watched
+            .retain(|workspace, _| workspaces.contains(workspace));
+        let dropped = self.watched.len() != before;
+        for workspace in workspaces {
+            self.watched.entry(*workspace).or_default();
+        }
+        dropped
+    }
+
+    /// Ask the Store about a watched workspace's delivery, unless a question
+    /// for it is already in flight (the mark's or the open panel's: one
+    /// question per workspace) or it is not watched.
+    pub(crate) fn ask_watched(&mut self, workspace: WorkspaceId) -> Option<DeliveryCommand> {
+        let panel_asking = self
+            .drafts
+            .get(&workspace)
+            .is_some_and(|draft| draft.delivery_ticket.is_some());
+        let watched = self.watched.get_mut(&workspace)?;
+        if watched.ticket.is_some() || panel_asking {
+            return None;
+        }
+        self.next_ticket += 1;
+        watched.ticket = Some(self.next_ticket);
+        Some(DeliveryCommand {
+            ticket: self.next_ticket,
+            workspace,
+            offline: None,
+        })
+    }
+
+    /// What the mark judges a watched workspace's delivery from: the last
+    /// answer to the mark's question or the panel's, whichever is newer.
+    /// `None` before one, after a refusal (a member no longer, an older
+    /// Store) and for a workspace not watched.
+    pub fn watched_delivery(&self, workspace: WorkspaceId) -> Option<DeliveryView> {
+        self.watched.get(&workspace)?.delivery.as_ref().map(judge)
+    }
+
+    /// The mark `document` of `workspace` shows, or `None` when nothing
+    /// needs attention or nothing is known.
+    pub fn delivery_mark(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Option<DeliveryMark> {
+        self.watched_delivery(workspace)?.mark_for(document)
     }
 
     /// Ask the Store about delivery for the open panel's workspace, unless it
@@ -452,17 +589,33 @@ impl Sharing {
     /// The Store's answer about delivery. An answer to an older question is
     /// dropped; a refusal (a Store older than the route, a member no longer)
     /// leaves nothing to show rather than an old answer.
+    ///
+    /// An answer to either the panel's question or the mark's is kept for
+    /// both, when it is the newest each has seen: the mark shows what the
+    /// panel's switch just did, and the panel never asks what the mark knows.
     pub(crate) fn receive_delivery(&mut self, reply: DeliveryReply) -> bool {
-        let Some(draft) = self.drafts.get_mut(&reply.workspace) else {
-            return false;
-        };
-        if draft.delivery_ticket != Some(reply.ticket) {
-            return false;
-        }
-        draft.delivery_ticket = None;
         let delivery = reply.result.ok();
-        let moved = draft.delivery != delivery;
-        draft.delivery = delivery;
+        let mut moved = false;
+        let mut taken = false;
+        if let Some(draft) = self.drafts.get_mut(&reply.workspace)
+            && draft.delivery_ticket == Some(reply.ticket)
+        {
+            draft.delivery_ticket = None;
+            moved |= draft.delivery != delivery;
+            draft.delivery = delivery.clone();
+            taken = true;
+        }
+        if let Some(watched) = self.watched.get_mut(&reply.workspace) {
+            let asked_here = watched.ticket == Some(reply.ticket);
+            if asked_here {
+                watched.ticket = None;
+            }
+            if (asked_here || taken) && reply.ticket > watched.answered {
+                watched.answered = reply.ticket;
+                moved |= watched.delivery != delivery;
+                watched.delivery = delivery;
+            }
+        }
         moved
     }
 }

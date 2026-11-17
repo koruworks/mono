@@ -191,6 +191,7 @@ impl MainView {
             })
             .collect();
         self.refresh_presence(workspace);
+        self.refresh_delivery_marks(workspace);
         // Before the tabs draw, so a followed scroll lands in this frame.
         self.drive_follow(workspace);
         if self.followers_chip_refresh() {
@@ -846,6 +847,7 @@ impl MainView {
         {
             adapter.draw_presence_header(scene, root, bounds);
         }
+        self.draw_delivery_mark(scene, root, path);
     }
 
     /// The title bar's tint and closing hairline — the band a top-row pane's

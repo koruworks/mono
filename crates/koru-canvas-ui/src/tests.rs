@@ -1350,3 +1350,55 @@ fn the_zoom_readout_comes_down_on_the_frame_after_its_deadline() {
     draw(&mut s);
     assert!(!s.animating());
 }
+
+// ---------------------------------------------------------- remote selection
+
+/// **Another person's selection is outlined for the objects this canvas
+/// holds, lays nothing out, and is bounded.** A key this scene lacks (an
+/// object the receiving copy does not have yet, or a hostile member's
+/// invention) is skipped and the rest is still drawn; drawing lays out and
+/// draws no object; only the first `MAX_REMOTE_SELECTION` keys are looked
+/// at, whatever is handed.
+#[test]
+fn a_remote_selection_outlines_held_objects_lays_nothing_out_and_is_bounded() {
+    let mut s = surface(vec![card(1, -300, -100, "One"), card(2, 100, -100, "Two")]);
+    draw(&mut s);
+    let before = s.counters();
+    let two = view_rect(&mut s, key(2));
+    let color = vello::peniko::Color::from_rgba8(200, 30, 30, 255);
+    let mut scene = vello::Scene::new();
+    let ring = s
+        .draw_remote_selection(&mut scene, Affine::IDENTITY, &[key(99), key(2)], color)
+        .expect("the held object is outlined");
+    assert!(
+        f64::from(ring.x) < two.x0 && f64::from(ring.x + ring.w) > two.x1,
+        "{ring:?} around {two:?}"
+    );
+    let after = s.counters();
+    assert_eq!(after.objects_laid, before.objects_laid, "laid out again");
+    assert_eq!(after.texts_laid, before.texts_laid, "text shaped again");
+    assert_eq!(after.objects_drawn, before.objects_drawn);
+
+    let mut scene = vello::Scene::new();
+    assert_eq!(
+        s.draw_remote_selection(&mut scene, Affine::IDENTITY, &[key(98), key(99)], color),
+        None,
+        "nothing held, nothing drawn"
+    );
+    // Past the cap nothing more is looked at: the held object comes after
+    // as many unknown keys as the cap allows.
+    let mut flood: Vec<ObjectKey> = (1_000..1_000 + MAX_REMOTE_SELECTION as u128)
+        .map(key)
+        .collect();
+    flood.push(key(1));
+    let mut scene = vello::Scene::new();
+    assert_eq!(
+        s.draw_remote_selection(&mut scene, Affine::IDENTITY, &flood, color),
+        None
+    );
+    flood.remove(0);
+    assert!(
+        s.draw_remote_selection(&mut scene, Affine::IDENTITY, &flood, color)
+            .is_some()
+    );
+}

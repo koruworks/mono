@@ -26,6 +26,13 @@ fn disposition(tab: &Tab) -> ViewDisposition {
     }
 }
 
+/// Whether `tab` shows an accepted document through a view that takes part
+/// in presence (a page or a canvas, not a draft or a recovery): what the
+/// delivery mark is shown for, too.
+pub(super) fn shows_accepted_document(tab: &Tab) -> bool {
+    disposition(tab) == ViewDisposition::AcceptedDocument
+}
+
 impl MainView {
     fn presence_documents(&self) -> Vec<DocumentId> {
         // Do not reuse shown_documents(): that is release ownership and walks

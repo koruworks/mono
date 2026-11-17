@@ -231,6 +231,25 @@ impl WorkspacesController {
         }
     }
 
+    /// **The shared workspaces a document is shown from**, for the delivery
+    /// mark (Q62): each once, whatever number of its documents, panes or
+    /// tabs are shown. Those no longer named are forgotten and asked
+    /// nothing more; an empty list stops every question. Answers whether
+    /// anything shown may have changed.
+    pub fn watch_delivery(&mut self, workspaces: &[WorkspaceId]) -> bool {
+        self.sharing.watch(workspaces)
+    }
+
+    /// Ask the Store about one watched workspace's delivery, on this
+    /// window's management worker, never the drawing thread. Nothing is
+    /// asked while a question for it (the mark's or the panel's) is in
+    /// flight. The host calls this on its own timer.
+    pub fn ask_watched_delivery(&mut self, workspace: WorkspaceId) {
+        if let Some(command) = self.sharing.ask_watched(workspace) {
+            self.links.sharing_delivery(command);
+        }
+    }
+
     /// Take this device offline in the open Share panel's workspace, or
     /// bring it back (the hand test's switch: its sessions with the other
     /// members stop and resume, nothing else does). The answer is the
