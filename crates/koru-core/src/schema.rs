@@ -1471,6 +1471,32 @@ impl WorkspaceDoc {
         self.doc.oplog_vv()
     }
 
+    /// Whether everything this replica holds beyond the encoded vector `seen`
+    /// was written by this replica itself: every other peer's count is exactly
+    /// `seen`'s, and this replica's own has only grown. True when nothing moved
+    /// at all; false for a vector that does not decode.
+    ///
+    /// What a view that applies its own edits to its rows as it makes them
+    /// asks before it says those rows are settled at the current version.
+    pub fn moved_only_by_own_edits_since(&self, seen: &[u8]) -> bool {
+        let Ok(seen) = loro::VersionVector::decode(seen) else {
+            return false;
+        };
+        let now = self.version();
+        let own = self.peer_id();
+        let count = |vv: &loro::VersionVector, peer: &u64| vv.get(peer).copied().unwrap_or(0);
+        now.iter()
+            .map(|(peer, _)| peer)
+            .chain(seen.iter().map(|(peer, _)| peer))
+            .all(|peer| {
+                if *peer == own {
+                    count(&now, peer) >= count(&seen, peer)
+                } else {
+                    count(&now, peer) == count(&seen, peer)
+                }
+            })
+    }
+
     /// Compare a cached encoded vector semantically. Loro's peer-map encoding
     /// is not canonical; equal vectors need not have identical bytes.
     pub fn matches_version(&self, encoded: &[u8]) -> bool {

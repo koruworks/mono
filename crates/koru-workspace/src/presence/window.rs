@@ -198,6 +198,10 @@ struct Refusal<S = PublicationSource> {
     version: Vec<u8>,
     selection: LocalSelection,
     stamp: Option<u64>,
+    /// The document whose replica was asked, so a changed answer (the
+    /// person's own typing acknowledged) can be noticed without a frame:
+    /// see [`WindowPresence::capture_owed`].
+    document: Option<DocumentId>,
 }
 impl<S: PartialEq> Refusal<S> {
     fn holds(
@@ -616,11 +620,18 @@ impl WindowPresence {
         // newer replica. Validate only when the captured input changes; equal
         // cached frames never decode vectors or walk text again, and neither
         // do equal frames that were refused under the same acceptance stamp.
-        let location = actual
-            .matches_version(prepared_version)
+        let prepared = actual.matches_version(prepared_version);
+        let location = prepared
             .then(|| workspace.capture_presence_location(actual, disposition, selection.clone()))
             .flatten();
         let Some(location) = location else {
+            // Asked only when the inputs or the replica's answer changed, so
+            // a keystroke's refusal is counted once, not every frame.
+            worker::tally(if prepared {
+                "a caret was not published: the accepted copy does not hold it yet"
+            } else {
+                "a caret was not published: the view's rows are behind its document"
+            });
             self.clear_location();
             self.refused = Some(Refusal {
                 source: ready.source,
@@ -628,9 +639,13 @@ impl WindowPresence {
                 version: prepared_version.to_vec(),
                 selection,
                 stamp,
+                document: Some(DocumentId::from_uuid(scope.document)),
             });
             return;
         };
+        // Captured: whatever was refused before is answered, and no frame is
+        // owed for it any more (`capture_owed`).
+        self.refused = None;
         let has_location = matches!(
             location.payload,
             PresenceV1::Text { .. } | PresenceV1::Blocks { .. }
@@ -654,6 +669,24 @@ impl WindowPresence {
             selection,
             lease,
         });
+    }
+    /// **A refused location is captured again once the replica's answer
+    /// can have changed.** The focused view's caret is refused while it
+    /// names text the accepted copy lacks: the person's own typing, until
+    /// the Store acknowledges it. The acknowledgement moves no row and
+    /// asks for no frame, and the capture runs only in a frame, so the
+    /// caret stayed unsaid until something else drew the window (a blink
+    /// in a focused one, nothing at all in one in the background). Asked
+    /// after each turn of the store loop: the window draws once when this
+    /// is true, and that frame's capture either publishes or is refused
+    /// again under the new answer, which ends it. One map lookup.
+    pub fn capture_owed(&self, workspace: &Workspace) -> bool {
+        self.witness().is_current()
+            && self.refused.as_ref().is_some_and(|refusal| {
+                refusal
+                    .document
+                    .is_some_and(|document| workspace.presence_stamp_for(document) != refusal.stamp)
+            })
     }
     pub fn clear_location(&mut self) {
         if self.has_location || self.captured.is_some() {
@@ -1063,6 +1096,36 @@ impl WindowPresence {
                 fixture_own: Some(own),
             },
         );
+    }
+    /// See `crate::testing::presence_ready_room`.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn install_ready_fixture_room(
+        &mut self,
+        scope: PresenceScope,
+        own: Arc<super::SourceMeta>,
+    ) {
+        let source = PublicationSource::fixture(
+            koru_store_core::WorkspaceId::from_uuid(scope.workspace),
+            koru_store_core::DocumentId::from_uuid(scope.document),
+            self.window,
+        );
+        self.rooms.insert(
+            scope,
+            Room {
+                ready: Some(Ready {
+                    source,
+                    metadata: own,
+                }),
+                snapshot: DocumentSnapshot::empty(scope),
+                fixture_own: None,
+            },
+        );
+        self.desired.insert(scope);
+    }
+    /// See `crate::testing::presence_queued`.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn queued_for_tests(&self, scope: PresenceScope) -> Option<Presence> {
+        self.deferred.get(&scope)?.latest()?.outgoing()
     }
 }
 /// What a room other than the one looked at is told.

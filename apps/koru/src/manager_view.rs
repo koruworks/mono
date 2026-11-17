@@ -168,6 +168,11 @@ impl View for DocumentPane {
         View::set_store_trouble(&mut self.doc, trouble)
     }
 
+    /// Straight through as well: a popped-out document owns its presence.
+    fn presence_capture_owed(&self, workspace: &koru_workspace::Workspace) -> bool {
+        View::presence_capture_owed(&self.doc, workspace)
+    }
+
     /// The document was **replaced**, not edited. Every `ChangeTracker` under
     /// this view is a subscription on the old one and is dead, so this rebuilds
     /// rather than patching — `adopt` cannot help here and never will.
@@ -1093,6 +1098,13 @@ impl View for ManagerView {
             Self::Container(c) => c.show_active_document(ws, active),
             // A popped-out window is already showing its one document.
             Self::Document(_) => false,
+        }
+    }
+
+    fn presence_capture_owed(&self, workspace: &koru_workspace::Workspace) -> bool {
+        match self {
+            Self::Container(c) => c.presence_capture_owed(workspace),
+            Self::Document(d) => d.presence_capture_owed(workspace),
         }
     }
 

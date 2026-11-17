@@ -95,6 +95,7 @@ fn refusal(stamp: Option<u64>) -> Refusal<u8> {
         version: vec![1, 2, 3],
         selection: LocalSelection::Unavailable,
         stamp,
+        document: None,
     }
 }
 

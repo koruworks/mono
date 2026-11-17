@@ -867,6 +867,38 @@ impl Body {
         self.pending.structural || !self.pending.touched.is_empty()
     }
 
+    /// **Say the rows are settled at the document's version when all that
+    /// moved since is this replica's own editing.** The view that types
+    /// re-reads the row it edits as it edits it, and the shell does not adopt
+    /// that view after its own keystroke (`App::adopt_others`), so
+    /// [`synced_version`](Self::synced_version) stayed at the version before
+    /// the first keystroke until something else arrived. Everything that
+    /// compares it with the document then failed closed for good: the
+    /// window's own caret was never captured again (the capture requires the
+    /// version the rows describe), and no received caret resolved in this
+    /// body (`presence::BodyIndex::resolve`). Two people typing one line each
+    /// saw each other's caret vanish and never come back.
+    ///
+    /// Never while anything drained is still to be applied, and never past a
+    /// change another replica made: those still go through [`catch_up`]. The
+    /// tracker keeps this replica's own changes, so the next drain re-reads
+    /// those rows as before; only the version moves. Answers whether it did.
+    ///
+    /// [`catch_up`]: Self::catch_up
+    pub fn settle_own_edits(&mut self, ws: &WorkspaceDoc) -> bool {
+        if self.is_stale() {
+            return false;
+        }
+        let Some(seen) = self.synced_version.as_deref() else {
+            return false;
+        };
+        if ws.matches_version(seen) || !ws.moved_only_by_own_edits_since(seen) {
+            return false;
+        }
+        self.synced_version = Some(ws.version().encode());
+        true
+    }
+
     /// Mark every row as needing a fresh read, without touching the tracker.
     /// For a caller that changed something the tracker cannot see — the theme,
     /// `hide_completed`, the zoom root.

@@ -514,6 +514,24 @@ impl StoreSession {
         (session, link)
     }
 
+    /// Test seam: the Store acknowledged everything `doc` holds. The same
+    /// frontier advance a durable acknowledgement makes in `record`, without
+    /// the branch registration a publish over the fake link would first need.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn acknowledge_all_for_tests<T: Synced + ?Sized>(&mut self, doc: &T) {
+        self.accept_source_frontier(presence::AcceptedFrontier {
+            workspace: self.workspace,
+            document: self.document,
+            version: doc.version(),
+        });
+    }
+
+    /// The room this session's document syncs in, as the Store names it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn room_for_tests(&self) -> &str {
+        &self.room
+    }
+
     /// Buffer what the store has not confirmed under this root.
     ///
     /// Separate from [`over`](Self::over) so a session over a fake link writes

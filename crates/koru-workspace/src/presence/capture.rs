@@ -96,7 +96,11 @@ impl Workspace {
     /// The owning session's acceptance stamp for `actual`; see
     /// `StoreSession::presence_stamp`. `None` when no session owns it.
     pub(super) fn presence_stamp(&self, actual: &WorkspaceDoc) -> Option<u64> {
-        let document = actual.own_document_id()?;
+        self.presence_stamp_for(actual.own_document_id()?)
+    }
+
+    /// [`presence_stamp`](Self::presence_stamp) by the document's id.
+    pub(super) fn presence_stamp_for(&self, document: DocumentId) -> Option<u64> {
         let session = self
             .doc_sessions
             .get(&document)

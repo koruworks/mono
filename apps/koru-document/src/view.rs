@@ -219,6 +219,14 @@ impl View for BuiltInDocument {
     /// Compared on what is drawn, not on the whole value: `since` is an
     /// `Instant` that never stops moving, so comparing the struct would report
     /// a change every tick and redraw the window forever.
+    /// A window of its own owns its presence; a tab's is its container's.
+    fn presence_capture_owed(&self, workspace: &koru_workspace::Workspace) -> bool {
+        self.presence
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.capture_owed(workspace))
+    }
+
     fn set_store_trouble(&mut self, trouble: Option<koru_workspace::StoreTrouble>) -> bool {
         let shown = |t: &Option<koru_workspace::StoreTrouble>| {
             t.as_ref().map(|t| (t.fatal, t.unconfirmed.clone()))
@@ -1235,6 +1243,10 @@ impl View for BuiltInDocument {
         // for the panes that did not make the edit). Free when nothing
         // changed: one tracker drain of an empty set.
         self.spelling.observe(&mut self.editor, ws);
+        // The same frame is where the rows are said to be settled at the
+        // version this view's own typing made, before the captured caret and
+        // the received ones are compared with it (`Body::settle_own_edits`).
+        self.settle_own_presence_edits(workspace);
         // The bubble needs current geometry before placement. Reuse the same
         // readiness guard as frame: caret/remote-overlay repaints must not
         // reflow the entire document when its prepared inputs are unchanged.

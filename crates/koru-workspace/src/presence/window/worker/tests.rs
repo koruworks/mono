@@ -243,3 +243,99 @@ fn a_joined_room_resets_the_reconnect_wait() {
         "after a join the next failure waited as long as before it"
     );
 }
+
+#[cfg(feature = "test-support")]
+fn lives(privacy: u64) -> Lifetimes {
+    Lifetimes {
+        closed: Arc::new(AtomicBool::new(false)),
+        privacy: Arc::new(AtomicU64::new(privacy)),
+        pointer_shared: Arc::new(AtomicBool::new(true)),
+        pointer_epochs: Arc::new(AtomicU64::new(0)),
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn source(room: PresenceScope) -> PublicationSource {
+    PublicationSource::fixture(
+        StoreWorkspaceId::from_uuid(room.workspace),
+        StoreDocumentId::from_uuid(room.document),
+        PresenceId::new_v4(),
+    )
+}
+
+/// **The window's Clear after a join is not offered a second time.** The
+/// worker clears at the window's privacy as it joins; the window, seeing a
+/// fresh source, queues a Clear at that same privacy. The client refuses a
+/// Clear no newer than the room's as stale, which was the "no longer
+/// matched the room" line on every page opening. It is skipped; a newer
+/// Clear, a location, another source and a room told nothing yet are not.
+#[cfg(feature = "test-support")]
+#[test]
+fn a_clear_the_room_was_already_told_is_not_offered_again() {
+    let lives = lives(3);
+    let room = scope();
+    let joined = source(room);
+    // What the worker records once its Clear on joining went out.
+    let last = Pending::online(joined, 3, &lives);
+    assert!(Pending::clear(joined, 3, &lives).already_said(Some(&last)));
+    assert!(Pending::clear(joined, 2, &lives).already_said(Some(&last)));
+    assert!(
+        !Pending::clear(joined, 4, &lives).already_said(Some(&last)),
+        "a newer boundary is said"
+    );
+    assert!(
+        !Pending::state(joined, 3, Presence::online(), &lives).already_said(Some(&last)),
+        "a location is never skipped"
+    );
+    assert!(
+        !Pending::clear(source(room), 3, &lives).already_said(Some(&last)),
+        "a rejoined room is told again"
+    );
+    assert!(!Pending::clear(joined, 3, &lives).already_said(None));
+}
+
+/// Each reason a queued packet may no longer leave is named, so the log
+/// says which one a missing caret was dropped for.
+#[cfg(feature = "test-support")]
+#[test]
+fn a_packet_that_may_no_longer_leave_says_why() {
+    let lives = lives(3);
+    let packet = Pending::state(source(scope()), 3, Presence::online(), &lives);
+    assert_eq!(packet.stale_because(), None);
+    lives.privacy.store(4, Ordering::Release);
+    assert_eq!(
+        packet.stale_because(),
+        Some("a presence publication was dropped: a newer one replaced it")
+    );
+    lives.closed.store(true, Ordering::Release);
+    assert_eq!(
+        packet.stale_because(),
+        Some("a presence publication was dropped: its window closed")
+    );
+}
+
+/// The first of a reason is written at once; the rest of its minute are
+/// counted into its next line, and another reason has a minute of its own.
+#[test]
+fn each_reason_is_written_once_a_minute_with_how_often_it_happened() {
+    let mut tally = Tally(Vec::new());
+    let start = Instant::now();
+    assert_eq!(tally.note("dropped", start), Some(1));
+    for second in 1..=5 {
+        assert_eq!(
+            tally.note("dropped", start + Duration::from_secs(second)),
+            None
+        );
+    }
+    assert_eq!(
+        tally.note("refused", start + Duration::from_secs(5)),
+        Some(1),
+        "another reason is not held back by the first"
+    );
+    assert_eq!(
+        tally.note("dropped", start + Duration::from_secs(61)),
+        Some(6),
+        "five held back and this one"
+    );
+    assert_eq!(tally.note("dropped", start + Duration::from_secs(62)), None);
+}
