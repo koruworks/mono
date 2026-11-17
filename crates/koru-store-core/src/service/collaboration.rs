@@ -884,6 +884,26 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .plan_member_change(actor, change, authority)
     }
 
+    /// Plan the Owner's change of a shared workspace's name, icon and color
+    /// by `actor` (`Governance::plan_appearance`): the one `SetAppearance`
+    /// fact to sign, nothing (already the projected appearance), or a
+    /// refusal. Never writes. The signed fact is committed, and checked
+    /// again, by [`Self::apply_governance_fact`], whose catalog repair is
+    /// what every switcher row and window title then shows.
+    pub fn plan_appearance_change(
+        &mut self,
+        workspace: WorkspaceId,
+        actor: &crate::collaboration::Actor,
+        appearance: Appearance,
+        authority: &dyn Authority,
+    ) -> Result<
+        std::result::Result<crate::collaboration::MemberPlan, crate::collaboration::MemberRefusal>,
+    > {
+        self.workspace(workspace)?;
+        self.load_governance(workspace, authority)?
+            .plan_appearance(actor, appearance, authority)
+    }
+
     fn apply_governance(
         &mut self,
         fact: &SignedFact,

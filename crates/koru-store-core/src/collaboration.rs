@@ -182,6 +182,12 @@ pub fn can_manage_member(issuer: Role, target: Role) -> bool {
     )
 }
 
+/// Store-role view of the model's rule for a shared workspace's name, icon
+/// and color (`SetAppearance`): the Owner alone.
+pub fn can_set_appearance(role: Role) -> bool {
+    koru_collab_governance::can_set_appearance(projection::to_role(role))
+}
+
 /// Store-role view of the model's Leave rule: everyone but the Owner.
 pub fn can_leave(role: Role) -> bool {
     koru_collab_governance::can_leave(projection::to_role(role))
