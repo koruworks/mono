@@ -3677,13 +3677,36 @@ pub enum Key {
     ImportNoticeViewFile,
     ImportContentFailedTitle,
     ImportContentFailedBody,
+    /// Why the slash menu's Image and Attachment rows are dimmed in a shared
+    /// workspace, beside "Offline" for a Store that cannot be reached; and
+    /// the title of what a picture or file dropped into a shared page says.
+    ImagesNotInSharedWorkspaces,
+    /// The one notice a paste into a shared page gives when it carried
+    /// pictures: the text went in, the pictures did not.
+    ImagesNotPastedShared,
+    /// What a picture or file dropped, or inserted on a canvas, in a shared
+    /// workspace says under [`Key::ImagesNotInSharedWorkspaces`].
+    ImagesNotAddedSharedBody,
+    /// The Share panel, before sharing: pictures and files the workspace
+    /// names whose bytes are not on this computer (one, then a count).
+    SharingFilesAbsentOne,
+    SharingFilesAbsent,
+    /// The Share panel's offer to fetch them before sharing.
+    SharingFetchFiles,
+    /// While they are being fetched.
+    SharingFetchingFiles,
+    /// After fetching: what could not be fetched (one, then a count).
+    SharingFilesStillAbsentOne,
+    SharingFilesStillAbsent,
+    /// After fetching: nothing is missing any more.
+    SharingFilesFetched,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2614] = [
+    pub const ALL: [Key; 2624] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -6298,6 +6321,16 @@ impl Key {
         Key::ImportNoticeViewFile,
         Key::ImportContentFailedTitle,
         Key::ImportContentFailedBody,
+        Key::ImagesNotInSharedWorkspaces,
+        Key::ImagesNotPastedShared,
+        Key::ImagesNotAddedSharedBody,
+        Key::SharingFilesAbsentOne,
+        Key::SharingFilesAbsent,
+        Key::SharingFetchFiles,
+        Key::SharingFetchingFiles,
+        Key::SharingFilesStillAbsentOne,
+        Key::SharingFilesStillAbsent,
+        Key::SharingFilesFetched,
     ];
 }
 
@@ -18089,4 +18122,17 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::ImportNoticeViewFile, en: "View file", es: "Ver archivo", pt_br: "Ver arquivo", de: "Datei anzeigen", fr: "Voir le fichier", ar: "عرض الملف", zh_hans: "查看文件", ja: "ファイルを表示" },
     Row { key: Key::ImportContentFailedTitle, en: "The content could not be imported", es: "No se pudo importar el contenido", pt_br: "Não foi possível importar o conteúdo", de: "Der Inhalt konnte nicht importiert werden", fr: "Le contenu n’a pas pu être importé", ar: "تعذّر استيراد المحتوى", zh_hans: "无法导入内容", ja: "内容をインポートできませんでした" },
     Row { key: Key::ImportContentFailedBody, en: "No empty documents were left behind.", es: "No quedaron documentos vacíos.", pt_br: "Nenhum documento vazio foi deixado para trás.", de: "Es wurden keine leeren Dokumente zurückgelassen.", fr: "Aucun document vide n’a été laissé.", ar: "لم تُترك أي مستندات فارغة.", zh_hans: "没有留下空文档。", ja: "空のドキュメントは残っていません。" },
+    // Pictures and files in a shared workspace, phases 0 and 1 of the
+    // shared-files proposal. The menu label is the wording the user approved
+    // (Q68); the rest is in the same family.
+    Row { key: Key::ImagesNotInSharedWorkspaces, en: "Not in shared workspaces yet", es: "Aún no en espacios compartidos", pt_br: "Ainda não em espaços compartilhados", de: "Noch nicht in geteilten Arbeitsbereichen", fr: "Pas encore dans les espaces partagés", ar: "ليس في مساحات العمل المشتركة بعد", zh_hans: "共享工作区暂不支持", ja: "共有ワークスペースではまだ使えません" },
+    Row { key: Key::ImagesNotPastedShared, en: "Images and files are not in shared workspaces yet, so they were not pasted.", es: "Las imágenes y los archivos aún no están en los espacios compartidos, así que no se pegaron.", pt_br: "Imagens e arquivos ainda não estão nos espaços compartilhados, por isso não foram colados.", de: "Bilder und Dateien gibt es in geteilten Arbeitsbereichen noch nicht, deshalb wurden sie nicht eingefügt.", fr: "Les images et les fichiers ne sont pas encore dans les espaces partagés ; ils n’ont pas été collés.", ar: "الصور والملفات ليست في مساحات العمل المشتركة بعد، لذا لم تُلصق.", zh_hans: "共享工作区暂不支持图片和文件，因此它们未被粘贴。", ja: "共有ワークスペースではまだ画像やファイルを使えないため、貼り付けられませんでした。" },
+    Row { key: Key::ImagesNotAddedSharedBody, en: "Images and files cannot be added to a shared workspace yet. The document was not changed.", es: "Aún no se pueden añadir imágenes ni archivos a un espacio compartido. El documento no se modificó.", pt_br: "Ainda não é possível adicionar imagens ou arquivos a um espaço compartilhado. O documento não foi alterado.", de: "Bilder und Dateien können einem geteilten Arbeitsbereich noch nicht hinzugefügt werden. Das Dokument wurde nicht geändert.", fr: "Les images et les fichiers ne peuvent pas encore être ajoutés à un espace partagé. Le document n’a pas été modifié.", ar: "لا يمكن بعد إضافة الصور والملفات إلى مساحة عمل مشتركة. لم يتغيّر المستند.", zh_hans: "暂时无法向共享工作区添加图片和文件。文档未被更改。", ja: "共有ワークスペースにはまだ画像やファイルを追加できません。ドキュメントは変更されていません。" },
+    Row { key: Key::SharingFilesAbsentOne, en: "One picture or file in this workspace is not on this computer. Once the workspace is shared, it cannot be fetched.", es: "Una imagen o un archivo de este espacio no está en este equipo. Cuando el espacio se comparta, ya no se podrá obtener.", pt_br: "Uma imagem ou um arquivo deste espaço não está neste computador. Depois que o espaço for compartilhado, não será possível obtê-lo.", de: "Ein Bild oder eine Datei dieses Arbeitsbereichs ist nicht auf diesem Computer. Sobald der Arbeitsbereich geteilt ist, kann es nicht mehr geholt werden.", fr: "Une image ou un fichier de cet espace n’est pas sur cet ordinateur. Une fois l’espace partagé, il ne pourra plus être récupéré.", ar: "صورة أو ملف واحد في مساحة العمل هذه ليس على هذا الكمبيوتر. بعد مشاركة مساحة العمل لن يمكن جلبه.", zh_hans: "此工作区中有 1 张图片或 1 个文件不在这台电脑上。工作区共享后将无法再获取。", ja: "このワークスペースの画像またはファイルが 1 件、このコンピューターにありません。共有した後は取得できなくなります。" },
+    Row { key: Key::SharingFilesAbsent, en: "{} pictures or files in this workspace are not on this computer. Once the workspace is shared, they cannot be fetched.", es: "{} imágenes o archivos de este espacio no están en este equipo. Cuando el espacio se comparta, ya no se podrán obtener.", pt_br: "{} imagens ou arquivos deste espaço não estão neste computador. Depois que o espaço for compartilhado, não será possível obtê-los.", de: "{} Bilder oder Dateien dieses Arbeitsbereichs sind nicht auf diesem Computer. Sobald der Arbeitsbereich geteilt ist, können sie nicht mehr geholt werden.", fr: "{} images ou fichiers de cet espace ne sont pas sur cet ordinateur. Une fois l’espace partagé, ils ne pourront plus être récupérés.", ar: "{} من الصور أو الملفات في مساحة العمل هذه ليست على هذا الكمبيوتر. بعد مشاركة مساحة العمل لن يمكن جلبها.", zh_hans: "此工作区中有 {} 张图片或文件不在这台电脑上。工作区共享后将无法再获取。", ja: "このワークスペースの画像またはファイルが {} 件、このコンピューターにありません。共有した後は取得できなくなります。" },
+    Row { key: Key::SharingFetchFiles, en: "Get them first", es: "Obtenerlos primero", pt_br: "Obter primeiro", de: "Zuerst holen", fr: "Les récupérer d’abord", ar: "اجلبها أولًا", zh_hans: "先获取", ja: "先に取得" },
+    Row { key: Key::SharingFetchingFiles, en: "Getting pictures and files…", es: "Obteniendo imágenes y archivos…", pt_br: "Obtendo imagens e arquivos…", de: "Bilder und Dateien werden geholt…", fr: "Récupération des images et des fichiers…", ar: "جارٍ جلب الصور والملفات…", zh_hans: "正在获取图片和文件…", ja: "画像とファイルを取得中…" },
+    Row { key: Key::SharingFilesStillAbsentOne, en: "One picture or file could not be fetched. You can still share; it will show as not on this computer.", es: "No se pudo obtener una imagen o un archivo. Puedes compartir igualmente; aparecerá como que no está en este equipo.", pt_br: "Não foi possível obter uma imagem ou um arquivo. Você ainda pode compartilhar; ele aparecerá como fora deste computador.", de: "Ein Bild oder eine Datei konnte nicht geholt werden. Du kannst trotzdem teilen; es wird als nicht auf diesem Computer angezeigt.", fr: "Une image ou un fichier n’a pas pu être récupéré. Vous pouvez quand même partager ; il apparaîtra comme absent de cet ordinateur.", ar: "تعذّر جلب صورة أو ملف واحد. لا يزال بإمكانك المشاركة؛ سيظهر على أنه غير موجود على هذا الكمبيوتر.", zh_hans: "有 1 张图片或 1 个文件无法获取。您仍然可以共享；它会显示为不在这台电脑上。", ja: "画像またはファイルが 1 件取得できませんでした。共有はできます。このコンピューターにないものとして表示されます。" },
+    Row { key: Key::SharingFilesStillAbsent, en: "{} pictures or files could not be fetched. You can still share; they will show as not on this computer.", es: "No se pudieron obtener {} imágenes o archivos. Puedes compartir igualmente; aparecerán como que no están en este equipo.", pt_br: "Não foi possível obter {} imagens ou arquivos. Você ainda pode compartilhar; eles aparecerão como fora deste computador.", de: "{} Bilder oder Dateien konnten nicht geholt werden. Du kannst trotzdem teilen; sie werden als nicht auf diesem Computer angezeigt.", fr: "{} images ou fichiers n’ont pas pu être récupérés. Vous pouvez quand même partager ; ils apparaîtront comme absents de cet ordinateur.", ar: "تعذّر جلب {} من الصور أو الملفات. لا يزال بإمكانك المشاركة؛ ستظهر على أنها غير موجودة على هذا الكمبيوتر.", zh_hans: "有 {} 张图片或文件无法获取。您仍然可以共享；它们会显示为不在这台电脑上。", ja: "画像またはファイルが {} 件取得できませんでした。共有はできます。このコンピューターにないものとして表示されます。" },
+    Row { key: Key::SharingFilesFetched, en: "Every picture and file in this workspace is now on this computer.", es: "Todas las imágenes y archivos de este espacio ya están en este equipo.", pt_br: "Todas as imagens e arquivos deste espaço já estão neste computador.", de: "Alle Bilder und Dateien dieses Arbeitsbereichs sind jetzt auf diesem Computer.", fr: "Toutes les images et tous les fichiers de cet espace sont maintenant sur cet ordinateur.", ar: "كل الصور والملفات في مساحة العمل هذه موجودة الآن على هذا الكمبيوتر.", zh_hans: "此工作区的所有图片和文件现已在这台电脑上。", ja: "このワークスペースの画像とファイルはすべてこのコンピューターにあります。" },
 ];
