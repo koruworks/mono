@@ -280,7 +280,10 @@ fn each_caret_stays_where_its_owner_is_while_both_type_lines_into_the_body() {
 
     // Ana presses Enter and types a line. The Store has neither relayed nor
     // acknowledged it yet: her window still draws Ben in the title, and
-    // never says a position her accepted copy lacks.
+    // never says a position her accepted copy lacks. Nor does it withdraw
+    // the caret it said: Ben still draws hers where she last said it was,
+    // at the end of the title, rather than losing it at every keystroke.
+    let said = own_caret(&ana);
     press(&mut ana, NamedKey::Enter);
     type_line(&mut ana, "Ana body line 40146");
     frame(&mut ana);
@@ -289,8 +292,8 @@ fn each_caret_stays_where_its_owner_is_while_both_type_lines_into_the_body() {
     frame(&mut ben);
     assert_eq!(
         sees_peer(&ben),
-        None,
-        "a caret in text Ben does not have yet is not drawn anywhere"
+        Some(said),
+        "a caret in text Ben does not have yet is not said; the one before it stays"
     );
 
     // The Store relays her line to Ben and acknowledges it to her. The
