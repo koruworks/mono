@@ -92,18 +92,43 @@ pub fn serve(
         // disconnection.
         koru_ipc::set_timeouts(&stream, None);
 
-        match connection::adopt(id, stream, waker.clone()) {
-            Ok(connection) => {
-                hand_over(connection);
-                waker.wake(AgentEvent::ShellArrived {
-                    connection: id,
-                    pid,
-                });
-            }
-            Err(e) => koru_ipc::ipc_debug!("shell {}: could not start its threads: {e}", id.0),
-        }
+        welcome(id, pid, stream, &waker, &hand_over);
     }
 }
+
+/// A welcomed shell, in the only order that is safe: the loop is handed its
+/// connection, then told it arrived and with which pid, and **only then** is
+/// anything the shell sends read. A shell's first request can be on the wire
+/// before this runs — a window asks for its first-party grant as soon as it
+/// is welcomed — and a request raised ahead of `ShellArrived` is handled with
+/// no pid, so the identity check refuses it (see [`connection::Unread`]).
+fn welcome(
+    id: ConnectionId,
+    pid: Option<u32>,
+    stream: koru_ipc::Stream,
+    waker: &Waker,
+    hand_over: &impl Fn(Connection),
+) {
+    match connection::adopt(id, stream, waker.clone()) {
+        Ok((connection, unread)) => {
+            hand_over(connection);
+            waker.wake(AgentEvent::ShellArrived {
+                connection: id,
+                pid,
+            });
+            if let Err(e) = unread.start() {
+                koru_ipc::ipc_debug!("shell {}: could not start its reader: {e}", id.0);
+                // The loop holds a connection nobody will ever read: end it as
+                // a disconnection, which drops it and stops its writer.
+                waker.wake(AgentEvent::ShellGone { connection: id });
+            }
+        }
+        Err(e) => koru_ipc::ipc_debug!("shell {}: could not start its threads: {e}", id.0),
+    }
+}
+
+#[cfg(test)]
+mod tests;
 
 enum Greeted {
     Welcomed,

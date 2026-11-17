@@ -87,25 +87,66 @@ impl Connection {
     }
 }
 
-/// Take over an accepted socket: split it, and start both threads.
+/// Take over an accepted socket: split it and start the writer. The reader
+/// is handed back unstarted ([`Unread`]); the caller starts it once the loop
+/// has been told the shell arrived.
 ///
 /// The handshake has already happened on the caller's thread — see
 /// [`crate::rendezvous`] — because a peer that will not be talked to should
 /// never have had two threads spawned for it.
-pub fn adopt(id: ConnectionId, stream: Stream, waker: Waker) -> std::io::Result<Connection> {
+pub fn adopt(
+    id: ConnectionId,
+    stream: Stream,
+    waker: Waker,
+) -> std::io::Result<(Connection, Unread)> {
     // `Stream::split` hands back halves that are both `Send`, which is what
     // makes a reader thread and a writer thread over one socket possible.
     let (recv, send) = koru_ipc::split(stream);
     let (outbound, queue) = channel::<FromAgent>();
 
     std::thread::Builder::new()
-        .name(format!("koru-agent shell {} reader", id.0))
-        .spawn(move || read_until_eof(id, recv, waker))?;
-    std::thread::Builder::new()
         .name(format!("koru-agent shell {} writer", id.0))
         .spawn(move || write_until_closed(send, queue))?;
 
-    Ok(Connection { id, outbound })
+    Ok((
+        Connection { id, outbound },
+        Unread {
+            id,
+            recv: Box::new(recv),
+            waker,
+        },
+    ))
+}
+
+/// The reading half of an adopted connection, **not read yet**.
+///
+/// Nothing a shell says may reach the loop before the loop has been told the
+/// shell arrived: `ShellArrived` carries the pid the operating system gave
+/// for the socket, and a request handled before it — a first-party grant, a
+/// `Hello` matched against the pid — finds no pid and is refused or
+/// mismatched. The reader used to start inside [`adopt`], before the accept
+/// thread raised `ShellArrived`, and a window that asked for its grant at
+/// once lost that race about one time in ten (the 2026-11-16 smoke run:
+/// `first-party grant … pid=None refused=Some(Unverified)` logged before
+/// `transport arrived … pid=Some(…)`). So the accept thread starts it, after
+/// raising `ShellArrived` ([`crate::rendezvous`]).
+pub struct Unread {
+    id: ConnectionId,
+    recv: Box<dyn std::io::Read + Send>,
+    waker: Waker,
+}
+
+impl Unread {
+    /// Start reading: every frame from here on is raised as `ShellSaid`, and
+    /// the end of the socket as `ShellGone`. Call it only once `ShellArrived`
+    /// for this connection has been raised.
+    pub fn start(self) -> std::io::Result<()> {
+        let Self { id, recv, waker } = self;
+        std::thread::Builder::new()
+            .name(format!("koru-agent shell {} reader", id.0))
+            .spawn(move || read_until_eof(id, recv, waker))?;
+        Ok(())
+    }
 }
 
 /// Read frames until the socket ends, raising each one.
