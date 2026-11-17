@@ -85,6 +85,12 @@ fn status(attempt: Option<&Attempt>, scope_refused: bool, copy_present: bool) ->
         Some(State::NeedsSupersession { .. }) => Words::JoinSupersedeDisclosure,
         Some(State::Pending { .. } | State::RetryLocal { .. }) => Words::JoinLocalPending,
         Some(State::Cancelled | State::Superseded) => Words::JoinStopped,
+        // The sharer closed the Join because this person is a member
+        // already (the only closure that is not an expiry or a cancel): a
+        // plain outcome, nothing to retry.
+        Some(State::Refused {
+            reason: Problem::MembershipChanged,
+        }) => Words::JoinAlreadyMemberOutcome,
         Some(State::Refused { reason }) => refusal(*reason),
         None => match a.preview.as_ref() {
             Some(Preview::Refused { reason }) => refusal(*reason),
@@ -96,10 +102,17 @@ fn status(attempt: Option<&Attempt>, scope_refused: bool, copy_present: bool) ->
                 blocker: Some(reason),
                 ..
             }) => refusal(*reason),
+            // This device still counts the person a member: a current
+            // member, or one removed without being told, whose Accept is a
+            // rejoin. Both are said, truthfully.
             Some(Preview::Ready {
                 rejoin: Some(rejoin),
+                consent,
                 ..
-            }) if rejoin.member => Words::JoinAlreadyMember,
+            }) if rejoin.member => match rejoin_words(consent.role) {
+                Words::JoinRejoin => Words::JoinAlreadyMember,
+                _ => Words::JoinAlreadyMemberViewer,
+            },
             Some(Preview::Ready {
                 rejoin: Some(_),
                 consent,

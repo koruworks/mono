@@ -489,6 +489,43 @@ fn a_copy_of_the_workspace_says_rejoin_or_why_it_is_refused() {
         status(Some(&attempt), false, true),
         Words::JoinAlreadyMember
     );
+    attempt.preview = Some(with(
+        &base,
+        member,
+        None,
+        koru_api_client::MemberRole::Viewer,
+    ));
+    assert_eq!(
+        status(Some(&attempt), false, true),
+        Words::JoinAlreadyMemberViewer
+    );
+    assert!(
+        attempt.may_accept(),
+        "Accept stays offered: it may be a rejoin"
+    );
+    // A current member who accepts: the sharer closes the Join as already a
+    // member. A plain outcome, with nothing to retry.
+    let code = koru_store_core::admission::code::InvitationCode::parse(CODE).unwrap();
+    attempt.status = Some(koru_api_client::WorkspaceJoinStatus {
+        operation: WorkspaceAdoptionId::new(),
+        expected_profile: attempt.profile,
+        target_workspace: code.workspace(),
+        invitation_instance: code.instance(),
+        may_resume_locally: false,
+        captured_workspace_name: None,
+        state: State::Refused {
+            reason: Problem::MembershipChanged,
+        },
+    });
+    assert_eq!(
+        status(Some(&attempt), false, true),
+        Words::JoinAlreadyMemberOutcome
+    );
+    assert!(
+        !attempt.may_accept(),
+        "an already-member outcome offers no retry"
+    );
+    attempt.status = None;
     // A copy this Join cannot use: the preview's reason, and no Accept.
     for (problem, word) in [
         (Problem::CopyInOtherProfile, Words::JoinCopyOtherProfile),
