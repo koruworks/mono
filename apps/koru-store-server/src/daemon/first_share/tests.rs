@@ -1513,6 +1513,40 @@ async fn first_share_commits_pinned_genesis_name_and_both_fences_and_retries_exa
     f.stop().await;
 }
 
+/// Version history is closed for a shared workspace, so automatic history
+/// leaves its documents alone instead of failing (and warning) on each pass;
+/// the same document is captured as before while the workspace is private.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_history_leaves_a_shared_workspace_alone() {
+    let f = Fixture::new().await;
+    let document = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .create_document(f.workspace, "Page", "page", None, None, at())
+        .unwrap()
+        .0;
+    let source = crate::projection::StoreSource::new(f.state.clone(), true);
+    assert!(
+        source.run_due_history_for_tests(f.workspace, document),
+        "a private document is captured and stays scheduled"
+    );
+    let history = |store: &mut crate::WorkerStore| {
+        store.history_entries(f.workspace, document, None, 10).map(|e| e.len())
+    };
+    let private = history(&mut f.state.store.lock().unwrap()).unwrap();
+    assert!(private >= 1, "the private capture was recorded");
+    f.share(ShareWorkspace::fresh(f.profile)).await.unwrap();
+    assert!(
+        !source.run_due_history_for_tests(f.workspace, document),
+        "a shared document is dropped from the schedule, not retried"
+    );
+    drop(source);
+    f.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn first_share_recovers_after_genesis_commit_and_get_remains_read_only() {
     let name = koru_sqlite::MemoryName::fresh("first-share-reopen");
