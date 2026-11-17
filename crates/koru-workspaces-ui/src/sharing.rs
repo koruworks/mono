@@ -4,10 +4,10 @@
 //! GET only observes; a retained attempt is resumed by an explicit action.
 
 use koru_api_client::{
-    ChangeMember, MemberAction, MemberChangeOutcome, ShareWorkspace, WorkspaceDelivery,
-    WorkspaceSharing,
+    ChangeMember, MemberAction, MemberChangeOutcome, ShareWorkspace, SharingAbsentFiles,
+    WorkspaceDelivery, WorkspaceSharing,
 };
-use koru_store_core::{Code, DocumentId, Error, ProfileId, Result, WorkspaceId};
+use koru_store_core::{BlobHash, Code, DocumentId, Error, ProfileId, Result, WorkspaceId};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
@@ -29,6 +29,16 @@ pub struct ShareDraft {
     /// older than the question, a member no longer), and for a workspace not
     /// shared. Read apart from the status, so it never makes the panel busy.
     pub delivery: Option<WorkspaceDelivery>,
+    /// The pictures and files this private workspace names whose bytes are
+    /// not on this computer, as the Store last counted them, read with the
+    /// status before sharing. `None` until counted, from a Store older than
+    /// the question, and once the workspace is shared.
+    pub absent: Option<SharingAbsentFiles>,
+    /// The person asked for them to be fetched first and that has finished:
+    /// the panel then says what is still missing, or that nothing is.
+    pub fetched: bool,
+    /// They are being fetched now (the draft is busy meanwhile).
+    pub fetching: bool,
     ticket: u64,
     delivery_ticket: Option<u64>,
     /// A delivery answer showed the status read is out of date: the Store
@@ -164,6 +174,49 @@ pub enum DeliveryState {
     /// This device was told to work offline in this workspace: it keeps no
     /// session with the other members until it is told to come back.
     WorkingOffline,
+}
+
+/// What the Share panel says, before sharing, about the pictures and files
+/// the workspace names whose bytes are not on this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbsentLine {
+    /// This many are not here; nothing has been fetched yet.
+    Absent(usize),
+    /// A fetch finished and this many are still not here. Sharing still
+    /// works; they show as not on this computer.
+    StillAbsent(usize),
+    /// A fetch finished and every one is here now.
+    AllHere,
+}
+
+impl ShareDraft {
+    /// What the panel says about pictures and files not on this computer, or
+    /// nothing: while they are being fetched, outside a private workspace that
+    /// can be shared, before the Store has counted, and when none is missing
+    /// and nothing was fetched.
+    pub fn absent_line(&self) -> Option<AbsentLine> {
+        if self.fetching || !self.status.as_ref().is_some_and(eligible_private) {
+            return None;
+        }
+        match (self.fetched, self.absent.as_ref()?.absent.len()) {
+            (false, 0) => None,
+            (false, count) => Some(AbsentLine::Absent(count)),
+            (true, 0) => Some(AbsentLine::AllHere),
+            (true, count) => Some(AbsentLine::StillAbsent(count)),
+        }
+    }
+
+    /// Whether the panel offers to fetch them before sharing: while some are
+    /// missing, again after a fetch that left some behind (a device of this
+    /// person's may have come online since), and never while busy. Sharing
+    /// itself never waits for this.
+    pub fn offers_fetch(&self) -> bool {
+        !self.busy
+            && matches!(
+                self.absent_line(),
+                Some(AbsentLine::Absent(_) | AbsentLine::StillAbsent(_))
+            )
+    }
 }
 
 impl ShareDraft {
@@ -314,6 +367,14 @@ pub(crate) enum Command {
         workspace: WorkspaceId,
         change: ChangeMember,
     },
+    /// Fetch pictures and files through the private read before sharing,
+    /// then read the status and the count again.
+    Fetch {
+        ticket: u64,
+        workspace: WorkspaceId,
+        profile: ProfileId,
+        hashes: Vec<BlobHash>,
+    },
 }
 
 /// Ask the Store how this device's work in `workspace` is reaching the
@@ -348,6 +409,9 @@ pub(crate) struct Observation {
     pub capable: bool,
     /// A member change's own answer, with the action it answers.
     pub change: Option<(MemberAction, MemberChangeOutcome)>,
+    /// The count of pictures and files not on this computer, for a private
+    /// workspace that can be shared; `None` otherwise or when not answered.
+    pub absent: Option<SharingAbsentFiles>,
 }
 
 #[derive(Default)]
@@ -430,6 +494,9 @@ impl Sharing {
             attempt: None,
             change: None,
             delivery: None,
+            absent: None,
+            fetched: false,
+            fetching: false,
             ticket: 0,
             delivery_ticket: None,
             reread: false,
@@ -502,6 +569,30 @@ impl Sharing {
         })
     }
 
+    /// Fetch, before sharing, the pictures and files the Store counted as not
+    /// on this computer, through the private read that still works while the
+    /// workspace is private: Koru Cloud, or another of this person's
+    /// devices. Nothing is asked while busy, outside a private workspace that
+    /// can be shared, or when nothing is missing.
+    pub(crate) fn fetch_absent(&mut self) -> Option<Command> {
+        let draft = self.drafts.get_mut(&self.active?)?;
+        if !draft.offers_fetch() {
+            return None;
+        }
+        let hashes = draft.absent.as_ref()?.absent.clone();
+        self.next_ticket += 1;
+        draft.ticket = self.next_ticket;
+        draft.busy = true;
+        draft.fetching = true;
+        draft.error = None;
+        Some(Command::Fetch {
+            ticket: draft.ticket,
+            workspace: draft.workspace,
+            profile: draft.profile,
+            hashes,
+        })
+    }
+
     /// Ask the Store for a member change as the active draft's member.
     /// Nothing is asked while a request is in flight, outside a shared
     /// workspace, or for a Profile the draft does not pin. The Store decides
@@ -534,6 +625,7 @@ impl Sharing {
             return false;
         }
         draft.busy = false;
+        let fetched = std::mem::take(&mut draft.fetching);
         match reply.result {
             Err(error) => draft.error = Some(error.code()),
             Ok(observation) => {
@@ -573,6 +665,8 @@ impl Sharing {
                 draft.status = Some(observation.status);
                 draft.error = None;
                 draft.change = observation.change;
+                draft.absent = observation.absent;
+                draft.fetched |= fetched;
             }
         }
         true
@@ -594,6 +688,7 @@ impl Sharing {
             if draft.busy {
                 changed = true;
                 draft.busy = false;
+                draft.fetching = false;
                 draft.error = Some(Code::StorageFailed);
             }
         }
@@ -747,13 +842,14 @@ impl Sharing {
         // The membership ended, as the Store states it to whichever question
         // asked: the window is told once, so its copy reads its standing
         // again instead of waiting for a room or a write to be refused.
-        let first_ended = no_standing == Some(true)
-            && !self.ended.contains(&reply.workspace)
-            && (self.watched.get(&reply.workspace).is_some_and(|watched| {
-                watched.ticket == Some(reply.ticket) && !watched.refused
-            }) || self.drafts.get(&reply.workspace).is_some_and(|draft| {
-                draft.delivery_ticket == Some(reply.ticket) && !draft.membership_ended
-            }));
+        let first_ended =
+            no_standing == Some(true)
+                && !self.ended.contains(&reply.workspace)
+                && (self.watched.get(&reply.workspace).is_some_and(|watched| {
+                    watched.ticket == Some(reply.ticket) && !watched.refused
+                }) || self.drafts.get(&reply.workspace).is_some_and(|draft| {
+                    draft.delivery_ticket == Some(reply.ticket) && !draft.membership_ended
+                }));
         if first_ended {
             self.ended.push(reply.workspace);
         }
@@ -812,6 +908,12 @@ pub(crate) fn run(client: &koru_api_client::Client, command: Command) -> Reply {
             workspace,
             change,
         } => (*ticket, *workspace, change.expected_profile),
+        Command::Fetch {
+            ticket,
+            workspace,
+            profile,
+            ..
+        } => (*ticket, *workspace, *profile),
     };
     if let Command::Change { change, .. } = command {
         let result = client
@@ -826,6 +928,15 @@ pub(crate) fn run(client: &koru_api_client::Client, command: Command) -> Reply {
             workspace,
             result,
         };
+    }
+    if let Command::Fetch { hashes, .. } = &command {
+        // The private read, which fetches what this device lacks from Koru
+        // Cloud or another of this person's devices when either can supply
+        // it. A miss is not a failure of the panel: sharing still works, and
+        // the count read below says what is still missing.
+        for hash in hashes {
+            let _ = client.store().get_blob(workspace, hash);
+        }
     }
     let result = (|| {
         let capable = client
@@ -857,6 +968,7 @@ pub(crate) fn run(client: &koru_api_client::Client, command: Command) -> Reply {
                     color: None,
                     capable,
                     change: None,
+                    absent: None,
                 });
             }
             // Never republish a name during completed/incomplete exact retry.
@@ -882,6 +994,13 @@ pub(crate) fn run(client: &koru_api_client::Client, command: Command) -> Reply {
             }
             status = client.store().share_workspace(workspace, &attempt)?;
         }
+        // Before sharing only, and best effort: a Store older than the
+        // question, or one that could not count, leaves the panel as it was.
+        let absent = if eligible_private(&status) {
+            client.store().sharing_absent_files(workspace).ok()
+        } else {
+            None
+        };
         let (name, color) = public_identity(&status, profile, || {
             Ok((
                 client
@@ -902,6 +1021,7 @@ pub(crate) fn run(client: &koru_api_client::Client, command: Command) -> Reply {
             color,
             capable,
             change: None,
+            absent,
         })
     })();
     Reply {
@@ -938,6 +1058,7 @@ fn observation(status: &WorkspaceSharing, profile: ProfileId, capable: bool) -> 
         color,
         capable,
         change: None,
+        absent: None,
     }
 }
 

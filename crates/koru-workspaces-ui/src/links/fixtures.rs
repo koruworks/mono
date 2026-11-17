@@ -128,6 +128,9 @@ impl WorkspaceFixture {
             } => (ticket, workspace, Some(attempt)),
             crate::sharing::Command::Change {
                 ticket, workspace, ..
+            }
+            | crate::sharing::Command::Fetch {
+                ticket, workspace, ..
             } => (ticket, workspace, None),
         };
         let result = result.map(|status| crate::sharing::Observation {
@@ -136,6 +139,7 @@ impl WorkspaceFixture {
             color,
             capable,
             change: None,
+            absent: None,
         });
         assert!(publish_answer(
             &self.answers,
@@ -179,6 +183,7 @@ impl WorkspaceFixture {
                     color: None,
                     capable: true,
                     change: Some((change.action, outcome)),
+                    absent: None,
                 }),
             })
         ));
