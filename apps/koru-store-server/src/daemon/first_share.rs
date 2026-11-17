@@ -7,7 +7,9 @@ use super::{StoreWorkerClient, WorkerCommand, WorkerError, map_admission_error};
 use koru_device::collaboration::TrustedBindings;
 use koru_store_api::{
     AppState,
-    routes::workspaces::sharing::{AppearanceFuture, MemberFuture, SharingFuture, SharingService},
+    routes::workspaces::sharing::{
+        AbsentFilesFuture, AppearanceFuture, MemberFuture, SharingFuture, SharingService,
+    },
 };
 use koru_store_core::admission::{self, Change, Coordinator, Outcome, Request, Status, Target};
 use koru_store_core::collaboration::*;
@@ -1002,6 +1004,9 @@ impl SharingService for Host {
             let context = self.inspect(workspace).await?;
             Ok(context.status)
         })
+    }
+    fn absent_files(&self, workspace: WorkspaceId) -> AbsentFilesFuture<'_> {
+        Box::pin(super::shared_blobs::absent_files(&self.client, workspace))
     }
     fn share(&self, workspace: WorkspaceId, attempt: ShareWorkspace) -> SharingFuture<'_> {
         Box::pin(async move {

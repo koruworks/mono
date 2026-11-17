@@ -363,6 +363,7 @@ fn exactly_the_sharing_mutations_take_the_sharing_scope() {
     for (method, path) in [
         ("GET", "/v1/workspaces/{id}/sharing"),
         ("GET", "/v1/workspaces/{id}/sharing/delivery"),
+        ("GET", "/v1/workspaces/{id}/sharing/absent-files"),
         ("GET", "/v1/workspaces/{id}/invitations/{instance}"),
         ("GET", "/v1/profiles/{profile}/workspace-joins"),
         ("GET", "/v1/profiles/{profile}/workspace-joins/{operation}"),
@@ -479,9 +480,11 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // (`…/force-ocr`) and the sync settings (a Profile's read and default,
     // one Workspace's mode) — 131 rows over 107 paths on that side. Both
     // together, over 113 rows and 91 paths they share: 150 rows over 124
-    // paths.
-    assert_eq!(ROUTES.len(), 150, "a row was added or removed");
-    assert_eq!(paths.len(), 124, "a path was added or removed");
+    // paths. The Share panel's count of pictures and files not on this
+    // device before sharing (`…/sharing/absent-files`) is one more internal
+    // read on a path of its own: 151 rows over 125 paths.
+    assert_eq!(ROUTES.len(), 151, "a row was added or removed");
+    assert_eq!(paths.len(), 125, "a path was added or removed");
 }
 
 #[test]
@@ -636,6 +639,10 @@ fn only_deliberate_adapter_and_diagnostic_routes_are_internal() {
             // and taking this one device offline in one shared workspace
             // (c703f799).
             "/v1/workspaces/{id}/sharing/delivery",
+            // Ours: before sharing, the pictures and files not on this device
+            // that the Share panel offers to fetch first (shared-files
+            // proposal, phase 1). The panel's own read, like delivery.
+            "/v1/workspaces/{id}/sharing/absent-files",
             "/v1/workspaces/{id}/sharing/offline",
             "/v1/internal/profiles/lifecycle-inventory",
             "/v1/internal/profiles/{id}/account-provisioning",

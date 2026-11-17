@@ -212,6 +212,38 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         open.repo.capture_activation_document(document)
     }
 
+    /// **One document of a private workspace, as durably stored**, for the
+    /// count the Share panel shows before sharing: which pictures and files
+    /// the workspace names whose bytes are not on this device. The same read
+    /// [`capture_sealed_content`](Self::capture_sealed_content) takes, so the
+    /// references extracted from it are the ones sharing would seal; without
+    /// an activation basis, because nothing is being sealed.
+    ///
+    /// Trusted host composition only: no route hands its content out. Never
+    /// for a shared workspace (refused as blobs are), and only for a document
+    /// the workspace's manifest lists, as itself or as a file's note.
+    pub fn capture_private_content(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<CapturedDocument> {
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
+        let open = &self.open[&workspace];
+        if open.shared.is_some() || open.repo.shared_activation()?.is_some() {
+            return Err(Refused::Blobs.error());
+        }
+        if !open
+            .manifest
+            .entries()
+            .iter()
+            .any(|entry| entry.id == document || entry.note == Some(document))
+        {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        open.repo.capture_activation_document(document)
+    }
+
     pub fn commit_sealed_activation(
         &mut self,
         prepared: &SealedActivation,

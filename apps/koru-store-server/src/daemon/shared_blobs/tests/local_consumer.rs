@@ -218,3 +218,127 @@ async fn object_error_is_passed_into_the_actual_worker_publication_callback_once
     assert!(matches!(result,Err(error) if error.code()==Code::Internal));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
+
+/// **The sharer's image loader, over the actual route.** A picture sealed
+/// with the page is read whole in bounded ranges, ending on the short one;
+/// the private picture's fingerprint, written into the shared page after
+/// sharing, is refused although its bytes are in the object store and the
+/// workspace's `blobs` table holds a row for it (Q11). The ordinary route
+/// stays closed for the shared workspace, and the scoped one is refused for
+/// a private workspace, which keeps its own read.
+#[tokio::test]
+async fn the_sharer_reads_a_sealed_picture_whole_and_a_later_fingerprint_is_refused_though_present()
+{
+    let mut f = fixture();
+    let (receipt, _) = activate(&f).await;
+    install(&f);
+    let whole = request(
+        &f,
+        Some(f.document),
+        &format!("mode=range&offset=0&length={MAX_RANGE}"),
+        &f.hash,
+    )
+    .await;
+    assert_eq!(whole.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(whole.into_body(), MAX_RANGE)
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), b"initial attachment");
+    let end = request(
+        &f,
+        Some(f.document),
+        &format!("mode=range&offset={}&length={MAX_RANGE}", bytes.len()),
+        &f.hash,
+    )
+    .await;
+    assert_eq!(end.status(), axum::http::StatusCode::OK);
+    assert!(
+        axum::body::to_bytes(end.into_body(), 1)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a range at the end is empty, which is how a whole read knows it has finished"
+    );
+
+    // A writer writes the private picture's fingerprint into the page.
+    use koru_core::{
+        node::{BlobHash as AppHash, Node},
+        schema::Parent,
+    };
+    f.page
+        .insert(
+            Parent::Root,
+            Node::image(AppHash(f.private_hash.to_string()), "image/png", None, None).unwrap(),
+        )
+        .unwrap();
+    let mut writer = context(&f, &receipt, f.document);
+    writer.ceiling = Ceiling::Write;
+    f.client
+        .commit_shared_content(
+            writer.target,
+            writer,
+            ContentBatch {
+                frames: vec![
+                    f.page
+                        .doc()
+                        .export(loro::ExportMode::all_updates())
+                        .unwrap(),
+                ],
+                reported_author: None,
+            },
+            at(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        f.objects
+            .bytes
+            .lock()
+            .unwrap()
+            .contains_key(f.private_hash.as_str()),
+        "the bytes are on this device"
+    );
+    let reads = f.objects.calls.load(Ordering::SeqCst);
+    for mode in ["mode=presence", "mode=range&offset=0&length=8"] {
+        assert_eq!(
+            request(&f, Some(f.document), mode, &f.private_hash)
+                .await
+                .status(),
+            axum::http::StatusCode::FORBIDDEN,
+            "{mode}"
+        );
+    }
+    assert_eq!(
+        f.objects.calls.load(Ordering::SeqCst),
+        reads,
+        "nothing was read for a pair the seal does not hold"
+    );
+}
+
+/// **The Share panel's count before sharing** reads the references sharing
+/// seals, from content: the page, its Trash copy and the file's note all name
+/// one picture, counted once; the picture only the moved page names is the
+/// sibling's, though this workspace's `blobs` table still holds a row for
+/// it. This memory Store has no object store to confirm bytes, so each is
+/// absent. Once shared, the question is refused.
+#[tokio::test]
+async fn absent_files_counts_what_sharing_would_seal_and_is_refused_once_shared() {
+    let f = fixture();
+    let before = absent_files(&f.client, f.basis.workspace).await.unwrap();
+    assert_eq!(before.referenced, 1);
+    assert_eq!(before.absent, vec![f.hash.clone()]);
+    assert_eq!(before.unread, 0);
+    let sibling = absent_files(&f.client, f.sibling).await.unwrap();
+    assert_eq!(sibling.referenced, 1);
+    assert_eq!(sibling.absent, vec![f.private_hash.clone()]);
+
+    activate(&f).await;
+    assert_eq!(
+        absent_files(&f.client, f.basis.workspace)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::SharedWorkspaceUnsupported
+    );
+}

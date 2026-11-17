@@ -65,6 +65,104 @@ impl ReferenceExtractor for KoruReferences {
     }
 }
 
+/// **The pictures and files a private workspace names whose bytes are not on
+/// this device**: what the Share panel counts before sharing, and offers to
+/// fetch while the private read still can.
+///
+/// The references are the ones sharing would seal: the same captured read
+/// and the same [`KoruReferences`] extraction, one document per worker turn
+/// with the decode and the extraction between turns, as activation does, so
+/// a large workspace never holds the Store for the whole walk. A document
+/// whose references cannot be read is counted as unread, not as a failure:
+/// the count is advice, and sharing makes its own decision.
+///
+/// Read-only: nothing is fetched, associated or sealed here.
+pub(super) async fn absent_files(
+    client: &StoreWorkerClient,
+    workspace: koru_store_core::WorkspaceId,
+) -> Result<koru_store_wire::SharingAbsentFiles> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let gone = |_| Error::new(Code::StorageFailed, "store worker unavailable");
+    let entries = client
+        .with_store_async(move |store| {
+            if store.has_shared_authority(workspace)? {
+                return Err(koru_store_core::shared_local::Refused::Blobs.error());
+            }
+            store.documents(workspace)
+        })
+        .await
+        .map_err(gone)??;
+    // Every listed document and every file's note, each once, with the kind
+    // its references are read by: activation's own list.
+    let mut kinds: BTreeMap<DocumentId, String> = BTreeMap::new();
+    for entry in entries {
+        if let Some(note) = entry.note {
+            kinds
+                .entry(note)
+                .or_insert_with(|| koru_core::explore::KIND_NOTE.to_owned());
+        }
+        kinds.entry(entry.id).or_insert(entry.kind);
+    }
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+    let mut unread = 0u32;
+    for (document, kind) in kinds {
+        let captured = match client
+            .with_store_async(move |store| store.capture_private_content(workspace, document))
+            .await
+            .map_err(gone)?
+        {
+            Ok(captured) => captured,
+            // Shared since the walk began: the question no longer applies.
+            Err(error) if error.code() == Code::SharedWorkspaceUnsupported => return Err(error),
+            Err(_) => {
+                unread += 1;
+                continue;
+            }
+        };
+        let hashes = tokio::task::spawn_blocking(move || {
+            let (_, doc) = captured.decode()?;
+            KoruReferences.extract(&kind, doc)
+        })
+        .await
+        .map_err(|_| Error::bare(Code::Internal))?;
+        match hashes {
+            Ok(hashes) => referenced.extend(hashes),
+            Err(_) => unread += 1,
+        }
+    }
+    let hashes: Vec<BlobHash> = referenced
+        .iter()
+        .filter_map(|hash| BlobHash::parse(hash).ok())
+        .collect();
+    let count = u32::try_from(hashes.len()).unwrap_or(u32::MAX);
+    let absent = client
+        .with_store_async(move |store| -> Result<Vec<BlobHash>> {
+            let mut absent = Vec::new();
+            for hash in hashes {
+                // Associated *and* present: what the scoped read after
+                // sharing and a later Join's capture both need. Bytes this
+                // Store cannot confirm (its object store will not answer)
+                // are bytes it could not serve after sharing either, so they
+                // count as absent; a shared workspace still refuses.
+                match store.workspace_has_blob(workspace, &hash) {
+                    Ok(true) => {}
+                    Err(error) if error.code() == Code::SharedWorkspaceUnsupported => {
+                        return Err(error);
+                    }
+                    Ok(false) | Err(_) => absent.push(hash),
+                }
+            }
+            Ok(absent)
+        })
+        .await
+        .map_err(gone)??;
+    Ok(koru_store_wire::SharingAbsentFiles {
+        referenced: count,
+        absent,
+        unread,
+    })
+}
+
 pub(super) enum Command {
     Begin {
         basis: ActivationBasis,
