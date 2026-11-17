@@ -38,6 +38,18 @@
 //! only in the generation it began in, so a list the previous session had
 //! acknowledged is never served to the new Link, and a late acknowledgement
 //! from the old session installs nothing.
+//!
+//! **A session that began before its Link can never install, so it says so.**
+//! [`Published::install`] answers whether it installed. A control session
+//! begins its generation only once it has joined the Store it talks to (after
+//! the gateway is serving, which is after that Store's Link registered), but a
+//! gateway restarting between the two can still register a Link after the
+//! session began. Every list that session has acknowledged is then refused
+//! here for the rest of its life — the signer would answer `NotAnchored` for
+//! ever while the Store says the Profile is bound — so the control loop ends
+//! such a session and the next one begins in the current generation. The
+//! guard itself is unchanged: nothing acknowledged before the newest Link is
+//! ever served to it.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -110,9 +122,12 @@ impl Published {
     }
 
     /// After the Store acknowledged `next` in `session`. Nothing changes if a
-    /// new Link registered since the session began. An entry whose reference
-    /// does not decode, or names another Profile, is left out: fail closed.
-    pub(crate) fn install(&self, session: Session, next: &[LocalBinding]) {
+    /// new Link registered since the session began, and then the answer is
+    /// `false`: that session can never install again (see the module header).
+    /// An entry whose reference does not decode, or names another Profile, is
+    /// left out: fail closed.
+    #[must_use = "a session whose Link was replaced can never install; end it"]
+    pub(crate) fn install(&self, session: Session, next: &[LocalBinding]) -> bool {
         let installed = next
             .iter()
             .filter_map(|binding| {
@@ -128,9 +143,11 @@ impl Published {
             })
             .collect();
         let mut state = self.write();
-        if state.generation == session.0 {
-            state.bindings = installed;
+        if state.generation != session.0 {
+            return false;
         }
+        state.bindings = installed;
+        true
     }
 
     fn get(&self, profile: ProfileId) -> Option<PublishedBinding> {

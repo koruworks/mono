@@ -13,6 +13,12 @@ description = "Desktop host for Koru's public API gateway and embedded domain wo
 # `koru-agent.exe --worker gateway`. A package with no binary target has no
 # executable to stamp a Windows resource onto.
 
+[features]
+# `test_support::bridge_store_services`: the creation issuer and signer a
+# supervised gateway installs on its Store from the Agent bridge, for
+# `koru-agent`'s start-up order test. Never enabled outside a dev-dependency.
+test-support = []
+
 [dependencies]
 # The Artifact Store the gateway worker hosts (D13): the SQLite database
 # and the service over it, composed beside the AI worker.

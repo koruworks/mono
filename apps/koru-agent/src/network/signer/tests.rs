@@ -152,9 +152,11 @@ async fn the_agent_signs_only_for_what_it_publishes_now() {
     let actor = fixture.actor(mine);
     assert_eq!(fixture.sign(&actor).await, refused(Refusal::NotAnchored));
 
-    fixture
-        .published
-        .install(fixture.session, &[fixture.binding(mine)]);
+    assert!(
+        fixture
+            .published
+            .install(fixture.session, &[fixture.binding(mine)])
+    );
     let message = fact(&actor);
     let signature = within(fixture.gateway.sign_record(Purpose::Fact, &actor, &message))
         .await
@@ -189,9 +191,11 @@ async fn the_agent_signs_only_for_what_it_publishes_now() {
     // Withdrawn: the control loop narrows before it sends the next list.
     fixture.published.narrow_to(&[]);
     assert_eq!(fixture.sign(&actor).await, refused(Refusal::NotAnchored));
-    fixture
-        .published
-        .install(fixture.session, &[fixture.binding(mine)]);
+    assert!(
+        fixture
+            .published
+            .install(fixture.session, &[fixture.binding(mine)])
+    );
     fixture.sign(&actor).await.unwrap();
     // The control session ends.
     drop(ClearOnExit(fixture.published.clone()));
@@ -207,9 +211,11 @@ async fn a_profile_deleted_in_the_trust_view_is_refused_before_the_next_pass() {
     let fixture = fixture();
     let mine = ProfileId::new();
     let actor = fixture.actor(mine);
-    fixture
-        .published
-        .install(fixture.session, &[fixture.binding(mine)]);
+    assert!(
+        fixture
+            .published
+            .install(fixture.session, &[fixture.binding(mine)])
+    );
     fixture.sign(&actor).await.unwrap();
     let key = DeviceSigningKey::from_secret_bytes(SECRET);
     let deleted = ProfileLifecycleV1::sign(
@@ -243,9 +249,11 @@ async fn the_signer_signs_only_with_the_identity_key() {
     assert_eq!(fixture.anchors.identity().unwrap(), fixture.identity);
     let stranger = fixture_with_key([43; 32]);
     let mine = ProfileId::new();
-    stranger
-        .published
-        .install(stranger.session, &[stranger.binding(mine)]);
+    assert!(
+        stranger
+            .published
+            .install(stranger.session, &[stranger.binding(mine)])
+    );
     assert_eq!(
         stranger.sign(&stranger.actor(mine)).await,
         refused(Refusal::Unavailable)
@@ -275,7 +283,7 @@ fn the_published_set_narrows_before_and_widens_after() {
     };
     let published = Published::default();
     let session = published.begin_session();
-    published.install(session, &[binding(first), binding(second)]);
+    assert!(published.install(session, &[binding(first), binding(second)]));
     assert!(published.get(first).is_some() && published.get(second).is_some());
 
     // The next list keeps `first`, drops `second`, adds `third`.
@@ -289,7 +297,7 @@ fn the_published_set_narrows_before_and_widens_after() {
         published.get(third).is_none(),
         "an addition preceded the Store"
     );
-    published.install(session, &[binding(first), binding(third)]);
+    assert!(published.install(session, &[binding(first), binding(third)]));
     assert!(published.get(third).is_some());
 
     // A changed reference for a kept Profile is a withdrawal too.
@@ -313,7 +321,7 @@ fn the_published_set_narrows_before_and_widens_after() {
     assert!(published.get(first).is_none());
 
     // Undecodable, and naming another Profile: left out.
-    published.install(
+    assert!(published.install(
         session,
         &[
             LocalBinding {
@@ -325,7 +333,7 @@ fn the_published_set_narrows_before_and_widens_after() {
                 reference: binding(third).reference,
             },
         ],
-    );
+    ));
     assert!(published.get(first).is_none() && published.get(second).is_none());
 }
 
@@ -360,9 +368,11 @@ async fn a_genesis_needs_a_seal_this_identity_issued() {
     let fixture = fixture();
     let mine = ProfileId::new();
     let actor = fixture.actor(mine);
-    fixture
-        .published
-        .install(fixture.session, &[fixture.binding(mine)]);
+    assert!(
+        fixture
+            .published
+            .install(fixture.session, &[fixture.binding(mine)])
+    );
     let request = koru_store_core::creation::Request {
         retry: koru_store_core::creation::Retry {
             operation: uuid::Uuid::new_v4(),
@@ -419,9 +429,11 @@ async fn a_genesis_needs_a_seal_this_identity_issued() {
 fn a_withdrawal_that_returned_is_never_followed_by_a_signature() {
     let fixture = fixture_without_runtime();
     let mine = ProfileId::new();
-    fixture
-        .published
-        .install(fixture.session, &[fixture.binding(mine)]);
+    assert!(
+        fixture
+            .published
+            .install(fixture.session, &[fixture.binding(mine)])
+    );
     let evidence = fixture.anchors.published(mine).unwrap().unwrap();
     // Withdrawn after the read, before the signature.
     fixture.published.narrow_to(&[]);
@@ -436,9 +448,11 @@ fn a_withdrawal_that_returned_is_never_followed_by_a_signature() {
     assert!(!signed);
 
     // While a signature is made, no withdrawal can run.
-    fixture
-        .published
-        .install(fixture.session, &[fixture.binding(mine)]);
+    assert!(
+        fixture
+            .published
+            .install(fixture.session, &[fixture.binding(mine)])
+    );
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release_tx, release) = std::sync::mpsc::channel::<()>();
     let anchors = Arc::clone(&fixture.anchors);
@@ -478,19 +492,20 @@ fn a_new_link_is_served_nothing_from_the_previous_session() {
     let fixture = fixture_without_runtime();
     let mine = ProfileId::new();
     let old = fixture.session;
-    fixture.published.install(old, &[fixture.binding(mine)]);
+    assert!(fixture.published.install(old, &[fixture.binding(mine)]));
     assert!(fixture.published.get(mine).is_some());
     fixture.published.link_registered();
     assert!(
         fixture.published.get(mine).is_none(),
         "the new Link inherited a list"
     );
-    // A late acknowledgement from the old session installs nothing.
-    fixture.published.install(old, &[fixture.binding(mine)]);
+    // A late acknowledgement from the old session installs nothing, and says
+    // so: that session can never install again.
+    assert!(!fixture.published.install(old, &[fixture.binding(mine)]));
     assert!(fixture.published.get(mine).is_none());
     // The new Link's own session installs.
     let new = fixture.published.begin_session();
-    fixture.published.install(new, &[fixture.binding(mine)]);
+    assert!(fixture.published.install(new, &[fixture.binding(mine)]));
     assert!(fixture.published.get(mine).is_some());
 }
 

@@ -29,10 +29,34 @@ fn forbidden() -> Error {
 fn worker(error: WorkerError) -> Error {
     Error::new(Code::StorageFailed, error.to_string())
 }
+/// The Store's answer for a signature it did not get. Its own refusal passes
+/// through; anything the device or the port said is one retryable failure to
+/// the caller — a person is told only that it did not complete — and the
+/// exact reason goes to this Store's log, because every reason reads the same
+/// on the wire and a refusal that repeats for ever must be diagnosable.
 fn signing(error: koru_store_api::signer::SigningError) -> Error {
     match error {
         koru_store_api::signer::SigningError::Store(error) => error,
-        _ => Error::new(Code::StorageFailed, "collaboration signer unavailable"),
+        other => {
+            tracing::warn!(reason = ?other, "collaboration: the device signer did not sign; nothing was committed");
+            Error::new(Code::StorageFailed, "collaboration signer unavailable")
+        }
+    }
+}
+
+/// How a first activation attempt ended short of a commit.
+enum NotActivated {
+    /// The Agent's creation journal holds no seal its current identity issued
+    /// for this workspace (`NotSealedHere`), although the Store's own
+    /// evidence says it does: the Agent's identity database was reset or
+    /// restored apart from the Store. No retry of this attempt can succeed.
+    NotSealedHere,
+    Failed(Error),
+}
+
+impl From<Error> for NotActivated {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
     }
 }
 /// The wire's spelling of a refusal; each is a rule a person is told.
@@ -663,7 +687,13 @@ pub(super) fn run(
 }
 
 impl Host {
-    async fn activate(&self, attempt: &ShareWorkspace, context: Inspection) -> Result<()> {
+    async fn activate(
+        &self,
+        attempt: &ShareWorkspace,
+        context: Inspection,
+    ) -> std::result::Result<(), NotActivated> {
+        use koru_store_api::signer::{SigningError, SigningRefusal};
+        let workspace = context.basis.as_ref().map(|basis| basis.workspace);
         let mut preparation = self
             .client
             .prepare_sealed_activation(
@@ -676,10 +706,17 @@ impl Host {
             .map_err(worker)??;
         preparation.enable_invitations(context.reference.ok_or_else(forbidden)?)?;
         let state = self.state.upgrade().ok_or_else(forbidden)?;
-        let genesis = state
-            .sign_genesis(preparation.signing_body()?)
-            .await
-            .map_err(signing)?;
+        let genesis = match state.sign_genesis(preparation.signing_body()?).await {
+            Ok(genesis) => genesis,
+            Err(SigningError::Refused(SigningRefusal::NotSealedHere)) => {
+                tracing::warn!(
+                    workspace = ?workspace,
+                    "first share: the Agent holds no creation seal for this workspace under its current identity; it cannot be shared from this device"
+                );
+                return Err(NotActivated::NotSealedHere);
+            }
+            Err(error) => return Err(signing(error).into()),
+        };
         let sealed = self
             .client
             .stage_sealed_activation(preparation, genesis, Timestamp::now())
@@ -924,7 +961,19 @@ impl SharingService for Host {
                 if current.receipt.is_some() {
                     return self.finish(workspace, attempt, current).await;
                 }
-                return Err(error);
+                return match error {
+                    // Not "could not be confirmed, retry": no retry can
+                    // succeed. Answered as the eligibility the Store's own
+                    // check gives a workspace this identity did not create,
+                    // which a window already words as "cannot be shared from
+                    // this device".
+                    NotActivated::NotSealedHere => {
+                        let mut status = current.status;
+                        status.eligibility = Eligibility::NotLocalOrigin;
+                        Ok(status)
+                    }
+                    NotActivated::Failed(error) => Err(error),
+                };
             }
             self.finish(workspace, attempt, self.inspect(workspace).await?)
                 .await

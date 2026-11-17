@@ -28,6 +28,11 @@ mod creation;
 mod settings;
 mod signer;
 
+#[cfg(feature = "test-support")]
+pub(crate) use creation::composition as creation_composition;
+#[cfg(feature = "test-support")]
+pub(crate) use signer::BridgeSigner;
+
 use std::path::Path;
 use std::sync::Arc;
 

@@ -1042,11 +1042,9 @@ impl StoreSession {
     /// held session owes nothing by the ordinary rule.
     pub fn hold<T: Synced + ?Sized>(&mut self, doc: &T) {
         if !self.read_only {
-            self.stranded = !self
-                .acked
-                .clone()
-                .unwrap_or_default()
-                .includes_vv(&doc.version());
+            // What [`owes`](Self::owes) would have said: an untouched copy of
+            // the Store's own snapshot strands nothing.
+            self.stranded = !self.store_holds(doc);
         }
         self.read_only = true;
         self.retry_send_at = None;
@@ -1563,6 +1561,17 @@ impl StoreSession {
     /// them while rewinding `sent` — so it reads zero at the exact moment the
     /// most is at stake. This asks the question a person is actually asking:
     /// has everything I typed reached the store's disk.
+    ///
+    /// **Measured against what the Store holds, not only what it
+    /// acknowledged** ([`store_holds`](Self::store_holds)): the acknowledged
+    /// version merged with what this replica was given from the Store (the
+    /// snapshot it opened from, the room's frames). The first publish sends
+    /// nothing for an untouched copy of the Store's own snapshot, so no
+    /// acknowledgement ever comes for it; measured against `acked` alone,
+    /// every untouched document — the manifest of every workspace a window
+    /// opened, first of all — was owed for ever, and closing it always asked
+    /// "the store has not confirmed everything yet" (the 2026-11-16 smoke
+    /// run, on every window of a fresh first run).
     pub fn owes<T: Synced + ?Sized>(&self, doc: &T) -> bool {
         // A held replica sends nothing, so what it owes is what it held when
         // it was held and has not been put back to the Store's copy: nothing
@@ -1571,11 +1580,7 @@ impl StoreSession {
         if self.read_only {
             return self.stranded;
         }
-        !self
-            .acked
-            .clone()
-            .unwrap_or_default()
-            .includes_vv(&doc.version())
+        !self.store_holds(doc)
     }
 
     /// Whether this machine's own copy reaches everything the document holds.
@@ -1648,7 +1653,10 @@ impl StoreSession {
         };
         let version = doc.version();
         let acked = self.acked.clone().unwrap_or_default();
-        if acked.includes_vv(&version) {
+        // What the Store holds, as `owes` measures it: an untouched copy of
+        // its snapshot is never sent, so never acknowledged, and buffering it
+        // would leave a file no acknowledgement ever prunes.
+        if self.store_holds(doc) {
             // The store has it all. Anything on the disk is now delivered.
             self.discard_buffer();
             return;

@@ -72,6 +72,8 @@ pub mod shared_blobs;
 #[cfg(test)]
 mod shared_local_tests;
 mod store_jobs;
+#[cfg(feature = "test-support")]
+pub mod supervised_memory;
 pub use store_jobs::{StoreJobs, StoreReply};
 
 use crate::tray;
