@@ -192,6 +192,8 @@ impl MainView {
             .collect();
         self.refresh_presence(workspace);
         self.refresh_delivery_marks(workspace);
+        // After both, which change the lane's width.
+        self.keep_active_tab_in_view();
         // Before the tabs draw, so a followed scroll lands in this frame.
         self.drive_follow(workspace);
         if self.followers_chip_refresh() {

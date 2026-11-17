@@ -1269,6 +1269,26 @@ impl MainView {
         ));
     }
 
+    /// **The active tab stays in view when the lane narrows under it.** A
+    /// shared document's avatar strip (and its delivery mark) appears a
+    /// moment after the tab was opened and scrolled into view, and takes
+    /// the right end of the lane; in a half-width window the strip then
+    /// showed only the first tab ("Welcome", "Untitled") while another was
+    /// active. Called once per frame; it scrolls only when the focused
+    /// lane's width moved, so wheeling through the tabs is left alone.
+    pub(super) fn keep_active_tab_in_view(&mut self) {
+        let path = self.panes.focused_path().clone();
+        let width = self.strip().w;
+        let moved = self
+            .strip_seen
+            .as_ref()
+            .is_none_or(|(seen, w)| *seen != path || (w - width).abs() > 0.5);
+        if moved {
+            self.strip_seen = Some((path, width));
+            self.ensure_tab_visible(self.tabs().active());
+        }
+    }
+
     fn remeasure_tab_widths(&mut self) {
         let pin_count = self.tabs().pinned_count();
         // Borrowed before `self.tabs()`: the accessor borrows all of `self`,
