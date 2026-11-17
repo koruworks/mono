@@ -1172,3 +1172,207 @@ async fn a_delivery_into_a_former_members_copy_is_refused() {
     assert_eq!(before, after, "the former member's copy changed");
     c.f.stop().await;
 }
+
+impl Crew {
+    /// A rename through the Store's real route, as the app sends one.
+    async fn rename(&self, name: &str) -> (axum::http::StatusCode, serde_json::Value) {
+        call(
+            &self.f.state,
+            "PATCH",
+            format!("/v1/workspaces/{}", self.f.workspace.to_storage()),
+            serde_json::json!({ "name": name }),
+        )
+        .await
+    }
+    /// An icon, color and lifecycle body through the real appearance route.
+    async fn restyle(
+        &self,
+        icon: Option<&str>,
+        color: Option<&str>,
+        pinned: bool,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        call(
+            &self.f.state,
+            "PATCH",
+            format!("/v1/workspaces/{}/appearance", self.f.workspace.to_storage()),
+            serde_json::json!({ "icon": icon, "color": color, "pinned": pinned, "archived": false }),
+        )
+        .await
+    }
+    /// The appearance governance projects, read back through verification.
+    fn appearance(&self) -> Appearance {
+        self.f
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .read_shared_governance(self.f.workspace, &Replica)
+            .unwrap()
+            .1
+            .appearance
+    }
+    /// The switcher's row: what every list and the window title read.
+    fn row(&self) -> koru_store_core::model::Workspace {
+        self.f
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .workspace(self.f.workspace)
+            .unwrap()
+    }
+}
+
+/// The refusal a client tells apart without reading prose: the shared
+/// workspace's closed feature, by its token.
+fn closed(answer: &(axum::http::StatusCode, serde_json::Value), token: &str) -> bool {
+    answer.1["code"] == Code::SharedWorkspaceUnsupported.as_str() && answer.1["message"] == token
+}
+
+/// The Owner renames a shared workspace and changes its icon and color from
+/// the same routes a private workspace uses. Each is one `SetAppearance`
+/// signed by this device; the switcher row follows governance, keeps the
+/// rest of the appearance as it was, and stays put through the listing's
+/// repair, which reads a manifest whose own name is still the one it was
+/// shared under. Asking again signs nothing; moving a pin through the same
+/// body stays refused as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_renames_and_restyles_a_shared_workspace_as_one_signed_fact_each() {
+    let c = crew(Role::Owner).await;
+    let (facts, signed) = (c.facts(), c.signed_facts());
+    let renamed = c.rename("  Renamed by the Owner  ").await;
+    assert_eq!(renamed.0, axum::http::StatusCode::OK, "{}", renamed.1);
+    assert_eq!(renamed.1["name"], "Renamed by the Owner");
+    assert_eq!((c.facts(), c.signed_facts()), (facts + 1, signed + 1));
+    assert_eq!(
+        c.appearance(),
+        Appearance {
+            name: "Renamed by the Owner".into(),
+            icon: None,
+            color: None,
+        }
+    );
+
+    let restyled = c.restyle(Some("\u{1F334}"), Some("purple"), false).await;
+    assert_eq!(restyled.0, axum::http::StatusCode::OK, "{}", restyled.1);
+    assert_eq!((c.facts(), c.signed_facts()), (facts + 2, signed + 2));
+    let want = Appearance {
+        name: "Renamed by the Owner".into(),
+        icon: Some("\u{1F334}".into()),
+        color: Some("purple".into()),
+    };
+    assert_eq!(c.appearance(), want);
+    let row = c.row();
+    assert_eq!(
+        (row.name.as_str(), row.icon.as_deref(), row.color.as_deref()),
+        ("Renamed by the Owner", Some("\u{1F334}"), Some("purple"))
+    );
+
+    // The listing is not stale for it, and its repair keeps governance's.
+    let authority =
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .workspace_authority(row.owner)
+            .unwrap()
+            .into_iter()
+            .find(|authority| authority.workspace.id == c.f.workspace)
+            .unwrap();
+    assert!(!authority.listing_differs, "the listing reads as stale");
+    let repaired =
+        c.f.state
+            .store
+            .lock()
+            .unwrap()
+            .reconcile_workspace_listing(c.f.workspace, at())
+            .unwrap();
+    assert_eq!(repaired.name, "Renamed by the Owner");
+    assert_eq!(repaired.icon.as_deref(), Some("\u{1F334}"));
+    assert_eq!(c.row().name, "Renamed by the Owner");
+
+    // Again: already in effect, nothing signed or written.
+    assert_eq!(
+        c.rename("Renamed by the Owner").await.0,
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(
+        c.restyle(Some("\u{1F334}"), Some("purple"), false).await.0,
+        axum::http::StatusCode::OK
+    );
+    assert_eq!((c.facts(), c.signed_facts()), (facts + 2, signed + 2));
+
+    // Pinning is not governance's and stays closed, appearance and all.
+    let pinned = c.restyle(Some("\u{2B50}"), Some("purple"), true).await;
+    assert!(closed(&pinned, "appearance"), "{}", pinned.1);
+    assert_eq!((c.facts(), c.signed_facts()), (facts + 2, signed + 2));
+    assert_eq!(c.appearance(), want);
+    c.f.stop().await;
+}
+
+/// An Admin, an Editor and a Viewer are refused the name, the icon and the
+/// color with the shared appearance refusal, whatever the app offered them:
+/// nothing is signed, governance and the switcher row are unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anyone_but_the_owner_is_refused_a_shared_workspaces_name_icon_and_color() {
+    for local in [Role::Admin, Role::Editor, Role::Viewer] {
+        let c = crew(local).await;
+        let (facts, signed) = (c.facts(), c.signed_facts());
+        let (before, row) = (c.appearance(), c.row());
+        let renamed = c.rename("Renamed by someone else").await;
+        assert!(closed(&renamed, "appearance"), "{local:?}: {}", renamed.1);
+        let restyled = c.restyle(Some("\u{1F334}"), Some("red"), row.pinned).await;
+        assert!(closed(&restyled, "appearance"), "{local:?}: {}", restyled.1);
+        // The name it already has: still refused, never "in effect".
+        let same = c.rename(&row.name).await;
+        assert!(closed(&same, "appearance"), "{local:?}: {}", same.1);
+        assert_eq!((c.facts(), c.signed_facts()), (facts, signed), "{local:?}");
+        assert_eq!(c.appearance(), before, "{local:?}");
+        assert_eq!(c.row(), row, "{local:?}");
+        c.f.stop().await;
+    }
+}
+
+/// Q9's bounds hold for the Owner too, before anything is signed: an empty
+/// name and one past 200 characters, an icon or color past 4 KiB. An
+/// uploaded picture is not a shared icon: blobs do not cross yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_appearance_outside_its_bounds_is_refused_and_signs_nothing() {
+    let c = crew(Role::Owner).await;
+    let (facts, signed) = (c.facts(), c.signed_facts());
+    let before = c.appearance();
+    let long = "n".repeat(201);
+    for name in ["", "   ", long.as_str()] {
+        let answer = c.rename(name).await;
+        assert_eq!(
+            answer.1["code"],
+            Code::InvalidRequest.as_str(),
+            "{name:?}: {}",
+            answer.1
+        );
+    }
+    let big = "x".repeat(4097);
+    for (icon, color) in [(Some(big.as_str()), None), (None, Some(big.as_str()))] {
+        let answer = c.restyle(icon, color, false).await;
+        assert_eq!(
+            answer.1["code"],
+            Code::PayloadTooLarge.as_str(),
+            "{}",
+            answer.1
+        );
+    }
+    let picture = c.restyle(Some("blob:abc123"), None, false).await;
+    assert!(closed(&picture, "blobs"), "{}", picture.1);
+    assert_eq!((c.facts(), c.signed_facts()), (facts, signed));
+    assert_eq!(c.appearance(), before);
+    // 200 characters and 4 KiB exactly are within them.
+    let edge = "n".repeat(200);
+    assert_eq!(c.rename(&edge).await.0, axum::http::StatusCode::OK);
+    let token = "x".repeat(4096);
+    assert_eq!(
+        c.restyle(Some(&token), Some(&token), false).await.0,
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(c.facts(), facts + 2);
+    c.f.stop().await;
+}

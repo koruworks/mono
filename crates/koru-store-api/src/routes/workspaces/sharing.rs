@@ -2,6 +2,7 @@
 
 //! First-share orchestration belongs to the host's bounded worker port.
 use super::*;
+use koru_store_core::collaboration::Appearance;
 use koru_store_wire::{ChangeMember, MemberChanged, ShareWorkspace, WorkspaceSharing};
 use std::{future::Future, pin::Pin};
 
@@ -9,6 +10,8 @@ pub type SharingFuture<'a> =
     Pin<Box<dyn Future<Output = koru_store_core::Result<WorkspaceSharing>> + Send + 'a>>;
 pub type MemberFuture<'a> =
     Pin<Box<dyn Future<Output = koru_store_core::Result<MemberChanged>> + Send + 'a>>;
+pub type AppearanceFuture<'a> =
+    Pin<Box<dyn Future<Output = koru_store_core::Result<()>> + Send + 'a>>;
 pub trait SharingService: Send + Sync {
     fn status(&self, workspace: WorkspaceId) -> SharingFuture<'_>;
     fn share(&self, workspace: WorkspaceId, attempt: ShareWorkspace) -> SharingFuture<'_>;
@@ -20,6 +23,61 @@ pub trait SharingService: Send + Sync {
         let _ = (workspace, change);
         Box::pin(async { Err(Error::bare(Code::Forbidden)) })
     }
+    /// The Owner's new name, icon and color for a shared workspace: planned
+    /// against governance as it stands, signed by this device as one
+    /// `SetAppearance` fact and applied, or nothing when it is already in
+    /// effect. Anyone else is refused with the shared appearance refusal,
+    /// and so is everything by a service that cannot sign.
+    fn set_appearance(
+        &self,
+        workspace: WorkspaceId,
+        appearance: Appearance,
+    ) -> AppearanceFuture<'_> {
+        let _ = (workspace, appearance);
+        Box::pin(async { Err(koru_store_core::shared_local::Refused::Appearance.error()) })
+    }
+}
+
+/// A shared workspace's name, icon and color, asked for through the ordinary
+/// rename and appearance routes. They belong to governance once shared, so
+/// the change is the Owner's signed `SetAppearance`, made by the sharing
+/// service, and the catalog row the route answers with is governance's
+/// projection. `None` for a private workspace, which the caller handles as
+/// before.
+///
+/// `change` turns the current row into the appearance asked for, or into
+/// `None` when the body also moves a lifecycle flag (pinned, archived): those
+/// are not governance's, and stay closed exactly as before.
+pub(super) async fn shared_appearance(
+    state: &Arc<AppState>,
+    id: WorkspaceId,
+    change: impl FnOnce(&Workspace) -> koru_store_core::Result<Option<Appearance>>,
+) -> ApiResult<Option<Workspace>> {
+    use koru_store_core::shared_local::Refused;
+    let appearance = {
+        let store = lock(state)?;
+        if !store.has_shared_authority(id)? {
+            return Ok(None);
+        }
+        change(&store.workspace(id)?)?.ok_or_else(|| Refused::Appearance.error())?
+    };
+    // An uploaded picture is a blob, and blobs do not cross to the other
+    // members yet: only an emoji or a color token is a shared icon.
+    if appearance
+        .icon
+        .as_deref()
+        .is_some_and(|icon| icon.starts_with("blob:"))
+    {
+        return Err(Refused::Blobs.error().into());
+    }
+    // Asked even when nothing changes: only the Owner is told it is already
+    // in effect, and anyone else is refused whatever they send.
+    let service = state
+        .sharing_service()
+        .ok_or_else(|| Refused::Appearance.error())?;
+    service.set_appearance(id, appearance).await?;
+    state.notify_catalog_change();
+    Ok(Some(lock(state)?.workspace(id)?))
 }
 
 pub async fn status(

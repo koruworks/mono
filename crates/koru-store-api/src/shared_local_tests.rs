@@ -870,7 +870,11 @@ async fn closed_routes_answer_their_typed_refusal_and_private_ones_work() {
         let shared = workspace == f.workspace;
         let id = workspace.to_storage();
         let doc = document.to_storage();
-        // History, blobs, export, file notes, appearance.
+        // History, blobs, export, file notes, appearance. The appearance is
+        // the Owner's signed governance fact once shared, and this Store has
+        // no sharing service to sign one, so it answers the refusal by name;
+        // the rule itself (the Owner changes it, nobody else) is pinned with
+        // the real signer in koru-store-server's `first_share` member tests.
         for (method, uri, body, refused) in [
             (
                 "GET",

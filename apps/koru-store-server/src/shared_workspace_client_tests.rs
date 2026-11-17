@@ -1647,6 +1647,11 @@ fn closed_features_answer_the_typed_client_error_and_private_ones_work() {
             .map(drop),
         Refused::Transfer,
     );
+    // A shared workspace's name, icon and color are its Owner's signed
+    // governance fact. This Store has no sharing service to sign one, so the
+    // client still reads the refusal by name; the rule (the Owner changes
+    // them, nobody else) is pinned with the real signer in
+    // `daemon::first_share::tests::members`.
     expect_closed("appearance", appearance(f.shared), Refused::Appearance);
     expect_closed("rename", rename(f.shared), Refused::Appearance);
 

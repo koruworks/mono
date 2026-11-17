@@ -7,7 +7,7 @@ use super::{StoreWorkerClient, WorkerCommand, WorkerError, map_admission_error};
 use koru_device::collaboration::TrustedBindings;
 use koru_store_api::{
     AppState,
-    routes::workspaces::sharing::{MemberFuture, SharingFuture, SharingService},
+    routes::workspaces::sharing::{AppearanceFuture, MemberFuture, SharingFuture, SharingService},
 };
 use koru_store_core::admission::{self, Change, Coordinator, Outcome, Request, Status, Target};
 use koru_store_core::collaboration::*;
@@ -914,9 +914,58 @@ impl Host {
             sharing: self.inspect(workspace).await?.status,
         })
     }
+
+    /// The Owner's new name, icon and color, as [`Self::change`] makes a
+    /// member change: planned against governance as it stands, signed
+    /// through the Agent with no Store lock held, and applied through the
+    /// governance path, whose catalog repair every list then shows. A
+    /// non-Owner, a former member and a device whose membership is pinned
+    /// elsewhere are refused with the shared appearance refusal before
+    /// anything is signed; a change already in effect signs nothing.
+    async fn appearance(&self, workspace: WorkspaceId, appearance: Appearance) -> Result<()> {
+        use koru_store_core::shared_local::Refused;
+        let context = self.inspect(workspace).await?;
+        let Some(actor) = context.actor else {
+            return Err(Refused::Appearance.error());
+        };
+        if !context.status.shared || context.status.eligibility == Eligibility::NotMember {
+            return Err(Refused::Appearance.error());
+        }
+        let state = self.state.upgrade().ok_or_else(forbidden)?;
+        let authority = state.collaboration_authority().ok_or_else(forbidden)?;
+        let plan = state
+            .store
+            .lock()
+            .map_err(|_| Error::bare(Code::Internal))?
+            .plan_appearance_change(workspace, &actor, appearance, authority.as_ref())?;
+        match plan {
+            Ok(MemberPlan::AlreadyInEffect) => Ok(()),
+            Ok(MemberPlan::Sign(body)) => {
+                state.sign_and_commit_fact(body).await.map_err(signing)?;
+                tracing::info!(
+                    target: "koru::collaboration",
+                    %workspace,
+                    "workspace_change direction=local action=appearance"
+                );
+                Ok(())
+            }
+            Err(MemberRefusal::MembershipFull) => Err(Error::new(
+                Code::PayloadTooLarge,
+                "the membership record is full",
+            )),
+            Err(_) => Err(Refused::Appearance.error()),
+        }
+    }
 }
 
 impl SharingService for Host {
+    fn set_appearance(
+        &self,
+        workspace: WorkspaceId,
+        appearance: Appearance,
+    ) -> AppearanceFuture<'_> {
+        Box::pin(self.appearance(workspace, appearance))
+    }
     fn change_member(
         &self,
         workspace: WorkspaceId,
