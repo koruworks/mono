@@ -47,6 +47,31 @@ fn a_root_that_cannot_be_created_is_not_fatal() {
 /// is `koru_readings`, which no `koru_store` directive covers: before it was
 /// named, "the reader was installed" and every `KORU_READ_DEBUG` job line were
 /// filtered out of every log (OCR TECHNICAL §14 says they are unconditional).
+/// **The collaboration lines reach the file, in every launch mode.** Their
+/// target is `koru::collaboration`, which no `koru_*` directive covers: the
+/// live-session, failed-dial and refused-presence lines a real run is read
+/// from were filtered out of the gateway's log until it was named.
+#[test]
+fn the_collaboration_lines_reach_every_filter() {
+    for filter in [
+        DEFAULT_FILTER,
+        DEFAULT_FILTER_SYNC_DEBUG,
+        CONSOLE_FILTER,
+        CONSOLE_FILTER_SYNC_DEBUG,
+        GATEWAY_FILTER,
+        GATEWAY_CONSOLE_FILTER,
+        GATEWAY_FILTER_SYNC_DEBUG,
+        GATEWAY_CONSOLE_FILTER_SYNC_DEBUG,
+    ] {
+        assert!(
+            filter
+                .split(',')
+                .any(|directive| directive == "koru::collaboration=info"),
+            "{filter}"
+        );
+    }
+}
+
 #[test]
 fn the_reading_lines_reach_every_filter() {
     for filter in [
