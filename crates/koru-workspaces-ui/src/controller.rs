@@ -870,7 +870,15 @@ impl WorkspacesController {
             Answer::Join(reply) => self.joins.receive(reply),
             Answer::Invitation(reply) => self.invitations.receive(reply),
             Answer::Sharing(reply) => self.sharing.receive(reply),
-            Answer::SharingDelivery(reply) => self.sharing.receive_delivery(reply),
+            Answer::SharingDelivery(reply) => {
+                let moved = self.sharing.receive_delivery(reply);
+                // A removal the status has not seen: read it again,
+                // reusing the delivery poll's news.
+                if self.sharing.needs_reread() {
+                    self.refresh_sharing();
+                }
+                moved
+            }
             Answer::Settled(id, answer) => {
                 let Some(pending) = self.pending.remove(&id) else {
                     return false;

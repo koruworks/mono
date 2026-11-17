@@ -348,3 +348,122 @@ fn a_role_changed_with_the_panel_open_is_judged_by_the_stores_answer() {
     ));
     assert_eq!(state(&promoted), Some(DeliveryState::Connected));
 }
+
+fn refused(standing: &str) -> koru_store_core::Error {
+    koru_store_core::Error::new(Code::Forbidden, "refused").with_standing(Some(standing.to_owned()))
+}
+
+/// Smoke run 2, defect 3: a member removed with the Share panel open was
+/// asked about delivery every two seconds for ever, each answer a 403 "no
+/// longer a member", and the panel kept its member view. The typed refusal
+/// stops the asking, has the status read again, and says the membership
+/// ended; the read that follows asks nothing more.
+#[test]
+fn a_member_removed_with_the_panel_open_stops_asking_and_reads_the_status_again() {
+    use koru_store_core::shared_local::Standing;
+    let (me, owner) = (ProfileId::new(), ProfileId::new());
+    let (mut model, workspace) =
+        shared_model(me, MemberRole::Editor, &[(owner, MemberRole::Owner)]);
+    let asked = model.ask_delivery().expect("a member's panel asks");
+    assert!(model.receive_delivery(DeliveryReply {
+        ticket: asked.ticket,
+        workspace,
+        result: Err(refused(Standing::NO_LONGER_A_MEMBER)),
+    }));
+    let draft = model.active().unwrap();
+    assert!(draft.membership_ended());
+    assert!(!draft.wants_delivery());
+    assert!(model.needs_reread());
+    assert!(model.ask_delivery().is_none(), "no second question");
+    // The read the controller asks for now says they are no member.
+    let Some(Command::Read { ticket, .. }) = model.open(workspace, me) else {
+        panic!("the status is read again")
+    };
+    assert!(!model.needs_reread());
+    let mut former = observation(me);
+    former.status.shared = true;
+    former.status.eligibility = SharingEligibility::NotMember;
+    model.receive(Reply {
+        ticket,
+        workspace,
+        result: Ok(former),
+    });
+    let draft = model.active().unwrap();
+    assert!(
+        draft.membership_ended(),
+        "the Store said so; the read does not undo it"
+    );
+    assert!(!draft.wants_delivery());
+    assert!(model.ask_delivery().is_none());
+}
+
+/// A panel opened after the removal reads only "not a member", which does
+/// not say whether a membership ended. It asks the delivery question once,
+/// and the typed refusal answers it; then nothing more is asked.
+#[test]
+fn a_former_member_asks_the_standing_question_once() {
+    use koru_store_core::shared_local::Standing;
+    for (standing, ended) in [
+        (Standing::NO_LONGER_A_MEMBER, true),
+        (Standing::NOT_A_MEMBER, false),
+    ] {
+        let mut model = Sharing::default();
+        let (workspace, me) = (WorkspaceId::new(), ProfileId::new());
+        let Some(Command::Read { ticket, .. }) = model.open(workspace, me) else {
+            panic!()
+        };
+        let mut former = observation(me);
+        former.status.shared = true;
+        former.status.eligibility = SharingEligibility::NotMember;
+        model.receive(Reply {
+            ticket,
+            workspace,
+            result: Ok(former),
+        });
+        assert!(model.active().unwrap().wants_delivery());
+        let asked = model.ask_delivery().expect("the standing question");
+        assert!(!model.active().unwrap().wants_delivery());
+        model.receive_delivery(DeliveryReply {
+            ticket: asked.ticket,
+            workspace,
+            result: Err(refused(standing)),
+        });
+        assert_eq!(model.active().unwrap().membership_ended(), ended);
+        assert!(!model.needs_reread(), "the status already says no member");
+        assert!(model.ask_delivery().is_none());
+    }
+}
+
+/// The always-visible mark's question stops too once the Store refuses this
+/// person standing, until a read says they are a member again.
+#[test]
+fn the_mark_stops_asking_a_workspace_that_refused_standing() {
+    use koru_store_core::shared_local::Standing;
+    let (me, owner) = (ProfileId::new(), ProfileId::new());
+    let (mut model, workspace) =
+        shared_model(me, MemberRole::Editor, &[(owner, MemberRole::Owner)]);
+    model.close();
+    model.watch(&[workspace]);
+    let asked = model.ask_watched(workspace).expect("the mark asks");
+    model.receive_delivery(DeliveryReply {
+        ticket: asked.ticket,
+        workspace,
+        result: Err(refused(Standing::NO_LONGER_A_MEMBER)),
+    });
+    assert!(model.ask_watched(workspace).is_none());
+    // A rejoin: the panel's read says they are a member again.
+    let Some(Command::Read { ticket, .. }) = model.open(workspace, me) else {
+        panic!()
+    };
+    let mut member = observation(me);
+    member.status.shared = true;
+    member.status.eligibility = SharingEligibility::Shared;
+    member.status.local_role = Some(MemberRole::Editor);
+    model.receive(Reply {
+        ticket,
+        workspace,
+        result: Ok(member),
+    });
+    model.close();
+    assert!(model.ask_watched(workspace).is_some());
+}

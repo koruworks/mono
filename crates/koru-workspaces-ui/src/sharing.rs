@@ -31,6 +31,17 @@ pub struct ShareDraft {
     pub delivery: Option<WorkspaceDelivery>,
     ticket: u64,
     delivery_ticket: Option<u64>,
+    /// A delivery answer showed the status read is out of date: the Store
+    /// says this person is no member now. The panel reads the status again
+    /// and asks nothing more about delivery until it has.
+    reread: bool,
+    /// The Store stated, in a refusal carrying the typed standing, that this
+    /// person's membership ended. Held until a read says they are a member.
+    membership_ended: bool,
+    /// A shared workspace whose status says "not a member" is asked about
+    /// delivery once: the refusal is what states whether the membership
+    /// ended, which the status itself does not say.
+    standing_probe: bool,
 }
 
 /// What the Share panel says about how this person's work is reaching the
@@ -166,6 +177,22 @@ impl ShareDraft {
         self.status.as_ref().filter(|status| status.shared)?;
         Some(judge(self.delivery.as_ref()?))
     }
+
+    /// The Store stated that this person's membership of the workspace
+    /// ended (removed, or left): the panel says "no longer shared with you".
+    pub fn membership_ended(&self) -> bool {
+        self.membership_ended
+    }
+
+    /// Whether the panel should ask the Store about delivery now: a current
+    /// member, or the one standing question for a member no longer. Never
+    /// while the status is being read again.
+    pub fn wants_delivery(&self) -> bool {
+        !self.reread
+            && self.status.as_ref().is_some_and(|status| {
+                status.shared && (status.local_role.is_some() || self.standing_probe)
+            })
+    }
 }
 
 fn eligible_private(status: &WorkspaceSharing) -> bool {
@@ -276,6 +303,10 @@ pub struct Sharing {
 /// asked for it, and the question in flight.
 #[derive(Default)]
 struct Watched {
+    /// The Store refused this person standing in the workspace (never a
+    /// member, or removed): nothing more is asked until a read says they
+    /// are a member, or the workspace is watched afresh.
+    refused: bool,
     delivery: Option<WorkspaceDelivery>,
     /// The ticket of the answer held: an answer to an older question is
     /// dropped, so a slow poll never undoes what the panel's switch said.
@@ -298,6 +329,13 @@ impl Sharing {
     }
     pub fn busy(&self) -> bool {
         self.drafts.values().any(|draft| draft.busy)
+    }
+
+    /// Whether the open panel's status is to be read again, because a
+    /// delivery answer showed it out of date. The read clears it.
+    pub(crate) fn needs_reread(&self) -> bool {
+        self.active()
+            .is_some_and(|draft| draft.reread && !draft.busy)
     }
 
     pub(crate) fn open(&mut self, workspace: WorkspaceId, profile: ProfileId) -> Option<Command> {
@@ -326,9 +364,13 @@ impl Sharing {
             delivery: None,
             ticket: 0,
             delivery_ticket: None,
+            reread: false,
+            membership_ended: false,
+            standing_probe: false,
         });
         draft.busy = true;
         draft.error = None;
+        draft.reread = false;
         draft.ticket = self.next_ticket;
         Some(Command::Read {
             ticket: draft.ticket,
@@ -447,6 +489,19 @@ impl Sharing {
                 draft.display_name = observation.name;
                 draft.color = observation.color;
                 draft.capable = observation.capable;
+                let member = observation.status.local_role.is_some();
+                if member {
+                    // A member now (again): what a refusal said no longer
+                    // holds, and the mark may ask again.
+                    draft.membership_ended = false;
+                    if let Some(watched) = self.watched.get_mut(&reply.workspace) {
+                        watched.refused = false;
+                    }
+                }
+                draft.standing_probe = observation.status.shared
+                    && observation.status.eligibility
+                        == koru_api_client::SharingEligibility::NotMember
+                    && !draft.membership_ended;
                 draft.status = Some(observation.status);
                 draft.error = None;
                 draft.change = observation.change;
@@ -513,7 +568,7 @@ impl Sharing {
             .get(&workspace)
             .is_some_and(|draft| draft.delivery_ticket.is_some());
         let watched = self.watched.get_mut(&workspace)?;
-        if watched.ticket.is_some() || panel_asking {
+        if watched.ticket.is_some() || panel_asking || watched.refused {
             return None;
         }
         self.next_ticket += 1;
@@ -548,13 +603,11 @@ impl Sharing {
     /// or a question is already in flight. Never makes the panel busy.
     pub(crate) fn ask_delivery(&mut self) -> Option<DeliveryCommand> {
         let draft = self.drafts.get_mut(&self.active?)?;
-        let member = draft
-            .status
-            .as_ref()
-            .is_some_and(|status| status.shared && status.local_role.is_some());
-        if !member || draft.delivery_ticket.is_some() {
+        if !draft.wants_delivery() || draft.delivery_ticket.is_some() {
             return None;
         }
+        // The standing question is asked once.
+        draft.standing_probe = false;
         self.next_ticket += 1;
         draft.delivery_ticket = Some(self.next_ticket);
         Some(DeliveryCommand {
@@ -593,7 +646,21 @@ impl Sharing {
     /// An answer to either the panel's question or the mark's is kept for
     /// both, when it is the newest each has seen: the mark shows what the
     /// panel's switch just did, and the panel never asks what the mark knows.
+    ///
+    /// **A refusal that states this person has no standing stops the
+    /// asking**: the mark asks nothing more, and the panel reads its status
+    /// again (which then says they are no member) instead of asking every
+    /// two seconds for ever.
     pub(crate) fn receive_delivery(&mut self, reply: DeliveryReply) -> bool {
+        let no_standing = reply
+            .result
+            .as_ref()
+            .err()
+            .filter(|error| koru_store_core::shared_local::states_no_standing(error))
+            .map(|error| {
+                error.standing()
+                    == Some(koru_store_core::shared_local::Standing::NO_LONGER_A_MEMBER)
+            });
         let delivery = reply.result.ok();
         let mut moved = false;
         let mut taken = false;
@@ -604,11 +671,23 @@ impl Sharing {
             moved |= draft.delivery != delivery;
             draft.delivery = delivery.clone();
             taken = true;
+            let member = draft
+                .status
+                .as_ref()
+                .is_some_and(|status| status.local_role.is_some());
+            if let Some(ended) = no_standing {
+                moved |= draft.membership_ended != ended;
+                draft.membership_ended = ended;
+                draft.reread |= member;
+            }
         }
         if let Some(watched) = self.watched.get_mut(&reply.workspace) {
             let asked_here = watched.ticket == Some(reply.ticket);
             if asked_here {
                 watched.ticket = None;
+            }
+            if no_standing.is_some() {
+                watched.refused = true;
             }
             if (asked_here || taken) && reply.ticket > watched.answered {
                 watched.answered = reply.ticket;

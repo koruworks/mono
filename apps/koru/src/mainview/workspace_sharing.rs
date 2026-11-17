@@ -249,7 +249,11 @@ fn status_key(draft: &ShareDraft, scope_refused: bool, membership_ended: bool) -
         Some(E::PendingAuthority) => Words::SharingAuthorityPending,
         Some(E::CreationSealMissing | E::NotLocalOrigin) => Words::SharingSealMissing,
         Some(E::UnsupportedContent) => Words::SharingUnsupported,
-        Some(E::NotMember) if membership_ended => Words::SharingNoLongerShared,
+        // The window's standing for an open copy, or the Store's own typed
+        // refusal to this panel: either states the membership ended.
+        Some(E::NotMember) if membership_ended || draft.membership_ended() => {
+            Words::SharingNoLongerShared
+        }
         Some(E::NotMember) => Words::SharingNotMember,
         Some(E::AdmissionRecoveryRequired) => Words::SharingRecovery,
         None => Words::SharingChecking,
@@ -569,11 +573,19 @@ impl SharePanel {
                     .scrollbar()
                     .child(tree),
             )
-            .child(
-                row("Sharing actions")
-                    .gap(Space::S2)
-                    .child(action(CLOSE, "close", Words::WorkspacesCancel, false))
-                    .child(action(
+            .child({
+                let actions = row("Sharing actions").gap(Space::S2).child(action(
+                    CLOSE,
+                    "close",
+                    Words::WorkspacesCancel,
+                    false,
+                ));
+                // A former member is offered Export copy and Remove copy
+                // above, and nothing to retry or share here.
+                if offers_former_copy(draft, self.membership_ended) {
+                    actions
+                } else {
+                    actions.child(action(
                         ACCEPT,
                         "accept",
                         Self::primary(draft),
@@ -583,8 +595,9 @@ impl SharePanel {
                                 .as_ref()
                                 .is_some_and(|status| status.shared && status.complete)
                                 && !invitations::may_invite(draft),
-                    )),
-            )
+                    ))
+                }
+            })
     }
 
     fn draw(
@@ -1524,13 +1537,14 @@ impl MainView {
     /// is collected with the others; the panel is never made busy for it.
     /// Answers whether a question was asked.
     pub(super) fn maintain_delivery(&mut self, now: Instant) -> bool {
+        // A member's delivery, or the one standing question for a member no
+        // longer; never again once the Store said they have no standing.
         let wanted = self
             .workspace_controller
             .borrow()
             .sharing
             .active()
-            .and_then(|draft| draft.status.as_ref())
-            .is_some_and(|status| status.shared && status.local_role.is_some());
+            .is_some_and(|draft| draft.wants_delivery());
         let Some(panel) = self.workspace_share.as_mut() else {
             return false;
         };
