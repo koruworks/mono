@@ -39,6 +39,39 @@ fn the_slot_is_bounded_and_sits_at_the_end_of_its_band() {
     assert_eq!(header_slot(short, true, 100.0), None);
 }
 
+/// The third smoke run's window: half a 1536-pixel screen, one tab, the
+/// caption lane between the sidebar toggle and the window's own buttons
+/// (about 256 pixels). The avatar strip used to take all but one tab and the
+/// new-tab button, and the mark, which needs that much beside it too, was
+/// never drawn on either copy.
+#[test]
+fn a_half_width_header_keeps_room_for_the_mark_beside_the_avatars() {
+    let tabs = 96.0 + 28.0;
+    let mark = 28.0;
+    let band = Rect::new(304.0, 0.0, 256.0, 40.0);
+    // What the strip alone takes leaves the mark no room: the run's fault.
+    let alone = header_slot(band, true, tabs).expect("the strip fits alone");
+    assert!(alone.x - mark - band.x < tabs, "the old order left no mark");
+
+    let (strip, slot) = header_slots(band, true, Some(mark), tabs);
+    let slot = slot.expect("the mark is shown in a half-width window");
+    let strip = strip.expect("and the avatars beside it");
+    assert_eq!(slot.x + slot.w, strip.x, "the mark sits left of the avatars");
+    assert!(slot.x - band.x >= tabs, "the tabs keep their minimum");
+    assert_eq!(strip.x + strip.w, band.x + band.w);
+    assert_eq!((slot.y, slot.h), (band.y, band.h));
+
+    // No mark: the strip is exactly what it always was.
+    assert_eq!(header_slots(band, true, None, tabs), (Some(alone), None));
+    // No strip (a Store without presence): the mark at the band's end.
+    let (none, slot) = header_slots(band, false, Some(mark), tabs);
+    assert_eq!(none, None);
+    assert_eq!(slot.map(|s| s.x + s.w), Some(band.x + band.w));
+    // A band too narrow for a tab and the mark shows neither.
+    let tight = Rect::new(0.0, 0.0, tabs + mark - 1.0, 40.0);
+    assert_eq!(header_slots(tight, true, Some(mark), tabs), (None, None));
+}
+
 #[test]
 fn one_profile_is_one_avatar_and_this_window_comes_first() {
     let scope = scope();

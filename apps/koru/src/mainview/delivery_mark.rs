@@ -41,6 +41,8 @@ use vello::{Scene, kurbo::Affine};
 pub(super) const QUICK: Duration = Duration::from_secs(2);
 /// …and while the window is in the background with nothing to attend to.
 pub(super) const SLOW: Duration = Duration::from_secs(10);
+/// The mark's width in its header: a tab strip button's.
+pub(super) const MARK_W: f32 = theme::TAB_NEW_W;
 /// The mark's tooltip, among the window's tooltip keys.
 const TIP: u64 = 11;
 
@@ -248,18 +250,17 @@ impl MainView {
         Some((*workspace, mark))
     }
 
+    /// Whether the pane at `path` shows a mark now, wherever it fits.
+    pub(super) fn delivery_mark_shown(&self, path: &PanePath) -> bool {
+        self.delivery_mark_of(path).is_some()
+    }
+
     /// Where the pane at `path` draws its mark, window space: the right end
-    /// of its header, left of the avatars. `None` when it shows none, or
-    /// when the header cannot spare the room beside its tabs.
+    /// of its header, left of the avatars, its room taken before theirs
+    /// (`MainView::header_slots`). `None` when it shows none, or when the
+    /// header cannot spare the room beside its tabs.
     pub(super) fn delivery_mark_slot(&self, path: &PanePath) -> Option<Rect> {
-        self.delivery_mark_of(path)?;
-        let lane = self.full_lane_rect_for(path)?;
-        let right = self
-            .presence_header_rect(path)
-            .map_or(lane.x + lane.w, |slot| slot.x);
-        let w = theme::TAB_NEW_W;
-        let x = right - w;
-        (x - lane.x >= theme::TAB_MIN_W + theme::TAB_NEW_W).then(|| Rect::new(x, lane.y, w, lane.h))
+        self.header_slots(path)?.1
     }
 
     fn delivery_mark_button(&self, path: &PanePath) -> Option<IconButton> {

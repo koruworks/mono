@@ -184,11 +184,30 @@ impl MainView {
         if !self.presence_headers.contains(path) {
             return None;
         }
-        Self::presence_slot_in(self.full_lane_rect_for(path)?)
+        self.header_slots(path)?.0
     }
 
     fn presence_slot_in(lane: Rect) -> Option<Rect> {
         koru_document::presence::header_slot(lane, true, theme::TAB_MIN_W + theme::TAB_NEW_W)
+    }
+
+    /// The pane's avatar strip and delivery mark slots, window space: the
+    /// mark's room is reserved first (`koru_document::presence::header_slots`),
+    /// so a half-width window still shows it beside fewer avatars.
+    pub(super) fn header_slots(
+        &self,
+        path: &panes::PanePath,
+    ) -> Option<(Option<Rect>, Option<Rect>)> {
+        let lane = self.full_lane_rect_for(path)?;
+        let mark = self
+            .delivery_mark_shown(path)
+            .then_some(super::delivery_mark::MARK_W);
+        Some(koru_document::presence::header_slots(
+            lane,
+            self.presence_headers.contains(path),
+            mark,
+            theme::TAB_MIN_W + theme::TAB_NEW_W,
+        ))
     }
 
     pub(super) fn full_lane_rect_for(&self, path: &panes::PanePath) -> Option<Rect> {
