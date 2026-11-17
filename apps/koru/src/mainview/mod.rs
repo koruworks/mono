@@ -1006,6 +1006,15 @@ pub struct MainView {
     shared_workspace_current: bool,
     shared_document_current: bool,
     shared_read_only_current: bool,
+    /// Why the shared document in front is read-only, when its sharing is
+    /// why: what its accessible save status says instead of the newer-build
+    /// sentence. Set with `shared_read_only_current`.
+    shared_read_only_kind: Option<accessibility::persistence::SharedReadOnly>,
+    /// The focused pane's tab lane width as of the last frame. The avatar
+    /// strip and the delivery mark arrive after a tab was scrolled into view
+    /// and take part of the lane; when its width moves, the active tab is
+    /// scrolled into view again (`keep_active_tab_in_view`).
+    strip_seen: Option<(panes::PanePath, f32)>,
     shared_workspaces: std::collections::BTreeSet<WorkspaceId>,
     shared_documents: std::collections::BTreeSet<koru_core::DocumentId>,
     known_documents: std::collections::BTreeSet<koru_core::DocumentId>,
@@ -2030,6 +2039,8 @@ impl MainView {
             shared_workspace_current: false,
             shared_document_current: false,
             shared_read_only_current: false,
+            shared_read_only_kind: None,
+            strip_seen: None,
             shared_workspaces: std::collections::BTreeSet::new(),
             shared_documents: std::collections::BTreeSet::new(),
             known_documents: std::collections::BTreeSet::new(),

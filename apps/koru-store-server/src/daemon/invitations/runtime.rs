@@ -403,6 +403,18 @@ pub(super) async fn serve(
                     Some(Ok((id, (work, attempt, result)))) => {
                         let key = live::session::key_of(&work);
                         let dial = dial_live.remove(&id);
+                        if let Err(failure) = &result {
+                            // Why a member could not be reached, once a
+                            // minute per reason: the next failure to
+                            // reconnect is read from the log (no names).
+                            let why = match failure {
+                                live::session::Failure::Unreachable => "unreachable",
+                                live::session::Failure::Refused => "refused",
+                            };
+                            if live::session::once_a_minute(why) {
+                                tracing::info!(target: "koru::collaboration", workspace = %key.0, why, attempt, "dialing a member did not open a live session");
+                            }
+                        }
                         match result {
                             Ok(session) => {
                                 dialing.remove(&key); backoff.remove(&key); live.dialed(true);

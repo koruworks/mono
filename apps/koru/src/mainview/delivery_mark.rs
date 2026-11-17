@@ -41,6 +41,8 @@ use vello::{Scene, kurbo::Affine};
 pub(super) const QUICK: Duration = Duration::from_secs(2);
 /// …and while the window is in the background with nothing to attend to.
 pub(super) const SLOW: Duration = Duration::from_secs(10);
+/// The mark's width in its header: a tab strip button's.
+pub(super) const MARK_W: f32 = theme::TAB_NEW_W;
 /// The mark's tooltip, among the window's tooltip keys.
 const TIP: u64 = 11;
 
@@ -55,6 +57,11 @@ pub(super) struct DeliveryMarks {
     due: BTreeMap<StoreWorkspaceId, Instant>,
     /// The window is in the background.
     unfocused: bool,
+    /// What the log was last told about each shown workspace's delivery:
+    /// `None` once asked and not yet answered. A line is written when the
+    /// mark starts asking and whenever the answer's state moves, never per
+    /// question.
+    said: BTreeMap<StoreWorkspaceId, Option<DeliveryState>>,
 }
 
 impl DeliveryMarks {
@@ -156,6 +163,9 @@ impl MainView {
             self.delivery_marks
                 .due
                 .retain(|workspace, _| now.contains(workspace));
+            self.delivery_marks
+                .said
+                .retain(|workspace, _| now.contains(workspace));
             // A workspace newly shown is asked at the next tick.
             let at = Instant::now();
             for workspace in &now {
@@ -199,12 +209,26 @@ impl MainView {
                     .borrow_mut()
                     .ask_watched_delivery(workspace);
                 asked = true;
-                let attention = self
+                let view = self
                     .workspace_controller
                     .borrow()
                     .sharing
-                    .watched_delivery(workspace)
-                    .is_some_and(|view| view.needs_attention());
+                    .watched_delivery(workspace);
+                let attention = view.as_ref().is_some_and(|view| view.needs_attention());
+                // The next failure of the mark is read from the log: that it
+                // asks at all, and each state it was answered (ids only).
+                let state = view.map(|view| view.state);
+                match self.delivery_marks.said.get(&workspace) {
+                    None => {
+                        tracing::info!(target: "koru::workspaces", %workspace, "the delivery mark asks about a shown shared workspace");
+                        self.delivery_marks.said.insert(workspace, state);
+                    }
+                    Some(said) if *said != state => {
+                        tracing::info!(target: "koru::workspaces", %workspace, state = ?state, "the delivery mark's answer moved");
+                        self.delivery_marks.said.insert(workspace, state);
+                    }
+                    Some(_) => {}
+                }
                 self.delivery_marks
                     .due
                     .insert(workspace, next_ask(now, focused, attention));
@@ -248,18 +272,17 @@ impl MainView {
         Some((*workspace, mark))
     }
 
+    /// Whether the pane at `path` shows a mark now, wherever it fits.
+    pub(super) fn delivery_mark_shown(&self, path: &PanePath) -> bool {
+        self.delivery_mark_of(path).is_some()
+    }
+
     /// Where the pane at `path` draws its mark, window space: the right end
-    /// of its header, left of the avatars. `None` when it shows none, or
-    /// when the header cannot spare the room beside its tabs.
+    /// of its header, left of the avatars, its room taken before theirs
+    /// (`MainView::header_slots`). `None` when it shows none, or when the
+    /// header cannot spare the room beside its tabs.
     pub(super) fn delivery_mark_slot(&self, path: &PanePath) -> Option<Rect> {
-        self.delivery_mark_of(path)?;
-        let lane = self.full_lane_rect_for(path)?;
-        let right = self
-            .presence_header_rect(path)
-            .map_or(lane.x + lane.w, |slot| slot.x);
-        let w = theme::TAB_NEW_W;
-        let x = right - w;
-        (x - lane.x >= theme::TAB_MIN_W + theme::TAB_NEW_W).then(|| Rect::new(x, lane.y, w, lane.h))
+        self.header_slots(path)?.1
     }
 
     fn delivery_mark_button(&self, path: &PanePath) -> Option<IconButton> {

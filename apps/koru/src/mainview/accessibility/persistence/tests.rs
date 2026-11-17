@@ -190,6 +190,51 @@ fn read_only_is_not_reported_as_a_failed_save() {
     assert_eq!(status_label(&view), Some(says(Key::A11ySaveReadOnly)));
 }
 
+/// Smoke run 3: a demoted Viewer and a removed member were both told
+/// "written by a newer version of Koru". A read-only shared document says
+/// why in its own words, a Viewer's and a former member's apart; the
+/// newer-build sentence stays for everything else, and the other states
+/// are untouched by a shared reason.
+#[test]
+fn a_read_only_shared_document_says_why_in_its_own_words() {
+    use koru_workspace::shared::SharedState;
+    let ended = SharedState::Refused {
+        reason: String::new(),
+        ended: true,
+    };
+    let never = SharedState::Refused {
+        reason: String::new(),
+        ended: false,
+    };
+    assert_eq!(
+        SharedReadOnly::of(&SharedState::ReadOnly),
+        Some(SharedReadOnly::ViewOnly)
+    );
+    assert_eq!(
+        SharedReadOnly::of(&ended),
+        Some(SharedReadOnly::NoLongerShared)
+    );
+    assert_eq!(SharedReadOnly::of(&never), None);
+    assert_eq!(SharedReadOnly::of(&SharedState::Writable), None);
+    for (shared, expected) in [
+        (Some(SharedReadOnly::ViewOnly), Key::A11ySaveViewOnly),
+        (
+            Some(SharedReadOnly::NoLongerShared),
+            Key::A11ySaveNoLongerShared,
+        ),
+        (None, Key::A11ySaveReadOnly),
+    ] {
+        let (mut view, id) = seated();
+        view.shared_read_only_kind = shared;
+        view.set_durability(&one(id, read_only()));
+        assert_eq!(status_label(&view), Some(says(expected)), "{shared:?}");
+    }
+    let (mut view, id) = seated();
+    view.shared_read_only_kind = Some(SharedReadOnly::ViewOnly);
+    view.set_durability(&one(id, saved()));
+    assert_eq!(status_label(&view), Some(says(Key::A11ySaveSaved)));
+}
+
 // ------------------------------------- another document's acknowledgement
 
 /// **The sharpest test in this plan's list.** Two documents open, one of them

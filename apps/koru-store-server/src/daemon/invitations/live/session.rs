@@ -2572,6 +2572,44 @@ enum End {
     Leaving(Arc<Leaving>),
 }
 
+impl End {
+    /// The code's own word for why, for the log line a session's end writes.
+    fn keyword(&self) -> &'static str {
+        match self {
+            Self::Stopped => "stopped",
+            Self::Gone => "peer_ended",
+            Self::Silent => "silent",
+            Self::Refused => "refused",
+            Self::Fenced => "fenced",
+            Self::Removed(_) => "peer_removed",
+            Self::Final => "told_over",
+            Self::Terminal => "terminal",
+            Self::Leaving(_) => "leaving",
+        }
+    }
+}
+
+/// Whether a log line of `kind` may be written now: once a minute per kind,
+/// so a dial that fails every few seconds for an hour says so sixty times,
+/// not a thousand.
+pub(in crate::daemon) fn once_a_minute(kind: &'static str) -> bool {
+    static LAST: std::sync::Mutex<Option<std::collections::HashMap<&'static str, Instant>>> =
+        std::sync::Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else {
+        return false;
+    };
+    let last = last.get_or_insert_with(Default::default);
+    let now = Instant::now();
+    if last
+        .get(kind)
+        .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(60))
+    {
+        return false;
+    }
+    last.insert(kind, now);
+    true
+}
+
 /// What a recheck at a new cut found.
 enum Recheck {
     /// The same member, at the same generation and pin; its read at the new
@@ -3427,6 +3465,11 @@ async fn hold(
         ..
     } = ready;
     let original = (own.identity.actor.clone(), own.identity.generation);
+    // One line per session, and one when it ends (below): with no Internet
+    // a live session is the only way two copies reach each other, and its
+    // start and end were read from nothing at all. Ids only, no names.
+    let began = Instant::now();
+    tracing::info!(target: "koru::collaboration", %workspace, serial, "live session with a member began");
     let sender = transport.frame_sender();
     let control = transport.control();
     let (idle, silence) = shared.liveness();
@@ -4871,6 +4914,14 @@ async fn hold(
         }
     }
     let _ = content_peer.fence.invalidate();
+    tracing::info!(
+        target: "koru::collaboration",
+        %workspace,
+        serial,
+        why = end.keyword(),
+        lived_ms = began.elapsed().as_millis() as u64,
+        "live session with a member ended"
+    );
     // The peer said the membership is over, or misbehaved: the runtime waits
     // the longest back-off before dialing it again; a misbehaving one is
     // also refused a Begin that long.

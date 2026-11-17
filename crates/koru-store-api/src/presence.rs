@@ -961,7 +961,14 @@ pub fn handle(
                     .presence
                     .change_local(who, document, request, Instant::now())
             {
-                tracing::debug!(connection = who.0, ?refused, "presence change refused");
+                // A window's caret the Store would not take is a caret the
+                // others never see; said once a minute, so a run where carets
+                // stay missing shows why (no content, no names).
+                if refusal_worth_saying() {
+                    tracing::info!(connection = who.0, ?refused, "a window's presence change was refused");
+                } else {
+                    tracing::debug!(connection = who.0, ?refused, "presence change refused");
+                }
             }
             Ok(())
         }
@@ -973,6 +980,21 @@ pub fn handle(
         }
         _ => Err(()),
     }
+}
+
+/// Whether a refused presence change may be logged at INFO now: once a
+/// minute for the whole Store.
+fn refusal_worth_saying() -> bool {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    if last.is_some_and(|at| now.duration_since(at) < Duration::from_secs(60)) {
+        return false;
+    }
+    *last = Some(now);
+    true
 }
 
 type JoinRefusal = (JoinErrorCode, Option<koru_store_core::Code>);

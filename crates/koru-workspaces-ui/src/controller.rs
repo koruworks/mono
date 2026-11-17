@@ -254,6 +254,15 @@ impl WorkspacesController {
         }
     }
 
+    /// **The workspaces this person was found no longer a member of**, by a
+    /// delivery question the Store refused with that standing, each once
+    /// since the last call. The host has the window's copy read its standing
+    /// again for each, so a member removed while connected sees the copy go
+    /// read-only and is told, without waiting for a write to be refused.
+    pub fn take_ended_memberships(&mut self) -> Vec<WorkspaceId> {
+        self.sharing.take_ended()
+    }
+
     /// Take this device offline in the open Share panel's workspace, or
     /// bring it back (the hand test's switch: its sessions with the other
     /// members stop and resume, nothing else does). The answer is the

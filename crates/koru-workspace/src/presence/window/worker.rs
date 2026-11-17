@@ -414,6 +414,23 @@ impl Refusals {
     }
 }
 
+/// One INFO line about this window's presence, at most once a minute across
+/// every window of the process: what made carets go missing is then in the
+/// log, and a refusal repeated every frame is not. Fixed sentences only.
+fn say_once_a_minute(what: &'static str) {
+    static LAST: Mutex<Vec<(&'static str, Instant)>> = Mutex::new(Vec::new());
+    let Ok(mut last) = LAST.lock() else {
+        return;
+    };
+    let now = Instant::now();
+    match last.iter_mut().find(|(said, _)| *said == what) {
+        Some((_, at)) if now.duration_since(*at) < Duration::from_secs(60) => return,
+        Some((_, at)) => *at = now,
+        None => last.push((what, now)),
+    }
+    tracing::info!(target: "koru::presence", "{what}");
+}
+
 fn terminal_refusal(code: loro_protocol::protocol::JoinErrorCode, app: Option<&str>) -> bool {
     use koru_store_core::Code;
     // The local protocol carries no authoritative standing statement. Bare
@@ -610,7 +627,9 @@ fn step(
                     });
                     room.heartbeat = now + HEARTBEAT;
                 }
-                Err(error) if error.code() == koru_store_core::Code::InvalidRequest => {}
+                Err(error) if error.code() == koru_store_core::Code::InvalidRequest => {
+                    say_once_a_minute("a presence publication was not sent: it no longer matched the room");
+                }
                 Err(_) => return Err(()),
             }
         }
@@ -724,6 +743,7 @@ fn step(
                 .find(|scope| scope.document == document.as_uuid())
                 .copied()
             {
+                say_once_a_minute("a presence room join was refused; asked again after a pause");
                 rooms.remove(&scope);
                 refusals.refused(
                     scope,

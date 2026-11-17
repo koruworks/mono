@@ -21,7 +21,7 @@ use std::{collections::HashMap, sync::Arc};
 
 mod avatars;
 pub use avatars::AvatarStrip;
-pub use avatars::header_slot;
+pub use avatars::{header_slot, header_slots};
 #[cfg(test)]
 mod tests;
 

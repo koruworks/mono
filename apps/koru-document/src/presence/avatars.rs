@@ -45,6 +45,29 @@ pub fn header_slot(band: Rect, enabled: bool, remaining: f32) -> Option<Rect> {
     (width >= minimum()).then(|| Rect::new(band.x + band.w - width, band.y, width, band.h))
 }
 
+/// **A shared document's header slots**: the avatar strip at the end of
+/// `band` and, left of it, a mark `mark` wide when one shows (the app's
+/// delivery mark). The mark's room is taken first and the strip has what is
+/// left, because the mark is the one that says something needs attention.
+/// Taking them the other way round left the mark nothing in a half-width
+/// window: the strip took all but `remaining`, and the mark, which needs
+/// `remaining` beside it as well, never fitted. Either is `None` when its
+/// band cannot spare it; the tabs keep `remaining` in every case.
+pub fn header_slots(
+    band: Rect,
+    avatars: bool,
+    mark: Option<f32>,
+    remaining: f32,
+) -> (Option<Rect>, Option<Rect>) {
+    let strip = header_slot(band, avatars, remaining + mark.unwrap_or(0.0));
+    let mark = mark.and_then(|w| {
+        let right = strip.map_or(band.x + band.w, |slot| slot.x);
+        let x = right - w;
+        (x - band.x >= remaining).then(|| Rect::new(x, band.y, w, band.h))
+    });
+    (strip, mark)
+}
+
 struct Person {
     profile: u128,
     name: Option<String>,

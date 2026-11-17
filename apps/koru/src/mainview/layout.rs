@@ -184,11 +184,30 @@ impl MainView {
         if !self.presence_headers.contains(path) {
             return None;
         }
-        Self::presence_slot_in(self.full_lane_rect_for(path)?)
+        self.header_slots(path)?.0
     }
 
     fn presence_slot_in(lane: Rect) -> Option<Rect> {
         koru_document::presence::header_slot(lane, true, theme::TAB_MIN_W + theme::TAB_NEW_W)
+    }
+
+    /// The pane's avatar strip and delivery mark slots, window space: the
+    /// mark's room is reserved first (`koru_document::presence::header_slots`),
+    /// so a half-width window still shows it beside fewer avatars.
+    pub(super) fn header_slots(
+        &self,
+        path: &panes::PanePath,
+    ) -> Option<(Option<Rect>, Option<Rect>)> {
+        let lane = self.full_lane_rect_for(path)?;
+        let mark = self
+            .delivery_mark_shown(path)
+            .then_some(super::delivery_mark::MARK_W);
+        Some(koru_document::presence::header_slots(
+            lane,
+            self.presence_headers.contains(path),
+            mark,
+            theme::TAB_MIN_W + theme::TAB_NEW_W,
+        ))
     }
 
     pub(super) fn full_lane_rect_for(&self, path: &panes::PanePath) -> Option<Rect> {
@@ -1248,6 +1267,26 @@ impl MainView {
             self.tab_scroll(),
             i,
         ));
+    }
+
+    /// **The active tab stays in view when the lane narrows under it.** A
+    /// shared document's avatar strip (and its delivery mark) appears a
+    /// moment after the tab was opened and scrolled into view, and takes
+    /// the right end of the lane; in a half-width window the strip then
+    /// showed only the first tab ("Welcome", "Untitled") while another was
+    /// active. Called once per frame; it scrolls only when the focused
+    /// lane's width moved, so wheeling through the tabs is left alone.
+    pub(super) fn keep_active_tab_in_view(&mut self) {
+        let path = self.panes.focused_path().clone();
+        let width = self.strip().w;
+        let moved = self
+            .strip_seen
+            .as_ref()
+            .is_none_or(|(seen, w)| *seen != path || (w - width).abs() > 0.5);
+        if moved {
+            self.strip_seen = Some((path, width));
+            self.ensure_tab_visible(self.tabs().active());
+        }
     }
 
     fn remeasure_tab_widths(&mut self) {
