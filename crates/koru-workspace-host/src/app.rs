@@ -2898,6 +2898,12 @@ struct App<H: Host> {
     /// prevents decoded bytes from one workspace masking a missing local copy
     /// in another.
     image_scope: Option<(WorkspaceId, koru_core::DocumentId)>,
+    /// Whether the last scan read its pictures as a shared document's
+    /// ([`decode_missing_images`](Self::decode_missing_images)). The window
+    /// learns a workspace is shared from the Store a moment after it opens;
+    /// when that answer arrives the pictures are asked for again by the
+    /// scoped route, rather than left at the ordinary route's refusal.
+    image_reads_shared: bool,
     /// The workspace tag table as last read from the system document —
     /// pushed into every pane so attribute chips and the tag chooser resolve
     /// ids without a view ever reaching the store. Refreshed when
@@ -6192,6 +6198,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             primary: None,
             images_dirty: true,
             image_scope: None,
+            image_reads_shared: false,
             tag_table: Vec::new(),
             list_table: Vec::new(),
             last_context_poll: None,
@@ -7734,6 +7741,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     fn decode_missing_images(&mut self) -> bool {
         self.sync_image_scope();
+        // A shared document's pictures are read as that document's: the
+        // Store answers only for a pair on the sealed list, which is what
+        // lets the person who shared see their own pictures again without
+        // opening the workspace-wide read every member would then have.
+        let shared = self.runtime.workspace.active().filter(|document| {
+            self.runtime
+                .workspace
+                .shared_for_document(*document)
+                .is_some()
+        });
+        if shared.is_some() != self.image_reads_shared {
+            // One field compare a tick; a scan only when the answer moved.
+            // The loads in flight were asked the other way, so their
+            // addresses are forgotten and asked again, not deduplicated
+            // against an answer that will be the wrong route's.
+            self.image_reads_shared = shared.is_some();
+            self.image_loader.clear();
+            self.images_dirty = true;
+        }
         let dirty = self.images_dirty.then(|| {
             self.images_dirty = false;
             self.runtime
@@ -7752,7 +7778,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .unwrap_or(self.runtime.current);
         let blobs = self.runtime.workspace.active_blobs();
         self.image_loader
-            .decode_missing(workspace, &mut self.images, dirty, blobs.as_ref())
+            .decode_missing(workspace, &mut self.images, dirty, blobs.as_ref(), shared)
     }
 
     /// Re-scope image work when the selected tab changes.

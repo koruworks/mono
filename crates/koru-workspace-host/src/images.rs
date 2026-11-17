@@ -23,9 +23,9 @@ use std::collections::HashSet;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use koru_core::WorkspaceId;
 use koru_core::node::BlobHash;
 use koru_core::timing;
+use koru_core::{DocumentId, WorkspaceId};
 use koru_draw::ImageCache;
 use koru_store_core::errors::Code;
 use winit::event_loop::EventLoopProxy;
@@ -48,12 +48,19 @@ const IMAGE_RETRY_EVERY: Duration = Duration::from_secs(3);
 struct ImageLoadRequest {
     workspace: WorkspaceId,
     hash: BlobHash,
+    /// The shared document that names the picture, when the workspace is
+    /// shared: the read then goes through the Store's scoped route, which
+    /// answers only for a (document, picture) pair on the sealed list. `None`
+    /// for a private workspace, whose read is the ordinary one.
+    shared: Option<DocumentId>,
     blobs: koru_workspace::store::StoreBlobs,
 }
 
 struct ImageLoadResult {
     workspace: WorkspaceId,
     hash: BlobHash,
+    /// Whether this was a scoped read of a shared document's picture.
+    shared: bool,
     /// The store's typed error, not its rendering: `waiting_on` is display
     /// data the placeholder needs, and parsing it back out of a string is how
     /// it used to be lost.
@@ -89,11 +96,15 @@ impl ImageLoader {
                         let Ok(request) = image_load_requests.recv() else {
                             break;
                         };
-                        let bytes = request.blobs.get(&request.hash);
+                        let bytes = match request.shared {
+                            Some(document) => request.blobs.get_shared(document, &request.hash),
+                            None => request.blobs.get(&request.hash),
+                        };
                         if results
                             .send(ImageLoadResult {
                                 workspace: request.workspace,
                                 hash: request.hash,
+                                shared: request.shared.is_some(),
                                 bytes,
                             })
                             .is_err()
@@ -135,12 +146,16 @@ impl ImageLoader {
     /// `dirty_hashes` is `Some` when the document changed: the hashes the
     /// workspace references that the cache does not hold yet. When it is
     /// `None` only the bounded retry set can queue work.
+    ///
+    /// `shared` is the document in front when its workspace is shared: its
+    /// pictures are read as that document's, through the scoped route.
     pub fn decode_missing(
         &mut self,
         current: WorkspaceId,
         images: &mut ImageCache,
         dirty_hashes: Option<Vec<String>>,
         blobs: Option<&koru_workspace::Blobs>,
+        shared: Option<DocumentId>,
     ) -> bool {
         let mut decoded = false;
         while let Ok(result) = self.rx.try_recv() {
@@ -185,6 +200,7 @@ impl ImageLoader {
                     .send(ImageLoadRequest {
                         workspace: current,
                         hash: BlobHash(hash.clone()),
+                        shared,
                         blobs: loader.clone(),
                     })
                     .is_err()
@@ -240,6 +256,16 @@ impl ImageLoader {
             // retry, so remembering the address would re-ask every few seconds
             // for as long as the workspace stays open. The placeholder stays.
             Err(error) if error.code() == Code::SharedWorkspaceUnsupported => {
+                self.retry.remove(&key);
+                false
+            }
+            // **A scoped read's refusal is its answer, too.** Nothing hydrates
+            // behind it: a pair outside the sealed list stays refused, bytes
+            // this device does not hold do not arrive by asking again, and an
+            // older Store without the route will not grow one. Only a Store
+            // that could not be reached is worth another try. The placeholder
+            // keeps what it says today.
+            Err(error) if result.shared && scoped_refusal_is_final(error.code()) => {
                 self.retry.remove(&key);
                 false
             }
@@ -314,16 +340,41 @@ impl ImageLoader {
         current: WorkspaceId,
         images: &mut ImageCache,
     ) -> bool {
+        self.receive_scoped_for_test(workspace, hash, false, bytes, current, images)
+    }
+
+    /// [`receive_for_test`](Self::receive_for_test), saying whether the read
+    /// was a shared document's scoped one.
+    #[cfg(test)]
+    pub(crate) fn receive_scoped_for_test(
+        &mut self,
+        workspace: WorkspaceId,
+        hash: &str,
+        shared: bool,
+        bytes: Result<Vec<u8>, koru_store_core::errors::Error>,
+        current: WorkspaceId,
+        images: &mut ImageCache,
+    ) -> bool {
         self.receive(
             ImageLoadResult {
                 workspace,
                 hash: BlobHash(hash.to_string()),
+                shared,
                 bytes,
             },
             current,
             images,
         )
     }
+}
+
+/// Whether a scoped read's refusal stands however often it is asked: every
+/// answer but a Store that could not be reached or failed for a moment.
+fn scoped_refusal_is_final(code: Code) -> bool {
+    !matches!(
+        code,
+        Code::StoreUnreachable | Code::StorageFailed | Code::Internal
+    )
 }
 
 #[cfg(test)]
