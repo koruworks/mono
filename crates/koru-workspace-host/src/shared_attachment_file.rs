@@ -187,7 +187,7 @@ pub(crate) fn locate(
     let scope = AttachmentScope {
         workspace,
         document: file,
-        genesis: FactId::from_key(&sharing.genesis)?,
+        genesis: FactId::parse_key(&sharing.genesis).ok_or_else(|| Error::bare(Code::InvalidId))?,
         hash: file_hash()?,
     };
     Ok(Some(SharedFile {

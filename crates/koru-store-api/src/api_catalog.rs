@@ -436,6 +436,17 @@ pub const ROUTES: &[Route] = &[
         returns: "application/octet-stream with exact scope and advertised size headers; completion requires the guarded stream end",
     },
     Route {
+        method: "POST",
+        audience: Audience::Internal,
+        path: "/v1/workspaces/{id}/documents/{document}/shared-attachments",
+        handler: || post(routes::workspaces::invitations::upload_attachment),
+        request: None,
+        response: Some(|g| g.subschema_for::<koru_store_core::Blob>()),
+        scope: Some(Scope::EditDocuments),
+        summary: "Stream an upload to one accepted shared document as a current Writer",
+        returns: "verified local blob metadata after association and attachment proof commit together",
+    },
+    Route {
         method: "PUT",
         // The hand test's switch for one copy of the app (W14): internal,
         // in memory, and no promise about its shape.

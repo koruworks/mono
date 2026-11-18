@@ -11,6 +11,25 @@ pub const ATTACHMENT_GENESIS_HEADER: &str = "x-koru-attachment-genesis";
 pub const ATTACHMENT_TRANSFER_LIFETIME: std::time::Duration =
     std::time::Duration::from_secs(6 * 60 * 60);
 
+/// Exact destination selected before any shared upload bytes are accepted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentTarget {
+    pub workspace: WorkspaceId,
+    pub genesis: FactId,
+    pub document: DocumentId,
+}
+
+impl From<AttachmentTarget> for koru_store_core::scoped_content::Target {
+    fn from(target: AttachmentTarget) -> Self {
+        Self {
+            workspace: target.workspace,
+            resource: target.document,
+            genesis: target.genesis,
+        }
+    }
+}
+
 /// Exact shared attachment identity, including the signed share generation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

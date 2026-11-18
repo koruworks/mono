@@ -21,6 +21,21 @@ pub enum AttachmentStreamPiece {
 }
 
 pub trait InvitationService: Send + Sync {
+    fn begin_attachment_upload(
+        &self,
+        _: koru_store_wire::AttachmentTarget,
+    ) -> InvitationFuture<'_, koru_store_core::shared_blobs::AttachmentUpload> {
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
+    fn finish_attachment_upload(
+        &self,
+        _: koru_store_core::shared_blobs::VerifiedAttachmentUpload,
+        _: String,
+        _: Option<String>,
+    ) -> InvitationFuture<'_, Blob> {
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
+
     fn stream_attachment(
         &self,
         _: koru_store_wire::AttachmentScope,
@@ -231,4 +246,55 @@ fn attachment_body(
     // Avoid Content-Length: the HTTP body must require the guarded End, even
     // after the advertised number of bytes has reached the client.
     axum::body::Body::from_stream(stream)
+}
+
+pub async fn upload_attachment(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path((workspace, document)): Path<(WorkspaceId, DocumentId)>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> ApiResult<Json<Blob>> {
+    use koru_store_core::shared_blobs::AttachmentUpload;
+    caller.require(Scope::EditDocuments)?;
+    let genesis = headers
+        .get(koru_store_wire::ATTACHMENT_GENESIS_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(koru_store_core::collaboration::FactId::parse_key)
+        .ok_or_else(|| Error::bare(Code::InvalidRequest))?;
+    let mime = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let filename = headers
+        .get("x-koru-filename")
+        .and_then(|value| value.to_str().ok())
+        .map(super::percent_decode);
+    let target = koru_store_wire::AttachmentTarget {
+        workspace,
+        genesis,
+        document,
+    };
+    let service = state
+        .invitation_service()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    let stage = service.begin_attachment_upload(target).await?;
+    let complete = tokio::time::timeout(
+        koru_store_wire::ATTACHMENT_TRANSFER_LIFETIME,
+        super::receive_upload(
+            stage,
+            body,
+            koru_store_core::ports::BLOB_UPLOAD_BODY_LIMIT,
+            AttachmentUpload::write,
+            AttachmentUpload::finish,
+        ),
+    )
+    .await
+    .map_err(|_| Error::bare(Code::InvalidRequest))??;
+    Ok(Json(
+        service
+            .finish_attachment_upload(complete, mime, filename)
+            .await?,
+    ))
 }

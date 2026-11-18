@@ -2,6 +2,7 @@
 
 //! Calling an explicitly configured internal Store transport.
 mod attachment_stream;
+mod attachment_supply;
 mod scoped_blobs;
 
 use std::path::{Path, PathBuf};

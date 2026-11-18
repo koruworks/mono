@@ -57,7 +57,6 @@ fn receiver(bytes: &[u8]) -> (AttachmentReceive, Arc<AtomicBool>) {
         },
         governance,
         governance_version: Default::default(),
-        seal: FactId([2; 32]),
         reference_cut: storage_cut(target.resource, DocumentKind::Document),
         manifest_cut: storage_cut(DocumentId::new(), DocumentKind::Manifest),
         hash: digest(bytes),

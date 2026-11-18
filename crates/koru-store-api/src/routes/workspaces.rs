@@ -1885,6 +1885,26 @@ pub(crate) async fn receive_blob(
     body: axum::body::Body,
     limit: u64,
 ) -> ApiResult<koru_store_core::ports::CompletedBlobUpload> {
+    receive_upload(
+        pending,
+        body,
+        limit,
+        |mut stage, chunk| {
+            stage.write_chunk(chunk)?;
+            Ok(stage)
+        },
+        |stage| stage.finish(),
+    )
+    .await
+}
+
+async fn receive_upload<Input: Send + 'static, Output: Send + 'static>(
+    pending: Input,
+    body: axum::body::Body,
+    limit: u64,
+    write: impl Fn(Input, &[u8]) -> koru_store_core::Result<Input> + Send + 'static,
+    finish: impl FnOnce(Input) -> koru_store_core::Result<Output> + Send + 'static,
+) -> ApiResult<Output> {
     use futures_util::StreamExt as _;
 
     let (sender, mut receiver) = tokio::sync::mpsc::channel(BLOB_UPLOAD_CHANNEL);
@@ -1892,8 +1912,8 @@ pub(crate) async fn receive_blob(
         let mut pending = pending;
         while let Some(message) = receiver.blocking_recv() {
             match message {
-                UploadMessage::Chunk(bytes) => pending.write_chunk(&bytes)?,
-                UploadMessage::Finish => return pending.finish(),
+                UploadMessage::Chunk(bytes) => pending = write(pending, &bytes)?,
+                UploadMessage::Finish => return finish(pending),
             }
         }
         Err(koru_store_core::Error::new(

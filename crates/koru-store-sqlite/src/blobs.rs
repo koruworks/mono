@@ -93,6 +93,7 @@ struct SqlitePendingUpload {
     limit: u64,
     published: bool,
     expected_shared: Option<BlobHash>,
+    sync_at_finish: bool,
 }
 
 /// What a sweep of the staging directory did.
@@ -176,6 +177,10 @@ impl SqliteBlobs {
     }
 
     fn begin_with_limit(&self, limit: u64) -> Result<Box<dyn PendingBlobUpload>> {
+        self.begin_upload(limit, false)
+    }
+
+    fn begin_upload(&self, limit: u64, sync_at_finish: bool) -> Result<Box<dyn PendingBlobUpload>> {
         let (staging, file) = self.stage(pending::UPLOAD_PREFIX)?;
         Ok(Box::new(SqlitePendingUpload {
             objects: self.objects_dir(),
@@ -186,6 +191,7 @@ impl SqliteBlobs {
             limit,
             published: false,
             expected_shared: None,
+            sync_at_finish,
         }))
     }
 
@@ -218,6 +224,7 @@ impl SqliteBlobs {
             limit: size,
             published: false,
             expected_shared: Some(expected),
+            sync_at_finish: true,
         }))
     }
 
@@ -575,7 +582,7 @@ impl PendingBlobUpload for SqlitePendingUpload {
         let mut file = self.file.take().expect("unfinished upload owns its file");
         file.flush()
             .map_err(|e| Error::new(Code::StorageFailed, format!("flush blob: {e}")))?;
-        if self.expected_shared.is_some() {
+        if self.sync_at_finish {
             file.sync_data().map_err(|error| {
                 Error::new(Code::StorageFailed, format!("sync attachment: {error}"))
             })?;
@@ -600,7 +607,7 @@ impl PendingBlobUpload for SqlitePendingUpload {
             Err(error)
                 if error.kind() == std::io::ErrorKind::AlreadyExists || destination.exists() =>
             {
-                if self.expected_shared.is_some()
+                if self.sync_at_finish
                     && (std::fs::metadata(&destination)
                         .map(|metadata| metadata.len())
                         .ok()
@@ -640,6 +647,10 @@ impl Drop for SqlitePendingUpload {
 }
 
 impl BlobStore for SqliteBlobs {
+    fn begin_scoped_attachment_upload(&self) -> Result<Box<dyn PendingBlobUpload>> {
+        self.begin_upload(BLOB_UPLOAD_BODY_LIMIT, true)
+    }
+
     fn available_attachment_space(&self) -> Result<u64> {
         let volume = if self.root.is_dir() {
             &self.root

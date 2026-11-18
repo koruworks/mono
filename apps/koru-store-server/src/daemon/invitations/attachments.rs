@@ -242,16 +242,22 @@ enum SendPart {
 pub(super) async fn serve(
     state: std::sync::Arc<koru_store_api::AppState>,
     mut ready: super::live::session::AttachmentReady,
-) {
+) -> bool {
     let result = tokio::time::timeout(TOTAL, serve_one(&state, &mut ready)).await;
     if !matches!(result, Ok(Ok(()))) {
         ready.lifetime.cancel();
-        return;
+        return false;
     }
     ready.transport.finish();
-    match tokio::time::timeout(IDLE, ready.transport.recv_frame()).await {
-        Ok(Ok(None)) => ready.lifetime.close(),
-        _ => ready.lifetime.cancel(),
+    if matches!(
+        tokio::time::timeout(IDLE, ready.transport.recv_frame()).await,
+        Ok(Ok(None))
+    ) {
+        ready.lifetime.close();
+        true
+    } else {
+        ready.lifetime.cancel();
+        false
     }
 }
 

@@ -12,43 +12,55 @@ thread_local! {
     static MAX_CAPTURE_BYTES:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};
 }
 
-fn check_attachment_basis(
+fn check_attachment_authority(
     connection: &Connection,
-    check: &koru_store_core::shared_blobs::BlobCheck,
-) -> Result<()> {
+    expected: &koru_store_core::collaboration::ResourceDescriptor,
+    governance: DocumentId,
+    governance_version: &loro::VersionVector,
+    manifest_cut: &StorageCut,
+) -> Result<ActivationReceipt> {
     let receipt = super::collaboration::activation(connection)?
         .ok_or_else(|| Error::bare(Code::Forbidden))?;
-    let descriptor = super::collaboration::descriptor(connection, check.descriptor.resource)?
+    let descriptor = super::collaboration::descriptor(connection, expected.resource)?
         .ok_or_else(|| Error::bare(Code::Forbidden))?;
-    if descriptor != check.descriptor
+    if &descriptor != expected
         || descriptor.kind != ResourceKind::Content
         || descriptor.format != 1
         || descriptor.workspace != receipt.genesis.body.basis.workspace
         || descriptor.genesis != receipt.genesis_id
-        || check.governance != receipt.genesis.body.governance
-        || receipt
-            .genesis
-            .body
-            .initial_attachments
-            .as_ref()
-            .map(|cut| cut.digest)
-            != Some(check.seal)
+        || governance != receipt.genesis.body.governance
     {
         return Err(Error::bare(Code::Forbidden));
     }
     let encoded: Vec<u8> = connection
         .query_row(
             "SELECT version_vector FROM loro_documents WHERE id=?1",
-            [check.governance.to_storage()],
+            [governance.to_storage()],
             |row| row.get(0),
         )
         .map_err(sql_failed)?;
     let version =
         loro::VersionVector::decode(&encoded).map_err(|_| Error::bare(Code::CorruptState))?;
-    if version != check.governance_version
-        || position(connection, descriptor.resource)? != check.reference_cut
-        || position(connection, receipt.genesis.body.manifest)? != check.manifest_cut
+    if &version != governance_version
+        || &position(connection, receipt.genesis.body.manifest)? != manifest_cut
     {
+        return Err(Error::bare(Code::IdempotencyConflict));
+    }
+    Ok(receipt)
+}
+
+pub(super) fn check_attachment_basis(
+    connection: &Connection,
+    check: &koru_store_core::shared_blobs::BlobCheck,
+) -> Result<()> {
+    check_attachment_authority(
+        connection,
+        &check.descriptor,
+        check.governance,
+        &check.governance_version,
+        &check.manifest_cut,
+    )?;
+    if position(connection, check.descriptor.resource)? != check.reference_cut {
         return Err(Error::bare(Code::IdempotencyConflict));
     }
     Ok(())
@@ -71,22 +83,6 @@ pub(super) fn local_attachment_size(
         params![check.descriptor.genesis.0.as_slice(), check.descriptor.resource.to_storage(), check.hash.as_str()],
         |row| row.get(0),
     ).optional().map_err(sql_failed)?.ok_or_else(|| Error::bare(Code::Forbidden))
-}
-
-pub(super) fn check_receive(
-    connection: &Connection,
-    check: &koru_store_core::shared_blobs::BlobCheck,
-) -> Result<()> {
-    check_attachment_basis(connection, check)?;
-    let eligible: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM shared_attachment_grants WHERE resource_id=?1 AND hash=?2)",
-        params![check.descriptor.resource.to_storage(), check.hash.as_str()],
-        |row| row.get(0),
-    ).map_err(sql_failed)?;
-    if !eligible {
-        return Err(Error::bare(Code::Forbidden));
-    }
-    Ok(())
 }
 
 pub(super) fn check_initial(
@@ -339,7 +335,80 @@ pub(super) fn position(connection: &Connection, id: DocumentId) -> Result<Storag
     })
 }
 
+fn record_local_attachment(
+    connection: &Connection,
+    descriptor: &koru_store_core::collaboration::ResourceDescriptor,
+    blob: &Blob,
+    source: &str,
+) -> Result<bool> {
+    let previous = connection.query_row(
+        "SELECT size FROM shared_attachment_local WHERE genesis=?1 AND resource_id=?2 AND hash=?3",
+        params![descriptor.genesis.0.as_slice(), descriptor.resource.to_storage(), blob.hash.as_str()],
+        |row| row.get::<_, u64>(0),
+    ).optional().map_err(sql_failed)?;
+    if previous.is_some_and(|previous| previous != blob.size) {
+        return Err(Error::bare(Code::CorruptState));
+    }
+    connection.execute(
+        "INSERT INTO blobs (hash, size, mime, filename, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(hash) DO NOTHING",
+        params![blob.hash.as_str(), blob.size, blob.mime, blob.filename, blob.created_at.millis()],
+    ).map_err(sql_failed)?;
+    let association_size: u64 = connection
+        .query_row(
+            "SELECT size FROM blobs WHERE hash=?1",
+            [blob.hash.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(sql_failed)?;
+    if association_size != blob.size {
+        return Err(Error::bare(Code::BlobChecksumMismatch));
+    }
+    if previous.is_some() {
+        return Ok(false);
+    }
+    connection.execute(
+        "INSERT INTO shared_attachment_local (genesis, resource_id, hash, source, size) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![descriptor.genesis.0.as_slice(), descriptor.resource.to_storage(), blob.hash.as_str(), source, blob.size],
+    ).map_err(sql_failed)?;
+    Ok(true)
+}
+
 impl SqliteWorkspace {
+    pub(super) fn install_supplied_attachment(
+        &mut self,
+        local: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        check: &koru_store_core::shared_blobs::AttachmentWriteCheck,
+        blob: &Blob,
+        source: koru_store_core::shared_blobs::SuppliedFrom,
+        reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<bool> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_failed)?;
+        super::read_publication::check(&tx, local)?;
+        check_attachment_authority(
+            &tx,
+            &check.descriptor,
+            check.governance,
+            &check.governance_version,
+            &check.manifest_cut,
+        )?;
+        let mut tx = Some(tx);
+        let mut installed = None;
+        reserve(&mut || {
+            let tx = tx.take().ok_or_else(|| Error::bare(Code::Internal))?;
+            installed = Some(record_local_attachment(
+                &tx,
+                &check.descriptor,
+                blob,
+                source.as_str(),
+            )?);
+            tx.commit().map_err(sql_failed)
+        })?;
+        installed.ok_or_else(|| Error::bare(Code::Internal))
+    }
+
     pub(super) fn install_received_attachment(
         &mut self,
         local: &koru_store_core::local_read_publication::RepositoryReadBasis,
@@ -353,33 +422,28 @@ impl SqliteWorkspace {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(sql_failed)?;
         super::read_publication::check(&tx, local)?;
-        check_receive(&tx, check)?;
-        let previous = tx.query_row(
-            "SELECT size FROM shared_attachment_local WHERE genesis=?1 AND resource_id=?2 AND hash=?3",
-            params![check.descriptor.genesis.0.as_slice(), check.descriptor.resource.to_storage(), check.hash.as_str()],
-            |row| row.get::<_, u64>(0),
-        ).optional().map_err(sql_failed)?;
-        if previous.is_some_and(|previous| previous != size) {
-            return Err(Error::bare(Code::CorruptState));
-        }
+        check_attachment_basis(&tx, check)?;
+        let blob = Blob {
+            hash: check.hash.clone(),
+            size,
+            mime: "application/octet-stream".to_owned(),
+            filename: None,
+            created_at: at,
+            attributes: Default::default(),
+        };
         let mut tx = Some(tx);
-        let mut installed = false;
+        let mut installed = None;
         reserve(&mut || {
             let tx = tx.take().ok_or_else(|| Error::bare(Code::Internal))?;
-            if previous.is_none() {
-                tx.execute(
-                    "INSERT INTO blobs (hash, size, mime, created_at) VALUES (?1, ?2, 'application/octet-stream', ?3) ON CONFLICT(hash) DO NOTHING",
-                    params![check.hash.as_str(), size, at.millis()],
-                ).map_err(sql_failed)?;
-                tx.execute(
-                    "INSERT INTO shared_attachment_local (genesis, resource_id, hash, source, size) VALUES (?1, ?2, ?3, 'received', ?4)",
-                    params![check.descriptor.genesis.0.as_slice(), check.descriptor.resource.to_storage(), check.hash.as_str(), size],
-                ).map_err(sql_failed)?;
-                installed = true;
-            }
+            installed = Some(record_local_attachment(
+                &tx,
+                &check.descriptor,
+                &blob,
+                "received",
+            )?);
             tx.commit().map_err(sql_failed)
         })?;
-        Ok(installed)
+        installed.ok_or_else(|| Error::bare(Code::Internal))
     }
 
     pub(super) fn publish_attachment(
