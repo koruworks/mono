@@ -576,6 +576,20 @@ impl Workspace {
             .map(|standing| standing.attachment_epoch)
     }
 
+    /// Captured Store authority for a deferred Writer attachment operation.
+    pub fn attachment_write_basis(
+        &self,
+        document: koru_core::DocumentId,
+    ) -> Option<koru_store_core::local_pending::LocalPublicationBasisV1> {
+        let standing = self.standings.get(&self.document_workspace(document)?)?;
+        if standing.notice.is_some()
+            || !matches!(&standing.known, Known::Shared(shared) if shared.state == SharedState::Writable)
+        {
+            return None;
+        }
+        standing.basis.clone()
+    }
+
     pub fn image_blobs_for_document(
         &self,
         document: koru_core::DocumentId,

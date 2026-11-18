@@ -37,7 +37,7 @@ fn job(sources: Vec<ImageSource>, store: &Memory, mip_side: Option<ImageMipSide>
     ImageJob {
         ticket: ImageTicket(7),
         sources,
-        blobs: Box::new(store.clone()),
+        destination: Destination::Private(Box::new(store.clone())),
         mip_side,
     }
 }
@@ -262,4 +262,18 @@ fn image_converts_its_line_only_while_nobody_has_written_on_it() {
         paste_below(ids[0]),
         "what they typed is kept and the picture goes below it"
     );
+}
+
+#[test]
+fn shared_file_load_stops_at_the_encoded_limit() {
+    assert_eq!(read_bounded(Cursor::new(b"abcd"), 4).unwrap(), b"abcd");
+    assert_eq!(
+        read_bounded(Cursor::new(b"abcdx"), 4).unwrap_err().kind(),
+        std::io::ErrorKind::FileTooLarge
+    );
+    assert!(shared_sources_fit(&[bytes(b"tiny".to_vec())]));
+    let many = (0..=SHARED_JOB_FILES)
+        .map(|_| ImageSource::File("fixture.png".into()))
+        .collect::<Vec<_>>();
+    assert!(!shared_sources_fit(&many));
 }

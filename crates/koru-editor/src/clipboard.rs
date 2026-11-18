@@ -1831,7 +1831,11 @@ fn offer_image_paste<E: Editing + ?Sized>(
     if !has_non_text || !e.view().images_enabled {
         return false;
     }
-    match e.view().images_blocked {
+    match e
+        .view()
+        .images_blocked
+        .and_then(crate::ImagesBlocked::picture_hold)
+    {
         None => {}
         // A shared page says why, once: the menu row says it too, but a
         // paste has no row to read, and nothing at all happening is the
@@ -1840,7 +1844,9 @@ fn offer_image_paste<E: Editing + ?Sized>(
             e.view_mut().wants_toast = Some(shared_images_not_pasted().to_owned());
             return true;
         }
-        Some(crate::ImagesBlocked::Offline) => return false,
+        Some(crate::ImagesBlocked::Offline | crate::ImagesBlocked::SharedWriter { .. }) => {
+            return false;
+        }
     }
     let Some(target) = deferred_block_paste_target(e, ws) else {
         return false;
@@ -2153,14 +2159,23 @@ fn paste_rows<E: Editing + ?Sized>(
     if rows.is_empty() {
         return false;
     }
-    // **A picture row does not land in a shared page yet**, wherever it was
-    // copied from. Its node would name a fingerprint the workspace's sealed
-    // list never had, which every later Join refuses (the shared-files
-    // proposal's fault 4), and no Store call vouches for it here: the node
-    // is written straight into the document. The rest of the paste stands,
-    // and the person is told once.
+    if e.view()
+        .images_blocked
+        .is_some_and(crate::ImagesBlocked::blocks_unproved_references)
+        && rows
+            .iter()
+            .any(|row| row.attrs.iter().any(|attr| attr.role == "attachment"))
+    {
+        e.view_mut().wants_toast = Some(shared_images_not_pasted().to_owned());
+        return true;
+    }
+    // A raw fingerprint in a structured paste has no Store completion for
+    // this parent. Simple bitmap paste takes the verified upload path above.
     let kept: Vec<CopiedRow>;
-    let rows = if e.view().images_blocked == Some(crate::ImagesBlocked::SharedWorkspace)
+    let rows = if e
+        .view()
+        .images_blocked
+        .is_some_and(crate::ImagesBlocked::blocks_unproved_references)
         && rows.iter().any(|row| row.image.is_some())
     {
         e.view_mut().wants_toast = Some(shared_images_not_pasted().to_owned());

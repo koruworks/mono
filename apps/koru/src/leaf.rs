@@ -194,9 +194,11 @@ impl Leaf {
     /// leaf holds no workspace and no store. It is a *condition*, unlike
     /// `ViewState::images_enabled` beside it, which is a capability of the view
     /// and never changes while it is open.
-    pub fn set_images_blocked(&mut self, blocked: Option<koru_editor::ImagesBlocked>) {
+    pub fn set_image_access(&mut self, shared: bool, offline: bool) {
         let Self::Document(d) = self;
-        d.editor.view_mut().images_blocked = blocked;
+        let writable = !d.editor.view().read_only;
+        d.editor.view_mut().images_blocked =
+            koru_editor::ImagesBlocked::for_access(shared, writable, offline);
     }
 
     /// Whether this tab is drawing the placeholder for `ticket` — so the

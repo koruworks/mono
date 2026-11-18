@@ -159,6 +159,8 @@ pub enum ImagesBlocked {
     /// files is not built yet (the shared-files proposal, phase 6). The
     /// Store refuses the upload; this is the same answer said up front.
     SharedWorkspace,
+    /// Pictures can use a verified upload. Page file chips still cannot be added.
+    SharedWriter { offline: bool },
 }
 
 impl ImagesBlocked {
@@ -177,6 +179,26 @@ impl ImagesBlocked {
         }
     }
 
+    pub fn for_access(shared: bool, writable: bool, offline: bool) -> Option<Self> {
+        if shared && writable {
+            Some(Self::SharedWriter { offline })
+        } else {
+            Self::of(shared, offline)
+        }
+    }
+
+    pub fn picture_hold(self) -> Option<Self> {
+        match self {
+            Self::SharedWriter { offline: false } => None,
+            Self::SharedWriter { offline: true } => Some(Self::Offline),
+            reason => Some(reason),
+        }
+    }
+
+    pub fn blocks_unproved_references(self) -> bool {
+        matches!(self, Self::SharedWorkspace | Self::SharedWriter { .. })
+    }
+
     /// The words a dimmed menu row prints beside Image and Attachment.
     ///
     /// "Offline" is still the English word it always was, like the menu's
@@ -185,7 +207,7 @@ impl ImagesBlocked {
     pub fn label(self) -> &'static str {
         match self {
             Self::Offline => "Offline",
-            Self::SharedWorkspace => koru_i18n::t(
+            Self::SharedWorkspace | Self::SharedWriter { .. } => koru_i18n::t(
                 koru_i18n::current(),
                 koru_i18n::Key::ImagesNotInSharedWorkspaces,
             ),

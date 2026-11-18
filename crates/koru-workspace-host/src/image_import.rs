@@ -31,7 +31,9 @@
 //! where the picture will land, from `View::begin_image_import` until
 //! `View::end_image_import`.
 
+use std::io::{Cursor, Read};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc;
 
 use koru_core::NodeId;
@@ -73,6 +75,34 @@ impl BlobPut for koru_workspace::Blobs {
     }
 }
 
+pub(crate) enum Destination {
+    Private(Box<dyn BlobPut>),
+    Shared {
+        client: koru_api_client::Client,
+        target: koru_store_wire::AttachmentTarget,
+        basis: koru_store_core::local_pending::LocalPublicationBasisV1,
+    },
+}
+
+const SHARED_JOB_FILES: usize = 16;
+const SHARED_INPUT_BYTES: usize = koru_read::image_decode::INPUT_LIMIT;
+
+fn shared_sources_fit(sources: &[ImageSource]) -> bool {
+    sources.len() <= SHARED_JOB_FILES
+        && sources
+            .iter()
+            .try_fold(0_usize, |bytes, source| {
+                let staged = match source {
+                    ImageSource::Bytes { bytes, .. } => bytes.len(),
+                    ImageSource::File(_) => 0,
+                };
+                bytes
+                    .checked_add(staged)
+                    .filter(|size| *size <= SHARED_INPUT_BYTES)
+            })
+            .is_some()
+}
+
 /// One gesture's images, for the worker.
 pub(crate) struct ImageJob {
     pub ticket: ImageTicket,
@@ -80,7 +110,7 @@ pub(crate) struct ImageJob {
     /// The store of the document that was in front when the gesture was made
     /// — captured then, so a tab switch while it loads cannot file the bytes
     /// under another workspace.
-    pub blobs: Box<dyn BlobPut>,
+    pub destination: Destination,
     pub mip_side: Option<ImageMipSide>,
 }
 
@@ -89,7 +119,7 @@ pub(crate) struct ImageJob {
 /// for.
 pub(crate) struct Prepared {
     pub image: PastedImage,
-    pub brush: ImageBrush,
+    pub brush: Option<ImageBrush>,
     pub mip: Option<(u32, ImageBrush)>,
 }
 
@@ -116,6 +146,7 @@ pub(crate) enum ImportEvent {
 /// The event loop's handle on the worker.
 pub(crate) struct ImageImporter {
     jobs: Option<mpsc::Sender<ImageJob>>,
+    shared_jobs: Option<mpsc::SyncSender<ImageJob>>,
     events: mpsc::Receiver<ImportEvent>,
 }
 
@@ -124,32 +155,33 @@ impl ImageImporter {
     pub(crate) fn spawn(proxy: &EventLoopProxy<Wake>) -> Self {
         let (jobs, queue) = mpsc::channel::<ImageJob>();
         let (events_tx, events) = mpsc::channel::<ImportEvent>();
-        let proxy = proxy.clone();
-        let spawned = std::thread::Builder::new()
-            .name("koru-image-import".into())
-            .spawn(move || {
-                while let Ok(job) = queue.recv() {
-                    let mut gone = false;
-                    run(job, |event| {
-                        gone |= events_tx.send(event).is_err();
-                        let _ = proxy.send_event(Wake::Image);
-                    });
-                    if gone {
-                        break;
-                    }
-                }
-            });
+        let (shared_jobs, shared_queue) = mpsc::sync_channel::<ImageJob>(1);
+        let private = spawn_worker("koru-image-import", queue, events_tx.clone(), proxy);
+        let shared = spawn_worker("koru-shared-image-import", shared_queue, events_tx, proxy);
         Self {
             // No thread means every job is refused at `submit`, which the
             // caller turns into a reported failure rather than a placeholder
             // that never resolves.
-            jobs: spawned.is_ok().then_some(jobs),
+            jobs: private.then_some(jobs),
+            shared_jobs: shared.then_some(shared_jobs),
             events,
         }
     }
 
     /// Queue a job. Hands it back when there is no worker to take it.
     pub(crate) fn submit(&self, job: ImageJob) -> Result<(), ImageJob> {
+        if matches!(&job.destination, Destination::Shared { .. }) {
+            return match &self.shared_jobs {
+                Some(sender) if shared_sources_fit(&job.sources) => {
+                    sender.try_send(job).map_err(|error| match error {
+                        mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job) => {
+                            job
+                        }
+                    })
+                }
+                _ => Err(job),
+            };
+        }
         match &self.jobs {
             Some(jobs) => jobs.send(job).map_err(|e| e.0),
             None => Err(job),
@@ -162,15 +194,64 @@ impl ImageImporter {
     }
 }
 
+fn spawn_worker(
+    name: &str,
+    queue: mpsc::Receiver<ImageJob>,
+    events: mpsc::Sender<ImportEvent>,
+    proxy: &EventLoopProxy<Wake>,
+) -> bool {
+    let proxy = proxy.clone();
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            while let Ok(job) = queue.recv() {
+                let mut gone = false;
+                run(job, |event| {
+                    gone |= events.send(event).is_err();
+                    let _ = proxy.send_event(Wake::Image);
+                });
+                if gone {
+                    break;
+                }
+            }
+        })
+        .is_ok()
+}
+
 /// The worker's whole job, with the channel abstracted away so the tests run
 /// it inline.
 pub(crate) fn run(job: ImageJob, mut emit: impl FnMut(ImportEvent)) {
     let ImageJob {
         ticket,
         sources,
-        blobs,
+        destination,
         mip_side,
     } = job;
+    let blobs = match destination {
+        Destination::Private(blobs) => blobs,
+        Destination::Shared {
+            client,
+            target,
+            basis,
+        } => {
+            let mut images = Vec::new();
+            let mut failures = Vec::new();
+            // Only one raw file and one decode result are live at once. The
+            // proof-backed completion retains row metadata, never pixels.
+            for source in sources {
+                match prepare_shared(source, &client, &target, &basis) {
+                    Ok(image) => images.push(image),
+                    Err(error) => failures.push(error),
+                }
+            }
+            emit(ImportEvent::Done {
+                ticket,
+                images,
+                failures,
+            });
+            return;
+        }
+    };
     let mut failures = Vec::new();
     // Read every source first, so the sizes go out before the first decode —
     // a batch of three placeholders takes its final shape at once.
@@ -275,13 +356,94 @@ fn prepare(
             height: Some(height),
             name: one.name,
         },
-        brush,
+        brush: Some(brush),
         mip,
     })
 }
 
 /// What the shell remembers about a place when the gesture is made, so it
 /// can be mapped onto the document as it is when the images are ready.
+fn read_bounded(reader: impl Read, limit: usize) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(std::io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(bytes)
+}
+
+fn prepare_shared(
+    source: ImageSource,
+    client: &koru_api_client::Client,
+    target: &koru_store_wire::AttachmentTarget,
+    basis: &koru_store_core::local_pending::LocalPublicationBasisV1,
+) -> Result<Prepared, Failure> {
+    let (bytes, declared_width, declared_height, name) = match source {
+        ImageSource::File(path) => {
+            let file = std::fs::File::open(&path).map_err(|error| Failure(error.to_string()))?;
+            let bytes = read_bounded(file, SHARED_INPUT_BYTES)
+                .map_err(|error| Failure(error.to_string()))?;
+            let name = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned);
+            (bytes, None, None, name)
+        }
+        ImageSource::Bytes {
+            bytes,
+            width,
+            height,
+            name,
+        } if bytes.len() <= SHARED_INPUT_BYTES => (bytes, width, height, name),
+        ImageSource::Bytes { .. } => {
+            return Err(Failure("picture exceeds the preview input limit".into()));
+        }
+    };
+    let mime = image::guess_format(&bytes)
+        .map_err(|error| Failure(error.to_string()))?
+        .to_mime_type();
+    let pixels = crate::image_decode::shared_pixels(&bytes)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                Failure(
+                    koru_i18n::t(koru_i18n::current(), koru_i18n::Key::SharedImageDecodeBusy)
+                        .into(),
+                )
+            } else {
+                Failure(error.to_string())
+            }
+        })?
+        .ok_or_else(|| Failure("the image could not be verified".into()))?;
+    let (width, height) = pixels.natural;
+    drop(pixels);
+    let bytes: Arc<[u8]> = bytes.into();
+    let blob = client
+        .store()
+        .upload_shared_attachment_with_basis(
+            target.clone(),
+            move || Box::new(Cursor::new(bytes.clone())),
+            mime,
+            name.as_deref(),
+            basis,
+        )
+        .map_err(|error| Failure(error.to_string()))?;
+    Ok(Prepared {
+        image: PastedImage {
+            hash: blob.hash.as_str().to_owned(),
+            mime: mime.to_owned(),
+            width: Some(declared_width.filter(|width| *width > 0).unwrap_or(width)),
+            height: Some(
+                declared_height
+                    .filter(|height| *height > 0)
+                    .unwrap_or(height),
+            ),
+            name,
+        },
+        brush: None,
+        mip: None,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RecordedPlace {
     pub place: ImagePlace,

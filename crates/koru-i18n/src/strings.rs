@@ -2872,6 +2872,7 @@ pub enum Key {
     SharedAttachmentFilesSaveFailed,
     SharedAttachmentFilesChooseFolder,
     SharedFilePreviewBudget,
+    SharedImageDecodeBusy,
     ImageHeldUnknown,
     // Attaching a picture runs off the event loop: the placeholder's name for
     // a screen reader while it loads, and the report when it cannot be added.
@@ -3768,7 +3769,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2669] = [
+    pub const ALL: [Key; 2670] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5799,6 +5800,7 @@ impl Key {
         Key::SharedAttachmentFilesSaveFailed,
         Key::SharedAttachmentFilesChooseFolder,
         Key::SharedFilePreviewBudget,
+        Key::SharedImageDecodeBusy,
         Key::ImageHeldUnknown,
         Key::ImageLoading,
         Key::ImageAddFailed,
@@ -17251,6 +17253,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::SharedAttachmentFilesSaveFailed, en: "Some files couldn’t be saved.", es: "No se pudieron guardar algunos archivos.", pt_br: "Não foi possível salvar alguns arquivos.", de: "Einige Dateien konnten nicht gespeichert werden.", fr: "Certains fichiers n’ont pas pu être enregistrés.", ar: "تعذّر حفظ بعض الملفات.", zh_hans: "部分文件无法保存。", ja: "一部のファイルを保存できませんでした。" },
     Row { key: Key::SharedAttachmentFilesChooseFolder, en: "Save workspace files to folder", es: "Guardar archivos del espacio de trabajo en una carpeta", pt_br: "Salvar arquivos do espaço de trabalho em uma pasta", de: "Arbeitsbereichsdateien in einem Ordner speichern", fr: "Enregistrer les fichiers de l’espace de travail dans un dossier", ar: "حفظ ملفات مساحة العمل في مجلد", zh_hans: "将工作区文件保存到文件夹", ja: "ワークスペースのファイルをフォルダーに保存" },
     Row { key: Key::SharedFilePreviewBudget, en: "Close another shared file preview to make room.", es: "Cierra otra vista previa de un archivo compartido para liberar espacio.", pt_br: "Feche outra prévia de arquivo compartilhado para liberar espaço.", de: "Schließe eine andere Vorschau einer geteilten Datei, um Platz zu schaffen.", fr: "Fermez un autre aperçu de fichier partagé pour libérer de la place.", ar: "أغلق معاينة ملف مشترك آخر لإخلاء مساحة.", zh_hans: "请关闭另一个共享文件预览以腾出空间。", ja: "別の共有ファイルのプレビューを閉じて空きを作ってください。" },
+    Row { key: Key::SharedImageDecodeBusy, en: "The picture decoder is busy. Try again shortly.", es: "El decodificador de imágenes está ocupado. Inténtalo de nuevo en un momento.", pt_br: "O decodificador de imagens está ocupado. Tente novamente em instantes.", de: "Der Bilddecoder ist ausgelastet. Versuche es gleich noch einmal.", fr: "Le décodeur d’images est occupé. Réessayez dans un instant.", ar: "وحدة فك ترميز الصور مشغولة. حاول مرة أخرى بعد قليل.", zh_hans: "图片解码器正忙，请稍后重试。", ja: "画像デコーダーを使用中です。少し待ってからもう一度お試しください。" },
     Row { key: Key::ImageHeldUnknown, en: "Not here yet: {}", es: "Todavía no está aquí: {}", pt_br: "Ainda não está aqui: {}", de: "Noch nicht hier: {}", fr: "Pas encore ici : {}", ar: "ليست هنا بعد: {}", zh_hans: "尚未到达：{}", ja: "まだここにありません: {}" },
     Row { key: Key::ImageLoading, en: "Loading image", es: "Cargando imagen", pt_br: "Carregando imagem", de: "Bild wird geladen", fr: "Chargement de l’image", ar: "جارٍ تحميل الصورة", zh_hans: "正在加载图片", ja: "画像を読み込み中" },
     Row { key: Key::ImageAddFailed, en: "Couldn’t add that image", es: "No se pudo añadir esa imagen", pt_br: "Não foi possível adicionar essa imagem", de: "Das Bild konnte nicht hinzugefügt werden", fr: "Impossible d’ajouter cette image", ar: "تعذّرت إضافة هذه الصورة", zh_hans: "无法添加该图片", ja: "その画像を追加できませんでした" },

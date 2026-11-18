@@ -595,9 +595,14 @@ pub fn product_shows(command: Command) -> bool {
 /// case — `koru_core::tasks::ensure_task` calls `require_capable` — so the dim
 /// row is an explanation, never the enforcement.
 pub fn disabled(command: Command, allows: &Allows) -> Option<&'static str> {
-    if matches!(command, Command::Image | Command::Attachment)
-        && let Some(why) = allows.image_blocked
-    {
+    let image_hold = match command {
+        Command::Image => allows
+            .image_blocked
+            .and_then(crate::ImagesBlocked::picture_hold),
+        Command::Attachment => allows.image_blocked,
+        _ => None,
+    };
+    if let Some(why) = image_hold {
         return Some(why.label());
     }
     if matches!(command, Command::Task | Command::TaskList) && !allows.task_capable {
@@ -1862,6 +1867,23 @@ mod tests {
     /// Shared wins over offline: a shared workspace cannot take a picture
     /// even once the Store is back, so "Offline" would promise what
     /// reconnecting does not deliver.
+    #[test]
+    fn writer_can_add_pictures_but_page_file_attachments_stay_disabled() {
+        let mut allows = ALL_ALLOWED;
+        allows.image_blocked = crate::ImagesBlocked::for_access(true, true, false);
+        assert_eq!(disabled(Command::Image, &allows), None);
+        assert_eq!(
+            disabled(Command::Attachment, &allows),
+            allows.image_blocked.map(crate::ImagesBlocked::label)
+        );
+        allows.image_blocked = crate::ImagesBlocked::for_access(true, true, true);
+        assert_eq!(disabled(Command::Image, &allows), Some("Offline"));
+        assert_eq!(
+            disabled(Command::Attachment, &allows),
+            allows.image_blocked.map(crate::ImagesBlocked::label)
+        );
+    }
+
     #[test]
     fn the_shared_reason_outranks_the_offline_one() {
         use crate::ImagesBlocked;

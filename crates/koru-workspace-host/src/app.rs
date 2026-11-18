@@ -1361,8 +1361,20 @@ struct ClipboardImageResult {
 /// the document edit goes through the active `WorkspaceDoc`: a result that
 /// arrives after a tab switch waits here — its placeholder still drawn in the
 /// tab that asked — until that document is in front again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ImageWriteScope {
+    Private(koru_draw::image::ImageViewScope),
+    Shared {
+        target: koru_store_wire::AttachmentTarget,
+        basis: koru_store_core::local_pending::LocalPublicationBasisV1,
+        access_epoch: u64,
+    },
+    Refused,
+}
+
 struct ImageImport {
     window: WindowId,
+    scope: ImageWriteScope,
     document: Option<koru_core::DocumentId>,
     recorded: crate::image_import::RecordedPlace,
     /// The worker's answer, once it has given one.
@@ -6642,11 +6654,72 @@ Nothing was written. The store starts on demand, so this usually means it could 
         self.submit_image_import(ticket, vec![crate::image_import::ImageSource::File(path)]);
     }
 
+    fn image_write_scope(&self, target: Option<koru_core::DocumentId>) -> ImageWriteScope {
+        use koru_draw::image::ImageViewScope;
+        let workspace = &self.runtime.workspace;
+        let Some(target) = target else {
+            return if workspace.store_client().is_none() {
+                ImageWriteScope::Private(ImageViewScope::Hidden)
+            } else {
+                ImageWriteScope::Refused
+            };
+        };
+        match crate::image_decode::view_scope(workspace, target) {
+            scope @ ImageViewScope::Private(_) => ImageWriteScope::Private(scope),
+            ImageViewScope::Shared {
+                workspace: id,
+                genesis,
+                ..
+            } => {
+                let basis = workspace.attachment_write_basis(target);
+                let epoch = workspace.attachment_access_epoch(target);
+                let genesis = std::str::from_utf8(&genesis)
+                    .ok()
+                    .and_then(koru_store_core::collaboration::FactId::parse_key);
+                match (basis, epoch, genesis) {
+                    (Some(basis), Some(access_epoch), Some(genesis))
+                        if basis.workspace.as_uuid().as_u128() == id
+                            && basis.genesis == genesis =>
+                    {
+                        ImageWriteScope::Shared {
+                            target: koru_store_wire::AttachmentTarget {
+                                workspace: koru_store_core::WorkspaceId::from_uuid(
+                                    uuid::Uuid::from_u128(id),
+                                ),
+                                document: koru_store_core::DocumentId::from_uuid(target.as_uuid()),
+                                genesis,
+                            },
+                            basis,
+                            access_epoch,
+                        }
+                    }
+                    _ => ImageWriteScope::Refused,
+                }
+            }
+            ImageViewScope::Hidden if workspace.store_client().is_none() => {
+                ImageWriteScope::Private(ImageViewScope::Hidden)
+            }
+            ImageViewScope::Hidden => ImageWriteScope::Refused,
+        }
+    }
+
     /// Record an attachment and show its placeholder. Nothing is read here and
     /// the document is not touched.
     fn begin_image_import(&mut self, id: WindowId, place: ImagePlace) -> ImageTicket {
         self.next_image_ticket += 1;
         let ticket = ImageTicket(self.next_image_ticket);
+        let document = self.runtime.workspace.active();
+        let mut scope = self.image_write_scope(document);
+        if matches!(scope, ImageWriteScope::Shared { .. })
+            && self
+                .image_imports
+                .values()
+                .filter(|import| matches!(import.scope, ImageWriteScope::Shared { .. }))
+                .count()
+                >= 2
+        {
+            scope = ImageWriteScope::Refused;
+        }
         let ws = &self.runtime.workspace.ws;
         if let Some(pane) = self.panes.get_mut(&id) {
             pane.view.begin_image_import(ws, ticket, &place);
@@ -6655,7 +6728,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
             ticket,
             ImageImport {
                 window: id,
-                document: self.runtime.workspace.active(),
+                scope,
+                document,
                 recorded: crate::image_import::RecordedPlace::record(ws, place),
                 done: None,
             },
@@ -6671,21 +6745,44 @@ Nothing was written. The store starts on demand, so this usually means it could 
         ticket: ImageTicket,
         sources: Vec<crate::image_import::ImageSource>,
     ) {
-        let Some(window) = self.image_imports.get(&ticket).map(|import| import.window) else {
+        let Some(import) = self.image_imports.get(&ticket) else {
             return;
         };
+        let window = import.window;
         let refuse = |this: &mut Self, why: &str| {
             if let Some(import) = this.image_imports.get_mut(&ticket) {
                 import.done = Some((Vec::new(), vec![crate::image_import::Failure(why.into())]));
             }
         };
-        // Without a store there is nowhere to keep the bytes — an in-memory
-        // workspace, or a store that is not answering. Said, not swallowed:
-        // the person just watched a placeholder appear.
-        let Some(blobs) = self.runtime.workspace.active_blobs() else {
-            clip_dbg("image_import: the active document has no blob store");
-            refuse(self, "the document has no store to keep images in");
+        let scope = self.image_write_scope(import.document);
+        if scope != import.scope {
+            refuse(self, "image write access changed");
             return;
+        }
+        use crate::image_import::Destination;
+        let destination = match scope {
+            ImageWriteScope::Private(_) if self.runtime.workspace.active() == import.document => {
+                let Some(blobs) = self.runtime.workspace.active_blobs() else {
+                    refuse(self, "the document has no store to keep images in");
+                    return;
+                };
+                Destination::Private(Box::new(blobs))
+            }
+            ImageWriteScope::Shared { target, basis, .. } => {
+                let Some(client) = self.runtime.workspace.store_client() else {
+                    refuse(self, "the workspace is unavailable");
+                    return;
+                };
+                Destination::Shared {
+                    client,
+                    target,
+                    basis,
+                }
+            }
+            _ => {
+                refuse(self, "picture writes are unavailable here");
+                return;
+            }
         };
         let mip_side = self
             .panes
@@ -6694,11 +6791,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let job = crate::image_import::ImageJob {
             ticket,
             sources,
-            blobs: Box::new(blobs),
+            destination,
             mip_side,
         };
         if self.image_importer.submit(job).is_err() {
-            refuse(self, "the image worker is not running");
+            refuse(self, "the picture queue or batch limit was reached");
         }
     }
 
@@ -6750,11 +6847,19 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(import) = self.image_imports.remove(&ticket) else {
             return false;
         };
-        let (prepared, failures) = import.done.unwrap_or_default();
+        let (mut prepared, mut failures) = import.done.unwrap_or_default();
+        if !prepared.is_empty() && self.image_write_scope(import.document) != import.scope {
+            prepared.clear();
+            failures.push(crate::image_import::Failure(
+                "image write access changed".into(),
+            ));
+        }
         let scope = self.image_scope_id();
         let mut images = Vec::with_capacity(prepared.len());
         for one in prepared {
-            self.images.insert(scope, &one.image.hash, one.brush);
+            if let Some(brush) = one.brush {
+                self.images.insert(scope, &one.image.hash, brush);
+            }
             if let Some((size, mip)) = one.mip {
                 self.images.insert_mip(&one.image.hash, size, mip);
             }
@@ -6848,6 +6953,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// `None` if the bytes are not a recognised image, or there is no store to
     /// keep them.
     fn store_image_bytes(&mut self, bytes: &[u8]) -> Option<PastedImage> {
+        // Deferred rich clipboard parsing may finish after a private page was
+        // shared. Only the scoped worker may attach bytes in that state.
+        if !matches!(
+            self.image_write_scope(self.runtime.workspace.active()),
+            ImageWriteScope::Private(_)
+        ) {
+            return None;
+        }
         let (brush, w, h, mime) = match decode_image(bytes) {
             Some(d) => d,
             None => {
@@ -7569,7 +7682,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // The slash menu dims `/image` in a shared page, but a canvas's
             // *Insert image* asks through here with no menu in between: no
             // picker for a picture that cannot be kept.
-            if self.files_refused_as_shared() {
+            if matches!(
+                self.image_write_scope(self.runtime.workspace.active()),
+                ImageWriteScope::Refused
+            ) {
                 self.report_files_refused_as_shared(id);
                 continue;
             }
@@ -7971,6 +8087,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     /// Copy decoded pixels for a blob hash to the system clipboard.
     fn copy_image_hash(&self, hash: &str) {
+        if !self.images.contains(hash) {
+            return;
+        }
         let Some(brush) = self.images.get(hash) else {
             return;
         };
@@ -20206,15 +20325,17 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 let format = dropped_content_format(&path);
                 if let Some(format) = format {
                     queue_content_drop(&mut self.pending_content_drops, id, format, path);
-                } else if self.files_refused_as_shared() {
-                    // A picture or a plain file, which would land as an
-                    // image row or an attachment: said up front, before a
-                    // placeholder appears for an upload the Store refuses.
-                    self.report_files_refused_as_shared(id);
                 } else if dropped_image(&path) {
-                    // Lands later, through the image service, which marks
-                    // the document touched and adopts it everywhere.
-                    self.import_image(id, None, path);
+                    if matches!(
+                        self.image_write_scope(self.runtime.workspace.active()),
+                        ImageWriteScope::Refused
+                    ) {
+                        self.report_files_refused_as_shared(id);
+                    } else {
+                        self.import_image(id, None, path);
+                    }
+                } else if self.files_refused_as_shared() {
+                    self.report_files_refused_as_shared(id);
                 } else {
                     queue_content_drop(&mut self.pending_content_drops, id, "files", path);
                 }
