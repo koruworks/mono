@@ -59,6 +59,7 @@ use crate::attributes::{AttributeDefinition, AttributeRowValue, AttributeTag, Du
 /// A content-free task projection change within one Store instance.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TaskRevision {
+    #[schemars(with = "String")]
     pub instance: uuid::Uuid,
     pub sequence: u64,
 }

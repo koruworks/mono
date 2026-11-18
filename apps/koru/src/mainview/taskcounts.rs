@@ -83,7 +83,7 @@ struct Stamped {
 pub struct TaskCountsPanel {
     client: Option<koru_api_client::Client>,
     workspace: Option<WorkspaceId>,
-    shared_read_epoch: Option<u64>,
+    shared_read_epoch: Option<(WorkspaceId, u64)>,
     visible: bool,
     generation: u64,
     receiver: Option<Receiver<Stamped>>,
@@ -116,7 +116,7 @@ struct PendingDelta {
 }
 
 impl TaskCountsPanel {
-    pub fn set_shared_read_epoch(&mut self, epoch: Option<u64>) -> bool {
+    pub fn set_shared_read_epoch(&mut self, epoch: Option<(WorkspaceId, u64)>) -> bool {
         if self.shared_read_epoch == epoch {
             return false;
         }

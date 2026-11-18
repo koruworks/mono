@@ -670,7 +670,12 @@ impl TasksView {
         true
     }
 
-    pub fn set_task_access(&mut self, shared: bool, epoch: Option<u64>, writable: bool) -> bool {
+    pub fn set_task_access(
+        &mut self,
+        shared: bool,
+        epoch: Option<(WorkspaceId, u64)>,
+        writable: bool,
+    ) -> bool {
         let scope_changed = self.panel.set_shared_read_epoch(epoch) || self.task_shared != shared;
         if !scope_changed && self.task_shared == shared && self.task_writable == writable {
             return false;

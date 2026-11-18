@@ -975,7 +975,7 @@ pub struct TaskListPanel {
     /// distinction `TaskCounts::known` draws for the rail.
     known: bool,
     notice: Option<String>,
-    shared_read_epoch: Option<u64>,
+    shared_read_epoch: Option<(WorkspaceId, u64)>,
     /// The writes this page is waiting for the read model to include, and
     /// the policy that stops waiting.
     wait: Wait,
@@ -987,7 +987,7 @@ pub struct TaskListPanel {
 
 impl TaskListPanel {
     /// An authority change discards old rows and in-flight pages immediately.
-    pub fn set_shared_read_epoch(&mut self, epoch: Option<u64>) -> bool {
+    pub fn set_shared_read_epoch(&mut self, epoch: Option<(WorkspaceId, u64)>) -> bool {
         if self.shared_read_epoch == epoch {
             return false;
         }

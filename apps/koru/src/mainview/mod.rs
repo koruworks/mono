@@ -16376,8 +16376,11 @@ impl View for MainView {
             self.explore
                 .set_document_appearances(self.document_appearances.rows.clone());
         }
-        let epoch = task_rail_workspace
-            .and_then(|id| self.task_access.get(&id).and_then(|(epoch, _, _)| *epoch));
+        let epoch = task_rail_workspace.and_then(|id| {
+            self.task_access
+                .get(&id)
+                .and_then(|(epoch, _, _)| epoch.map(|epoch| (id, epoch)))
+        });
         // One watch: the focused Tasks pane uses its actual home; the
         // rail and other visible panes retain their ordinary refresh timer.
         let focused_tasks = self
@@ -16450,7 +16453,8 @@ impl View for MainView {
                     let epoch = access.and_then(|(epoch, _, _)| epoch);
                     let writable =
                         access.is_none_or(|(epoch, writable, _)| epoch.is_some() && writable);
-                    page_changed |= t.set_task_access(access.is_some(), epoch, writable);
+                    page_changed |=
+                        t.set_task_access(access.is_some(), target_workspace.zip(epoch), writable);
                     if let Some((None, _, ended)) = access {
                         let key = if ended {
                             koru_i18n::Key::SharingNoLongerShared
