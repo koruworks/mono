@@ -858,7 +858,7 @@ impl ImageCache {
                 .and_then(|group| group.get(hash))
                 .map(|hold| hold.reason)
                 .or_else(|| {
-                    (!self.has_memo_space(scope, hash)).then_some("shared_preview_unavailable")
+                    (!self.memo_has_room()).then_some("shared_preview_unavailable")
                 }),
             ImageViewScope::Private(_) => self.holds.get(hash).map(String::as_str),
             ImageViewScope::Hidden => None,
