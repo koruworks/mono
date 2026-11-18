@@ -239,6 +239,13 @@ impl Backend for SqliteBackend {
         adoption::retirement(self, job)
     }
 
+    fn prepare_completed_rejoin_cleanup(
+        &self,
+        job: &koru_store_core::adoption::Job,
+    ) -> Result<Option<koru_store_core::adoption::CompletedRejoinCleanup>> {
+        adoption::prepare_completed_rejoin_cleanup(self, job)
+    }
+
     fn inspect_workspace_authority(&self, id: WorkspaceId) -> Result<bool> {
         SqliteWorkspace::inspect_authority_metadata(
             self.prepare_existing_connection(id, false)?,

@@ -389,6 +389,36 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(())
     }
 
+    /// Grant cleanup only for the durable completed neighboring job. The
+    /// first Join still owns the canonical allocation and can never match.
+    /// An issued cleanup can only retire the immutable, unique stage receipt.
+    pub fn prepare_completed_rejoin_cleanup(
+        &self,
+        job: &Job,
+    ) -> Result<Option<crate::adoption::CompletedRejoinCleanup>> {
+        let intent = &job.intent;
+        if !matches!(job.phase, Phase::Complete { .. })
+            || self
+                .adoption_job(intent.expected_profile, intent.id)?
+                .as_ref()
+                != Some(job)
+        {
+            return Ok(None);
+        }
+        let workspace = intent.consent.workspace;
+        let Some(original) = self.active_adoption(intent.expected_profile, workspace)? else {
+            return Ok(None);
+        };
+        if original.intent.id == intent.id
+            || !matches!(original.phase, Phase::Complete { .. })
+            || original.intent.scope != intent.scope
+            || original.intent.consent.genesis != intent.consent.genesis
+        {
+            return Ok(None);
+        }
+        self.backend.prepare_completed_rejoin_cleanup(job)
+    }
+
     /// **The finish of a rejoin**, after the merge. At Ready it checks only
     /// that the copy's record contains the staged one (`staged`) and records
     /// Promoted ("merged"); from Promoted it records Complete, with the

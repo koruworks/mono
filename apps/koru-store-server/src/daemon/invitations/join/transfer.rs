@@ -658,7 +658,29 @@ async fn complete_rejoin(
         reader.shared_parent_changed(workspace, None);
     }
     state.notify_catalog_change();
+    cleanup_completed_rejoin(state, complete.clone()).await;
     Ok(complete)
+}
+
+pub(super) async fn cleanup_completed_rejoin(state: Arc<AppState>, job: Job) {
+    let operation = job.intent.id;
+    let cleanup = tokio::task::spawn_blocking(move || {
+        let cleanup = state
+            .store
+            .lock()
+            .map_err(|_| refused())?
+            .prepare_completed_rejoin_cleanup(&job)?;
+        if let Some(cleanup) = cleanup {
+            cleanup()?;
+        }
+        Ok::<_, Error>(())
+    })
+    .await;
+    match cleanup {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(?operation, %error, "completed rejoin stage retained"),
+        Err(error) => tracing::warn!(?operation, %error, "completed rejoin cleanup worker failed"),
+    }
 }
 
 pub(super) fn may_finish_locally(job: &Job) -> bool {
