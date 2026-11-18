@@ -68,10 +68,9 @@ use std::collections::HashSet;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-#[cfg(test)]
-use koru_api_client::ManifestRef;
 use koru_api_client::{
-    LocalPendingProbeReply, LocalPendingProbeRequest, MemberRole, SharedStanding,
+    LocalPendingProbeReply, LocalPendingProbeRequest, ManifestRef, MemberRole, MembershipEnded,
+    SharedStanding,
 };
 use koru_core::schema::WorkspaceDoc;
 use koru_store_core::errors::{Code, Error};
@@ -208,9 +207,7 @@ fn stated_own_copy_basis(stated: &SharedStanding) -> Option<OwnCopyBasisV1> {
         && stated.publication_basis.is_none()
         && matches!(
             stated.ended,
-            Some(
-                koru_store_wire::MembershipEnded::Left | koru_store_wire::MembershipEnded::Removed
-            )
+            Some(MembershipEnded::Left | MembershipEnded::Removed)
         );
     if confirmed {
         stated.own_copy_basis

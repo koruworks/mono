@@ -2898,7 +2898,7 @@ fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoc
         "generic denial did not authorize retained pixels"
     );
     let mut former = standing(binding, genesis, false);
-    former.ended = Some(koru_store_wire::MembershipEnded::Removed);
+    former.ended = Some(MembershipEnded::Removed);
     window.apply_statement(workspace, Ok(Some(former.clone())), false);
     assert!(
         window.own_copy_identity(workspace).is_none(),
@@ -2970,7 +2970,7 @@ fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoc
         "a different Store basis retires pixels even without an observed rejoin"
     );
 
-    former.ended = Some(koru_store_wire::MembershipEnded::Unknown);
+    former.ended = Some(MembershipEnded::Unknown);
     window.apply_statement(workspace, Ok(Some(former)), true);
     assert!(window.own_copy_identity(workspace).is_none());
 }
