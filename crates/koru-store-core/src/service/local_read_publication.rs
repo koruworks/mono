@@ -137,7 +137,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         document: DocumentId,
     ) -> Result<LocalReadPublication> {
-        self.prepare_read_permit(workspace, document, false)
+        self.prepare_read_permit(workspace, document, false, None)
     }
 
     /// **A former member's room read of their own copy**, and nothing more.
@@ -157,7 +157,45 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         document: DocumentId,
     ) -> Result<LocalReadPublication> {
-        self.prepare_read_permit(workspace, document, true)
+        self.prepare_bound_own_copy_read(workspace, document, None)
+    }
+
+    pub(super) fn prepare_bound_own_copy_read(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        expected: Option<&crate::local_read_publication::OwnCopyBasisV1>,
+    ) -> Result<LocalReadPublication> {
+        self.prepare_read_permit(workspace, document, true, expected)
+    }
+
+    pub(super) fn own_copy_basis_of(
+        &mut self,
+        workspace: WorkspaceId,
+        admitted: &shared_local::Admitted,
+    ) -> Result<crate::local_read_publication::OwnCopyBasisV1> {
+        let ended_by = admitted
+            .predecessor
+            .filter(|_| admitted.is_former_member())
+            .ok_or_else(stale)?;
+        let manifest = self.open.get(&workspace).ok_or_else(stale)?.manifest_id;
+        let (observation, placement) = self.catalog.local_read_basis(workspace, manifest)?;
+        let mut digest =
+            blake3::Hasher::new_derive_key("Koru former local attachment read basis v1");
+        digest.update(workspace.as_uuid().as_bytes());
+        digest.update(&admitted.genesis.0);
+        digest.update(&ended_by.0);
+        digest.update(admitted.actor.profile.as_uuid().as_bytes());
+        digest.update(&admitted.actor.binding.0);
+        digest.update(&observation.incarnation.to_le_bytes());
+        digest.update(&self.local_epoch.to_le_bytes());
+        let governance = admitted.governance_version.encode();
+        digest.update(&(governance.len() as u64).to_le_bytes());
+        digest.update(&governance);
+        digest.update(&placement);
+        Ok(crate::local_read_publication::OwnCopyBasisV1::from_bytes(
+            *digest.finalize().as_bytes(),
+        ))
     }
 
     fn prepare_read_permit(
@@ -165,6 +203,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         document: DocumentId,
         own_copy: bool,
+        expected: Option<&crate::local_read_publication::OwnCopyBasisV1>,
     ) -> Result<LocalReadPublication> {
         let before = self.catalog.local_read_observation()?;
         let admitted = if own_copy {
@@ -179,6 +218,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         } else {
             self.ensure_member_open(workspace, shared_local::Access::Read)?
         };
+        if let Some(expected) = expected {
+            let current =
+                self.own_copy_basis_of(workspace, admitted.as_ref().ok_or_else(stale)?)?;
+            if &current != expected {
+                return Err(stale());
+            }
+        }
         let placement = self.catalog.workspace(workspace)?.ok_or_else(stale)?.owner;
         let repo = &self.open[&workspace].repo;
         let shared = match &admitted {

@@ -1444,6 +1444,7 @@ fn the_sharing_identity_comes_only_from_the_stores_statement() {
             genesis: f.genesis.id().unwrap().key(),
             role: MemberRole::Owner,
             may_write: true,
+            own_copy_basis: None,
             publication_basis: stated.publication_basis.clone(),
             ended: None,
         }

@@ -14,15 +14,7 @@ pub const MAGIC: &[u8; 4] = b"KORU";
 
 pub fn encode(bundle: &Bundle) -> Result<Vec<u8>> {
     bundle.validate()?;
-    let manifest = serde_json::to_vec(&bundle.manifest)
-        .map_err(|e| Error::new(Code::Internal, format!("encode manifest: {e}")))?;
-    let manifest_len = u32::try_from(manifest.len())
-        .map_err(|_| Error::new(Code::InvalidRequest, "bundle manifest is too large"))?;
-
-    let mut out = Vec::with_capacity(manifest.len() + 64);
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&manifest_len.to_le_bytes());
-    out.extend_from_slice(&manifest);
+    let mut out = encode_header(&bundle.manifest)?;
 
     for document in &bundle.manifest.documents {
         let bytes = bundle.snapshot_of(document.id).ok_or_else(|| {
@@ -103,10 +95,26 @@ pub fn decode(bytes: &[u8]) -> Result<Bundle> {
     Ok(bundle)
 }
 
+/// Prefix for the existing framed bundle, shared by buffer and stream producers.
+pub fn encode_header(manifest: &BundleManifest) -> Result<Vec<u8>> {
+    let manifest = serde_json::to_vec(manifest)
+        .map_err(|e| Error::new(Code::Internal, format!("encode manifest: {e}")))?;
+    let length = entry_length(manifest.len() as u64)?;
+    let mut out = Vec::with_capacity(manifest.len() + 8);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&length);
+    out.extend_from_slice(&manifest);
+    Ok(out)
+}
+
+pub fn entry_length(length: u64) -> Result<[u8; 4]> {
+    Ok(u32::try_from(length)
+        .map_err(|_| Error::new(Code::InvalidRequest, "a bundle entry is too large"))?
+        .to_le_bytes())
+}
+
 fn push_entry(out: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
-    let length = u32::try_from(bytes.len())
-        .map_err(|_| Error::new(Code::InvalidRequest, "a bundle entry is too large"))?;
-    out.extend_from_slice(&length.to_le_bytes());
+    out.extend_from_slice(&entry_length(bytes.len() as u64)?);
     out.extend_from_slice(bytes);
     Ok(())
 }

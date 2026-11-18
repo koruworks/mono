@@ -5,7 +5,7 @@
 
 mod budget;
 mod jobs;
-mod stream;
+pub(in crate::daemon) mod stream;
 pub(super) use jobs::{Jobs, STATUS_WAIT, authorize, authorize_with};
 pub(super) use stream::open as open_stream;
 

@@ -26,17 +26,36 @@ pub async fn export(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
     Path(workspace): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<axum::response::Response> {
     caller.require(Scope::ReadDocuments)?;
     let workspace = WorkspaceId::parse(&workspace)
         .ok_or_else(|| ApiError::new(Code::InvalidId, "not a uuid"))?;
-    // A local client's request: a former member's own copy is admitted
-    // through it and exported as a private bundle; a current member of a
-    // shared workspace is still refused, and a private workspace is
-    // unaffected.
-    let bundle = lock(&state)?
-        .local_client()
-        .export_workspace(workspace, Timestamp::now())?;
+    let expected = super::workspaces::own_copy::expected_basis(&headers)?;
+    let private = {
+        let mut store = lock(&state)?;
+        if store.has_shared_authority(workspace)? {
+            None
+        } else {
+            if expected.is_some() {
+                return Err(Error::bare(Code::Forbidden).into());
+            }
+            Some(
+                store
+                    .local_client()
+                    .export_workspace(workspace, Timestamp::now())?,
+            )
+        }
+    };
+    let Some(bundle) = private else {
+        let service = state
+            .invitation_service()
+            .ok_or_else(|| koru_store_core::shared_local::Refused::Export.error())?;
+        return super::workspaces::own_copy::bundle_response(
+            workspace,
+            service.own_copy_export(workspace, expected).await?,
+        );
+    };
     Ok((
         [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
         encode(&bundle)?,

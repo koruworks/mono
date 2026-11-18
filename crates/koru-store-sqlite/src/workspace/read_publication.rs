@@ -58,3 +58,45 @@ pub(super) fn check(connection: &Connection, basis: &RepositoryReadBasis) -> Res
     }
     Ok(())
 }
+
+pub(super) fn publish_own_copy_export(
+    connection: &mut Connection,
+    basis: &RepositoryReadBasis,
+    manifest: &koru_store_core::shared_blobs::StorageCut,
+    resources: Option<&[(koru_store_core::shared_blobs::StorageCut, String)]>,
+    blobs: &[&koru_store_core::shared_blobs::BlobCheck],
+    publish: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_failed)?;
+    check(&tx, basis)?;
+    let shared = basis
+        .shared
+        .as_ref()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    if basis.document != manifest.resource
+        || shared.descriptor.kind != koru_store_core::collaboration::ResourceKind::Manifest
+        || super::shared_blobs::position(&tx, manifest.resource)? != *manifest
+    {
+        return Err(Error::bare(Code::IdempotencyConflict));
+    }
+    if let Some(resources) = resources {
+        for (cut, _) in resources {
+            if super::shared_blobs::position(&tx, cut.resource)? != *cut {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
+        }
+    }
+    for blob in blobs {
+        if blob.manifest_cut != *manifest
+            || blob.descriptor.genesis != shared.genesis
+            || blob.descriptor.workspace != basis.workspace
+        {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        super::shared_blobs::check_read(&tx, blob)?;
+    }
+    publish()?;
+    tx.rollback().map_err(sql_failed)
+}

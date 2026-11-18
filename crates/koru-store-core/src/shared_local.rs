@@ -120,6 +120,7 @@ pub struct LocalMembers {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalSharing {
+    pub own_copy_basis: Option<crate::local_read_publication::OwnCopyBasisV1>,
     pub publication_basis: Option<crate::local_pending::LocalPublicationBasisV1>,
     /// The governance unit's document id, as the receipt holds it.
     pub governance: crate::DocumentId,

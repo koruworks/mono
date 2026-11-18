@@ -11,7 +11,7 @@ fn protocol() -> Error {
     )
 }
 
-trait ScopedBody: Read {
+pub(super) trait ScopedBody: Read {
     fn scoped_headers(&self) -> &reqwest::header::HeaderMap;
     fn scoped_length(&self) -> Option<u64>;
 }
@@ -24,7 +24,7 @@ impl ScopedBody for reqwest::blocking::Response {
     }
 }
 
-fn read_scoped_body(
+pub(super) fn read_scoped_body(
     response: &mut impl ScopedBody,
     resource: DocumentId,
     hash: &BlobHash,

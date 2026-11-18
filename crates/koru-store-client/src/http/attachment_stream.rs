@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
+use koru_store_core::local_read_publication::OwnCopyBasisV1;
 use koru_store_wire::scoped_blobs::*;
 use koru_store_wire::{
-    ATTACHMENT_GENESIS_HEADER, ATTACHMENT_SIZE_HEADER, ATTACHMENT_TRANSFER_LIFETIME,
-    ATTACHMENT_WORKSPACE_HEADER, AttachmentScope,
+    ATTACHMENT_AUTHORITY_HEADER, ATTACHMENT_GENESIS_HEADER, ATTACHMENT_SIZE_HEADER,
+    ATTACHMENT_TRANSFER_LIFETIME, ATTACHMENT_WORKSPACE_HEADER, AttachmentScope,
 };
 use std::io::{Read, Write};
 
@@ -25,24 +26,39 @@ impl Client {
         scope: &AttachmentScope,
         target: &mut impl Write,
     ) -> Result<u64> {
+        self.write_attachment_from(scope, target, "/v1/shared-attachments/stream", None, None)
+    }
+
+    pub(super) fn write_attachment_from(
+        &self,
+        scope: &AttachmentScope,
+        target: &mut impl Write,
+        route: &str,
+        authority: Option<&str>,
+        expected: Option<&OwnCopyBasisV1>,
+    ) -> Result<u64> {
         koru_store_core::shared_blobs::canonical_hash(scope.hash.as_str())?;
         // An ambiguous pre-header failure may follow an already-authorized
         // fetch. Starting a fresh request would adopt a new membership.
         let response =
             self.send_with_retry_policy(RetryPolicy::AuthenticationOnly, |discovery| {
-                self.http
-                    .post(format!(
-                        "{}/v1/shared-attachments/stream",
-                        discovery.base_url()
-                    ))
+                let mut request = self
+                    .http
+                    .post(format!("{}{route}", discovery.base_url()))
                     .bearer_auth(&discovery.token)
                     .timeout(ATTACHMENT_TRANSFER_LIFETIME)
-                    .json(scope)
+                    .json(scope);
+                if let Some(expected) = expected {
+                    request =
+                        request.header(koru_store_wire::OWN_COPY_BASIS_HEADER, expected.key());
+                }
+                request
             })?;
         let mut response = self.check(response)?;
         let headers = response.headers();
         let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
-        if text("content-type") != Some("application/octet-stream")
+        if text(ATTACHMENT_AUTHORITY_HEADER) != authority
+            || text("content-type") != Some("application/octet-stream")
             || headers.contains_key(reqwest::header::CONTENT_LENGTH)
             || text(SCOPED_BLOB_VERSION_HEADER) != Some(SCOPED_BLOB_VERSION)
             || text(SCOPED_BLOB_RESOURCE_HEADER) != Some(scope.document.to_storage().as_str())

@@ -2,6 +2,7 @@
 
 use super::*;
 use koru_store_core::ids::AdmissionInvitationId;
+use koru_store_core::local_read_publication::OwnCopyBasisV1;
 use koru_store_wire::{
     CommitInvitation, PrepareInvitation, PreparedInvitation, WorkspaceInvitation,
 };
@@ -21,6 +22,33 @@ pub enum AttachmentStreamPiece {
 }
 
 pub trait InvitationService: Send + Sync {
+    fn own_copy_range(
+        &self,
+        _: koru_store_wire::AttachmentScope,
+        _: Option<OwnCopyBasisV1>,
+        _: u64,
+        _: usize,
+    ) -> InvitationFuture<'_, koru_store_core::Result<koru_store_core::shared_blobs::BlobValue>>
+    {
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
+
+    fn own_copy_stream(
+        &self,
+        _: koru_store_wire::AttachmentScope,
+        _: Option<OwnCopyBasisV1>,
+    ) -> InvitationFuture<'_, AttachmentStream> {
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
+
+    fn own_copy_export(
+        &self,
+        _: WorkspaceId,
+        _: Option<OwnCopyBasisV1>,
+    ) -> InvitationFuture<'_, AttachmentStream> {
+        Box::pin(async { Err(koru_store_core::shared_local::Refused::Export.error()) })
+    }
+
     fn shared_reading(
         &self,
         _: koru_store_wire::AttachmentScope,
@@ -220,12 +248,19 @@ pub async fn stream_attachment(
     Extension(caller): Extension<Caller>,
     Json(scope): Json<koru_store_wire::AttachmentScope>,
 ) -> ApiResult<axum::response::Response> {
-    use axum::http::{HeaderValue, header};
     caller.require(Scope::ReadDocuments)?;
     let service = state
         .invitation_service()
         .ok_or_else(|| Error::bare(Code::Forbidden))?;
     let stream = service.stream_attachment(scope.clone()).await?;
+    attachment_response(stream, &scope)
+}
+
+pub(super) fn attachment_response(
+    stream: AttachmentStream,
+    scope: &koru_store_wire::AttachmentScope,
+) -> ApiResult<axum::response::Response> {
+    use axum::http::{HeaderValue, header};
     let mut response = axum::response::Response::new(attachment_body(stream.pieces));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -258,7 +293,7 @@ pub async fn stream_attachment(
     Ok(response)
 }
 
-fn attachment_body(
+pub(super) fn attachment_body(
     pieces: tokio::sync::mpsc::Receiver<koru_store_core::Result<AttachmentStreamPiece>>,
 ) -> axum::body::Body {
     let stream = futures_util::stream::unfold(Some(pieces), |pieces| async {
