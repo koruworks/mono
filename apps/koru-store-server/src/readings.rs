@@ -835,30 +835,7 @@ fn answer(
 ) -> koru_store_wire::readings::ReadingAnswer {
     use koru_store_wire::readings::{ReadingAnswer, ReadingPage};
     match entry {
-        Some(reading) => ReadingAnswer {
-            corrections: corrections::wire(&reading.corrections),
-            workspace,
-            hash: row.hash.clone(),
-            document: parent,
-            reader: reading.reader.map(|r| r.as_str().to_owned()),
-            generation: reading.generation,
-            status: reading.status.map(|s| s.as_str().to_owned()),
-            reason: reading.reason.map(|r| r.as_str().to_owned()),
-            source: reading.source.map(|s| s.as_str().to_owned()),
-            confidence: reading.confidence,
-            pages_done: reading.pages_done,
-            pages: reading
-                .pages
-                .into_iter()
-                .map(|(page, text)| ReadingPage {
-                    page,
-                    text: text.into_string(),
-                })
-                .collect(),
-            offers: Default::default(),
-            failed_here: None,
-            local: None,
-        },
+        Some(reading) => answer_from_entry(workspace, parent, &row.hash, reading),
         None => ReadingAnswer {
             corrections: Default::default(),
             workspace,
@@ -1098,3 +1075,36 @@ pub fn report_to_console(root: &Path, hash: Option<&str>) -> koru_store_core::er
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn answer_from_entry(
+    workspace: WorkspaceId,
+    parent: koru_store_core::ids::DocumentId,
+    hash: &str,
+    reading: koru_read::Reading,
+) -> koru_store_wire::readings::ReadingAnswer {
+    use koru_store_wire::readings::{ReadingAnswer, ReadingPage};
+    ReadingAnswer {
+        corrections: corrections::wire(&reading.corrections),
+        workspace,
+        hash: hash.to_owned(),
+        document: parent,
+        reader: reading.reader.map(|r| r.as_str().to_owned()),
+        generation: reading.generation,
+        status: reading.status.map(|s| s.as_str().to_owned()),
+        reason: reading.reason.map(|r| r.as_str().to_owned()),
+        source: reading.source.map(|s| s.as_str().to_owned()),
+        confidence: reading.confidence,
+        pages_done: reading.pages_done,
+        pages: reading
+            .pages
+            .into_iter()
+            .map(|(page, text)| ReadingPage {
+                page,
+                text: text.into_string(),
+            })
+            .collect(),
+        offers: Default::default(),
+        failed_here: None,
+        local: None,
+    }
+}

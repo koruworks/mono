@@ -21,6 +21,13 @@ pub enum AttachmentStreamPiece {
 }
 
 pub trait InvitationService: Send + Sync {
+    fn shared_reading(
+        &self,
+        _: koru_store_wire::AttachmentScope,
+    ) -> InvitationFuture<'_, koru_store_wire::readings::SharedReadingAnswer> {
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
+
     fn begin_attachment_file(
         &self,
         _: WorkspaceId,
@@ -411,4 +418,16 @@ pub async fn create_attachment_file(
         .await?;
     let complete = read_attachment_upload(stage, body).await?;
     Ok(Json(service.finish_attachment_file(complete).await?))
+}
+
+pub async fn shared_reading(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Json(scope): Json<koru_store_wire::AttachmentScope>,
+) -> ApiResult<Json<koru_store_wire::readings::SharedReadingAnswer>> {
+    caller.require(Scope::ReadDocuments)?;
+    let service = state
+        .invitation_service()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    Ok(Json(service.shared_reading(scope).await?))
 }

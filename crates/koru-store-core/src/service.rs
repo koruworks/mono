@@ -109,6 +109,7 @@ pub use collaborator_manifest::{
     StagedManifestImport,
 };
 mod shared_blobs;
+pub use shared_blobs::{CheckedSharedReading, PreparedSharedReading};
 mod shared_local;
 pub use shared_local::LocalClient;
 mod local_read_publication;

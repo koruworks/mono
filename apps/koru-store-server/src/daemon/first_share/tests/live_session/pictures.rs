@@ -1117,9 +1117,15 @@ async fn reading_activation_bootstrap_and_rejoin_exclude_all_obsolete_words() {
     let workspace = a.fixture.workspace;
     let current = BlobHash::parse(&format!("b3:{}", "ab".repeat(32))).unwrap();
     let retired = BlobHash::parse(&format!("b3:{}", "cd".repeat(32))).unwrap();
-    let (parent, old) = {
+    let (parent, sibling, old) = {
         let mut store = a.fixture.state.store.lock().unwrap();
         let parent = page_with_picture(&mut store, workspace, "Picture", &current);
+        let sibling = page_with_picture(
+            &mut store,
+            workspace,
+            "Same picture on another page",
+            &current,
+        );
         let bytes = store.local_client().snapshot(workspace, parent).unwrap();
         let mut doc = WorkspaceDoc::from_snapshot(&bytes).unwrap();
         let before = doc.doc().oplog_vv();
@@ -1200,7 +1206,7 @@ async fn reading_activation_bootstrap_and_rejoin_exclude_all_obsolete_words() {
                 )
                 .unwrap();
         }
-        (parent, old)
+        (parent, sibling, old)
     };
     let status = a
         .fixture
@@ -1270,8 +1276,39 @@ async fn reading_activation_bootstrap_and_rejoin_exclude_all_obsolete_words() {
     drop(cut);
     drop(repo);
     drop(authority);
-    join(&a, &b, MemberRole::Editor).await;
+    join(&a, &b, MemberRole::Viewer).await;
     verify_joined();
+    let viewer = b.fixture.state.invitation_service().unwrap();
+    let scope = koru_store_wire::AttachmentScope {
+        workspace,
+        genesis: receipt.genesis_id,
+        document: parent,
+        hash: current.clone(),
+    };
+    assert!(!holds_object(roots[1].path(), &current));
+    let answer = viewer.shared_reading(scope.clone()).await.unwrap();
+    assert!(answer.member_supplied);
+    assert_eq!(
+        answer.reading.unwrap().pages[0].text,
+        "current-transcription"
+    );
+    let absent = viewer
+        .shared_reading(koru_store_wire::AttachmentScope {
+            document: sibling,
+            ..scope.clone()
+        })
+        .await
+        .unwrap();
+    assert!(!absent.member_supplied);
+    assert!(absent.reading.is_none());
+    let retired = viewer
+        .shared_reading(koru_store_wire::AttachmentScope {
+            hash: retired,
+            ..scope
+        })
+        .await;
+    assert_eq!(retired.unwrap_err().code(), Code::Forbidden);
+    drop(viewer);
     removed_untold(&a, &b).await;
     rejoin(&a, &b, MemberRole::Editor).await;
     verify_joined();

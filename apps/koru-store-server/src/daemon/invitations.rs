@@ -673,6 +673,56 @@ impl Host {
     }
 }
 impl InvitationService for Host {
+    fn shared_reading(
+        &self,
+        scope: koru_store_wire::AttachmentScope,
+    ) -> InvitationFuture<'_, koru_store_wire::readings::SharedReadingAnswer> {
+        Box::pin(async move {
+            use koru_store_wire::readings::SharedReadingAnswer;
+            let state = self.state()?;
+            tokio::task::spawn_blocking(move || {
+                let capture = state
+                    .store
+                    .lock()
+                    .map_err(|_| refused())?
+                    .local_client()
+                    .prepare_shared_reading(
+                        koru_store_core::scoped_content::Target {
+                            workspace: scope.workspace,
+                            resource: scope.document,
+                            genesis: scope.genesis,
+                        },
+                        scope.hash.clone(),
+                    )?;
+                let (checked, doc) = capture.decode(&super::shared_blobs::KoruReferences)?;
+                let reading = doc
+                    .map(super::shared_blobs::shared_reading_values)
+                    .transpose()?
+                    .and_then(|mut entries| entries.remove(scope.hash.as_str()))
+                    .map(|reading| {
+                        crate::readings::answer_from_entry(
+                            scope.workspace,
+                            scope.document,
+                            scope.hash.as_str(),
+                            reading,
+                        )
+                    });
+                let member_supplied = reading.is_some();
+                state
+                    .store
+                    .lock()
+                    .map_err(|_| refused())?
+                    .local_client()
+                    .publish_shared_reading(checked, || SharedReadingAnswer {
+                        reading,
+                        member_supplied,
+                    })
+            })
+            .await
+            .map_err(|_| refused())?
+        })
+    }
+
     fn begin_attachment_file(
         &self,
         workspace: WorkspaceId,

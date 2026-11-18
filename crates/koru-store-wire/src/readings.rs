@@ -23,6 +23,13 @@ use koru_store_core::ids::{DocumentId, WorkspaceId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// A committed reading for one exact shared parent and attachment pair.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SharedReadingAnswer {
+    pub reading: Option<ReadingAnswer>,
+    pub member_supplied: bool,
+}
+
 /// **The winning reading of one blob in one workspace** — the one the index
 /// finds it by: the highest generation, then the best status, then the one
 /// that reached the most pages.

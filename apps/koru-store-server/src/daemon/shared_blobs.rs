@@ -27,6 +27,7 @@ impl ObjectReader for SqliteObjects {
 }
 
 mod reading;
+pub(super) use reading::values as shared_reading_values;
 
 pub struct KoruReferences;
 impl ReferenceExtractor for KoruReferences {

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct KoruReadingSanitizer;
 
-pub(super) fn values(doc: loro::LoroDoc) -> Result<BTreeMap<String, Reading>> {
+pub(in crate::daemon) fn values(doc: loro::LoroDoc) -> Result<BTreeMap<String, Reading>> {
     if doc.len_ops() > 300_000 {
         return Err(Error::bare(Code::ReadingSourceUnverified));
     }
