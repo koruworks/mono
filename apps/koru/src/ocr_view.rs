@@ -27,7 +27,7 @@ use winit::{
     window::CursorIcon,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Edit,
     Save,

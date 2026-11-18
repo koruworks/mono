@@ -8571,8 +8571,11 @@ mod tests {
             .expect("tools/list over stdio");
         server_task.abort();
 
-        // The router's 25 and the three view tools (`apps`).
-        assert_eq!(listed.tools.len(), 28);
+        // The complete router and the three view tools (`apps`).
+        assert_eq!(
+            listed.tools.len(),
+            KoruMcp::tool_router().list_all().len() + 3
+        );
         assert!(listed.next_cursor.is_none(), "one page when paging is off");
         let line = serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "result": &listed}))
             .expect("reply JSON");
