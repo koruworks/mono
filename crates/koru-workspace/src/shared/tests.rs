@@ -2882,6 +2882,21 @@ fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoc
         workspace,
         Standing::new(Known::Pending, session.client().clone()),
     );
+    window.apply_statement(
+        workspace,
+        Ok(Some(standing(binding, genesis, false))),
+        false,
+    );
+    assert!(
+        window
+            .image_authority(explore::koru_document(doc))
+            .is_some()
+    );
+    window.apply_statement(workspace, Err(Error::bare(Code::Forbidden)), false);
+    assert!(
+        window.own_copy_identity(workspace).is_none(),
+        "generic denial did not authorize retained pixels"
+    );
     let mut former = standing(binding, genesis, false);
     former.ended = Some(koru_store_wire::MembershipEnded::Removed);
     let expected = (binding, genesis.key());
@@ -2890,7 +2905,8 @@ fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoc
         branches: Vec::new(),
         refusal: None,
     };
-    let wrong = standing(DocumentId::new(), genesis, false);
+    let mut wrong = former.clone();
+    wrong.governance = DocumentId::new();
     confirm_probe_former(
         &mut reply,
         &expected,
