@@ -769,6 +769,8 @@ sent, so a request that left its ids out replays as itself, and the replay's
 
 An image is two steps, and neither step puts the file in the model's context.
 
+For a former member’s read-only **Own copy**, use the desktop to view or save local attachments and export a backup. Shared attachment MCP tools require current membership.
+
 To read extracted words, call `read_attachment_text` with the shared
 workspace and standalone file document, or with the picture’s parent
 document and `node_id`. This uses the exact shared attachment. A Viewer
