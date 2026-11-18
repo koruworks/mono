@@ -35,8 +35,9 @@ fn populated() -> (SystemDoc, ListId, TagId) {
         .unwrap();
     let tag = sys.create_tag("Topic", Some("future-color"), 1).unwrap();
     let list = sys
-        .create_list("blob:not-a-locator", Some("blob:opaque-color"), 1)
-        .unwrap();
+        .create_list_under(None, "blob:not-a-locator", Some("blob:opaque-color"), 1)
+        .unwrap()
+        .id();
     sys.set_list_order(list, Some(7)).unwrap();
     for page in [PageKey::List(list), PageKey::Bucket(Bucket::Today)] {
         sys.add_page_generation(page, 0).unwrap();

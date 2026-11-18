@@ -2056,7 +2056,7 @@ fn a_shared_tab_in_a_private_window_is_held_for_a_viewer() {
 fn a_viewer_cannot_change_the_workspace_system_document() {
     let f = Fixture::new();
     let mut owner = f.open(f.shared).unwrap();
-    let made = owner.create_list("Owner list", None);
+    let made = owner.create_list_under(None, "Owner list", None);
     assert!(made.is_some());
     wait_for("the owner's list to settle", || {
         owner.tick();
@@ -2077,7 +2077,7 @@ fn a_viewer_cannot_change_the_workspace_system_document() {
         .len()
         == 1));
     let list = window.lists_snapshot()[0].id;
-    assert_eq!(window.create_list("Viewer list", None), None);
+    assert_eq!(window.create_list_under(None, "Viewer list", None), None);
     assert_eq!(window.create_tag("viewer-tag"), None);
     assert!(!window.rename_list(list, "Renamed by a viewer"));
     assert!(!window.set_list_color(list, Some("red")));
@@ -2367,7 +2367,10 @@ fn a_native_page_retries_exact_s1_after_s2_and_keeps_refused_work_out_of_reopen(
     use koru_workspace::store::revisions::{self, shared};
     let f = Fixture::new();
     let mut owner = f.open_native(f.shared).unwrap();
-    let list = owner.create_list("first page title", None).unwrap();
+    let list = owner
+        .create_list_under(None, "first page title", None)
+        .unwrap()
+        .id();
     wait_for("accepted page list", || {
         owner.tick();
         f.store_system()
@@ -3010,7 +3013,11 @@ fn native_scoped_blob_ranges_cover_only_the_original_eligible_resource_without_r
 fn a_native_system_branch_is_preserved_after_refusal_without_rebasing_on_regrant() {
     let f = Fixture::new();
     let mut owner = f.open_native(f.shared).unwrap();
-    assert!(owner.create_list("accepted list", None).is_some());
+    assert!(
+        owner
+            .create_list_under(None, "accepted list", None)
+            .is_some()
+    );
     wait_for("the original System candidate seed to reach Store", || {
         owner.tick();
         f.store_system()

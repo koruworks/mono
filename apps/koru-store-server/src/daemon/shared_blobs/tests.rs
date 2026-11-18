@@ -686,8 +686,9 @@ async fn populated_system_activates_but_document_links_never_grant_blob_access()
     let f = fixture();
     let mut system = SystemDoc::create().unwrap();
     let list = system
-        .create_list("Files", Some("blob:literal-color"), 1)
-        .unwrap();
+        .create_list_under(None, "Files", Some("blob:literal-color"), 1)
+        .unwrap()
+        .id();
     let page = PageKey::List(list);
     system.add_page_generation(page, 0).unwrap();
     system
