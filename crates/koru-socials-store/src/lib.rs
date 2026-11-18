@@ -23,6 +23,7 @@ pub const CHANNEL_KIND: &str = "koru-social-channel";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Unavailable,
+    SharedWorkspace,
     Changed,
     Invalid,
 }
@@ -95,7 +96,14 @@ pub fn save_post(
                 None,
                 document.snapshot().map_err(|_| Error::Invalid)?,
             )
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|error| {
+                use koru_store_core::shared_local::Refused;
+                if Refused::of(&error) == Some(Refused::Import) {
+                    Error::SharedWorkspace
+                } else {
+                    Error::Unavailable
+                }
+            })?;
     }
     Ok(())
 }

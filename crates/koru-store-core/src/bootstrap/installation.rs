@@ -76,7 +76,8 @@ pub fn verify_installation<R: WorkspaceRepo>(
     }
     let mut current = BTreeSet::new();
     let mut expected_descriptors = BTreeMap::new();
-    let mut manifest_resources = None;
+    let mut manifest_kinds = None;
+    let mut current_kinds = BTreeMap::new();
     let mut governance = None;
     let mut proof_seen = false;
     let mut captured = BTreeMap::new();
@@ -102,15 +103,7 @@ pub fn verify_installation<R: WorkspaceRepo>(
                 match descriptor.kind {
                     ResourceKind::Manifest => {
                         let manifest = verify_own_manifest_snapshot(&bytes, entry, receipt)?;
-                        let mut ids =
-                            BTreeSet::from([index.index().manifest, index.index().governance]);
-                        for item in manifest.entries() {
-                            ids.insert(item.id);
-                            if let Some(note) = item.note {
-                                ids.insert(note);
-                            }
-                        }
-                        manifest_resources = Some(ids);
+                        manifest_kinds = Some(manifest.listed_kinds().ok_or_else(invalid)?);
                     }
                     ResourceKind::Governance => {
                         let original = if at_cut {
@@ -134,6 +127,8 @@ pub fn verify_installation<R: WorkspaceRepo>(
                         )?);
                     }
                     ResourceKind::Content => {
+                        let kind = entry.application_kind.as_ref().ok_or_else(invalid)?;
+                        current_kinds.insert(*document, kind.clone());
                         // The audit runs; what the document names needs no
                         // bytes here and grants nothing. A sealed fingerprint
                         // whose bytes are absent is a placeholder, and so is a
@@ -198,8 +193,15 @@ pub fn verify_installation<R: WorkspaceRepo>(
     // naming marker recorded is not a row any Store wrote. Checked here on the
     // rows themselves, independently of the repository's own set check above.
     super::history::check_version_references(index.index(), &captured, &named)?;
+    // Only the installed list can decide which contents must be audited.
+    // A sender may not disguise a listed page as an unsupported kind.
+    if manifest_kinds.as_ref() != Some(&current_kinds) {
+        return Err(Error::new(
+            Code::CrdtRejected,
+            "installed content kinds differ from the document list",
+        ));
+    }
     if !proof_seen
-        || manifest_resources.as_ref() != Some(&current)
         || repo
             .documents()?
             .iter()

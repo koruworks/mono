@@ -1097,7 +1097,9 @@ impl Actor {
                     .with_detail("item", failure.item as u64)
                     .with_detail("stage", format!("{:?}", failure.stage).to_lowercase()),
                     CreateError::Port(port) => {
-                        Failure::new(port.code.clone(), port.to_string(), true)
+                        let retryable = port.code
+                            != koru_store_core::shared_local::Refused::DocumentKind.as_str();
+                        Failure::new(port.code.clone(), port.to_string(), retryable)
                     }
                 })?;
         let status = self

@@ -325,6 +325,7 @@ impl Surface {
                     self.connecting = None;
                     self.message = Some(match failure {
                         backend::Failure::Changed => Label::ChangedElsewhere,
+                        backend::Failure::SharedWorkspace => Label::PrivateWorkspaceOnly,
                         backend::Failure::Invalid | backend::Failure::Unavailable => {
                             Label::SaveFailed
                         }

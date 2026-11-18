@@ -1110,10 +1110,17 @@ fn toast_line(phase: &Phase, edit: bool) -> String {
         Phase::Scheduled { .. } => {
             koru_i18n::t(lang, koru_i18n::Key::DelegateScheduleCreated).to_owned()
         }
-        Phase::Refused { code } => {
-            koru_i18n::fill(koru_i18n::t(lang, koru_i18n::Key::DelegateRefused), &[code])
-        }
+        Phase::Refused { code } => refusal_line(lang, code),
         Phase::Editing { .. } | Phase::Sending | Phase::Scheduling => String::new(),
+    }
+}
+
+pub(super) fn refusal_line(lang: koru_i18n::Lang, code: &str) -> String {
+    use koru_i18n::{Key, fill, t};
+    if code == koru_store_core::shared_local::Refused::DocumentKind.as_str() {
+        t(lang, Key::SharedDocumentKindUnavailable).to_owned()
+    } else {
+        fill(t(lang, Key::DelegateRefused), &[code])
     }
 }
 

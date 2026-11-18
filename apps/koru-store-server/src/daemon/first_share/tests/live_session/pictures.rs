@@ -378,6 +378,14 @@ async fn a_join_installs_kinds_it_does_not_run_and_they_stay_inert() {
     let c = LiveNode::create(roots[2].path(), 83).await;
     let workspace = a.fixture.workspace;
     a.fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .create_document(workspace, "Supported page", "page", None, None, at())
+        .unwrap();
+    a.fixture
         .share(ShareWorkspace::fresh(a.profile()))
         .await
         .unwrap();
@@ -515,6 +523,41 @@ async fn a_join_installs_kinds_it_does_not_run_and_they_stay_inert() {
     assert!(
         grants(roots[2].path(), workspace).is_empty(),
         "a kind this build does not run was granted something"
+    );
+    let leave = body_by(
+        &c,
+        &c.persona,
+        workspace,
+        Action::Leave {
+            expected: expected_of(&c, workspace, c.profile()),
+        },
+    );
+    c.fixture.state.sign_and_commit_fact(leave).await.unwrap();
+    let bundle = c
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .export_workspace(workspace, at())
+        .expect("a former member can export a copy with peer-listed kinds");
+    bundle.validate().unwrap();
+    let exported = Manifest::from_snapshot(
+        bundle
+            .snapshot_of(bundle.manifest_document().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let entries = exported.entries();
+    assert!(
+        entries.iter().any(|entry| entry.title == "Supported page"),
+        "the supported page was exported"
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|entry| koru_store_core::bootstrap::is_shared_kind(&entry.kind))
     );
     c.stop().await;
     b.stop().await;

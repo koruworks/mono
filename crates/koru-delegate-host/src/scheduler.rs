@@ -1035,6 +1035,15 @@ fn schedule_view(listing: ScheduleListing) -> ScheduleView {
 }
 
 fn schedule_failure(error: PortError) -> Failure {
+    let unsupported_kind = koru_store_core::shared_local::Refused::DocumentKind.as_str();
+    if error.code == unsupported_kind {
+        return Failure::new(
+            unsupported_kind,
+            "The schedule operation could not be completed.",
+            false,
+        )
+        .with_detail("port", error.port.name());
+    }
     let retryable = !matches!(
         error.code.as_str(),
         "unknown_workspace"

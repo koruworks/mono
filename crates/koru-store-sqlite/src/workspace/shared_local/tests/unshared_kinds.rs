@@ -118,6 +118,17 @@ fn a_peers_unknown_kinds_are_accepted_kept_joinable_and_never_served() {
     // Inert: no local client is told of them, or can open one.
     let listed = listed_ids(&mut f);
     assert!(listed.contains(&f.page));
+    let mut ids: Vec<_> = odd.iter().map(|(id, _)| *id).collect();
+    ids.push(f.page);
+    let titles = f
+        .store
+        .local_client()
+        .document_titles(f.workspace, &ids)
+        .unwrap();
+    assert_eq!(
+        titles.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [f.page]
+    );
     for (id, kind) in &odd {
         assert!(!listed.contains(id), "{kind} was listed to a local client");
         assert_eq!(
@@ -178,30 +189,52 @@ fn this_device_refuses_to_add_a_kind_outside_the_shared_table() {
     let mut f = Fixture::format_three();
     let rows = f.rows();
     for kind in [RUN, SCHEDULE, SOCIAL_POST, FUTURE] {
-        assert_eq!(
-            code(f.store.local_client().create_document(
-                f.workspace,
-                "Run",
-                kind,
-                None,
-                None,
-                at()
-            )),
-            Code::Forbidden,
-            "{kind} was created"
-        );
+        let refusal = f
+            .store
+            .local_client()
+            .create_document(f.workspace, "Run", kind, None, None, at())
+            .unwrap_err();
+        assert_eq!(Refused::of(&refusal), Some(Refused::DocumentKind));
         let mut client = f.manifest_client(920);
         let before = client.version();
         client
             .add_document(DocumentId::new(), "Listed", kind, None)
             .unwrap();
-        assert_eq!(code(f.send_manifest(&client, &before)), Code::Forbidden);
+        let refusal = f.send_manifest(&client, &before).unwrap_err();
+        assert_eq!(Refused::of(&refusal), Some(Refused::DocumentKind));
         assert_eq!(
             f.rows(),
             rows,
             "a refused {kind} change committed something"
         );
     }
+    let seed = loro::LoroDoc::new();
+    seed.get_text("fixture").insert(0, "seed").unwrap();
+    let refusal = f
+        .store
+        .local_client()
+        .create_seeded_document(
+            f.workspace,
+            "a seeded schedule",
+            SCHEDULE,
+            None,
+            None,
+            "fixture",
+            "seeded schedule",
+            "seed",
+            None,
+            seed.export(loro::ExportMode::all_updates()).unwrap(),
+            at(),
+        )
+        .err()
+        .expect("a seeded schedule must be refused");
+    assert_eq!(Refused::of(&refusal), Some(Refused::DocumentKind));
+    assert_eq!(
+        f.rows(),
+        rows,
+        "a refused seeded change committed something"
+    );
+
     for kind in ["page", "canvas", "task-list"] {
         f.store
             .local_client()

@@ -349,6 +349,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let manifest = &self.open[&workspace].manifest;
         Ok(documents
             .iter()
+            .filter(|document| served_kind(manifest, **document).is_ok())
             .filter_map(|document| Some((*document, manifest.title(*document)?)))
             .collect())
     }
@@ -1190,6 +1191,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         attribution: Option<&str>,
         at: Timestamp,
     ) -> Result<SeededCreation> {
+        if !crate::bootstrap::is_shared_kind(kind) {
+            return Err(Refused::DocumentKind.error());
+        }
         self.require_local_publication(
             workspace,
             document,
@@ -1464,10 +1468,7 @@ fn refuse_unshared_kind(current: &Manifest, staged: &Manifest) -> Result<()> {
     let before: BTreeSet<(DocumentId, String)> = kinds_listed(current).into_iter().collect();
     for (id, kind) in kinds_listed(staged) {
         if !crate::bootstrap::is_shared_kind(&kind) && !before.contains(&(id, kind.clone())) {
-            return Err(Error::new(
-                Code::Forbidden,
-                format!("a document of kind {kind:?} cannot be added to a shared workspace yet"),
-            ));
+            return Err(Refused::DocumentKind.error());
         }
     }
     Ok(())

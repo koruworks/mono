@@ -89,6 +89,7 @@ catalog! {
     Close => ["Close", "Cerrar", "Fechar", "Schließen", "Fermer", "إغلاق", "关闭", "閉じる"],
     Refresh => ["Refresh", "Actualizar", "Atualizar", "Neu laden", "Actualiser", "تحديث", "刷新", "再読み込み"],
     Loading => ["Loading…", "Cargando…", "Carregando…", "Wird geladen…", "Chargement…", "جارٍ التحميل…", "正在加载…", "読み込み中…"],
+    PrivateWorkspaceOnly => ["You can only save posts in a private workspace.", "Solo puedes guardar publicaciones en un espacio de trabajo privado.", "Você só pode salvar publicações em um espaço de trabalho privado.", "Du kannst Beiträge nur in einem privaten Arbeitsbereich speichern.", "Vous pouvez enregistrer des publications uniquement dans un espace de travail privé.", "يمكنك حفظ المنشورات في مساحة عمل خاصة فقط.", "只能在私有工作区中保存帖子。", "投稿はプライベートワークスペースでのみ保存できます。"],
     SaveFailed => ["Could not save. Your changes are still here.", "No se pudo guardar. Tus cambios siguen aquí.", "Não foi possível salvar. Suas alterações continuam aqui.", "Speichern fehlgeschlagen. Deine Änderungen sind noch hier.", "Enregistrement impossible. Vos modifications sont toujours ici.", "تعذر الحفظ. ما زالت تغييراتك هنا.", "无法保存。你的更改仍保留在此处。", "保存できませんでした。変更内容はここに保持されています。"],
     Saved => ["Saved", "Guardado", "Salvo", "Gespeichert", "Enregistré", "تم الحفظ", "已保存", "保存済み"],
     Saving => ["Saving…", "Guardando…", "Salvando…", "Wird gespeichert…", "Enregistrement…", "جارٍ الحفظ…", "正在保存…", "保存中…"],

@@ -866,7 +866,7 @@ fn run_state(lang: Lang, observed: &RunPillState) -> NodeRunState {
 fn refusal(lang: Lang, code: &str) -> String {
     match code {
         UNAVAILABLE => t(lang, Key::DelegateUnavailable).to_owned(),
-        _ => fill(t(lang, Key::DelegateRefused), &[code]),
+        _ => super::delegate::refusal_line(lang, code),
     }
 }
 

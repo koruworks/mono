@@ -4816,7 +4816,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let mut private = Manifest::create(exported_workspace, &record.name, record.created_at)?;
         let mut listed = Vec::new();
         for entry in entries {
-            if !content.contains(&entry.id) {
+            if !content.contains(&entry.id) || !crate::bootstrap::is_shared_kind(&entry.kind) {
                 continue;
             }
             let id = DocumentId::new();
