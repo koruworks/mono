@@ -18,6 +18,15 @@ root alongside it, use `koru.bat root-open .dev-data\root-b`: this uses the buil
 binaries and leaves other roots running. An explicit path may be supplied to
 either command. `koru.bat root-stop <path>` stops only that root's services.
 
+The OCR-enabled read worker links the pinned ONNX Runtime static library. On
+Windows x64, use a Visual Studio 2022 C++ developer environment; MSVC 14.44.35207
+provides the required runtime symbols. VS2019 v142 lacks symbols such as
+`__std_find_trivial_8` and `std::__DOUBLE_POW5_INV_SPLIT`, so an ordinary workspace
+check can pass while `cargo build -p koru-read-worker --features recognition`
+fails at linking. Keep `ORT_LIB_PATH` pointed at the library placed by
+`scripts/setup/fetch-voice-runtime.ps1`; switching ONNX versions is not the fix
+for an older C++ runtime.
+
 Setup's `--agent-skills` option installs coding agent skills.
 Windows `--defender-exclusions` enables the documented
 antivirus exclusions for a trusted development checkout. Neither is needed to
