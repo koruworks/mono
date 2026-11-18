@@ -2222,6 +2222,8 @@ struct Pane<V> {
     /// invalidation — is enforced here instead. A `Cell` because
     /// `request_redraw` takes `&self`.
     needs_frame: std::cell::Cell<bool>,
+    occluded: bool,
+    zero_size: bool,
     /// Whether this window still owes itself a `set_maximized(true)` when it
     /// is first revealed.
     ///
@@ -8281,6 +8283,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 press_origin: None,
                 // The first frame is always owed.
                 needs_frame: std::cell::Cell::new(true),
+                occluded: false,
+                zero_size: false,
                 maximize_on_reveal: std::cell::Cell::new(maximize_on_reveal),
                 focused_once: false,
                 focused: false,
@@ -15974,7 +15978,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.delegate_folder_check = None;
         }
         self.panes.remove(&id);
-        self.images.forget_preview_window(u64::from(id));
+        self.release_preview_window(id);
         if self.panes.is_empty() {
             self.runtime.settings.save_all(
                 &self.runtime.profile_dir,
@@ -17532,6 +17536,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
         result.consumed
     }
 
+    fn release_preview_window(&mut self, id: WindowId) {
+        if self.images.forget_preview_window(u64::from(id)) {
+            self.request_redraw_all();
+        }
+    }
+
     fn redraw(&mut self, id: WindowId) {
         // **Nothing asked for this frame, so do not draw one.**
         //
@@ -17550,6 +17560,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .get(&id)
             .is_some_and(|p| !p.needs_frame.replace(false))
         {
+            return;
+        }
+        if self.panes.get(&id).is_some_and(|pane| {
+            pane.occluded || pane.zero_size || pane.window.is_minimized() == Some(true)
+        }) {
+            self.release_preview_window(id);
             return;
         }
         let _stall = timing::Watch::start("redraw");
@@ -18979,8 +18995,27 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.on_os_theme_changed(os_theme);
             }
 
+            WindowEvent::Occluded(occluded) => {
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.occluded = occluded;
+                }
+                if occluded {
+                    self.release_preview_window(id);
+                } else {
+                    self.request_redraw(id);
+                }
+            }
+
             WindowEvent::Resized(size) => {
-                if size.width > 0 && size.height > 0 {
+                let zero_size = size.width == 0 || size.height == 0;
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.zero_size = zero_size;
+                }
+                if zero_size {
+                    self.release_preview_window(id);
+                    return;
+                }
+                {
                     if let Some(pane) = self.panes.get_mut(&id) {
                         self.context
                             .resize_surface(&mut pane.surface, size.width, size.height);

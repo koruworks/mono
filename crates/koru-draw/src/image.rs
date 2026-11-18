@@ -122,26 +122,36 @@ struct SharedHold {
 
 #[derive(Default)]
 struct PreviewPaint {
-    current: u64,
+    current: Option<u64>,
     occupied: u128,
     // One bit per bounded hold slot, per open window. Closing a window or
     // starting its next paint releases its pins.
-    windows: HashMap<u64, u128>,
+    windows: HashMap<u64, PreviewWindow>,
+}
+
+#[derive(Default)]
+struct PreviewWindow {
+    pins: u128,
+    // Bounded visible misses, used to pin their eventual completion to the
+    // windows that actually drew them during their most recent paint.
+    missing: HashSet<(ImageViewScope, String)>,
 }
 
 impl PreviewPaint {
-    fn pin(&mut self, slot: u8) {
-        *self.windows.entry(self.current).or_default() |= 1 << slot;
+    fn current(&mut self) -> Option<&mut PreviewWindow> {
+        Some(self.windows.entry(self.current?).or_default())
     }
 
     fn pinned(&self) -> u128 {
-        self.windows.values().fold(0, |all, pins| all | pins)
+        self.windows
+            .values()
+            .fold(0, |all, window| all | window.pins)
     }
 
     fn forget(&mut self, slot: u8) {
         self.occupied &= !(1 << slot);
-        for pins in self.windows.values_mut() {
-            *pins &= !(1 << slot);
+        for window in self.windows.values_mut() {
+            window.pins &= !(1 << slot);
         }
     }
 }
@@ -275,16 +285,23 @@ impl ImageCache {
     /// Start one paint pass spanning all panes in a window.
     pub fn begin_preview_frame(&self, window: u64) {
         let mut paint = self.preview_paint.lock().unwrap_or_else(|p| p.into_inner());
-        paint.current = window;
+        paint.current = Some(window);
         paint.windows.remove(&window);
     }
 
-    pub fn forget_preview_window(&mut self, window: u64) {
-        self.preview_paint
+    pub fn forget_preview_window(&mut self, window: u64) -> bool {
+        let paint = self
+            .preview_paint
             .get_mut()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(|p| p.into_inner());
+        let released = paint
             .windows
-            .remove(&window);
+            .remove(&window)
+            .is_some_and(|window| window.pins != 0);
+        if paint.current == Some(window) {
+            paint.current = None;
+        }
+        released
     }
 
     /// Stage only visible demand, coalesced across frames and bounded before
@@ -294,14 +311,18 @@ impl ImageCache {
             .shared_holds
             .get(&scope)
             .and_then(|holds| holds.get(hash));
-        if let Some(hold) = hold {
-            self.preview_paint
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .pin(hold.slot);
-            if hold.retry_cost.is_none() {
-                return;
+        if matches!(scope, ImageViewScope::Shared { .. }) {
+            let mut paint = self.preview_paint.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(window) = paint.current() {
+                if let Some(hold) = hold {
+                    window.pins |= 1 << hold.slot;
+                } else if window.missing.len() < DEMAND_LIMIT {
+                    window.missing.insert((scope, hash.to_owned()));
+                }
             }
+        }
+        if hold.is_some_and(|hold| hold.retry_cost.is_none()) {
+            return;
         }
         let now = Instant::now();
         let waits_for_room = hold
@@ -598,9 +619,14 @@ impl ImageCache {
             .unwrap_or_else(|p| p.into_inner());
         let slot = (!paint.occupied).trailing_zeros() as u8;
         paint.occupied |= 1 << slot;
-        paint.pin(slot);
+        let key = (scope, hash.to_owned());
+        for window in paint.windows.values_mut() {
+            if window.missing.remove(&key) {
+                window.pins |= 1 << slot;
+            }
+        }
         self.shared_holds.entry(scope).or_default().insert(
-            hash.to_owned(),
+            key.1,
             SharedHold {
                 reason,
                 retry_cost,
@@ -1016,6 +1042,15 @@ mod tests {
             assert!(cache.set_shared_hold(a, &index.to_string(), "shared_preview_missing", None));
         }
         cache.begin_preview_frame(1);
+        {
+            let _scope = cache.in_view_scope(b);
+            for index in 0..80 {
+                assert!(cache.get(&index.to_string()).is_none());
+            }
+        }
+        assert_eq!(cache.take_demands(Instant::now()).len(), 80);
+        // A different window paints after this demand, before it completes.
+        cache.begin_preview_frame(2);
         for index in 0..80 {
             assert!(cache.set_shared_hold(b, &index.to_string(), "shared_preview_missing", None));
         }
@@ -1028,7 +1063,20 @@ mod tests {
             .find(|hash| !cache.has_shared_hold(a, hash))
             .unwrap();
         assert!(cache.has_shared_hold(b, &retired));
+        assert_eq!(
+            cache.preview_paint.get_mut().unwrap().pinned().count_ones(),
+            80
+        );
+        assert!(
+            !cache
+                .preview_paint
+                .get_mut()
+                .unwrap()
+                .windows
+                .contains_key(&2)
+        );
         cache.begin_preview_frame(1);
+        assert_eq!(cache.preview_paint.get_mut().unwrap().pinned(), 0);
         {
             let _scope = cache.in_view_scope(a);
             assert!(cache.get(&retired).is_none());
