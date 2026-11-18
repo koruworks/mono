@@ -170,18 +170,23 @@ impl LiveNode {
             persona.identity(),
             &DeviceSigningKey::from_secret_bytes(persona.key),
         );
-        Self::open(store, persona, auto).await
+        Self::open(root, store, persona, auto).await
     }
 
     async fn reopen(root: &std::path::Path, persona: Persona) -> Self {
-        Self::open(open_store(root), persona, false).await
+        Self::open(root, open_store(root), persona, false).await
     }
 
     async fn reopen_auto(root: &std::path::Path, persona: Persona) -> Self {
-        Self::open(open_store(root), persona, true).await
+        Self::open(root, open_store(root), persona, true).await
     }
 
-    async fn open(store: crate::WorkerStore, persona: Persona, auto: bool) -> Self {
+    async fn open(
+        root: &std::path::Path,
+        store: crate::WorkerStore,
+        persona: Persona,
+        auto: bool,
+    ) -> Self {
         let ingress = Arc::new(Ingress::default());
         let runtime = RuntimeHandle::spawn_with_opaque_ingress(
             IrohNetworkConfig {
@@ -231,6 +236,9 @@ impl LiveNode {
             Some(Arc::new(BridgeSigner(gateway.clone()))),
         )
         .await;
+        assert!(fixture.state.set_shared_blob_objects(Arc::new(
+            crate::daemon::shared_blobs::SqliteObjects::new(SqliteBackend::new(root).objects()),
+        )));
         assert!(fixture.state.set_collaborator_port(Arc::new(port)));
         let host = crate::daemon::invitations::install_for_tests(
             &fixture.state,

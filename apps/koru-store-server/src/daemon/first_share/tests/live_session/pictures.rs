@@ -327,6 +327,94 @@ async fn join_and_rejoin_carry_pictures_and_files_as_references_with_no_bytes() 
     a.stop().await;
 }
 
+/// A signed seal is not evidence that the joiner's preexisting bytes came
+/// from this workspace, even if an ordinary association also exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable native Join gate for hostile attachment provenance"]
+async fn a_joined_seal_cannot_launder_a_locally_cached_private_picture() {
+    use koru_store_core::shared_blobs::BlobRequest;
+
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = LiveNode::create(root_a.path(), 81).await;
+    let b = LiveNode::create(root_b.path(), 82).await;
+    let workspace = a.fixture.workspace;
+    let private = b
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .put_blob(
+            b.fixture.workspace,
+            b"private",
+            "image/png",
+            None,
+            at(),
+            None,
+        )
+        .unwrap();
+    let document = page_with_picture(
+        &mut a.fixture.state.store.lock().unwrap(),
+        workspace,
+        "Peer-selected fingerprint",
+        &private.hash,
+    );
+    assert!(!holds_object(root_a.path(), &private.hash));
+    assert!(holds_object(root_b.path(), &private.hash));
+    a.fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    join(&a, &b, MemberRole::Viewer).await;
+    assert!(
+        grants(root_b.path(), workspace)
+            .contains(&(document.to_storage(), private.hash.to_string()))
+    );
+
+    // Simulate retained association metadata. The signed seal and matching
+    // root object are already present, but neither can mint local proof.
+    rusqlite::Connection::open_with_flags(
+        SqliteBackend::new(root_b.path()).workspace_db(workspace),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .unwrap()
+    .execute(
+        "INSERT INTO blobs (hash, size, mime, created_at) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![
+            private.hash.as_str(),
+            private.size,
+            private.mime,
+            at().millis()
+        ],
+    )
+    .unwrap();
+    let read_refused = |node: &LiveNode| {
+        let mut store = node.fixture.state.store.lock().unwrap();
+        let mut local = store.local_client();
+        local
+            .snapshot(workspace, document)
+            .expect("the joined page is readable");
+        local
+            .prepare_local_shared_blob(
+                workspace,
+                document,
+                private.hash.clone(),
+                BlobRequest::Presence,
+            )
+            .err()
+            .unwrap()
+            .code()
+    };
+    assert_eq!(read_refused(&b), Code::Forbidden);
+    let persona = b.persona.clone();
+    b.stop().await;
+    let b = LiveNode::reopen(root_b.path(), persona).await;
+    assert_eq!(read_refused(&b), Code::Forbidden);
+    assert!(holds_object(root_b.path(), &private.hash));
+    b.stop().await;
+    a.stop().await;
+}
+
 /// What a Live session vouches for while it lasts: the one authenticated
 /// peer, in the one workspace (the session's own `PeerAuthority`, without
 /// its transport fence, since the change is handed to the Store directly).

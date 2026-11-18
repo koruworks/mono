@@ -114,7 +114,7 @@ pub const CATALOG_SCHEMA_VERSION: i64 = 14;
 /// `18` adds private local pending-branch identity and terminal Hold status.
 /// `19` admits authenticated collaborator delivery in journal provenance. Its
 /// structural no-op migration fences older readers, including private DBs.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 19;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 20;
 
 /// The manifest `LoroDoc`'s shape, stored as `meta.schema_version`.
 ///

@@ -52,13 +52,17 @@ impl Authority for Evidence {
         effect()
     }
 }
+fn fixture_hash() -> BlobHash {
+    BlobHash::from_digest("b3", blake3::hash(b"range").to_hex().as_str()).unwrap()
+}
+
 struct Extract;
 impl ReferenceExtractor for Extract {
     fn extract(&self, _: &str, doc: loro::LoroDoc) -> Result<Vec<String>> {
-        Ok(if doc.oplog_vv().is_empty() {
+        Ok(if doc.get_text("body").len_unicode() == 0 {
             vec![]
         } else {
-            vec![format!("b3:{}", "ab".repeat(32))]
+            vec![fixture_hash().as_str().to_owned()]
         })
     }
 }
@@ -75,7 +79,7 @@ struct Fixture {
 }
 fn fixture() -> Fixture {
     let name = koru_sqlite::MemoryName::fresh("sealed-attachments");
-    let repo = SqliteWorkspace::in_named_memory(&name).unwrap();
+    let mut repo = SqliteWorkspace::in_named_memory(&name).unwrap();
     let mut store = Store::open(
         crate::SqliteCatalog::in_memory().unwrap(),
         Memory(name.clone()),
@@ -95,6 +99,15 @@ fn fixture() -> Fixture {
     store
         .create_document(workspace, "Empty", "page", None, None, at())
         .unwrap();
+    repo.put_blob(&Blob {
+        hash: fixture_hash(),
+        size: 5,
+        mime: "image/png".to_owned(),
+        filename: None,
+        created_at: at(),
+        attributes: Default::default(),
+    })
+    .unwrap();
     let source = loro::LoroDoc::new();
     source.get_text("body").insert(0, "content").unwrap();
     source.commit();
@@ -139,6 +152,12 @@ fn prepare(f: &mut Fixture) -> SealedActivation {
             .unwrap();
         prep.extract(source, &Extract).unwrap();
     }
+    let sources = f
+        .store
+        .capture_initial_attachment_sources(&f.basis, &prep.initial_hashes().unwrap(), &Evidence)
+        .unwrap();
+    prep.verify_initial_sources(sources, &Objects(true))
+        .unwrap();
     let body = prep.signing_body().unwrap();
     let genesis = SignedGenesis {
         signature: signature(&SignedGenesis::signing_bytes(&body).unwrap()),
@@ -157,7 +176,7 @@ fn count(f: &Fixture, table: &str) -> i64 {
 
 #[test]
 fn sealed_activation_rolls_back_all_writes_and_commit_then_exact_retry_preserves_cut() {
-    for phase in 0..8 {
+    for phase in 0..9 {
         let mut f = fixture();
         let prepared = prepare(&mut f);
         let before = count(&f, "loro_updates");
@@ -183,6 +202,9 @@ fn sealed_activation_rolls_back_all_writes_and_commit_then_exact_retry_preserves
             6 => {
                 "CREATE TRIGGER fail BEFORE INSERT ON shared_activation BEGIN SELECT RAISE(ABORT,'fault'); END;"
             }
+            7 => {
+                "CREATE TRIGGER fail BEFORE INSERT ON shared_attachment_local BEGIN SELECT RAISE(ABORT,'fault'); END;"
+            }
             _ => {
                 "PRAGMA foreign_keys=ON; CREATE TABLE fault_parent(id INTEGER PRIMARY KEY); CREATE TABLE fault_child(id INTEGER REFERENCES fault_parent(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER fail AFTER INSERT ON shared_activation BEGIN INSERT INTO fault_child VALUES(9); END;"
             }
@@ -199,6 +221,7 @@ fn sealed_activation_rolls_back_all_writes_and_commit_then_exact_retry_preserves
             "resource_descriptors",
             "shared_attachment_seal",
             "shared_attachment_grants",
+            "shared_attachment_local",
         ] {
             assert_eq!(count(&f, table), 0, "{phase}/{table}");
         }
@@ -214,6 +237,7 @@ fn sealed_activation_rolls_back_all_writes_and_commit_then_exact_retry_preserves
         assert_eq!(receipt.genesis.body.governance_format(), 2);
         assert_eq!(count(&f, "shared_attachment_seal"), 1);
         assert_eq!(count(&f, "shared_attachment_grants"), 1);
+        assert_eq!(count(&f, "shared_attachment_local"), 1);
         let rows = count(&f, "loro_updates");
         assert_eq!(
             f.store
@@ -493,7 +517,9 @@ fn scoped_publication_success_and_callback_error_leave_no_revisions_or_locks() {
         )
         .unwrap(),
         seal: receipt.genesis.body.initial_attachments.unwrap().digest,
-        hash: BlobHash::parse(&format!("b3:{}", "ab".repeat(32))).unwrap(),
+        reference_cut: position(&f.repo.connection, f.document).unwrap(),
+        manifest_cut: position(&f.repo.connection, receipt.genesis.body.manifest).unwrap(),
+        hash: fixture_hash(),
     };
     let rows = count(&f, "loro_updates");
     let content = f.repo.document(f.document).unwrap();
@@ -573,8 +599,9 @@ impl ObjectReader for Objects {
             ))
         }
     }
-    fn read_range(&self, _: &BlobHash, _: u64, length: usize) -> Result<Vec<u8>> {
-        Ok(b"range"[..length.min(5)].to_vec())
+    fn read_range(&self, _: &BlobHash, offset: u64, length: usize) -> Result<Vec<u8>> {
+        let start = (offset as usize).min(5);
+        Ok(b"range"[start..start + length.min(5 - start)].to_vec())
     }
 }
 fn local_fixture() -> (Fixture, std::sync::Arc<std::sync::atomic::AtomicBool>) {
@@ -594,19 +621,14 @@ fn local_fixture() -> (Fixture, std::sync::Arc<std::sync::atomic::AtomicBool>) {
 fn local_read(f: &mut Fixture, request: BlobRequest) -> PreparedLocalBlobRead {
     f.store
         .local_client()
-        .prepare_local_shared_blob(
-            f.basis.workspace,
-            f.document,
-            BlobHash::parse(&format!("b3:{}", "ab".repeat(32))).unwrap(),
-            request,
-        )
+        .prepare_local_shared_blob(f.basis.workspace, f.document, fixture_hash(), request)
         .unwrap()
 }
 
 #[test]
 fn local_scoped_blob_read_requires_exact_grant_and_original_binding_at_publication() {
     let (mut f, active) = local_fixture();
-    let hash = BlobHash::parse(&format!("b3:{}", "ab".repeat(32))).unwrap();
+    let hash = fixture_hash();
     assert!(
         f.store
             .prepare_local_shared_blob(
@@ -635,7 +657,7 @@ fn local_scoped_blob_read_requires_exact_grant_and_original_binding_at_publicati
             length: 8,
         },
     )
-    .read(&Objects(true));
+    .read(&Objects(true), &Extract);
     // Ordinary local activity is not new scope or fresh admission.
     f.store
         .touch(f.basis.workspace, Timestamp::from_millis(2000));
@@ -651,7 +673,7 @@ fn local_scoped_blob_read_requires_exact_grant_and_original_binding_at_publicati
             bytes: Some(b"range".to_vec())
         }
     );
-    let read = local_read(&mut f, BlobRequest::Presence).read(&Objects(true));
+    let read = local_read(&mut f, BlobRequest::Presence).read(&Objects(true), &Extract);
     active.store(false, std::sync::atomic::Ordering::SeqCst);
     let mut called = false;
     assert!(
@@ -668,7 +690,7 @@ fn local_scoped_blob_read_requires_exact_grant_and_original_binding_at_publicati
 #[test]
 fn local_scoped_blob_error_fills_only_an_authorized_ready_slot_and_catalog_change_blocks_it() {
     let (mut f, _) = local_fixture();
-    let read = local_read(&mut f, BlobRequest::Presence).read(&Objects(false));
+    let read = local_read(&mut f, BlobRequest::Presence).read(&Objects(false), &Extract);
     // Cosmetic identity text is unrelated catalog DML, not a new placement,
     // binding or lifecycle. The ORIGINAL permit remains usable after refresh.
     f.store
@@ -682,7 +704,7 @@ fn local_scoped_blob_error_fills_only_an_authorized_ready_slot_and_catalog_chang
         })
         .unwrap();
     assert_eq!(source_error, Some(Code::StorageFailed));
-    let read = local_read(&mut f, BlobRequest::Presence).read(&Objects(false));
+    let read = local_read(&mut f, BlobRequest::Presence).read(&Objects(false), &Extract);
     let mut calls = 0;
     let error = f
         .store
@@ -694,7 +716,7 @@ fn local_scoped_blob_error_fills_only_an_authorized_ready_slot_and_catalog_chang
         .unwrap_err();
     assert_eq!(calls, 1);
     assert_eq!(error.code(), Code::Internal); // Slot failure is not the object error.
-    let read = local_read(&mut f, BlobRequest::Presence).read(&Objects(false));
+    let read = local_read(&mut f, BlobRequest::Presence).read(&Objects(false), &Extract);
     let account = koru_store_core::ProfileAccountBinding::parse_identity_id(
         &uuid::Uuid::new_v4().to_string(),
     )
@@ -765,7 +787,7 @@ fn orphan_attachment_rows_and_incomplete_tables_never_become_private_custody() {
         assert!(f.repo.inspect_retention(f.basis.workspace).is_err());
     }
     let f = fixture();
-    f.repo.connection.execute_batch("DROP TABLE admission_outbox; DROP TABLE admission_results; DROP TABLE admission_fence_history; DROP TABLE admission_resource_fence; DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; DROP TABLE workspace_creation_custody; PRAGMA user_version=14;").unwrap();
+    f.repo.connection.execute_batch("DROP TABLE shared_attachment_local; DROP TABLE local_pending_branches; DROP TABLE admission_outbox; DROP TABLE admission_results; DROP TABLE admission_fence_history; DROP TABLE admission_resource_fence; DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; DROP TABLE workspace_creation_custody; PRAGMA user_version=14;").unwrap();
     assert!(!SqliteWorkspace::authority_metadata(&f.repo.connection, f.basis.workspace).unwrap());
     assert!(matches!(
         f.repo.inspect_retention(f.basis.workspace).unwrap(),
@@ -791,7 +813,7 @@ fn existing_v1_shared_upgrade_preserves_identity_but_never_derives_attachment_gr
         .unwrap();
     // Reconstruct schema14, including absence of the later creation table;
     // relabeling a current schema alone is not an old-database fixture.
-    f.repo.connection.execute_batch("DROP TABLE admission_outbox; DROP TABLE admission_results; DROP TABLE admission_fence_history; DROP TABLE admission_resource_fence; DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; DROP TABLE workspace_creation_custody; PRAGMA user_version=14;").unwrap();
+    f.repo.connection.execute_batch("DROP TABLE shared_attachment_local; DROP TABLE local_pending_branches; DROP TABLE admission_outbox; DROP TABLE admission_results; DROP TABLE admission_fence_history; DROP TABLE admission_resource_fence; DROP TABLE shared_attachment_grants; DROP TABLE shared_attachment_seal; DROP TABLE workspace_creation_custody; PRAGMA user_version=14;").unwrap();
     db::migrate(
         &mut f.repo.connection,
         "workspace.db",
@@ -822,7 +844,7 @@ fn existing_v1_shared_upgrade_preserves_identity_but_never_derives_attachment_gr
             .prepare_shared_blob(
                 target,
                 context,
-                BlobHash::parse(&format!("b3:{}", "ab".repeat(32))).unwrap(),
+                fixture_hash(),
                 BlobRequest::Presence,
                 &Evidence
             )
@@ -992,4 +1014,99 @@ fn ordinary_isolation_capture_uses_read_snapshot_without_global_writer_reservati
             .unwrap(),
         false
     );
+}
+
+#[test]
+fn reference_witness_cache_is_reused_and_final_publication_rechecks_both_cuts() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Counter(AtomicUsize);
+    impl ReferenceExtractor for Counter {
+        fn extract(&self, kind: &str, doc: loro::LoroDoc) -> Result<Vec<String>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Extract.extract(kind, doc)
+        }
+    }
+    let (mut f, _) = local_fixture();
+    let counter = Counter(AtomicUsize::new(0));
+    let first = local_read(&mut f, BlobRequest::Presence).read(&Objects(true), &counter);
+    f.store
+        .local_client()
+        .publish_local_shared_blob(first, |value| value)
+        .unwrap();
+    let behind_manifest = local_read(&mut f, BlobRequest::Presence).read(&Objects(true), &counter);
+    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+
+    f.store
+        .local_client()
+        .rename_document_entry(f.basis.workspace, f.document, "Renamed", at())
+        .unwrap();
+    assert!(
+        f.store
+            .local_client()
+            .publish_local_shared_blob::<()>(behind_manifest, |_| {
+                panic!("no stale manifest publication")
+            })
+            .is_err()
+    );
+
+    let behind_reference = local_read(&mut f, BlobRequest::Presence).read(&Objects(true), &counter);
+    assert_eq!(counter.0.load(Ordering::Relaxed), 2);
+    let before = f.source.oplog_vv();
+    let text = f.source.get_text("body");
+    text.delete(0, text.len_unicode()).unwrap();
+    let batch = koru_store_core::ports::UpdateBatch {
+        document: f.document,
+        updates: vec![f.source.export(loro::ExportMode::updates(&before)).unwrap()],
+        version_vector: f.source.oplog_vv().encode(),
+        frontiers: f.source.oplog_frontiers().encode(),
+        received_at: at(),
+        origins: vec![UpdateOrigin::Store],
+    };
+    super::super::collaboration::append(&f.repo.connection, &batch).unwrap();
+    assert!(
+        f.store
+            .local_client()
+            .publish_local_shared_blob::<()>(behind_reference, |_| {
+                panic!("no stale content publication")
+            })
+            .is_err()
+    );
+    let removed = local_read(&mut f, BlobRequest::Presence).read(&Objects(true), &counter);
+    assert!(
+        f.store
+            .local_client()
+            .publish_local_shared_blob(removed, |value| value)
+            .is_err()
+    );
+    assert_eq!(count(&f, "shared_attachment_local"), 1);
+}
+
+#[test]
+fn v19_migration_preserves_existing_seal_and_never_backfills_provenance() {
+    let (mut f, _) = local_fixture();
+    let receipt = f.repo.shared_activation().unwrap().unwrap();
+    assert_eq!(count(&f, "shared_attachment_local"), 1);
+    f.repo
+        .connection
+        .execute_batch("DROP TABLE shared_attachment_local; PRAGMA user_version=19;")
+        .unwrap();
+    db::migrate(
+        &mut f.repo.connection,
+        "workspace.db",
+        MIGRATIONS,
+        WORKSPACE_SCHEMA_VERSION,
+    )
+    .unwrap();
+    assert_eq!(f.repo.shared_activation().unwrap(), Some(receipt));
+    assert_eq!(count(&f, "shared_attachment_grants"), 1);
+    assert_eq!(count(&f, "blobs"), 1);
+    assert_eq!(count(&f, "shared_attachment_local"), 0);
+    let result = f.store.local_client().prepare_local_shared_blob(
+        f.basis.workspace,
+        f.document,
+        fixture_hash(),
+        BlobRequest::Presence,
+    );
+    assert_eq!(result.err().unwrap().code(), Code::Forbidden);
 }

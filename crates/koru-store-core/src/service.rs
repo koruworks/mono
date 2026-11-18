@@ -736,6 +736,7 @@ pub struct Store<C: Catalog, B: Backend> {
     /// Bumped whenever `local_access` is replaced, so a governance projection
     /// cached under one authority is never reused under another.
     local_epoch: u64,
+    attachment_references: crate::shared_blobs::AttachmentReferenceCache,
     local_read_permits:
         HashMap<(WorkspaceId, DocumentId), std::sync::Weak<local_read_publication::ReadBasis>>,
     /// Set only while a [`LocalClient`] borrow is alive: the caller has stated
@@ -1190,6 +1191,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             transport: crate::transport::Fence::new(),
             local_access: None,
             local_epoch: 0,
+            attachment_references: Default::default(),
             local_read_permits: HashMap::new(),
             local_caller: false,
             local_publication: None,

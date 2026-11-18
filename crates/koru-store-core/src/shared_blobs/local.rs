@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::{ObjectReader, PreparedBlobPublication, PreparedBlobRead};
+use super::{ObjectReader, PreparedBlobPublication, PreparedBlobRead, ReferenceExtractor};
 use crate::service::LocalReadPublication;
 
 /// Local read-only work retains its ORIGINAL placement/binding/read permit
@@ -16,10 +16,14 @@ pub struct PreparedLocalBlobPublication {
 }
 
 impl PreparedLocalBlobRead {
-    pub fn read(self, objects: &dyn ObjectReader) -> PreparedLocalBlobPublication {
+    pub fn read(
+        self,
+        objects: &dyn ObjectReader,
+        extractor: &dyn ReferenceExtractor,
+    ) -> PreparedLocalBlobPublication {
         PreparedLocalBlobPublication {
             permit: self.permit,
-            read: self.read.read(objects),
+            read: self.read.read(objects, extractor),
         }
     }
 }
