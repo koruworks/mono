@@ -179,16 +179,13 @@ pub(crate) fn locate(
     let Some(sharing) = reference.sharing else {
         return Ok(None);
     };
-    let read = match sharing.ended {
-        Some(
-            koru_store_wire::MembershipEnded::Left | koru_store_wire::MembershipEnded::Removed,
-        ) if !sharing.may_write && sharing.publication_basis.is_none() => AttachmentRead::OwnCopy(
-            sharing
-                .own_copy_basis
+    let read = if sharing.ended.is_none() {
+        AttachmentRead::Member
+    } else {
+        AttachmentRead::OwnCopy(
+            koru_workspace::shared::stated_own_copy_basis(&sharing)
                 .ok_or_else(|| Error::bare(Code::Forbidden))?,
-        ),
-        None => AttachmentRead::Member,
-        _ => return Err(Error::bare(Code::Forbidden)),
+        )
     };
     let scope = AttachmentScope {
         workspace,

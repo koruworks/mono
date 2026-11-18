@@ -1245,6 +1245,10 @@ enum ImportMessage {
     /// download it started moved on (OCR Plan 3.3). `Err` is the code of a
     /// Store that did not answer.
     ReaderAnswered(Result<koru_store_wire::reader::ReaderState, String>),
+    WorkspaceExportLocated {
+        id: WorkspaceId,
+        result: Result<Option<koru_store_core::local_read_publication::OwnCopyBasisV1>, String>,
+    },
     Exported {
         id: WorkspaceId,
         name: String,
@@ -12022,6 +12026,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     );
                 }
             }
+            ImportMessage::WorkspaceExportLocated { id, result } => match result {
+                Ok(former) => self.pick_workspace_export(id, former),
+                Err(error) => self.report_workspace_export_preflight(id, error),
+            },
             ImportMessage::Exported {
                 id,
                 name,
@@ -15212,11 +15220,68 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// the event-loop thread.
     fn export_workspace(&mut self, id: WorkspaceId) {
         let workspace = koru_store_core::WorkspaceId::from_uuid(id.as_uuid());
-        let former = self
-            .runtime
-            .workspace
-            .own_copy_identity(workspace)
-            .map(|(_, _, basis)| basis);
+        if let Some((_, _, basis)) = self.runtime.workspace.own_copy_identity(workspace) {
+            self.pick_workspace_export(id, Some(basis));
+            return;
+        }
+        // Manage can select a workspace that has never been opened in this
+        // window. Resolve its export authority before showing the picker.
+        let Some(action) = self.begin_file_action(FileActionMode::Unknown) else {
+            return;
+        };
+        let segment = koru_workspace::fromstore::segment().to_owned();
+        let root = self.gateway_root.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("koru-locate-workspace-export".into())
+            .spawn(move || {
+                let result = (|| {
+                    let client = client_at_segment(&segment, root.as_deref())
+                        .map_err(|error| error.to_string())?;
+                    let statement = client
+                        .manifest_ref(workspace)
+                        .map_err(|error| error.to_string())?;
+                    match statement.sharing {
+                        Some(sharing) if sharing.ended.is_some() => {
+                            koru_workspace::shared::stated_own_copy_basis(&sharing)
+                                .map(Some)
+                                .ok_or_else(|| {
+                                    koru_store_core::Error::bare(koru_store_core::Code::Forbidden)
+                                        .to_string()
+                                })
+                        }
+                        _ => Ok(None),
+                    }
+                })();
+                action.finish(ImportMessage::WorkspaceExportLocated { id, result });
+            })
+        {
+            self.report_workspace_export_preflight(id, error);
+        }
+    }
+
+    fn report_workspace_export_preflight(
+        &mut self,
+        id: WorkspaceId,
+        error: impl std::fmt::Display,
+    ) {
+        use koru_i18n::{Key, current, t};
+        let lang = current();
+        self.report(
+            ErrorReport::new(
+                t(lang, Key::SharingExportFailed),
+                t(lang, Key::SharingExportNothingWritten),
+            )
+            .with_details(error)
+            .with_action(ErrorAction::Retry(PaneRequest::ExportWorkspace(id))),
+        );
+    }
+
+    fn pick_workspace_export(
+        &mut self,
+        id: WorkspaceId,
+        former: Option<koru_store_core::local_read_publication::OwnCopyBasisV1>,
+    ) {
+        let workspace = koru_store_core::WorkspaceId::from_uuid(id.as_uuid());
         let action = if let Some(basis) = former {
             let Some(action) = self.begin_file_action(FileActionMode::OwnCopy(basis)) else {
                 return;

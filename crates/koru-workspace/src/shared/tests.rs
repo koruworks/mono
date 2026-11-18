@@ -2952,7 +2952,26 @@ fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoc
 
     window.standings.get_mut(&workspace).unwrap().notice = Some(1);
     assert!(window.own_copy_identity(workspace).is_none());
-    window.standings.get_mut(&workspace).unwrap().notice = None;
+    let (send, receive) = mpsc::channel();
+    window
+        .standings
+        .get_mut(&workspace)
+        .unwrap()
+        .begin_probe(receive);
+    send.send(Ok(LocalPendingProbeReply {
+        sharing: Some(former.clone()),
+        branches: Vec::new(),
+        refusal: None,
+    }))
+    .unwrap();
+    assert!(
+        window.tick_standing(workspace),
+        "settling visibility alone redraws"
+    );
+    assert_eq!(
+        window.own_copy_identity(workspace).unwrap().1,
+        removed_epoch
+    );
     window.apply_statement(workspace, Ok(Some(standing(binding, genesis, false))), true);
     assert!(window.own_copy_identity(workspace).is_none());
 

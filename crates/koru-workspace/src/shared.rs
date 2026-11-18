@@ -202,7 +202,8 @@ fn follows(standing: &Standing) -> bool {
     ) && standing.notice_settled()
 }
 
-fn stated_own_copy_basis(stated: &SharedStanding) -> Option<OwnCopyBasisV1> {
+/// A compare-only basis from an exact former Store statement.
+pub fn stated_own_copy_basis(stated: &SharedStanding) -> Option<OwnCopyBasisV1> {
     let confirmed = !stated.may_write
         && stated.publication_basis.is_none()
         && matches!(
