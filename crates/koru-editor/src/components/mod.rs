@@ -213,7 +213,15 @@ impl Overlay {
     pub fn panel_size(&self) -> (f32, f32) {
         match self {
             Self::None => (0.0, 0.0),
-            Self::Command(c) => (koru_draw::theme::PANEL_W, c.height()),
+            Self::Command(c) => {
+                let width = if c.allows.image_blocked == Some(crate::ImagesBlocked::SharedWorkspace)
+                {
+                    324.0
+                } else {
+                    koru_draw::theme::PANEL_W
+                };
+                (width, c.height())
+            }
             Self::Entity(c) => (koru_draw::theme::PANEL_W, c.height()),
             Self::Date(d) => d.size(),
             Self::Name(_) => NamePrompt::size(),

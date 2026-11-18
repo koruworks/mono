@@ -206,41 +206,32 @@ pub fn draw_overlay(
                         theme::p().text
                     }),
                 );
-                let name = view.engine.simple_layout(
-                    cmd.label(),
-                    theme::role::ui().with_weight(if on {
-                        theme::FontWeight::SemiBold
-                    } else {
-                        theme::FontWeight::Medium
-                    }),
-                );
+                let name_style = theme::role::ui().with_weight(if on {
+                    theme::FontWeight::SemiBold
+                } else {
+                    theme::FontWeight::Medium
+                });
+                let hint_text = why.map_or_else(|| cmd.hint(), std::borrow::Cow::Borrowed);
+                let (name, hint) =
+                    command_row_text(&mut view.engine, pw, cmd.label(), &hint_text, name_style);
+                let hw = hint.width();
                 draw_layout(
                     scene,
                     root,
                     &name,
                     px + command_menu::LABEL_X,
                     ry + 4.0,
-                    // **Dim, and the reason where the shortcut goes.** A command
-                    // that is listed but cannot run has to look different from
-                    // one that can, or the only way to find out is to pick it.
                     Some(if why.is_some() {
                         theme::p().text_dim
                     } else {
                         theme::p().text
                     }),
                 );
-                // `why` is the reason a listed row cannot run and takes the
-                // chord column when there is one; otherwise the row's own
-                // hint, which for `/dictate` is a chord from the registry and
-                // for everything else a borrowed literal.
-                let hint_text = why.map_or_else(|| cmd.hint(), std::borrow::Cow::Borrowed);
-                let hint = view.engine.simple_layout(&hint_text, theme::role::meta());
-                let hw = hint.width();
                 draw_layout(
                     scene,
                     root,
                     &hint,
-                    px + pw - 12.0 - hw,
+                    px + pw - COMMAND_RIGHT_PAD - hw,
                     ry + 5.5,
                     Some(theme::p().row_hint),
                 );
@@ -1771,3 +1762,52 @@ pub fn draw_name_prompt_contents(
         true,
     );
 }
+
+const COMMAND_RIGHT_PAD: f32 = 12.0;
+const COMMAND_TEXT_GAP: f32 = 8.0;
+const COMMAND_MIN_LABEL: f32 = 58.0;
+
+fn command_row_text(
+    engine: &mut koru_draw::text::TextEngine,
+    width: f32,
+    label: &str,
+    hint: &str,
+    label_style: theme::TextStyle,
+) -> (parley::Layout<theme::Brush>, parley::Layout<theme::Brush>) {
+    fn fit(
+        engine: &mut koru_draw::text::TextEngine,
+        text: &str,
+        style: theme::TextStyle,
+        budget: f32,
+    ) -> parley::Layout<theme::Brush> {
+        let layout = engine.simple_layout(text, style);
+        if layout.width() <= budget {
+            return layout;
+        }
+        let elided = engine.elided(text, style, budget);
+        engine.simple_layout(&elided, style)
+    }
+
+    let available = (width - command_menu::LABEL_X - COMMAND_RIGHT_PAD).max(0.0);
+    let hint = fit(
+        engine,
+        hint,
+        theme::role::meta(),
+        (available - COMMAND_MIN_LABEL - COMMAND_TEXT_GAP).max(0.0),
+    );
+    let gap = if hint.width() > 0.0 {
+        COMMAND_TEXT_GAP
+    } else {
+        0.0
+    };
+    let label = fit(
+        engine,
+        label,
+        label_style,
+        (available - hint.width() - gap).max(0.0),
+    );
+    (label, hint)
+}
+
+#[cfg(test)]
+mod tests;
