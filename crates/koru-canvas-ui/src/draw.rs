@@ -225,10 +225,7 @@ impl CanvasSurface {
                     scene::fill(scene, t, p.panel_bg, &body);
                     scene::stroke(scene, t, p.panel_border, hairline, &body);
                     if let Some(image) = image
-                        && matches!(
-                            images.view_scope(),
-                            koru_draw::image::ImageViewScope::Shared { .. }
-                        )
+                        && images.view_scope().attachment_pixels()
                     {
                         if let Some(control) = koru_ui::shared_picture_placeholder::paint(
                             scene,
