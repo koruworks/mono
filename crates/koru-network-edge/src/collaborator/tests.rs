@@ -699,3 +699,30 @@ async fn a_lost_registration_ends_accept_with_an_error() {
     port.deliver(session);
     assert!(again.accept().await.is_ok());
 }
+
+#[tokio::test]
+async fn cancelled_frame_poll_preserves_a_partial_frame() {
+    let (a, b) = TransportSession::pair(
+        principal(endpoint()),
+        principal(endpoint()),
+        collaborator_protocol(),
+        1,
+    );
+    let mut b = CollaboratorSession::from_transport(b).unwrap();
+    let body = b"split progress frame";
+    let framed = encode_frame(body).unwrap();
+    let split = FRAME_HEADER_BYTES + 2;
+    a.send.send(framed[..split].to_vec()).await.unwrap();
+    let mut next = Box::pin(b.recv_frame());
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(next.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    drop(next);
+    a.send.send(framed[split..].to_vec()).await.unwrap();
+    assert_eq!(
+        b.recv_frame().await.unwrap().as_deref(),
+        Some(body.as_slice())
+    );
+}

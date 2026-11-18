@@ -7,6 +7,9 @@ license.workspace = true
 publish = false
 description = "Iroh endpoint and QUIC adapter for Koru's device network edge."
 
+[features]
+test-support = []
+
 [dependencies]
 koru-account-session = { path = "../koru-account-session" }
 rand_core.workspace = true

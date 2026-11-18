@@ -16,7 +16,7 @@ use koru_network_iroh::{IrohNetworkConfig, RelayProviderConfig, RuntimeHandle};
 #[derive(Default)]
 pub(super) struct Ingress {
     pub(super) link: Mutex<Option<Link>>,
-    paths: Mutex<Vec<PathKind>>,
+    pub(super) paths: Mutex<Vec<PathKind>>,
 }
 impl NetworkIngress for Ingress {
     fn admit(&self, session: TransportSession) -> std::result::Result<(), EdgeError> {

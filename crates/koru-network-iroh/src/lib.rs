@@ -591,6 +591,9 @@ pub enum AddressLookupConfig {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DirectPathPolicy {
     Prefer,
+    /// Disposable network measurements can require a real local relay.
+    #[cfg(feature = "test-support")]
+    TestRelayOnly,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3443,6 +3446,10 @@ impl RuntimeState {
             .alpns(collaborator::endpoint_alpns(
                 self.collaborators.is_listening(),
             ));
+        #[cfg(feature = "test-support")]
+        if self.config.direct_paths == DirectPathPolicy::TestRelayOnly {
+            builder = builder.clear_ip_transports();
+        }
         match builder.bind().await {
             Ok(endpoint) => {
                 // Recorded from the provider actually bound with, at the one

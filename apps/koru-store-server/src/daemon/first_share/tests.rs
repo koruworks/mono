@@ -1495,28 +1495,26 @@ impl Fixture {
             .unwrap()
     }
     async fn stop(self) -> crate::WorkerStore {
+        self.stop_with_store_drain(false).await
+    }
+
+    async fn stop_with_store_drain(self, drain: bool) -> crate::WorkerStore {
         self.worker.abort();
         let _ = self.worker.await;
         drop(self.signer);
         drop(self.local);
-        let state = match Arc::try_unwrap(self.state) {
-            Ok(state) => state,
-            Err(state) => {
-                // Still held: say by how many, and whether (and when) they
-                // let go, before failing as before. A Store turn finishing
-                // and a holder that never lets go look alike otherwise.
-                let others = Arc::strong_count(&state) - 1;
-                let started = std::time::Instant::now();
-                while Arc::strong_count(&state) > 1 && started.elapsed() < Duration::from_secs(5) {
-                    std::thread::sleep(Duration::from_millis(1));
+        if drain {
+            // The listener and dispatch task are closed. A blocking Store turn
+            // that already started can still hold the state until it completes.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while Arc::strong_count(&self.state) > 1 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                let released = (Arc::strong_count(&state) == 1).then(|| started.elapsed());
-                eprintln!(
-                    "STOP: the state was held {others} more times at stop; released after {released:?}"
-                );
-                panic!("no retained state");
-            }
-        };
+            })
+            .await
+            .expect("Store turns did not release the fixture state during shutdown");
+        }
+        let state = Arc::try_unwrap(self.state).ok().expect("no retained state");
         state.store.into_inner().unwrap()
     }
 }
@@ -1581,7 +1579,9 @@ async fn automatic_history_leaves_a_shared_workspace_alone() {
         "a private document is captured and stays scheduled"
     );
     let history = |store: &mut crate::WorkerStore| {
-        store.history_entries(f.workspace, document, None, 10).map(|e| e.len())
+        store
+            .history_entries(f.workspace, document, None, 10)
+            .map(|e| e.len())
     };
     let private = history(&mut f.state.store.lock().unwrap()).unwrap();
     assert!(private >= 1, "the private capture was recorded");

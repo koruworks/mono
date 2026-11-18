@@ -12,6 +12,7 @@ pub(super) use stream::open as open_stream;
 use koru_store_core::ports::BLOB_UPLOAD_BODY_LIMIT;
 use koru_store_core::shared_blobs::canonical_hash;
 use koru_store_core::{BlobHash, Code, DocumentId, Error, Result};
+use tokio::time::Instant;
 
 /// The first frame has this prefix in place of the ordinary Live prefix.
 pub(super) const BEGIN: [u8; 4] = [1, 0x13, 1, 1];
@@ -42,6 +43,11 @@ pub(super) enum Frame {
         transfer: u64,
     },
     Unavailable,
+    /// Monotonic staged progress. Only verified receipt permits a clean EOF.
+    Progress {
+        transfer: u64,
+        staged: u64,
+    },
 }
 
 fn invalid() -> Error {
@@ -121,6 +127,14 @@ impl Frame {
                 out.extend_from_slice(&transfer.to_be_bytes());
             }
             Self::Unavailable => out.push(6),
+            Self::Progress { transfer, staged } => {
+                if *transfer == 0 || *staged == 0 || *staged >= BLOB_UPLOAD_BODY_LIMIT {
+                    return Err(invalid());
+                }
+                out.push(7);
+                out.extend_from_slice(&transfer.to_be_bytes());
+                out.extend_from_slice(&staged.to_be_bytes());
+            }
         }
         Ok(out)
     }
@@ -162,6 +176,16 @@ impl Frame {
                 transfer: transfer(Some(data))?,
             }),
             6 if data.is_empty() => Ok(Self::Unavailable),
+            7 if data.len() == 16 => {
+                let staged = u64::from_be_bytes(fixed(data.get(8..16))?);
+                if staged == 0 || staged >= BLOB_UPLOAD_BODY_LIMIT {
+                    return Err(invalid());
+                }
+                Ok(Self::Progress {
+                    transfer: transfer(data.get(..8))?,
+                    staged,
+                })
+            }
             _ => Err(invalid()),
         }
     }
@@ -239,20 +263,133 @@ enum SendPart {
     Done,
 }
 
+const PROGRESS_BYTES: u64 = 8 * 1024 * 1024;
+const PROGRESS_TIME: std::time::Duration = std::time::Duration::from_secs(20);
+const MAX_PROGRESS_BACKLOG: usize = 8;
+
+struct HolderProgress {
+    size: u64,
+    sent: u64,
+    staged: u64,
+}
+
+impl HolderProgress {
+    fn new(size: u64) -> Self {
+        Self {
+            size,
+            sent: 0,
+            staged: 0,
+        }
+    }
+
+    fn record(&mut self, frame: Frame) -> Result<()> {
+        let Frame::Progress {
+            transfer: TRANSFER,
+            staged,
+        } = frame
+        else {
+            return Err(invalid());
+        };
+        if staged <= self.staged
+            || staged > self.sent
+            || staged >= self.size
+            || staged % CHUNK_LIMIT as u64 != 0
+        {
+            return Err(invalid());
+        }
+        self.staged = staged;
+        Ok(())
+    }
+
+    // The transport pump receives independently. Consume ready controls
+    // between data frames without waiting for, or crediting, one.
+    fn drain(
+        &mut self,
+        transport: &mut koru_network_edge::collaborator::CollaboratorSession,
+    ) -> Result<()> {
+        for index in 0..=MAX_PROGRESS_BACKLOG {
+            let mut receive = std::pin::pin!(transport.recv_frame());
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            let frame = match std::future::Future::poll(receive.as_mut(), &mut context) {
+                std::task::Poll::Ready(frame) => frame,
+                std::task::Poll::Pending => return Ok(()),
+            };
+            if index == MAX_PROGRESS_BACKLOG {
+                return Err(invalid());
+            }
+            let bytes = frame.map_err(|_| invalid())?.ok_or_else(invalid)?;
+            self.record(Frame::decode(&bytes)?)?;
+        }
+        Err(invalid())
+    }
+
+    async fn finish(
+        &mut self,
+        transport: &mut koru_network_edge::collaborator::CollaboratorSession,
+    ) -> Result<()> {
+        for index in 0..=MAX_PROGRESS_BACKLOG {
+            let Some(bytes) = transport.recv_frame().await.map_err(|_| invalid())? else {
+                return Ok(());
+            };
+            if index == MAX_PROGRESS_BACKLOG {
+                return Err(invalid());
+            }
+            self.record(Frame::decode(&bytes)?)?;
+        }
+        Err(invalid())
+    }
+}
+
+struct ReceiveProgress {
+    staged: u64,
+    at: Instant,
+}
+
+impl ReceiveProgress {
+    fn new(at: Instant) -> Self {
+        Self { staged: 0, at }
+    }
+
+    fn advance(&mut self, staged: u64, size: u64, now: Instant) -> bool {
+        // A holder's normal remote-silence timer needs an advancing return
+        // path during large transfers. No timer wakes a stalled stage and
+        // the complete offset is never acknowledged before durable proof.
+        if staged <= self.staged
+            || staged >= size
+            || (staged - self.staged < PROGRESS_BYTES && now - self.at < PROGRESS_TIME)
+        {
+            return false;
+        }
+        self.staged = staged;
+        self.at = now;
+        true
+    }
+}
+
 pub(super) async fn serve(
     state: std::sync::Arc<koru_store_api::AppState>,
     mut ready: super::live::session::AttachmentReady,
 ) -> bool {
-    let result = tokio::time::timeout(TOTAL, serve_one(&state, &mut ready)).await;
-    if !matches!(result, Ok(Ok(()))) {
+    let deadline = Instant::now() + TOTAL;
+    let Ok(Ok(mut progress)) =
+        tokio::time::timeout_at(deadline, serve_one(&state, &mut ready)).await
+    else {
         ready.lifetime.cancel();
         return false;
-    }
+    };
     ready.transport.finish();
+    let tail = (Instant::now() + IDLE).min(deadline);
     if matches!(
-        tokio::time::timeout(IDLE, ready.transport.recv_frame()).await,
-        Ok(Ok(None))
+        tokio::time::timeout_at(tail, progress.finish(&mut ready.transport)).await,
+        Ok(Ok(()))
     ) {
+        #[cfg(test)]
+        if progress.size >= 100 * 1024 * 1024 {
+            eprintln!(
+                "Attach holder completed: sent={} last_staged_progress={}",
+                progress.sent, progress.staged
+            );
+        }
         ready.lifetime.close();
         true
     } else {
@@ -264,7 +401,7 @@ pub(super) async fn serve(
 async fn serve_one(
     state: &std::sync::Arc<koru_store_api::AppState>,
     ready: &mut super::live::session::AttachmentReady,
-) -> Result<()> {
+) -> Result<HolderProgress> {
     let bytes = tokio::time::timeout(IDLE, ready.transport.recv_frame())
         .await
         .map_err(|_| invalid())?
@@ -276,23 +413,37 @@ async fn serve_one(
     let size = match send_part(state, ready, &pair, SendPart::Header).await {
         Ok(size) => size,
         Err(_) => {
-            return tokio::time::timeout(
+            tokio::time::timeout(
                 IDLE,
                 ready.send_attachment_control(state, &Frame::Unavailable.encode()?),
             )
             .await
-            .map_err(|_| invalid())?;
+            .map_err(|_| invalid())??;
+            return Ok(HolderProgress::new(0));
         }
     };
-    let mut offset = 0;
-    while offset < size {
+    let mut progress = HolderProgress::new(size);
+    while progress.sent < size {
+        let offset = progress.sent;
         let length = (size - offset).min(CHUNK_LIMIT as u64) as usize;
-        send_part(state, ready, &pair, SendPart::Chunk { offset, length }).await?;
-        offset += length as u64;
+        send_part(state, ready, &pair, SendPart::Chunk { offset, length })
+            .await
+            .inspect_err(|error| {
+                tracing::debug!(offset, size, code=?error.code(), "attachment holder data stopped");
+                #[cfg(test)]
+                if size >= 100 * 1024 * 1024 {
+                    eprintln!(
+                        "Attach holder stopped at {offset}/{size}, code={:?}",
+                        error.code()
+                    );
+                }
+            })?;
+        progress.sent += length as u64;
+        progress.drain(&mut ready.transport)?;
         tokio::time::sleep(PACE).await;
     }
     send_part(state, ready, &pair, SendPart::Done).await?;
-    Ok(())
+    Ok(progress)
 }
 
 async fn send_part(
@@ -445,8 +596,9 @@ async fn receive_one(
     background: bool,
     budget: budget::Budget,
 ) -> std::result::Result<(bool, u64), FetchError> {
-    let result = tokio::time::timeout(
-        TOTAL,
+    let deadline = Instant::now() + TOTAL;
+    let result = tokio::time::timeout_at(
+        deadline,
         receive_transfer(&state, &mut ready, pair, background, budget),
     )
     .await;
@@ -457,7 +609,10 @@ async fn receive_one(
             Ok(installed)
         }
         Ok(Err(FetchError::Missing)) => {
-            if matches!(receive_frame(&mut ready).await, Ok(None)) {
+            if matches!(
+                tokio::time::timeout_at(deadline, receive_frame(&mut ready)).await,
+                Ok(Ok(None))
+            ) {
                 ready.transport.finish();
                 ready.lifetime.close();
                 Err(FetchError::Missing)
@@ -557,8 +712,17 @@ async fn receive_transfer(
     .await
     .map_err(|_| invalid())??;
 
+    let mut progress = ReceiveProgress::new(Instant::now());
+    let mut received_bytes = 0;
     loop {
-        match receive_frame(ready).await?.ok_or_else(invalid)? {
+        let next = receive_frame(ready).await.inspect_err(|error| {
+            tracing::debug!(received_bytes, size, code=?error.code(), "attachment receiver data stopped");
+            #[cfg(test)]
+            if size >= 100 * 1024 * 1024 {
+                eprintln!("Attach receiver stopped at {received_bytes}/{size}, code={:?}", error.code());
+            }
+        })?;
+        match next.ok_or_else(invalid)? {
             Frame::Chunk {
                 transfer: frame_id,
                 offset,
@@ -568,7 +732,18 @@ async fn receive_transfer(
                 receive = tokio::task::spawn_blocking(move || receive.write(offset, &bytes))
                     .await
                     .map_err(|_| invalid())??;
-                reservation.written(offset + len);
+                received_bytes = offset + len;
+                reservation.written(received_bytes);
+                if progress.advance(received_bytes, size, Instant::now()) {
+                    let frame = Frame::Progress {
+                        transfer,
+                        staged: received_bytes,
+                    }
+                    .encode()?;
+                    tokio::time::timeout(IDLE, ready.send_attachment_control(state, &frame))
+                        .await
+                        .map_err(|_| invalid())??;
+                }
             }
             Frame::Done { transfer: frame_id } if frame_id == transfer => break,
             _ => return Err(invalid().into()),
