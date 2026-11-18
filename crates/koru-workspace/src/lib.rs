@@ -1659,6 +1659,14 @@ impl Workspace {
         &mut self,
         id: koru_core::DocumentId,
     ) -> Result<koru_core::WorkspaceId, koru_store_core::errors::Error> {
+        self.ensure_document_with_seed(id, None)
+    }
+
+    fn ensure_document_with_seed(
+        &mut self,
+        id: koru_core::DocumentId,
+        new_task_list_title: Option<&str>,
+    ) -> Result<koru_core::WorkspaceId, koru_store_core::errors::Error> {
         if self.active == Some(id) || self.others.contains_key(&id) {
             // Prefer a live locate so a background tab stamped under the wrong
             // window workspace can still learn its real home.
@@ -1711,6 +1719,7 @@ impl Workspace {
                     )
                 })?;
                 let client = session.client().clone();
+                let mut deferred = false;
                 let held = match self.open_as(explore::store_workspace(workspace), &client) {
                     shared::OpenAs::Writable => false,
                     shared::OpenAs::Held => {
@@ -1718,6 +1727,7 @@ impl Workspace {
                         true
                     }
                     shared::OpenAs::Deferred => {
+                        deferred = true;
                         session.set_deferred(true);
                         false
                     }
@@ -1746,7 +1756,27 @@ impl Workspace {
                         format!("stamping the document id: {e}"),
                     )
                 })?;
-                let seeded = self.seed_empty_document(id, &mut doc);
+                let seeded = if let Some(title) = new_task_list_title {
+                    if held || deferred || session.is_held() {
+                        return Err(koru_store_core::errors::Error::bare(
+                            koru_store_core::errors::Code::ReadOnly,
+                        ));
+                    }
+                    let empty = document_root(&doc).is_none();
+                    if empty {
+                        tasks::seed_task_list(&mut doc, title)?;
+                        doc.stamp_schema_version().map_err(|error| {
+                            koru_store_core::errors::Error::new(
+                                koru_store_core::errors::Code::Internal,
+                                error.to_string(),
+                            )
+                        })?;
+                    }
+                    // The capture will publish the seed with the task.
+                    false
+                } else {
+                    self.seed_empty_document(id, &mut doc)
+                };
                 doc.enable_undo();
                 if let Some(waker) = &self.waker {
                     session.set_waker(waker.clone());
@@ -1761,6 +1791,7 @@ impl Workspace {
                 self.others.insert(id, doc);
                 Ok(workspace)
             }
+            Err(error) if new_task_list_title.is_some() => Err(error),
             Err(_) => {
                 // Click can open it, so park it the same way and switch back.
                 let previous = self.active;
