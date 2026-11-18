@@ -1192,3 +1192,34 @@ fn queued_shared_attachment_cannot_adopt_a_restored_local_access_epoch() {
         size
     );
 }
+
+#[test]
+fn original_attachment_stream_cannot_publish_eof_after_local_revocation() {
+    let (mut f, active) = local_fixture();
+    let target = koru_store_core::scoped_content::Target {
+        workspace: f.basis.workspace,
+        resource: f.document,
+        genesis: f.repo.shared_activation().unwrap().unwrap().genesis_id,
+    };
+    let mut client = f.store.local_client();
+    let original = client
+        .prepare_local_read_publication(target.workspace, target.resource)
+        .unwrap();
+    let terminal = client
+        .prepare_original_local_shared_blob(
+            &original,
+            target,
+            fixture_hash(),
+            BlobRequest::Presence,
+        )
+        .unwrap()
+        .read(&Objects(true), &Extract);
+    active.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        client
+            .publish_local_shared_blob::<()>(terminal, |_| {
+                panic!("the original stream must not emit its terminal marker");
+            })
+            .is_err()
+    );
+}

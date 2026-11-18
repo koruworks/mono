@@ -658,6 +658,24 @@ impl Host {
     }
 }
 impl InvitationService for Host {
+    fn stream_attachment(
+        &self,
+        scope: koru_store_wire::AttachmentScope,
+    ) -> InvitationFuture<'_, koru_store_api::routes::workspaces::invitations::AttachmentStream>
+    {
+        Box::pin(async move {
+            let offline = self.is_offline(scope.workspace);
+            attachments::open_stream(
+                self.state()?,
+                self.local.clone(),
+                self.live.clone(),
+                scope,
+                offline,
+            )
+            .await
+        })
+    }
+
     fn request_attachment(
         &self,
         request: koru_store_wire::RequestAttachment,
@@ -720,6 +738,42 @@ impl InvitationService for Host {
                 }
             })
             .await
+        })
+    }
+
+    fn wait_attachment_status_batch(
+        &self,
+        requests: Vec<koru_store_wire::WaitAttachmentStatus>,
+    ) -> InvitationFuture<'_, Vec<koru_store_wire::AttachmentStatusUpdate>> {
+        Box::pin(async move {
+            use koru_store_wire::AttachmentStatus;
+            let deadline = tokio::time::Instant::now() + attachments::STATUS_WAIT;
+            let state = self.state()?;
+            let changes = self.live.attachment_jobs.wait_batch(requests).await?;
+            let mut authorized = Vec::new();
+            for (mut update, original) in changes {
+                let answer = attachments::authorize_with(
+                    state.clone(),
+                    update.scope.clone(),
+                    Some(original),
+                    move |_, size, _| {
+                        if let Some(size) = size {
+                            update.status = AttachmentStatus::Available { size };
+                        } else if matches!(update.status, AttachmentStatus::Available { .. }) {
+                            update.status = AttachmentStatus::Unavailable;
+                        }
+                        update
+                    },
+                )
+                .await;
+                if let Ok(update) = answer {
+                    authorized.push(update);
+                }
+            }
+            if authorized.is_empty() {
+                tokio::time::sleep_until(deadline).await;
+            }
+            Ok(authorized)
         })
     }
 

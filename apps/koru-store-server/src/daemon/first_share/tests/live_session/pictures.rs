@@ -802,13 +802,27 @@ async fn shared_attachment_viewer_relays_complete_file_with_owner_offline() {
                 size: bytes.len() as u64,
             })
         {
-            update = service
-                .wait_attachment_status(WaitAttachmentStatus {
-                    scope: scope.clone(),
-                    after: update.revision,
+            let mut watches: Vec<_> = (1..koru_store_wire::MAX_ATTACHMENT_STATUS_BATCH)
+                .map(|ordinal| {
+                    let mut unknown = scope.clone();
+                    unknown.document =
+                        DocumentId::from_uuid(uuid::Uuid::from_u128(ordinal as u128));
+                    WaitAttachmentStatus {
+                        scope: unknown,
+                        after: update.revision,
+                    }
                 })
-                .await
-                .unwrap();
+                .collect();
+            watches.push(WaitAttachmentStatus {
+                scope: scope.clone(),
+                after: update.revision,
+            });
+            let mut changes = service.wait_attachment_status_batch(watches).await.unwrap();
+            if let Some(changed) = changes.pop() {
+                assert_eq!(changed.scope, scope);
+                assert!(changes.is_empty());
+                update = changed;
+            }
         }
     })
     .await
@@ -819,7 +833,25 @@ async fn shared_attachment_viewer_relays_complete_file_with_owner_offline() {
     one_session(&b, &c).await;
     let objects = SqliteBackend::new(roots[2].path()).objects();
     std::fs::remove_file(objects.objects_dir().join(hash.file_name())).unwrap();
-    download(&c, scope, bytes.len() as u64).await;
+    use koru_store_api::routes::workspaces::invitations::AttachmentStreamPiece;
+    let service = c.fixture.state.invitation_service().unwrap();
+    let mut stream = service.stream_attachment(scope).await.unwrap();
+    assert_eq!(stream.size, bytes.len() as u64);
+    let mut exported = Vec::new();
+    loop {
+        match stream
+            .pieces
+            .recv()
+            .await
+            .expect("the guarded end")
+            .unwrap()
+        {
+            AttachmentStreamPiece::Bytes(next) => exported.extend(next),
+            AttachmentStreamPiece::End => break,
+        }
+    }
+    assert_eq!(exported, bytes);
+    drop(service);
     assert_eq!(blob_rows(roots[2].path(), workspace), 1);
     assert_eq!(
         koru_store_core::ports::BlobStore::get(&objects, &hash).unwrap(),
