@@ -14,7 +14,7 @@ no-model-reader = []
 [dependencies]
 koru-features = { path = "../koru-features" }
 koru-agent-wire = { path = "../koru-agent-wire" }
-koru-agent-worker = { path = "../koru-agent-worker" }
+koru-agent-worker = { path = "../koru-agent-worker", features = ["read-image-client"] }
 koru-read = { path = "../koru-read" }
 koru-oauth-credentials = { path = "../koru-oauth-credentials" }
 koru-env = { path = "../koru-env" }

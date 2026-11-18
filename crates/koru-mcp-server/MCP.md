@@ -768,6 +768,19 @@ sent, so a request that left its ids out replays as itself, and the replay's
 
 An image is two steps, and neither step puts the file in the model's context.
 
+For a shared workspace, include `document_id` in `create_image_upload`.
+The grant belongs to that document and the current Writer membership.
+The local bridge verifies the picture in the contained reader. The Store
+commits proof for the parent before `add_image` or `replace_image` can link it.
+The MCP upload limit remains 8 MiB and 40 million pixels. Desktop picture
+imports use the same Store authority and have their own preview limits.
+
+`copy_image` takes the source workspace, document and picture node, plus
+the target workspace, document, parent and current `base_revision`. It
+requires document read scope and access to the source workspace, as well as
+edit scope and Writer access for a shared target. The Store proves the copy
+before placement. Supply a stable target `node_id` for retries.
+
 1. `create_image_upload` with `workspace_id` and an optional `name` (blob
    filename metadata, not a caption and not a path). The answer is
    `upload_id`, `expires_at` (Unix milliseconds, ten minutes from creation)

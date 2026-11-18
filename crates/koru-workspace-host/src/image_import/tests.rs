@@ -37,7 +37,7 @@ fn job(sources: Vec<ImageSource>, store: &Memory, mip_side: Option<ImageMipSide>
     ImageJob {
         ticket: ImageTicket(7),
         sources,
-        blobs: Box::new(store.clone()),
+        destination: Destination::Private(Box::new(store.clone())),
         mip_side,
     }
 }
@@ -262,4 +262,34 @@ fn image_converts_its_line_only_while_nobody_has_written_on_it() {
         paste_below(ids[0]),
         "what they typed is kept and the picture goes below it"
     );
+}
+
+#[test]
+fn shared_file_load_stops_at_the_encoded_limit() {
+    assert_eq!(read_bounded(Cursor::new(b"abcd"), 4).unwrap(), b"abcd");
+    assert_eq!(
+        read_bounded(Cursor::new(b"abcdx"), 4).unwrap_err().kind(),
+        std::io::ErrorKind::FileTooLarge
+    );
+    assert!(shared_sources_fit(&[bytes(b"tiny".to_vec())]));
+    let many = (0..=SHARED_JOB_FILES)
+        .map(|_| ImageSource::File("fixture.png".into()))
+        .collect::<Vec<_>>();
+    assert!(!shared_sources_fit(&many));
+}
+
+#[test]
+fn copy_endpoint_uses_the_real_parent_in_the_shared_generation() {
+    let parent = koru_core::DocumentId::from_uuid(uuid::Uuid::from_u128(2));
+    let wrong = koru_core::DocumentId::from_uuid(uuid::Uuid::from_u128(3));
+    let scope = koru_draw::image::ImageViewScope::Shared {
+        workspace: 1,
+        document: 2,
+        genesis: [b'a'; 64],
+    };
+    let endpoint = copy_endpoint(scope, parent).unwrap();
+    assert_eq!(endpoint.document.as_uuid(), parent.as_uuid());
+    assert_eq!(endpoint.genesis.unwrap().0, [0xaa; 32]);
+    assert!(copy_endpoint(scope, wrong).is_none());
+    assert!(copy_endpoint(koru_draw::image::ImageViewScope::Hidden, parent).is_none());
 }

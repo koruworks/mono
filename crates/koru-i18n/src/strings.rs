@@ -2872,6 +2872,12 @@ pub enum Key {
     SharedAttachmentFilesSaveFailed,
     SharedAttachmentFilesChooseFolder,
     SharedFilePreviewBudget,
+    SharedImageDecodeBusy,
+    SharedPictureCutUnavailable,
+    SharedImagePlaceChanged,
+    SharedImageQueueFull,
+    SharedImageNeedsWriter,
+    SharedImageInvalid,
     ImageHeldUnknown,
     // Attaching a picture runs off the event loop: the placeholder's name for
     // a screen reader while it loads, and the report when it cannot be added.
@@ -3768,7 +3774,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2669] = [
+    pub const ALL: [Key; 2675] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5799,6 +5805,12 @@ impl Key {
         Key::SharedAttachmentFilesSaveFailed,
         Key::SharedAttachmentFilesChooseFolder,
         Key::SharedFilePreviewBudget,
+        Key::SharedImageDecodeBusy,
+        Key::SharedPictureCutUnavailable,
+        Key::SharedImagePlaceChanged,
+        Key::SharedImageQueueFull,
+        Key::SharedImageNeedsWriter,
+        Key::SharedImageInvalid,
         Key::ImageHeldUnknown,
         Key::ImageLoading,
         Key::ImageAddFailed,
@@ -17251,6 +17263,12 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::SharedAttachmentFilesSaveFailed, en: "Some files couldn’t be saved.", es: "No se pudieron guardar algunos archivos.", pt_br: "Não foi possível salvar alguns arquivos.", de: "Einige Dateien konnten nicht gespeichert werden.", fr: "Certains fichiers n’ont pas pu être enregistrés.", ar: "تعذّر حفظ بعض الملفات.", zh_hans: "部分文件无法保存。", ja: "一部のファイルを保存できませんでした。" },
     Row { key: Key::SharedAttachmentFilesChooseFolder, en: "Save workspace files to folder", es: "Guardar archivos del espacio de trabajo en una carpeta", pt_br: "Salvar arquivos do espaço de trabalho em uma pasta", de: "Arbeitsbereichsdateien in einem Ordner speichern", fr: "Enregistrer les fichiers de l’espace de travail dans un dossier", ar: "حفظ ملفات مساحة العمل في مجلد", zh_hans: "将工作区文件保存到文件夹", ja: "ワークスペースのファイルをフォルダーに保存" },
     Row { key: Key::SharedFilePreviewBudget, en: "Close another shared file preview to make room.", es: "Cierra otra vista previa de un archivo compartido para liberar espacio.", pt_br: "Feche outra prévia de arquivo compartilhado para liberar espaço.", de: "Schließe eine andere Vorschau einer geteilten Datei, um Platz zu schaffen.", fr: "Fermez un autre aperçu de fichier partagé pour libérer de la place.", ar: "أغلق معاينة ملف مشترك آخر لإخلاء مساحة.", zh_hans: "请关闭另一个共享文件预览以腾出空间。", ja: "別の共有ファイルのプレビューを閉じて空きを作ってください。" },
+    Row { key: Key::SharedImageDecodeBusy, en: "The picture decoder is busy. Try again shortly.", es: "El decodificador de imágenes está ocupado. Inténtalo de nuevo en un momento.", pt_br: "O decodificador de imagens está ocupado. Tente novamente em instantes.", de: "Der Bilddecoder ist ausgelastet. Versuche es gleich noch einmal.", fr: "Le décodeur d’images est occupé. Réessayez dans un instant.", ar: "وحدة فك ترميز الصور مشغولة. حاول مرة أخرى بعد قليل.", zh_hans: "图片解码器正忙，请稍后重试。", ja: "画像デコーダーを使用中です。少し待ってからもう一度お試しください。" },
+    Row { key: Key::SharedPictureCutUnavailable, en: "Copy this shared picture before removing it.", es: "Copia esta imagen compartida antes de eliminarla.", pt_br: "Copie esta imagem compartilhada antes de removê-la.", de: "Kopiere dieses geteilte Bild, bevor du es entfernst.", fr: "Copiez cette image partagée avant de la retirer.", ar: "انسخ هذه الصورة المشتركة قبل إزالتها.", zh_hans: "请先复制这张共享图片，再将其移除。", ja: "この共有画像は、削除する前にコピーしてください。" },
+    Row { key: Key::SharedImagePlaceChanged, en: "The original document is no longer the active destination.", es: "El documento original ya no es el destino activo.", pt_br: "O documento original não é mais o destino ativo.", de: "Das ursprüngliche Dokument ist nicht mehr das aktive Ziel.", fr: "Le document d’origine n’est plus la destination active.", ar: "لم يعد المستند الأصلي هو الوجهة النشطة.", zh_hans: "原文档已不再是当前目标。", ja: "元のドキュメントは現在の挿入先ではありません。" },
+    Row { key: Key::SharedImageQueueFull, en: "Too many pictures are waiting to be added. Try again shortly.", es: "Hay demasiadas imágenes en espera. Inténtalo de nuevo en un momento.", pt_br: "Há imagens demais aguardando. Tente novamente em instantes.", de: "Zu viele Bilder warten. Versuche es gleich noch einmal.", fr: "Trop d’images sont en attente. Réessayez dans un instant.", ar: "هناك صور كثيرة قيد الانتظار. حاول مرة أخرى بعد قليل.", zh_hans: "等待添加的图片太多，请稍后重试。", ja: "追加待ちの画像が多すぎます。少し待ってから再試行してください。" },
+    Row { key: Key::SharedImageNeedsWriter, en: "Adding pictures here requires current write access.", es: "Para añadir imágenes aquí se necesita acceso de escritura.", pt_br: "Adicionar imagens aqui exige acesso de escrita.", de: "Zum Hinzufügen von Bildern ist Schreibzugriff erforderlich.", fr: "L’ajout d’images nécessite un accès en écriture.", ar: "تتطلب إضافة الصور هنا صلاحية الكتابة الحالية.", zh_hans: "在此添加图片需要当前写入权限。", ja: "ここに画像を追加するには、現在の書き込み権限が必要です。" },
+    Row { key: Key::SharedImageInvalid, en: "This picture could not be verified.", es: "No se pudo verificar esta imagen.", pt_br: "Não foi possível verificar esta imagem.", de: "Dieses Bild konnte nicht geprüft werden.", fr: "Cette image n’a pas pu être vérifiée.", ar: "تعذّر التحقق من هذه الصورة.", zh_hans: "无法验证这张图片。", ja: "この画像を検証できませんでした。" },
     Row { key: Key::ImageHeldUnknown, en: "Not here yet: {}", es: "Todavía no está aquí: {}", pt_br: "Ainda não está aqui: {}", de: "Noch nicht hier: {}", fr: "Pas encore ici : {}", ar: "ليست هنا بعد: {}", zh_hans: "尚未到达：{}", ja: "まだここにありません: {}" },
     Row { key: Key::ImageLoading, en: "Loading image", es: "Cargando imagen", pt_br: "Carregando imagem", de: "Bild wird geladen", fr: "Chargement de l’image", ar: "جارٍ تحميل الصورة", zh_hans: "正在加载图片", ja: "画像を読み込み中" },
     Row { key: Key::ImageAddFailed, en: "Couldn’t add that image", es: "No se pudo añadir esa imagen", pt_br: "Não foi possível adicionar essa imagem", de: "Das Bild konnte nicht hinzugefügt werden", fr: "Impossible d’ajouter cette image", ar: "تعذّرت إضافة هذه الصورة", zh_hans: "无法添加该图片", ja: "その画像を追加できませんでした" },

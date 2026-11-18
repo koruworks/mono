@@ -194,9 +194,23 @@ impl Leaf {
     /// leaf holds no workspace and no store. It is a *condition*, unlike
     /// `ViewState::images_enabled` beside it, which is a capability of the view
     /// and never changes while it is open.
-    pub fn set_images_blocked(&mut self, blocked: Option<koru_editor::ImagesBlocked>) {
+    pub fn set_image_access(&mut self, shared: bool, offline: bool) {
         let Self::Document(d) = self;
-        d.editor.view_mut().images_blocked = blocked;
+        let writable = !d.editor.view().read_only;
+        d.editor.view_mut().images_blocked =
+            koru_editor::ImagesBlocked::for_access(shared, writable, offline);
+    }
+
+    pub fn set_clipboard_picture_origin(
+        &mut self,
+        document: koru_core::DocumentId,
+        scope: koru_draw::image::ImageViewScope,
+        store_backed: bool,
+    ) {
+        let Self::Document(leaf) = self;
+        leaf.editor.view_mut().clipboard_picture_origin = (store_backed
+            || scope != koru_draw::image::ImageViewScope::Hidden)
+            .then_some((document, scope));
     }
 
     /// Whether this tab is drawing the placeholder for `ticket` — so the
@@ -1076,6 +1090,17 @@ impl View for Leaf {
         match self {
             Self::Document(d) => View::apply_pending_image_cut(d, ws),
         }
+    }
+
+    fn take_wants_scoped_picture_paste(
+        &mut self,
+    ) -> Option<(
+        koru_core::DocumentId,
+        koru_workspace_host::PasteTarget,
+        Vec<koru_workspace_host::ScopedPictureCopy>,
+    )> {
+        let Self::Document(document) = self;
+        View::take_wants_scoped_picture_paste(document)
     }
 
     fn take_wants_paste_image(&mut self) -> Option<koru_workspace_host::PasteTarget> {

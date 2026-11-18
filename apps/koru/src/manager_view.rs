@@ -588,6 +588,16 @@ impl View for DocumentPane {
         View::append_image(&mut self.doc, ws, hash, mime, width, height);
     }
 
+    fn take_wants_scoped_picture_paste(
+        &mut self,
+    ) -> Option<(
+        koru_core::DocumentId,
+        koru_workspace_host::PasteTarget,
+        Vec<koru_workspace_host::ScopedPictureCopy>,
+    )> {
+        View::take_wants_scoped_picture_paste(&mut self.doc)
+    }
+
     fn take_wants_paste_image(&mut self) -> Option<koru_workspace_host::PasteTarget> {
         View::take_wants_paste_image(&mut self.doc)
     }
@@ -1866,6 +1876,13 @@ impl View for ManagerView {
         }
     }
 
+    fn image_placement_document(&self) -> Option<koru_core::DocumentId> {
+        match self {
+            Self::Container(view) => view.image_placement_document(),
+            Self::Document(_) => None,
+        }
+    }
+
     fn tab_presence(&self, document: koru_core::DocumentId) -> koru_workspace_host::TabPresence {
         match self {
             Self::Container(v) => v.tab_presence(document),
@@ -2437,6 +2454,19 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.append_image(ws, hash, mime, width, height),
             Self::Document(v) => v.append_image(ws, hash, mime, width, height),
+        }
+    }
+
+    fn take_wants_scoped_picture_paste(
+        &mut self,
+    ) -> Option<(
+        koru_core::DocumentId,
+        koru_workspace_host::PasteTarget,
+        Vec<koru_workspace_host::ScopedPictureCopy>,
+    )> {
+        match self {
+            Self::Container(view) => view.take_wants_scoped_picture_paste(),
+            Self::Document(view) => view.take_wants_scoped_picture_paste(),
         }
     }
 

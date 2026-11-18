@@ -512,6 +512,17 @@ impl Cutting {
         hashes
     }
 
+    /// Whether moving this subtree would publish a blob or file reference.
+    pub fn carries_attachment(&self) -> bool {
+        matches!(&self.content, Content::Blob { .. })
+            || self
+                .content
+                .attrs()
+                .iter()
+                .any(|attr| attr.role == "attachment")
+            || self.children.iter().any(Self::carries_attachment)
+    }
+
     fn collect_blob_hashes(&self, hashes: &mut Vec<BlobHash>) {
         if let Content::Blob { hash, .. } = &self.content {
             hashes.push(hash.clone());

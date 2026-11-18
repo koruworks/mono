@@ -1,24 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use koru_read::image_decode::{Pixels, read_reply, write_request};
+use koru_read::image_decode::Pixels;
 
 /// One image, decoded in the shipped worker. No in-process fallback.
 pub fn shared_pixels(bytes: &[u8]) -> std::io::Result<Option<Pixels>> {
-    static DECODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _slot = DECODER
-        .try_lock()
-        .map_err(|_| std::io::ErrorKind::WouldBlock)?;
-    koru_agent_worker::contained_pipe::exchange(
-        koru_update::READ_EXE,
-        "--decode-image",
-        1024 * 1024 * 1024,
-        std::time::Duration::from_secs(20),
-        |mut input, mut output| {
-            write_request(&mut input, bytes)?;
-            drop(input);
-            read_reply(&mut output)
-        },
-    )
+    koru_agent_worker::read_image_client::decode(koru_update::READ_EXE, bytes)
 }
 
 pub fn brush(pixels: Pixels) -> peniko::ImageBrush {

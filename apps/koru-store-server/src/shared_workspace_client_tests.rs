@@ -128,7 +128,7 @@ impl LocalMember for Members {
 /// The Store's routes and rooms on a loopback port, and a gateway rendezvous
 /// at `root` that greets a client with that port and a fresh session — what
 /// `koru_api_client::Client::open_at` and every `Workspace` session dial.
-struct Server {
+pub(crate) struct Server {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(feature = "test-support")]
@@ -154,7 +154,7 @@ struct RequestLog {
 }
 
 impl Server {
-    fn start(state: Arc<AppState>, root: &Path) -> Self {
+    pub(crate) fn start(state: Arc<AppState>, root: &Path) -> Self {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let block_manifest = Arc::new(std::sync::atomic::AtomicBool::new(false));
