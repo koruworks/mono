@@ -678,6 +678,7 @@ impl InvitationService for Host {
         workspace: WorkspaceId,
         genesis: koru_store_core::collaboration::FactId,
         intent: koru_store_core::shared_blobs::AttachmentFileIntent,
+        expected: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
     ) -> InvitationFuture<'_, koru_store_core::shared_blobs::AttachmentUpload> {
         Box::pin(async move {
             let state = self.state()?;
@@ -687,7 +688,7 @@ impl InvitationService for Host {
                     .lock()
                     .map_err(|_| refused())?
                     .local_client()
-                    .prepare_local_attachment_file(workspace, genesis, intent)?;
+                    .prepare_local_attachment_file(workspace, genesis, intent, expected.as_ref())?;
                 plan.start()
             })
             .await
@@ -768,6 +769,7 @@ impl InvitationService for Host {
                         request.source.into(),
                         request.target.into(),
                         request.hash,
+                        request.expected_target.as_ref(),
                     )?;
                 let copy = plan.verify(&crate::daemon::shared_blobs::KoruReferences)?;
                 state
@@ -791,6 +793,7 @@ impl InvitationService for Host {
     fn begin_attachment_upload(
         &self,
         target: koru_store_wire::AttachmentTarget,
+        expected: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
     ) -> InvitationFuture<'_, koru_store_core::shared_blobs::AttachmentUpload> {
         Box::pin(async move {
             let state = self.state()?;
@@ -800,7 +803,7 @@ impl InvitationService for Host {
                     .lock()
                     .map_err(|_| refused())?
                     .local_client()
-                    .prepare_local_attachment_upload(target.into())?;
+                    .prepare_local_attachment_upload(target.into(), expected.as_ref())?;
                 plan.start()
             })
             .await

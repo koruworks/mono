@@ -15,6 +15,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         source: AttachmentCopyLocation,
         destination: AttachmentCopyLocation,
         hash: BlobHash,
+        expected_target: Option<&crate::local_pending::LocalPublicationBasisV1>,
     ) -> Result<AttachmentCopyPlan<B::Blobs>> {
         canonical_hash(hash.as_str())?;
         if source.genesis.is_none() && destination.genesis.is_none() {
@@ -48,14 +49,20 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         };
         let destination = match destination.genesis {
             Some(genesis) => CopyDestination::Shared(
-                self.prepare_local_attachment_upload(Target {
-                    workspace: destination.workspace,
-                    resource: destination.document,
-                    genesis,
-                })?
+                self.prepare_local_attachment_upload(
+                    Target {
+                        workspace: destination.workspace,
+                        resource: destination.document,
+                        genesis,
+                    },
+                    expected_target,
+                )?
                 .prepared,
             ),
-            None => CopyDestination::Private(self.prepare_copy_location(destination)?),
+            None if expected_target.is_none() => {
+                CopyDestination::Private(self.prepare_copy_location(destination)?)
+            }
+            None => return Err(Error::bare(Code::Forbidden)),
         };
         Ok(AttachmentCopyPlan {
             source: source_permit,

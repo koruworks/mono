@@ -142,6 +142,7 @@ fn paste_picture(node: &LiveNode, workspace: WorkspaceId, document: DocumentId, 
         true,
     )
     .unwrap();
+    node.fixture.state.notify_document_change(document);
 }
 
 /// The eligibility rows `root`'s copy of `workspace` holds: (document, hash).
@@ -1315,7 +1316,7 @@ async fn shared_attachment_late_writer_supply_reaches_an_offline_view_without_re
     let viewer = b.fixture.state.invitation_service().unwrap();
     assert_eq!(
         viewer
-            .begin_attachment_upload(target)
+            .begin_attachment_upload(target, None)
             .await
             .err()
             .unwrap()
@@ -1339,7 +1340,7 @@ async fn shared_attachment_late_writer_supply_reaches_an_offline_view_without_re
     })
     .await;
     viewer.set_working_offline(workspace, true).await.unwrap();
-    eventually(|| b.held().is_empty()).await;
+    eventually(|| b.held().is_empty() && a.held().is_empty()).await;
     let scope = AttachmentScope {
         workspace,
         genesis,
@@ -1355,7 +1356,7 @@ async fn shared_attachment_late_writer_supply_reaches_an_offline_view_without_re
         .unwrap();
     assert_eq!(status.status, AttachmentStatus::Unavailable);
 
-    let upload = writer.begin_attachment_upload(target).await.unwrap();
+    let upload = writer.begin_attachment_upload(target, None).await.unwrap();
     let complete = upload.write(bytes).unwrap().finish().unwrap();
     assert_eq!(
         writer
@@ -1372,7 +1373,6 @@ async fn shared_attachment_late_writer_supply_reaches_an_offline_view_without_re
     assert!(!holds_object(root_b.path(), &hash));
 
     viewer.set_working_offline(workspace, false).await.unwrap();
-    eventually(|| a.held().is_empty()).await;
     b.settle(2).await;
     a.host
         .start_live(workspace, b.profile(), b.address().await)
@@ -1434,7 +1434,7 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
     };
     let bytes = b"%PDF-1.7 some opaque file contents";
     let upload = writer
-        .begin_attachment_file(workspace, genesis, intent())
+        .begin_attachment_file(workspace, genesis, intent(), None)
         .await
         .unwrap();
     let created = writer
@@ -1483,7 +1483,7 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
     assert_eq!(entry.mime.as_deref(), Some("application/pdf"));
     assert_eq!(
         viewer
-            .begin_attachment_file(workspace, genesis, intent())
+            .begin_attachment_file(workspace, genesis, intent(), None)
             .await
             .err()
             .unwrap()
@@ -1533,6 +1533,7 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
         source: shared,
         target: private,
         hash: created.blob.hash.clone(),
+        expected_target: None,
     };
     assert_eq!(
         viewer.copy_attachment(request).await.unwrap().hash,
@@ -1542,6 +1543,7 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
         source: private,
         target: shared,
         hash: created.blob.hash,
+        expected_target: None,
     };
     assert_eq!(
         viewer.copy_attachment(reverse).await.unwrap_err().code(),

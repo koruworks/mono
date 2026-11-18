@@ -26,6 +26,7 @@ pub trait InvitationService: Send + Sync {
         _: WorkspaceId,
         _: koru_store_core::collaboration::FactId,
         _: koru_store_core::shared_blobs::AttachmentFileIntent,
+        _: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
     ) -> InvitationFuture<'_, koru_store_core::shared_blobs::AttachmentUpload> {
         Box::pin(async { Err(Error::bare(Code::Forbidden)) })
     }
@@ -44,6 +45,7 @@ pub trait InvitationService: Send + Sync {
     fn begin_attachment_upload(
         &self,
         _: koru_store_wire::AttachmentTarget,
+        _: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
     ) -> InvitationFuture<'_, koru_store_core::shared_blobs::AttachmentUpload> {
         Box::pin(async { Err(Error::bare(Code::Forbidden)) })
     }
@@ -268,6 +270,24 @@ fn attachment_body(
     axum::body::Body::from_stream(stream)
 }
 
+fn expected_attachment_basis(
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<koru_store_core::local_pending::LocalPublicationBasisV1>, Error> {
+    let mut values = headers
+        .get_all(koru_store_wire::ATTACHMENT_BASIS_HEADER)
+        .iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    let bytes = value.as_bytes();
+    if bytes.len() > koru_store_wire::MAX_ATTACHMENT_BASIS_HEADER || values.next().is_some() {
+        return Err(Error::bare(Code::InvalidRequest));
+    }
+    serde_json::from_slice(bytes)
+        .map(Some)
+        .map_err(|_| Error::bare(Code::InvalidRequest))
+}
+
 pub async fn upload_attachment(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
@@ -298,7 +318,9 @@ pub async fn upload_attachment(
     let service = state
         .invitation_service()
         .ok_or_else(|| Error::bare(Code::Forbidden))?;
-    let stage = service.begin_attachment_upload(target).await?;
+    let stage = service
+        .begin_attachment_upload(target, expected_attachment_basis(&headers)?)
+        .await?;
     let complete = read_attachment_upload(stage, body).await?;
     Ok(Json(
         service
@@ -380,7 +402,12 @@ pub async fn create_attachment_file(
         .invitation_service()
         .ok_or_else(|| Error::bare(Code::Forbidden))?;
     let stage = service
-        .begin_attachment_file(workspace, genesis, intent)
+        .begin_attachment_file(
+            workspace,
+            genesis,
+            intent,
+            expected_attachment_basis(&headers)?,
+        )
         .await?;
     let complete = read_attachment_upload(stage, body).await?;
     Ok(Json(service.finish_attachment_file(complete).await?))

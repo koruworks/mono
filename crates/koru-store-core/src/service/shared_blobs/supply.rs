@@ -12,12 +12,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     pub fn prepare_local_attachment_upload(
         &mut self,
         target: Target,
+        expected: Option<&crate::local_pending::LocalPublicationBasisV1>,
     ) -> Result<AttachmentUploadPlan<B::Blobs>> {
         let permit = self.prepare_local_read_publication(target.workspace, target.resource)?;
         let admitted = self
             .ensure_member_open(target.workspace, shared_local::Access::Write)?
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
-        if admitted.genesis != target.genesis {
+        if admitted.genesis != target.genesis
+            || expected.is_some_and(|basis| basis != &admitted.publication_basis(target.workspace))
+        {
             return Err(Error::bare(Code::Forbidden));
         }
         let context = Context {

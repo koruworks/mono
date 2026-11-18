@@ -5,6 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_ATTACHMENT_STATUS_BATCH: usize = 128;
+pub const ATTACHMENT_BASIS_HEADER: &str = "x-koru-attachment-basis";
+pub const MAX_ATTACHMENT_BASIS_HEADER: usize = 2048;
 pub const ATTACHMENT_SIZE_HEADER: &str = "x-koru-attachment-size";
 pub const ATTACHMENT_WORKSPACE_HEADER: &str = "x-koru-attachment-workspace";
 pub const ATTACHMENT_GENESIS_HEADER: &str = "x-koru-attachment-genesis";
@@ -125,6 +127,9 @@ pub struct CopyAttachment {
     pub source: AttachmentCopyEndpoint,
     pub target: AttachmentCopyEndpoint,
     pub hash: BlobHash,
+    /// A queued writer intent must match the membership captured when queued.
+    #[serde(default)]
+    pub expected_target: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

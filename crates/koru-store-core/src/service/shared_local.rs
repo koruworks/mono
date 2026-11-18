@@ -179,6 +179,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
 }
 
 impl Admitted {
+    pub(super) fn publication_basis(
+        &self,
+        workspace: WorkspaceId,
+    ) -> crate::local_pending::LocalPublicationBasisV1 {
+        crate::local_pending::LocalPublicationBasisV1 {
+            workspace,
+            genesis: self.genesis,
+            actor: self.actor.clone(),
+            membership: crate::collaboration::Expected {
+                generation: self.generation,
+                predecessor: self.predecessor,
+            },
+        }
+    }
+
     /// Whether this admission is a former member's read of their own copy:
     /// admitted through [`Access::OwnCopy`] with no role.
     pub(super) fn is_former_member(&self) -> bool {
@@ -272,17 +287,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         // A `Read` admission always holds a role.
         let role = admitted.role.ok_or_else(no_local_member)?;
         Ok(Some(LocalSharing {
-            publication_basis: can_write_content(role).then(|| {
-                crate::local_pending::LocalPublicationBasisV1 {
-                    workspace,
-                    genesis: admitted.genesis,
-                    actor: admitted.actor.clone(),
-                    membership: crate::collaboration::Expected {
-                        generation: admitted.generation,
-                        predecessor: admitted.predecessor,
-                    },
-                }
-            }),
+            publication_basis: can_write_content(role)
+                .then(|| admitted.publication_basis(workspace)),
             governance: receipt.genesis.body.governance,
             genesis: receipt.genesis_id,
             role,

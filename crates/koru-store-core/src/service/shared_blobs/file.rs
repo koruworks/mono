@@ -14,6 +14,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         workspace: WorkspaceId,
         genesis: FactId,
         intent: AttachmentFileIntent,
+        expected: Option<&crate::local_pending::LocalPublicationBasisV1>,
     ) -> Result<AttachmentUploadPlan<B::Blobs>> {
         if intent.name.trim().is_empty()
             || intent.name.len() > 4096
@@ -27,7 +28,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let admitted = self
             .ensure_member_open(workspace, shared_local::Access::Write)?
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
-        if admitted.genesis != genesis {
+        if admitted.genesis != genesis
+            || expected.is_some_and(|basis| basis != &admitted.publication_basis(workspace))
+        {
             return Err(Error::bare(Code::Forbidden));
         }
         let resource = self.open[&workspace].manifest_id;

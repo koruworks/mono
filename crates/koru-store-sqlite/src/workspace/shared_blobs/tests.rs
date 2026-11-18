@@ -1339,7 +1339,7 @@ fn shared_attachment_writer_reserves_one_original_binding_barrier() {
     let plan = f
         .store
         .local_client()
-        .prepare_local_attachment_upload(target)
+        .prepare_local_attachment_upload(target, None)
         .unwrap();
     let receipt = plan
         .start()
@@ -1370,7 +1370,7 @@ fn shared_attachment_upload_cannot_publish_after_its_target_manifest_moves() {
     let plan = f
         .store
         .local_client()
-        .prepare_local_attachment_upload(target)
+        .prepare_local_attachment_upload(target, None)
         .unwrap();
     let upload = plan
         .start()
@@ -1424,7 +1424,7 @@ fn shared_attachment_copy_requires_the_exact_current_source_reference_and_scope(
     assert_eq!(
         f.store
             .local_client()
-            .prepare_local_attachment_copy(claimed_private, destination, fixture_hash())
+            .prepare_local_attachment_copy(claimed_private, destination, fixture_hash(), None)
             .err()
             .unwrap()
             .code(),
@@ -1434,7 +1434,7 @@ fn shared_attachment_copy_requires_the_exact_current_source_reference_and_scope(
     let plan = f
         .store
         .local_client()
-        .prepare_local_attachment_copy(source, destination, fixture_hash())
+        .prepare_local_attachment_copy(source, destination, fixture_hash(), None)
         .unwrap();
     let copy = plan.verify(&Extract).unwrap();
     let result = f
@@ -1459,7 +1459,7 @@ fn shared_attachment_copy_requires_the_exact_current_source_reference_and_scope(
     let stale = f
         .store
         .local_client()
-        .prepare_local_attachment_copy(source, destination, fixture_hash())
+        .prepare_local_attachment_copy(source, destination, fixture_hash(), None)
         .unwrap()
         .verify(&Extract)
         .unwrap();
@@ -1515,7 +1515,7 @@ fn shared_attachment_file_creation_rolls_back_the_complete_file_and_replays_idem
         let plan = fixture
             .store
             .local_client()
-            .prepare_local_attachment_file(workspace, genesis, intent)
+            .prepare_local_attachment_file(workspace, genesis, intent, None)
             .unwrap();
         let upload = plan
             .start()
@@ -1667,7 +1667,7 @@ fn shared_attachment_cross_workspace_copy_requires_original_source_authority_and
     let copy = f
         .store
         .local_client()
-        .prepare_local_attachment_copy(source, target, fixture_hash())
+        .prepare_local_attachment_copy(source, target, fixture_hash(), None)
         .unwrap()
         .verify(&Extract)
         .unwrap();
@@ -1688,10 +1688,86 @@ fn shared_attachment_cross_workspace_copy_requires_original_source_authority_and
     assert_eq!(
         f.store
             .local_client()
-            .prepare_local_attachment_copy(source, target, fixture_hash())
+            .prepare_local_attachment_copy(source, target, fixture_hash(), None)
             .err()
             .unwrap()
             .code(),
         Code::Forbidden
+    );
+}
+
+#[test]
+fn deferred_attachment_requires_the_original_writer_membership_before_staging() {
+    let (mut f, _) = local_fixture();
+    let workspace = f.basis.workspace;
+    let basis = f
+        .store
+        .local_client()
+        .local_sharing(workspace)
+        .unwrap()
+        .unwrap()
+        .publication_basis
+        .unwrap();
+    let mut stale = basis.clone();
+    stale.membership = Expected {
+        generation: Generation::Granted(FactId([93; 32])),
+        predecessor: Some(FactId([94; 32])),
+    };
+    let target = koru_store_core::scoped_content::Target {
+        workspace,
+        resource: f.document,
+        genesis: basis.genesis,
+    };
+    let endpoint = AttachmentCopyLocation {
+        workspace,
+        document: f.document,
+        genesis: Some(basis.genesis),
+    };
+    let intent = || AttachmentFileIntent {
+        name: "deferred.pdf".into(),
+        mime: "application/pdf".into(),
+        parent: None,
+        index: None,
+        idempotency_key: "deferred original admission".into(),
+    };
+    let mut client = f.store.local_client();
+    assert_eq!(
+        client
+            .prepare_local_attachment_upload(target, Some(&stale))
+            .err()
+            .unwrap()
+            .code(),
+        Code::Forbidden
+    );
+    assert_eq!(
+        client
+            .prepare_local_attachment_file(workspace, basis.genesis, intent(), Some(&stale))
+            .err()
+            .unwrap()
+            .code(),
+        Code::Forbidden
+    );
+    assert_eq!(
+        client
+            .prepare_local_attachment_copy(endpoint, endpoint, fixture_hash(), Some(&stale))
+            .err()
+            .unwrap()
+            .code(),
+        Code::Forbidden
+    );
+    assert!(
+        client
+            .prepare_local_attachment_upload(target, Some(&basis))
+            .is_ok()
+    );
+    assert!(
+        client
+            .prepare_local_attachment_file(workspace, basis.genesis, intent(), Some(&basis))
+            .is_ok()
+    );
+    assert!(
+        client
+            .prepare_local_attachment_copy(endpoint, endpoint, fixture_hash(), Some(&basis))
+            .is_ok()
     );
 }

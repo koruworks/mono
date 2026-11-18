@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Initial, signed current-state attachment cut. No later grants, hydration or
-//! foreign installation are enabled. The application owns reference extraction.
+//! The signed initial attachment cut and locally proven attachment lifecycle.
+//! Local upload, copy and receive evidence never changes the initial seal.
+//! The application owns reference extraction.
 use crate::collaboration::{ActivationBasis, FactId, GenesisBody};
 use crate::{Code, DocumentId, Error, Result};
 use loro::{LoroDoc, VersionVector};

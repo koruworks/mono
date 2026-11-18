@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
+use koru_store_core::local_pending::LocalPublicationBasisV1;
 use koru_store_wire::{ATTACHMENT_GENESIS_HEADER, ATTACHMENT_TRANSFER_LIFETIME, AttachmentTarget};
 
 impl Client {
@@ -16,6 +17,35 @@ impl Client {
     where
         F: Fn() -> Box<dyn std::io::Read + Send>,
     {
+        self.upload_shared_attachment_request(target, factory, mime, filename, None)
+    }
+
+    pub fn upload_shared_attachment_with_basis<F>(
+        &self,
+        target: AttachmentTarget,
+        factory: F,
+        mime: &str,
+        filename: Option<&str>,
+        basis: &LocalPublicationBasisV1,
+    ) -> Result<Blob>
+    where
+        F: Fn() -> Box<dyn std::io::Read + Send>,
+    {
+        self.upload_shared_attachment_request(target, factory, mime, filename, Some(basis))
+    }
+
+    fn upload_shared_attachment_request<F>(
+        &self,
+        target: AttachmentTarget,
+        factory: F,
+        mime: &str,
+        filename: Option<&str>,
+        basis: Option<&LocalPublicationBasisV1>,
+    ) -> Result<Blob>
+    where
+        F: Fn() -> Box<dyn std::io::Read + Send>,
+    {
+        let basis = basis.map(serialize_attachment_basis).transpose()?;
         let filename = filename.map(percent_encode);
         let genesis = target.genesis.key();
         let response =
@@ -35,6 +65,9 @@ impl Client {
                     .body(reqwest::blocking::Body::new(factory()));
                 if let Some(name) = &filename {
                     request = request.header("x-koru-filename", name);
+                }
+                if let Some(basis) = &basis {
+                    request = request.header(koru_store_wire::ATTACHMENT_BASIS_HEADER, basis);
                 }
                 request
             })?;
@@ -69,6 +102,35 @@ impl Client {
     where
         F: Fn() -> Box<dyn std::io::Read + Send>,
     {
+        self.create_shared_attachment_file_request(workspace, genesis, intent, factory, None)
+    }
+
+    pub fn create_shared_attachment_file_with_basis<F>(
+        &self,
+        workspace: WorkspaceId,
+        genesis: koru_store_core::collaboration::FactId,
+        intent: &koru_store_core::shared_blobs::AttachmentFileIntent,
+        factory: F,
+        basis: &LocalPublicationBasisV1,
+    ) -> Result<koru_store_wire::CreatedAttachmentFile>
+    where
+        F: Fn() -> Box<dyn std::io::Read + Send>,
+    {
+        self.create_shared_attachment_file_request(workspace, genesis, intent, factory, Some(basis))
+    }
+
+    fn create_shared_attachment_file_request<F>(
+        &self,
+        workspace: WorkspaceId,
+        genesis: koru_store_core::collaboration::FactId,
+        intent: &koru_store_core::shared_blobs::AttachmentFileIntent,
+        factory: F,
+        basis: Option<&LocalPublicationBasisV1>,
+    ) -> Result<koru_store_wire::CreatedAttachmentFile>
+    where
+        F: Fn() -> Box<dyn std::io::Read + Send>,
+    {
+        let basis = basis.map(serialize_attachment_basis).transpose()?;
         let filename = percent_encode(&intent.name);
         let genesis = genesis.key();
         let mut placement = Vec::new();
@@ -80,7 +142,8 @@ impl Client {
         }
         let response =
             self.send_with_retry_policy(RetryPolicy::AuthenticationOnly, |discovery| {
-                self.http
+                let mut request = self
+                    .http
                     .post(format!(
                         "{}/v1/workspaces/{}/shared-files",
                         discovery.base_url(),
@@ -93,8 +156,20 @@ impl Client {
                     .header("x-koru-filename", &filename)
                     .header("idempotency-key", &intent.idempotency_key)
                     .query(&placement)
-                    .body(reqwest::blocking::Body::new(factory()))
+                    .body(reqwest::blocking::Body::new(factory()));
+                if let Some(basis) = &basis {
+                    request = request.header(koru_store_wire::ATTACHMENT_BASIS_HEADER, basis);
+                }
+                request
             })?;
         self.decode(response)
     }
+}
+
+fn serialize_attachment_basis(basis: &LocalPublicationBasisV1) -> Result<String> {
+    let basis = serde_json::to_string(basis).map_err(|_| Error::bare(Code::InvalidRequest))?;
+    if basis.len() > koru_store_wire::MAX_ATTACHMENT_BASIS_HEADER {
+        return Err(Error::bare(Code::InvalidRequest));
+    }
+    Ok(basis)
 }
