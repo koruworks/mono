@@ -2158,7 +2158,8 @@ impl StoreBlobs {
         read_whole_scoped(&scope.hash, max_bytes, |offset, length| {
             self.client
                 .store()
-                .own_copy_blob_range(scope, basis, offset, length)
+                .own_copy_blob_range(scope, basis, offset, length)?
+                .ok_or_else(|| Error::bare(koru_store_core::Code::BlobNotFound))
         })
     }
 
