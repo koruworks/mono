@@ -49,11 +49,10 @@ pub(in crate::daemon::invitations) async fn open(
     local: Arc<LocalAuthority>,
     shared: Arc<session::Shared>,
     scope: AttachmentScope,
-    offline: bool,
 ) -> Result<AttachmentStream> {
     let deadline = Instant::now() + ATTACHMENT_TRANSFER_LIFETIME;
     let (size, original) =
-        tokio::time::timeout_at(deadline, prepare(&state, local, shared, &scope, offline))
+        tokio::time::timeout_at(deadline, prepare(&state, local, shared, &scope))
             .await
             .map_err(|_| unavailable())??;
     let (sender, pieces) = mpsc::channel(2);
@@ -81,13 +80,12 @@ async fn prepare(
     local: Arc<LocalAuthority>,
     shared: Arc<session::Shared>,
     scope: &AttachmentScope,
-    offline: bool,
 ) -> Result<(u64, LocalReadPublication)> {
     let (kind, size, original) = super::authorize(state.clone(), scope.clone()).await?;
     if let Some(size) = size {
         return Ok((size, original));
     }
-    if offline {
+    if shared.working_offline(scope.workspace) {
         return Err(unavailable());
     }
     let demand = if kind == "file" {
@@ -119,7 +117,11 @@ async fn prepare(
                 return Err(unavailable());
             }
         }
-        update = jobs.wait(scope.clone(), update.revision, &original).await?;
+        update = tokio::select! {
+            biased;
+            _ = jobs.until_offline(&shared, scope.workspace) => return Err(unavailable()),
+            update = jobs.wait(scope.clone(), update.revision, &original) => update?,
+        };
     }
 }
 

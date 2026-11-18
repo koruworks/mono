@@ -1277,3 +1277,133 @@ async fn reading_activation_bootstrap_and_rejoin_exclude_all_obsolete_words() {
     b.stop().await;
     a.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable native late-attachment and Work Offline gate"]
+async fn shared_attachment_late_writer_supply_reaches_an_offline_view_without_reopening() {
+    use koru_store_wire::{
+        AttachmentDemand, AttachmentScope, AttachmentStatus, AttachmentTarget, RequestAttachment,
+        WaitAttachmentStatus,
+    };
+
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = LiveNode::create(root_a.path(), 81).await;
+    let b = LiveNode::create(root_b.path(), 82).await;
+    let workspace = a.fixture.workspace;
+    let document = a
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .create_document(workspace, "Pictures", "page", None, None, at())
+        .unwrap()
+        .0;
+    a.fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    join(&a, &b, MemberRole::Viewer).await;
+    let genesis = unit_of(&a, workspace).0.genesis_id;
+    let target = AttachmentTarget {
+        workspace,
+        genesis,
+        document,
+    };
+    let writer = a.fixture.state.invitation_service().unwrap();
+    let viewer = b.fixture.state.invitation_service().unwrap();
+    assert_eq!(
+        viewer
+            .begin_attachment_upload(target)
+            .await
+            .err()
+            .unwrap()
+            .code(),
+        Code::Forbidden
+    );
+    assert!(grants(root_a.path(), workspace).is_empty());
+
+    a.host
+        .start_live(workspace, b.profile(), b.address().await)
+        .unwrap();
+    one_session(&a, &b).await;
+    let bytes = b"picture supplied later";
+    let hash = BlobHash::from_digest("b3", blake3::hash(bytes).to_hex().as_str()).unwrap();
+    // A typed reference without any local proof remains unavailable.
+    paste_picture(&a, workspace, document, &hash);
+    eventually(|| {
+        document_of(&b, workspace, document)
+            .1
+            .contains(hash.digest())
+    })
+    .await;
+    viewer.set_working_offline(workspace, true).await.unwrap();
+    eventually(|| b.held().is_empty()).await;
+    let scope = AttachmentScope {
+        workspace,
+        genesis,
+        document,
+        hash: hash.clone(),
+    };
+    let mut status = viewer
+        .request_attachment(RequestAttachment {
+            scope: scope.clone(),
+            demand: AttachmentDemand::BackgroundPicture,
+        })
+        .await
+        .unwrap();
+    assert_eq!(status.status, AttachmentStatus::Unavailable);
+
+    let upload = writer.begin_attachment_upload(target).await.unwrap();
+    let complete = upload.write(bytes).unwrap().finish().unwrap();
+    assert_eq!(
+        writer
+            .finish_attachment_upload(complete, "image/png".into(), None)
+            .await
+            .unwrap()
+            .hash,
+        hash
+    );
+    assert!(
+        grants(root_a.path(), workspace).is_empty(),
+        "the signed initial cut did not change"
+    );
+    assert!(!holds_object(root_b.path(), &hash));
+
+    viewer.set_working_offline(workspace, false).await.unwrap();
+    eventually(|| a.held().is_empty()).await;
+    b.settle(2).await;
+    a.host
+        .start_live(workspace, b.profile(), b.address().await)
+        .unwrap();
+    one_session(&a, &b).await;
+    eventually(|| b.host.has_attachment_holder(workspace, a.profile())).await;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while status.status
+            != (AttachmentStatus::Available {
+                size: bytes.len() as u64,
+            })
+        {
+            let updates = viewer
+                .wait_attachment_status_batch(vec![WaitAttachmentStatus {
+                    scope: scope.clone(),
+                    after: status.revision,
+                }])
+                .await
+                .unwrap();
+            if let Some(update) = updates.into_iter().next() {
+                status = update;
+            }
+        }
+    })
+    .await
+    .expect("ready members should retry the existing dormant visible request");
+    assert!(holds_object(root_b.path(), &hash));
+    assert_eq!(blob_rows(root_b.path(), workspace), 1);
+
+    drop(viewer);
+    drop(writer);
+    b.stop().await;
+    a.stop().await;
+}

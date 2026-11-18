@@ -1245,6 +1245,17 @@ pub trait WorkspaceRepo {
     ) -> Result<bool> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
+    fn commit_supplied_attachment(
+        &mut self,
+        _local: &crate::local_read_publication::RepositoryReadBasis,
+        _check: &crate::shared_blobs::AttachmentWriteCheck,
+        _blob: &Blob,
+        _source: crate::shared_blobs::SuppliedFrom,
+        _reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<bool> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+
     fn shared_downloaded_bytes(&self) -> Result<u64> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
@@ -1822,6 +1833,10 @@ pub trait PendingBlobUpload: Send {
 pub const BLOB_UPLOAD_BODY_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 
 pub trait BlobStore {
+    fn begin_scoped_attachment_upload(&self) -> Result<Box<dyn PendingBlobUpload>> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+
     fn available_attachment_space(&self) -> Result<u64> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
