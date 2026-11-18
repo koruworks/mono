@@ -247,7 +247,9 @@ pub(crate) fn run(job: ImageJob, mut emit: impl FnMut(ImportEvent)) {
                 .into_iter()
                 .map(|source| {
                     let ImageSource::Copy(source) = source else {
-                        return Err(Failure("unrecognized picture copy".into()));
+                        return Err(Failure(
+                            crate::app::image_message(koru_i18n::Key::SharedImageInvalid).into(),
+                        ));
                     };
                     prepare_copy(source, &client, &target, basis.as_ref())
                 })
@@ -344,7 +346,9 @@ fn load(source: ImageSource) -> Result<Loaded, Failure> {
             name,
         } => (bytes, width, height, name),
         ImageSource::Copy(_) => {
-            return Err(Failure("a scoped copy needs the attachment route".into()));
+            return Err(Failure(
+                crate::app::image_message(koru_i18n::Key::SharedImageInvalid).into(),
+            ));
         }
     };
     let header = image::ImageReader::new(std::io::Cursor::new(&bytes))
@@ -433,8 +437,10 @@ fn prepare_copy(
     target: &koru_store_wire::AttachmentCopyEndpoint,
     basis: Option<&koru_store_core::local_pending::LocalPublicationBasisV1>,
 ) -> Result<Prepared, Failure> {
-    let source_endpoint = copy_endpoint(source.source_scope, source.source_document)
-        .ok_or_else(|| Failure("the copied picture has no verified source document".into()))?;
+    let source_endpoint =
+        copy_endpoint(source.source_scope, source.source_document).ok_or_else(|| {
+            Failure(crate::app::image_message(koru_i18n::Key::SharedImageInvalid).into())
+        })?;
     let hash = koru_store_core::BlobHash::parse(&source.picture.hash)
         .map_err(|error| Failure(error.to_string()))?;
     let blob = client
@@ -493,7 +499,9 @@ fn prepare_shared(
             ));
         }
         ImageSource::Copy(_) => {
-            return Err(Failure("a scoped copy needs the attachment route".into()));
+            return Err(Failure(
+                crate::app::image_message(koru_i18n::Key::SharedImageInvalid).into(),
+            ));
         }
     };
     let mime = image::guess_format(&bytes)

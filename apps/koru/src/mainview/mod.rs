@@ -13186,7 +13186,10 @@ impl View for MainView {
     fn image_placement_document(&self) -> Option<koru_core::DocumentId> {
         match self.active_view() {
             TabView::Tasks(tasks) => tasks.page_document(),
-            _ => self.tabs().active().document,
+            _ => self
+                .tabs()
+                .get(self.tabs().active())
+                .and_then(|tab| tab.document),
         }
     }
 
@@ -15533,6 +15536,7 @@ impl View for MainView {
     fn take_wants_scoped_picture_paste(
         &mut self,
     ) -> Option<(
+        koru_core::DocumentId,
         koru_workspace_host::PasteTarget,
         Vec<koru_workspace_host::ScopedPictureCopy>,
     )> {

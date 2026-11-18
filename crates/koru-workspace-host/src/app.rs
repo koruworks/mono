@@ -6961,7 +6961,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     if self.runtime.workspace.active() == import.document =>
                 {
                     let Some(blobs) = self.runtime.workspace.active_blobs() else {
-                        refuse(self, "the document has no store to keep images in");
+                        refuse(self, image_message(koru_i18n::Key::ImageAddFailedBody));
                         return;
                     };
                     Destination::Private(Box::new(blobs))
@@ -7065,7 +7065,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         {
             prepared.clear();
             failures.push(crate::image_import::Failure(
-                "image write access changed".into(),
+                image_message(koru_i18n::Key::SharedImagePlaceChanged).into(),
             ));
         }
         let scope = self.image_scope_id();
@@ -7912,9 +7912,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 );
                 continue;
             }
-            // The slash menu dims `/image` in a shared page, but a canvas's
-            // *Insert image* asks through here with no menu in between: no
-            // picker for a picture that cannot be kept.
+            // Canvas Insert Image and the slash menu both require a
+            // currently writable destination before showing the picker.
             if matches!(
                 self.image_write_scope(self.runtime.workspace.active()),
                 ImageWriteScope::Refused

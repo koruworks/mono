@@ -1095,6 +1095,7 @@ impl View for Leaf {
     fn take_wants_scoped_picture_paste(
         &mut self,
     ) -> Option<(
+        koru_core::DocumentId,
         koru_workspace_host::PasteTarget,
         Vec<koru_workspace_host::ScopedPictureCopy>,
     )> {

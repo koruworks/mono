@@ -23,9 +23,10 @@ use std::time::Instant;
 
 mod delivery;
 mod load;
-mod reconnect;
-mod presence;
+mod mcp_pictures;
 mod pictures;
+mod presence;
+mod reconnect;
 mod rejoin;
 
 /// The gateway's adapter (`koru-api-gateway` `BridgeSigner`), purpose for
@@ -9442,7 +9443,9 @@ async fn reviewbd_a_long_paste_reaches_a_window_as_one_update_equal_to_the_store
                 fragmented = Some((fragment_count, vec![None; fragment_count as usize]));
                 continue;
             }
-            Some(ProtocolMessage::DocUpdateFragment { index, fragment, .. }) => {
+            Some(ProtocolMessage::DocUpdateFragment {
+                index, fragment, ..
+            }) => {
                 let Some((_, parts)) = fragmented.as_mut() else {
                     continue;
                 };
@@ -9466,7 +9469,9 @@ async fn reviewbd_a_long_paste_reaches_a_window_as_one_update_equal_to_the_store
     }
     let landed = window.oplog_vv().includes_vv(&pasted);
     let (stored_vv, stored) = document_of(&b, workspace, document);
-    let same = landed && window.oplog_vv() == stored_vv && format!("{:?}", window.get_deep_value()) == stored;
+    let same = landed
+        && window.oplog_vv() == stored_vv
+        && format!("{:?}", window.get_deep_value()) == stored;
     eprintln!(
         "REVIEWBD room: a 300,000-character paste reached the window as {updates} update(s), {pending} parked as pending, landed {landed} in {:?}, equal to the Store's copy {same}",
         started.elapsed()
@@ -9475,7 +9480,13 @@ async fn reviewbd_a_long_paste_reaches_a_window_as_one_update_equal_to_the_store
     b.stop().await;
     a.stop().await;
     assert!(landed, "the paste never reached the window");
-    assert_eq!(pending, 0, "the update reached the window before what it needs");
+    assert_eq!(
+        pending, 0,
+        "the update reached the window before what it needs"
+    );
     assert!(same, "the window's copy differs from the Store's");
-    assert_eq!(updates, 1, "the paste arrived as {updates} updates: not one");
+    assert_eq!(
+        updates, 1,
+        "the paste arrived as {updates} updates: not one"
+    );
 }

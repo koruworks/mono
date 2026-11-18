@@ -3731,6 +3731,17 @@ fn stamp_image_fields(
 }
 
 impl ImageBlobStore for LocalBackend {
+    fn check_legacy_image_upload(&self, workspace_id: &str) -> Result<(), ToolError> {
+        // The in-tree embedded host never mounts the local upload listener.
+        // Only a remote Store can confirm the legacy path is still private.
+        if self.embedded.is_some() || self.image_sharing(workspace(workspace_id)?)?.is_some() {
+            return Err(ToolError::permission_denied(
+                "this upload has no current private Store boundary",
+            ));
+        }
+        Ok(())
+    }
+
     fn put_image(
         &self,
         workspace_id: &str,
@@ -7967,6 +7978,74 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "permission_denied");
         assert_eq!(backend.calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn copy_image_checks_source_workspace_and_read_scope_before_backend() {
+        let target = StoreWorkspaceId::new();
+        let source = StoreWorkspaceId::new();
+        let arguments = json!({
+            "workspace_id": target.to_storage(), "source_workspace_id": source.to_storage(),
+        });
+        let backend = Arc::new(RecordingFake::default());
+        let executor = WorkspaceToolExecutor::new(backend.clone());
+        let selected = RequestContext::selected(
+            "local",
+            "koru-ai",
+            [Scope::ReadDocuments, Scope::EditDocuments],
+            [target],
+        );
+        let denied = executor
+            .invoke(&selected, "copy_image", arguments.clone())
+            .unwrap_err();
+        assert_eq!(denied.code, "permission_denied");
+        assert_eq!(denied.details.unwrap()["workspace_id"], source.to_storage());
+        let no_read =
+            RequestContext::selected("local", "koru-ai", [Scope::EditDocuments], [source, target]);
+        assert_eq!(
+            executor
+                .invoke(&no_read, "copy_image", arguments.clone())
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+
+        struct PendingSource {
+            source: StoreWorkspaceId,
+            target: StoreWorkspaceId,
+        }
+        impl AccessResolver for PendingSource {
+            fn resolve(&self, _: Option<&AccessRevision>) -> AccessResolution {
+                AccessResolution::Resolved(ResolvedAccess {
+                    access: WorkspaceAccess::selected([self.target]),
+                    pending: vec![access::PendingWorkspace {
+                        workspace_id: self.source,
+                        retry_after_seconds: 3,
+                    }],
+                    revision: AccessRevision::default(),
+                })
+            }
+        }
+        let pending = selected.with_access_resolver(
+            AccessRevision::default(),
+            Arc::new(PendingSource { source, target }),
+        );
+        let error = executor
+            .invoke(&pending, "copy_image", arguments)
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            access::pending(
+                "copy_image",
+                &source.to_storage(),
+                access::PendingWorkspace {
+                    workspace_id: source,
+                    retry_after_seconds: 3
+                }
+            )
+            .code
+        );
+        assert!(backend.calls.lock().unwrap().is_empty());
     }
 
     #[test]

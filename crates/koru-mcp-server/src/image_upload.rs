@@ -223,6 +223,7 @@ impl ImageUploads {
                     store.put_shared_image(target, bytes, mime, filename.as_deref())?;
                 (blob, width, height, mime)
             } else {
+                store.check_legacy_image_upload(&scope.workspace_id)?;
                 let sniffed = crate::sniff_image(bytes)?;
                 let blob = store.put_image(
                     &scope.workspace_id,
@@ -347,6 +348,11 @@ pub trait DocumentClaims: Send + Sync {
 /// The hosted worker uses Cloud blob storage. Both return the hash the store
 /// assigned.
 pub trait ImageBlobStore: Send + Sync {
+    /// The local bridge checks current private standing before any legacy decode.
+    fn check_legacy_image_upload(&self, _workspace_id: &str) -> Result<(), ToolError> {
+        Ok(())
+    }
+
     fn put_image(
         &self,
         workspace_id: &str,
