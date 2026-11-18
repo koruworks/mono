@@ -744,7 +744,7 @@ impl ManageView {
         let profile = self.laid.profile?;
         let done = match control {
             Control::ImportWorkspaces => {
-                self.requests.push(Request::ImportContent);
+                self.requests.push(Request::ImportContent(profile));
                 true
             }
             Control::NewWorkspace => {

@@ -955,6 +955,12 @@ pub enum Key {
     JoinStopped,
     WorkspacesTrash,
     WorkspacesImport,
+    WorkspaceBackupImport,
+    WorkspaceBackupFileType,
+    WorkspaceBackupImporting,
+    WorkspaceBackupImported,
+    WorkspaceBackupImportUnconfirmed,
+    WorkspaceBackupImportCheckManage,
     WorkspacesArchiveAction,
     WorkspacesDelete,
     WorkspacesMove,
@@ -3778,7 +3784,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2679] = [
+    pub const ALL: [Key; 2685] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -4524,6 +4530,12 @@ impl Key {
         Key::JoinStopped,
         Key::WorkspacesTrash,
         Key::WorkspacesImport,
+        Key::WorkspaceBackupImport,
+        Key::WorkspaceBackupFileType,
+        Key::WorkspaceBackupImporting,
+        Key::WorkspaceBackupImported,
+        Key::WorkspaceBackupImportUnconfirmed,
+        Key::WorkspaceBackupImportCheckManage,
         Key::WorkspacesArchiveAction,
         Key::WorkspacesDelete,
         Key::WorkspacesMove,
@@ -11550,6 +11562,12 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::JoinStopped, en: "This local join was stopped. Stopping it does not revoke remote membership.", es: "Esta unión local se detuvo. Detenerla no revoca la membresía remota.", pt_br: "Esta entrada local foi interrompida. Isso não revoga a participação remota.", de: "Dieser lokale Beitritt wurde gestoppt. Das widerruft keine entfernte Mitgliedschaft.", fr: "Cette adhésion locale a été arrêtée. Cela ne révoque pas l’adhésion distante.", ar: "تم إيقاف هذا الانضمام المحلي. إيقافه لا يلغي العضوية البعيدة.", zh_hans: "此本地加入已停止。停止它不会撤销远程成员资格。", ja: "このローカル参加は停止されました。停止してもリモートのメンバー資格は取り消されません。" },
     Row { key: Key::WorkspacesTrash, en: "Trash", es: "Papelera", pt_br: "Lixeira", de: "Papierkorb", fr: "Corbeille", ar: "المهملات", zh_hans: "回收站", ja: "ゴミ箱" },
     Row { key: Key::WorkspacesImport, en: "Import…", es: "Importar…", pt_br: "Importar…", de: "Importieren…", fr: "Importer…", ar: "استيراد…", zh_hans: "导入…", ja: "インポート…" },
+    Row { key: Key::WorkspaceBackupImport, en: "Import workspace backup…", es: "Importar copia del espacio de trabajo…", pt_br: "Importar backup do espaço de trabalho…", de: "Arbeitsbereichssicherung importieren…", fr: "Importer une sauvegarde d’espace de travail…", ar: "استيراد نسخة احتياطية لمساحة العمل…", zh_hans: "导入工作区备份…", ja: "ワークスペースのバックアップをインポート…" },
+    Row { key: Key::WorkspaceBackupFileType, en: "Koru workspace backups", es: "Copias de espacios de trabajo de Koru", pt_br: "Backups de espaços de trabalho do Koru", de: "Koru-Arbeitsbereichssicherungen", fr: "Sauvegardes d’espaces de travail Koru", ar: "نسخ Koru الاحتياطية لمساحات العمل", zh_hans: "Koru 工作区备份", ja: "Koru ワークスペースのバックアップ" },
+    Row { key: Key::WorkspaceBackupImporting, en: "Importing workspace backup…", es: "Importando copia del espacio de trabajo…", pt_br: "Importando backup do espaço de trabalho…", de: "Arbeitsbereichssicherung wird importiert…", fr: "Importation de la sauvegarde de l’espace de travail…", ar: "جارٍ استيراد النسخة الاحتياطية لمساحة العمل…", zh_hans: "正在导入工作区备份…", ja: "ワークスペースのバックアップをインポートしています…" },
+    Row { key: Key::WorkspaceBackupImported, en: "Workspace backup imported", es: "Copia del espacio de trabajo importada", pt_br: "Backup do espaço de trabalho importado", de: "Arbeitsbereichssicherung importiert", fr: "Sauvegarde de l’espace de travail importée", ar: "تم استيراد النسخة الاحتياطية لمساحة العمل", zh_hans: "工作区备份已导入", ja: "ワークスペースのバックアップをインポートしました" },
+    Row { key: Key::WorkspaceBackupImportUnconfirmed, en: "Workspace backup import unconfirmed", es: "Importación de la copia sin confirmar", pt_br: "Importação do backup sem confirmação", de: "Import der Arbeitsbereichssicherung nicht bestätigt", fr: "Importation de la sauvegarde non confirmée", ar: "لم يتم تأكيد استيراد النسخة الاحتياطية", zh_hans: "未能确认工作区备份导入", ja: "バックアップのインポートを確認できませんでした" },
+    Row { key: Key::WorkspaceBackupImportCheckManage, en: "Check Manage for the copy. Your backup file was kept.", es: "Busca la copia en Administrar. Se conservó tu archivo de respaldo.", pt_br: "Procure a cópia em Gerenciar. Seu arquivo de backup foi mantido.", de: "Prüfe unter Verwalten, ob die Kopie vorhanden ist. Deine Sicherungsdatei wurde behalten.", fr: "Vérifiez si la copie figure dans Gérer. Votre fichier de sauvegarde a été conservé.", ar: "تحقّق من وجود النسخة في «إدارة». تم الاحتفاظ بملف النسخة الاحتياطية.", zh_hans: "请在“管理”中查看副本。备份文件已保留。", ja: "「管理」でコピーを確認してください。バックアップファイルは保持されています。" },
     Row { key: Key::WorkspacesArchiveAction, en: "Archive…", es: "Archivar…", pt_br: "Arquivar…", de: "Archivieren…", fr: "Archiver…", ar: "أرشفة…", zh_hans: "归档…", ja: "アーカイブ…" },
     Row { key: Key::WorkspacesDelete, en: "Move to trash…", es: "Mover a la papelera…", pt_br: "Mover para a lixeira…", de: "In den Papierkorb…", fr: "Mettre à la corbeille…", ar: "نقل إلى المهملات…", zh_hans: "移到回收站…", ja: "ゴミ箱に入れる…" },
     Row { key: Key::WorkspacesMove, en: "Move to profile…", es: "Mover a otro perfil…", pt_br: "Mover para outro perfil…", de: "In anderes Profil verschieben…", fr: "Déplacer vers un profil…", ar: "نقل إلى ملف تعريف…", zh_hans: "移动到配置文件…", ja: "プロファイルに移動…" },

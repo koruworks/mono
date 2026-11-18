@@ -1646,6 +1646,45 @@ impl Client {
         self.decode(response)
     }
 
+    /// Read a selected KORU archive once and import it into a fresh private
+    /// workspace with new storage IDs. The handle and HTTP body stay bounded
+    /// even when the backup contains large files. A lost response is
+    /// ambiguous, so this call never resubmits the non-idempotent import.
+    pub fn import_workspace_backup(
+        &self,
+        file: std::fs::File,
+        owner: ProfileId,
+    ) -> Result<Workspace> {
+        let metadata = file.metadata().map_err(|error| {
+            Error::new(
+                Code::StorageFailed,
+                format!("read workspace backup metadata: {error}"),
+            )
+        })?;
+        if !metadata.is_file() {
+            return Err(Error::new(
+                Code::InvalidRequest,
+                "the workspace backup must be a file",
+            ));
+        }
+        self.refresh_if_due()?;
+        let discovery = self.endpoint();
+        let response = self
+            .http
+            .post(format!(
+                "{}/v1/import?mode=duplicate&owner={}",
+                discovery.base_url(),
+                owner.to_storage()
+            ))
+            .bearer_auth(&discovery.token)
+            .timeout(koru_store_wire::ATTACHMENT_TRANSFER_LIFETIME)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(reqwest::blocking::Body::sized(file, metadata.len()))
+            .send()
+            .map_err(unreachable_store)?;
+        self.decode(response)
+    }
+
     // ------------------------------------------------------------ documents
 
     /// Register a document at the end of the workspace root.

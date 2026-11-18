@@ -6190,7 +6190,7 @@ else you can do to one:
 | **Rename…** | edits the name in the row itself — `F2` over a row does the same. Enter saves, Esc cancels, and clicking away saves |
 | **Change Icon & Color…** | pick an emoji from the same searchable, categorised picker as `/emoji`, including skin tones, and choose one of ten colours. With no emoji set, the tile shows the workspace's first letter |
 | **Pin to Top** | keeps it at the top of the switcher |
-| **Export Backup…** | writes the workspace, every document and every image to one import-compatible `.koru` file |
+| **Export Backup…** | writes an import-compatible `.koru` workspace backup |
 | **Archive Workspace** | takes it out of the switcher without deleting anything. If it is the current workspace, Koru opens a neighbour or returns to the welcome screen |
 | **Delete Workspace…** | see below |
 
@@ -6338,8 +6338,12 @@ That is deliberately **not** the folder you extracted Koru into: an update
 replaces every program in that folder and never touches this one.
 
 To keep a copy of a workspace somewhere you choose — a backup drive, a cloud
-folder — use **Export Backup…** on the workspace, which writes the workspace,
-every document and every image to one `.koru` file that **Import…** takes back.
+folder — use **Export Backup…** on the workspace. To recover a `.koru` file,
+open **Manage → Import… → Import workspace backup…** and choose the file.
+The imported copy appears under the selected Profile as a new private
+workspace. You can open it from Manage. The backup file stays where you
+saved it, and the copy has no shared membership. Links inside imported
+content retain their original targets.
 
 **When an update changes how the store is organized.** Some updates change the
 shape of the store's own catalog — the first build that keeps your Profiles,

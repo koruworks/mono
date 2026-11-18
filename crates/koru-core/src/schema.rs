@@ -1166,6 +1166,24 @@ impl WorkspaceDoc {
         Ok(true)
     }
 
+    /// Bind a detached private duplicate to the new storage placement. This
+    /// is for archive import after a fresh workspace and document were
+    /// allocated. Ordinary open and edit paths use the one-time stamps.
+    pub fn assign_duplicate_placement(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<()> {
+        if !self.compatibility().writable() || self.is_read_only() {
+            return Err(StoreError::Malformed("the copied document is read-only"));
+        }
+        let meta = self.doc.get_map(C_META);
+        meta.insert(K_ID, workspace.to_storage())?;
+        meta.insert(K_DOCUMENT, document.to_storage())?;
+        self.doc.commit();
+        Ok(())
+    }
+
     /// Whether this build may write to the document it just opened.
     pub fn compatibility(&self) -> Compatibility {
         Compatibility::of(self.schema_version())

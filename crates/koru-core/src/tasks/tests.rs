@@ -2066,3 +2066,50 @@ fn a_session_that_writes_adds_one_entry_to_the_version_vector() {
         "a writing session is in the history from its first operation"
     );
 }
+
+#[test]
+fn duplicate_backup_task_identity_names_the_new_workspace_and_document() {
+    let mut source = doc();
+    let original_workspace = source.id().unwrap();
+    let original_document = DocumentId::new();
+    source.stamp_document_id(original_document).unwrap();
+    let node = row(&mut source, Parent::Root, "Keep this task");
+    ensure_task(&mut source, node, TaskReason::Explicit).unwrap();
+    let mut system = crate::system::SystemDoc::create().unwrap();
+    let list = system
+        .create_list_under(None, "Recovered list", None, 1)
+        .unwrap()
+        .id();
+    source.set_list(node, list).unwrap();
+    let historical = source.export_snapshot().unwrap();
+    source.set_text(node, "Keep the updated task").unwrap();
+    let current = source.export_snapshot().unwrap();
+    let (workspace, document) = (WorkspaceId::new(), DocumentId::new());
+    for bytes in [historical, current] {
+        let mut restored = WorkspaceDoc::from_snapshot(&bytes).unwrap();
+        restored
+            .assign_duplicate_placement(workspace, document)
+            .unwrap();
+        let outcome = set_due(&mut restored, node, Temporal::Date(a_day())).unwrap();
+        assert_eq!(
+            (
+                outcome.task.workspace_id(),
+                outcome.task.document_id(),
+                outcome.task.node_id()
+            ),
+            (workspace, document, node)
+        );
+        assert_eq!(
+            restored
+                .read(node)
+                .unwrap()
+                .attr(crate::attributes::KEY_LIST)
+                .and_then(crate::Attr::as_text)
+                .unwrap(),
+            list.to_storage()
+        );
+        assert_eq!(system.list_entry(list).unwrap().name, "Recovered list");
+    }
+    assert_eq!(source.id(), Some(original_workspace));
+    assert_eq!(source.own_document_id(), Some(original_document));
+}

@@ -29,7 +29,7 @@ pub use installation::{StagedGovernance, VerifiedInstallation, verify_installati
 mod display;
 pub use display::{CapturedAdoptionDisplay, PreparedAdoptionDisplay};
 mod name;
-mod snapshot;
+pub(crate) mod snapshot;
 pub use name::{PreparedNameCommit, check_name_candidate, prepare_name_body, prepare_name_commit};
 pub(crate) use snapshot::{Admission, admit_received_updates};
 

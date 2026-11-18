@@ -82,8 +82,8 @@ pub enum Request {
     /// *New workspace* on a Profile's page: the name prompt, then the
     /// workspace made in that Profile.
     NewWorkspace(ProfileId),
-    /// *Import…*: the import menu, into the open workspace.
-    ImportContent,
+    /// *Import…*: open the menu for this Profile.
+    ImportContent(ProfileId),
     /// A workspace row was double-clicked or Entered: open it here, switching
     /// Profile first when it is another Profile's.
     OpenWorkspace(koru_core::WorkspaceId),

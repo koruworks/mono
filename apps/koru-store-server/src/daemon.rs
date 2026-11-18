@@ -1655,13 +1655,39 @@ fn shared_attachment_receives_allowed(
         }
 }
 
+struct BackupPlacement;
+
+impl koru_store_core::service::DuplicatePlacement for BackupPlacement {
+    fn supports(&self, kind: &str) -> bool {
+        koru_store_core::bootstrap::is_shared_task_content_kind(kind)
+    }
+
+    fn assign(
+        &self,
+        doc: &loro::LoroDoc,
+        workspace: koru_store_core::WorkspaceId,
+        document: koru_store_core::DocumentId,
+    ) -> koru_store_core::Result<()> {
+        koru_core::schema::WorkspaceDoc::adopt(doc.clone())
+            .and_then(|mut detached| {
+                detached.assign_duplicate_placement(
+                    koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+                    koru_core::DocumentId::from_uuid(document.as_uuid()),
+                )
+            })
+            .map_err(|error| {
+                koru_store_core::Error::new(koru_store_core::Code::CorruptState, error.to_string())
+            })
+    }
+}
+
 /// The served state and its local collaboration fence, composed together so
 /// the fence sync control revokes is, by construction, the one the Store
 /// consults. `None` only if another collaboration authority was installed
 /// first; then no fence reaches sync control. Spawns the identity refresher,
 /// so it runs inside the Store's runtime.
 fn compose_state(
-    store: crate::WorkerStore,
+    mut store: crate::WorkerStore,
     root: String,
     channel: String,
     started_at: i64,
@@ -1670,6 +1696,7 @@ fn compose_state(
     client: StoreWorkerClient,
     allow_attachment_receives: bool,
 ) -> (Arc<AppState>, Option<Arc<local_authority::LocalAuthority>>) {
+    store.set_duplicate_placement(Arc::new(BackupPlacement));
     let state = Arc::new(
         AppState::with_session_ttl(store, root, channel, started_at, session_ttl)
             .with_creation(creation),

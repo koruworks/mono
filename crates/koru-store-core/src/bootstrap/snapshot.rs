@@ -14,18 +14,20 @@
 //! the next remote update panics inside `update_frontiers_on_new_change`,
 //! poisons Loro's mutex, and `LoroDoc::drop` panics again: the process aborts.
 //!
-//! Two entry points, named for whose bytes they take:
+//! The entry points distinguish the source and use of the bytes:
 //! - [`admit_received`]: bytes another device sent. Imported, bounded,
 //!   checked, then REBUILT: the changes are imported into a fresh document so
 //!   Loro computes the clocks and state itself, and only that fresh export is
-//!   returned to be installed. The only source of bytes that may become live.
+//!   returned to be installed.
+//! - [`admit_private_backup`]: rebuilt the same way, allowing the empty named
+//!   root registrations an honest local snapshot can contain outside the oplog.
 //! - [`read_own`]: bytes this Store holds (a stage it installed, its own rows,
 //!   including rows an earlier bundle import wrote). Imported, bounded,
 //!   checked and fully decoded inside the guard, so a malformed state section
 //!   is refused here instead of panicking on a later read. Read-only: it
 //!   returns a document, never bytes to install.
 //!
-//! Both run on a thread with a known, generous stack, under `catch_unwind`,
+//! All run on a thread with a known, generous stack, under `catch_unwind`,
 //! holding documents that are leaked rather than dropped while unwinding.
 use super::*;
 use loro::{ContainerID, ExportMode, Frontiers, ID, LoroDoc, LoroValue, VersionVector};
@@ -165,6 +167,13 @@ pub(crate) fn same_entries(a: &VersionVector, b: &VersionVector) -> bool {
 /// Bytes another device sent. Returns the rebuilt document and its export.
 pub(crate) fn admit_received(bytes: &[u8]) -> Result<Admitted> {
     on_gate_thread(|| received(bytes, &LIMITS)).map_err(sender_refusal)
+}
+
+/// A private backup can contain an empty root registered by a local read.
+/// That root has no operations to replay. Compare all persisted content and
+/// clocks exactly, but treat an unused top-level empty root as absent.
+pub(crate) fn admit_private_backup(bytes: &[u8]) -> Result<Admitted> {
+    on_gate_thread(|| received_with_empty_roots(bytes, &LIMITS, true)).map_err(sender_refusal)
 }
 
 /// Bytes this Store holds, for reading and comparing only. Never bytes another
@@ -315,6 +324,14 @@ fn state_of(
     doc: &LoroDoc,
     limits: &Limits,
 ) -> std::result::Result<HashMap<String, LoroValue>, Refusal> {
+    state_with_empty_roots(doc, limits, false)
+}
+
+fn state_with_empty_roots(
+    doc: &LoroDoc,
+    limits: &Limits,
+    ignore_empty_roots: bool,
+) -> std::result::Result<HashMap<String, LoroValue>, Refusal> {
     use loro::ContainerType;
     let LoroValue::Map(roots) = doc.get_value() else {
         return Err(refuse(STATE_DISAGREES));
@@ -390,7 +407,16 @@ fn state_of(
                 return Err(refuse(TOO_LARGE));
             }
         }
-        state.insert(key, value);
+        let unused_root = ignore_empty_roots
+            && matches!(id, ContainerID::Root { .. })
+            && match &value {
+                LoroValue::Map(entries) => entries.is_empty(),
+                LoroValue::List(items) => items.is_empty(),
+                _ => false,
+            };
+        if !unused_root {
+            state.insert(key, value);
+        }
     }
     Ok(state)
 }
@@ -452,8 +478,16 @@ fn trees_bounded(doc: &LoroDoc, limits: &Limits) -> std::result::Result<(), Refu
 }
 
 fn received(bytes: &[u8], limits: &Limits) -> std::result::Result<Admitted, Refusal> {
+    received_with_empty_roots(bytes, limits, false)
+}
+
+fn received_with_empty_roots(
+    bytes: &[u8],
+    limits: &Limits,
+    ignore_empty_roots: bool,
+) -> std::result::Result<Admitted, Refusal> {
     let raw = checked_import(bytes, limits)?;
-    let sent_state = match state_of(raw.doc(), limits) {
+    let sent_state = match state_with_empty_roots(raw.doc(), limits, ignore_empty_roots) {
         Ok(state) => state,
         Err(refusal) => return Err(refusal.leaking(raw)),
     };
@@ -481,7 +515,7 @@ fn received(bytes: &[u8], limits: &Limits) -> std::result::Result<Admitted, Refu
     // Exported before the state is read: reading every root type registers
     // the absent ones, which must not reach the installed bytes.
     let snapshot = fresh.doc().export(ExportMode::Snapshot).map_err(corrupt)?;
-    let rebuilt_state = match state_of(fresh.doc(), limits) {
+    let rebuilt_state = match state_with_empty_roots(fresh.doc(), limits, ignore_empty_roots) {
         Ok(state) => state,
         Err(refusal) => return Err(refusal.leaking(fresh)),
     };
