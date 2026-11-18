@@ -35,7 +35,6 @@ pub(super) struct Job {
 struct WatchEntry {
     job: Job,
     after: AttachmentRevision,
-    kind: Watch,
 }
 
 type Completion = (Job, Result<AttachmentStatusUpdate, Error>);
@@ -217,26 +216,22 @@ impl Transfers {
         }
     }
 
-    pub fn wait(&mut self, job: Job, after: AttachmentRevision, kind: Watch) -> bool {
-        if self.watch.is_none() {
+    pub fn wait(&mut self, job: Job, after: AttachmentRevision) -> bool {
+        if self.watch.is_none()
+            || (self.held.len() >= MAX_WATCHES && !self.held.contains_key(&job.key))
+        {
             return false;
         }
-        if self.held.len() >= MAX_WATCHES && !self.held.contains_key(&job.key) {
-            // Preserve active progress before long-held unavailable pictures.
-            // A newly seen visible pair gets a slot, never a queue of waits.
-            let Some(evict) = self
-                .held
-                .values()
-                .min_by_key(|entry| (entry.kind == Watch::Active, entry.job.serial))
-                .map(|entry| entry.job.key.clone())
-            else {
-                return false;
-            };
-            self.held.remove(&evict);
-        }
-        self.held
-            .insert(job.key.clone(), WatchEntry { job, after, kind });
+        self.held.insert(job.key.clone(), WatchEntry { job, after });
         true
+    }
+
+    pub fn retain_holds(&mut self, mut keep: impl FnMut(&Key) -> bool) {
+        self.held.retain(|key, _| keep(key));
+        self.ready.retain(|(job, _)| keep(&job.key));
+        if self.held.is_empty() {
+            self.retry_at = None;
+        }
     }
 
     pub fn start_watch(&mut self, now: Instant) {

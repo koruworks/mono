@@ -439,6 +439,8 @@ impl ImageLoader {
     fn receive_transfers(&mut self, workspace: &Workspace, images: &mut ImageCache) -> bool {
         let mut changed = false;
         for _ in 0..attachments::MAX_TRANSFERS {
+            self.transfers
+                .retain_holds(|(scope, hash)| images.has_shared_hold(*scope, hash));
             let Some((job, status)) = self.transfers.receive() else {
                 break;
             };
@@ -470,9 +472,13 @@ impl ImageLoader {
                 continue;
             };
             changed |= images.set_shared_transfer_hold(job.key.0, &job.key.1, reason, size);
-            if let Some(watch) = watch {
+            if let Some(watch) = watch
+                && images.has_shared_hold(job.key.0, &job.key.1)
+            {
+                self.transfers
+                    .retain_holds(|(scope, hash)| images.has_shared_hold(*scope, hash));
                 let key = job.key.clone();
-                if !self.transfers.wait(job, update.revision, watch)
+                if !self.transfers.wait(job, update.revision)
                     && watch == attachments::Watch::Active
                     && self.shared_retry.len() < MAX_DEMAND
                 {
