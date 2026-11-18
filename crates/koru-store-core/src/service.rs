@@ -5929,7 +5929,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         &mut self,
         workspace: WorkspaceId,
         document: DocumentId,
-    ) -> Result<(loro::LoroDoc, LocalReadPublication)> {
+    ) -> Result<(loro::LoroDoc, LocalReadPublication, Option<Timestamp>)> {
         let permit = self.prepare_local_read_publication(workspace, document)?;
         if !self.has_shared_authority(workspace)?
             || !self
@@ -5940,14 +5940,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return Err(Error::bare(Code::Forbidden));
         }
         self.ensure_document_with(workspace, document, Some(shared_local::Access::Read))?;
-        let fork = self.open[&workspace]
+        let open = &self.open[&workspace];
+        let modified_at = open.repo.document(document)?.map(|state| state.updated_at);
+        let fork = open
             .documents
             .get(&document)
             .ok_or_else(|| Error::bare(Code::DocumentNotFound))?
             .doc()
             .fork();
         self.publish_local_read_frame(&permit, &mut || Ok(()))?;
-        Ok((fork, permit))
+        Ok((fork, permit, modified_at))
     }
 
     /// Durable positions of the current Manifest's task-bearing resources.

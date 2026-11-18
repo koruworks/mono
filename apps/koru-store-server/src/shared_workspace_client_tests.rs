@@ -1697,6 +1697,20 @@ fn shared_tasks_use_current_cohort_and_the_ordinary_parked_writer() {
             .is_ok_and(|answer| answer.rows.len() == 2 && answer.projected)
     });
 
+    let (_, _, stamp) = f
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .fork_shared_task_document(f.shared, document)
+        .unwrap();
+    assert!(stamp.is_some());
+    assert_eq!(
+        projector.projections().modified_at(document).unwrap(),
+        stamp.map(|at| at.millis())
+    );
+
     let changed = client
         .store()
         .watch_tasks(&WatchTasks {

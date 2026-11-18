@@ -299,18 +299,19 @@ impl koru_projection::Consumer for TaskWake {
     }
 }
 
+struct CapturedTaskDocument {
+    workspace: WorkspaceId,
+    document: DocumentId,
+    cohort: Option<u64>,
+    permit: Option<LocalReadPublication>,
+    modified_at: Option<i64>,
+}
+
 pub(crate) struct TaskSource {
     state: Arc<AppState>,
     feed: Feed,
     cohorts: Arc<Cohorts>,
-    original_document: RefCell<
-        Option<(
-            WorkspaceId,
-            DocumentId,
-            Option<u64>,
-            Option<LocalReadPublication>,
-        )>,
-    >,
+    original_document: RefCell<Option<CapturedTaskDocument>>,
     original_listing: RefCell<Option<(WorkspaceId, Option<u64>, Option<SharedCut>)>>,
 }
 
@@ -352,24 +353,33 @@ impl TaskSource {
 impl Source for TaskSource {
     fn fork(&self, ws: WorkspaceId, id: DocumentId) -> std::result::Result<loro::LoroDoc, String> {
         let cohort = self.cohorts.ticket(ws);
-        let (fork, original) = self.with_store(ws, |store, shared| {
+        let (fork, permit, modified_at) = self.with_store(ws, |store, shared| {
             if shared {
-                let (fork, permit) = store.fork_shared_task_document(ws, id)?;
-                Ok((fork, Some(permit)))
+                let (fork, permit, stamp) = store.fork_shared_task_document(ws, id)?;
+                Ok((fork, Some(permit), stamp))
             } else {
-                Ok((store.fork_document(ws, id)?, None))
+                let fork = store.fork_document(ws, id)?;
+                Ok((fork, None, None))
             }
         })?;
-        self.original_document
-            .replace(Some((ws, id, cohort, original)));
+        self.original_document.replace(Some(CapturedTaskDocument {
+            workspace: ws,
+            document: id,
+            cohort,
+            permit,
+            modified_at: modified_at.map(|at| at.millis()),
+        }));
         Ok(fork)
     }
 
     fn before_replace(&self, ws: WorkspaceId, id: DocumentId) -> std::result::Result<(), String> {
-        let Some((workspace, document, cohort, permit)) = self.original_document.take() else {
+        let Some(original) = self.original_document.take() else {
             return Err("the task projection has no captured source".into());
         };
-        if workspace != ws || document != id || cohort != self.cohorts.ticket(ws) {
+        if original.workspace != ws
+            || original.document != id
+            || original.cohort != self.cohorts.ticket(ws)
+        {
             return Err("the task projection source changed".into());
         }
         let mut store = self
@@ -377,7 +387,7 @@ impl Source for TaskSource {
             .store
             .lock()
             .map_err(|_| "the store lock is poisoned")?;
-        let result = match permit {
+        let result = match original.permit {
             Some(permit) => {
                 let mut local = store.local_client();
                 local
@@ -413,14 +423,18 @@ impl Source for TaskSource {
         ws: WorkspaceId,
         id: DocumentId,
     ) -> std::result::Result<Option<i64>, String> {
-        self.with_store(ws, |store, shared| {
-            if shared {
-                Ok(None)
-            } else {
-                store
-                    .document_updated_at(ws, id)
-                    .map(|at| at.map(|at| at.millis()))
-            }
+        let original = self.original_document.borrow();
+        let source = original
+            .as_ref()
+            .filter(|source| source.workspace == ws && source.document == id)
+            .ok_or_else(|| "the task projection has no matching durable source stamp".to_owned())?;
+        if source.permit.is_some() {
+            return Ok(source.modified_at);
+        }
+        self.with_store(ws, |store, _| {
+            store
+                .document_updated_at(ws, id)
+                .map(|at| at.map(|at| at.millis()))
         })
     }
 
