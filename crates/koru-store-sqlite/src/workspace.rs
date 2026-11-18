@@ -563,6 +563,15 @@ impl WorkspaceRepo for SqliteWorkspace {
             [], |row| row.get(0),
         ).map_err(sql_failed)
     }
+    fn local_attachment_pairs(
+        &self,
+        genesis: koru_store_core::collaboration::FactId,
+        parent: Option<DocumentId>,
+        after: Option<&(DocumentId, BlobHash)>,
+        limit: usize,
+    ) -> Result<Vec<(DocumentId, BlobHash)>> {
+        shared_blobs::local_attachment_pairs(&self.connection, genesis, parent, after, limit)
+    }
     fn shared_attachment_size(
         &self,
         check: &koru_store_core::shared_blobs::BlobCheck,

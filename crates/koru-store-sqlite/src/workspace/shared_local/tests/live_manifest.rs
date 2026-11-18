@@ -449,6 +449,7 @@ fn purge_as_an_older_build(f: &mut Fixture, document: DocumentId) {
             batch: &batch,
             descriptors: vec![],
             create: None,
+            reading: None,
         },
         &mut || Ok(()),
     )

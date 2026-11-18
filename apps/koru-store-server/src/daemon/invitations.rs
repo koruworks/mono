@@ -625,15 +625,18 @@ impl Host {
         target: koru_store_core::scoped_content::Target,
         blob: &koru_store_core::Blob,
     ) {
-        self.live.attachment_jobs.supplied(
-            koru_store_wire::AttachmentScope {
-                workspace: target.workspace,
-                document: target.resource,
-                genesis: target.genesis,
-                hash: blob.hash.clone(),
-            },
-            blob.size,
-        );
+        let scope = koru_store_wire::AttachmentScope {
+            workspace: target.workspace,
+            document: target.resource,
+            genesis: target.genesis,
+            hash: blob.hash.clone(),
+        };
+        self.live.attachment_jobs.supplied(scope.clone(), blob.size);
+        if let Ok(state) = self.state()
+            && let Some(reader) = state.reading_service()
+        {
+            reader.shared_attachment_arrived(scope);
+        }
     }
 
     /// Whether this device was told to work offline in `workspace`.
@@ -673,6 +676,56 @@ impl Host {
     }
 }
 impl InvitationService for Host {
+    fn shared_reading(
+        &self,
+        scope: koru_store_wire::AttachmentScope,
+    ) -> InvitationFuture<'_, koru_store_wire::readings::SharedReadingAnswer> {
+        Box::pin(async move {
+            use koru_store_wire::readings::SharedReadingAnswer;
+            let state = self.state()?;
+            tokio::task::spawn_blocking(move || {
+                let capture = state
+                    .store
+                    .lock()
+                    .map_err(|_| refused())?
+                    .local_client()
+                    .prepare_shared_reading(
+                        koru_store_core::scoped_content::Target {
+                            workspace: scope.workspace,
+                            resource: scope.document,
+                            genesis: scope.genesis,
+                        },
+                        scope.hash.clone(),
+                    )?;
+                let (checked, doc) = capture.decode(&super::shared_blobs::KoruReferences)?;
+                let reading = doc
+                    .map(super::shared_blobs::shared_reading_values)
+                    .transpose()?
+                    .and_then(|mut entries| entries.remove(scope.hash.as_str()))
+                    .map(|reading| {
+                        crate::readings::answer_from_entry(
+                            scope.workspace,
+                            scope.document,
+                            scope.hash.as_str(),
+                            reading,
+                        )
+                    });
+                let member_supplied = reading.is_some();
+                state
+                    .store
+                    .lock()
+                    .map_err(|_| refused())?
+                    .local_client()
+                    .publish_shared_reading(checked, || SharedReadingAnswer {
+                        reading,
+                        member_supplied,
+                    })
+            })
+            .await
+            .map_err(|_| refused())?
+        })
+    }
+
     fn begin_attachment_file(
         &self,
         workspace: WorkspaceId,

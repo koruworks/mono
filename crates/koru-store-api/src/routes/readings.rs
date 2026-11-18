@@ -41,6 +41,10 @@ use crate::state::AppState;
 
 /// **The daemon's answer to "what was read out of these bytes here?"**
 pub trait ReadingService: Send + Sync + 'static {
+    fn shared_attachment_arrived(&self, _: koru_store_wire::AttachmentScope) {}
+
+    fn shared_parent_changed(&self, _: WorkspaceId, _: Option<koru_store_core::DocumentId>) {}
+
     fn correct(
         &self,
         _workspace: WorkspaceId,

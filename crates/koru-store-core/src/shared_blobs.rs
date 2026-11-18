@@ -9,6 +9,7 @@ use loro::{LoroDoc, VersionVector};
 use serde::{Deserialize, Serialize};
 
 mod activation;
+pub(crate) use activation::verify_complete;
 pub use activation::{
     ActivationPreparation, ActivationStart, InitialAttachmentSources, SealedActivation,
     reading_bindings,

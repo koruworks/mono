@@ -709,7 +709,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             }
             let staged = self.open[&workspace].manifest.staged(&bytes)?;
             let added = self.manifest_change(workspace, &staged, None)?;
-            refuse_unshared_kind(&self.open[&workspace].manifest, &staged)?;
+            refuse_unshared_kind(&self.open[&workspace].manifest, &staged, None)?;
             let open = self.open.get_mut(&workspace).expect("opened");
             open.manifest.import(&bytes)?;
             open.local.pending.extend(added);
@@ -1000,6 +1000,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 batch,
                 descriptors: descriptors.clone(),
                 create: None,
+                reading: None,
             };
             let added: Vec<DocumentId> = descriptors.iter().map(|d| d.resource).collect();
             let mut recheck = || owned_elsewhere(catalog, workspace, &added);
@@ -1113,12 +1114,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         at: Timestamp,
         edit: impl FnOnce(&mut Manifest) -> Result<()>,
         create: Option<NewDocument>,
+        reading: Option<&crate::shared_local::ReadingCommitCheck>,
     ) -> Result<(Vec<u8>, LocalCommitted)> {
         let manifest_id = self.open[&workspace].manifest_id;
         // Queued manifest frames first, so this commit's position never
         // claims bytes the journal does not hold.
         self.flush_local(workspace, manifest_id, at)?;
         let admitted = self.admit_local(workspace, Access::Write)?;
+        if reading.is_some_and(|check| admitted.publication_basis(workspace) != check.basis) {
+            return Err(Error::bare(Code::Forbidden));
+        }
         if let Some(attachment) = create.as_ref().and_then(|new| new.attachment.as_ref())
             && (attachment.actor != admitted.actor
                 || attachment.generation != admitted.generation
@@ -1136,7 +1141,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             (staged, delta)
         };
         let added = self.manifest_change(workspace, &staged, create.as_ref().map(|new| new.id))?;
-        refuse_unshared_kind(&self.open[&workspace].manifest, &staged)?;
+        // The ordinary local kind gate keeps readings hidden. This internal
+        // seed can name only the derived leaf checked above and in the SQL commit.
+        let derived_reading = reading.and_then(|_| create.as_ref().map(|new| new.id));
+        refuse_unshared_kind(&self.open[&workspace].manifest, &staged, derived_reading)?;
         if let Some(new) = &create
             && !added.contains(&new.id)
         {
@@ -1146,6 +1154,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let publication = if let Some(new) = &create
             && new.initial.is_some()
             && new.attachment.is_none()
+            && reading.is_none()
         {
             Some(self.require_local_publication(
                 workspace,
@@ -1176,6 +1185,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 .map(|resource| content(workspace, *resource, admitted.genesis))
                 .collect(),
             create,
+            reading,
         };
         let added: Vec<DocumentId> = added.into_iter().collect();
         let mut recheck = || owned_elsewhere(catalog, workspace, &added);
@@ -1270,6 +1280,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 }
             },
             Some(new),
+            None,
         )?;
         match done {
             LocalCommitted::Replayed(seeded) => {
@@ -1329,7 +1340,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
 
 /// The admitted commit under the host's current-authority fence: revocation
 /// cannot interleave with the transaction that rechecks governance.
-fn commit_admitted<W: WorkspaceRepo>(
+pub(super) fn commit_admitted<W: WorkspaceRepo>(
     admitted: &Admitted,
     workspace: WorkspaceId,
     repo: &mut W,
@@ -1397,7 +1408,7 @@ fn commit_admitted<W: WorkspaceRepo>(
 /// workspace then catalog, as activation's lifecycle recheck). The location
 /// index only knows ids with a physical row somewhere: another workspace's
 /// manifest-only entry is not seen as owned.
-fn owned_elsewhere<C: Catalog>(
+pub(super) fn owned_elsewhere<C: Catalog>(
     catalog: &C,
     workspace: WorkspaceId,
     resources: &[DocumentId],
@@ -1431,7 +1442,7 @@ fn owned_elsewhere<C: Catalog>(
 /// through which local adapter. Opaque bytes, so no claimed author. Only the
 /// local adapters carry a member's write here; peer and Cloud delivery into a
 /// shared workspace stays closed, with the old refusal.
-fn local_origin(admitted: &Admitted, origin: &UpdateOrigin) -> Result<UpdateOrigin> {
+pub(super) fn local_origin(admitted: &Admitted, origin: &UpdateOrigin) -> Result<UpdateOrigin> {
     let carrier = match origin {
         UpdateOrigin::Store => Carrier::Store {},
         UpdateOrigin::LocalClient { client_id } => Carrier::LocalClient {
@@ -1500,11 +1511,16 @@ fn kinds_listed(manifest: &Manifest) -> Vec<(DocumentId, String)> {
 /// device: a peer's list change is never refused for its kind (that would
 /// stop every later list change, Q63), and an entry a peer already listed is
 /// carried through this device's later changes unchanged.
-fn refuse_unshared_kind(current: &Manifest, staged: &Manifest) -> Result<()> {
+fn refuse_unshared_kind(
+    current: &Manifest,
+    staged: &Manifest,
+    derived_reading: Option<DocumentId>,
+) -> Result<()> {
     let before: BTreeSet<(DocumentId, String)> = kinds_listed(current).into_iter().collect();
     for (id, kind) in kinds_listed(staged) {
         if !crate::bootstrap::is_locally_visible_shared_kind(&kind)
             && !before.contains(&(id, kind.clone()))
+            && !(derived_reading == Some(id) && kind == crate::shared_blobs::READING_KIND)
         {
             return Err(Refused::DocumentKind.error());
         }

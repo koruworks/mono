@@ -109,6 +109,10 @@ pub use collaborator_manifest::{
     StagedManifestImport,
 };
 mod shared_blobs;
+pub use shared_blobs::{
+    CheckedSharedReading, PreparedSharedReading, PreparedSharedReadingJob, ScopedReadingInput,
+    SharedReadingJob,
+};
 mod shared_local;
 pub use shared_local::LocalClient;
 mod local_read_publication;
@@ -2424,6 +2428,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.catalog.workspaces()
     }
 
+    pub fn workspace_id_page(
+        &self,
+        after: Option<WorkspaceId>,
+        limit: usize,
+    ) -> Result<Vec<WorkspaceId>> {
+        self.catalog.workspace_id_page(after, limit)
+    }
+
     pub fn workspaces_including_deleted(&self) -> Result<Vec<Workspace>> {
         self.catalog.workspaces_including_deleted()
     }
@@ -2805,6 +2817,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     creation: None,
                     attachment: None,
                 }),
+                None,
             )?;
             self.catalog.record_location(id, workspace)?;
             return Ok((id, delta));
@@ -2869,6 +2882,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                         }
                         Ok(())
                     },
+                    None,
                     None,
                 )
                 .map(|(delta, _)| delta);
@@ -3176,6 +3190,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     workspace,
                     at,
                     |manifest| manifest.trash_document(document, at, by),
+                    None,
                     None,
                 )
                 .map(|(delta, _)| delta);

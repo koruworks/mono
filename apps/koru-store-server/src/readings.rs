@@ -513,6 +513,18 @@ impl ReadingPort {
 }
 
 impl koru_store_api::routes::readings::ReadingService for ReadingPort {
+    fn shared_attachment_arrived(&self, scope: koru_store_wire::AttachmentScope) {
+        self.inbox.shared_attachment_arrived(scope);
+    }
+
+    fn shared_parent_changed(
+        &self,
+        workspace: WorkspaceId,
+        parent: Option<koru_store_core::DocumentId>,
+    ) {
+        self.inbox.shared_parent_changed(workspace, parent);
+    }
+
     fn correct(
         &self,
         workspace: WorkspaceId,
@@ -835,30 +847,7 @@ fn answer(
 ) -> koru_store_wire::readings::ReadingAnswer {
     use koru_store_wire::readings::{ReadingAnswer, ReadingPage};
     match entry {
-        Some(reading) => ReadingAnswer {
-            corrections: corrections::wire(&reading.corrections),
-            workspace,
-            hash: row.hash.clone(),
-            document: parent,
-            reader: reading.reader.map(|r| r.as_str().to_owned()),
-            generation: reading.generation,
-            status: reading.status.map(|s| s.as_str().to_owned()),
-            reason: reading.reason.map(|r| r.as_str().to_owned()),
-            source: reading.source.map(|s| s.as_str().to_owned()),
-            confidence: reading.confidence,
-            pages_done: reading.pages_done,
-            pages: reading
-                .pages
-                .into_iter()
-                .map(|(page, text)| ReadingPage {
-                    page,
-                    text: text.into_string(),
-                })
-                .collect(),
-            offers: Default::default(),
-            failed_here: None,
-            local: None,
-        },
+        Some(reading) => answer_from_entry(workspace, parent, &row.hash, reading),
         None => ReadingAnswer {
             corrections: Default::default(),
             workspace,
@@ -1098,3 +1087,132 @@ pub fn report_to_console(root: &Path, hash: Option<&str>) -> koru_store_core::er
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn answer_from_entry(
+    workspace: WorkspaceId,
+    parent: koru_store_core::ids::DocumentId,
+    hash: &str,
+    reading: koru_read::Reading,
+) -> koru_store_wire::readings::ReadingAnswer {
+    use koru_store_wire::readings::{ReadingAnswer, ReadingPage};
+    ReadingAnswer {
+        corrections: corrections::wire(&reading.corrections),
+        workspace,
+        hash: hash.to_owned(),
+        document: parent,
+        reader: reading.reader.map(|r| r.as_str().to_owned()),
+        generation: reading.generation,
+        status: reading.status.map(|s| s.as_str().to_owned()),
+        reason: reading.reason.map(|r| r.as_str().to_owned()),
+        source: reading.source.map(|s| s.as_str().to_owned()),
+        confidence: reading.confidence,
+        pages_done: reading.pages_done,
+        pages: reading
+            .pages
+            .into_iter()
+            .map(|(page, text)| ReadingPage {
+                page,
+                text: text.into_string(),
+            })
+            .collect(),
+        offers: Default::default(),
+        failed_here: None,
+        local: None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn run_shared_reading_stub(
+    state: &Arc<AppState>,
+    scope: koru_store_wire::AttachmentScope,
+) -> Vec<koru_read::Request> {
+    use koru_read::{
+        Event, GENERATION, Outcome, PageText, ReaderId, ReadingDoc, ReadingStatus, Request, Source,
+    };
+    let mirror_name = koru_sqlite::MemoryName::fresh("native-shared-reading-mirror");
+    let mut mirror = mirror::Mirror::in_named_memory(&mirror_name).unwrap();
+    // A fuller private reading would win any hash-wide lookup. The scoped
+    // worker must still be called and keep only the words it emits below.
+    let private = ReadingDoc::new();
+    let hash = scope.hash.as_str();
+    private
+        .begin(hash, &ReaderId::text(), GENERATION + 1)
+        .unwrap();
+    private
+        .put_pages(
+            hash,
+            GENERATION + 1,
+            &[(1, &PageText::new("private same-hash sentinel"))],
+            Some(1),
+        )
+        .unwrap();
+    private
+        .finish(
+            hash,
+            GENERATION + 1,
+            &Outcome {
+                status: ReadingStatus::Read,
+                reason: None,
+                source: Some(Source::TextLayer),
+                confidence: None,
+                pages_done: None,
+            },
+        )
+        .unwrap();
+    mirror
+        .apply(&mirror::Applied {
+            workspace: WorkspaceId::new(),
+            parent: koru_store_core::DocumentId::new(),
+            document: koru_store_core::DocumentId::new(),
+            revision: private.doc().oplog_vv().encode(),
+            entries: vec![(hash.into(), private.reading(hash).unwrap())],
+        })
+        .unwrap();
+    let worker = launcher::StubLauncher::new(|request| {
+        let Request::Read { job, .. } = request else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![
+            Event::Page {
+                job: *job,
+                page: 1,
+                text: PageText::new("scoped worker words"),
+                source: Source::TextLayer,
+                confidence: None,
+            },
+            Event::Done {
+                job: *job,
+                status: ReadingStatus::Read,
+                reason: None,
+                pages_done: 1,
+            },
+        ])
+    });
+    let requests = worker.requests.clone();
+    let inbox = feed::Inbox::new();
+    inbox.shared_attachment_arrived(scope);
+    let mut coordinator = coordinator::Coordinator::new(
+        state,
+        koru_projection::Projections::in_memory().unwrap(),
+        mirror,
+        Box::new(worker),
+        Box::new(coordinator::ObjectDir(
+            std::path::Path::new(&state.root)
+                .join("blobs")
+                .join("objects"),
+        )),
+        inbox,
+    );
+    for _ in 0..16 {
+        if !coordinator.step(10_000) {
+            break;
+        }
+    }
+    assert!(
+        coordinator.stats.last_error.is_none(),
+        "{:?}",
+        coordinator.stats.last_error
+    );
+    let recorded = requests.lock().unwrap().clone();
+    recorded
+}

@@ -449,6 +449,17 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "POST",
         audience: Audience::Internal,
+        path: "/v1/shared-attachments/reading",
+        handler: || post(routes::workspaces::invitations::shared_reading),
+        request: Some(|g| g.subschema_for::<koru_store_wire::AttachmentScope>()),
+        response: Some(|g| g.subschema_for::<koru_store_wire::readings::SharedReadingAnswer>()),
+        scope: Some(Scope::ReadDocuments),
+        summary: "Read replicated words for one exact shared parent and attachment",
+        returns: "member-supplied reading metadata and pages, or an absent reading",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Internal,
         path: "/v1/shared-attachments/copy",
         handler: || post(routes::workspaces::invitations::copy_attachment),
         request: Some(|g| g.subschema_for::<koru_store_wire::CopyAttachment>()),

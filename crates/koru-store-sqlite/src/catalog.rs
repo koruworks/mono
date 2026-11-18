@@ -1263,6 +1263,27 @@ impl Catalog for SqliteCatalog {
         collect(rows)
     }
 
+    fn workspace_id_page(
+        &self,
+        after: Option<WorkspaceId>,
+        limit: usize,
+    ) -> Result<Vec<WorkspaceId>> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT id FROM workspaces WHERE deleted_at IS NULL AND id>?1 ORDER BY id LIMIT ?2",
+            )
+            .map_err(sql_failed)?;
+        let after = after.map(|id| id.to_storage()).unwrap_or_default();
+        let rows = statement
+            .query_map(params![after, limit.min(64)], |row| {
+                let id: String = row.get(0)?;
+                Ok(WorkspaceId::parse(&id).ok_or_else(|| Error::bare(Code::CorruptState)))
+            })
+            .map_err(sql_failed)?;
+        collect(rows)
+    }
+
     fn workspaces_including_deleted(&self) -> Result<Vec<Workspace>> {
         let mut stmt = self
             .connection

@@ -1982,6 +1982,23 @@ impl Client {
         ))
     }
 
+    pub fn shared_reading(
+        &self,
+        scope: &koru_store_wire::AttachmentScope,
+    ) -> Result<koru_store_wire::readings::SharedReadingAnswer> {
+        let response =
+            self.send_with_retry_policy(RetryPolicy::AuthenticationOnly, |discovery| {
+                self.http
+                    .post(format!(
+                        "{}/v1/shared-attachments/reading",
+                        discovery.base_url()
+                    ))
+                    .bearer_auth(&discovery.token)
+                    .json(scope)
+            })?;
+        self.decode(response)
+    }
+
     pub fn correct_reading(
         &self,
         workspace: WorkspaceId,

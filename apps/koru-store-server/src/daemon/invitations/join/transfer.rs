@@ -654,6 +654,9 @@ async fn complete_rejoin(
     // live sessions are woken for what each side lacks.
     state.reauthorize_workspace_rooms(workspace);
     state.notify_manifest_change(workspace);
+    if let Some(reader) = state.reading_service() {
+        reader.shared_parent_changed(workspace, None);
+    }
     state.notify_catalog_change();
     Ok(complete)
 }

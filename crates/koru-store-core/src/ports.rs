@@ -723,6 +723,21 @@ pub trait Catalog {
     ) -> Result<()>;
     fn workspace(&self, id: WorkspaceId) -> Result<Option<Workspace>>;
     fn workspaces(&self) -> Result<Vec<Workspace>>;
+    fn workspace_id_page(
+        &self,
+        after: Option<WorkspaceId>,
+        limit: usize,
+    ) -> Result<Vec<WorkspaceId>> {
+        let mut ids: Vec<_> = self
+            .workspaces()?
+            .into_iter()
+            .map(|workspace| workspace.id)
+            .filter(|id| after.is_none_or(|after| *id > after))
+            .collect();
+        ids.sort_unstable();
+        ids.truncate(limit.min(64));
+        Ok(ids)
+    }
     fn workspaces_including_deleted(&self) -> Result<Vec<Workspace>>;
     /// Replace one profile's complete workspace order atomically.
     fn reorder_workspaces(&mut self, owner: ProfileId, ids: &[WorkspaceId]) -> Result<()>;
@@ -1279,6 +1294,15 @@ pub trait WorkspaceRepo {
     }
 
     fn shared_downloaded_bytes(&self) -> Result<u64> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    fn local_attachment_pairs(
+        &self,
+        _genesis: crate::collaboration::FactId,
+        _parent: Option<DocumentId>,
+        _after: Option<&(DocumentId, BlobHash)>,
+        _limit: usize,
+    ) -> Result<Vec<(DocumentId, BlobHash)>> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
     fn shared_attachment_size(&self, _check: &crate::shared_blobs::BlobCheck) -> Result<u64> {
