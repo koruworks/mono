@@ -79,8 +79,8 @@ pub mod tasks;
 mod tool_pages;
 mod toolsets;
 pub use image_upload::{
-    DocumentClaims, ImageBlobStore, ImageUploadGrant, ImageUploads, UploadScope, VerifiedImage,
-    bind_loopback, spawn_upload_server,
+    DocumentClaims, ImageBlobStore, ImageUploadGrant, ImageUploads, SharedUploadTarget,
+    UploadScope, VerifiedImage, bind_loopback, spawn_upload_server,
 };
 pub use toolsets::{Toolset, Toolsets};
 
@@ -965,6 +965,7 @@ fn tool_policy(name: &str) -> Option<ToolPolicy> {
         | "create_image_upload"
         | "add_image"
         | "replace_image"
+        | "copy_image"
         | "ensure_file_note"
         | "extract_to_document"
         | "save_document_version"
@@ -1114,6 +1115,11 @@ impl WorkspaceToolExecutor {
             }
         }
 
+        if tool == "copy_image" && !context.capabilities.is_device() {
+            return Err(ToolError::permission_denied(
+                "copy_image requires a local device",
+            ));
+        }
         if matches!(tool, "add_image" | "replace_image") && !context.capabilities.is_device() {
             let claim_ids = claim_id_list(&arguments);
             let workspace_id = arguments
@@ -1359,6 +1365,8 @@ fn spent_ai(error: &koru_ai_wire::Failure) -> bool {
     )
 }
 
+type SharedImageVerifier = fn(&[u8]) -> std::io::Result<Option<(u32, u32)>>;
+
 #[derive(Clone)]
 pub struct LocalBackend {
     segment: String,
@@ -1389,6 +1397,7 @@ pub struct LocalBackend {
     /// `http://127.0.0.1:port` once the loopback listener is bound. Absent
     /// until then, and absent on a host that has not mounted an upload route.
     upload_origin: Option<String>,
+    shared_image_verifier: Option<SharedImageVerifier>,
 }
 
 enum DocumentSession {
@@ -1539,6 +1548,7 @@ impl LocalBackend {
             embedded: None,
             uploads: ImageUploads::new(),
             upload_origin: None,
+            shared_image_verifier: None,
         };
         if let Err(error) = backend.connected() {
             tracing::warn!(
@@ -1560,6 +1570,7 @@ impl LocalBackend {
             embedded: None,
             uploads: ImageUploads::new(),
             upload_origin: None,
+            shared_image_verifier: None,
         }
     }
 
@@ -1578,6 +1589,12 @@ impl LocalBackend {
         self
     }
 
+    /// Install the local host's contained reader verifier for shared uploads.
+    pub fn with_shared_image_verifier(mut self, verifier: SharedImageVerifier) -> Self {
+        self.shared_image_verifier = Some(verifier);
+        self
+    }
+
     pub fn uploads(&self) -> ImageUploads {
         self.uploads.clone()
     }
@@ -1592,6 +1609,7 @@ impl LocalBackend {
             embedded: Some(store),
             uploads: ImageUploads::new(),
             upload_origin: None,
+            shared_image_verifier: None,
         }
     }
 
@@ -2598,6 +2616,62 @@ impl LocalBackend {
         Ok(answer)
     }
 
+    fn image_sharing(
+        &self,
+        workspace: StoreWorkspaceId,
+    ) -> Result<Option<koru_store_wire::SharedStanding>, ToolError> {
+        if self.embedded.is_some() {
+            // Existing hosted/embedded image paths use their own Store adapter.
+            return Ok(None);
+        }
+        let probe = self.store(|client| {
+            client.store().probe_local_pending(
+                workspace,
+                &koru_store_wire::local_pending::LocalPendingProbeRequest {
+                    branches: Vec::new(),
+                },
+            )
+        })?;
+        if probe.refusal.is_some() {
+            return Err(ToolError::permission_denied(
+                "the local membership does not allow attachment access",
+            ));
+        }
+        Ok(probe.sharing)
+    }
+
+    fn image_upload_target(
+        &self,
+        workspace: StoreWorkspaceId,
+        parent: Option<StoreDocumentId>,
+    ) -> Result<Option<SharedUploadTarget>, ToolError> {
+        let Some(standing) = self.image_sharing(workspace)? else {
+            return Ok(None);
+        };
+        let parent = parent.ok_or_else(|| {
+            ToolError::invalid("document_id is required for a shared image upload")
+        })?;
+        let basis = standing
+            .publication_basis
+            .filter(|basis| {
+                standing.may_write
+                    && standing.ended.is_none()
+                    && basis.workspace == workspace
+                    && basis.genesis.key() == standing.genesis
+            })
+            .ok_or_else(|| {
+                ToolError::permission_denied("shared image uploads require current Writer access")
+            })?;
+        Ok(Some(SharedUploadTarget {
+            attachment: koru_store_wire::AttachmentTarget {
+                workspace,
+                document: parent,
+                genesis: basis.genesis,
+            },
+            basis,
+        }))
+    }
+
     /// Mint a scoped upload. The bytes travel in a later `PUT`, not here.
     fn create_image_upload(
         &self,
@@ -2627,13 +2701,22 @@ impl LocalBackend {
         let Some(origin) = &self.upload_origin else {
             return Err(image_upload::image_upload_unavailable());
         };
-        let grant = self.uploads.create(
+        let parent = a.document_id.as_deref().map(document).transpose()?;
+        let target = self.image_upload_target(ws, parent)?;
+        if let Some(target) = &target {
+            if self.shared_image_verifier.is_none() {
+                return Err(image_upload::image_upload_unavailable());
+            }
+            self.ensure_readable(ws, target.attachment.document, "document_id")?;
+        }
+        let grant = self.uploads.create_for_target(
             image_upload::UploadScope {
                 workspace_id: a.workspace_id,
                 tenant: context.tenant.clone(),
                 principal: context.principal.clone(),
             },
             a.name,
+            target,
             koru_store_core::model::Timestamp::now().millis(),
         )?;
         Ok(image_upload::grant_json(&grant, origin))
@@ -2651,7 +2734,7 @@ impl LocalBackend {
         context: &RequestContext,
         a: AddImageRequest,
     ) -> Result<Value, ToolError> {
-        let image = self.verified_upload(context, &a.workspace_id, &a.upload_id)?;
+        let image = self.verified_upload(context, &a.workspace_id, &a.document_id, &a.upload_id)?;
         let (node_id, created) = local_ids::resolve_single(a.node_id)?;
         let ws = workspace(&a.workspace_id)?;
         let doc_id = document(&a.document_id)?;
@@ -2704,7 +2787,7 @@ impl LocalBackend {
         context: &RequestContext,
         a: ReplaceImageRequest,
     ) -> Result<Value, ToolError> {
-        let image = self.verified_upload(context, &a.workspace_id, &a.upload_id)?;
+        let image = self.verified_upload(context, &a.workspace_id, &a.document_id, &a.upload_id)?;
         let ws = workspace(&a.workspace_id)?;
         let doc_id = document(&a.document_id)?;
         self.ensure_readable(ws, doc_id, "document_id")?;
@@ -2745,10 +2828,142 @@ impl LocalBackend {
         Ok(answer)
     }
 
+    fn copy_image(&self, call: &Call, a: CopyImageRequest) -> Result<Value, ToolError> {
+        let source_ws = workspace(&a.source_workspace_id)?;
+        let source_doc = document(&a.source_document_id)?;
+        let target_ws = workspace(&a.workspace_id)?;
+        let target_doc = document(&a.document_id)?;
+        self.ensure_readable(source_ws, source_doc, "source_document_id")?;
+        self.ensure_readable(target_ws, target_doc, "document_id")?;
+        let source_standing = self.image_sharing(source_ws)?;
+        if source_standing
+            .as_ref()
+            .is_some_and(|standing| standing.ended.is_some())
+        {
+            return Err(ToolError::permission_denied(
+                "the source is no longer accessible as a current member",
+            ));
+        }
+        let source_genesis = source_standing
+            .as_ref()
+            .map(|standing| {
+                koru_store_core::collaboration::FactId::parse_key(&standing.genesis).ok_or_else(
+                    || ToolError::permission_denied("the source has no verified sharing identity"),
+                )
+            })
+            .transpose()?;
+        let target_standing = self.image_upload_target(target_ws, Some(target_doc))?;
+        if source_genesis.is_none() && target_standing.is_none() {
+            return Err(ToolError::invalid(
+                "copy_image needs a shared source or target",
+            ));
+        }
+        let (_, source) = self.join(source_ws, source_doc)?;
+        let source_node = source.read(node(&a.source_node_id)?)?;
+        let koru_core::Content::Blob {
+            hash,
+            mime,
+            width: Some(width),
+            height: Some(height),
+            ..
+        } = source_node.content
+        else {
+            return Err(ToolError::invalid(
+                "source_node_id must name a picture with known dimensions",
+            ));
+        };
+        if !mime.starts_with("image/") {
+            return Err(ToolError::invalid("source_node_id must name a picture"));
+        }
+        let (node_id, created) = local_ids::resolve_single(a.node_id)?;
+        let (_, target) = self.join(target_ws, target_doc)?;
+        let caption = a.caption.or(source_node.meta.name);
+        let mut image = VerifiedImage {
+            upload_id: String::new(),
+            hash: hash.0,
+            mime,
+            width,
+            height,
+            size: 0,
+            filename: None,
+            expires_at_ms: 0,
+        };
+        let placement = image_upload::decide_insert(
+            &target,
+            &a.base_revision,
+            &node_id,
+            &image,
+            caption.as_deref(),
+        )?;
+        if placement != image_upload::PlaceDecision::Replay {
+            let mut validation = target.fork_for_read();
+            image_upload::write_insert(
+                &mut validation,
+                &node_id,
+                &a.parent_id,
+                a.after_node_id.as_deref(),
+                &image,
+                caption.as_deref(),
+            )?;
+        }
+        let request = koru_store_wire::CopyAttachment {
+            source: koru_store_wire::AttachmentCopyEndpoint {
+                workspace: source_ws,
+                document: source_doc,
+                genesis: source_genesis,
+            },
+            target: koru_store_wire::AttachmentCopyEndpoint {
+                workspace: target_ws,
+                document: target_doc,
+                genesis: target_standing
+                    .as_ref()
+                    .map(|target| target.attachment.genesis),
+            },
+            expected_target: target_standing.as_ref().map(|target| target.basis.clone()),
+            hash: koru_store_core::BlobHash::parse(&image.hash)?,
+        };
+        let blob = self.connected()?.store().copy_shared_attachment(&request)?;
+        if self.image_upload_target(target_ws, Some(target_doc))? != target_standing {
+            return Err(ToolError::permission_denied(
+                "the target writer standing changed during copy",
+            ));
+        }
+        image.size = blob.size;
+        let replayed = placement == image_upload::PlaceDecision::Replay;
+        let mut answer = if replayed {
+            image_upload::image_result(&target, &node_id, &image, true)
+        } else {
+            self.edit_document(
+                call,
+                EditDocumentRequest {
+                    workspace_id: a.workspace_id,
+                    document_id: a.document_id,
+                    base_revision: a.base_revision,
+                    operations: vec![EditOperation::InsertImage {
+                        node_id: node_id.clone(),
+                        parent_id: a.parent_id,
+                        after_node_id: a.after_node_id,
+                        hash: image.hash.clone(),
+                        mime: image.mime.clone(),
+                        width,
+                        height,
+                        caption: caption.clone(),
+                    }],
+                },
+            )?
+        };
+        stamp_image_fields(&mut answer, &node_id, &image, caption.as_deref(), replayed);
+        if !created.is_empty() {
+            answer["created"] = Value::Object(created);
+        }
+        Ok(answer)
+    }
+
     fn verified_upload(
         &self,
         context: &RequestContext,
         workspace_id: &str,
+        document_id: &str,
         upload_id: &str,
     ) -> Result<VerifiedImage, ToolError> {
         let ws = workspace(workspace_id)?;
@@ -2757,7 +2972,9 @@ impl LocalBackend {
         {
             return store.verified_image_upload(ws, &context.tenant, &context.principal, upload_id);
         }
-        self.uploads.verified(
+        let target =
+            self.image_upload_target(workspace(workspace_id)?, Some(document(document_id)?))?;
+        self.uploads.verified_for_target(
             &image_upload::UploadScope {
                 workspace_id: workspace_id.to_owned(),
                 tenant: context.tenant.clone(),
@@ -2765,6 +2982,7 @@ impl LocalBackend {
             },
             upload_id,
             koru_store_core::model::Timestamp::now().millis(),
+            target.as_ref(),
         )
     }
 
@@ -2844,6 +3062,14 @@ impl LocalBackend {
             .iter()
             .map(|&source_node| source.cutting(source_node))
             .collect::<Result<Vec<_>, _>>()?;
+
+        if cuttings.iter().any(|cutting| cutting.carries_attachment())
+            && self.image_sharing(workspace)?.is_some()
+        {
+            return Err(ToolError::permission_denied(
+                "shared extraction cannot move pictures or attachment references; use copy_image for pictures",
+            ));
+        }
 
         // Prove the complete source-side replacement before touching any
         // destination. Validation uses an otherwise meaningless route; only
@@ -3378,6 +3604,65 @@ impl ImageBlobStore for LocalBackend {
     ) -> Result<Blob, ToolError> {
         self.put_blob(workspace(workspace_id)?, bytes, mime, filename)
     }
+
+    fn put_shared_image(
+        &self,
+        target: &SharedUploadTarget,
+        bytes: &[u8],
+        mime: &str,
+        filename: Option<&str>,
+    ) -> Result<(Blob, u32, u32), ToolError> {
+        let verify = self
+            .shared_image_verifier
+            .ok_or_else(image_upload::image_upload_unavailable)?;
+        let scope = &target.attachment;
+        let same_writer = || {
+            let current = self.image_upload_target(scope.workspace, Some(scope.document))?;
+            if current.as_ref() != Some(target) {
+                return Err(ToolError::permission_denied(
+                    "the upload's original writer standing ended",
+                ));
+            }
+            Ok(())
+        };
+        same_writer()?;
+        let size = verify(bytes).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                ToolError {
+                    code: "image_upload_busy".into(),
+                    message: "the image decoder is busy; retry shortly".into(),
+                    details: None,
+                }
+            } else {
+                ToolError::invalid(
+                    "this device could not verify the image in its contained decoder",
+                )
+            }
+        })?;
+        let (width, height) = size
+            .filter(|(width, height)| {
+                *width > 0
+                    && *height > 0
+                    && u64::from(*width) * u64::from(*height) <= MAX_IMAGE_PIXELS
+            })
+            .ok_or_else(|| {
+                ToolError::invalid("the image is damaged or exceeds the image dimensions limit")
+            })?;
+        same_writer()?;
+        let bytes: Arc<[u8]> = bytes.into();
+        let blob = self
+            .connected()?
+            .store()
+            .upload_shared_attachment_with_basis(
+                scope.clone(),
+                move || Box::new(std::io::Cursor::new(bytes.clone())),
+                mime,
+                filename,
+                &target.basis,
+            )?;
+        same_writer()?;
+        Ok((blob, width, height))
+    }
 }
 
 impl Backend for LocalBackend {
@@ -3655,6 +3940,17 @@ impl Backend for LocalBackend {
             }
             "edit_document" => {
                 let a: EditDocumentRequest = from(arguments)?;
+                if a.operations.iter().any(|operation| {
+                    matches!(
+                        operation,
+                        EditOperation::InsertImage { .. } | EditOperation::ReplaceImage { .. }
+                    )
+                }) && self.image_sharing(workspace(&a.workspace_id)?)?.is_some()
+                {
+                    return Err(ToolError::permission_denied(
+                        "use a verified image upload or copy for this shared document",
+                    ));
+                }
                 self.edit_document(&call, a)
             }
             "update_task" => {
@@ -3672,6 +3968,10 @@ impl Backend for LocalBackend {
             "replace_image" => {
                 let a: ReplaceImageRequest = from(arguments)?;
                 self.replace_image(&call, context, a)
+            }
+            "copy_image" => {
+                let a: CopyImageRequest = from(arguments)?;
+                self.copy_image(&call, a)
             }
             "extract_to_document" => {
                 let a: ExtractToDocumentRequest = from(arguments)?;
@@ -4160,6 +4460,9 @@ struct CreateImageUploadRequest {
     /// Blob filename metadata. Not the caption, and not a path.
     #[serde(default)]
     name: Option<String>,
+    /// Required for a shared workspace. The grant can only place into this document.
+    #[serde(default)]
+    document_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -4202,6 +4505,25 @@ struct ReplaceImageRequest {
     caption: Option<String>,
 }
 
+/// Copy a typed source picture into an existing document after the Store has
+/// established the target's proof. The source hash is read from its node.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CopyImageRequest {
+    source_workspace_id: String,
+    source_document_id: String,
+    source_node_id: String,
+    workspace_id: String,
+    document_id: String,
+    base_revision: String,
+    #[serde(default)]
+    node_id: Option<String>,
+    parent_id: String,
+    after_node_id: Option<String>,
+    #[serde(default)]
+    caption: Option<String>,
+}
+
 /// What an image's bytes are, read from their header.
 #[derive(Debug)]
 struct SniffedImage {
@@ -4217,7 +4539,7 @@ struct SniffedImage {
 /// Most pixels an image may hold, decoded: 40 million (a 6,300 x 6,300 photo).
 const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 
-fn sniff_image(bytes: &[u8]) -> Result<SniffedImage, ToolError> {
+fn image_signature(bytes: &[u8]) -> Result<&'static str, ToolError> {
     if bytes.is_empty() {
         return Err(ToolError::invalid("data_base64 holds no bytes"));
     }
@@ -4227,7 +4549,7 @@ fn sniff_image(bytes: &[u8]) -> Result<SniffedImage, ToolError> {
             bytes.len()
         )));
     }
-    let mime = match image::guess_format(bytes) {
+    Ok(match image::guess_format(bytes) {
         Ok(image::ImageFormat::Png) => "image/png",
         Ok(image::ImageFormat::Jpeg) => "image/jpeg",
         Ok(image::ImageFormat::Gif) => "image/gif",
@@ -4237,7 +4559,11 @@ fn sniff_image(bytes: &[u8]) -> Result<SniffedImage, ToolError> {
                 "the bytes are not a PNG, JPEG, GIF or WebP image",
             ));
         }
-    };
+    })
+}
+
+fn sniff_image(bytes: &[u8]) -> Result<SniffedImage, ToolError> {
+    let mime = image_signature(bytes)?;
     let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| ToolError::invalid("the image header cannot be read"))?
@@ -7101,6 +7427,19 @@ impl KoruMcp {
         self.call("replace_image", a)
     }
     #[tool(
+        title = "Copy a shared picture to a document",
+        description = "Copy a picture from source_workspace_id, source_document_id and source_node_id into a document under parent_id at its current base_revision. A shared target requires Writer access, and the source must be readable and held. The Store proves the copy before inserting the new node. Supply node_id for safe retries. Read koru://docs/essentials before the first mutation.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    fn copy_image(&self, Parameters(a): Parameters<CopyImageRequest>) -> CallToolResult {
+        self.call("copy_image", a)
+    }
+    #[tool(
         title = "Extract blocks to a document",
         description = "Move complete block subtrees (source_node_id, then extra_source_node_ids; none an ancestor of another) into exactly one of a new document (new_document_title) or an existing one (target_document_id, at its top or first under under_node_id), leaving one /document link in their place. expected is source_node_id's exact current text and base_revision the source's. Read koru://docs/essentials before the first mutation.",
         annotations(
@@ -7626,6 +7965,7 @@ mod tests {
             "create_image_upload",
             "add_image",
             "replace_image",
+            "copy_image",
             "extract_to_document",
             "save_document_version",
             "list_document_versions",
@@ -7774,6 +8114,7 @@ mod tests {
             "add_image",
             "create_image_upload",
             "replace_image",
+            "copy_image",
             "create_document",
             "extract_to_document",
             "save_document_version",

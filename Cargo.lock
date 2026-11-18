@@ -6694,9 +6694,11 @@ dependencies = [
 name = "koru-mcp"
 version = "0.0.3"
 dependencies = [
+ "koru-agent-worker",
  "koru-channel",
  "koru-log",
  "koru-mcp-server",
+ "koru-update",
  "koru-winres",
  "rmcp",
  "serde_json",

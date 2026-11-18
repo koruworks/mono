@@ -16,6 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 koru-mcp-server = { path = "../../crates/koru-mcp-server" }
+koru-agent-worker = { path = "../../crates/koru-agent-worker", features = ["read-image-client"] }
+koru-update = { path = "../../crates/koru-update" }
 koru-channel = { path = "../../crates/koru-channel" }
 koru-log = { path = "../../crates/koru-log" }
 rmcp = { version = "=3.9.0", features = ["transport-io"] }

@@ -55,7 +55,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (`koru_api_discovery::gateway_endpoint_at`), the same value the
             // Agent and the app were given; the store root is one level
             // down and names only the logs above.
-            let backend = LocalBackend::connect(koru_channel::segment(), root.as_deref())?;
+            let backend = LocalBackend::connect(koru_channel::segment(), root.as_deref())?
+                .with_shared_image_verifier(|bytes| {
+                    koru_agent_worker::read_image_client::decode(koru_update::READ_EXE, bytes)
+                        .map(|pixels| pixels.map(|image| image.natural))
+                });
             let upload_listener = match koru_mcp_server::bind_loopback() {
                 Ok(listener) => Some(listener),
                 Err(error) => {

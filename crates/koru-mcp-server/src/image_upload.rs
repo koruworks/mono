@@ -88,10 +88,18 @@ pub struct VerifiedImage {
     pub expires_at_ms: i64,
 }
 
+/// The local Store's exact writer standing at issuance, for one document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedUploadTarget {
+    pub(crate) attachment: koru_store_wire::AttachmentTarget,
+    pub(crate) basis: koru_store_core::local_pending::LocalPublicationBasisV1,
+}
+
 #[derive(Clone)]
 struct Record {
     token_hash: String,
     scope: UploadScope,
+    target: Option<SharedUploadTarget>,
     filename: Option<String>,
     expires_at_ms: i64,
     verified: Option<VerifiedImage>,
@@ -117,6 +125,16 @@ impl ImageUploads {
         filename: Option<String>,
         now_ms: i64,
     ) -> Result<ImageUploadGrant, ToolError> {
+        self.create_for_target(scope, filename, None, now_ms)
+    }
+
+    pub(crate) fn create_for_target(
+        &self,
+        scope: UploadScope,
+        filename: Option<String>,
+        target: Option<SharedUploadTarget>,
+        now_ms: i64,
+    ) -> Result<ImageUploadGrant, ToolError> {
         let filename = filename
             .as_deref()
             .map(check_filename)
@@ -139,6 +157,7 @@ impl ImageUploads {
             Record {
                 token_hash: token_hash(&token),
                 scope,
+                target,
                 filename,
                 expires_at_ms,
                 verified: None,
@@ -165,7 +184,7 @@ impl ImageUploads {
         now_ms: i64,
         store: &dyn ImageBlobStore,
     ) -> Result<VerifiedImage, ToolError> {
-        let (scope, filename, expires_at_ms) = {
+        let (scope, target, filename, expires_at_ms) = {
             let mut guard = self.lock();
             let record = guard.get_mut(upload_id).ok_or_else(|| upload_not_found())?;
             if !tokens_match(&record.token_hash, token) {
@@ -191,25 +210,34 @@ impl ImageUploads {
             record.uploading = true;
             (
                 record.scope.clone(),
+                record.target.clone(),
                 record.filename.clone(),
                 record.expires_at_ms,
             )
         };
 
         let result = (|| {
-            let sniffed = crate::sniff_image(bytes)?;
-            let blob = store.put_image(
-                &scope.workspace_id,
-                bytes.to_vec(),
-                sniffed.mime,
-                filename.as_deref(),
-            )?;
+            let (blob, width, height, mime) = if let Some(target) = target.as_ref() {
+                let mime = crate::image_signature(bytes)?;
+                let (blob, width, height) =
+                    store.put_shared_image(target, bytes, mime, filename.as_deref())?;
+                (blob, width, height, mime)
+            } else {
+                let sniffed = crate::sniff_image(bytes)?;
+                let blob = store.put_image(
+                    &scope.workspace_id,
+                    bytes.to_vec(),
+                    sniffed.mime,
+                    filename.as_deref(),
+                )?;
+                (blob, sniffed.width, sniffed.height, sniffed.mime)
+            };
             Ok::<_, ToolError>(VerifiedImage {
                 upload_id: upload_id.to_owned(),
                 hash: blob.hash.as_str().to_owned(),
-                mime: sniffed.mime.to_owned(),
-                width: sniffed.width,
-                height: sniffed.height,
+                mime: mime.to_owned(),
+                width,
+                height,
                 size: blob.size,
                 filename,
                 expires_at_ms,
@@ -262,6 +290,16 @@ impl ImageUploads {
         upload_id: &str,
         now_ms: i64,
     ) -> Result<VerifiedImage, ToolError> {
+        self.verified_for_target(scope, upload_id, now_ms, None)
+    }
+
+    pub(crate) fn verified_for_target(
+        &self,
+        scope: &UploadScope,
+        upload_id: &str,
+        now_ms: i64,
+        target: Option<&SharedUploadTarget>,
+    ) -> Result<VerifiedImage, ToolError> {
         let guard = self.lock();
         let Some(record) = guard.get(upload_id) else {
             return Err(upload_not_found());
@@ -276,6 +314,11 @@ impl ImageUploads {
         }
         if now_ms >= record.expires_at_ms {
             return Err(upload_expired());
+        }
+        if record.target.as_ref() != target {
+            return Err(ToolError::permission_denied(
+                "the upload was issued for another document or writer standing",
+            ));
         }
         record.verified.clone().ok_or_else(upload_not_complete)
     }
@@ -311,6 +354,18 @@ pub trait ImageBlobStore: Send + Sync {
         mime: &str,
         filename: Option<&str>,
     ) -> Result<Blob, ToolError>;
+
+    /// Verify and commit a local shared upload for the exact Writer and parent.
+    /// Hosted and other embedded stores can keep the existing private hook.
+    fn put_shared_image(
+        &self,
+        _target: &SharedUploadTarget,
+        _bytes: &[u8],
+        _mime: &str,
+        _filename: Option<&str>,
+    ) -> Result<(Blob, u32, u32), ToolError> {
+        Err(image_upload_unavailable())
+    }
 }
 
 /// A blob whose address is the BLAKE3 of its bytes, `b3:<hex>`. Tests use this
@@ -879,6 +934,99 @@ fn story() -> (WorkspaceDoc, NodeId) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_upload_completion_is_bound_to_parent_and_writer_and_uses_scoped_hook() {
+        use koru_store_core::collaboration::{
+            Actor, BindingEvidenceId, Expected, FactId, Generation,
+        };
+        use koru_store_core::local_pending::LocalPublicationBasisV1;
+        use koru_store_core::{DocumentId, ProfileId, WorkspaceId};
+
+        let workspace = WorkspaceId::new();
+        let genesis = FactId([1; 32]);
+        let target = SharedUploadTarget {
+            attachment: koru_store_wire::AttachmentTarget {
+                workspace,
+                document: DocumentId::new(),
+                genesis,
+            },
+            basis: LocalPublicationBasisV1 {
+                workspace,
+                genesis,
+                actor: Actor {
+                    profile: ProfileId::new(),
+                    device: [2; 16],
+                    binding: BindingEvidenceId([3; 32]),
+                },
+                membership: Expected {
+                    generation: Generation::Initial,
+                    predecessor: None,
+                },
+            },
+        };
+        struct SharedFixture(SharedUploadTarget);
+        impl ImageBlobStore for SharedFixture {
+            fn put_image(
+                &self,
+                _: &str,
+                _: Vec<u8>,
+                _: &str,
+                _: Option<&str>,
+            ) -> Result<Blob, ToolError> {
+                panic!("shared bytes reached the legacy upload")
+            }
+            fn put_shared_image(
+                &self,
+                target: &SharedUploadTarget,
+                bytes: &[u8],
+                mime: &str,
+                filename: Option<&str>,
+            ) -> Result<(Blob, u32, u32), ToolError> {
+                assert_eq!(target, &self.0);
+                Ok((content_addressed_blob(bytes, mime, filename), 7, 9))
+            }
+        }
+        let scope = scope(&workspace.to_storage());
+        let uploads = ImageUploads::new();
+        let grant = uploads
+            .create_for_target(scope.clone(), None, Some(target.clone()), 1)
+            .unwrap();
+        // Only a signature, deliberately no decodable pixels. The local
+        // route delegates verification to the contained host hook.
+        let signature = [137, 80, 78, 71, 13, 10, 26, 10];
+        let result = uploads
+            .complete(
+                &grant.upload_id,
+                &grant.token,
+                &signature,
+                2,
+                &SharedFixture(target.clone()),
+            )
+            .unwrap();
+        assert_eq!((result.width, result.height), (7, 9));
+        assert!(uploads.verified(&scope, &grant.upload_id, 2).is_err());
+        let mut different = target.clone();
+        different.attachment.document = DocumentId::new();
+        assert!(
+            uploads
+                .verified_for_target(&scope, &grant.upload_id, 2, Some(&different))
+                .is_err()
+        );
+        different = target.clone();
+        different.basis.membership.predecessor = Some(FactId([4; 32]));
+        assert!(
+            uploads
+                .verified_for_target(&scope, &grant.upload_id, 2, Some(&different))
+                .is_err()
+        );
+        assert_eq!(
+            uploads
+                .verified_for_target(&scope, &grant.upload_id, 2, Some(&target))
+                .unwrap(),
+            result
+        );
+    }
+
     use super::*;
 
     #[test]
