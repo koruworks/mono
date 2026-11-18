@@ -846,6 +846,9 @@ impl Host {
             ));
         }
         state.notify_catalog_change();
+        if let Some(reader) = state.reading_service() {
+            reader.shared_parent_changed(workspace, None);
+        }
         Ok(status)
     }
 }

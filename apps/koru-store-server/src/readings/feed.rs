@@ -20,7 +20,8 @@
 //!
 //! Neither consumer of the inbox does any work on the thread that pushed.
 
-use std::collections::{BTreeMap, BTreeSet};
+use koru_store_wire::AttachmentScope;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -61,6 +62,7 @@ pub(crate) struct State {
     pub hint_hashes: BTreeMap<WorkspaceId, BTreeSet<String>>,
     /// The whole queue is owed a recompute.
     pub dirty: bool,
+    shared: SharedHints,
     /// Set once by a composition that is being torn down.
     pub stopping: bool,
 }
@@ -85,12 +87,34 @@ pub(crate) struct CoordinatorWork {
     pub documents: Vec<(WorkspaceId, DocumentId)>,
     pub hashes: Vec<(WorkspaceId, Vec<String>)>,
     pub dirty: bool,
+    pub shared: SharedHints,
+}
+
+#[derive(Default)]
+pub(crate) struct SharedHints {
+    pub scopes: HashSet<AttachmentScope>,
+    pub parents: BTreeSet<(WorkspaceId, Option<DocumentId>)>,
+    pub all: bool,
+}
+
+impl SharedHints {
+    fn is_empty(&self) -> bool {
+        self.scopes.is_empty() && self.parents.is_empty() && !self.all
+    }
+
+    fn bound(&mut self) {
+        if self.scopes.len() + self.parents.len() > HINT_CEILING {
+            self.scopes.clear();
+            self.parents.clear();
+            self.all = true;
+        }
+    }
 }
 
 #[cfg(test)]
 impl CoordinatorWork {
     pub fn is_empty(&self) -> bool {
-        self.documents.is_empty() && self.hashes.is_empty() && !self.dirty
+        self.documents.is_empty() && self.hashes.is_empty() && !self.dirty && self.shared.is_empty()
     }
 }
 
@@ -184,6 +208,20 @@ impl Inbox {
         self.coordinator.notify_all();
     }
 
+    pub(crate) fn shared_attachment_arrived(&self, scope: AttachmentScope) {
+        let mut state = self.lock();
+        state.shared.scopes.insert(scope);
+        state.shared.bound();
+        self.coordinator.notify_one();
+    }
+
+    pub(crate) fn shared_parent_changed(&self, workspace: WorkspaceId, parent: Option<DocumentId>) {
+        let mut state = self.lock();
+        state.shared.parents.insert((workspace, parent));
+        state.shared.bound();
+        self.coordinator.notify_one();
+    }
+
     /// A composition is being torn down: wake both so they see it.
     pub fn stop(&self) {
         self.lock().stopping = true;
@@ -223,6 +261,7 @@ impl Inbox {
                 .map(|(workspace, hashes)| (workspace, hashes.into_iter().collect()))
                 .collect(),
             dirty: std::mem::take(&mut state.dirty),
+            shared: std::mem::take(&mut state.shared),
         }
     }
 
@@ -258,7 +297,11 @@ impl Inbox {
         let (state, timeout) = self
             .coordinator
             .wait_timeout_while(state, patience, |s| {
-                !s.stopping && s.hint_documents.is_empty() && s.hint_hashes.is_empty() && !s.dirty
+                !s.stopping
+                    && s.hint_documents.is_empty()
+                    && s.hint_hashes.is_empty()
+                    && !s.dirty
+                    && s.shared.is_empty()
             })
             .unwrap_or_else(|e| e.into_inner());
         !state.stopping && !timeout.timed_out()

@@ -434,7 +434,7 @@ pub struct InitialAttachmentSources {
     pub(crate) associated: Vec<(BlobHash, u64)>,
 }
 
-pub(super) fn verify_complete(
+pub(crate) fn verify_complete(
     objects: &dyn ObjectReader,
     hash: &BlobHash,
     size: u64,

@@ -123,6 +123,9 @@ use super::launcher::{Availability, Interrupted, Launcher, Unavailable};
 use super::mirror::{Attempt, AttemptCode, Mirror, Rank, Settled, rank_of};
 use super::power::{NeverSaving, Power};
 
+mod shared;
+use shared::{ScopedJob, SharedQueue};
+
 /// While a queue is running, a listing change recomputes it at most this
 /// often. New files reach the fresh lane at once regardless; this only bounds
 /// how often the backlog's order and counts are redone during an import.
@@ -477,6 +480,7 @@ pub struct Coordinator {
     /// The best settled reading of each hash more than one entry holds, as of
     /// the last recompute: a settled entry ranked below it is given it.
     fuller: HashMap<String, Rank>,
+    shared: SharedQueue,
 }
 
 impl Coordinator {
@@ -548,6 +552,7 @@ impl Coordinator {
             power: Box::new(NeverSaving),
             paused: false,
             fuller: HashMap::new(),
+            shared: SharedQueue::default(),
         }
     }
 
@@ -760,9 +765,14 @@ impl Coordinator {
 
     /// One unit of work. Returns whether there may be more right now.
     pub fn step(&mut self, now: i64) -> bool {
-        let work = self.inbox.take_coordinator();
+        let mut work = self.inbox.take_coordinator();
         self.owed |= work.dirty;
+        let revision = self.model_revision;
         self.follow_model();
+        self.shared.wake(
+            std::mem::take(&mut work.shared),
+            revision != self.model_revision,
+        );
         if self.hub.as_ref().is_some_and(|hub| hub.take_probe_wanted())
             && self.built.is_none()
             && !self.worker_missing
@@ -803,6 +813,15 @@ impl Coordinator {
             }
             self.counts.waiting_for_reader = 0;
             self.worker_down = None;
+        }
+        if self
+            .plan
+            .front()
+            .is_none_or(|pair| !pair.fresh && !pair.requested)
+            && !self.power.saving()
+            && self.step_shared(now)
+        {
+            return true;
         }
         // **A backlog pauses under battery saver; a fresh file does not**
         // (TECHNICAL §14). Fresh pairs are always at the front, so only a
@@ -1566,7 +1585,7 @@ impl Coordinator {
             return Processed::Done;
         };
         drop(state);
-        self.read(pair, requested, base, prior, now)
+        self.read(pair, requested, base, prior, now, None)
     }
 
     /// **The best words this store root holds for the pair's bytes**, in any
@@ -1637,13 +1656,18 @@ impl Coordinator {
         base: loro::LoroDoc,
         prior: Option<Reading>,
         now: i64,
+        scoped: Option<ScopedJob>,
     ) -> Processed {
         let Some(path) = self.objects.path(&pair.hash) else {
             self.stats.skipped += 1;
             return Processed::Done;
         };
-        let reading_id = reading_document_id(pair.parent);
+        let reading_id = scoped.as_ref().map_or_else(
+            || reading_document_id(pair.parent),
+            |scope| scope.job.document(),
+        );
         let mut writer = Writer::new(pair.workspace, reading_id, base);
+        writer.scoped = scoped;
         // **A requested PDF is read in windows, with no cap overall** (OCR
         // Plan 3.2): a window that ends `partial/page-cap` is the window, not
         // the file.
@@ -1739,6 +1763,8 @@ impl Coordinator {
         let mut commits = 0u64;
         // Each recognized page's confidence: the reading's is their mean.
         let mut confidences: Vec<u8> = Vec::new();
+        let hub = self.hub.clone();
+        let scoped_job = writer.scoped.is_some();
         let outcome = self.launcher.read(&request, &mut |event| {
             if event.job() != Some(job) || terminal.is_some() {
                 return;
@@ -1769,7 +1795,12 @@ impl Coordinator {
                             match writer.put(&pair.hash, &mut buffer, last_page) {
                                 Ok(()) => match writer.commit(&state) {
                                     Ok(()) => commits += 1,
-                                    Err(why) => write_error = Some(why),
+                                    Err(why) => {
+                                        write_error = Some(why);
+                                        if scoped_job && let Some(hub) = &hub {
+                                            hub.cancel();
+                                        }
+                                    }
                                 },
                                 Err(why) => write_error = Some(why),
                             }
@@ -1795,7 +1826,9 @@ impl Coordinator {
             return Processed::Done;
         };
         if let Some(why) = write_error {
-            self.commit_failed(pair, now, why);
+            if writer.scoped.is_none() {
+                self.commit_failed(pair, now, why);
+            }
             return Processed::Done;
         }
         self.stats.pages += u64::from(seen);
@@ -1817,7 +1850,7 @@ impl Coordinator {
                 if pages_done < from_page {
                     // Nothing moved: never loop on a window that reads no
                     // page. A local failure, retried after its backoff.
-                    self.record(&pair.hash, AttemptCode::Internal, now);
+                    self.record_job(&writer, &pair.hash, AttemptCode::Internal, now);
                     Ok("window-stalled")
                 } else {
                     let confidence = mean(&confidences).or_else(|| {
@@ -1894,7 +1927,7 @@ impl Coordinator {
                     .and_then(|()| writer.commit(&state));
                 finished.map(|()| {
                     self.stats.commits += 1;
-                    if status.is_finished(reason) {
+                    if writer.scoped.is_none() && status.is_finished(reason) {
                         self.written
                             .insert(pair.hash.clone(), (pair.workspace, pair.parent));
                     }
@@ -1907,13 +1940,17 @@ impl Coordinator {
                     if status == ReadingStatus::Partial && reason.is_none() {
                         // Pages that need the reader: wait as `needs_reader`,
                         // not fed again until one is installed.
-                        self.record(&pair.hash, AttemptCode::NeedsReader, now);
+                        self.record_job(&writer, &pair.hash, AttemptCode::NeedsReader, now);
                         if pair.want != Want::Text {
                             // Asked to recognize, and pages still need the
                             // reader: it is not working here.
                             self.recognition_lost();
                         }
-                    } else if let Err(error) = self.mirror.clear_attempts(&pair.hash) {
+                    } else if let Some(scoped) = &writer.scoped {
+                        self.shared.resolve(&scoped.scope);
+                    } else if writer.scoped.is_none()
+                        && let Err(error) = self.mirror.clear_attempts(&pair.hash)
+                    {
                         self.stats.last_error = Some(error.0);
                     }
                     if requested && status.is_finished(reason) {
@@ -1940,14 +1977,18 @@ impl Coordinator {
                                 .entry(attempt.as_str().to_owned())
                                 .or_default() += 1;
                         }
-                        self.record(&pair.hash, attempt, now);
+                        self.record_job(&writer, &pair.hash, attempt, now);
                     }
                     // Busy or cancelled: about the conversation, not the file.
                     None => {
-                        self.retry_after.insert(
-                            (pair.parent, pair.hash.clone()),
-                            now.saturating_add(BACKOFF_MILLIS),
-                        );
+                        if let Some(scoped) = &writer.scoped {
+                            self.shared.delay(&scoped.scope, &scoped.basis, None, now);
+                        } else {
+                            self.retry_after.insert(
+                                (pair.parent, pair.hash.clone()),
+                                now.saturating_add(BACKOFF_MILLIS),
+                            );
+                        }
                     }
                 }
                 kept.map(|()| code.as_str())
@@ -1971,7 +2012,7 @@ impl Coordinator {
                     .failed_by_code
                     .entry(code.as_str().to_owned())
                     .or_default() += 1;
-                self.record(&pair.hash, code, now);
+                self.record_job(&writer, &pair.hash, code, now);
                 kept.map(|()| code.as_str())
             }
             (Err(Interrupted::Hostile), _) => {
@@ -1982,13 +2023,13 @@ impl Coordinator {
                     .failed_by_code
                     .entry(AttemptCode::Hostile.as_str().to_owned())
                     .or_default() += 1;
-                self.record(&pair.hash, AttemptCode::Hostile, now);
+                self.record_job(&writer, &pair.hash, AttemptCode::Hostile, now);
                 kept.map(|()| AttemptCode::Hostile.as_str())
             }
             // `Ok` with no terminal event breaks the launcher's own promise;
             // treat it as the worker ending mid-job.
             (Ok(()), _) => {
-                self.record(&pair.hash, AttemptCode::Crashed, now);
+                self.record_job(&writer, &pair.hash, AttemptCode::Crashed, now);
                 Ok(AttemptCode::Crashed.as_str())
             }
         };
@@ -2003,7 +2044,8 @@ impl Coordinator {
                 }
                 self.debug_line(job.0, pair, outcome, words)
             }
-            Err(why) => self.commit_failed(pair, now, why),
+            Err(why) if writer.scoped.is_none() => self.commit_failed(pair, now, why),
+            Err(_) => {}
         }
         Processed::Done
     }
@@ -2090,6 +2132,15 @@ impl Coordinator {
         Ok(())
     }
 
+    fn record_job(&mut self, writer: &Writer, hash: &str, code: AttemptCode, now: i64) {
+        if let Some(scoped) = &writer.scoped {
+            self.shared
+                .delay(&scoped.scope, &scoped.basis, Some(code), now);
+        } else {
+            self.record(hash, code, now);
+        }
+    }
+
     fn record(&mut self, hash: &str, code: AttemptCode, now: i64) {
         if let Err(error) = self.mirror.record_attempt(hash, READER_TEXT, code, now) {
             self.stats.last_error = Some(error.0);
@@ -2171,6 +2222,7 @@ struct Writer {
     doc: ReadingDoc,
     sent: loro::VersionVector,
     wrote: bool,
+    scoped: Option<ScopedJob>,
 }
 
 impl Writer {
@@ -2182,6 +2234,7 @@ impl Writer {
             doc: ReadingDoc::from_doc(base),
             sent,
             wrote: false,
+            scoped: None,
         }
     }
 
@@ -2216,6 +2269,30 @@ impl Writer {
             return Ok(());
         }
         let at = Timestamp::now();
+        if let Some(scoped) = &mut self.scoped {
+            let creating = !scoped.job.has_leaf();
+            let (manifest, leaf) = state
+                .store
+                .lock()
+                .map_err(|_| "the store lock is poisoned".to_owned())?
+                .local_client()
+                .commit_shared_reading_job(
+                    &mut scoped.job,
+                    delta,
+                    now.encode(),
+                    self.doc.doc().oplog_frontiers().encode(),
+                    at,
+                )
+                .map_err(|error| format!("{:?}", error.code()))?;
+            self.sent = now;
+            self.wrote = true;
+            if creating {
+                state.notify_manifest_change(scoped.scope.workspace);
+            }
+            state.notify_document_change(leaf);
+            debug_assert_ne!(manifest, leaf);
+            return Ok(());
+        }
         let committed = {
             let mut store = state
                 .store

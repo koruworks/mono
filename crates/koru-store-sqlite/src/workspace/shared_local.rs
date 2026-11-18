@@ -70,6 +70,9 @@ impl SqliteWorkspace {
         // Admission was decided at this governance position; a fact that
         // landed since could have removed or demoted the member.
         collaboration::same_position(&tx, body.governance, &commit.governance_version)?;
+        if let Some(reading) = commit.reading {
+            check_reading_commit(&tx, commit, reading)?;
+        }
         if let Some(publication) = commit.publication {
             let branch = super::local_pending::read(&tx, publication.branch_id)?
                 .ok_or_else(|| Error::bare(Code::Forbidden))?;
@@ -413,3 +416,54 @@ impl SqliteWorkspace {
 
 #[cfg(test)]
 mod tests;
+
+fn check_reading_commit(
+    tx: &Connection,
+    commit: &LocalCommit<'_>,
+    reading: &koru_store_core::shared_local::ReadingCommitCheck,
+) -> Result<()> {
+    use super::shared_blobs::{check_attachment_basis, local_attachment_size, position};
+    let body = &commit.receipt.genesis.body;
+    if commit.publication.is_some()
+        || reading.basis.workspace != body.basis.workspace
+        || reading.basis.genesis != commit.receipt.genesis_id
+        || !commit.batch.origins.iter().all(|origin| {
+            matches!(origin,
+            UpdateOrigin::SharedContentV1 { delivery } if delivery.actor == reading.basis.actor
+                && delivery.generation == reading.basis.membership.generation)
+        })
+        || reading.parent.manifest_cut.resource != body.manifest
+        || reading.parent.governance_version != commit.governance_version
+    {
+        return Err(Error::bare(Code::Forbidden));
+    }
+    check_attachment_basis(tx, &reading.parent)?;
+    if local_attachment_size(tx, &reading.parent)? != reading.size {
+        return Err(Error::bare(Code::Forbidden));
+    }
+    let leaf = koru_store_core::ids::shared_reading_document_id(
+        &body.basis,
+        body.request_id,
+        reading.parent.descriptor.resource,
+    );
+    match &reading.leaf {
+        Some(cut)
+            if cut.resource == leaf
+                && commit.kind == ResourceKind::Content
+                && commit.batch.document == leaf =>
+        {
+            if position(tx, leaf)? != *cut {
+                return Err(Error::bare(Code::IdempotencyConflict));
+            }
+        }
+        None if commit.kind == ResourceKind::Manifest
+            && commit.create.as_ref().is_some_and(|new| {
+                new.id == leaf
+                    && new.initial.is_some()
+                    && new.creation.is_none()
+                    && new.attachment.is_none()
+            }) => {}
+        _ => return Err(Error::bare(Code::Forbidden)),
+    }
+    Ok(())
+}

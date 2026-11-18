@@ -397,6 +397,9 @@ impl Jobs {
         workspace: WorkspaceId,
         document: Option<DocumentId>,
     ) {
+        if let Some(reader) = state.reading_service() {
+            reader.shared_parent_changed(workspace, document);
+        }
         if !self.receives_enabled || shared.working_offline(workspace) {
             return;
         }
@@ -709,6 +712,9 @@ async fn fetch(
                 // can have become available even when retained proof made
                 // the metadata insertion idempotent.
                 let _ = shared.attachment_jobs.pulses.send(scope.workspace);
+                if let Some(reader) = state.reading_service() {
+                    reader.shared_attachment_arrived(scope.clone());
+                }
                 return (AttachmentStatus::Available { size }, false, failed);
             }
             Err(FetchError::Missing) => {}

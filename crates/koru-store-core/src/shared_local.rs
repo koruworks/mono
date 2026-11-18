@@ -267,6 +267,16 @@ pub struct LocalCommit<'a> {
     /// Manifest only: a new document row planted beside the entry that names
     /// it. Its id must be among `descriptors`.
     pub create: Option<NewDocument>,
+    /// A Store-owned shared OCR append, fenced by the original parent and proof.
+    pub reading: Option<&'a ReadingCommitCheck>,
+}
+
+/// Exact durable evidence for a Store-owned shared OCR write.
+pub struct ReadingCommitCheck {
+    pub basis: crate::local_pending::LocalPublicationBasisV1,
+    pub parent: crate::shared_blobs::BlobCheck,
+    pub size: u64,
+    pub leaf: Option<crate::shared_blobs::StorageCut>,
 }
 
 /// A document planted by an admitted manifest change.

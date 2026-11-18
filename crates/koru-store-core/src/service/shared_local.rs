@@ -1000,6 +1000,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 batch,
                 descriptors: descriptors.clone(),
                 create: None,
+                reading: None,
             };
             let added: Vec<DocumentId> = descriptors.iter().map(|d| d.resource).collect();
             let mut recheck = || owned_elsewhere(catalog, workspace, &added);
@@ -1113,12 +1114,16 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         at: Timestamp,
         edit: impl FnOnce(&mut Manifest) -> Result<()>,
         create: Option<NewDocument>,
+        reading: Option<&crate::shared_local::ReadingCommitCheck>,
     ) -> Result<(Vec<u8>, LocalCommitted)> {
         let manifest_id = self.open[&workspace].manifest_id;
         // Queued manifest frames first, so this commit's position never
         // claims bytes the journal does not hold.
         self.flush_local(workspace, manifest_id, at)?;
         let admitted = self.admit_local(workspace, Access::Write)?;
+        if reading.is_some_and(|check| admitted.publication_basis(workspace) != check.basis) {
+            return Err(Error::bare(Code::Forbidden));
+        }
         if let Some(attachment) = create.as_ref().and_then(|new| new.attachment.as_ref())
             && (attachment.actor != admitted.actor
                 || attachment.generation != admitted.generation
@@ -1146,6 +1151,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let publication = if let Some(new) = &create
             && new.initial.is_some()
             && new.attachment.is_none()
+            && reading.is_none()
         {
             Some(self.require_local_publication(
                 workspace,
@@ -1176,6 +1182,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 .map(|resource| content(workspace, *resource, admitted.genesis))
                 .collect(),
             create,
+            reading,
         };
         let added: Vec<DocumentId> = added.into_iter().collect();
         let mut recheck = || owned_elsewhere(catalog, workspace, &added);
@@ -1270,6 +1277,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 }
             },
             Some(new),
+            None,
         )?;
         match done {
             LocalCommitted::Replayed(seeded) => {
@@ -1329,7 +1337,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
 
 /// The admitted commit under the host's current-authority fence: revocation
 /// cannot interleave with the transaction that rechecks governance.
-fn commit_admitted<W: WorkspaceRepo>(
+pub(super) fn commit_admitted<W: WorkspaceRepo>(
     admitted: &Admitted,
     workspace: WorkspaceId,
     repo: &mut W,
@@ -1397,7 +1405,7 @@ fn commit_admitted<W: WorkspaceRepo>(
 /// workspace then catalog, as activation's lifecycle recheck). The location
 /// index only knows ids with a physical row somewhere: another workspace's
 /// manifest-only entry is not seen as owned.
-fn owned_elsewhere<C: Catalog>(
+pub(super) fn owned_elsewhere<C: Catalog>(
     catalog: &C,
     workspace: WorkspaceId,
     resources: &[DocumentId],
@@ -1431,7 +1439,7 @@ fn owned_elsewhere<C: Catalog>(
 /// through which local adapter. Opaque bytes, so no claimed author. Only the
 /// local adapters carry a member's write here; peer and Cloud delivery into a
 /// shared workspace stays closed, with the old refusal.
-fn local_origin(admitted: &Admitted, origin: &UpdateOrigin) -> Result<UpdateOrigin> {
+pub(super) fn local_origin(admitted: &Admitted, origin: &UpdateOrigin) -> Result<UpdateOrigin> {
     let carrier = match origin {
         UpdateOrigin::Store => Carrier::Store {},
         UpdateOrigin::LocalClient { client_id } => Carrier::LocalClient {

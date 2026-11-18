@@ -230,7 +230,15 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, caller: Caller) {
             // The live collaborator sessions send it on to each peer.
             if let Some(ProtocolMessage::DocUpdate { room_id, .. }) = &outcome.broadcast {
                 match Room::parse(room_id) {
-                    Some(Room::Document(document)) => state.notify_document_change(document),
+                    Some(Room::Document(document)) => {
+                        state.notify_document_change(document);
+                        if let Some(publication) = publications.get(&Room::Document(document))
+                            && let Some(reader) = state.reading_service()
+                        {
+                            reader
+                                .shared_parent_changed(publication.basis.workspace, Some(document));
+                        }
+                    }
                     Some(Room::Manifest(workspace)) => state.notify_manifest_change(workspace),
                     _ => {}
                 }

@@ -1448,8 +1448,9 @@ async fn shared_attachment_late_writer_supply_reaches_an_offline_view_without_re
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable native standalone file and late-Viewer Join gate"]
 async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late_viewer() {
+    use koru_read::{GENERATION, PageText, ReaderId, ReadingDoc};
     use koru_store_api::routes::workspaces::invitations::AttachmentStreamPiece;
-    use koru_store_core::shared_blobs::AttachmentFileIntent;
+    use koru_store_core::{scoped_content::Target, shared_blobs::AttachmentFileIntent};
     use koru_store_wire::{AttachmentCopyEndpoint, AttachmentScope, CopyAttachment};
 
     let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1481,6 +1482,116 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
     assert!(!created.replayed);
     assert_eq!(blob_rows(root_a.path(), workspace), 1);
     assert!(grants(root_a.path(), workspace).is_empty());
+
+    // Exercise both stale-read cuts against a real, derived hidden leaf.
+    let target = Target {
+        workspace,
+        resource: created.document,
+        genesis,
+    };
+    let objects = a.fixture.state.shared_blob_objects().unwrap();
+    let basis = a
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .local_sharing(workspace)
+        .unwrap()
+        .unwrap()
+        .publication_basis
+        .unwrap();
+    let read = || {
+        let captured = a
+            .fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .prepare_shared_reading(target, created.blob.hash.clone())
+            .unwrap();
+        captured
+            .decode(&crate::daemon::shared_blobs::KoruReferences)
+            .unwrap()
+    };
+    let (missing, doc) = read();
+    assert!(doc.is_none());
+    let scoped = AttachmentScope {
+        workspace,
+        genesis,
+        document: created.document,
+        hash: created.blob.hash.clone(),
+    };
+    let requests = crate::readings::run_shared_reading_stub(&a.fixture.state, scoped.clone());
+    assert!(
+        matches!(requests.as_slice(), [koru_read::Request::Read { mime, .. }] if mime == "application/pdf")
+    );
+    let answer = writer.shared_reading(scoped.clone()).await.unwrap();
+    assert!(answer.member_supplied);
+    assert_eq!(answer.reading.unwrap().pages[0].text, "scoped worker words");
+    assert!(
+        a.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .publish_shared_reading(missing, || panic!("the leaf was created after capture"))
+            .is_err()
+    );
+
+    let (changed, doc) = read();
+    assert!(doc.is_some());
+    let prepared = a
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .prepare_shared_reading_job(target, created.blob.hash.clone(), &basis)
+        .unwrap();
+    let (input, _, leaf) = prepared
+        .decode(&crate::daemon::shared_blobs::KoruReferences, |_, _| {
+            Ok("application/pdf".into())
+        })
+        .unwrap();
+    let mut job = input.verify(objects.as_ref()).unwrap();
+    let doc = ReadingDoc::from_doc(leaf.unwrap());
+    let before = doc.doc().oplog_vv();
+    doc.put_pages(
+        created.blob.hash.as_str(),
+        GENERATION,
+        &[(2, &PageText::new("next scoped batch"))],
+        Some(2),
+    )
+    .unwrap();
+    a.fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .commit_shared_reading_job(
+            &mut job,
+            doc.export_updates_since(&before).unwrap(),
+            doc.doc().oplog_vv().encode(),
+            doc.doc().oplog_frontiers().encode(),
+            at(),
+        )
+        .unwrap();
+    assert!(
+        a.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .publish_shared_reading(changed, || panic!("the leaf changed after decode"))
+            .is_err()
+    );
 
     join(&a, &b, MemberRole::Viewer).await;
     let viewer = b.fixture.state.invitation_service().unwrap();
@@ -1566,6 +1677,7 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
     }
     assert_eq!(received, bytes);
     assert_eq!(blob_rows(root_b.path(), workspace), 1);
+    assert!(crate::readings::run_shared_reading_stub(&b.fixture.state, scoped).is_empty());
     let request = CopyAttachment {
         source: shared,
         target: private,
@@ -1579,13 +1691,133 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
     let reverse = CopyAttachment {
         source: private,
         target: shared,
-        hash: created.blob.hash,
+        hash: created.blob.hash.clone(),
         expected_target: None,
     };
     assert_eq!(
         viewer.copy_attachment(reverse).await.unwrap_err().code(),
         Code::Forbidden
     );
+    // The same local bytes do not grant OCR for another parent, and an
+    // admitted job cannot write its initial leaf after demotion.
+    set_role(&a, b.profile(), Role::Editor).await;
+    let local_basis = || {
+        b.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .local_sharing(workspace)
+            .unwrap()
+            .unwrap()
+            .publication_basis
+    };
+    eventually(|| local_basis().is_some()).await;
+    let editor = local_basis().unwrap();
+    let sibling = b
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .create_document(workspace, "Unproven sibling", "page", None, None, at())
+        .unwrap()
+        .0;
+    paste_picture(&b, workspace, sibling, &created.blob.hash);
+    let denied = b
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .prepare_shared_reading_job(
+            Target {
+                resource: sibling,
+                ..target
+            },
+            created.blob.hash.clone(),
+            &editor,
+        )
+        .unwrap()
+        .decode(&crate::daemon::shared_blobs::KoruReferences, |_, _| {
+            Ok("image/png".into())
+        });
+    assert_eq!(denied.err().unwrap().code(), Code::BlobNotFound);
+
+    let new_file = viewer
+        .begin_attachment_file(
+            workspace,
+            genesis,
+            AttachmentFileIntent {
+                idempotency_key: "late editor job".into(),
+                ..intent()
+            },
+            Some(editor.clone()),
+        )
+        .await
+        .unwrap();
+    let new_file = viewer
+        .finish_attachment_file(
+            new_file
+                .write(b"independent file")
+                .unwrap()
+                .finish()
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let original = b
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .prepare_shared_reading_job(
+            Target {
+                resource: new_file.document,
+                ..target
+            },
+            new_file.blob.hash.clone(),
+            &editor,
+        )
+        .unwrap();
+    let (input, _, no_leaf) = original
+        .decode(&crate::daemon::shared_blobs::KoruReferences, |_, _| {
+            Ok("application/pdf".into())
+        })
+        .unwrap();
+    assert!(no_leaf.is_none());
+    let mut late = input
+        .verify(b.fixture.state.shared_blob_objects().unwrap().as_ref())
+        .unwrap();
+    set_role(&a, b.profile(), Role::Viewer).await;
+    eventually(|| local_basis().is_none()).await;
+    let late_doc = ReadingDoc::new();
+    let zero = late_doc.doc().oplog_vv();
+    late_doc
+        .begin(new_file.blob.hash.as_str(), &ReaderId::text(), GENERATION)
+        .unwrap();
+    assert!(
+        b.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .commit_shared_reading_job(
+                &mut late,
+                late_doc.export_updates_since(&zero).unwrap(),
+                late_doc.doc().oplog_vv().encode(),
+                late_doc.doc().oplog_frontiers().encode(),
+                at()
+            )
+            .is_err()
+    );
+    assert!(!late.has_leaf());
     drop(writer);
     drop(viewer);
     b.stop().await;

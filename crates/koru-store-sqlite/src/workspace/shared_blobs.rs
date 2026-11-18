@@ -608,3 +608,42 @@ impl SqliteWorkspace {
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn local_attachment_pairs(
+    connection: &Connection,
+    genesis: koru_store_core::collaboration::FactId,
+    parent: Option<DocumentId>,
+    after: Option<&(DocumentId, BlobHash)>,
+    limit: usize,
+) -> Result<Vec<(DocumentId, BlobHash)>> {
+    let after_id = after.map(|(id, _)| id.to_storage()).unwrap_or_default();
+    let after_hash = after.map_or("", |(_, hash)| hash.as_str());
+    let parent = parent.map(|id| id.to_storage());
+    let mut statement = connection
+        .prepare(
+            "SELECT resource_id, hash FROM shared_attachment_local
+         WHERE genesis=?1 AND (resource_id, hash)>(?2, ?3)
+           AND (?4 IS NULL OR resource_id=?4)
+         ORDER BY resource_id, hash LIMIT ?5",
+        )
+        .map_err(sql_failed)?;
+    let mut rows = statement
+        .query(params![
+            genesis.0.as_slice(),
+            after_id,
+            after_hash,
+            parent,
+            limit.min(64)
+        ])
+        .map_err(sql_failed)?;
+    let mut pairs = Vec::new();
+    while let Some(row) = rows.next().map_err(sql_failed)? {
+        let id: String = row.get(0).map_err(sql_failed)?;
+        let hash: String = row.get(1).map_err(sql_failed)?;
+        pairs.push((
+            DocumentId::parse(&id).ok_or_else(|| Error::bare(Code::CorruptState))?,
+            BlobHash::parse(&hash)?,
+        ));
+    }
+    Ok(pairs)
+}

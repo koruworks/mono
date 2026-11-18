@@ -625,15 +625,18 @@ impl Host {
         target: koru_store_core::scoped_content::Target,
         blob: &koru_store_core::Blob,
     ) {
-        self.live.attachment_jobs.supplied(
-            koru_store_wire::AttachmentScope {
-                workspace: target.workspace,
-                document: target.resource,
-                genesis: target.genesis,
-                hash: blob.hash.clone(),
-            },
-            blob.size,
-        );
+        let scope = koru_store_wire::AttachmentScope {
+            workspace: target.workspace,
+            document: target.resource,
+            genesis: target.genesis,
+            hash: blob.hash.clone(),
+        };
+        self.live.attachment_jobs.supplied(scope.clone(), blob.size);
+        if let Ok(state) = self.state()
+            && let Some(reader) = state.reading_service()
+        {
+            reader.shared_attachment_arrived(scope);
+        }
     }
 
     /// Whether this device was told to work offline in `workspace`.

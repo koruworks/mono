@@ -10,7 +10,10 @@ mod file;
 mod reading;
 mod supply;
 
-pub use reading::{CheckedSharedReading, PreparedSharedReading};
+pub use reading::{
+    CheckedSharedReading, PreparedSharedReading, PreparedSharedReadingJob, ScopedReadingInput,
+    SharedReadingJob,
+};
 
 impl<C: Catalog, B: Backend> Store<C, B> {
     /// Which references this workspace would be unable to read after sharing.
