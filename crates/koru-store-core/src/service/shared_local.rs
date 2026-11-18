@@ -95,7 +95,7 @@ pub(super) enum Access {
 pub(super) struct Admitted {
     pub(super) actor: Actor,
     pub(super) generation: Generation,
-    predecessor: Option<crate::collaboration::FactId>,
+    pub(super) predecessor: Option<crate::collaboration::FactId>,
     /// The role admission found, which `local_sharing` states to the client.
     /// `None` only for a former member's [`Access::OwnCopy`] read.
     role: Option<Role>,
@@ -287,6 +287,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         // A `Read` admission always holds a role.
         let role = admitted.role.ok_or_else(no_local_member)?;
         Ok(Some(LocalSharing {
+            own_copy_basis: None,
             publication_basis: can_write_content(role)
                 .then(|| admitted.publication_basis(workspace)),
             governance: receipt.genesis.body.governance,
@@ -387,7 +388,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let (ended, role) = unit
             .ended_membership(ended_by, &admitted.actor)?
             .ok_or_else(no_local_member)?;
+        let own_copy_basis = self.own_copy_basis_of(workspace, &admitted)?;
         Ok(Some(LocalSharing {
+            own_copy_basis: Some(own_copy_basis),
             publication_basis: None,
             governance,
             genesis,

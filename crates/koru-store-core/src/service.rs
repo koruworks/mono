@@ -113,6 +113,7 @@ pub use shared_blobs::{
     CheckedSharedReading, PreparedSharedReading, PreparedSharedReadingJob, ScopedReadingInput,
     SharedReadingJob,
 };
+pub use shared_blobs::{OwnCopyBlob, OwnCopyExport, OwnCopyExportPiece, PreparedOwnCopyBlob};
 mod shared_local;
 pub use shared_local::LocalClient;
 mod local_read_publication;
@@ -4795,6 +4796,15 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// to another document still names that document's shared id, as after
     /// any Duplicate import.
     fn export_own_copy(&mut self, workspace: WorkspaceId, at: Timestamp) -> Result<Bundle> {
+        self.export_own_copy_snapshot(workspace, at)
+            .map(|(bundle, _)| bundle)
+    }
+
+    fn export_own_copy_snapshot(
+        &mut self,
+        workspace: WorkspaceId,
+        at: Timestamp,
+    ) -> Result<(Bundle, Vec<DocumentId>)> {
         let admitted = self
             .ensure_member_open(workspace, shared_local::Access::OwnCopy)
             .map_err(|error| self.refused_if_shared(workspace, Refused::Export, error))?;
@@ -4905,25 +4915,28 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         tracing::info!(
             workspace = %workspace,
             documents = exported.len(),
-            "a former member's copy exported as a private bundle, without attachments"
+            "a former member's copy captured for a private bundle"
         );
-        Ok(Bundle {
-            manifest: BundleManifest {
-                format_version: crate::version::BUNDLE_FORMAT_VERSION,
-                workspace: exported_workspace,
-                name: record.name,
-                created_at: record.created_at,
-                exported_at: at,
-                lineage: Vec::new(),
-                documents,
-                history_versions,
-                history_entries,
+        Ok((
+            Bundle {
+                manifest: BundleManifest {
+                    format_version: crate::version::BUNDLE_FORMAT_VERSION,
+                    workspace: exported_workspace,
+                    name: record.name,
+                    created_at: record.created_at,
+                    exported_at: at,
+                    lineage: Vec::new(),
+                    documents,
+                    history_versions,
+                    history_entries,
+                    blobs: Vec::new(),
+                },
+                snapshots,
+                history_snapshots,
                 blobs: Vec::new(),
             },
-            snapshots,
-            history_snapshots,
-            blobs: Vec::new(),
-        })
+            exported,
+        ))
     }
 
     /// Every history marker and captured version of `documents`, in the

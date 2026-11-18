@@ -26,6 +26,7 @@ impl ObjectReader for SqliteObjects {
     }
 }
 
+pub(super) mod own_copy;
 mod reading;
 pub(super) use reading::values as shared_reading_values;
 

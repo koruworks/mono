@@ -439,12 +439,23 @@ pub(crate) fn verify_complete(
     hash: &BlobHash,
     size: u64,
 ) -> Result<bool> {
+    verify_complete_while(objects, hash, size, || Ok(()))
+}
+
+pub(crate) fn verify_complete_while(
+    objects: &dyn ObjectReader,
+    hash: &BlobHash,
+    size: u64,
+    mut current: impl FnMut() -> Result<()>,
+) -> Result<bool> {
+    current()?;
     if size > crate::ports::BLOB_UPLOAD_BODY_LIMIT || !objects.has(hash)? {
         return Ok(false);
     }
     let mut hasher = blake3::Hasher::new();
     let mut offset = 0;
     while offset < size {
+        current()?;
         let length = (size - offset).min(MAX_RANGE as u64) as usize;
         let bytes = objects.read_range(hash, offset, length)?;
         if bytes.len() != length {
@@ -453,6 +464,7 @@ pub(crate) fn verify_complete(
         hasher.update(&bytes);
         offset += bytes.len() as u64;
     }
+    current()?;
     Ok(objects.read_range(hash, offset, 1)?.is_empty()
         && hasher.finalize().to_hex().as_str() == hash.digest())
 }

@@ -1483,6 +1483,26 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
     assert_eq!(blob_rows(root_a.path(), workspace), 1);
     assert!(grants(root_a.path(), workspace).is_empty());
 
+    let unread = b"file whose transfer remains incomplete";
+    let source = writer
+        .begin_attachment_file(
+            workspace,
+            genesis,
+            AttachmentFileIntent {
+                name: "Incomplete.bin".into(),
+                mime: "application/octet-stream".into(),
+                idempotency_key: "an incomplete file for former export".into(),
+                ..intent()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let incomplete = writer
+        .finish_attachment_file(source.write(unread).unwrap().finish().unwrap())
+        .await
+        .unwrap();
+
     join(&a, &b, MemberRole::Viewer).await;
     let viewer = b.fixture.state.invitation_service().unwrap();
     a.host
@@ -1531,6 +1551,13 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
         document: created.document,
         hash: created.blob.hash.clone(),
     };
+    assert!(writer.own_copy_export(workspace, None).await.is_err());
+    assert!(
+        viewer
+            .own_copy_range(scoped.clone(), None, 0, 4)
+            .await
+            .is_err()
+    );
     let requests = crate::readings::run_shared_reading_stub(&a.fixture.state, scoped.clone());
     assert!(
         matches!(requests.as_slice(), [koru_read::Request::Read { mime, .. }] if mime == "application/pdf")
@@ -1700,7 +1727,7 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
     }
     assert_eq!(received, bytes);
     assert_eq!(blob_rows(root_b.path(), workspace), 1);
-    assert!(crate::readings::run_shared_reading_stub(&b.fixture.state, scoped).is_empty());
+    assert!(crate::readings::run_shared_reading_stub(&b.fixture.state, scoped.clone()).is_empty());
     let request = CopyAttachment {
         source: shared,
         target: private,
@@ -1817,6 +1844,33 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
     let mut late = input
         .verify(b.fixture.state.shared_blob_objects().unwrap().as_ref())
         .unwrap();
+    // Leave bytes in the backend-owned writer stage without completing it.
+    // The retained File remains named after removal, with no local proof.
+    eventually(|| {
+        b.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(workspace, incomplete.document)
+            .is_ok()
+    })
+    .await;
+    let stage = viewer
+        .begin_attachment_upload(
+            koru_store_wire::AttachmentTarget {
+                workspace,
+                genesis,
+                document: incomplete.document,
+            },
+            Some(editor.clone()),
+        )
+        .await
+        .unwrap();
+    let incomplete_stage = stage.write(&unread[..8]).unwrap();
+    assert!(!holds_object(root_b.path(), &incomplete.blob.hash));
+
     set_role(&a, b.profile(), Role::Viewer).await;
     eventually(|| local_basis().is_none()).await;
     let late_doc = ReadingDoc::new();
@@ -1841,8 +1895,182 @@ async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late
             .is_err()
     );
     assert!(!late.has_leaf());
+
+    remove(&a, b.profile()).await;
+    let own_basis = || {
+        b.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .local_sharing_or_ended(workspace)
+            .ok()
+            .flatten()
+            .and_then(|standing| standing.own_copy_basis)
+    };
+    eventually(|| own_basis().is_some()).await;
+    let first_ended = own_basis().unwrap();
+    assert!(viewer.stream_attachment(scoped.clone()).await.is_err());
+    let range = viewer
+        .own_copy_range(scoped.clone(), Some(first_ended), 0, 4)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(range, koru_store_core::shared_blobs::BlobValue::Range { bytes: Some(found), .. } if found == &bytes[..4])
+    );
+    let retained = viewer
+        .own_copy_stream(scoped.clone(), Some(first_ended))
+        .await
+        .unwrap();
+    assert_eq!(retained.size, bytes.len() as u64);
+    assert_eq!(collect_own_copy_body(retained).await, bytes);
+    let missing = AttachmentScope {
+        document: incomplete.document,
+        hash: incomplete.blob.hash.clone(),
+        ..scoped.clone()
+    };
+    assert!(
+        viewer
+            .own_copy_stream(missing, Some(first_ended))
+            .await
+            .is_err()
+    );
+    let archive = collect_own_copy_body(
+        viewer
+            .own_copy_export(workspace, Some(first_ended))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let archive = koru_store_wire::bundle::decode(&archive).unwrap();
+    assert_ne!(archive.manifest.workspace, workspace);
+    assert!(
+        archive
+            .manifest
+            .blobs
+            .iter()
+            .all(|blob| blob.filename.is_none() && blob.attributes.is_empty())
+    );
+    assert!(
+        archive
+            .blobs
+            .iter()
+            .any(|(hash, payload)| *hash == created.blob.hash && payload == bytes)
+    );
+    assert!(
+        !archive
+            .blobs
+            .iter()
+            .any(|(hash, _)| *hash == incomplete.blob.hash)
+    );
+    assert!(!holds_object(root_b.path(), &incomplete.blob.hash));
+    let manifest = archive
+        .manifest
+        .documents
+        .iter()
+        .find(|entry| entry.kind == koru_store_core::model::DocumentKind::Manifest)
+        .unwrap()
+        .id;
+    let manifest =
+        koru_store_core::manifest::Manifest::from_snapshot(archive.snapshot_of(manifest).unwrap())
+            .unwrap();
+    assert!(
+        manifest
+            .entries()
+            .iter()
+            .any(|entry| entry.title == "Incomplete.bin")
+    );
+    assert!(
+        manifest
+            .entries()
+            .iter()
+            .all(|entry| entry.kind != koru_store_core::shared_blobs::READING_KIND)
+    );
+    drop(incomplete_stage);
+
+    let (captured_blob, captured_archive) = {
+        let mut store = b.fixture.state.store.lock().unwrap();
+        let mut client = store.local_client();
+        let blob = client
+            .prepare_own_copy_blob(target, created.blob.hash.clone(), Some(&first_ended))
+            .unwrap();
+        (
+            blob,
+            client
+                .prepare_own_copy_export(workspace, at(), Some(&first_ended))
+                .unwrap(),
+        )
+    };
+    let captured_blob = captured_blob
+        .check(&crate::daemon::shared_blobs::KoruReferences)
+        .unwrap();
+    rejoin(&a, &b, MemberRole::Viewer).await;
+    {
+        let mut store = b.fixture.state.store.lock().unwrap();
+        let mut client = store.local_client();
+        assert!(
+            client
+                .publish_own_copy_blob(&captured_blob, &mut || panic!(
+                    "old copy stream cannot publish after rejoin"
+                ))
+                .is_err()
+        );
+        assert!(
+            client
+                .publish_own_copy_export(
+                    &captured_archive,
+                    koru_store_core::service::OwnCopyExportPiece::End(&[]),
+                    &mut || panic!("old copy export cannot publish after rejoin"),
+                )
+                .is_err()
+        );
+    }
+    a.host
+        .start_live(workspace, b.profile(), b.address().await)
+        .unwrap();
+    one_session(&a, &b).await;
+    remove(&a, b.profile()).await;
+    eventually(|| own_basis().is_some()).await;
+    let second_ended = own_basis().unwrap();
+    assert_ne!(first_ended, second_ended);
+    assert!(
+        viewer
+            .own_copy_export(workspace, Some(first_ended))
+            .await
+            .is_err()
+    );
+    assert!(
+        viewer
+            .own_copy_range(scoped, Some(first_ended), 0, 4)
+            .await
+            .is_err()
+    );
     drop(writer);
     drop(viewer);
     b.stop().await;
     a.stop().await;
+}
+
+async fn collect_own_copy_body(
+    mut stream: koru_store_api::routes::workspaces::invitations::AttachmentStream,
+) -> Vec<u8> {
+    use koru_store_api::routes::workspaces::invitations::AttachmentStreamPiece;
+    let mut bytes = Vec::new();
+    loop {
+        match stream
+            .pieces
+            .recv()
+            .await
+            .expect("former copy must publish End")
+            .unwrap()
+        {
+            AttachmentStreamPiece::Bytes(chunk) => bytes.extend(chunk),
+            AttachmentStreamPiece::End => {
+                assert_eq!(bytes.len() as u64, stream.size);
+                return bytes;
+            }
+        }
+    }
 }

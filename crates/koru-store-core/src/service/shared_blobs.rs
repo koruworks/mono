@@ -7,9 +7,13 @@ use crate::shared_blobs::{ActivationStart, CapturedDocument, SealedActivation};
 
 mod copy;
 mod file;
+mod own_copy;
+mod own_copy_bundle;
 mod reading;
 mod supply;
 
+pub use own_copy::{OwnCopyBlob, PreparedOwnCopyBlob};
+pub use own_copy_bundle::{OwnCopyExport, OwnCopyExportPiece};
 pub use reading::{
     CheckedSharedReading, PreparedSharedReading, PreparedSharedReadingJob, ScopedReadingInput,
     SharedReadingJob,

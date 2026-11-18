@@ -31,6 +31,7 @@ fn recorded(
         genesis: "07".repeat(32),
         role: MemberRole::Editor,
         may_write: state.is_writable(),
+        own_copy_basis: None,
         publication_basis: None,
         ended: None,
     };
@@ -573,6 +574,7 @@ fn a_viewers_parked_page_rejoins_after_a_reconnect_once_the_store_answers() {
         genesis: "07".repeat(32),
         role: MemberRole::Viewer,
         may_write: false,
+        own_copy_basis: None,
         publication_basis: None,
         ended: None,
     };

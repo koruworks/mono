@@ -1799,6 +1799,7 @@ impl Workspace {
                                         genesis: genesis.clone(),
                                         role: MemberRole::Unknown,
                                         may_write: false,
+                                        own_copy_basis: None,
                                         publication_basis: None,
                                         ended: None,
                                     };
