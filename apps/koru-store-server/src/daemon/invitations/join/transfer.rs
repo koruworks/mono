@@ -446,13 +446,6 @@ pub(super) async fn run(
     let installation = Arc::new(
         tokio::task::spawn_blocking(move || {
             let authority = seal_state.collaboration_authority().ok_or_else(refused)?;
-            let objects = crate::daemon::shared_blobs::SqliteObjects::new(
-                seal_state
-                    .store
-                    .lock()
-                    .map_err(|_| refused())?
-                    .adoption_objects(&seal_job)?,
-            );
             seal_stage
                 .lock()
                 .map_err(|_| refused())?
@@ -462,7 +455,6 @@ pub(super) async fn run(
                     &seal_receipt,
                     authority.as_ref(),
                     &crate::daemon::shared_blobs::KoruReferences,
-                    &objects,
                     &mut || seal_check(),
                 )
                 .map_err(|error| refused_data(None, error))
@@ -620,18 +612,15 @@ async fn complete_rejoin(
         lifetime.check()?;
         let staged = if matches!(job.phase, Phase::Ready { .. }) {
             let authority = state.collaboration_authority().ok_or_else(refused)?;
-            let (mut promotion, objects) = {
-                let store = state.store.lock().map_err(|_| refused())?;
-                (
-                    store.recover_adoption_promotion(&job)?,
-                    crate::daemon::shared_blobs::SqliteObjects::new(store.adoption_objects(&job)?),
-                )
-            };
+            let mut promotion = state
+                .store
+                .lock()
+                .map_err(|_| refused())?
+                .recover_adoption_promotion(&job)?;
             let installation = promotion.recover_installation(
                 &job,
                 authority.as_ref(),
                 &crate::daemon::shared_blobs::KoruReferences,
-                &objects,
             )?;
             drop(promotion);
             lifetime.check()?;
@@ -696,19 +685,15 @@ pub(super) async fn recover_local(
         let authority = recover_state
             .collaboration_authority()
             .ok_or_else(refused)?;
-        let (mut promotion, objects) = {
-            let store = recover_state.store.lock().map_err(|_| refused())?;
-            let promotion = store.recover_adoption_promotion(&recover_job)?;
-            let objects = crate::daemon::shared_blobs::SqliteObjects::new(
-                store.adoption_objects(&recover_job)?,
-            );
-            (promotion, objects)
-        };
+        let mut promotion = recover_state
+            .store
+            .lock()
+            .map_err(|_| refused())?
+            .recover_adoption_promotion(&recover_job)?;
         let installation = promotion.recover_installation(
             &recover_job,
             authority.as_ref(),
             &crate::daemon::shared_blobs::KoruReferences,
-            &objects,
         )?;
         check.check()?;
         Ok::<_, Error>((promotion, Arc::new(installation)))

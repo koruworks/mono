@@ -46,7 +46,6 @@ pub enum ReadResource {
         descriptor: ResourceDescriptor,
         entry: HistoryEntryId,
     },
-    Blob(crate::shared_blobs::BlobCheck),
     Authority(FactId),
 }
 
@@ -54,8 +53,48 @@ fn invalid() -> Error {
     Error::bare(Code::InvalidRequest)
 }
 
-/// Distinct namespaces prevent a history UUID or blob hash becoming a current
-/// document identity. Blob objects have no unsigned filename/MIME/origin data.
+/// The kinds of document a shared workspace runs: the shared table. A Join
+/// audits the references of these kinds only. A document of any other kind
+/// (a Run, a Schedule, a Social post, or a kind a newer build adds) is still
+/// installed when a Join carries it, contributes no references, and is never
+/// served to a local client of a shared workspace, so it stays inert on this
+/// device. This build never writes one into a shared workspace itself.
+///
+/// The same literals as `koru_core::explore`'s `KIND_SYSTEM`, `KIND_DOCUMENT`,
+/// `KIND_FILE`, `KIND_NOTE`, `KIND_CANVAS` and `KIND_TASK_LIST`, which this
+/// crate cannot name (ADR-80); the Store server pins them equal by a test.
+pub const SHARED_KINDS: [&str; 6] = ["koru-system", "page", "file", "note", "canvas", "task-list"];
+
+/// Whether `kind` is in the shared table ([`SHARED_KINDS`]).
+pub fn is_shared_kind(kind: &str) -> bool {
+    SHARED_KINDS.contains(&kind)
+}
+
+/// A Join's audit of one content document: the application auditor for a
+/// kind in the shared table, nothing for any other kind. A kind this build
+/// does not know is skipped, never refused: refusing it would make one
+/// document a newer build (or a hostile member) listed stop every Join.
+fn join_references(
+    extractor: &dyn crate::shared_blobs::ReferenceExtractor,
+    kind: Option<&str>,
+    doc: loro::LoroDoc,
+) -> Result<Vec<String>> {
+    let kind = kind.ok_or_else(invalid)?;
+    if !is_shared_kind(kind) {
+        return Ok(Vec::new());
+    }
+    extractor.extract(kind, doc)
+}
+
+/// Distinct namespaces prevent a history UUID becoming a current document
+/// identity.
+///
+/// **There is no identity for a blob.** The Join carries the signed list of
+/// pictures and files sealed at sharing ([`Identity::BlobAuthority`]) and no
+/// bytes, for pictures and files alike (Q68, phase 2): a joiner holds a
+/// sealed fingerprint whose bytes it lacks as a placeholder. An index that
+/// names a blob (an older build's, or a sender trying to push bytes through
+/// the Join) does not parse, so it is refused before anything is staged.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Identity {
@@ -71,9 +110,6 @@ pub enum Identity {
         entry: HistoryEntryId,
     },
     BlobAuthority,
-    Blob {
-        hash: String,
-    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -87,8 +123,8 @@ pub struct Entry {
     /// kind string, decides whether its actual retained contents are permitted.
     pub application_kind: Option<String>,
     /// Canonical semantic VV digest for current/history snapshots, canonical
-    /// marker metadata digest for history markers, signed initial blob-cut
-    /// commitment for BlobAuthority, and content address for a Blob object.
+    /// marker metadata digest for history markers, and the signed initial
+    /// blob-cut commitment for BlobAuthority.
     pub position: Digest,
 }
 impl Entry {
@@ -127,21 +163,9 @@ impl Entry {
                     return Err(invalid());
                 }
             }
-            Identity::Blob { hash } => {
-                let parsed = crate::shared_blobs::canonical_hash(hash)?;
-                if self.descriptor.is_some()
-                    || self.application_kind.is_some()
-                    || parsed.digest() != hex(&self.position.0)
-                {
-                    return Err(invalid());
-                }
-            }
         }
         Ok(())
     }
-}
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub fn semantic_position(version: &SemanticVersion) -> Result<Digest> {
@@ -213,19 +237,19 @@ pub fn verify_own_manifest_snapshot(
     crate::Manifest::from_bootstrap_doc(own_current(bytes, entry, ResourceKind::Manifest)?, receipt)
 }
 
-/// The application auditor rejects Run/Schedule/Social/AI and unknown retained
-/// roots. Returned references still need the original signed grant proof;
-/// current snapshot bytes alone never establish blob disclosure authority.
-/// Bytes this Store holds, or a rebuild the gate produced; never bytes
-/// another device sent.
+/// For a kind in the shared table the application auditor rejects unknown
+/// retained roots; a kind outside it is skipped and returns nothing
+/// ([`join_references`]). The references returned are what the document
+/// names, never a grant: only the signed list sealed at sharing is, and a
+/// Join carries no bytes for either. Bytes this Store holds, or a rebuild
+/// the gate produced; never bytes another device sent.
 pub fn verify_own_content_snapshot(
     bytes: &[u8],
     entry: &Entry,
     extractor: &dyn crate::shared_blobs::ReferenceExtractor,
 ) -> Result<Vec<String>> {
     let doc = own_current(bytes, entry, ResourceKind::Content)?;
-    let mut hashes =
-        extractor.extract(entry.application_kind.as_deref().ok_or_else(invalid)?, doc)?;
+    let mut hashes = join_references(extractor, entry.application_kind.as_deref(), doc)?;
     for hash in &hashes {
         crate::shared_blobs::canonical_hash(hash)?;
     }
@@ -406,15 +430,8 @@ impl ResourceHeader {
             return Err(invalid());
         }
         let ordinal: usize = self.ordinal.try_into().map_err(|_| invalid())?;
-        let entry = index.index.entries.get(ordinal).ok_or_else(invalid)?;
-        if let Identity::Blob { .. } = entry.identity {
-            if self.length > crate::ports::BLOB_UPLOAD_BODY_LIMIT {
-                return Err(Error::bare(Code::PayloadTooLarge));
-            }
-            if self.digest != entry.position {
-                return Err(invalid());
-            }
-        } else if self.length == 0 {
+        index.index.entries.get(ordinal).ok_or_else(invalid)?;
+        if self.length == 0 {
             return Err(invalid());
         }
         Ok(())

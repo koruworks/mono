@@ -133,6 +133,10 @@ fn schedule_error(operation: &'static str, error: impl std::fmt::Display) -> Por
 }
 
 fn schedule_seed_error(error: koru_store_core::Error) -> PortError {
+    use koru_store_core::shared_local::Refused;
+    if Refused::of(&error) == Some(Refused::DocumentKind) {
+        return schedule_error(Refused::DocumentKind.as_str(), error);
+    }
     if error.code() == koru_store_core::Code::IdempotencyConflict {
         return PortError::new(
             Port::Schedules,

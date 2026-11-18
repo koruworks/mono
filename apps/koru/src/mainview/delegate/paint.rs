@@ -946,9 +946,7 @@ pub(crate) fn finished_sentences(lang: koru_i18n::Lang, phase: &Phase) -> Vec<St
         Phase::Scheduled { .. } => {
             vec![t(lang, I18nKey::DelegateScheduleCreated).to_owned()]
         }
-        Phase::Refused { code } => {
-            vec![fill(t(lang, I18nKey::DelegateRefused), &[code])]
-        }
+        Phase::Refused { code } => vec![super::refusal_line(lang, code)],
         Phase::Editing { .. } => Vec::new(),
     }
 }

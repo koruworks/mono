@@ -245,10 +245,6 @@ impl SqliteWorkspace {
                 ReadResource::Current(d)
                 | ReadResource::HistoryVersion { descriptor: d, .. }
                 | ReadResource::HistoryMarker { descriptor: d, .. } => Some(d),
-                ReadResource::Blob(check) => {
-                    shared_blobs::check_read(&tx, check)?;
-                    Some(&check.descriptor)
-                }
                 ReadResource::Authority(seal) => {
                     let matches: bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM shared_attachment_seal WHERE singleton=1 AND genesis=?1 AND digest=?2)",params![genesis.0.as_slice(),seal.0.as_slice()],|row|row.get(0)).map_err(sql_failed)?;
                     if !matches {

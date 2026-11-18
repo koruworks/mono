@@ -1830,6 +1830,7 @@ pub enum Key {
     DelegateSending,
     DelegateSent,
     DelegateBusyFolder,
+    SharedDocumentKindUnavailable,
     DelegateRefused,
     DelegateUnavailable,
     DelegateObjectiveNeeded,
@@ -3716,7 +3717,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2630] = [
+    pub const ALL: [Key; 2631] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5080,6 +5081,7 @@ impl Key {
         Key::DelegateSending,
         Key::DelegateSent,
         Key::DelegateBusyFolder,
+        Key::SharedDocumentKindUnavailable,
         Key::DelegateRefused,
         Key::DelegateUnavailable,
         Key::DelegateObjectiveNeeded,
@@ -14983,6 +14985,7 @@ pub const ROWS: &[Row] = &[
         zh_hans: "运行 {} 已在此文件夹中工作。两者都会运行。",
         ja: "実行 {} がすでにこのフォルダーで作業しています。両方が実行されます。",
     },
+    Row { key: Key::SharedDocumentKindUnavailable, en: "You can only create this in a private workspace.", es: "Solo puedes crear esto en un espacio de trabajo privado.", pt_br: "Você só pode criar isso em um espaço de trabalho privado.", de: "Das kannst du nur in einem privaten Arbeitsbereich erstellen.", fr: "Vous pouvez créer ceci uniquement dans un espace de travail privé.", ar: "يمكنك إنشاء هذا في مساحة عمل خاصة فقط.", zh_hans: "只能在私有工作区中创建此内容。", ja: "これはプライベートワークスペースでのみ作成できます。" },
     // One placeholder: the stable refusal code the gateway answered with.
     Row {
         key: Key::DelegateRefused,

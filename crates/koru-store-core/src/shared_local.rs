@@ -183,6 +183,8 @@ pub enum Refused {
     /// workspace until a purged document can be shown and recovered (Q55).
     /// Trashing and restoring work and cross.
     Purge,
+    /// Creating a kind this build does not open in shared workspaces.
+    DocumentKind,
 }
 
 impl Refused {
@@ -201,6 +203,7 @@ impl Refused {
             Self::Move => "move",
             Self::Usage => "usage",
             Self::Purge => "purge",
+            Self::DocumentKind => "unsupported_shared_document_kind",
         }
     }
 
@@ -218,6 +221,7 @@ impl Refused {
         Self::Move,
         Self::Usage,
         Self::Purge,
+        Self::DocumentKind,
     ];
 
     pub fn error(self) -> Error {

@@ -13,8 +13,6 @@ pub struct CapturedCut {
     /// Exact frontiers, used to fork the retained cut after subsequent typing.
     /// Failure to reproduce them refuses; latest is never a substitute.
     pub frontiers: BTreeMap<DocumentId, Vec<u8>>,
-    blob_owners: BTreeMap<String, ResourceDescriptor>,
-    governance_version: loro::VersionVector,
     seal: FactId,
 }
 impl CapturedCut {
@@ -96,13 +94,6 @@ impl CapturedCut {
                         entry: *id,
                     },
                     Identity::BlobAuthority => ReadResource::Authority(seal),
-                    Identity::Blob { hash } => ReadResource::Blob(crate::shared_blobs::BlobCheck {
-                        descriptor: self.blob_owners.get(hash).ok_or_else(invalid)?.clone(),
-                        governance: self.index.index().governance,
-                        governance_version: self.governance_version.clone(),
-                        seal,
-                        hash: crate::shared_blobs::canonical_hash(hash)?,
-                    }),
                 })
             })
             .collect()
@@ -207,24 +198,13 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
     // (`manifest_change`), so a change this refuses never lands.
     let kinds = manifest.listed_kinds().ok_or_else(invalid)?;
     resources.extend(kinds.keys().copied());
-    let grants: BTreeMap<_, BTreeSet<_>> = initial
-        .resources
-        .iter()
-        .map(|r| (r.resource, r.hashes.iter().cloned().collect()))
-        .collect();
-    let mut hashes = BTreeSet::new();
     let mut versions = BTreeSet::new();
-    let mut blob_owners = BTreeMap::new();
-    let mut governance_version = None;
     for id in resources {
         let descriptor = descriptors.get(&id).ok_or_else(invalid)?.clone();
         let state = repo
             .document(id)?
             .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
         let (_, doc) = repo.capture_activation_document(id)?.decode()?;
-        if id == governance_id {
-            governance_version = Some(doc.oplog_vv());
-        }
         let expected_kind = match descriptor.kind {
             ResourceKind::Content => crate::DocumentKind::Document,
             ResourceKind::Manifest => crate::DocumentKind::Manifest,
@@ -257,19 +237,13 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
                 verify_own_governance_snapshot(&snapshot, &entry, receipt, authority)?;
             }
             ResourceKind::Content => {
-                for hash in verify_own_content_snapshot(&snapshot, &entry, extractor)? {
-                    if !grants.get(&id).is_some_and(|set| set.contains(&hash)) {
-                        return Err(Error::bare(Code::Forbidden));
-                    }
-                    let parsed = crate::shared_blobs::canonical_hash(&hash)?;
-                    if repo.blob(&parsed)?.is_none() {
-                        return Err(Error::bare(Code::VersionUnavailable));
-                    }
-                    hashes.insert(hash);
-                    blob_owners
-                        .entry(parsed.as_str().to_owned())
-                        .or_insert_with(|| descriptor.clone());
-                }
+                // The audit runs; what the document names is not listed. The
+                // Join carries no bytes (Q68, phase 2): a sealed picture or
+                // file is in the signed list below whether or not its bytes
+                // are on this computer, and a reference outside that list
+                // (pasted after sharing) grants nothing anywhere. Neither
+                // needs a local blob row, and neither refuses the Join.
+                verify_own_content_snapshot(&snapshot, &entry, extractor)?;
                 // `history_entries` starts below the cursor (i64::MAX, all-ones
                 // id), so a marker with exactly that time and id is never listed
                 // and never sent from here. No honest Store mints one (ids are
@@ -314,9 +288,11 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
                         }
                         // Historical-only references do not authorize exporting
                         // arbitrary retained blob objects (Q11/Q21).
-                        for hash in extractor
-                            .extract(application_kind.as_deref().ok_or_else(invalid)?, historic)?
-                        {
+                        for hash in super::join_references(
+                            extractor,
+                            application_kind.as_deref(),
+                            historic,
+                        )? {
                             crate::shared_blobs::canonical_hash(&hash)?;
                         }
                         let identity = Identity::HistoryVersion {
@@ -352,6 +328,8 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
         }
         entries.push(entry);
     }
+    // The signed list sealed at sharing travels whole, as the one authority a
+    // joiner installs for pictures and files. Nothing else about blobs does.
     let seal = initial.commitment()?.digest;
     entries.push(Entry {
         identity: Identity::BlobAuthority,
@@ -359,16 +337,6 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
         application_kind: None,
         position: Digest(seal.0),
     });
-    for hash in hashes {
-        let parsed = crate::shared_blobs::canonical_hash(&hash)?;
-        let digest = blake3::Hash::from_hex(parsed.digest()).map_err(|_| invalid())?;
-        entries.push(Entry {
-            identity: Identity::Blob { hash },
-            descriptor: None,
-            application_kind: None,
-            position: Digest(*digest.as_bytes()),
-        });
-    }
     entries.sort_by(|a, b| a.identity.cmp(&b.identity));
     let index = Index {
         workspace,
@@ -381,8 +349,6 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
     Ok(CapturedCut {
         index,
         frontiers,
-        blob_owners,
-        governance_version: governance_version.ok_or_else(invalid)?,
         seal,
     })
 }

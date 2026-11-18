@@ -63,6 +63,7 @@ pub enum Reply {
 #[derive(Clone, Copy)]
 pub enum Failure {
     Unavailable,
+    SharedWorkspace,
     Changed,
     Invalid,
     OAuth(koru_socials_x::Error),
@@ -72,6 +73,7 @@ impl From<koru_socials_store::Error> for Failure {
     fn from(error: koru_socials_store::Error) -> Self {
         match error {
             koru_socials_store::Error::Unavailable => Self::Unavailable,
+            koru_socials_store::Error::SharedWorkspace => Self::SharedWorkspace,
             koru_socials_store::Error::Changed => Self::Changed,
             koru_socials_store::Error::Invalid => Self::Invalid,
         }

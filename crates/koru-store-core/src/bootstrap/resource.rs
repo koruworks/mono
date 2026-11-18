@@ -162,9 +162,6 @@ pub fn prepare_resource(
                 canonical: bytes,
             }
         }
-        // Historical payloads and streamed object completion use their own
-        // exact metadata/media validation before they can become stage writes.
-        _ => return Err(Error::bare(Code::SharedWorkspaceUnsupported)),
     };
     Ok(PreparedResource {
         allocation: allocation.clone(),

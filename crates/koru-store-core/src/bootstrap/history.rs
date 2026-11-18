@@ -116,8 +116,9 @@ fn position_and_audit(
     // audit's error, so each Join stops at the bootstrap and the owner sees no
     // message naming the version. The owner cannot repair it: history is
     // immutable, trashed documents are carried, and a shared workspace refuses
-    // dropping a document. Review W9 could not build such a document.
-    for hash in extractor.extract(entry.application_kind.as_deref().ok_or_else(invalid)?, doc)? {
+    // dropping a document. Review W9 could not build such a document. A kind
+    // outside the shared table is not audited (`join_references`).
+    for hash in super::join_references(extractor, entry.application_kind.as_deref(), doc)? {
         crate::shared_blobs::canonical_hash(&hash)?;
     }
     Ok(())

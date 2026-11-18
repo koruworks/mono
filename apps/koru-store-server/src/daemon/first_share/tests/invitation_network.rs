@@ -1600,7 +1600,6 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
         };
         let allocation = koru_store_core::adoption::AllocationReceipt::for_job(&job).unwrap();
         let receipt = af.receipt();
-        let objects = crate::daemon::shared_blobs::SqliteObjects::new(backend.objects());
         let seal = || {
             koru_store_core::bootstrap::verify_installation(
                 &allocation,
@@ -1610,7 +1609,6 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
                 &receipt,
                 authority.as_ref(),
                 &crate::daemon::shared_blobs::KoruReferences,
-                &objects,
             )
         };
         seal().unwrap();
@@ -1712,7 +1710,6 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
                 &receipt,
                 authority.as_ref(),
                 &crate::daemon::shared_blobs::KoruReferences,
-                &objects,
             )
         };
         // The repository's set check runs first in the seal and refuses it for
@@ -1761,6 +1758,25 @@ async fn join_two_native_stores_with_history_mode(include_history: bool, hostile
             )
             .unwrap();
         seal().unwrap();
+
+        // A sender can relabel both current and history entries consistently,
+        // so only the installed manifest exposes the attempted audit bypass.
+        let mut mislabeled = index.index().clone();
+        for entry in &mut mislabeled.entries {
+            if entry
+                .descriptor
+                .as_ref()
+                .is_some_and(|descriptor| descriptor.resource == *document)
+            {
+                entry.application_kind = Some("koru-future-kind".to_owned());
+            }
+        }
+        let refused = seal_at(&mislabeled.verify().unwrap()).err().unwrap();
+        assert_eq!(refused.code(), Code::CrdtRejected);
+        assert_eq!(
+            refused.message(),
+            "installed content kinds differ from the document list"
+        );
 
         // Trash is Manifest state at the indexed cut. Resurrecting the trashed
         // document, or trashing the live one, after activation is refused.

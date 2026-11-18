@@ -1,0 +1,565 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! **Joining and rejoining a workspace that holds pictures and files** (Q68,
+//! phase 2), between two real Stores as the rest of this file. The Join
+//! carries the signed list of pictures and files sealed at sharing and no
+//! bytes: every document installs, the list installs exactly as the sharer
+//! holds it, nothing is granted for a picture named after sharing, and no
+//! blob row or object reaches the joiner. Explicit like its neighbours:
+//! disposable roots on disk and loopback sockets.
+
+use super::rejoin::{rejoin, removed_untold};
+use super::*;
+use koru_store_core::BlobHash;
+use std::collections::BTreeSet;
+
+/// A page in `workspace` whose one block is a picture of `hash`, written
+/// before the workspace is shared (the private path).
+fn page_with_picture(
+    store: &mut crate::WorkerStore,
+    workspace: WorkspaceId,
+    title: &str,
+    hash: &BlobHash,
+) -> DocumentId {
+    let document = store
+        .local_client()
+        .create_document(
+            workspace,
+            title,
+            koru_core::explore::KIND_DOCUMENT,
+            None,
+            None,
+            at(),
+        )
+        .unwrap()
+        .0;
+    let empty = store.local_client().snapshot(workspace, document).unwrap();
+    let mut content = koru_core::schema::WorkspaceDoc::from_snapshot(&empty).unwrap();
+    let before = content.doc().oplog_vv();
+    content
+        .insert(
+            koru_core::schema::Parent::Root,
+            koru_core::node::Node::image(
+                koru_core::node::BlobHash(hash.to_string()),
+                "image/png",
+                None,
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    store
+        .apply_update(
+            workspace,
+            document,
+            content.export_updates_since(&before).unwrap(),
+            at(),
+            koru_store_core::ports::UpdateOrigin::Store,
+        )
+        .unwrap();
+    store.flush(workspace, document, at()).unwrap();
+    document
+}
+
+/// A file as its own document, the shape the file import writes (a File
+/// node as the root, its id the document's), before the workspace is shared.
+fn file_document(
+    store: &mut crate::WorkerStore,
+    workspace: WorkspaceId,
+    name: &str,
+    hash: &BlobHash,
+) -> DocumentId {
+    let document = store
+        .local_client()
+        .create_document(
+            workspace,
+            name,
+            koru_core::explore::KIND_FILE,
+            None,
+            None,
+            at(),
+        )
+        .unwrap()
+        .0;
+    let empty = store.local_client().snapshot(workspace, document).unwrap();
+    let mut content = koru_core::schema::WorkspaceDoc::from_snapshot(&empty).unwrap();
+    let before = content.doc().oplog_vv();
+    let mut root = koru_core::node::Node::file(
+        name,
+        koru_core::node::BlobHash(hash.to_string()),
+        "application/pdf",
+    )
+    .unwrap();
+    root.id = koru_core::ids::NodeId::from_uuid(document.as_uuid());
+    content
+        .insert(koru_core::schema::Parent::Root, root)
+        .unwrap();
+    store
+        .apply_update(
+            workspace,
+            document,
+            content.export_updates_since(&before).unwrap(),
+            at(),
+            koru_store_core::ports::UpdateOrigin::Store,
+        )
+        .unwrap();
+    store.flush(workspace, document, at()).unwrap();
+    document
+}
+
+/// `node` pastes a picture of `hash` into `document` of its shared
+/// workspace, as a picture row copied from a Koru page goes in: ordinary
+/// content, with no attachment check.
+fn paste_picture(node: &LiveNode, workspace: WorkspaceId, document: DocumentId, hash: &BlobHash) {
+    let current = node
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .snapshot(workspace, document)
+        .unwrap();
+    let mut content = koru_core::schema::WorkspaceDoc::from_snapshot(&current).unwrap();
+    let before = content.doc().oplog_vv();
+    content
+        .insert(
+            koru_core::schema::Parent::Root,
+            koru_core::node::Node::image(
+                koru_core::node::BlobHash(hash.to_string()),
+                "image/png",
+                None,
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    local_edit(
+        node,
+        workspace,
+        document,
+        content.export_updates_since(&before).unwrap(),
+        true,
+    )
+    .unwrap();
+}
+
+/// The eligibility rows `root`'s copy of `workspace` holds: (document, hash).
+fn grants(root: &std::path::Path, workspace: WorkspaceId) -> BTreeSet<(String, String)> {
+    let connection = rusqlite::Connection::open_with_flags(
+        SqliteBackend::new(root).workspace_db(workspace),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut statement = connection
+        .prepare("SELECT resource_id, hash FROM shared_attachment_grants")
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect()
+}
+
+/// How many blob rows `root`'s copy of `workspace` holds.
+fn blob_rows(root: &std::path::Path, workspace: WorkspaceId) -> i64 {
+    rusqlite::Connection::open_with_flags(
+        SqliteBackend::new(root).workspace_db(workspace),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+    .query_row("SELECT count(*) FROM blobs", [], |row| row.get(0))
+    .unwrap()
+}
+
+fn holds_object(root: &std::path::Path, hash: &BlobHash) -> bool {
+    koru_store_core::ports::BlobStore::has(&SqliteBackend::new(root).objects(), hash).unwrap()
+}
+
+/// What `b` must hold after a Join or a rejoin of `a`'s workspace: every
+/// document, each naming its picture or file; exactly the sealed list `a`
+/// holds; no bytes, no blob row, no row for the pasted private picture.
+fn assert_joined_without_bytes(
+    a_root: &std::path::Path,
+    b: &LiveNode,
+    b_root: &std::path::Path,
+    workspace: WorkspaceId,
+    named: &[(DocumentId, &BlobHash)],
+    pasted: &BlobHash,
+    which: &str,
+) {
+    crate::daemon::first_share::tests::invitation_network::assert_openable(
+        &b.fixture.state,
+        b.profile(),
+        workspace,
+        which,
+    );
+    for (document, hash) in named {
+        let (_, value) = document_of(b, workspace, *document);
+        assert!(
+            value.contains(hash.digest()),
+            "{which}: {document} does not name its picture or file"
+        );
+    }
+    let sealed = grants(a_root, workspace);
+    assert_eq!(
+        sealed,
+        named
+            .iter()
+            .map(|(document, hash)| (document.to_storage(), hash.as_str().to_owned()))
+            .collect::<BTreeSet<_>>(),
+        "{which}: the sharer's sealed list"
+    );
+    assert_eq!(
+        grants(b_root, workspace),
+        sealed,
+        "{which}: the signed list installed"
+    );
+    assert!(
+        !sealed.iter().any(|(_, hash)| hash == pasted.as_str()),
+        "{which}: a picture named after sharing was granted"
+    );
+    assert_eq!(
+        blob_rows(b_root, workspace),
+        0,
+        "{which}: the Join wrote a blob row"
+    );
+    for hash in named.iter().map(|(_, hash)| *hash).chain([pasted]) {
+        assert!(
+            !holds_object(b_root, hash),
+            "{which}: bytes of {hash} reached the joiner"
+        );
+    }
+}
+
+/// **A workspace holding pictures and a file is joined, and rejoined, with
+/// none of their bytes.** Before sharing, A's workspace holds a page with a
+/// picture whose bytes A has, a page with a picture whose bytes A does not
+/// have, and a PDF as its own document. After sharing, A pastes into the
+/// first page a picture whose bytes sit in another, private workspace of A's
+/// (the Q11 vector: a fingerprint written into a shared page). B joins: every
+/// document installs naming its picture or file, the signed list installs
+/// exactly as A holds it, the pasted picture is granted nowhere, and B holds
+/// no blob row and no bytes. B is then removed without being told and
+/// rejoins into its copy: the same holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store Join and rejoin gate: pictures and files"]
+async fn join_and_rejoin_carry_pictures_and_files_as_references_with_no_bytes() {
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = LiveNode::create(root_a.path(), 81).await;
+    let b = LiveNode::create(root_b.path(), 82).await;
+    let workspace = a.fixture.workspace;
+    let absent = BlobHash::parse(&format!(
+        "b3:{}",
+        blake3::hash(b"a picture that was never on this computer").to_hex()
+    ))
+    .unwrap();
+    let (held_page, held, absent_page, file, file_hash, private) = {
+        let mut store = a.fixture.state.store.lock().unwrap();
+        let held = store
+            .put_blob(workspace, b"held picture", "image/png", None, at(), None)
+            .unwrap()
+            .hash;
+        let file_hash = store
+            .put_blob(
+                workspace,
+                b"%PDF-1.7 a report",
+                "application/pdf",
+                Some("report.pdf"),
+                at(),
+                None,
+            )
+            .unwrap()
+            .hash;
+        let other = store
+            .create_workspace(a.profile(), "Private", at())
+            .unwrap()
+            .id;
+        let private = store
+            .put_blob(other, b"a private picture", "image/png", None, at(), None)
+            .unwrap()
+            .hash;
+        let held_page = page_with_picture(&mut store, workspace, "Held picture", &held);
+        let absent_page = page_with_picture(&mut store, workspace, "Absent picture", &absent);
+        let file = file_document(&mut store, workspace, "report.pdf", &file_hash);
+        (held_page, held, absent_page, file, file_hash, private)
+    };
+    assert!(holds_object(root_a.path(), &held) && !holds_object(root_a.path(), &absent));
+    a.fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    paste_picture(&a, workspace, held_page, &private);
+    let named = [
+        (held_page, &held),
+        (absent_page, &absent),
+        (file, &file_hash),
+    ];
+
+    join(&a, &b, MemberRole::Editor).await;
+    assert_joined_without_bytes(
+        root_a.path(),
+        &b,
+        root_b.path(),
+        workspace,
+        &named,
+        &private,
+        "the joined copy",
+    );
+    let (_, page) = document_of(&b, workspace, held_page);
+    assert!(
+        page.contains(private.digest()),
+        "the page as the sharer wrote it, pasted picture included"
+    );
+
+    removed_untold(&a, &b).await;
+    rejoin(&a, &b, MemberRole::Editor).await;
+    assert_joined_without_bytes(
+        root_a.path(),
+        &b,
+        root_b.path(),
+        workspace,
+        &named,
+        &private,
+        "the rejoined copy",
+    );
+    b.stop().await;
+    a.stop().await;
+}
+
+/// What a Live session vouches for while it lasts: the one authenticated
+/// peer, in the one workspace (the session's own `PeerAuthority`, without
+/// its transport fence, since the change is handed to the Store directly).
+struct SessionPeer {
+    workspace: WorkspaceId,
+    actor: Actor,
+}
+impl koru_store_core::collaboration::Authority for SessionPeer {
+    fn verify_history(&self, _: WorkspaceId, _: &Actor, _: &[u8], _: &[u8]) -> Result<()> {
+        Err(Error::bare(Code::Forbidden))
+    }
+    fn check_current(&self, workspace: WorkspaceId, actor: &Actor) -> Result<()> {
+        if workspace != self.workspace || *actor != self.actor {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        Ok(())
+    }
+    fn check_activation(&self, _: &koru_store_core::collaboration::ActivationBasis) -> Result<()> {
+        Err(Error::bare(Code::Forbidden))
+    }
+    fn with_current(
+        &self,
+        workspace: WorkspaceId,
+        actor: &Actor,
+        effect: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.check_current(workspace, actor)?;
+        effect()
+    }
+}
+
+/// **Documents of kinds this build does not run cross a Join and stay inert
+/// on the joiner** (Q27; review notes finding 3). B, an Editor, lists a Run,
+/// a Schedule, a Social post and a kind from a newer build; A accepts the
+/// change, as it accepts any list change already sent, and keeps them. C
+/// then joins: the Join completes, C installs every one of them and grants
+/// nothing for them, and no local client on C is told they exist or can
+/// open one, so neither the scheduler nor the publisher on C finds them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store Join gate: unknown kinds"]
+async fn a_join_installs_kinds_it_does_not_run_and_they_stay_inert() {
+    let roots = [
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    ];
+    let a = LiveNode::create(roots[0].path(), 81).await;
+    let b = LiveNode::create(roots[1].path(), 82).await;
+    let c = LiveNode::create(roots[2].path(), 83).await;
+    let workspace = a.fixture.workspace;
+    a.fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .create_document(workspace, "Supported page", "page", None, None, at())
+        .unwrap();
+    a.fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    join(&a, &b, MemberRole::Editor).await;
+
+    // B's list change, judged by A's Store exactly as A's live session does.
+    let manifest = manifest_id_of(&a, workspace);
+    let (receipt, governance) = unit_of(&a, workspace);
+    let generation = {
+        let authority = a.fixture.state.collaboration_authority().unwrap();
+        governance.project(authority.as_ref()).unwrap().members[&b.profile()].0
+    };
+    let authority = SessionPeer {
+        workspace,
+        actor: actor_of_persona(&b.persona),
+    };
+    let peer = koru_store_core::scoped_content::Context {
+        target: koru_store_core::scoped_content::Target {
+            workspace,
+            resource: manifest,
+            genesis: receipt.genesis_id,
+        },
+        actor: actor_of_persona(&b.persona),
+        generation,
+        ceiling: koru_store_core::scoped_content::Ceiling::Write,
+        carrier: koru_store_core::scoped_content::Carrier::Collaborator {
+            endpoint_id: b.endpoint(),
+        },
+        fence: Default::default(),
+    };
+    let mut replica = Manifest::from_snapshot(
+        &b.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(workspace, manifest)
+            .unwrap(),
+    )
+    .unwrap();
+    replica
+        .accept_sharing(receipt.genesis.body.governance, receipt.genesis_id)
+        .unwrap();
+    replica.set_peer_id(4242).unwrap();
+    let before = replica.version();
+    let odd: Vec<(DocumentId, &str)> = [
+        koru_core::explore::KIND_RUN,
+        koru_core::explore::KIND_SCHEDULE,
+        koru_core::explore::KIND_SOCIAL_POST,
+        "koru-a-kind-from-a-newer-build",
+    ]
+    .into_iter()
+    .map(|kind| (DocumentId::new(), kind))
+    .collect();
+    for (id, kind) in &odd {
+        replica
+            .add_document(*id, "made over there", kind, None)
+            .unwrap();
+    }
+    {
+        let mut store = a.fixture.state.store.lock().unwrap();
+        let mut ops = 0;
+        let staged = store
+            .prepare_collaborator_manifest_import(
+                peer.target,
+                &peer,
+                replica.version(),
+                replica.export_updates_since(&before).unwrap(),
+                &authority,
+            )
+            .unwrap()
+            .stage_within(u64::MAX, &mut ops)
+            .unwrap();
+        let koru_store_core::service::ManifestStaging::Staged(staged) = staged else {
+            panic!("no budget was given");
+        };
+        store
+            .commit_collaborator_manifest_import(staged, &authority, &mut || Ok(()), at())
+            .expect("a list change already sent is never refused for its kind");
+    }
+
+    join(&a, &c, MemberRole::Viewer).await;
+    crate::daemon::first_share::tests::invitation_network::assert_openable(
+        &c.fixture.state,
+        c.profile(),
+        workspace,
+        "the joined copy",
+    );
+    let held = Manifest::from_snapshot(
+        &c.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(workspace, manifest)
+            .unwrap(),
+    )
+    .unwrap();
+    let listed: BTreeSet<DocumentId> = listed_on(&c, workspace)
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    let repo = {
+        use koru_store_core::service::Backend;
+        SqliteBackend::new(roots[2].path())
+            .prepare_bootstrap_source(workspace)
+            .unwrap()
+    };
+    for (id, kind) in &odd {
+        assert_eq!(
+            held.kind_of(*id).as_deref(),
+            Some(*kind),
+            "{kind} not carried"
+        );
+        assert!(
+            koru_store_core::ports::WorkspaceRepo::document(&repo, *id)
+                .unwrap()
+                .is_some(),
+            "{kind} was not installed"
+        );
+        assert!(!listed.contains(id), "{kind} was listed to a local client");
+        let refused = c
+            .fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .snapshot(workspace, *id)
+            .unwrap_err();
+        assert_eq!(refused.code(), Code::Forbidden, "{kind} was served");
+    }
+    assert!(
+        grants(roots[2].path(), workspace).is_empty(),
+        "a kind this build does not run was granted something"
+    );
+    let leave = body_by(
+        &c,
+        &c.persona,
+        workspace,
+        Action::Leave {
+            expected: expected_of(&c, workspace, c.profile()),
+        },
+    );
+    c.fixture.state.sign_and_commit_fact(leave).await.unwrap();
+    let bundle = c
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .export_workspace(workspace, at())
+        .expect("a former member can export a copy with peer-listed kinds");
+    bundle.validate().unwrap();
+    let exported = Manifest::from_snapshot(
+        bundle
+            .snapshot_of(bundle.manifest_document().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let entries = exported.entries();
+    assert!(
+        entries.iter().any(|entry| entry.title == "Supported page"),
+        "the supported page was exported"
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|entry| koru_store_core::bootstrap::is_shared_kind(&entry.kind))
+    );
+    c.stop().await;
+    b.stop().await;
+    a.stop().await;
+}

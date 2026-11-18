@@ -258,10 +258,6 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         }
         self.backend.prepare_adoption_retirement(job)
     }
-    pub fn adoption_objects(&self, job: &Job) -> Result<B::Blobs> {
-        self.current_adoption(job)?;
-        self.backend.objects()
-    }
     pub fn prepare_adoption_publication(
         &self,
         complete: &Job,

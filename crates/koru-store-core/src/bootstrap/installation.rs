@@ -2,11 +2,12 @@
 
 //! Full owned-stage validation, after durable resource writes/receipt install.
 //! A structural index or media-complete token cannot construct this seal.
+//! It reads no blob bytes: a Join carries none (Q68, phase 2).
 use super::*;
 use crate::adoption::{AllocationReceipt, Job, Phase};
 use crate::collaboration::{ActivationReceipt, Authority, Generation};
 use crate::ports::WorkspaceRepo;
-use crate::shared_blobs::{InitialCut, ObjectReader, ReferenceExtractor};
+use crate::shared_blobs::{InitialCut, ReferenceExtractor};
 use std::collections::BTreeSet;
 
 pub struct VerifiedInstallation {
@@ -53,7 +54,6 @@ pub fn verify_installation<R: WorkspaceRepo>(
     receipt: &ActivationReceipt,
     authority: &dyn Authority,
     extractor: &dyn ReferenceExtractor,
-    objects: &dyn ObjectReader,
 ) -> Result<VerifiedInstallation> {
     allocation.check_job(job)?;
     if !matches!(job.phase, Phase::Receiving { cut, .. } | Phase::Ready { cut, .. } | Phase::Promoted { cut, .. } if cut == index.digest())
@@ -74,16 +74,10 @@ pub fn verify_installation<R: WorkspaceRepo>(
     if !proof.matches(&receipt.genesis.body)? {
         return Err(invalid());
     }
-    let grants: BTreeMap<_, BTreeSet<_>> = proof
-        .resources
-        .iter()
-        .map(|r| (r.resource, r.hashes.iter().cloned().collect()))
-        .collect();
     let mut current = BTreeSet::new();
     let mut expected_descriptors = BTreeMap::new();
-    let mut expected_blobs = BTreeSet::new();
-    let mut present_blobs = BTreeSet::new();
-    let mut manifest_resources = None;
+    let mut manifest_kinds = None;
+    let mut current_kinds = BTreeMap::new();
     let mut governance = None;
     let mut proof_seen = false;
     let mut captured = BTreeMap::new();
@@ -109,15 +103,7 @@ pub fn verify_installation<R: WorkspaceRepo>(
                 match descriptor.kind {
                     ResourceKind::Manifest => {
                         let manifest = verify_own_manifest_snapshot(&bytes, entry, receipt)?;
-                        let mut ids =
-                            BTreeSet::from([index.index().manifest, index.index().governance]);
-                        for item in manifest.entries() {
-                            ids.insert(item.id);
-                            if let Some(note) = item.note {
-                                ids.insert(note);
-                            }
-                        }
-                        manifest_resources = Some(ids);
+                        manifest_kinds = Some(manifest.listed_kinds().ok_or_else(invalid)?);
                     }
                     ResourceKind::Governance => {
                         let original = if at_cut {
@@ -141,50 +127,24 @@ pub fn verify_installation<R: WorkspaceRepo>(
                         )?);
                     }
                     ResourceKind::Content => {
-                        for hash in verify_own_content_snapshot(&bytes, entry, extractor)? {
-                            if !grants
-                                .get(document)
-                                .is_some_and(|allowed| allowed.contains(&hash))
-                            {
-                                return Err(Error::bare(Code::Forbidden));
-                            }
-                            expected_blobs.insert(hash);
-                        }
+                        let kind = entry.application_kind.as_ref().ok_or_else(invalid)?;
+                        current_kinds.insert(*document, kind.clone());
+                        // The audit runs; what the document names needs no
+                        // bytes here and grants nothing. A sealed fingerprint
+                        // whose bytes are absent is a placeholder, and so is a
+                        // reference outside the signed list (pasted after
+                        // sharing), which no eligibility row ever covers.
+                        verify_own_content_snapshot(&bytes, entry, extractor)?;
                     }
                 }
             }
+            // The signed list sealed at sharing, exactly the governance-signed
+            // one: it is the only blob authority the Join installs.
             Identity::BlobAuthority => {
                 if entry.position.0 != proof.commitment()?.digest.0 {
                     return Err(invalid());
                 }
                 proof_seen = true;
-            }
-            Identity::Blob { hash } => {
-                present_blobs.insert(hash.clone());
-                let parsed = crate::shared_blobs::canonical_hash(hash)?;
-                let metadata = repo
-                    .blob(&parsed)?
-                    .ok_or_else(|| Error::bare(Code::VersionUnavailable))?;
-                if metadata.size > crate::ports::BLOB_UPLOAD_BODY_LIMIT || !objects.has(&parsed)? {
-                    return Err(invalid());
-                }
-                let mut offset = 0u64;
-                let mut hasher = blake3::Hasher::new();
-                while offset < metadata.size {
-                    let length = (metadata.size - offset).min(crate::shared_blobs::MAX_RANGE as u64)
-                        as usize;
-                    let bytes = objects.read_range(&parsed, offset, length)?;
-                    if bytes.len() != length {
-                        return Err(Error::bare(Code::VersionUnavailable));
-                    }
-                    hasher.update(&bytes);
-                    offset = offset.checked_add(length as u64).ok_or_else(invalid)?;
-                }
-                if hasher.finalize().as_bytes() != &entry.position.0
-                    || !objects.read_range(&parsed, offset, 1)?.is_empty()
-                {
-                    return Err(Error::bare(Code::CorruptState));
-                }
             }
             Identity::HistoryVersion { document, version } => {
                 let row = repo
@@ -233,9 +193,15 @@ pub fn verify_installation<R: WorkspaceRepo>(
     // naming marker recorded is not a row any Store wrote. Checked here on the
     // rows themselves, independently of the repository's own set check above.
     super::history::check_version_references(index.index(), &captured, &named)?;
+    // Only the installed list can decide which contents must be audited.
+    // A sender may not disguise a listed page as an unsupported kind.
+    if manifest_kinds.as_ref() != Some(&current_kinds) {
+        return Err(Error::new(
+            Code::CrdtRejected,
+            "installed content kinds differ from the document list",
+        ));
+    }
     if !proof_seen
-        || manifest_resources.as_ref() != Some(&current)
-        || expected_blobs != present_blobs
         || repo
             .documents()?
             .iter()

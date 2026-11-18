@@ -629,6 +629,40 @@ fn application_reference_dispatch_is_closed_and_rejects_mislabeled_system_marker
     }
 }
 
+/// The Store's shared table (the kinds a Join audits and a local client of a
+/// shared workspace is served) is exactly this auditor's dispatch: every kind
+/// in it reaches an audit, every kind outside it is refused at sharing.
+#[test]
+fn the_stores_shared_table_is_the_auditors_dispatch() {
+    use koru_core::explore::*;
+    use koru_store_core::bootstrap::SHARED_KINDS;
+    assert_eq!(
+        SHARED_KINDS,
+        [
+            KIND_SYSTEM,
+            KIND_DOCUMENT,
+            KIND_FILE,
+            KIND_NOTE,
+            KIND_CANVAS,
+            KIND_TASK_LIST
+        ]
+    );
+    for kind in SHARED_KINDS {
+        if let Err(error) = KoruReferences.extract(kind, loro::LoroDoc::new()) {
+            assert_ne!(error.code(), Code::ReadOnly, "{kind} is not audited");
+        }
+    }
+    for kind in [
+        KIND_RUN,
+        KIND_SCHEDULE,
+        KIND_SOCIAL_POST,
+        KIND_SOCIAL_CHANNEL,
+        KIND_READING,
+    ] {
+        assert!(!koru_store_core::bootstrap::is_shared_kind(kind));
+    }
+}
+
 #[tokio::test]
 async fn populated_system_activates_but_document_links_never_grant_blob_access() {
     use koru_core::{ids::PageKey, system::SystemDoc};

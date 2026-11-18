@@ -129,7 +129,14 @@ impl RunDocuments for StoreDocuments {
                 &format!("koru-run:{}", header.run),
                 initial_update,
             )
-            .map_err(|error| store_error("seed", error))?;
+            .map_err(|error| {
+                use koru_store_core::shared_local::Refused;
+                if Refused::of(&error) == Some(Refused::DocumentKind) {
+                    store_error(Refused::DocumentKind.as_str(), error)
+                } else {
+                    store_error("seed", error)
+                }
+            })?;
         Ok(seeded.id)
     }
 
