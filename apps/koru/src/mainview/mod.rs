@@ -15523,6 +15523,16 @@ impl View for MainView {
         done
     }
 
+    fn take_wants_scoped_picture_paste(
+        &mut self,
+    ) -> Option<(
+        koru_workspace_host::PasteTarget,
+        Vec<koru_workspace_host::ScopedPictureCopy>,
+    )> {
+        self.active_editing_leaf()
+            .and_then(|leaf| View::take_wants_scoped_picture_paste(leaf))
+    }
+
     fn take_wants_paste_image(&mut self) -> Option<koru_workspace_host::PasteTarget> {
         if let Some(target) = self.canvas_wants_paste() {
             return Some(target);

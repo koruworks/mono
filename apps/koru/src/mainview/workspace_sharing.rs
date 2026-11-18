@@ -2125,6 +2125,10 @@ impl MainView {
                 match (document, view) {
                     (Some(document), TabView::Leaf(leaf)) => {
                         leaf.set_shared_read_only(!owner.may_edit_quietly(document));
+                        leaf.set_clipboard_picture_origin(
+                            document,
+                            koru_workspace_host::image_decode::view_scope(owner, document),
+                        );
                         leaf.set_image_access(
                             owner.shared_for_document(document).is_some(),
                             owner.store_trouble().is_some(),
@@ -2140,6 +2144,10 @@ impl MainView {
                         }
                         if let (Some(document), Some(leaf)) = (document, tasks.body_leaf_mut()) {
                             leaf.set_shared_read_only(!owner.may_edit_quietly(document));
+                            leaf.set_clipboard_picture_origin(
+                                document,
+                                koru_workspace_host::image_decode::view_scope(owner, document),
+                            );
                             leaf.set_image_access(
                                 owner.shared_for_document(document).is_some(),
                                 owner.store_trouble().is_some(),

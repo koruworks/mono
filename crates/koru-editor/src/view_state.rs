@@ -1054,6 +1054,8 @@ pub struct ViewState {
     /// the only side with disk and an image-capable clipboard: it decodes the
     /// bytes, stores them in the blob tree, and calls `paste_images` on the view.
     pub wants_paste_image: Option<(NodeId, Vec<NodeId>)>,
+    pub wants_scoped_picture_paste: Option<crate::clipboard::DeferredPictureCopy>,
+    pub clipboard_picture_origin: Option<(koru_core::DocumentId, koru_draw::image::ImageViewScope)>,
     /// A paste under the composer policy found no text: the host may offer
     /// the clipboard's picture or files as attachments (chat-attachments D9).
     /// Never set in a document, whose pictures go through
@@ -1368,6 +1370,8 @@ impl Default for ViewState {
             picture_controls: HashMap::new(),
             wants_picture_transfer: None,
             wants_paste_image: None,
+            wants_scoped_picture_paste: None,
+            clipboard_picture_origin: None,
             wants_paste_attachment: false,
             wants_paste_rich: None,
             wants_copy_html: None,

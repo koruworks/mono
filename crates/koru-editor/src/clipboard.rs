@@ -54,6 +54,14 @@ pub struct CopiedImage {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub name: Option<String>,
+    pub origin: Option<(koru_core::DocumentId, koru_draw::image::ImageViewScope)>,
+}
+
+/// A picture-only native paste whose files must be proved before insertion.
+pub struct DeferredPictureCopy {
+    pub anchor: NodeId,
+    pub replacing: Vec<NodeId>,
+    pub pictures: Vec<CopiedImage>,
 }
 
 /// How a copied list item nests, matching shell [`RichListSpec`](koru_workspace_host::RichListSpec).
@@ -769,6 +777,7 @@ fn read_row<E: Editing + ?Sized>(
             width: *width,
             height: *height,
             name: node.meta.name.clone(),
+            origin: e.view().clipboard_picture_origin,
         }),
         _ => None,
     };
@@ -1334,6 +1343,23 @@ pub fn cut<E: Editing + ?Sized>(e: &mut E, ws: &mut WorkspaceDoc) -> bool {
     let Some(what) = what_to_copy(e) else {
         return false;
     };
+    if matches!(what, What::Rows)
+        && e.view()
+            .images_blocked
+            .is_some_and(crate::ImagesBlocked::blocks_unproved_references)
+        && rows_to_copy(e, ws).iter().any(|row| {
+            row.image.is_some() || row.attrs.iter().any(|attr| attr.role == "attachment")
+        })
+    {
+        e.view_mut().wants_toast = Some(
+            koru_i18n::t(
+                koru_i18n::current(),
+                koru_i18n::Key::SharedPictureCutUnavailable,
+            )
+            .into(),
+        );
+        return true;
+    }
     if !copy(e, ws) {
         return false;
     }
@@ -1642,6 +1668,15 @@ pub fn paste<E: Editing + ?Sized>(e: &mut E, ws: &mut WorkspaceDoc) -> bool {
     clip_dbg(format!("editor paste: taken={}", taken_label(&taken)));
     match taken {
         Taken::Rows(rows, source) => paste_rows(e, ws, &rows, source),
+        Taken::Inline(_, attrs)
+            if e.view()
+                .images_blocked
+                .is_some_and(crate::ImagesBlocked::blocks_unproved_references)
+                && attrs.iter().any(|attr| attr.role == "attachment") =>
+        {
+            e.view_mut().wants_toast = Some(shared_images_not_pasted().into());
+            true
+        }
         Taken::Inline(runs, attrs) => paste_inline(e, ws, &runs, &attrs),
         Taken::Text(text) => paste_plain_text(e, ws, &text),
         // Text from outside may carry images the editor cannot see (a Word
@@ -2167,6 +2202,46 @@ fn paste_rows<E: Editing + ?Sized>(
             .any(|row| row.attrs.iter().any(|attr| attr.role == "attachment"))
     {
         e.view_mut().wants_toast = Some(shared_images_not_pasted().to_owned());
+        return true;
+    }
+    let scoped_source = rows.iter().any(|row| {
+        row.image
+            .as_ref()
+            .and_then(|image| image.origin)
+            .is_some_and(|(_, scope)| {
+                matches!(scope, koru_draw::image::ImageViewScope::Shared { .. })
+            })
+    });
+    let scoped_target = matches!(
+        e.view().images_blocked,
+        Some(crate::ImagesBlocked::SharedWriter { .. })
+    );
+    if (scoped_source || scoped_target) && rows.iter().any(|row| row.image.is_some()) {
+        let available = e.view().images_enabled
+            && e.view()
+                .images_blocked
+                .and_then(crate::ImagesBlocked::picture_hold)
+                .is_none();
+        if available
+            && rows.len() <= 16
+            && rows.iter().all(|row| {
+                row.depth == 0
+                    && row.callout.is_none()
+                    && row
+                        .image
+                        .as_ref()
+                        .is_some_and(|picture| picture.origin.is_some())
+            })
+            && let Some((anchor, replacing)) = deferred_block_paste_target(e, ws)
+        {
+            e.view_mut().wants_scoped_picture_paste = Some(DeferredPictureCopy {
+                anchor,
+                replacing,
+                pictures: rows.iter().filter_map(|row| row.image.clone()).collect(),
+            });
+        } else {
+            e.view_mut().wants_toast = Some(shared_images_not_pasted().into());
+        }
         return true;
     }
     // A raw fingerprint in a structured paste has no Store completion for
@@ -4129,6 +4204,7 @@ mod tests {
                     width: Some(10),
                     height: Some(20),
                     name: Some("shot".into()),
+                    origin: None,
                 }),
                 ..empty()
             },
@@ -4164,6 +4240,7 @@ mod tests {
                     width: None,
                     height: None,
                     name: None,
+                    origin: None,
                 }),
                 ..empty()
             },
@@ -4203,6 +4280,7 @@ mod tests {
                     width: Some(1),
                     height: Some(1),
                     name: None,
+                    origin: None,
                 }),
                 ..empty()
             },
@@ -4244,6 +4322,7 @@ mod tests {
                     width: Some(1),
                     height: Some(1),
                     name: None,
+                    origin: None,
                 }),
                 ..empty()
             },
@@ -4285,6 +4364,29 @@ mod tests {
     /// page**: its node would name a fingerprint the sealed list never had,
     /// and every later Join refuses that. The text around it lands, and the
     /// person is told once, in every language's words for it.
+    #[test]
+    fn a_writer_defers_exact_picture_copies_and_refuses_mixed_paste_before_mutation() {
+        let (mut ws, mut editor, doc) =
+            page_with_images_blocked(crate::ImagesBlocked::for_access(true, true, false));
+        let source = koru_core::DocumentId::from_uuid(uuid::Uuid::from_u128(12));
+        let scope = koru_draw::image::ImageViewScope::Shared {
+            workspace: 11,
+            document: 12,
+            genesis: [b'a'; 64],
+        };
+        let mut rows = text_picture_text();
+        rows[1].image.as_mut().unwrap().origin = Some((source, scope));
+        let before = ws.version();
+        assert!(paste_rows(&mut editor, &mut ws, &rows, None));
+        assert_eq!(ws.version(), before);
+        assert!(editor.view().wants_scoped_picture_paste.is_none());
+        assert!(paste_rows(&mut editor, &mut ws, &rows[1..2], None));
+        assert_eq!(ws.version(), before);
+        assert_eq!(picture_nodes(&ws, doc), 0);
+        let pending = editor.view_mut().wants_scoped_picture_paste.take().unwrap();
+        assert_eq!(pending.pictures[0].origin, Some((source, scope)));
+    }
+
     #[test]
     fn a_picture_row_pasted_into_a_shared_page_is_refused_and_the_text_lands() {
         let (mut ws, mut e, doc) =

@@ -201,6 +201,16 @@ impl Leaf {
             koru_editor::ImagesBlocked::for_access(shared, writable, offline);
     }
 
+    pub fn set_clipboard_picture_origin(
+        &mut self,
+        document: koru_core::DocumentId,
+        scope: koru_draw::image::ImageViewScope,
+    ) {
+        let Self::Document(leaf) = self;
+        leaf.editor.view_mut().clipboard_picture_origin =
+            (scope != koru_draw::image::ImageViewScope::Hidden).then_some((document, scope));
+    }
+
     /// Whether this tab is drawing the placeholder for `ticket` — so the
     /// container can hand the finished image to the tab that asked for it.
     pub fn holds_image_import(&self, ticket: koru_workspace_host::ImageTicket) -> bool {
@@ -1078,6 +1088,16 @@ impl View for Leaf {
         match self {
             Self::Document(d) => View::apply_pending_image_cut(d, ws),
         }
+    }
+
+    fn take_wants_scoped_picture_paste(
+        &mut self,
+    ) -> Option<(
+        koru_workspace_host::PasteTarget,
+        Vec<koru_workspace_host::ScopedPictureCopy>,
+    )> {
+        let Self::Document(document) = self;
+        View::take_wants_scoped_picture_paste(document)
     }
 
     fn take_wants_paste_image(&mut self) -> Option<koru_workspace_host::PasteTarget> {

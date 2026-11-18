@@ -1375,6 +1375,7 @@ enum ImageWriteScope {
 struct ImageImport {
     window: WindowId,
     scope: ImageWriteScope,
+    scoped_copy: bool,
     document: Option<koru_core::DocumentId>,
     recorded: crate::image_import::RecordedPlace,
     /// The worker's answer, once it has given one.
@@ -6714,7 +6715,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             && self
                 .image_imports
                 .values()
-                .filter(|import| matches!(import.scope, ImageWriteScope::Shared { .. }))
+                .filter(|import| {
+                    import.scoped_copy || matches!(import.scope, ImageWriteScope::Shared { .. })
+                })
                 .count()
                 >= 2
         {
@@ -6729,6 +6732,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             ImageImport {
                 window: id,
                 scope,
+                scoped_copy: false,
                 document,
                 recorded: crate::image_import::RecordedPlace::record(ws, place),
                 done: None,
@@ -6760,28 +6764,77 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return;
         }
         use crate::image_import::Destination;
-        let destination = match scope {
-            ImageWriteScope::Private(_) if self.runtime.workspace.active() == import.document => {
-                let Some(blobs) = self.runtime.workspace.active_blobs() else {
-                    refuse(self, "the document has no store to keep images in");
-                    return;
-                };
-                Destination::Private(Box::new(blobs))
-            }
-            ImageWriteScope::Shared { target, basis, .. } => {
-                let Some(client) = self.runtime.workspace.store_client() else {
-                    refuse(self, "the workspace is unavailable");
-                    return;
-                };
-                Destination::Shared {
-                    client,
-                    target,
-                    basis,
-                }
-            }
-            _ => {
-                refuse(self, "picture writes are unavailable here");
+        let copies = sources
+            .iter()
+            .any(|source| matches!(source, crate::image_import::ImageSource::Copy(_)));
+        let destination = if copies {
+            let busy = self
+                .image_imports
+                .values()
+                .filter(|import| {
+                    import.scoped_copy || matches!(import.scope, ImageWriteScope::Shared { .. })
+                })
+                .count();
+            if busy >= 2 && !matches!(scope, ImageWriteScope::Shared { .. }) {
+                refuse(self, "the picture copy queue limit was reached");
                 return;
+            }
+            let Some((target, basis)) = (match &scope {
+                ImageWriteScope::Private(view) => import
+                    .document
+                    .and_then(|document| crate::image_import::copy_endpoint(*view, document))
+                    .map(|target| (target, None)),
+                ImageWriteScope::Shared { target, basis, .. } => Some((
+                    koru_store_wire::AttachmentCopyEndpoint {
+                        workspace: target.workspace,
+                        document: target.document,
+                        genesis: Some(target.genesis),
+                    },
+                    Some(basis.clone()),
+                )),
+                ImageWriteScope::Refused => None,
+            }) else {
+                refuse(self, "picture copies are unavailable here");
+                return;
+            };
+            let Some(client) = self.runtime.workspace.store_client() else {
+                refuse(self, "the workspace is unavailable");
+                return;
+            };
+            if let Some(import) = self.image_imports.get_mut(&ticket) {
+                import.scoped_copy = true;
+            }
+            Destination::Copy {
+                client,
+                target,
+                basis,
+            }
+        } else {
+            match scope {
+                ImageWriteScope::Private(_)
+                    if self.runtime.workspace.active() == import.document =>
+                {
+                    let Some(blobs) = self.runtime.workspace.active_blobs() else {
+                        refuse(self, "the document has no store to keep images in");
+                        return;
+                    };
+                    Destination::Private(Box::new(blobs))
+                }
+                ImageWriteScope::Shared { target, basis, .. } => {
+                    let Some(client) = self.runtime.workspace.store_client() else {
+                        refuse(self, "the workspace is unavailable");
+                        return;
+                    };
+                    Destination::Shared {
+                        client,
+                        target,
+                        basis,
+                    }
+                }
+                _ => {
+                    refuse(self, "picture writes are unavailable here");
+                    return;
+                }
             }
         };
         let mip_side = self
@@ -7692,6 +7745,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
             if let Some(path) = pick_image_file() {
                 self.import_image(id, Some(node), path);
             }
+        }
+        let scoped_pastes: Vec<_> = self
+            .panes
+            .iter_mut()
+            .filter_map(|(id, pane)| {
+                pane.view
+                    .take_wants_scoped_picture_paste()
+                    .map(|(target, pictures)| (*id, target, pictures))
+            })
+            .collect();
+        for (window, target, pictures) in scoped_pastes {
+            let ticket = self.begin_image_import(window, ImagePlace::Paste(Some(target)));
+            self.submit_image_import(
+                ticket,
+                pictures
+                    .into_iter()
+                    .map(crate::image_import::ImageSource::Copy)
+                    .collect(),
+            );
         }
         let picture_transfers: Vec<_> = self
             .panes

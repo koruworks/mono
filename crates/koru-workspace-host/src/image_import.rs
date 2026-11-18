@@ -51,6 +51,7 @@ pub(crate) enum ImageSource {
     /// A file on disk — dropped, picked, or a clipboard file list. Read on the
     /// worker; the file stem becomes the image's name.
     File(PathBuf),
+    Copy(crate::ScopedPictureCopy),
     /// Bytes already in memory: a clipboard bitmap (the clipboard worker has
     /// already encoded it as PNG) or a picture pulled out of clipboard HTML,
     /// with the display size the source declared, if it did.
@@ -82,6 +83,11 @@ pub(crate) enum Destination {
         target: koru_store_wire::AttachmentTarget,
         basis: koru_store_core::local_pending::LocalPublicationBasisV1,
     },
+    Copy {
+        client: koru_api_client::Client,
+        target: koru_store_wire::AttachmentCopyEndpoint,
+        basis: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
+    },
 }
 
 const SHARED_JOB_FILES: usize = 16;
@@ -94,7 +100,7 @@ fn shared_sources_fit(sources: &[ImageSource]) -> bool {
             .try_fold(0_usize, |bytes, source| {
                 let staged = match source {
                     ImageSource::Bytes { bytes, .. } => bytes.len(),
-                    ImageSource::File(_) => 0,
+                    ImageSource::File(_) | ImageSource::Copy(_) => 0,
                 };
                 bytes
                     .checked_add(staged)
@@ -170,7 +176,10 @@ impl ImageImporter {
 
     /// Queue a job. Hands it back when there is no worker to take it.
     pub(crate) fn submit(&self, job: ImageJob) -> Result<(), ImageJob> {
-        if matches!(&job.destination, Destination::Shared { .. }) {
+        if matches!(
+            &job.destination,
+            Destination::Shared { .. } | Destination::Copy { .. }
+        ) {
             return match &self.shared_jobs {
                 Some(sender) if shared_sources_fit(&job.sources) => {
                     sender.try_send(job).map_err(|error| match error {
@@ -229,6 +238,31 @@ pub(crate) fn run(job: ImageJob, mut emit: impl FnMut(ImportEvent)) {
     } = job;
     let blobs = match destination {
         Destination::Private(blobs) => blobs,
+        Destination::Copy {
+            client,
+            target,
+            basis,
+        } => {
+            let copied = sources
+                .into_iter()
+                .map(|source| {
+                    let ImageSource::Copy(source) = source else {
+                        return Err(Failure("unrecognized picture copy".into()));
+                    };
+                    prepare_copy(source, &client, &target, basis.as_ref())
+                })
+                .collect::<Result<Vec<_>, _>>();
+            let (images, failures) = match copied {
+                Ok(images) => (images, Vec::new()),
+                Err(error) => (Vec::new(), vec![error]),
+            };
+            emit(ImportEvent::Done {
+                ticket,
+                images,
+                failures,
+            });
+            return;
+        }
         Destination::Shared {
             client,
             target,
@@ -309,6 +343,9 @@ fn load(source: ImageSource) -> Result<Loaded, Failure> {
             height,
             name,
         } => (bytes, width, height, name),
+        ImageSource::Copy(_) => {
+            return Err(Failure("a scoped copy needs the attachment route".into()));
+        }
     };
     let header = image::ImageReader::new(std::io::Cursor::new(&bytes))
         .with_guessed_format()
@@ -363,6 +400,61 @@ fn prepare(
 
 /// What the shell remembers about a place when the gesture is made, so it
 /// can be mapped onto the document as it is when the images are ready.
+pub(crate) fn copy_endpoint(
+    scope: koru_draw::image::ImageViewScope,
+    document: koru_core::DocumentId,
+) -> Option<koru_store_wire::AttachmentCopyEndpoint> {
+    use koru_draw::image::ImageViewScope;
+    let target = koru_store_core::DocumentId::from_uuid(document.as_uuid());
+    let (workspace, genesis) = match scope {
+        ImageViewScope::Private(workspace) => (workspace, None),
+        ImageViewScope::Shared {
+            workspace,
+            document: parent,
+            genesis,
+        } if parent == target.as_uuid().as_u128() => (
+            workspace,
+            Some(koru_store_core::collaboration::FactId::parse_key(
+                std::str::from_utf8(&genesis).ok()?,
+            )?),
+        ),
+        _ => return None,
+    };
+    Some(koru_store_wire::AttachmentCopyEndpoint {
+        workspace: koru_store_core::WorkspaceId::from_uuid(uuid::Uuid::from_u128(workspace)),
+        document: target,
+        genesis,
+    })
+}
+
+fn prepare_copy(
+    source: crate::ScopedPictureCopy,
+    client: &koru_api_client::Client,
+    target: &koru_store_wire::AttachmentCopyEndpoint,
+    basis: Option<&koru_store_core::local_pending::LocalPublicationBasisV1>,
+) -> Result<Prepared, Failure> {
+    let source_endpoint = copy_endpoint(source.source_scope, source.source_document)
+        .ok_or_else(|| Failure("the copied picture has no verified source document".into()))?;
+    let hash = koru_store_core::BlobHash::parse(&source.picture.hash)
+        .map_err(|error| Failure(error.to_string()))?;
+    let blob = client
+        .store()
+        .copy_shared_attachment(&koru_store_wire::CopyAttachment {
+            source: source_endpoint,
+            target: target.clone(),
+            hash,
+            expected_target: basis.cloned(),
+        })
+        .map_err(|error| Failure(error.to_string()))?;
+    let mut picture = source.picture;
+    picture.hash = blob.hash.as_str().to_owned();
+    Ok(Prepared {
+        image: picture,
+        brush: None,
+        mip: None,
+    })
+}
+
 fn read_bounded(reader: impl Read, limit: usize) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
@@ -397,6 +489,9 @@ fn prepare_shared(
         } if bytes.len() <= SHARED_INPUT_BYTES => (bytes, width, height, name),
         ImageSource::Bytes { .. } => {
             return Err(Failure("picture exceeds the preview input limit".into()));
+        }
+        ImageSource::Copy(_) => {
+            return Err(Failure("a scoped copy needs the attachment route".into()));
         }
     };
     let mime = image::guess_format(&bytes)
