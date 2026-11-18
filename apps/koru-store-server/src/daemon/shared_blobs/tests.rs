@@ -372,13 +372,20 @@ fn fixture() -> Fixture {
         moved,
         &image_page(&private_hash, false),
     );
-    for (value, name) in [(&hash, "initial.png"), (&private_hash, "secret.txt")] {
+    for (value, name, size) in [
+        (&hash, "initial.png", b"initial attachment".len() as u64),
+        (
+            &private_hash,
+            "secret.txt",
+            b"private retained attachment".len() as u64,
+        ),
+    ] {
         store
             .finish_blob_upload(
                 workspace,
                 CompletedBlobUpload {
                     hash: value.clone(),
-                    size: 25,
+                    size,
                 },
                 "private/mime",
                 Some(name),
@@ -543,6 +550,12 @@ async fn real_worker_extracts_current_trash_bin_notes_and_reads_only_initial_eli
     assert_eq!(
         f.client.activate_sealed(staged).await.unwrap().unwrap(),
         receipt
+    );
+    let size = b"initial attachment".len();
+    assert_eq!(
+        std::mem::take(&mut *f.objects.ranges.lock().unwrap()),
+        [(0, size), (size as u64, 1)],
+        "one complete initial verification for all three references",
     );
     for document in [f.document, f.trashed, f.note] {
         assert_eq!(

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::collaboration::*;
-use crate::{Manifest, Timestamp};
+use crate::{BlobHash, Manifest, Timestamp};
 use std::collections::BTreeMap;
 
 pub struct ActivationStart {
@@ -21,6 +21,7 @@ pub struct ActivationPreparation {
     manifest: Manifest,
     peer: u64,
     positions: Vec<StorageCut>,
+    initial_local: BTreeMap<String, u64>,
     remaining: BTreeMap<DocumentId, String>,
     resources: Vec<ResourceCut>,
     lifecycle: crate::service::collaboration::ActivationLifecycleBasis,
@@ -87,6 +88,7 @@ impl ActivationStart {
             manifest,
             peer: self.peer,
             positions: vec![position],
+            initial_local: BTreeMap::new(),
             remaining,
             resources: vec![],
             lifecycle: self.lifecycle,
@@ -130,6 +132,38 @@ impl ActivationPreparation {
         self.positions.push(position);
         Ok(())
     }
+    /// Exact hashes extracted from this private activation cut.
+    pub fn initial_hashes(&self) -> Result<Vec<BlobHash>> {
+        if self.next_resource().is_some() {
+            return Err(Error::bare(Code::VersionUnavailable));
+        }
+        self.resources
+            .iter()
+            .flat_map(|item| &item.hashes)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|hash| canonical_hash(hash))
+            .collect()
+    }
+
+    /// Verify association candidates by reading and hashing complete objects.
+    /// The daemon runs this on a blocking worker outside the Store.
+    pub fn verify_initial_sources(
+        &mut self,
+        sources: InitialAttachmentSources,
+        objects: &dyn ObjectReader,
+    ) -> Result<()> {
+        if sources.basis != self.body.basis {
+            return Err(invalid());
+        }
+        for (hash, size) in sources.associated {
+            if verify_complete(objects, &hash, size).unwrap_or(false) {
+                self.initial_local.insert(hash.as_str().to_owned(), size);
+            }
+        }
+        Ok(())
+    }
+
     fn cut(&self) -> Result<InitialCut> {
         if !self.remaining.is_empty() {
             return Err(Error::bare(Code::VersionUnavailable));
@@ -218,6 +252,7 @@ impl ActivationPreparation {
                     positions: self.positions,
                     canonical,
                     commitment,
+                    initial_local: self.initial_local,
                 }),
             },
             lifecycle: self.lifecycle,
@@ -240,3 +275,32 @@ fn batch(
         origins: vec![crate::ports::UpdateOrigin::Store],
     }
 }
+
+/// A private association checked under the original activation basis. Only
+/// Store construction may hand candidate sizes to the byte-verification job.
+pub struct InitialAttachmentSources {
+    pub(crate) basis: ActivationBasis,
+    pub(crate) associated: Vec<(BlobHash, u64)>,
+}
+
+fn verify_complete(objects: &dyn ObjectReader, hash: &BlobHash, size: u64) -> Result<bool> {
+    if size > crate::ports::BLOB_UPLOAD_BODY_LIMIT || !objects.has(hash)? {
+        return Ok(false);
+    }
+    let mut hasher = blake3::Hasher::new();
+    let mut offset = 0;
+    while offset < size {
+        let length = (size - offset).min(MAX_RANGE as u64) as usize;
+        let bytes = objects.read_range(hash, offset, length)?;
+        if bytes.len() != length {
+            return Ok(false);
+        }
+        hasher.update(&bytes);
+        offset += bytes.len() as u64;
+    }
+    Ok(objects.read_range(hash, offset, 1)?.is_empty()
+        && hasher.finalize().to_hex().as_str() == hash.digest())
+}
+
+#[cfg(test)]
+mod tests;

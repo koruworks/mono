@@ -174,6 +174,10 @@ pub(super) enum Command {
         basis: ActivationBasis,
         resource: DocumentId,
     },
+    InitialSources {
+        basis: ActivationBasis,
+        hashes: Vec<BlobHash>,
+    },
     Stage {
         preparation: ActivationPreparation,
         genesis: SignedGenesis,
@@ -204,6 +208,7 @@ pub(super) enum Command {
 pub(super) enum Reply {
     Start(ActivationStart),
     Source(CapturedDocument),
+    InitialSources(InitialAttachmentSources, Arc<dyn ObjectReader>),
     StageWork(ActivationWork),
     Activated(ActivationReceipt),
     Read(BlobWork),
@@ -221,9 +226,11 @@ pub struct LocalBlobWork {
 }
 impl LocalBlobWork {
     async fn read(self) -> Result<PreparedLocalBlobPublication> {
-        tokio::task::spawn_blocking(move || self.prepared.read(self.objects.as_ref()))
-            .await
-            .map_err(|_| Error::bare(Code::Internal))
+        tokio::task::spawn_blocking(move || {
+            self.prepared.read(self.objects.as_ref(), &KoruReferences)
+        })
+        .await
+        .map_err(|_| Error::bare(Code::Internal))
     }
 }
 /// Host-owned historical verifier plus immutable input. This work is returned
@@ -249,9 +256,11 @@ impl BlobWork {
     /// Object I/O runs on a blocking pool, outside the Store worker and all
     /// authority/SQLite fences. Result bytes stay opaque until final publication.
     pub async fn read(self) -> Result<PreparedBlobPublication> {
-        tokio::task::spawn_blocking(move || self.prepared.read(self.objects.as_ref()))
-            .await
-            .map_err(|_| Error::bare(Code::Internal))
+        tokio::task::spawn_blocking(move || {
+            self.prepared.read(self.objects.as_ref(), &KoruReferences)
+        })
+        .await
+        .map_err(|_| Error::bare(Code::Internal))
     }
 }
 
@@ -319,6 +328,12 @@ pub(super) fn run(state: &koru_store_api::AppState, command: Command) -> Result<
         Command::Capture { basis, resource } => {
             Reply::Source(store.capture_sealed_content(&basis, resource, authority.as_ref())?)
         }
+        Command::InitialSources { basis, hashes } => Reply::InitialSources(
+            store.capture_initial_attachment_sources(&basis, &hashes, authority.as_ref())?,
+            state
+                .shared_blob_objects()
+                .ok_or_else(|| Error::bare(Code::Forbidden))?,
+        ),
         Command::Activate(prepared) => {
             let workspace = prepared.workspace();
             let was_shared = store.has_shared_authority(workspace)?;
@@ -496,6 +511,33 @@ impl StoreWorkerClient {
             .await
             {
                 Ok(Ok(value)) => value,
+                Ok(Err(error)) => return Ok(Err(error)),
+                Err(_) => return Ok(Err(Error::bare(Code::Internal))),
+            };
+        }
+        let hashes = match preparation.initial_hashes() {
+            Ok(hashes) => hashes,
+            Err(error) => return Ok(Err(error)),
+        };
+        for batch in hashes.chunks(32) {
+            let (sources, objects) = match self
+                .blob_command(Command::InitialSources {
+                    basis: preparation.basis().clone(),
+                    hashes: batch.to_vec(),
+                })
+                .await?
+            {
+                Ok(Reply::InitialSources(sources, objects)) => (sources, objects),
+                Err(error) => return Ok(Err(error)),
+                _ => return Ok(Err(Error::bare(Code::Internal))),
+            };
+            preparation = match tokio::task::spawn_blocking(move || {
+                preparation.verify_initial_sources(sources, objects.as_ref())?;
+                Ok(preparation)
+            })
+            .await
+            {
+                Ok(Ok(preparation)) => preparation,
                 Ok(Err(error)) => return Ok(Err(error)),
                 Err(_) => return Ok(Err(Error::bare(Code::Internal))),
             };

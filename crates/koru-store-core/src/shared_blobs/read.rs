@@ -4,6 +4,8 @@ use super::*;
 use crate::BlobHash;
 use crate::collaboration::ResourceDescriptor;
 use crate::scoped_content::Context;
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BlobRequest {
@@ -50,6 +52,8 @@ pub struct BlobCheck {
     pub governance: DocumentId,
     pub governance_version: VersionVector,
     pub seal: FactId,
+    pub reference_cut: StorageCut,
+    pub manifest_cut: StorageCut,
     pub hash: BlobHash,
 }
 
@@ -57,6 +61,9 @@ pub struct PreparedBlobRead {
     pub(crate) check: BlobCheck,
     pub(crate) context: Context,
     pub(crate) request: BlobRequest,
+    pub(crate) references: ReferenceInput,
+    pub(crate) cache: AttachmentReferenceCache,
+    pub(crate) application_kind: String,
 }
 pub struct PreparedBlobPublication {
     pub(crate) check: BlobCheck,
@@ -66,10 +73,35 @@ pub struct PreparedBlobPublication {
 impl PreparedBlobRead {
     /// Owned work between worker turns. No handle to an unfenced stream or raw
     /// reply bytes escapes; only final current-fenced publication unwraps value.
-    pub fn read(self, objects: &dyn ObjectReader) -> PreparedBlobPublication {
+    pub fn read(
+        self,
+        objects: &dyn ObjectReader,
+        extractor: &dyn ReferenceExtractor,
+    ) -> PreparedBlobPublication {
         // Object-dependent errors are observations too: retain them behind the
         // exact same final current-publication gate as bytes and presence.
         let value = (|| -> Result<BlobValue> {
+            let names = match self.references {
+                ReferenceInput::Cached(names) => names,
+                ReferenceInput::Capture(source) => {
+                    let (cut, document) = source.decode()?;
+                    if cut != self.check.reference_cut {
+                        return Err(Error::bare(Code::IdempotencyConflict));
+                    }
+                    let names = Arc::new(
+                        extractor
+                            .extract(&self.application_kind, document)?
+                            .into_iter()
+                            .collect(),
+                    );
+                    self.cache
+                        .record(&self.check, &self.application_kind, Arc::clone(&names));
+                    names
+                }
+            };
+            if !names.contains(self.check.hash.as_str()) {
+                return Err(Error::bare(Code::Forbidden));
+            }
             let available = objects.has(&self.check.hash)?;
             let value = match self.request {
                 BlobRequest::Presence => BlobValue::Presence {
@@ -103,5 +135,58 @@ impl PreparedBlobRead {
             context: self.context,
             value,
         }
+    }
+}
+
+type AttachmentHashes = Arc<BTreeSet<String>>;
+
+pub(crate) enum ReferenceInput {
+    Cached(AttachmentHashes),
+    Capture(CapturedDocument),
+}
+
+struct ReferenceWitness {
+    descriptor: ResourceDescriptor,
+    cut: StorageCut,
+    manifest_cut: StorageCut,
+    kind: String,
+    hashes: AttachmentHashes,
+}
+
+/// Resource proof only. Membership and session fences are checked separately
+/// at each prepare/publication, even when this durable witness is reused.
+#[derive(Clone, Default)]
+pub(crate) struct AttachmentReferenceCache(Arc<Mutex<VecDeque<ReferenceWitness>>>);
+
+impl AttachmentReferenceCache {
+    pub(crate) fn lookup(&self, check: &BlobCheck, kind: &str) -> Option<AttachmentHashes> {
+        let mut held = self.0.lock().ok()?;
+        let index = held.iter().position(|item| {
+            item.descriptor == check.descriptor
+                && item.cut == check.reference_cut
+                && item.manifest_cut == check.manifest_cut
+                && item.kind == kind
+        })?;
+        let item = held.remove(index)?;
+        let hashes = Arc::clone(&item.hashes);
+        held.push_back(item);
+        Some(hashes)
+    }
+
+    fn record(&self, check: &BlobCheck, kind: &str, hashes: AttachmentHashes) {
+        let Ok(mut held) = self.0.lock() else {
+            return;
+        };
+        held.retain(|item| item.descriptor != check.descriptor);
+        if held.len() == 8 {
+            held.pop_front();
+        }
+        held.push_back(ReferenceWitness {
+            descriptor: check.descriptor.clone(),
+            cut: check.reference_cut.clone(),
+            manifest_cut: check.manifest_cut.clone(),
+            kind: kind.to_owned(),
+            hashes,
+        });
     }
 }

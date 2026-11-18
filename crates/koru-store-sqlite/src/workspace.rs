@@ -319,6 +319,12 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[],
         sql: include_str!("../migrations/033_workspace_collaborator_origin_migration.sql"),
     },
+    Migration {
+        to: 20,
+        name: "034_workspace_local_attachment_provenance.sql",
+        columns: &[],
+        sql: include_str!("../migrations/034_workspace_local_attachment_provenance.sql"),
+    },
 ];
 
 mod admission;
@@ -524,6 +530,13 @@ impl WorkspaceRepo for SqliteWorkspace {
         publish()?;
         tx.rollback().map_err(sql_failed)
     }
+    fn attachment_position(
+        &self,
+        id: DocumentId,
+    ) -> Result<koru_store_core::shared_blobs::StorageCut> {
+        shared_blobs::position(&self.connection, id)
+    }
+
     fn capture_activation_document(
         &self,
         id: DocumentId,

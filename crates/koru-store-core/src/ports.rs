@@ -1237,7 +1237,7 @@ pub trait WorkspaceRepo {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
     /// One writer reservation validates both original local read authority and
-    /// the sealed resource/hash grant. Implementations must not nest the two
+    /// the local attachment proof and reference cut. Implementations must not nest the two
     /// existing publication wrappers or perform object I/O under this guard.
     fn publish_local_blob(
         &mut self,
@@ -1247,6 +1247,11 @@ pub trait WorkspaceRepo {
     ) -> Result<()> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
+    /// Metadata-only comparison for an already audited attachment reference cut.
+    fn attachment_position(&self, id: DocumentId) -> Result<crate::shared_blobs::StorageCut> {
+        Ok(self.capture_activation_document(id)?.position().clone())
+    }
+
     /// Pin metadata and raw durable input in the same read snapshot. Decode and
     /// strict application extraction run after this returns, outside Store.
     fn capture_activation_document(

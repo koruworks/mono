@@ -8,10 +8,13 @@ use loro::VersionVector;
 use serde::{Deserialize, Serialize};
 
 mod activation;
-pub use activation::{ActivationPreparation, ActivationStart, SealedActivation};
+pub use activation::{
+    ActivationPreparation, ActivationStart, InitialAttachmentSources, SealedActivation,
+};
 mod local;
 mod read;
 pub use local::{PreparedLocalBlobPublication, PreparedLocalBlobRead};
+pub(crate) use read::{AttachmentReferenceCache, ReferenceInput};
 pub use read::{
     BlobCheck, BlobRequest, BlobValue, ObjectReader, PreparedBlobPublication, PreparedBlobRead,
 };
@@ -188,8 +191,13 @@ pub struct SealedCommit {
     pub(crate) positions: Vec<StorageCut>,
     pub(crate) canonical: Vec<u8>,
     pub(crate) commitment: Commitment,
+    pub(crate) initial_local: std::collections::BTreeMap<String, u64>,
 }
 impl SealedCommit {
+    pub fn initial_local_size(&self, hash: &str) -> Option<u64> {
+        self.initial_local.get(hash).copied()
+    }
+
     pub fn cut(&self) -> &InitialCut {
         &self.cut
     }
@@ -204,6 +212,10 @@ impl SealedCommit {
     }
 }
 impl CapturedDocument {
+    pub fn position(&self) -> &StorageCut {
+        &self.cut
+    }
+
     /// Trusted repository construction only; no wire decoder or completeness flag.
     pub fn from_storage(
         cut: StorageCut,

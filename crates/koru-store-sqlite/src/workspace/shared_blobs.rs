@@ -37,8 +37,8 @@ pub(super) fn check_read(
         return Err(Error::bare(Code::Forbidden));
     }
     let eligible:bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM shared_attachment_seal s JOIN shared_attachment_grants g ON g.seal=s.singleton WHERE s.singleton=1 AND s.format=1 AND s.genesis=?1 AND s.digest=?2 AND g.resource_id=?3 AND g.hash=?4)",
-        params![descriptor.genesis.0.as_slice(),check.seal.0.as_slice(),descriptor.resource.to_storage(),check.hash.as_str()],|row|row.get(0)).map_err(sql_failed)?;
+        "SELECT EXISTS(SELECT 1 FROM shared_attachment_local WHERE genesis=?1 AND resource_id=?2 AND hash=?3)",
+        params![descriptor.genesis.0.as_slice(),descriptor.resource.to_storage(),check.hash.as_str()],|row|row.get(0)).map_err(sql_failed)?;
     if !eligible {
         return Err(Error::bare(Code::Forbidden));
     }
@@ -51,7 +51,10 @@ pub(super) fn check_read(
         .map_err(sql_failed)?;
     let version =
         loro::VersionVector::decode(&encoded).map_err(|_| Error::bare(Code::CorruptState))?;
-    if version != check.governance_version {
+    if version != check.governance_version
+        || position(connection, descriptor.resource)? != check.reference_cut
+        || position(connection, receipt.genesis.body.manifest)? != check.manifest_cut
+    {
         return Err(Error::bare(Code::IdempotencyConflict));
     }
     Ok(())
@@ -106,7 +109,28 @@ pub(super) fn install(
         sealed.canonical(),
         sealed.commitment(),
         receipt,
-    )
+    )?;
+    let mut insert = connection
+        .prepare(
+            "INSERT INTO shared_attachment_local(genesis, resource_id, hash, source, size)
+         SELECT ?1, ?2, hash, 'initial_local', size FROM blobs WHERE hash=?3 AND size=?4",
+        )
+        .map_err(sql_failed)?;
+    for resource in &sealed.cut().resources {
+        for hash in &resource.hashes {
+            if let Some(size) = sealed.initial_local_size(hash) {
+                insert
+                    .execute(params![
+                        receipt.genesis_id.0.as_slice(),
+                        resource.resource.to_storage(),
+                        hash,
+                        size
+                    ])
+                    .map_err(sql_failed)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn install_cut(

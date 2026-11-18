@@ -114,20 +114,46 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .initial_attachments
             .as_ref()
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        let open = &self.open[&target.workspace];
+        let manifest_cut = open.repo.attachment_position(open.manifest_id)?;
+        if manifest_cut.version.version()? != open.manifest.version() {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        let application_kind = open
+            .manifest
+            .kind_of(target.resource)
+            .or_else(|| {
+                open.manifest
+                    .entries()
+                    .iter()
+                    .any(|entry| entry.note == Some(target.resource))
+                    .then(|| "note".to_owned())
+            })
+            .filter(|kind| crate::bootstrap::is_shared_kind(kind))
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
         let check = BlobCheck {
             descriptor,
             governance,
             governance_version,
             seal: commitment.digest,
+            manifest_cut,
+            reference_cut: open.repo.attachment_position(target.resource)?,
             hash,
         };
-        self.open[&target.workspace]
-            .repo
-            .check_shared_blob(&check)?;
+        open.repo.check_shared_blob(&check)?;
+        let references = match self.attachment_references.lookup(&check, &application_kind) {
+            Some(names) => ReferenceInput::Cached(names),
+            None => {
+                ReferenceInput::Capture(open.repo.capture_activation_document(target.resource)?)
+            }
+        };
         Ok(PreparedBlobRead {
             check,
             context,
             request,
+            references,
+            cache: self.attachment_references.clone(),
+            application_kind,
         })
     }
 
@@ -233,6 +259,36 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return Err(Error::bare(Code::Forbidden));
         }
         open.repo.capture_activation_document(document)
+    }
+
+    /// Capture bounded association candidates for the original private activation.
+    pub fn capture_initial_attachment_sources(
+        &mut self,
+        basis: &ActivationBasis,
+        hashes: &[BlobHash],
+        authority: &dyn Authority,
+    ) -> Result<crate::shared_blobs::InitialAttachmentSources> {
+        if hashes.len() > 32 {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
+        let evidence = self.workspace_activation_evidence(basis.workspace)?;
+        authority.check_sealed_activation(basis, &evidence)?;
+        authority.check_current(basis.workspace, &basis.actor)?;
+        self.ensure_open(basis.workspace)?;
+        let repo = &self.open[&basis.workspace].repo;
+        if repo.shared_activation()?.is_some() {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        let mut associated = Vec::new();
+        for hash in hashes {
+            if let Some(blob) = repo.blob(hash)? {
+                associated.push((hash.clone(), blob.size));
+            }
+        }
+        Ok(crate::shared_blobs::InitialAttachmentSources {
+            basis: basis.clone(),
+            associated,
+        })
     }
 
     /// **One document of a private workspace, as durably stored**, for the
