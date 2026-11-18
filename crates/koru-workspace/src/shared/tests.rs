@@ -2884,9 +2884,33 @@ fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoc
     );
     let mut former = standing(binding, genesis, false);
     former.ended = Some(koru_store_wire::MembershipEnded::Removed);
-    window.apply_statement(workspace, Ok(Some(former.clone())), false);
+    let expected = (binding, genesis.key());
+    let mut reply = LocalPendingProbeReply {
+        sharing: None,
+        branches: Vec::new(),
+        refusal: None,
+    };
+    let wrong = standing(DocumentId::new(), genesis, false);
+    confirm_probe_former(
+        &mut reply,
+        &expected,
+        ManifestRef {
+            document: doc,
+            sharing: Some(wrong),
+        },
+    );
+    assert!(reply.sharing.is_none());
+    confirm_probe_former(
+        &mut reply,
+        &expected,
+        ManifestRef {
+            document: doc,
+            sharing: Some(former.clone()),
+        },
+    );
+    window.apply_statement(workspace, Ok(reply.sharing), false);
     let (actual_genesis, removed_epoch) = window.own_copy_identity(workspace).unwrap();
-    assert_eq!(actual_genesis, genesis.key().as_bytes());
+    assert_eq!(actual_genesis.as_slice(), genesis.key().as_bytes());
     assert!(
         window
             .image_authority(explore::koru_document(doc))

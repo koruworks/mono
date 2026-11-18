@@ -146,7 +146,7 @@ fn is_device_name(name: &str) -> bool {
         })
 }
 
-use koru_api_client::{Client, LocalPendingProbeRequest};
+use koru_api_client::Client;
 use koru_store_core::{Code, DocumentId, Error, Result, WorkspaceId, collaboration::FactId};
 use koru_store_wire::AttachmentScope;
 use koru_workspace::store::StoreBlobs;
@@ -175,23 +175,15 @@ pub(crate) fn locate(
     file: DocumentId,
     file_hash: impl FnOnce() -> Result<koru_store_core::BlobHash>,
 ) -> Result<Option<SharedFile>> {
-    let probe = client.store().probe_local_pending(
-        workspace,
-        &LocalPendingProbeRequest {
-            branches: Vec::new(),
-        },
-    )?;
-    let Some(sharing) = probe.sharing else {
-        if probe.refusal.is_some() {
-            return Err(Error::bare(Code::Forbidden));
-        }
+    let reference = client.manifest_ref(workspace)?;
+    let Some(sharing) = reference.sharing else {
         return Ok(None);
     };
     let read = match sharing.ended {
         Some(
             koru_store_wire::MembershipEnded::Left | koru_store_wire::MembershipEnded::Removed,
-        ) => AttachmentRead::OwnCopy,
-        None if probe.refusal.is_none() => AttachmentRead::Member,
+        ) if !sharing.may_write && sharing.publication_basis.is_none() => AttachmentRead::OwnCopy,
+        None => AttachmentRead::Member,
         _ => return Err(Error::bare(Code::Forbidden)),
     };
     let scope = AttachmentScope {

@@ -2181,13 +2181,7 @@ fn workspace_remote_files(
 ) -> Result<Vec<koru_core::DocumentId>, String> {
     let client = client_at_segment(segment, root).map_err(|e| e.to_string())?;
     let standing = client
-        .store()
-        .probe_local_pending(
-            workspace,
-            &koru_api_client::LocalPendingProbeRequest {
-                branches: Vec::new(),
-            },
-        )
+        .manifest_ref(workspace)
         .map_err(|error| error.to_string())?;
     if standing
         .sharing
@@ -2196,9 +2190,6 @@ fn workspace_remote_files(
     {
         // An Own copy never presents a remote fetch, even for missing files.
         return Ok(Vec::new());
-    }
-    if standing.refusal.is_some() {
-        return Err(koru_store_core::Error::bare(koru_store_core::Code::Forbidden).to_string());
     }
     let local = if standing.sharing.is_some() {
         None

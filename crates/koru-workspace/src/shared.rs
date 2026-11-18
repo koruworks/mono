@@ -203,10 +203,14 @@ fn follows(standing: &Standing) -> bool {
 }
 
 fn confirms_own_copy(stated: &SharedStanding) -> bool {
-    matches!(
-        stated.ended,
-        Some(koru_store_wire::MembershipEnded::Left | koru_store_wire::MembershipEnded::Removed)
-    )
+    !stated.may_write
+        && stated.publication_basis.is_none()
+        && matches!(
+            stated.ended,
+            Some(
+                koru_store_wire::MembershipEnded::Left | koru_store_wire::MembershipEnded::Removed
+            )
+        )
 }
 
 /// Whether a refusal states that this member's membership ended, as a
@@ -1999,13 +2003,26 @@ fn start_probe(
     prober: Option<Prober>,
 ) {
     let client = standing.client.clone();
+    let identity = standing.identity.clone();
     let (send, receive) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("koru-shared-standing".into())
         .spawn(move || {
             let answer = match prober {
                 Some(prober) => prober(&client, workspace, branches),
-                None => probe_pending(&client, workspace, branches),
+                None => probe_pending(&client, workspace, branches).map(|mut reply| {
+                    if let Some(identity) = identity.as_ref()
+                        && reply.sharing.is_none()
+                        && reply
+                            .refusal
+                            .clone()
+                            .is_some_and(|refusal| ended_by(&refusal_error(refusal)))
+                        && let Ok(manifest) = client.manifest_ref(workspace)
+                    {
+                        confirm_probe_former(&mut reply, identity, manifest);
+                    }
+                    reply
+                }),
             };
             let _ = send.send(answer);
             if let Some(waker) = waker {
@@ -2018,6 +2035,22 @@ fn start_probe(
         standing.last_probe = Some(Instant::now());
         standing.next_probe = None;
     }
+}
+
+fn confirm_probe_former(
+    reply: &mut LocalPendingProbeReply,
+    expected: &(StoreDocumentId, String),
+    manifest: ManifestRef,
+) {
+    let Some(stated) = manifest.sharing.filter(|stated| {
+        confirms_own_copy(stated) && stated.governance == expected.0 && stated.genesis == expected.1
+    }) else {
+        return;
+    };
+    // Branches were observed and held by the current-only probe. The
+    // retained manifest contributes display standing only.
+    reply.sharing = Some(stated);
+    reply.refusal = None;
 }
 
 fn refusal_error(failure: koru_api_client::Failure) -> Error {
