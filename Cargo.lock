@@ -5449,6 +5449,7 @@ dependencies = [
 name = "koru-agent-worker"
 version = "0.0.3"
 dependencies = [
+ "koru-read",
  "libc",
  "tracing",
  "windows-sys 0.59.0",
