@@ -44,6 +44,7 @@ fn one_batch_waits_for_the_last_visible_picture_without_waiting_for_earlier_pair
         instance,
         sequence: 1,
     };
+    let mut images = ImageCache::for_workspace();
     for i in 0..MAX_WATCHES {
         let scope = ImageViewScope::Shared {
             workspace: 1,
@@ -60,30 +61,57 @@ fn one_batch_waits_for_the_last_visible_picture_without_waiting_for_earlier_pair
             blobs: blobs.clone(),
             demand: AttachmentDemand::BackgroundPicture,
         };
-        assert!(transfers.wait(job, after, Watch::Standby));
+        assert!(images.set_shared_transfer_hold(
+            scope,
+            &job.key.1,
+            "shared_attachment_unavailable",
+            None
+        ));
+        assert!(transfers.wait(job, after));
     }
     transfers.start_watch(Instant::now());
     let batch = batches
         .try_recv()
         .expect("all held scopes enter one wait immediately");
     assert_eq!(batch.len(), MAX_WATCHES);
+    let retired = batch
+        .iter()
+        .find(|entry| entry.job.serial == 1)
+        .unwrap()
+        .job
+        .clone();
+    images.invalidate_shared_previews(retired.key.0, Some(&retired.key.1));
+    transfers.retain_holds(|(scope, hash)| images.has_shared_hold(*scope, hash));
     let late = batch
         .into_iter()
         .find(|entry| entry.job.serial == MAX_WATCHES as u64)
         .unwrap();
     let scope = late.job.scope.clone();
     reply
-        .send(Ok(vec![(
-            late.job,
-            AttachmentStatusUpdate {
-                scope: scope.clone(),
-                revision: AttachmentRevision {
-                    instance,
-                    sequence: 2,
+        .send(Ok(vec![
+            (
+                retired.clone(),
+                AttachmentStatusUpdate {
+                    scope: retired.scope.clone(),
+                    revision: AttachmentRevision {
+                        instance,
+                        sequence: 2,
+                    },
+                    status: AttachmentStatus::Available { size: 80 },
                 },
-                status: AttachmentStatus::Available { size: 100 },
-            },
-        )]))
+            ),
+            (
+                late.job,
+                AttachmentStatusUpdate {
+                    scope: scope.clone(),
+                    revision: AttachmentRevision {
+                        instance,
+                        sequence: 2,
+                    },
+                    status: AttachmentStatus::Available { size: 100 },
+                },
+            ),
+        ]))
         .unwrap();
     let (arrived, reply) = transfers.receive().expect("one changed pair was returned");
     assert_eq!(arrived.scope, scope);
@@ -91,5 +119,22 @@ fn one_batch_waits_for_the_last_visible_picture_without_waiting_for_earlier_pair
         reply.unwrap().status,
         AttachmentStatus::Available { size: 100 }
     );
-    assert_eq!(transfers.held.len(), MAX_WATCHES - 1);
+    assert!(
+        transfers.receive().is_none(),
+        "the retired in-flight update is stale"
+    );
+    assert_eq!(transfers.held.len(), MAX_WATCHES - 2);
+    assert!(images.set_shared_transfer_hold(
+        retired.key.0,
+        &retired.key.1,
+        "shared_attachment_unavailable",
+        None
+    ));
+    assert!(transfers.wait(
+        Job {
+            serial: MAX_WATCHES as u64 + 1,
+            ..retired
+        },
+        after
+    ));
 }

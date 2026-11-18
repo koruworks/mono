@@ -103,8 +103,8 @@ const MASTER_COUNT: usize = 512;
 const SHARED_BYTES: usize = 384 * 1024 * 1024;
 const VISIBLE_GRACE: Duration = Duration::from_millis(500);
 const DEMAND_LIMIT: usize = 128;
-const HOLDS_PER_SCOPE: usize = 128;
-const HOLD_SCOPES: usize = 32;
+#[cfg(test)]
+const SHARED_HOLD_LIMIT: usize = u128::BITS as usize;
 
 struct SharedImage {
     brush: Arc<ImageBrush>,
@@ -117,6 +117,33 @@ struct SharedHold {
     reason: &'static str,
     retry_cost: Option<usize>,
     transfer_bytes: Option<u64>,
+    slot: u8,
+}
+
+#[derive(Default)]
+struct PreviewPaint {
+    current: u64,
+    occupied: u128,
+    // One bit per bounded hold slot, per open window. Closing a window or
+    // starting its next paint releases its pins.
+    windows: HashMap<u64, u128>,
+}
+
+impl PreviewPaint {
+    fn pin(&mut self, slot: u8) {
+        *self.windows.entry(self.current).or_default() |= 1 << slot;
+    }
+
+    fn pinned(&self) -> u128 {
+        self.windows.values().fold(0, |all, pins| all | pins)
+    }
+
+    fn forget(&mut self, slot: u8) {
+        self.occupied &= !(1 << slot);
+        for pins in self.windows.values_mut() {
+            *pins &= !(1 << slot);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -158,6 +185,7 @@ pub struct ImageCache {
     scope: Mutex<ImageViewScope>,
     shared_pixels: HashMap<ImageViewScope, HashMap<String, SharedImage>>,
     shared_holds: HashMap<ImageViewScope, HashMap<String, SharedHold>>,
+    preview_paint: Mutex<PreviewPaint>,
     demands: Mutex<Demands>,
     demand_private: bool,
     shared_bytes: usize,
@@ -225,15 +253,6 @@ impl ImageCache {
         if old != scope {
             self.pending.clear();
             self.holds.clear();
-            // A deliberate focus change may retire an inactive memo group.
-            // A steady pane never repeatedly reopens its exhausted group.
-            if matches!(scope, ImageViewScope::Shared { .. })
-                && !self.shared_holds.contains_key(&scope)
-                && self.shared_holds.len() >= HOLD_SCOPES
-                && let Some(inactive) = self.shared_holds.keys().find(|key| **key != old).copied()
-            {
-                self.shared_holds.remove(&inactive);
-            }
         }
     }
 
@@ -253,18 +272,36 @@ impl ImageCache {
         Restore(&self.scope, std::mem::replace(&mut *current, scope))
     }
 
+    /// Start one paint pass spanning all panes in a window.
+    pub fn begin_preview_frame(&self, window: u64) {
+        let mut paint = self.preview_paint.lock().unwrap_or_else(|p| p.into_inner());
+        paint.current = window;
+        paint.windows.remove(&window);
+    }
+
+    pub fn forget_preview_window(&mut self, window: u64) {
+        self.preview_paint
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .windows
+            .remove(&window);
+    }
+
     /// Stage only visible demand, coalesced across frames and bounded before
     /// the host can turn it into a Store request.
     fn demand(&self, scope: ImageViewScope, hash: &str) {
-        if matches!(scope, ImageViewScope::Shared { .. }) && !self.has_memo_space(scope, hash) {
-            return;
-        }
         let hold = self
             .shared_holds
             .get(&scope)
             .and_then(|holds| holds.get(hash));
-        if hold.is_some_and(|hold| hold.retry_cost.is_none()) {
-            return;
+        if let Some(hold) = hold {
+            self.preview_paint
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pin(hold.slot);
+            if hold.retry_cost.is_none() {
+                return;
+            }
         }
         let now = Instant::now();
         let waits_for_room = hold
@@ -286,12 +323,15 @@ impl ImageCache {
         }
     }
 
-    fn has_memo_space(&self, scope: ImageViewScope, hash: &str) -> bool {
+    fn memo_has_room(&self) -> bool {
+        let paint = self.preview_paint.lock().unwrap_or_else(|p| p.into_inner());
+        paint.occupied != u128::MAX || paint.pinned() != u128::MAX
+    }
+
+    pub fn has_shared_hold(&self, scope: ImageViewScope, hash: &str) -> bool {
         self.shared_holds
             .get(&scope)
-            .map_or(self.shared_holds.len() < HOLD_SCOPES, |group| {
-                group.contains_key(hash) || group.len() < HOLDS_PER_SCOPE
-            })
+            .is_some_and(|group| group.contains_key(hash))
     }
 
     pub fn needs_preview(&self, scope: ImageViewScope, hash: &str) -> bool {
@@ -301,7 +341,7 @@ impl ImageCache {
     fn needs_preview_at(&self, scope: ImageViewScope, hash: &str, now: Instant) -> bool {
         match scope {
             ImageViewScope::Shared { .. } => {
-                self.has_memo_space(scope, hash)
+                (self.has_shared_hold(scope, hash) || self.memo_has_room())
                     && !self
                         .shared_pixels
                         .get(&scope)
@@ -327,17 +367,29 @@ impl ImageCache {
         scope: ImageViewScope,
         hash: Option<&str>,
     ) -> bool {
+        let paint = self
+            .preview_paint
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner());
         if let Some(hash) = hash {
             let Some(group) = self.shared_holds.get_mut(&scope) else {
                 return false;
             };
-            let changed = group.remove(hash).is_some();
+            let removed = group.remove(hash);
+            if let Some(hold) = &removed {
+                paint.forget(hold.slot);
+            }
             if group.is_empty() {
                 self.shared_holds.remove(&scope);
             }
-            changed
+            removed.is_some()
+        } else if let Some(group) = self.shared_holds.remove(&scope) {
+            for hold in group.values() {
+                paint.forget(hold.slot);
+            }
+            true
         } else {
-            self.shared_holds.remove(&scope).is_some()
+            false
         }
     }
 
@@ -364,6 +416,9 @@ impl ImageCache {
         }
         pending.keys.clear();
         let mut queue = std::mem::take(&mut pending.queue);
+        // Every pane has now painted. An early missing row cannot retire a
+        // hold for a later visible row in this same frame.
+        queue.retain(|(scope, hash)| self.needs_preview_at(*scope, hash, now));
         for key in due {
             if queue.len() < DEMAND_LIMIT
                 && self.needs_preview_at(key.0, &key.1, now)
@@ -462,12 +517,7 @@ impl ImageCache {
         );
         self.shared_bytes += bytes;
         self.shared_count += 1;
-        if let Some(group) = self.shared_holds.get_mut(&scope) {
-            group.remove(hash);
-            if group.is_empty() {
-                self.shared_holds.remove(&scope);
-            }
-        }
+        self.invalidate_shared_previews(scope, Some(hash));
         true
     }
 
@@ -511,15 +561,51 @@ impl ImageCache {
         {
             return false;
         }
-        if !self.has_memo_space(scope, hash) {
-            return false;
+        if let Some(hold) = self
+            .shared_holds
+            .get_mut(&scope)
+            .and_then(|group| group.get_mut(hash))
+        {
+            hold.reason = reason;
+            hold.retry_cost = retry_cost;
+            hold.transfer_bytes = transfer_bytes;
+            return true;
         }
+        let paint = self
+            .preview_paint
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner());
+        if paint.occupied == u128::MAX {
+            let unpinned = !paint.pinned();
+            if unpinned == 0 {
+                return false;
+            }
+            let slot = unpinned.trailing_zeros() as u8;
+            let candidate = self.shared_holds.iter().find_map(|(scope, group)| {
+                group
+                    .iter()
+                    .find(|(_, hold)| hold.slot == slot)
+                    .map(|(hash, _)| (*scope, hash.to_owned()))
+            });
+            let Some((old_scope, old_hash)) = candidate else {
+                return false;
+            };
+            self.invalidate_shared_previews(old_scope, Some(&old_hash));
+        }
+        let paint = self
+            .preview_paint
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner());
+        let slot = (!paint.occupied).trailing_zeros() as u8;
+        paint.occupied |= 1 << slot;
+        paint.pin(slot);
         self.shared_holds.entry(scope).or_default().insert(
             hash.to_owned(),
             SharedHold {
                 reason,
                 retry_cost,
                 transfer_bytes,
+                slot,
             },
         );
         true
@@ -888,17 +974,75 @@ mod tests {
     }
 
     #[test]
-    fn a_full_refusal_group_does_not_forget_its_failures_and_retry_every_frame() {
+    fn full_visible_holds_are_pinned_even_if_an_overflow_picture_paints_first() {
         let mut cache = ImageCache::for_workspace();
         let a = shared_scope(10, 1);
-        for index in 0..HOLDS_PER_SCOPE {
-            cache.set_shared_hold(a, &index.to_string(), "shared_preview_missing", None);
+        for index in 0..SHARED_HOLD_LIMIT {
+            assert!(cache.set_shared_hold(a, &index.to_string(), "shared_preview_missing", None));
         }
-        assert!(!cache.set_shared_hold(a, "new", "shared_preview_missing", None));
-        assert!(!cache.needs_preview(a, "0"));
-        assert!(!cache.needs_preview(a, "new"));
-        assert!(cache.invalidate_shared_previews(a, None));
-        assert!(cache.needs_preview(a, "new"));
+        for _ in 0..3 {
+            cache.begin_preview_frame(2);
+            {
+                let _scope = cache.in_view_scope(a);
+                assert!(cache.get("overflow").is_none());
+                for index in 0..SHARED_HOLD_LIMIT {
+                    assert!(cache.get(&index.to_string()).is_none());
+                }
+            }
+            assert!(cache.take_demands(Instant::now()).is_empty());
+            assert!(!cache.set_shared_hold(a, "overflow", "shared_preview_missing", None));
+        }
+        assert!(cache.preview_deadline().is_none());
+
+        cache.begin_preview_frame(1);
+        {
+            let _scope = cache.in_view_scope(a);
+            assert!(cache.get("overflow").is_none());
+        }
+        assert!(
+            cache.take_demands(Instant::now()).is_empty(),
+            "other window still has these holds onscreen"
+        );
+        cache.forget_preview_window(2);
+        assert!(cache.needs_preview(a, "overflow"));
+    }
+
+    #[test]
+    fn scrolling_across_more_than_a_full_batch_allows_a_retired_pair_to_return() {
+        let mut cache = ImageCache::for_workspace();
+        let a = shared_scope(10, 1);
+        let b = shared_scope(11, 1);
+        for index in 0..80 {
+            assert!(cache.set_shared_hold(a, &index.to_string(), "shared_preview_missing", None));
+        }
+        cache.begin_preview_frame(1);
+        for index in 0..80 {
+            assert!(cache.set_shared_hold(b, &index.to_string(), "shared_preview_missing", None));
+        }
+        assert_eq!(
+            cache.shared_holds.values().map(HashMap::len).sum::<usize>(),
+            SHARED_HOLD_LIMIT
+        );
+        let retired = (0..80)
+            .map(|i| i.to_string())
+            .find(|hash| !cache.has_shared_hold(a, hash))
+            .unwrap();
+        assert!(cache.has_shared_hold(b, &retired));
+        cache.begin_preview_frame(1);
+        {
+            let _scope = cache.in_view_scope(a);
+            assert!(cache.get(&retired).is_none());
+        }
+        assert_eq!(
+            cache
+                .take_demands(Instant::now())
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [(a, retired.clone())]
+        );
+        assert!(cache.set_shared_hold(a, &retired, "shared_preview_missing", None));
+        assert!(cache.has_shared_hold(a, &retired));
+        assert!(!cache.needs_preview(a, &retired));
     }
 
     /// A mip built off the draw thread is the one the draw uses: the first

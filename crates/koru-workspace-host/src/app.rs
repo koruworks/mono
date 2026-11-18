@@ -15793,6 +15793,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.delegate_folder_check = None;
         }
         self.panes.remove(&id);
+        self.images.forget_preview_window(u64::from(id));
         if self.panes.is_empty() {
             self.runtime.settings.save_all(
                 &self.runtime.profile_dir,
@@ -17431,6 +17432,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             });
         {
             let _phase = timing::Watch::start("redraw.draw");
+            self.images.begin_preview_frame(u64::from(id));
             pane.view.draw(
                 &mut self.scene,
                 &self.runtime.workspace,
