@@ -73,10 +73,10 @@ hayro-interpret = { workspace = true }
 # drawn by `vello_cpu`. Pure Rust, so it builds everywhere; it is only called
 # when recognition is.
 hayro = { workspace = true }
-# Picture files for the reader: the six formats this worker reads, the EXIF
-# orientation a photograph carries, and the scaling down. No AVIF (native
-# dav1d), no format a phone's camera roll would not hold.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+# OCR still admits the six formats listed in picture.rs. Decode-only
+# previews use the same default image features as the desktop host so an
+# existing private picture need not change format when the helper opens it.
+image = "0.25"
 tracing = { workspace = true }
 serde_json = { workspace = true }
 

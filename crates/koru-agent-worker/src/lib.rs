@@ -54,6 +54,8 @@ pub mod supervisor;
 #[cfg(windows)]
 mod windows_job;
 
+pub mod contained_pipe;
+
 use std::io::Read;
 
 /// Set by the supervisor on a worker it spawned as a process-group leader.

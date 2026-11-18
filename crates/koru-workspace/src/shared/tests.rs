@@ -2818,3 +2818,49 @@ fn a_former_members_open_copy_turns_editable_when_a_rejoin_completes() {
     tab.type_line("the rejoined member writes").unwrap();
     assert!(tab.joins() > 0, "the rejoined copy did not join its room");
 }
+
+#[test]
+fn image_authority_requires_confirmation_and_changes_with_share() {
+    let workspace = WorkspaceId::new();
+    let document = DocumentId::new();
+    let id = explore::koru_document(document);
+    let home = koru_core::WorkspaceId::from_uuid(workspace.as_uuid());
+    let (session, _link) = store::StoreSession::for_system_test(workspace, document);
+    let client = session.client().clone();
+    let mut window = Workspace::new(WorkspaceDoc::create(home, "image page").unwrap());
+    window.current = Some(home);
+    window.store = Some(("image-authority-test".to_owned(), None));
+    assert_eq!(window.image_authority(id), None, "unknown Store standing");
+    window
+        .standings
+        .insert(workspace, Standing::new(Known::Pending, client));
+    assert_eq!(window.image_authority(id), None, "pending standing");
+    window.apply_statement(workspace, Err(Error::bare(Code::StoreUnreachable)), false);
+    assert_eq!(
+        window.image_authority(id),
+        None,
+        "failure is not private evidence"
+    );
+    assert!(window.apply_statement(workspace, Ok(None), false));
+    assert_eq!(window.image_authority(id), Some((home, None)));
+    window.standings.get_mut(&workspace).unwrap().notice = Some(1);
+    assert_eq!(
+        window.image_authority(id),
+        None,
+        "an outstanding notice hides the private scope"
+    );
+
+    let genesis = FactId([71; 32]);
+    assert!(window.apply_statement(
+        workspace,
+        Ok(Some(standing(DocumentId::new(), genesis, false))),
+        true
+    ));
+    window.standings.get_mut(&workspace).unwrap().notice = None;
+    let expected = genesis.key();
+    assert_eq!(
+        window.image_authority(id),
+        Some((home, Some(expected.as_bytes().try_into().unwrap()))),
+        "confirmed shared standing uses a different cache identity"
+    );
+}

@@ -2085,6 +2085,17 @@ impl StoreBlobs {
         self.client.get_blob(self.workspace, &parsed)
     }
 
+    pub fn get_limited(
+        &self,
+        hash: &koru_core::node::BlobHash,
+        limit: usize,
+    ) -> Result<Vec<u8>, Error> {
+        let parsed = koru_store_core::model::BlobHash::parse(&hash.0)?;
+        self.client
+            .store()
+            .get_blob_limited(self.workspace, &parsed, limit)
+    }
+
     /// The bytes behind an address **a shared document names**, read through
     /// the Store's scoped route: document and address together, answered
     /// only for a pair on the workspace's sealed list, from this device's own
@@ -2102,10 +2113,11 @@ impl StoreBlobs {
         &self,
         document: koru_core::DocumentId,
         hash: &koru_core::node::BlobHash,
+        max_bytes: usize,
     ) -> Result<Vec<u8>, Error> {
         let parsed = koru_store_core::model::BlobHash::parse(&hash.0)?;
         let resource = crate::explore::store_document(document);
-        read_whole_scoped(&parsed, |offset, length| {
+        read_whole_scoped(&parsed, max_bytes, |offset, length| {
             self.client
                 .store()
                 .shared_blob_range(self.workspace, resource, &parsed, offset, length)
@@ -2127,12 +2139,12 @@ impl StoreBlobs {
 /// short (the Store's range read is short only at the end), and the bytes are
 /// returned only when they hash to `hash`.
 ///
-/// Bounded by the largest object the Store accepts, so a Store that kept
-/// answering full ranges could not grow this without end.
+/// Bounded by the caller before each range is appended.
 ///
 /// [`MAX_RANGE`]: koru_store_core::shared_blobs::MAX_RANGE
 pub(crate) fn read_whole_scoped(
     hash: &koru_store_core::model::BlobHash,
+    max_bytes: usize,
     mut range: impl FnMut(u64, usize) -> Result<Vec<u8>, Error>,
 ) -> Result<Vec<u8>, Error> {
     use koru_store_core::errors::Code;
@@ -2144,10 +2156,10 @@ pub(crate) fn read_whole_scoped(
             return Err(Error::bare(Code::CorruptState));
         }
         let last = chunk.len() < step;
-        bytes.extend_from_slice(&chunk);
-        if bytes.len() as u64 > koru_store_core::ports::BLOB_UPLOAD_BODY_LIMIT {
+        if chunk.len() > max_bytes.saturating_sub(bytes.len()) {
             return Err(Error::bare(Code::PayloadTooLarge));
         }
+        bytes.extend_from_slice(&chunk);
         if last {
             break;
         }

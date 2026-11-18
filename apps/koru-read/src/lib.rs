@@ -56,6 +56,7 @@ pub mod bootstrap;
 pub mod budget;
 pub mod cli;
 pub mod idle;
+mod image_decode;
 pub mod job;
 pub mod log;
 pub mod mixed;
@@ -87,6 +88,7 @@ pub fn run() -> std::process::ExitCode {
             println!("{}", cli::version());
             return std::process::ExitCode::SUCCESS;
         }
+        cli::Command::DecodeImage => return image_decode::run(),
         cli::Command::Serve => {}
     }
 

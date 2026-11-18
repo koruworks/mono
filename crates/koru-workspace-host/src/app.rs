@@ -2898,12 +2898,6 @@ struct App<H: Host> {
     /// prevents decoded bytes from one workspace masking a missing local copy
     /// in another.
     image_scope: Option<(WorkspaceId, koru_core::DocumentId)>,
-    /// Whether the last scan read its pictures as a shared document's
-    /// ([`decode_missing_images`](Self::decode_missing_images)). The window
-    /// learns a workspace is shared from the Store a moment after it opens;
-    /// when that answer arrives the pictures are asked for again by the
-    /// scoped route, rather than left at the ordinary route's refusal.
-    image_reads_shared: bool,
     /// The workspace tag table as last read from the system document —
     /// pushed into every pane so attribute chips and the tag chooser resolve
     /// ids without a view ever reaching the store. Refreshed when
@@ -6185,7 +6179,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             share_drain_due: true,
             share_import_in_flight: None,
             releasing: Vec::new(),
-            images: ImageCache::new(),
+            images: ImageCache::for_workspace(),
             pending: Some(view),
             from_the_agent: Vec::new(),
             last_agent_pins: Vec::new(),
@@ -6198,7 +6192,6 @@ Nothing was written. The store starts on demand, so this usually means it could 
             primary: None,
             images_dirty: true,
             image_scope: None,
-            image_reads_shared: false,
             tag_table: Vec::new(),
             list_table: Vec::new(),
             last_context_poll: None,
@@ -7752,30 +7745,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn decode_missing_images(&mut self) -> bool {
+        use koru_draw::image::ImageViewScope;
         self.sync_image_scope();
-        // A shared document's pictures are read as that document's: the
-        // Store answers only for a pair on the sealed list, which is what
-        // lets the person who shared see their own pictures again without
-        // opening the workspace-wide read every member would then have.
-        let shared = self.runtime.workspace.active().filter(|document| {
-            self.runtime
-                .workspace
-                .shared_for_document(*document)
-                .is_some()
-        });
-        if shared.is_some() != self.image_reads_shared {
-            // One field compare a tick; a scan only when the answer moved.
-            // The loads in flight were asked the other way, so their
-            // addresses are forgotten and asked again, not deduplicated
-            // against an answer that will be the wrong route's.
-            self.image_reads_shared = shared.is_some();
-            self.image_loader.clear();
-            self.images_dirty = true;
-        }
-        let dirty = self.images_dirty.then(|| {
+        let workspace = &self.runtime.workspace;
+        let scope = self.images.view_scope();
+        let dirty = (self.images_dirty && matches!(scope, ImageViewScope::Private(_))).then(|| {
             self.images_dirty = false;
-            self.runtime
-                .workspace
+            workspace
                 .ws
                 .blob_hashes()
                 .unwrap_or_default()
@@ -7783,55 +7759,31 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 .filter(|hash| !self.images.contains(hash))
                 .collect::<Vec<_>>()
         });
-        let workspace = self
-            .runtime
-            .workspace
-            .active_workspace()
-            .unwrap_or(self.runtime.current);
-        let blobs = self.runtime.workspace.active_blobs();
+        let current = workspace.active_workspace().unwrap_or(self.runtime.current);
         self.image_loader
-            .decode_missing(workspace, &mut self.images, dirty, blobs.as_ref(), shared)
+            .decode_missing(workspace, current, &mut self.images, dirty)
     }
 
-    /// Re-scope image work when the selected tab changes.
-    ///
-    /// A different document in the same workspace needs a fresh hash scan. A
-    /// different workspace also needs an empty decoded cache: otherwise a hash
-    /// decoded for one workspace can make another workspace look as though it
-    /// durably owns bytes it does not have.
+    /// Re-scope the shell's own drawing and private prefetch. Split panes
+    /// use their own scopes at the draw boundary, not the focused one.
     fn sync_image_scope(&mut self) {
-        let next = self.runtime.workspace.active().map(|document| {
+        use koru_draw::image::ImageViewScope;
+        let workspace = &self.runtime.workspace;
+        let next = workspace.active().map(|document| {
             (
-                self.runtime
-                    .workspace
-                    .active_workspace()
-                    .unwrap_or(self.runtime.current),
+                workspace.active_workspace().unwrap_or(self.runtime.current),
                 document,
             )
         });
-        // **Unconditionally, before the early return.** The cache answers for
-        // exactly one workspace's associations, and this is the one line that
-        // says which — so there is no ordering in which a frame is drawn
-        // against a scope that has moved on. It is a field write.
-        self.images.set_scope(
-            next.map(|scope| scope.0.as_uuid().as_u128())
-                .unwrap_or(ImageCache::UNSCOPED),
-        );
-        if next == self.image_scope {
-            return;
-        }
-        let workspace_changed = self.image_scope.map(|scope| scope.0) != next.map(|scope| scope.0);
-        if workspace_changed {
-            // **The pixels stay.** Emptying the cache was the safe answer while
-            // bytes were filed per workspace and nothing here could tell
-            // "decoded" from "allowed" apart; the scope above now does, so
-            // coming back to a tab costs nothing instead of a full re-decode.
-            // Only the in-flight loads are dropped, because their results name
-            // the workspace that is no longer current.
-            self.image_loader.clear();
+        let scope = match next {
+            Some((_, document)) => crate::image_decode::view_scope(workspace, document),
+            None => ImageViewScope::Private(self.runtime.current.as_uuid().as_u128()),
+        };
+        if self.images.view_scope() != scope || self.image_scope != next {
+            self.images.set_view_scope(scope);
+            self.images_dirty = true;
         }
         self.image_scope = next;
-        self.images_dirty = true;
     }
 
     /// Open a window showing `editor`, and return its id.
@@ -14380,7 +14332,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         self.host.adopt_workspace(&mut self.runtime.workspace);
         self.show_active_document();
         self.image_scope = None;
-        self.images = ImageCache::new();
+        self.images = ImageCache::for_workspace();
         self.image_loader.clear();
         self.images_dirty = false;
         for pane in self.panes.values_mut() {
@@ -15136,7 +15088,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         self.releasing.clear();
 
         self.host.adopt_workspace(&mut self.runtime.workspace);
-        self.images = ImageCache::new();
+        self.images = ImageCache::for_workspace();
         self.image_loader.clear();
         self.image_scope = None;
         self.images_dirty = true;
@@ -20556,7 +20508,13 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         if let Some(pending) = &self.pending_reveal {
             deadline = deadline.min(pending.deadline);
         }
-        if let Some(due) = self.image_loader.retry_due() {
+        if let Some(due) = self
+            .image_loader
+            .retry_due()
+            .into_iter()
+            .chain(self.images.preview_deadline())
+            .min()
+        {
             deadline = deadline.min(due);
         }
         if let Some(due) = background {
