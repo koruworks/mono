@@ -186,7 +186,8 @@ fn filename(path: &Path) -> String {
         .to_owned()
 }
 
-fn mime_for_name(name: &str) -> &'static str {
+/// The filename-based MIME metadata supplied for an opaque local file.
+pub fn mime_for_name(name: &str) -> &'static str {
     match Path::new(name)
         .extension()
         .and_then(|value| value.to_str())

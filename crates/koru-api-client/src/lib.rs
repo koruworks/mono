@@ -120,7 +120,6 @@ pub const CONTROL_SCOPE: &str = "gateway.control";
 /// [`CONTROL_SCOPE`]'s are pinned.
 pub const EVENTS_READ_SCOPE: &str = "events.read";
 
-pub use koru_store_client::InvitationDraft;
 pub use koru_store_client::states_authoritative_denial;
 pub use koru_store_client::{
     AcceptWorkspaceJoin, InvitationCodeText, JoinDraft, LocalJoinResume, PreviewWorkspaceJoin,
@@ -141,6 +140,10 @@ pub use koru_store_client::{
     SearchResponse, Status, Stopping, UnassignedReason, UnassignedWorkspace, WorkspaceAppearance,
     WorkspaceAuthority, WorkspaceAuthorityState, WorkspaceAvailabilityIssue,
     WorkspaceCreationContext,
+};
+pub use koru_store_client::{
+    AttachmentDemand, AttachmentRevision, AttachmentScope, AttachmentStatus,
+    AttachmentStatusUpdate, InvitationDraft, WaitAttachmentStatus,
 };
 pub use koru_store_client::{
     ChangeMember, ConnectedMember, DocumentNotSyncing, ListNotSyncing, MemberAction,

@@ -55,6 +55,9 @@ pub mod supervisor;
 mod windows_job;
 
 pub mod contained_pipe;
+// Optional reader protocol binding. The base supervision paths stay role-agnostic.
+#[cfg(feature = "read-image-client")]
+pub mod read_image_client;
 
 use std::io::Read;
 

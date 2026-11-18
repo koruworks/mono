@@ -45,6 +45,7 @@ pub(crate) mod parts {
     /// row, scoped by the same uuid.
     pub const OBJECT: ControlPart = ControlPart::new("canvas-object");
     pub const RESPOND: ControlPart = ControlPart::new("canvas-respond");
+    pub const PICTURE: ControlPart = ControlPart::new("canvas-picture-action");
     pub const DIALOG: ControlPart = ControlPart::new("dialog");
     pub const AGENTS: ControlPart = ControlPart::new("agents");
 }
@@ -104,6 +105,19 @@ impl CanvasView {
                     .with_bounds(cx.place(bounds))
                     .with_action(Action::Click)
                 });
+                let picture = object.picture_control.map(|(bounds, action)| {
+                    let node = SemanticNode::new(
+                        Occurrence::model(cx.window, cx.view, object.key.0, parts::PICTURE),
+                        Role::Button,
+                    )
+                    .with_label(action.label(cx.lang))
+                    .with_action(Action::Click);
+                    if let Some(bounds) = bounds {
+                        node.with_bounds(cx.place(bounds))
+                    } else {
+                        node
+                    }
+                });
                 SemanticNode::new(cx.object(object.key), Role::ListBoxOption)
                     .with_label(object.label)
                     .with_bounds(cx.place(object.bounds))
@@ -111,7 +125,7 @@ impl CanvasView {
                     // No `selected`, for the Tasks page's reason: it would cost
                     // the option its Invoke. The selection is published as focus.
                     .with_actions([Action::Click, Action::Focus, Action::ScrollIntoView])
-                    .with_children(response.into_iter().collect())
+                    .with_children(response.into_iter().chain(picture).collect())
             })
             .collect();
         let name = if cx.name.trim().is_empty() {
@@ -216,6 +230,9 @@ impl CanvasView {
         let key = koru_canvas_ui::ObjectKey(uuid);
         if self.object(node_of(key)).is_none() {
             return false;
+        }
+        if target.part == parts::PICTURE {
+            return action == Action::Click && self.surface.request_picture_transfer(key);
         }
         if target.part == parts::RESPOND {
             if action == Action::Click

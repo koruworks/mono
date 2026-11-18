@@ -11,12 +11,16 @@ use koru_draw::ImageCache;
 use koru_draw::image::ImageViewScope;
 use koru_read::image_decode::INPUT_LIMIT;
 use koru_store_core::errors::{Code, Error};
+use koru_store_wire::{AttachmentDemand, AttachmentStatus};
 use koru_workspace::{Blobs, Workspace};
 use peniko::ImageBrush;
 use winit::event_loop::EventLoopProxy;
 
 use crate::app::Wake;
 use crate::image_decode::{self, view_scope};
+
+mod attachments;
+pub(crate) use attachments::attachment_scope;
 
 const IMAGE_RETRY_EVERY: Duration = Duration::from_secs(3);
 const MAX_DEMAND: usize = 128;
@@ -27,6 +31,8 @@ type Key = (ImageViewScope, String);
 struct ImageLoadRequest {
     key: Key,
     epoch: u64,
+    access_epoch: Option<u64>,
+    after_arrival: bool,
     blobs: Blobs,
 }
 
@@ -38,6 +44,8 @@ struct Decoded {
 struct ImageLoadResult {
     key: Key,
     epoch: u64,
+    access_epoch: Option<u64>,
+    after_arrival: bool,
     decoded: Result<Option<Decoded>, Error>,
 }
 
@@ -142,6 +150,9 @@ pub struct ImageLoader {
     epoch: u64,
     retry: HashSet<(WorkspaceId, String)>,
     shared_retry: HashMap<Key, Instant>,
+    shared_epochs: HashMap<ImageViewScope, u64>,
+    landed: HashSet<Key>,
+    transfers: attachments::Transfers,
     retry_due: Option<Instant>,
 }
 
@@ -149,7 +160,7 @@ impl ImageLoader {
     pub fn spawn(proxy: &EventLoopProxy<Wake>) -> Self {
         let (requests, request) = mpsc::sync_channel::<ImageLoadRequest>(1);
         let (result, results) = mpsc::sync_channel(1);
-        let proxy = proxy.clone();
+        let wake_decode = proxy.clone();
         let worker = std::thread::Builder::new()
             .name("koru-image-loader".into())
             .spawn(move || {
@@ -159,21 +170,28 @@ impl ImageLoader {
                         .send(ImageLoadResult {
                             key: request.key,
                             epoch: request.epoch,
+                            access_epoch: request.access_epoch,
+                            after_arrival: request.after_arrival,
                             decoded,
                         })
                         .is_err()
                     {
                         break;
                     }
-                    let _ = proxy.send_event(Wake::Store);
+                    let _ = wake_decode.send_event(Wake::Store);
                 }
             });
-        Self::new(worker.ok().map(|_| requests), results)
+        Self::new(
+            worker.ok().map(|_| requests),
+            results,
+            attachments::Transfers::spawn(proxy),
+        )
     }
 
     fn new(
         tx: Option<mpsc::SyncSender<ImageLoadRequest>>,
         rx: mpsc::Receiver<ImageLoadResult>,
+        transfers: attachments::Transfers,
     ) -> Self {
         Self {
             tx,
@@ -184,6 +202,9 @@ impl ImageLoader {
             epoch: 0,
             retry: HashSet::new(),
             shared_retry: HashMap::new(),
+            shared_epochs: HashMap::new(),
+            landed: HashSet::new(),
+            transfers,
             retry_due: None,
         }
     }
@@ -192,6 +213,7 @@ impl ImageLoader {
         self.retry_due
             .into_iter()
             .chain(self.shared_retry.values().copied())
+            .chain(self.transfers.retry_due())
             .min()
     }
 
@@ -201,6 +223,9 @@ impl ImageLoader {
         self.queued.clear();
         self.retry.clear();
         self.shared_retry.clear();
+        self.shared_epochs.clear();
+        self.landed.clear();
+        self.transfers.clear();
         self.retry_due = None;
     }
 
@@ -224,6 +249,7 @@ impl ImageLoader {
                 && let Some(old) = self.queue.pop_back()
             {
                 self.queued.remove(&old);
+                self.landed.remove(&old);
             }
             self.queued.insert(key.clone());
         }
@@ -237,15 +263,24 @@ impl ImageLoader {
         images: &mut ImageCache,
         dirty_hashes: Option<Vec<String>>,
     ) -> bool {
-        let mut changed = false;
+        let mut changed = self.refresh_transfer_epochs(workspace, images);
+        changed |= self.receive_transfers(workspace, images);
         if let Ok(result) = self.rx.try_recv() {
             self.busy = None;
             if result.epoch == self.epoch {
-                changed = match result.key.0 {
-                    ImageViewScope::Shared { document, .. }
-                        if view_scope(workspace, document_id(document)) == result.key.0 =>
+                changed |= match result.key.0 {
+                    ImageViewScope::Shared { .. }
+                        if result.access_epoch.is_some()
+                            && scope_epoch(workspace, result.key.0) == result.access_epoch =>
                     {
-                        self.receive_shared(result, images)
+                        if self.landed.contains(&result.key) && !result.after_arrival {
+                            // The old local read may finish after the receive
+                            // made the object available. Decode the new bytes.
+                            self.prioritize(result.key);
+                            true
+                        } else {
+                            self.receive_shared(result, workspace, images)
+                        }
                     }
                     ImageViewScope::Private(scope) => self.receive_private(
                         workspace_id(scope),
@@ -308,12 +343,16 @@ impl ImageLoader {
                 ImageViewScope::Private(home) => workspace.image_blobs_in(workspace_id(home)),
                 _ => None,
             };
+            let access_epoch = scope_epoch(workspace, scope);
             if let Some(blobs) = blobs
+                && (!matches!(scope, ImageViewScope::Shared { .. }) || access_epoch.is_some())
                 && let Some(tx) = &self.tx
                 && tx
                     .try_send(ImageLoadRequest {
                         key: key.clone(),
                         epoch: self.epoch,
+                        access_epoch,
+                        after_arrival: self.landed.contains(&key),
                         blobs,
                     })
                     .is_ok()
@@ -325,16 +364,181 @@ impl ImageLoader {
         changed
     }
 
-    fn receive_shared(&mut self, result: ImageLoadResult, images: &mut ImageCache) -> bool {
+    fn refresh_transfer_epochs(&mut self, workspace: &Workspace, images: &mut ImageCache) -> bool {
+        self.shared_epochs.retain(|scope, _| {
+            images.has_shared_holds(*scope)
+                || self.transfers.has_scope(*scope)
+                || self.landed.iter().any(|(pending, _)| pending == scope)
+                || self.shared_retry.keys().any(|(held, _)| held == scope)
+        });
+        let expired: Vec<_> = self
+            .shared_epochs
+            .iter()
+            .filter_map(|(scope, epoch)| {
+                (scope_epoch(workspace, *scope) != Some(*epoch)).then_some(*scope)
+            })
+            .collect();
+        let mut changed = false;
+        for scope in expired {
+            self.shared_epochs.remove(&scope);
+            self.transfers.invalidate(scope);
+            self.shared_retry.retain(|(held, _), _| *held != scope);
+            self.landed.retain(|(held, _)| *held != scope);
+            changed |= images.invalidate_shared_previews(scope, None);
+        }
+        changed
+    }
+
+    fn start_transfer(
+        &mut self,
+        workspace: &Workspace,
+        key: Key,
+        demand: AttachmentDemand,
+    ) -> bool {
+        let ImageViewScope::Shared { document, .. } = key.0 else {
+            return false;
+        };
+        let Some(epoch) = scope_epoch(workspace, key.0) else {
+            return false;
+        };
+        let Some(blobs) = workspace.image_blobs_for_document(document_id(document)) else {
+            return false;
+        };
+        if self.shared_epochs.len() >= MAX_DEMAND && !self.shared_epochs.contains_key(&key.0) {
+            return false;
+        }
+        let scope = key.0;
+        if self.transfers.begin(key, self.epoch, epoch, blobs, demand) {
+            self.shared_epochs.insert(scope, epoch);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Explicitly ask for a large inline picture, without affecting any
+    /// other parent that happens to name these same bytes.
+    pub fn show_shared(
+        &mut self,
+        workspace: &Workspace,
+        scope: ImageViewScope,
+        hash: String,
+        images: &mut ImageCache,
+    ) -> bool {
+        if self.start_transfer(
+            workspace,
+            (scope, hash.clone()),
+            AttachmentDemand::ShowPicture,
+        ) {
+            images.set_shared_transfer_hold(scope, &hash, "shared_attachment_arriving", None)
+        } else {
+            false
+        }
+    }
+
+    fn receive_transfers(&mut self, workspace: &Workspace, images: &mut ImageCache) -> bool {
+        let mut changed = false;
+        for _ in 0..attachments::MAX_TRANSFERS {
+            self.transfers
+                .retain_holds(|(scope, hash)| images.has_shared_hold(*scope, hash));
+            let Some((job, status)) = self.transfers.receive() else {
+                break;
+            };
+            if job.epoch != self.epoch
+                || scope_epoch(workspace, job.key.0) != Some(job.access_epoch)
+            {
+                continue;
+            }
+            let update = match status {
+                Ok(update) => update,
+                Err(error) => {
+                    if !scoped_refusal_is_final(error.code())
+                        && self.shared_retry.len() < MAX_DEMAND
+                    {
+                        self.shared_retry
+                            .insert(job.key.clone(), Instant::now() + IMAGE_RETRY_EVERY);
+                    }
+                    changed |= images.set_shared_transfer_hold(
+                        job.key.0,
+                        &job.key.1,
+                        "shared_preview_missing",
+                        None,
+                    );
+                    continue;
+                }
+            };
+            let Some((reason, size, watch)) = preview_feedback(update.status) else {
+                changed |= self.accept_arrival(job.key, images);
+                continue;
+            };
+            changed |= images.set_shared_transfer_hold(job.key.0, &job.key.1, reason, size);
+            if let Some(watch) = watch
+                && images.has_shared_hold(job.key.0, &job.key.1)
+            {
+                self.transfers
+                    .retain_holds(|(scope, hash)| images.has_shared_hold(*scope, hash));
+                let key = job.key.clone();
+                if !self.transfers.wait(job, update.revision)
+                    && watch == attachments::Watch::Active
+                    && self.shared_retry.len() < MAX_DEMAND
+                {
+                    // Stale work can briefly occupy the bounded queue.
+                    self.shared_retry
+                        .insert(key, Instant::now() + IMAGE_RETRY_EVERY);
+                }
+            }
+        }
+        self.transfers.start_watch(Instant::now());
+        changed
+    }
+
+    fn accept_arrival(&mut self, key: Key, images: &mut ImageCache) -> bool {
+        if self.landed.len() >= MAX_DEMAND {
+            return false;
+        }
+        self.landed.insert(key.clone());
+        images.invalidate_shared_previews(key.0, Some(&key.1));
+        self.prioritize(key);
+        true
+    }
+
+    fn receive_shared(
+        &mut self,
+        result: ImageLoadResult,
+        workspace: &Workspace,
+        images: &mut ImageCache,
+    ) -> bool {
+        let arrived = self.landed.remove(&result.key);
         let (scope, hash) = result.key;
         match result.decoded {
             Ok(Some(decoded)) => images.insert_shared(scope, &hash, decoded.brush, decoded.mip),
             Ok(None) => images.set_shared_hold(scope, &hash, "shared_preview_unavailable", None),
             Err(error) if error.code() == Code::PayloadTooLarge => {
-                images.set_shared_hold(scope, &hash, "shared_preview_too_large", None)
+                images.set_shared_transfer_hold(scope, &hash, "shared_attachment_save", None)
             }
             Err(error) if scoped_refusal_is_final(error.code()) => {
-                images.set_shared_hold(scope, &hash, "shared_preview_missing", None)
+                let key = (scope, hash.clone());
+                let should_request = !arrived
+                    && matches!(error.code(), Code::BlobNotFound | Code::Forbidden)
+                    && self.transfers.available()
+                    && attachment_scope(&key).is_some();
+                let requested = should_request
+                    && self.start_transfer(
+                        workspace,
+                        key.clone(),
+                        AttachmentDemand::BackgroundPicture,
+                    );
+                let deferred = should_request && !requested && self.shared_retry.len() < MAX_DEMAND;
+                if deferred {
+                    self.shared_retry
+                        .insert(key, Instant::now() + IMAGE_RETRY_EVERY);
+                }
+                let reason = if requested || deferred {
+                    "shared_attachment_arriving"
+                } else {
+                    "shared_preview_missing"
+                };
+                images.set_shared_hold(scope, &hash, reason, None)
             }
             Err(_) => {
                 if self.shared_retry.len() < MAX_DEMAND {
@@ -443,7 +647,7 @@ impl ImageLoader {
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
         let (_results, rx) = mpsc::channel();
-        Self::new(None, rx)
+        Self::new(None, rx, attachments::Transfers::disabled())
     }
 
     #[cfg(test)]
@@ -477,6 +681,43 @@ impl ImageLoader {
             images,
         )
     }
+}
+
+fn preview_feedback(
+    status: AttachmentStatus,
+) -> Option<(&'static str, Option<u64>, Option<attachments::Watch>)> {
+    use attachments::Watch;
+    Some(match status {
+        AttachmentStatus::Available { size } if size > INPUT_LIMIT as u64 => {
+            ("shared_attachment_save", Some(size), None)
+        }
+        AttachmentStatus::Available { .. } => return None,
+        AttachmentStatus::Queued | AttachmentStatus::Arriving => {
+            ("shared_attachment_arriving", None, Some(Watch::Active))
+        }
+        AttachmentStatus::LargePicture { size } if size <= INPUT_LIMIT as u64 => {
+            ("shared_attachment_show", Some(size), None)
+        }
+        AttachmentStatus::LargePicture { size } => ("shared_attachment_save", Some(size), None),
+        AttachmentStatus::WorkspaceBudget => (
+            "shared_attachment_workspace_budget",
+            None,
+            Some(Watch::Standby),
+        ),
+        AttachmentStatus::FreeSpace => ("shared_attachment_free_space", None, Some(Watch::Standby)),
+        AttachmentStatus::Unavailable => ("shared_preview_missing", None, Some(Watch::Standby)),
+    })
+}
+
+fn scope_epoch(workspace: &Workspace, scope: ImageViewScope) -> Option<u64> {
+    let ImageViewScope::Shared { document, .. } = scope else {
+        return None;
+    };
+    let document = document_id(document);
+    if view_scope(workspace, document) != scope {
+        return None;
+    }
+    workspace.attachment_access_epoch(document)
 }
 
 /// Whether a scoped read's refusal stands however often it is asked: every

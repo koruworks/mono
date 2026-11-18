@@ -72,6 +72,7 @@ pub mod pulsing_dots;
 pub mod scrollbar;
 pub mod segmented;
 pub mod selectable_list;
+pub mod shared_picture_placeholder;
 pub mod split_button;
 pub mod stepper;
 pub mod swatch;

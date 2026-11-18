@@ -46,6 +46,10 @@ pub use koru_store_wire::{
     WorkspaceJoinQuery, WorkspaceJoinState, WorkspaceJoinStatus, WorkspaceJoinStep,
     WorkspaceRejoin,
 };
+pub use koru_store_wire::{
+    AttachmentDemand, AttachmentRevision, AttachmentScope, AttachmentStatus,
+    AttachmentStatusUpdate, WaitAttachmentStatus,
+};
 pub mod sync;
 
 pub use catalog::CatalogWatch;

@@ -61,6 +61,7 @@ pub const RUNG1_TOOLS: &[&str] = &[
     "create_image_upload",
     "add_image",
     "replace_image",
+    "copy_image",
     "extract_to_document",
     "list_tasks",
     hosted::CLAIM_DOCUMENT,

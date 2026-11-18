@@ -103,6 +103,52 @@ impl Client {
         Ok(update)
     }
 
+    /// Observe a bounded set of exact pairs in one status wait. Since a
+    /// one-pair long poll can take eight seconds, the host must send its
+    /// whole visible watch set instead of serializing waits.
+    pub fn wait_attachment_status_batch(
+        &self,
+        watches: &[koru_store_wire::WaitAttachmentStatus],
+    ) -> Result<Vec<koru_store_wire::AttachmentStatusUpdate>> {
+        use std::collections::HashMap;
+        use std::io::Read;
+        const MAX_WATCHES: usize = koru_store_wire::MAX_ATTACHMENT_STATUS_BATCH;
+        const MAX_REPLY_BYTES: usize = 128 * 1024;
+        if watches.is_empty() || watches.len() > MAX_WATCHES {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
+        let expected: HashMap<_, _> = watches
+            .iter()
+            .map(|watch| (watch.scope.clone(), watch.after))
+            .collect();
+        if expected.len() != watches.len() {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
+        let response = self.send_with_retry(|discovery| {
+            self.http
+                .post(format!(
+                    "{}/v1/shared-attachments/status-batch",
+                    discovery.base_url()
+                ))
+                .bearer_auth(&discovery.token)
+                .json(&watches)
+        })?;
+        let mut response = self.check(response)?;
+        let mut bytes = Vec::new();
+        response
+            .by_ref()
+            .take(MAX_REPLY_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| protocol())?;
+        if bytes.len() > MAX_REPLY_BYTES {
+            return Err(protocol());
+        }
+        let updates: Vec<koru_store_wire::AttachmentStatusUpdate> =
+            serde_json::from_slice(&bytes).map_err(|_| protocol())?;
+        verify_status_batch(expected, &updates)?;
+        Ok(updates)
+    }
+
     /// Read only a sealed eligible hash in this exact shared Content resource.
     /// Positive response negotiation fails closed against older Store builds.
     pub fn shared_blob_presence(
@@ -181,3 +227,20 @@ impl Client {
 
 #[cfg(test)]
 mod tests;
+
+fn verify_status_batch(
+    mut expected: std::collections::HashMap<
+        koru_store_wire::AttachmentScope,
+        koru_store_wire::AttachmentRevision,
+    >,
+    updates: &[koru_store_wire::AttachmentStatusUpdate],
+) -> Result<()> {
+    for update in updates {
+        let after = expected.remove(&update.scope).ok_or_else(protocol)?;
+        if after.instance == update.revision.instance && update.revision.sequence <= after.sequence
+        {
+            return Err(protocol());
+        }
+    }
+    Ok(())
+}

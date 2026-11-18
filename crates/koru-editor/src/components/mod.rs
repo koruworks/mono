@@ -214,7 +214,10 @@ impl Overlay {
         match self {
             Self::None => (0.0, 0.0),
             Self::Command(c) => {
-                let width = if c.allows.image_blocked == Some(crate::ImagesBlocked::SharedWorkspace)
+                let width = if c
+                    .allows
+                    .image_blocked
+                    .is_some_and(crate::ImagesBlocked::blocks_unproved_references)
                 {
                     324.0
                 } else {

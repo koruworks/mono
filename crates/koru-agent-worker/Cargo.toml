@@ -7,8 +7,12 @@ license.workspace = true
 publish = false
 description = "Running a role of our own executable, or a sibling program, as a supervised child."
 
+[features]
+read-image-client = ["dep:koru-read"]
+
 [dependencies]
 tracing = { workspace = true }
+koru-read = { path = "../koru-read", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # `Win32_System_IO`: the completion port a memory-limited job reports its

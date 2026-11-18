@@ -593,6 +593,28 @@ impl StoreSession {
         self.stated.as_ref()
     }
 
+    /// Bind a freshly joined editing session to the same Writer that supplied
+    /// its attachment. Registration and publication keep this original basis
+    /// even if a new membership is won before the update reaches Store.
+    pub fn pin_attachment_writer(
+        &mut self,
+        expected: &koru_store_core::local_pending::LocalPublicationBasisV1,
+    ) -> Result<(), Error> {
+        if self.pending.is_some() || expected.workspace != self.workspace {
+            return Err(Error::bare(koru_store_core::Code::Forbidden));
+        }
+        let reference = self.client.manifest_ref(self.workspace)?;
+        if !reference.sharing.is_some_and(|standing| {
+            standing.may_write
+                && standing.ended.is_none()
+                && standing.publication_basis.as_ref() == Some(expected)
+        }) {
+            return Err(Error::bare(koru_store_core::Code::Forbidden));
+        }
+        self.configure_shared(Some(expected), true);
+        Ok(())
+    }
+
     /// Establish authority only for a clean newly opened replica. Work already
     /// present when a private/unknown workspace proves shared is unprovenanced;
     /// it is preserved and held rather than stamped with today's authority.
@@ -2122,6 +2144,51 @@ impl StoreBlobs {
                 .store()
                 .shared_blob_range(self.workspace, resource, &parsed, offset, length)
         })
+    }
+
+    /// Stream one exact attachment under the Store's captured read permit.
+    pub fn write_shared_attachment(
+        &self,
+        scope: &koru_api_client::AttachmentScope,
+        output: &mut impl std::io::Write,
+    ) -> Result<u64, Error> {
+        if scope.workspace != self.workspace {
+            return Err(Error::bare(koru_store_core::Code::Forbidden));
+        }
+        self.client.store().write_shared_attachment(scope, output)
+    }
+
+    /// Queue one generation- and parent-scoped attachment request.
+    pub fn request_attachment(
+        &self,
+        scope: &koru_api_client::AttachmentScope,
+        demand: koru_api_client::AttachmentDemand,
+    ) -> Result<koru_api_client::AttachmentStatusUpdate, Error> {
+        if scope.workspace != self.workspace {
+            return Err(Error::bare(koru_store_core::Code::Forbidden));
+        }
+        self.client.store().request_attachment(scope, demand)
+    }
+
+    /// Wait off the UI thread for the scoped request to change.
+    pub fn wait_attachment_status(
+        &self,
+        scope: &koru_api_client::AttachmentScope,
+        after: koru_api_client::AttachmentRevision,
+    ) -> Result<koru_api_client::AttachmentStatusUpdate, Error> {
+        if scope.workspace != self.workspace {
+            return Err(Error::bare(koru_store_core::Code::Forbidden));
+        }
+        self.client.store().wait_attachment_status(scope, after)
+    }
+
+    /// The watches can span this Store's workspaces. The Store checks each
+    /// original scope separately, and its client rejects unsolicited replies.
+    pub fn wait_attachment_status_batch(
+        &self,
+        watches: &[koru_api_client::WaitAttachmentStatus],
+    ) -> Result<Vec<koru_api_client::AttachmentStatusUpdate>, Error> {
+        self.client.store().wait_attachment_status_batch(watches)
     }
 
     /// Whether this workspace holds an address already.

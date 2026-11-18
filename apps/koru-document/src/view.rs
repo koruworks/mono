@@ -792,6 +792,10 @@ impl View for BuiltInDocument {
         Some(koru_workspace_host::CopyDiagram { prepared })
     }
 
+    fn take_wants_picture_transfer(&mut self) -> Option<koru_draw::image::PictureTransferIntent> {
+        self.editor.view.wants_picture_transfer.take()
+    }
+
     fn take_wants_copy_image(&mut self) -> Option<String> {
         self.editor.view.wants_copy_image.take()
     }
@@ -827,6 +831,42 @@ impl View for BuiltInDocument {
 
     fn take_wants_copy_html(&mut self) -> Option<(String, String)> {
         self.editor.view.wants_copy_html.take()
+    }
+
+    fn take_wants_scoped_picture_paste(
+        &mut self,
+    ) -> Option<(
+        koru_core::DocumentId,
+        PasteTarget,
+        Vec<koru_workspace_host::ScopedPictureCopy>,
+    )> {
+        let draft = self.editor.view_mut().wants_scoped_picture_paste.take()?;
+        let sources = draft
+            .pictures
+            .into_iter()
+            .map(|picture| {
+                let (source_document, source_scope) = picture.origin?;
+                Some(koru_workspace_host::ScopedPictureCopy {
+                    source_document,
+                    source_scope,
+                    picture: koru_workspace_host::PastedImage {
+                        hash: picture.hash,
+                        mime: picture.mime,
+                        width: picture.width,
+                        height: picture.height,
+                        name: picture.name,
+                    },
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((
+            draft.document,
+            PasteTarget {
+                anchor: draft.anchor,
+                replacing: draft.replacing,
+            },
+            sources,
+        ))
     }
 
     fn take_wants_paste_image(&mut self) -> Option<PasteTarget> {

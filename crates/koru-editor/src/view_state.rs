@@ -159,6 +159,8 @@ pub enum ImagesBlocked {
     /// files is not built yet (the shared-files proposal, phase 6). The
     /// Store refuses the upload; this is the same answer said up front.
     SharedWorkspace,
+    /// Pictures can use a verified upload. Page file chips still cannot be added.
+    SharedWriter { offline: bool },
 }
 
 impl ImagesBlocked {
@@ -177,6 +179,26 @@ impl ImagesBlocked {
         }
     }
 
+    pub fn for_access(shared: bool, writable: bool, offline: bool) -> Option<Self> {
+        if shared && writable {
+            Some(Self::SharedWriter { offline })
+        } else {
+            Self::of(shared, offline)
+        }
+    }
+
+    pub fn picture_hold(self) -> Option<Self> {
+        match self {
+            Self::SharedWriter { offline: false } => None,
+            Self::SharedWriter { offline: true } => Some(Self::Offline),
+            reason => Some(reason),
+        }
+    }
+
+    pub fn blocks_unproved_references(self) -> bool {
+        matches!(self, Self::SharedWorkspace | Self::SharedWriter { .. })
+    }
+
     /// The words a dimmed menu row prints beside Image and Attachment.
     ///
     /// "Offline" is still the English word it always was, like the menu's
@@ -185,7 +207,7 @@ impl ImagesBlocked {
     pub fn label(self) -> &'static str {
         match self {
             Self::Offline => "Offline",
-            Self::SharedWorkspace => koru_i18n::t(
+            Self::SharedWorkspace | Self::SharedWriter { .. } => koru_i18n::t(
                 koru_i18n::current(),
                 koru_i18n::Key::ImagesNotInSharedWorkspaces,
             ),
@@ -1024,12 +1046,16 @@ pub struct ViewState {
     /// id: cut deletes the node before the shell runs, and the cache is keyed
     /// by hash.
     pub wants_copy_image: Option<String>,
+    pub picture_controls: HashMap<NodeId, koru_ui::shared_picture_placeholder::Control>,
+    pub wants_picture_transfer: Option<koru_draw::image::PictureTransferIntent>,
     /// A non-text clipboard the user pasted (Ctrl+V) — a screenshot, a browser
     /// "copy image", or image file(s) copied in Explorer. Holds the insertion
     /// anchor and selection roots to replace. Cleared by the shell, which is
     /// the only side with disk and an image-capable clipboard: it decodes the
     /// bytes, stores them in the blob tree, and calls `paste_images` on the view.
     pub wants_paste_image: Option<(NodeId, Vec<NodeId>)>,
+    pub wants_scoped_picture_paste: Option<crate::clipboard::DeferredPictureCopy>,
+    pub clipboard_picture_origin: Option<(koru_core::DocumentId, koru_draw::image::ImageViewScope)>,
     /// A paste under the composer policy found no text: the host may offer
     /// the clipboard's picture or files as attachments (chat-attachments D9).
     /// Never set in a document, whose pictures go through
@@ -1341,7 +1367,11 @@ impl Default for ViewState {
             wants_task_list: None,
             wants_remove_from_tasks: None,
             wants_copy_image: None,
+            picture_controls: HashMap::new(),
+            wants_picture_transfer: None,
             wants_paste_image: None,
+            wants_scoped_picture_paste: None,
+            clipboard_picture_origin: None,
             wants_paste_attachment: false,
             wants_paste_rich: None,
             wants_copy_html: None,

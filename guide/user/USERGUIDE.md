@@ -5478,6 +5478,12 @@ For Evernote, an already-running Store write is allowed to finish; the current
 uncommitted source and its temporary resource spools are then dropped. Notes
 whose Store commits already completed remain valid.
 
+#### Pictures and standalone files in a shared workspace
+
+A Writer can insert pictures and import standalone files. To copy a picture from another document, copy its picture row and paste it on its own. Koru checks that you can read the source and write to the destination before adding the new row. Keep the source picture in place until the paste succeeds.
+
+A Viewer can see authorized pictures and open or save standalone files. Page file chips and mixed rich-text pastes containing pictures remain unavailable in shared pages. Import a standalone file from the workspace instead.
+
 ### Sharing into Koru from another Mac app
 
 On macOS, Koru appears in the **share sheet** — the Share button in Safari,

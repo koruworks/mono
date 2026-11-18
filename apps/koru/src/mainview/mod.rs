@@ -8284,16 +8284,9 @@ impl MainView {
                 }
                 true
             }
-            Outcome::DownloadFile(id) => {
-                // Say so on the row before the request leaves: the fetch may wait
-                // on a sleeping peer, and a press with no visible answer reads as
-                // a press that missed.
-                self.explore
-                    .set_file_state(id, crate::panes::explore::FileState::Fetching);
-                self.ask_pane(PaneRequest::DownloadFile(koru_core::DocumentId::from_uuid(
-                    id.as_uuid(),
-                )))
-            }
+            Outcome::DownloadFile(id) => self.ask_pane(PaneRequest::DownloadFile(
+                koru_core::DocumentId::from_uuid(id.as_uuid()),
+            )),
             Outcome::OpenFile(id) => self.ask_pane(PaneRequest::OpenFile(
                 koru_core::DocumentId::from_uuid(id.as_uuid()),
             )),
@@ -13190,6 +13183,14 @@ impl View for MainView {
         self.take_recording_telemetry_impl()
     }
 
+    fn image_placement_document(&self) -> Option<koru_core::DocumentId> {
+        let tab = self.tabs().active_tab();
+        match &tab.view {
+            TabView::Tasks(tasks) => tasks.page_document(),
+            _ => tab.document,
+        }
+    }
+
     fn tab_presence(&self, document: koru_core::DocumentId) -> koru_workspace_host::TabPresence {
         match self.tabs().showing_document(document) {
             Some(i) if self.tabs().get(i).is_some_and(|t| t.is_pinned()) => {
@@ -13976,10 +13977,10 @@ impl View for MainView {
                     _ => None,
                 };
                 if let Some((l, document)) = leaf {
-                    l.set_images_blocked(koru_editor::ImagesBlocked::of(
+                    l.set_image_access(
                         document.is_some_and(|id| shared_documents.contains(&id)),
                         offline,
-                    ));
+                    );
                 }
             }
         }
@@ -15443,6 +15444,14 @@ impl View for MainView {
         self.receive_file_image(file, name, image)
     }
 
+    fn take_wants_picture_transfer(&mut self) -> Option<koru_draw::image::PictureTransferIntent> {
+        if let TabView::Canvas(canvas) = self.active_view() {
+            return canvas.take_picture_transfer();
+        }
+        self.active_editing_leaf()
+            .and_then(|leaf| View::take_wants_picture_transfer(leaf))
+    }
+
     fn take_wants_copy_image(&mut self) -> Option<String> {
         self.active_editing_leaf()
             .and_then(|leaf| View::take_wants_copy_image(leaf))
@@ -15520,6 +15529,17 @@ impl View for MainView {
             self.adopt_siblings(ws);
         }
         done
+    }
+
+    fn take_wants_scoped_picture_paste(
+        &mut self,
+    ) -> Option<(
+        koru_core::DocumentId,
+        koru_workspace_host::PasteTarget,
+        Vec<koru_workspace_host::ScopedPictureCopy>,
+    )> {
+        self.active_editing_leaf()
+            .and_then(|leaf| View::take_wants_scoped_picture_paste(leaf))
     }
 
     fn take_wants_paste_image(&mut self) -> Option<koru_workspace_host::PasteTarget> {

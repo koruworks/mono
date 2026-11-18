@@ -48,6 +48,8 @@ pub mod image_decode;
 mod image_import;
 pub mod images;
 mod inspector;
+mod shared_attachment_file;
+mod shared_download;
 /// What the window actually received, on demand — `KORU_INPUT_DEBUG=1`.
 ///
 /// **Lives in `koru-ui`** as `keys::debug`, beside the `ctrl_letter` whose
@@ -200,7 +202,7 @@ pub use settings::{
 /// A decoded image ready to become a block, produced by the shell from the
 /// clipboard. The bytes are already in the blob store under `hash` — the view
 /// never touches disk, so it takes only the reference and the geometry.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct PastedImage {
     /// The content-addressed hash, as written by `BlobStore::put`.
     pub hash: String,
@@ -226,6 +228,15 @@ pub struct PastedImage {
 pub struct PasteTarget {
     pub anchor: NodeId,
     pub replacing: Vec<NodeId>,
+}
+
+/// One picture from the native clipboard, with the actual document and
+/// sharing scope of the copy action.
+#[derive(Clone, Debug)]
+pub struct ScopedPictureCopy {
+    pub source_document: koru_core::DocumentId,
+    pub source_scope: koru_draw::image::ImageViewScope,
+    pub picture: PastedImage,
 }
 
 /// One image attachment the shell is preparing off the event loop — a paste, a
@@ -792,6 +803,11 @@ pub trait View {
     /// the shell as the stop is performed, so the finalize worker writes both
     /// artifacts — the one-writer rule. Default has nothing to hand over.
     fn take_recording_telemetry(&mut self) -> Option<koru_recording::SessionTelemetry> {
+        None
+    }
+
+    /// The document this pane is currently showing for image placement.
+    fn image_placement_document(&self) -> Option<koru_core::DocumentId> {
         None
     }
 
@@ -1917,6 +1933,10 @@ pub trait View {
 
     /// Blob hash of an image the user copied or cut. The shell owns the decoded
     /// bytes and the system clipboard, so it performs the copy.
+    fn take_wants_picture_transfer(&mut self) -> Option<koru_draw::image::PictureTransferIntent> {
+        None
+    }
+
     fn take_wants_copy_image(&mut self) -> Option<String> {
         None
     }
@@ -1999,6 +2019,12 @@ pub trait View {
     /// target. Cleared by the shell, which reads the clipboard, decodes and
     /// stores the bytes off the event loop, and calls
     /// [`finish_image_import`](Self::finish_image_import).
+    fn take_wants_scoped_picture_paste(
+        &mut self,
+    ) -> Option<(koru_core::DocumentId, PasteTarget, Vec<ScopedPictureCopy>)> {
+        None
+    }
+
     fn take_wants_paste_image(&mut self) -> Option<PasteTarget> {
         None
     }

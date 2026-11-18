@@ -82,6 +82,7 @@ impl Toolset {
                 "create_image_upload",
                 "add_image",
                 "replace_image",
+                "copy_image",
                 "extract_to_document",
             ],
             Toolset::Files => &[

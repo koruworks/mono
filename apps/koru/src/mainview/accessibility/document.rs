@@ -134,6 +134,7 @@ pub(crate) const PILL: ControlPart = ControlPart::new("pill");
 /// `Editor::checkbox_rect` resolves a press against. It carries the `done`
 /// mirror and nothing else.
 pub(crate) const CHECK: ControlPart = ControlPart::new("check");
+const PICTURE_ACTION: ControlPart = ControlPart::new("picture-action");
 
 /// **The canonical task lifecycle**, as a sentence a reader hears. A second
 /// control rather than a second reading of the box, because
@@ -192,6 +193,7 @@ pub(crate) struct Bodies {
     /// placeholder is no paragraph, so the per-row cache cannot see it come
     /// or go; a change here republishes the container's child list.
     published_loading: Vec<uuid::Uuid>,
+    published_picture_actions: Vec<KoruNodeId>,
     /// Controls that have left the tree, waiting for the host to drain them.
     /// See `View::accessibility_retired`.
     retired: Vec<Occurrence>,
@@ -385,14 +387,51 @@ impl MainView {
         let loading = loading_nodes(cx, editor, pane);
         let mut order: Vec<accesskit::NodeId> = Vec::with_capacity(paragraph_count + loading.len());
         let mut waiting = loading.iter().peekable();
+        let mut picture_actions = Vec::new();
+        let mut picture_nodes = Vec::new();
         for (i, id) in paragraphs.iter().enumerate() {
             while let Some((_, _, node)) = waiting.next_if(|(before, _, _)| *before <= i) {
                 order.push(node.occurrence.node_id());
             }
             order.push(paragraph_occurrence(cx, *id).node_id());
+            if let Some(control) = editor.view.picture_controls.get(id) {
+                let occurrence = picture_occurrence(cx, *id);
+                let mut node = match control.action {
+                    Some(action) => SemanticNode::new(occurrence, Role::Button)
+                        .with_label(format!(
+                            "{}. {}",
+                            control.description,
+                            action.label(cx.lang)
+                        ))
+                        .with_action(Action::Click),
+                    None => SemanticNode::new(occurrence, Role::Label)
+                        .with_label(control.description.clone()),
+                };
+                if let Some(bounds) = control.bounds {
+                    node = node.with_bounds(koru_editor::accessibility::geometry::box_bounds(
+                        editor.view.content_x + bounds.x,
+                        bounds.y,
+                        bounds.w,
+                        bounds.h,
+                        (pane.x, pane.y),
+                    ));
+                }
+                order.push(occurrence.node_id());
+                picture_actions.push(*id);
+                picture_nodes.push(node);
+            }
         }
         order.extend(waiting.map(|(_, _, node)| node.occurrence.node_id()));
         let loading_ids: Vec<uuid::Uuid> = loading.iter().map(|(_, id, _)| *id).collect();
+        let picture_changed = state.published_picture_actions != picture_actions;
+        if picture_changed {
+            for removed in std::mem::replace(&mut state.published_picture_actions, picture_actions)
+            {
+                if !state.published_picture_actions.contains(&removed) {
+                    state.retired.push(picture_occurrence(cx, removed));
+                }
+            }
+        }
         let reloaded = state.published_loading != loading_ids;
         if reloaded {
             for gone in state
@@ -410,13 +449,14 @@ impl MainView {
         // place and words are re-sent, its parent already names it.
         let mut rows = rows;
         rows.extend(loading.into_iter().map(|(_, _, node)| node));
+        rows.extend(picture_nodes);
 
         state.published_tab = Some(tab);
         state.published_title = Some(title.clone());
         state.published_viewport = Some(viewport);
         state.published_read_only = Some(read_only);
 
-        if !nested && !renamed && !reordered && !moved && !reloaded {
+        if !nested && !renamed && !reordered && !moved && !reloaded && !picture_changed {
             // Neither the container's name, child list nor viewport moved, so it is
             // exactly what the client already holds and is left out entirely.
             return Some((None, rows));
@@ -585,6 +625,16 @@ impl MainView {
         let ObjectKey::Model(uuid) = target.object else {
             return false;
         };
+        if target.part == PICTURE_ACTION {
+            return action == Action::Click
+                && leaf_mut(self).is_some_and(|leaf| {
+                    let Leaf::Document(document) = leaf;
+                    koru_editor::Editing::request_picture_transfer(
+                        &mut document.editor,
+                        KoruNodeId::from_uuid(uuid),
+                    )
+                });
+        }
         if target.part == PILL {
             // **Announced, not activated.** Q-B2's second half is parked with
             // the maintainers; advertising nothing and performing nothing is the same
@@ -720,6 +770,9 @@ impl Bodies {
     fn retire_loading(&mut self, cx: &Shell) {
         for id in std::mem::take(&mut self.published_loading) {
             self.retired.push(loading_occurrence(cx, id));
+        }
+        for id in std::mem::take(&mut self.published_picture_actions) {
+            self.retired.push(picture_occurrence(cx, id));
         }
     }
 
@@ -1044,6 +1097,10 @@ fn loading_nodes(
         out.push((band.before_row, pending.id, node));
     }
     out
+}
+
+fn picture_occurrence(cx: &Shell, row: KoruNodeId) -> Occurrence {
+    Occurrence::model(cx.window, cx.view, row.as_uuid(), PICTURE_ACTION)
 }
 
 pub(crate) fn loading_occurrence(cx: &Shell, placeholder: uuid::Uuid) -> Occurrence {
