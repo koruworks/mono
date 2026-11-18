@@ -8466,6 +8466,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         });
         let scope = match next {
             Some((_, document)) => crate::image_decode::view_scope(workspace, document),
+            None if workspace.on_store() => ImageViewScope::Hidden,
             None => ImageViewScope::Private(self.runtime.current.as_uuid().as_u128()),
         };
         if self.images.view_scope() != scope || self.image_scope != next {
