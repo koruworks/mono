@@ -10133,6 +10133,18 @@
         ],
         "type": "object"
       },
+      "OwnCopyBasisV1": {
+        "description": "Opaque expected former-copy admission captured before deferred UI work.\nStore compares it with fresh verified standing. The digest grants no access.",
+        "items": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxItems": 32,
+        "minItems": 32,
+        "type": "array"
+      },
       "PasteTextRequest": {
         "properties": {
           "controller_lease": {
@@ -16055,6 +16067,20 @@
           "may_write": {
             "description": "Whether the caller may write: edit documents, and create, rename,\nmove, trash and purge them. The caller's effective standing — the\nmember's role, narrowed by the credential's own scopes — so `false`\nfor a Viewer, and for a credential without the edit scope whatever\nthe role.",
             "type": "boolean"
+          },
+          "own_copy_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OwnCopyBasisV1"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Exact former placement and ended membership for deferred own-copy reads."
           },
           "publication_basis": {
             "anyOf": [
