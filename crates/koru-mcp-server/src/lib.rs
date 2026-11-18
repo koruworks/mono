@@ -2512,12 +2512,10 @@ impl LocalBackend {
     /// document read: so a bridge serving `tasks` alone can complete what it
     /// lists.
     ///
-    /// **It is `edit_document`, not a second mutation path.** The changes
-    /// become the operations an agent would have sent — `set_attribute` and
-    /// `clear_attribute` of `koru.due`, `koru.priority` and `koru.list`, then
-    /// `set_done` — and run through [`edit`](Self::edit): the same fork
-    /// validation, task commands, history markers, durability wait and
-    /// activity attempt. What this adds is the read the agent did not make —
+    /// Both paths apply the same canonical operations. A private edit uses
+    /// [Self::edit]. A shared edit uses the original Writer's publication,
+    /// without consulting the System document or writing private history.
+    /// This tool adds the read the agent did not make —
     /// the revision, and the node's exact text for each `expected` — and the
     /// precondition that read is checked against: the `title` the row
     /// reported, computed by the read model's own rule
@@ -2531,8 +2529,33 @@ impl LocalBackend {
                 "update_task needs done, due, priority or list; null clears due, priority or list",
             ));
         }
-        self.ensure_readable(ws, doc_id, "document_id")?;
-        let (_, doc) = self.join(ws, doc_id)?;
+        let shared_writer = self
+            .local_sharing(ws)?
+            .map(shared_task_writer)
+            .transpose()?;
+        let shared_kind = if shared_writer.is_some() {
+            Some(self.shared_task_document(ws, doc_id)?)
+        } else {
+            self.ensure_readable(ws, doc_id, "document_id")?;
+            None
+        };
+        let (mut session, mut doc) = self.join(ws, doc_id)?;
+        if let Some(basis) = &shared_writer {
+            let DocumentSession::Remote(session) = &mut session else {
+                return Err(ToolError::permission_denied(
+                    "this host has no shared task publication",
+                ));
+            };
+            session.pin_attachment_writer(basis).map_err(|error| {
+                if error.code() == koru_store_core::Code::Forbidden {
+                    ToolError::permission_denied(
+                        "the original writer can no longer update this task",
+                    )
+                } else {
+                    error.into()
+                }
+            })?;
+        }
         let retry = |code: &str, message: String| ToolError {
             code: code.into(),
             message,
@@ -2551,7 +2574,9 @@ impl LocalBackend {
             }
             Err(error) => return Err(error.into()),
         };
-        if !koru_core::tasks::is_task(&koru_core::tasks::TaskFields::of(&current)) {
+        if (shared_writer.is_some() && !koru_core::tasks::task_capable(current.kind))
+            || !koru_core::tasks::is_task(&koru_core::tasks::TaskFields::of(&current))
+        {
             return Err(retry(
                 "invalid_request",
                 format!(
@@ -2620,25 +2645,75 @@ impl LocalBackend {
                 done,
             });
         }
-        let (mut answer, doc) = self.edit(
-            call,
-            EditDocumentRequest {
-                workspace_id: a.workspace_id,
-                document_id: a.document_id,
-                base_revision: revision(&doc),
-                operations,
-            },
-        )?;
+        let (mut answer, doc) = if let (Some(basis), Some(kind)) = (shared_writer, shared_kind) {
+            let DocumentSession::Remote(mut session) = session else {
+                unreachable!("the shared task session was pinned above");
+            };
+            let before = doc.version();
+            let _attributed = call.label(doc.doc());
+            stamp_ids(&mut doc, ws, doc_id)?;
+            let context = InlineContext {
+                profile: CoreProfileId::from_uuid(basis.actor.profile.as_uuid()),
+                workspace: CoreWorkspaceId::from_uuid(ws.as_uuid()),
+                documents: HashMap::new(),
+                files: HashMap::new(),
+                attrs: AttrContext::default(),
+            };
+            apply_ops(&mut doc, &operations, &context)?;
+            if doc.version() != before {
+                publish_scoped_edit(&mut session, &mut doc, "task")?;
+            } else if self.shared_task_document(ws, doc_id)? != kind
+                || !self.local_sharing(ws)?.is_some_and(|standing| {
+                    standing.may_write
+                        && standing.ended.is_none()
+                        && standing.publication_basis.as_ref() == Some(&basis)
+                })
+            {
+                return Err(ToolError::permission_denied(
+                    "the original writer can no longer update this task",
+                ));
+            }
+            (json!({"revision": revision(&doc)}), doc)
+        } else {
+            self.edit(
+                call,
+                EditDocumentRequest {
+                    workspace_id: a.workspace_id,
+                    document_id: a.document_id,
+                    base_revision: revision(&doc),
+                    operations,
+                },
+            )?
+        };
         answer["task"] = task_json(&doc, ws, doc_id, id)?;
         Ok(answer)
     }
 
-    fn image_sharing(
+    fn shared_task_document(
+        &self,
+        workspace: StoreWorkspaceId,
+        document: StoreDocumentId,
+    ) -> Result<String, ToolError> {
+        self.documents(workspace)?
+            .into_iter()
+            .find(|entry| {
+                entry.id == document
+                    && koru_store_core::bootstrap::is_shared_task_content_kind(&entry.kind)
+            })
+            .map(|entry| entry.kind)
+            .ok_or_else(|| {
+                ToolError::invalid(
+                    "document_id does not name a shared task document in this workspace",
+                )
+            })
+    }
+
+    fn local_sharing(
         &self,
         workspace: StoreWorkspaceId,
     ) -> Result<Option<koru_store_wire::SharedStanding>, ToolError> {
         if self.embedded.is_some() {
-            // Existing hosted/embedded image paths use their own Store adapter.
+            // Hosted and embedded hosts use their own Store authorization.
             return Ok(None);
         }
         let probe = self.store(|client| {
@@ -2651,7 +2726,7 @@ impl LocalBackend {
         })?;
         if probe.refusal.is_some() {
             return Err(ToolError::permission_denied(
-                "the local membership does not allow attachment access",
+                "the local membership does not allow access to this shared workspace",
             ));
         }
         Ok(probe.sharing)
@@ -2661,7 +2736,7 @@ impl LocalBackend {
         let workspace = workspace(&a.workspace_id)?;
         let document = document(&a.document_id)?;
         let standing = self
-            .image_sharing(workspace)?
+            .local_sharing(workspace)?
             .filter(|standing| standing.ended.is_none())
             .ok_or_else(|| {
                 ToolError::permission_denied("the attachment has no current shared reading scope")
@@ -2725,7 +2800,7 @@ impl LocalBackend {
         workspace: StoreWorkspaceId,
         parent: Option<StoreDocumentId>,
     ) -> Result<Option<SharedUploadTarget>, ToolError> {
-        let Some(standing) = self.image_sharing(workspace)? else {
+        let Some(standing) = self.local_sharing(workspace)? else {
             return Ok(None);
         };
         let parent = parent.ok_or_else(|| {
@@ -2919,7 +2994,7 @@ impl LocalBackend {
         let target_doc = document(&a.document_id)?;
         self.ensure_readable(source_ws, source_doc, "source_document_id")?;
         self.ensure_readable(target_ws, target_doc, "document_id")?;
-        let source_standing = self.image_sharing(source_ws)?;
+        let source_standing = self.local_sharing(source_ws)?;
         if source_standing
             .as_ref()
             .is_some_and(|standing| standing.ended.is_some())
@@ -3159,31 +3234,8 @@ impl LocalBackend {
                 ));
             }
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut batch = None;
-        loop {
-            if batch.is_none() {
-                batch = session.publish(&doc)?;
-            }
-            if batch.is_some_and(|batch| session.is_durable(batch)) {
-                return Ok(json!({"revision": revision(&doc)}));
-            }
-            if session.is_held() {
-                return Err(ToolError::permission_denied(
-                    "the original writer can no longer publish this image",
-                ));
-            }
-            if Instant::now() >= deadline {
-                return Err(ToolError {
-                    code: "durability_timeout".into(),
-                    message: "the Store did not acknowledge the image edit within ten seconds"
-                        .into(),
-                    details: None,
-                });
-            }
-            session.drain(&mut doc)?;
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        publish_scoped_edit(&mut session, &mut doc, "image")?;
+        Ok(json!({"revision": revision(&doc)}))
     }
 
     /// Move blocks into another document, leaving a link pill behind.
@@ -3264,7 +3316,7 @@ impl LocalBackend {
             .collect::<Result<Vec<_>, _>>()?;
 
         if cuttings.iter().any(|cutting| cutting.carries_attachment())
-            && self.image_sharing(workspace)?.is_some()
+            && self.local_sharing(workspace)?.is_some()
         {
             return Err(ToolError::permission_denied(
                 "shared extraction cannot move pictures or attachment references; use copy_image for pictures",
@@ -3798,7 +3850,7 @@ impl ImageBlobStore for LocalBackend {
     fn check_legacy_image_upload(&self, workspace_id: &str) -> Result<(), ToolError> {
         // The in-tree embedded host never mounts the local upload listener.
         // Only a remote Store can confirm the legacy path is still private.
-        if self.embedded.is_some() || self.image_sharing(workspace(workspace_id)?)?.is_some() {
+        if self.embedded.is_some() || self.local_sharing(workspace(workspace_id)?)?.is_some() {
             return Err(ToolError::permission_denied(
                 "this upload has no current private Store boundary",
             ));
@@ -4175,7 +4227,7 @@ impl Backend for LocalBackend {
                         operation,
                         EditOperation::InsertImage { .. } | EditOperation::ReplaceImage { .. }
                     )
-                }) && self.image_sharing(workspace(&a.workspace_id)?)?.is_some()
+                }) && self.local_sharing(workspace(&a.workspace_id)?)?.is_some()
                 {
                     return Err(ToolError::permission_denied(
                         "use a verified image upload or copy for this shared document",
@@ -5985,6 +6037,50 @@ fn note_priority_changed(
     });
 }
 
+fn shared_task_writer(
+    standing: koru_store_wire::SharedStanding,
+) -> Result<koru_store_core::local_pending::LocalPublicationBasisV1, ToolError> {
+    standing
+        .publication_basis
+        .filter(|_| standing.may_write && standing.ended.is_none())
+        .ok_or_else(|| {
+            ToolError::permission_denied("changing a shared task requires current Writer access")
+        })
+}
+
+fn publish_scoped_edit(
+    session: &mut StoreSession,
+    doc: &mut WorkspaceDoc,
+    subject: &str,
+) -> Result<(), ToolError> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut batch = None;
+    loop {
+        if batch.is_none() {
+            batch = session.publish(doc)?;
+        }
+        if batch.is_some_and(|batch| session.is_durable(batch)) {
+            return Ok(());
+        }
+        if session.is_held() {
+            return Err(ToolError::permission_denied(format!(
+                "the original writer can no longer publish this {subject}"
+            )));
+        }
+        if Instant::now() >= deadline {
+            return Err(ToolError {
+                code: "durability_timeout".into(),
+                message: format!(
+                    "the Store did not acknowledge the {subject} edit within ten seconds"
+                ),
+                details: None,
+            });
+        }
+        session.drain(doc)?;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn apply_ops(
     doc: &mut WorkspaceDoc,
     operations: &[EditOperation],
@@ -7536,7 +7632,7 @@ impl KoruMcp {
     }
     #[tool(
         title = "Update a Koru task",
-        description = "Change one task by a list_tasks row's workspace_id, document_id and node_id; expected is the row's title, or the node's exact text. done completes (true) or reopens (false), with the cascade the app applies. due is {type:date,value:YYYY-MM-DD} or {type:datetime_zoned,instant_ms,timezone:IANA}; priority low, medium, high or urgent; list a koru.list id; null clears due (the task stays), priority or list, and absent leaves it. No base_revision: on stale_node or precondition_failed, list_tasks again. Answers the edit's revision and history and the task as it now is.",
+        description = "Change one task by a list_tasks row's workspace_id, document_id and node_id; expected is the row's title, or the node's exact text. done completes (true) or reopens (false), with the cascade the app applies. due is {type:date,value:YYYY-MM-DD} or {type:datetime_zoned,instant_ms,timezone:IANA}; priority low, medium, high or urgent; list a koru.list id; null clears due (the task stays), priority or list, and absent leaves it. No base_revision: on stale_node or precondition_failed, list_tasks again. Answers the revision and task, plus history in a private workspace.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
