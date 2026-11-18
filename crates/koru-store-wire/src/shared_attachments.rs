@@ -4,6 +4,13 @@ use koru_store_core::{BlobHash, DocumentId, WorkspaceId, collaboration::FactId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub const MAX_ATTACHMENT_STATUS_BATCH: usize = 128;
+pub const ATTACHMENT_SIZE_HEADER: &str = "x-koru-attachment-size";
+pub const ATTACHMENT_WORKSPACE_HEADER: &str = "x-koru-attachment-workspace";
+pub const ATTACHMENT_GENESIS_HEADER: &str = "x-koru-attachment-genesis";
+pub const ATTACHMENT_TRANSFER_LIFETIME: std::time::Duration =
+    std::time::Duration::from_secs(6 * 60 * 60);
+
 /// Exact shared attachment identity, including the signed share generation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

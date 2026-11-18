@@ -7607,6 +7607,7 @@ dependencies = [
 name = "koru-store-client"
 version = "0.0.3"
 dependencies = [
+ "blake3",
  "bytes",
  "koru-channel",
  "koru-env",

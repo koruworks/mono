@@ -414,6 +414,28 @@ pub const ROUTES: &[Route] = &[
         returns: "the latest authorized status and scope-bound Store revision, including on timeout",
     },
     Route {
+        method: "POST",
+        audience: Audience::Internal,
+        path: "/v1/shared-attachments/status-batch",
+        handler: || post(routes::workspaces::invitations::wait_attachment_status_batch),
+        request: Some(|g| g.subschema_for::<Vec<koru_store_wire::WaitAttachmentStatus>>()),
+        response: Some(|g| g.subschema_for::<Vec<koru_store_wire::AttachmentStatusUpdate>>()),
+        scope: Some(Scope::ReadDocuments),
+        summary: "Wait for changes in up to 128 exact attachment scopes",
+        returns: "changed authorized scopes only, or an empty list on timeout",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Internal,
+        path: "/v1/shared-attachments/stream",
+        handler: || post(routes::workspaces::invitations::stream_attachment),
+        request: Some(|g| g.subschema_for::<koru_store_wire::AttachmentScope>()),
+        response: None,
+        scope: Some(Scope::ReadDocuments),
+        summary: "Stream verified local bytes under the original shared attachment read",
+        returns: "application/octet-stream with exact scope and advertised size headers; completion requires the guarded stream end",
+    },
+    Route {
         method: "PUT",
         // The hand test's switch for one copy of the app (W14): internal,
         // in memory, and no promise about its shape.
