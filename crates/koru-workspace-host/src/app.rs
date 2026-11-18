@@ -12901,6 +12901,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             ));
             return;
         }
+        let Some(action) = self.begin_file_action(self.file_action_mode(files[0].0)) else {
+            return;
+        };
         let Some(destination) = crate::dialogs::pick_folder(
             koru_i18n::t(
                 koru_i18n::current(),
@@ -12913,9 +12916,6 @@ Nothing was written. The store starts on demand, so this usually means it could 
         };
         self.remember_export_dir(destination.clone());
         let count = files.len();
-        let Some(action) = self.begin_file_action(self.file_action_mode(files[0].0)) else {
-            return;
-        };
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
         let store_ws = koru_store_core::ids::WorkspaceId::from_uuid(workspace_id.as_uuid());
