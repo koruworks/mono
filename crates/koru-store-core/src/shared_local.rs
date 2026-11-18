@@ -277,6 +277,17 @@ pub struct NewDocument {
     pub initial: Option<InitialContent>,
     /// The seeded creation's idempotency record, when it has one.
     pub creation: Option<CreationRecord>,
+    pub attachment: Option<NewFileAttachment>,
+}
+
+/// Verified bytes planted atomically with a Store-owned standalone file.
+pub struct NewFileAttachment {
+    pub blob: crate::Blob,
+    pub manifest_cut: crate::shared_blobs::StorageCut,
+    pub actor: crate::collaboration::Actor,
+    pub generation: crate::collaboration::Generation,
+    pub governance_version: loro::VersionVector,
+    pub genesis: crate::collaboration::FactId,
 }
 
 pub struct InitialContent {

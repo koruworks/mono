@@ -21,9 +21,31 @@ pub enum AttachmentStreamPiece {
 }
 
 pub trait InvitationService: Send + Sync {
+    fn begin_attachment_file(
+        &self,
+        _: WorkspaceId,
+        _: koru_store_core::collaboration::FactId,
+        _: koru_store_core::shared_blobs::AttachmentFileIntent,
+        _: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
+    ) -> InvitationFuture<'_, koru_store_core::shared_blobs::AttachmentUpload> {
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
+
+    fn finish_attachment_file(
+        &self,
+        _: koru_store_core::shared_blobs::VerifiedAttachmentUpload,
+    ) -> InvitationFuture<'_, koru_store_wire::CreatedAttachmentFile> {
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
+
+    fn copy_attachment(&self, _: koru_store_wire::CopyAttachment) -> InvitationFuture<'_, Blob> {
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
+
     fn begin_attachment_upload(
         &self,
         _: koru_store_wire::AttachmentTarget,
+        _: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
     ) -> InvitationFuture<'_, koru_store_core::shared_blobs::AttachmentUpload> {
         Box::pin(async { Err(Error::bare(Code::Forbidden)) })
     }
@@ -248,6 +270,24 @@ fn attachment_body(
     axum::body::Body::from_stream(stream)
 }
 
+fn expected_attachment_basis(
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<koru_store_core::local_pending::LocalPublicationBasisV1>, Error> {
+    let mut values = headers
+        .get_all(koru_store_wire::ATTACHMENT_BASIS_HEADER)
+        .iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    let bytes = value.as_bytes();
+    if bytes.len() > koru_store_wire::MAX_ATTACHMENT_BASIS_HEADER || values.next().is_some() {
+        return Err(Error::bare(Code::InvalidRequest));
+    }
+    serde_json::from_slice(bytes)
+        .map(Some)
+        .map_err(|_| Error::bare(Code::InvalidRequest))
+}
+
 pub async fn upload_attachment(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
@@ -255,7 +295,6 @@ pub async fn upload_attachment(
     headers: axum::http::HeaderMap,
     body: axum::body::Body,
 ) -> ApiResult<Json<Blob>> {
-    use koru_store_core::shared_blobs::AttachmentUpload;
     caller.require(Scope::EditDocuments)?;
     let genesis = headers
         .get(koru_store_wire::ATTACHMENT_GENESIS_HEADER)
@@ -279,8 +318,36 @@ pub async fn upload_attachment(
     let service = state
         .invitation_service()
         .ok_or_else(|| Error::bare(Code::Forbidden))?;
-    let stage = service.begin_attachment_upload(target).await?;
-    let complete = tokio::time::timeout(
+    let stage = service
+        .begin_attachment_upload(target, expected_attachment_basis(&headers)?)
+        .await?;
+    let complete = read_attachment_upload(stage, body).await?;
+    Ok(Json(
+        service
+            .finish_attachment_upload(complete, mime, filename)
+            .await?,
+    ))
+}
+
+pub async fn copy_attachment(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Json(request): Json<koru_store_wire::CopyAttachment>,
+) -> ApiResult<Json<Blob>> {
+    caller.require(Scope::ReadDocuments)?;
+    caller.require(Scope::EditDocuments)?;
+    let service = state
+        .invitation_service()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    Ok(Json(service.copy_attachment(request).await?))
+}
+
+async fn read_attachment_upload(
+    stage: koru_store_core::shared_blobs::AttachmentUpload,
+    body: axum::body::Body,
+) -> ApiResult<koru_store_core::shared_blobs::VerifiedAttachmentUpload> {
+    use koru_store_core::shared_blobs::AttachmentUpload;
+    tokio::time::timeout(
         koru_store_wire::ATTACHMENT_TRANSFER_LIFETIME,
         super::receive_upload(
             stage,
@@ -291,10 +358,57 @@ pub async fn upload_attachment(
         ),
     )
     .await
-    .map_err(|_| Error::bare(Code::InvalidRequest))??;
-    Ok(Json(
-        service
-            .finish_attachment_upload(complete, mime, filename)
-            .await?,
-    ))
+    .map_err(|_| Error::bare(Code::InvalidRequest))?
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentFilePlacement {
+    parent: Option<DocumentId>,
+    index: Option<usize>,
+}
+
+pub async fn create_attachment_file(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(workspace): Path<WorkspaceId>,
+    Query(placement): Query<AttachmentFilePlacement>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> ApiResult<Json<koru_store_wire::CreatedAttachmentFile>> {
+    caller.require(Scope::EditDocuments)?;
+    let required = |name| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| Error::bare(Code::InvalidRequest))
+    };
+    let genesis = koru_store_core::collaboration::FactId::parse_key(required(
+        koru_store_wire::ATTACHMENT_GENESIS_HEADER,
+    )?)
+    .ok_or_else(|| Error::bare(Code::InvalidRequest))?;
+    let intent = koru_store_core::shared_blobs::AttachmentFileIntent {
+        name: super::percent_decode(required("x-koru-filename")?),
+        mime: headers
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned(),
+        parent: placement.parent,
+        index: placement.index,
+        idempotency_key: required("idempotency-key")?.to_owned(),
+    };
+    let service = state
+        .invitation_service()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    let stage = service
+        .begin_attachment_file(
+            workspace,
+            genesis,
+            intent,
+            expected_attachment_basis(&headers)?,
+        )
+        .await?;
+    let complete = read_attachment_upload(stage, body).await?;
+    Ok(Json(service.finish_attachment_file(complete).await?))
 }

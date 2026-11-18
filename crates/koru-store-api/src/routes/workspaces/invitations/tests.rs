@@ -169,3 +169,22 @@ async fn attachment_body_distinguishes_guarded_end_from_a_dropped_producer() {
         }
     }
 }
+
+#[test]
+fn attachment_basis_is_optional_and_rejects_duplicate_or_overlong_headers() {
+    let mut headers = axum::http::HeaderMap::new();
+    let name = koru_store_wire::ATTACHMENT_BASIS_HEADER;
+    assert!(expected_attachment_basis(&headers).unwrap().is_none());
+    headers.insert(name, "{}".parse().unwrap());
+    assert!(expected_attachment_basis(&headers).is_err());
+    headers.insert(
+        name,
+        "a".repeat(koru_store_wire::MAX_ATTACHMENT_BASIS_HEADER + 1)
+            .parse()
+            .unwrap(),
+    );
+    assert!(expected_attachment_basis(&headers).is_err());
+    headers.insert(name, "{}".parse().unwrap());
+    headers.append(name, "{}".parse().unwrap());
+    assert!(expected_attachment_basis(&headers).is_err());
+}
