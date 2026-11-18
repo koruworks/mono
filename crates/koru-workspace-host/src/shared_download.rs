@@ -48,7 +48,7 @@ impl Staged {
     }
 
     pub(crate) fn publish_unique(self, directory: &Path, name: &str) -> Result<Saved> {
-        let saved = apply_mark_policy(mark_downloaded(&self.path), false)?;
+        let saved = apply_mark_policy(mark_downloaded(self.path()), false)?;
         for _ in 0..8 {
             let to = koru_export::unique_path(directory, name);
             match crate::export::publish_new(self.path(), &to) {

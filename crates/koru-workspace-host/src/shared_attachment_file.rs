@@ -187,12 +187,12 @@ pub(crate) fn locate(
         }
         return Ok(None);
     };
-    let read = if sharing.ended.is_some() {
-        AttachmentRead::OwnCopy
-    } else if probe.refusal.is_some() {
-        return Err(Error::bare(Code::Forbidden));
-    } else {
-        AttachmentRead::Member
+    let read = match sharing.ended {
+        Some(
+            koru_store_wire::MembershipEnded::Left | koru_store_wire::MembershipEnded::Removed,
+        ) => AttachmentRead::OwnCopy,
+        None if probe.refusal.is_none() => AttachmentRead::Member,
+        _ => return Err(Error::bare(Code::Forbidden)),
     };
     let scope = AttachmentScope {
         workspace,

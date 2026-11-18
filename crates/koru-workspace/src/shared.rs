@@ -202,6 +202,13 @@ fn follows(standing: &Standing) -> bool {
     ) && standing.notice_settled()
 }
 
+fn confirms_own_copy(stated: &SharedStanding) -> bool {
+    matches!(
+        stated.ended,
+        Some(koru_store_wire::MembershipEnded::Left | koru_store_wire::MembershipEnded::Removed)
+    )
+}
+
 /// Whether a refusal states that this member's membership ended, as a
 /// typed standing rather than prose.
 fn ended_by(error: &Error) -> bool {
@@ -811,7 +818,7 @@ impl Workspace {
             .or_insert_with(|| Standing::new(Known::Pending, client.clone()));
         standing.private_image_confirmed = shared.is_none() && stated.is_none();
         let was_former = standing.former_image_confirmed;
-        standing.former_image_confirmed = stated.is_some_and(|stated| stated.ended.is_some());
+        standing.former_image_confirmed = stated.is_some_and(confirms_own_copy);
         if was_former != standing.former_image_confirmed {
             standing.attachment_epoch = standing.attachment_epoch.wrapping_add(1);
         }
@@ -1332,7 +1339,7 @@ impl Workspace {
                     let state = standing_of(&stated);
                     standing.identity = Some((stated.governance, stated.genesis.clone()));
                     standing.basis = stated.publication_basis.clone();
-                    standing.former_image_confirmed = stated.ended.is_some();
+                    standing.former_image_confirmed = confirms_own_copy(&stated);
                     standing.known = Known::Shared(Shared {
                         role: stated.role,
                         state: state.clone(),
@@ -1403,7 +1410,7 @@ impl Workspace {
                     let state = standing_of(&stated);
                     standing.identity = Some((stated.governance, stated.genesis.clone()));
                     standing.basis = stated.publication_basis.clone();
-                    standing.former_image_confirmed = stated.ended.is_some();
+                    standing.former_image_confirmed = confirms_own_copy(&stated);
                     if let Known::Shared(shared) = &mut standing.known {
                         shared.role = stated.role;
                     }
@@ -1413,7 +1420,7 @@ impl Workspace {
                     if stated.governance == identity.0 && stated.genesis == identity.1 =>
                 {
                     standing.basis = stated.publication_basis.clone();
-                    standing.former_image_confirmed = stated.ended.is_some();
+                    standing.former_image_confirmed = confirms_own_copy(&stated);
                     if let Known::Shared(shared) = &mut standing.known {
                         shared.role = stated.role;
                     }

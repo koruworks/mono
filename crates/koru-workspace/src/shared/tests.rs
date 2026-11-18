@@ -2866,3 +2866,46 @@ fn image_authority_requires_confirmation_and_changes_with_share() {
         "confirmed shared standing uses a different cache identity"
     );
 }
+
+#[test]
+fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoch() {
+    let workspace = WorkspaceId::new();
+    let doc = DocumentId::new();
+    let binding = DocumentId::new();
+    let genesis = FactId([44; 32]);
+    let home = koru_core::WorkspaceId::from_uuid(workspace.as_uuid());
+    let (session, _) = store::StoreSession::for_system_test(workspace, doc);
+    let mut window = Workspace::new(WorkspaceDoc::create(home, "image page").unwrap());
+    window.current = Some(home);
+    window.store = Some(("own-copy-authority-test".into(), None));
+    window.standings.insert(
+        workspace,
+        Standing::new(Known::Pending, session.client().clone()),
+    );
+    let mut former = standing(binding, genesis, false);
+    former.ended = Some(koru_store_wire::MembershipEnded::Removed);
+    window.apply_statement(workspace, Ok(Some(former.clone())), false);
+    let (actual_genesis, removed_epoch) = window.own_copy_identity(workspace).unwrap();
+    assert_eq!(actual_genesis, genesis.key().as_bytes());
+    assert!(
+        window
+            .image_authority(explore::koru_document(doc))
+            .is_none()
+    );
+
+    window.standings.get_mut(&workspace).unwrap().notice = Some(1);
+    assert!(window.own_copy_identity(workspace).is_none());
+    window.standings.get_mut(&workspace).unwrap().notice = None;
+    window.apply_statement(workspace, Ok(Some(standing(binding, genesis, false))), true);
+    assert!(window.own_copy_identity(workspace).is_none());
+
+    window.apply_statement(workspace, Ok(Some(former.clone())), true);
+    assert_ne!(
+        window.own_copy_identity(workspace).unwrap().1,
+        removed_epoch
+    );
+
+    former.ended = Some(koru_store_wire::MembershipEnded::Unknown);
+    window.apply_statement(workspace, Ok(Some(former)), true);
+    assert!(window.own_copy_identity(workspace).is_none());
+}
