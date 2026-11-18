@@ -2924,7 +2924,15 @@ fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoc
             sharing: Some(former.clone()),
         },
     );
-    window.apply_statement(workspace, Ok(reply.sharing), false);
+    let (send, receive) = mpsc::channel();
+    {
+        let current = window.standings.get_mut(&workspace).unwrap();
+        current.notice = Some(1);
+        current.begin_probe(receive);
+    }
+    send.send(Ok(reply)).unwrap();
+    assert!(window.tick_standing(workspace));
+    assert!(window.standings[&workspace].notice.is_none());
     let (actual_genesis, removed_epoch) = window.own_copy_identity(workspace).unwrap();
     assert_eq!(actual_genesis.as_slice(), genesis.key().as_bytes());
     assert!(
