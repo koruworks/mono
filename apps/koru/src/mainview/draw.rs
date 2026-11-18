@@ -246,7 +246,16 @@ impl MainView {
                 let group = self.panes.group_mut(&path).unwrap();
                 // A draft draws from its own workspace, which is the whole reason it is
                 // a real editor rather than a picture of one.
-                let (view, ws) = group.active_mut().workspace(workspace);
+                let tab = group.active_mut();
+                let document = match &tab.view {
+                    TabView::Tasks(tasks) => tasks.page_document().or(tab.document),
+                    _ => tab.document,
+                };
+                let (view, ws) = tab.workspace(workspace);
+                let scope = document.map_or(koru_draw::image::ImageViewScope::Hidden, |document| {
+                    koru_workspace_host::image_decode::view_scope(ws, document)
+                });
+                let _image_scope = images.in_view_scope(scope);
                 match view {
                     TabView::Welcome(w) => w.draw(scene, ws, images, leaf_root, caret_on, local),
                     TabView::Manage(w) => {
@@ -1667,7 +1676,7 @@ fn missing_images(ws: &WorkspaceDoc, images: &ImageCache) -> (usize, Vec<String>
         let koru_core::node::Content::Blob { hash, mime, .. } = &read.content else {
             continue;
         };
-        if !mime.starts_with("image/") || images.get(&hash.0).is_some() {
+        if !mime.starts_with("image/") || images.contains(&hash.0) {
             continue;
         }
         missing += 1;

@@ -180,3 +180,14 @@ fn a_private_miss_is_still_remembered_for_the_retry() {
     loader.receive_for_test(workspace, "h", Err(error), workspace, &mut images);
     assert!(loader.retry.contains(&(workspace, "h".to_string())));
 }
+
+#[test]
+fn a_private_png_still_decodes_to_pixels() {
+    use image::ImageEncoder;
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(&[41, 32, 78, 200], 1, 1, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    let decoded = private_decode(&bytes).unwrap();
+    assert_eq!(decoded.brush.image.data.data(), &[41, 32, 78, 200]);
+}

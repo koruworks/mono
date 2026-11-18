@@ -2845,6 +2845,10 @@ pub enum Key {
     ImageHeldByYou,
     ImageHeldByCloudOff,
     ImageHeldTooLarge,
+    ImagePreviewUnavailable,
+    ImagePreviewTooLarge,
+    ImagePreviewBudget,
+    ImagePreviewNotHere,
     ImageHeldUnknown,
     // Attaching a picture runs off the event loop: the placeholder's name for
     // a screen reader while it loads, and the report when it cannot be added.
@@ -3723,6 +3727,7 @@ pub enum Key {
     ImagesNotAddedSharedBody,
     /// The Share panel, before sharing: pictures and files the workspace
     /// names that cannot be served locally after sharing (one, then a count).
+    SharingReadingSourceUnverified,
     SharingFilesAbsentOne,
     SharingFilesAbsent,
     /// The Share panel's offer to fetch them before sharing.
@@ -3734,15 +3739,13 @@ pub enum Key {
     SharingFilesStillAbsent,
     /// After fetching: nothing is missing any more.
     SharingFilesFetched,
-
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2641] = [
-
+    pub const ALL: [Key; 2646] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5746,6 +5749,10 @@ impl Key {
         Key::ImageHeldByYou,
         Key::ImageHeldByCloudOff,
         Key::ImageHeldTooLarge,
+        Key::ImagePreviewUnavailable,
+        Key::ImagePreviewTooLarge,
+        Key::ImagePreviewBudget,
+        Key::ImagePreviewNotHere,
         Key::ImageHeldUnknown,
         Key::ImageLoading,
         Key::ImageAddFailed,
@@ -6377,6 +6384,7 @@ impl Key {
         Key::ImagesNotInSharedWorkspaces,
         Key::ImagesNotPastedShared,
         Key::ImagesNotAddedSharedBody,
+        Key::SharingReadingSourceUnverified,
         Key::SharingFilesAbsentOne,
         Key::SharingFilesAbsent,
         Key::SharingFetchFiles,
@@ -6384,7 +6392,6 @@ impl Key {
         Key::SharingFilesStillAbsentOne,
         Key::SharingFilesStillAbsent,
         Key::SharingFilesFetched,
-
     ];
 }
 
@@ -17171,6 +17178,10 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::ImageHeldByYou, en: "You paused files for this Workspace.", es: "Pausaste los archivos de este espacio de trabajo.", pt_br: "Você pausou os arquivos deste espaço de trabalho.", de: "Du hast die Dateien dieses Arbeitsbereichs pausiert.", fr: "Vous avez mis en pause les fichiers de cet espace de travail.", ar: "لقد أوقفت ملفات مساحة العمل هذه مؤقتًا.", zh_hans: "你暂停了此工作区的文件传输。", ja: "このワークスペースのファイルを一時停止しています。" },
     Row { key: Key::ImageHeldByCloudOff, en: "Cloud sync is off for this Profile.", es: "La sincronización en la nube está desactivada para este perfil.", pt_br: "A sincronização na nuvem está desativada para este perfil.", de: "Cloud-Sync ist für dieses Profil aus.", fr: "La synchronisation cloud est désactivée pour ce profil.", ar: "مزامنة السحابة موقوفة لهذا الملف الشخصي.", zh_hans: "此配置文件的云同步已关闭。", ja: "このプロファイルのクラウド同期はオフです。" },
     Row { key: Key::ImageHeldTooLarge, en: "This file is too large to sync today.", es: "Este archivo es demasiado grande para sincronizarse por ahora.", pt_br: "Este arquivo é grande demais para sincronizar por enquanto.", de: "Diese Datei ist derzeit zu groß zum Synchronisieren.", fr: "Ce fichier est pour l’instant trop volumineux pour être synchronisé.", ar: "هذا الملف أكبر من أن تتم مزامنته حاليًا.", zh_hans: "此文件目前太大，无法同步。", ja: "このファイルは現在同期するには大きすぎます。" },
+    Row { key: Key::ImagePreviewUnavailable, en: "This picture cannot be previewed on this computer.", es: "Esta imagen no se puede previsualizar en este equipo.", pt_br: "Não é possível visualizar esta imagem neste computador.", de: "Für dieses Bild ist auf diesem Computer keine Vorschau verfügbar.", fr: "L’aperçu de cette image est indisponible sur cet ordinateur.", ar: "لا يمكن معاينة هذه الصورة على هذا الكمبيوتر.", zh_hans: "无法在这台电脑上预览此图片。", ja: "このコンピューターでは画像をプレビューできません。" },
+    Row { key: Key::ImagePreviewTooLarge, en: "This picture is too large to preview.", es: "Esta imagen es demasiado grande para previsualizarla.", pt_br: "Esta imagem é grande demais para visualizar.", de: "Dieses Bild ist für die Vorschau zu groß.", fr: "Cette image est trop volumineuse pour être prévisualisée.", ar: "هذه الصورة أكبر من أن تتم معاينتها.", zh_hans: "此图片太大，无法预览。", ja: "この画像はプレビューするには大きすぎます。" },
+    Row { key: Key::ImagePreviewBudget, en: "Scroll past other pictures to preview this one.", es: "Desplázate más allá de otras imágenes para previsualizar esta.", pt_br: "Passe pelas outras imagens para visualizar esta.", de: "Scrolle an anderen Bildern vorbei, um dieses als Vorschau zu sehen.", fr: "Faites défiler les autres images pour prévisualiser celle-ci.", ar: "مرّر متجاوزًا الصور الأخرى لمعاينة هذه الصورة.", zh_hans: "滚动离开其他图片即可预览此图片。", ja: "他の画像が画面外に移るまでスクロールすると、この画像をプレビューできます。" },
+    Row { key: Key::ImagePreviewNotHere, en: "This picture is not available on this computer.", es: "Esta imagen no está disponible en este equipo.", pt_br: "Esta imagem não está disponível neste computador.", de: "Dieses Bild ist auf diesem Computer nicht verfügbar.", fr: "Cette image est indisponible sur cet ordinateur.", ar: "هذه الصورة غير متاحة على هذا الكمبيوتر.", zh_hans: "此图片在这台电脑上不可用。", ja: "この画像はこのコンピューターで利用できません。" },
     Row { key: Key::ImageHeldUnknown, en: "Not here yet: {}", es: "Todavía no está aquí: {}", pt_br: "Ainda não está aqui: {}", de: "Noch nicht hier: {}", fr: "Pas encore ici : {}", ar: "ليست هنا بعد: {}", zh_hans: "尚未到达：{}", ja: "まだここにありません: {}" },
     Row { key: Key::ImageLoading, en: "Loading image", es: "Cargando imagen", pt_br: "Carregando imagem", de: "Bild wird geladen", fr: "Chargement de l’image", ar: "جارٍ تحميل الصورة", zh_hans: "正在加载图片", ja: "画像を読み込み中" },
     Row { key: Key::ImageAddFailed, en: "Couldn’t add that image", es: "No se pudo añadir esa imagen", pt_br: "Não foi possível adicionar essa imagem", de: "Das Bild konnte nicht hinzugefügt werden", fr: "Impossible d’ajouter cette image", ar: "تعذّرت إضافة هذه الصورة", zh_hans: "无法添加该图片", ja: "その画像を追加できませんでした" },
@@ -18199,6 +18210,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::ImagesNotInSharedWorkspaces, en: "Not in shared workspaces yet", es: "Aún no en espacios compartidos", pt_br: "Ainda não em espaços compartilhados", de: "Noch nicht in geteilten Arbeitsbereichen", fr: "Pas encore dans les espaces partagés", ar: "ليس في مساحات العمل المشتركة بعد", zh_hans: "共享工作区暂不支持", ja: "共有ワークスペースではまだ使えません" },
     Row { key: Key::ImagesNotPastedShared, en: "Images and files are not in shared workspaces yet, so they were not pasted.", es: "Las imágenes y los archivos aún no están en los espacios compartidos, así que no se pegaron.", pt_br: "Imagens e arquivos ainda não estão nos espaços compartilhados, por isso não foram colados.", de: "Bilder und Dateien gibt es in geteilten Arbeitsbereichen noch nicht, deshalb wurden sie nicht eingefügt.", fr: "Les images et les fichiers ne sont pas encore dans les espaces partagés ; ils n’ont pas été collés.", ar: "الصور والملفات ليست في مساحات العمل المشتركة بعد، لذا لم تُلصق.", zh_hans: "共享工作区暂不支持图片和文件，因此它们未被粘贴。", ja: "共有ワークスペースではまだ画像やファイルを使えないため、貼り付けられませんでした。" },
     Row { key: Key::ImagesNotAddedSharedBody, en: "Images and files cannot be added to a shared workspace yet. The document was not changed.", es: "Aún no se pueden añadir imágenes ni archivos a un espacio compartido. El documento no se modificó.", pt_br: "Ainda não é possível adicionar imagens ou arquivos a um espaço compartilhado. O documento não foi alterado.", de: "Bilder und Dateien können einem geteilten Arbeitsbereich noch nicht hinzugefügt werden. Das Dokument wurde nicht geändert.", fr: "Les images et les fichiers ne peuvent pas encore être ajoutés à un espace partagé. Le document n’a pas été modifié.", ar: "لا يمكن بعد إضافة الصور والملفات إلى مساحة عمل مشتركة. لم يتغيّر المستند.", zh_hans: "暂时无法向共享工作区添加图片和文件。文档未被更改。", ja: "共有ワークスペースにはまだ画像やファイルを追加できません。ドキュメントは変更されていません。" },
+    Row { key: Key::SharingReadingSourceUnverified, en: "Koru could not verify which pictures or files some extracted text came from. This workspace is still private.", es: "Koru no pudo verificar de qué imágenes o archivos procede parte del texto extraído. Este espacio sigue siendo privado.", pt_br: "O Koru não conseguiu verificar de quais imagens ou arquivos veio parte do texto extraído. Este espaço de trabalho continua privado.", de: "Koru konnte nicht prüfen, aus welchen Bildern oder Dateien ein Teil des extrahierten Textes stammt. Dieser Arbeitsbereich bleibt privat.", fr: "Koru n’a pas pu vérifier de quelles images ou quels fichiers provient une partie du texte extrait. Cet espace reste privé.", ar: "تعذّر على كورو التحقق من الصور أو الملفات التي استُخرج منها بعض النص. ما زالت مساحة العمل هذه خاصة.", zh_hans: "Koru 无法验证部分提取文字来自哪些图片或文件。此工作区仍为私有。", ja: "Koru は、一部の抽出テキストがどの画像やファイルに由来するか確認できませんでした。このワークスペースは引き続き非公開です。" },
     Row { key: Key::SharingFilesAbsentOne, en: "One picture or file in this workspace is not available on this computer. Once the workspace is shared, it cannot be fetched.", es: "Una imagen o un archivo de este espacio no está disponible en este equipo. Cuando el espacio se comparta, ya no se podrá obtener.", pt_br: "Uma imagem ou um arquivo deste espaço não está disponível neste computador. Depois que o espaço for compartilhado, não será possível obtê-lo.", de: "Ein Bild oder eine Datei dieses Arbeitsbereichs ist auf diesem Computer nicht verfügbar. Sobald der Arbeitsbereich geteilt ist, kann es nicht mehr abgerufen werden.", fr: "Une image ou un fichier de cet espace n’est pas disponible sur cet ordinateur. Une fois l’espace partagé, il ne pourra plus être récupéré.", ar: "صورة أو ملف واحد في مساحة العمل هذه غير متاح على هذا الكمبيوتر. بعد مشاركة مساحة العمل لن يمكن جلبه.", zh_hans: "此工作区中有 1 项图片或文件在这台电脑上不可用。工作区共享后将无法再获取。", ja: "このワークスペースの画像またはファイルが 1 件、このコンピューターで利用できません。共有した後は取得できなくなります。" },
     Row { key: Key::SharingFilesAbsent, en: "{} pictures or files in this workspace are not available on this computer. Once the workspace is shared, they cannot be fetched.", es: "{} imágenes o archivos de este espacio no están disponibles en este equipo. Cuando el espacio se comparta, ya no se podrán obtener.", pt_br: "{} imagens ou arquivos deste espaço não estão disponíveis neste computador. Depois que o espaço for compartilhado, não será possível obtê-los.", de: "{} Bilder oder Dateien dieses Arbeitsbereichs sind auf diesem Computer nicht verfügbar. Sobald der Arbeitsbereich geteilt ist, können sie nicht mehr abgerufen werden.", fr: "{} images ou fichiers de cet espace ne sont pas disponibles sur cet ordinateur. Une fois l’espace partagé, ils ne pourront plus être récupérés.", ar: "{} من الصور أو الملفات في مساحة العمل هذه غير متاحة على هذا الكمبيوتر. بعد مشاركة مساحة العمل لن يمكن جلبها.", zh_hans: "此工作区中有 {} 项图片或文件在这台电脑上不可用。工作区共享后将无法再获取。", ja: "このワークスペースの画像またはファイルが {} 件、このコンピューターで利用できません。共有した後は取得できなくなります。" },
     Row { key: Key::SharingFetchFiles, en: "Get them first", es: "Obtenerlos primero", pt_br: "Obter primeiro", de: "Zuerst holen", fr: "Les récupérer d’abord", ar: "اجلبها أولًا", zh_hans: "先获取", ja: "先に取得" },

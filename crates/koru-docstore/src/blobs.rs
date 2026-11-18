@@ -20,6 +20,7 @@ use koru_core::node::BlobHash;
 
 use crate::Result;
 
+#[derive(Clone)]
 pub struct BlobStore {
     root: PathBuf,
     /// Names this instance's temp files. Two windows storing the same picture at
@@ -73,6 +74,21 @@ impl BlobStore {
 
     pub fn get(&self, hash: &BlobHash) -> Result<Vec<u8>> {
         Ok(fs::read(self.path_for(hash))?)
+    }
+
+    pub fn get_limited(&self, hash: &BlobHash, limit: usize) -> Result<Vec<u8>> {
+        use std::io::Read as _;
+        let file = fs::File::open(self.path_for(hash))?;
+        let mut bytes = Vec::new();
+        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "blob exceeds preview limit",
+            )
+            .into());
+        }
+        Ok(bytes)
     }
 
     pub fn root(&self) -> &Path {

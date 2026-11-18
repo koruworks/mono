@@ -443,6 +443,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             governance,
             peer: self.peer_id,
             manifest,
+            at,
             lifecycle,
         })
     }
@@ -596,6 +597,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     .activate_shared(commit, &mut || {
                         if activation_lifecycle(catalog, workspace, peer)? != prepared.lifecycle {
                             return Err(Error::bare(Code::IdempotencyConflict));
+                        }
+                        for seed in sealed.reading_seeds() {
+                            if catalog
+                                .locate(seed.batch().document)?
+                                .is_some_and(|owner| owner != workspace)
+                            {
+                                return Err(Error::bare(Code::DocumentExists));
+                            }
                         }
                         Ok(())
                     })?,

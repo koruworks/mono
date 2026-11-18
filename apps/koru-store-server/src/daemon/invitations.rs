@@ -86,13 +86,14 @@ impl Drop for Host {
         self.stop.send_replace(true);
     }
 }
+#[cfg(test)]
 pub(super) fn install(
     state: &Arc<AppState>,
     client: crate::daemon::StoreWorkerClient,
     local: Arc<LocalAuthority>,
     admission: Arc<crate::daemon::first_share::LocalAdmission>,
 ) {
-    let _ = install_host(state, client, local, admission);
+    let _ = install_host(state, client, local, admission, true);
 }
 
 /// The host itself, for tests that drive Live sessions.
@@ -103,7 +104,7 @@ pub(super) fn install_for_tests(
     local: Arc<LocalAuthority>,
     admission: Arc<crate::daemon::first_share::LocalAdmission>,
 ) -> Arc<Host> {
-    install_host(state, client, local, admission)
+    install_host(state, client, local, admission, true)
 }
 
 #[cfg(test)]
@@ -113,17 +114,22 @@ pub(super) fn install_observed(
     local: Arc<LocalAuthority>,
     admission: Arc<crate::daemon::first_share::LocalAdmission>,
 ) -> join::CompletionObserver {
-    install_host(state, client, local, admission)
+    install_host(state, client, local, admission, true)
         .joins
         .completion_observer()
 }
 
-fn install_host(
+pub(super) fn install_host(
     state: &Arc<AppState>,
     client: crate::daemon::StoreWorkerClient,
     local: Arc<LocalAuthority>,
     admission: Arc<crate::daemon::first_share::LocalAdmission>,
+    allow_attachment_receives: bool,
 ) -> Arc<Host> {
+    let mut live = live::session::Shared::default();
+    if !allow_attachment_receives {
+        live.attachment_jobs.disable_receives();
+    }
     let host = Arc::new(Host {
         state: Arc::downgrade(state),
         local,
@@ -134,7 +140,7 @@ fn install_host(
         retry: tokio::sync::watch::channel(0).0,
         stop: tokio::sync::watch::channel(false).0,
         joins: join::Queue::new(),
-        live: Arc::default(),
+        live: Arc::new(live),
         live_work: live::session::Queue::new(),
         offline: Offline::default(),
     });

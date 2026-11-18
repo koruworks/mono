@@ -253,6 +253,7 @@ fn status_key(draft: &ShareDraft, scope_refused: bool, membership_ended: bool) -
                 Words::SharingAuthorityPending
             }
             Code::SharedWorkspaceUnsupported | Code::SchemaTooNew => Words::SharingUpdateNeeded,
+            Code::ReadingSourceUnverified => Words::SharingReadingSourceUnverified,
             _ => Words::SharingFailed,
         };
     }

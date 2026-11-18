@@ -620,3 +620,65 @@ fn a_blob_key_is_exactly_what_the_store_mints() {
     ));
     assert!(doc.hashes().is_empty(), "a refused key was written");
 }
+
+#[test]
+fn fresh_shared_reading_keeps_current_words_without_private_history() {
+    let private = device(70);
+    read(&private, GENERATION, &[1], "old-generation-sentinel", None);
+    read(&private, GENERATION + 1, &[1], "current-words", None);
+    assert!(
+        private
+            .correct(
+                H,
+                "old-revision",
+                &[],
+                Some(text("old-correction-sentinel"))
+            )
+            .unwrap()
+    );
+    assert!(
+        private
+            .correct(
+                H,
+                "new-revision",
+                &["old-revision".into()],
+                Some(text("current-correction")),
+            )
+            .unwrap()
+    );
+    private.begin(H2, &ReaderId::text(), GENERATION).unwrap();
+
+    let values = private.share_values().unwrap();
+    let a = ReadingDoc::fresh_shared(71, values.clone()).unwrap();
+    let b = ReadingDoc::fresh_shared(71, values).unwrap();
+    assert_eq!(a.doc().oplog_vv(), b.doc().oplog_vv());
+    assert_eq!(everything(&a), everything(&b));
+    let history = format!(
+        "{:?}",
+        a.doc()
+            .export_json_updates(&loro::VersionVector::default(), &a.doc().oplog_vv(),)
+    );
+    assert!(history.contains("current-words"));
+    assert!(history.contains("current-correction"));
+    assert!(!history.contains("old-generation-sentinel"));
+    assert!(!history.contains("old-correction-sentinel"));
+    assert!(!history.contains("old-revision"));
+    assert_eq!(
+        a.share_values().unwrap()[H2].status,
+        Some(ReadingStatus::Partial)
+    );
+    assert!(private.reading(H).is_some());
+}
+
+#[test]
+fn shared_reading_extraction_checks_even_entries_that_might_be_omitted() {
+    let private = device(72);
+    private.begin(H, &ReaderId::text(), GENERATION).unwrap();
+    private.begin(H2, &ReaderId::text(), GENERATION).unwrap();
+    private
+        .entry(H2)
+        .unwrap()
+        .insert("unknown_words", "sentinel")
+        .unwrap();
+    assert!(private.share_values().is_err());
+}

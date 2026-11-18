@@ -906,6 +906,10 @@ pub fn missing_image_detail(
             "paused_by_person" => Some(Key::ImageHeldByYou),
             "cloud_access_unavailable" => Some(Key::ImageHeldByCloudOff),
             "object_too_large" => Some(Key::ImageHeldTooLarge),
+            "shared_preview_unavailable" => Some(Key::ImagePreviewUnavailable),
+            "shared_preview_too_large" => Some(Key::ImagePreviewTooLarge),
+            "shared_preview_budget" => Some(Key::ImagePreviewBudget),
+            "shared_preview_missing" => Some(Key::ImagePreviewNotHere),
             _ => None,
         };
         return match key {

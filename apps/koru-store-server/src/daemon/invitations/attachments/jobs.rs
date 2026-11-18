@@ -70,6 +70,7 @@ impl Job {
 
 pub(in crate::daemon::invitations) struct Jobs {
     jobs: Mutex<HashMap<AttachmentScope, Job>>,
+    receives_enabled: bool,
     scans: Mutex<HashSet<(WorkspaceId, Option<DocumentId>)>>,
     instance: uuid::Uuid,
     sequence: AtomicU64,
@@ -82,6 +83,7 @@ impl Default for Jobs {
     fn default() -> Self {
         Self {
             jobs: Default::default(),
+            receives_enabled: true,
             scans: Default::default(),
             instance: uuid::Uuid::new_v4(),
             sequence: AtomicU64::new(0),
@@ -97,6 +99,10 @@ fn refused() -> Error {
 }
 
 impl Jobs {
+    pub(in crate::daemon::invitations) fn disable_receives(&mut self) {
+        self.receives_enabled = false;
+    }
+
     pub(in crate::daemon::invitations) fn update(
         &self,
         scope: AttachmentScope,
@@ -129,6 +135,9 @@ impl Jobs {
         permit: Option<LocalReadPublication>,
         visible: bool,
     ) -> Result<AttachmentStatusUpdate> {
+        if !self.receives_enabled {
+            return Ok(self.update(scope, AttachmentStatus::Unavailable));
+        }
         let mut jobs = self.jobs.lock().map_err(|_| refused())?;
         if let Some(job) = jobs.get(&scope)
             && !job.matches(permit.as_ref())
@@ -257,6 +266,9 @@ impl Jobs {
         workspace: WorkspaceId,
         document: Option<DocumentId>,
     ) {
+        if !self.receives_enabled {
+            return;
+        }
         let key = (workspace, document);
         {
             let Ok(mut scans) = self.scans.lock() else {
@@ -573,6 +585,25 @@ async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_owned_startup_cleanup_blocks_receives_while_serving_remains_available() {
+        let allowed = crate::daemon::shared_attachment_receives_allowed(true, || {
+            Err(Error::bare(Code::StorageFailed))
+        });
+        assert!(!allowed);
+        let mut jobs = Jobs::default();
+        if !allowed {
+            jobs.disable_receives();
+        }
+        let pair = scope(WorkspaceId::new(), 1);
+        let update = jobs
+            .remember(pair, AttachmentDemand::ShowPicture, None, true)
+            .unwrap();
+        assert_eq!(update.status, AttachmentStatus::Unavailable);
+        assert!(jobs.jobs.lock().unwrap().is_empty());
+        assert!(jobs.try_serve().is_some());
+    }
 
     #[test]
     fn incoming_attachments_leave_handshake_capacity_and_release_it() {

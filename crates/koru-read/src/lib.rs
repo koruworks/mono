@@ -72,6 +72,7 @@ macro_rules! tokens {
 }
 
 pub mod document;
+pub mod image_decode;
 pub mod reader;
 pub mod reading;
 pub mod wire;

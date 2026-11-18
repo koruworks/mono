@@ -271,6 +271,7 @@ pub(crate) enum Known {
 /// the Store about it. Kept for the window's life.
 pub(crate) struct Standing {
     pub(crate) known: Known,
+    private_image_confirmed: bool,
     /// The identity the Store stated, compared with every later statement.
     identity: Option<(StoreDocumentId, String)>,
     basis: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
@@ -329,6 +330,7 @@ impl Standing {
     fn new(known: Known, client: koru_api_client::Client) -> Self {
         Self {
             known,
+            private_image_confirmed: false,
             identity: None,
             basis: None,
             discard_on_recovery: false,
@@ -533,6 +535,42 @@ impl Workspace {
         self.standings.get(&workspace).and_then(Standing::shared)
     }
 
+    /// The render scope is confirmed without asking the Store on the frame
+    /// thread. The inner identity is present only for a shared document.
+    pub fn image_authority(
+        &self,
+        document: koru_core::DocumentId,
+    ) -> Option<(koru_core::WorkspaceId, Option<[u8; 64]>)> {
+        let workspace = self.document_workspace(document)?;
+        let genesis = match self.standings.get(&workspace) {
+            Some(standing) if standing.notice.is_some() => return None,
+            Some(standing) => match &standing.known {
+                Known::Shared(shared)
+                    if matches!(shared.state, SharedState::Writable | SharedState::ReadOnly) =>
+                {
+                    let (_, genesis) = standing.identity.as_ref()?;
+                    Some(genesis.as_bytes().try_into().ok()?)
+                }
+                Known::Private if standing.private_image_confirmed => None,
+                Known::Shared(_) | Known::Pending | Known::Private => return None,
+            },
+            None if self.store.is_none() => None,
+            None => return None,
+        };
+        Some((
+            koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+            genesis,
+        ))
+    }
+
+    pub fn image_blobs_for_document(
+        &self,
+        document: koru_core::DocumentId,
+    ) -> Option<store::StoreBlobs> {
+        let workspace = self.document_workspace(document)?;
+        Some(store::StoreBlobs::new(self.client.clone()?, workspace))
+    }
+
     fn document_workspace(&self, document: koru_core::DocumentId) -> Option<StoreWorkspaceId> {
         self.doc_sessions
             .get(&document)
@@ -705,6 +743,7 @@ impl Workspace {
             .standings
             .entry(workspace)
             .or_insert_with(|| Standing::new(Known::Pending, client.clone()));
+        standing.private_image_confirmed = shared.is_none() && stated.is_none();
         match (shared, stated) {
             (Some(shared), Some(stated)) => {
                 standing.discard_on_recovery |= matches!(
@@ -1260,11 +1299,13 @@ impl Workspace {
                 // Private, or no answer: as before. The Store still enforces
                 // a shared workspace's rules, and a refusal asks again.
                 other => {
+                    let confirmed = other.is_ok();
+                    let image_changed = standing.private_image_confirmed != confirmed;
+                    standing.private_image_confirmed = confirmed;
                     standing.known = Known::Private;
-                    // A healthy private open never polls. If a room already
-                    // contradicted that cached answer, however, a transient
-                    // failed rediscovery must not consume its only chance.
-                    if other.is_err() && !standing.asked.is_empty() {
+                    // A healthy private open never polls. A failed reply is
+                    // not evidence that cached private pixels may be shown.
+                    if !confirmed {
                         standing.retries += 1;
                         standing.next_probe = (standing.retries <= PROBE_RETRIES).then(|| {
                             Instant::now() + Duration::from_secs(1 << (standing.retries - 1))
@@ -1275,7 +1316,7 @@ impl Workspace {
                     if was_pending || noticed {
                         self.undefer(workspace);
                     }
-                    return false;
+                    return image_changed;
                 }
             }
         }

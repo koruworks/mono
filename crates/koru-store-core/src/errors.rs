@@ -172,6 +172,8 @@ pub enum Code {
     CorruptState,
     BlobChecksumMismatch,
     CrdtRejected,
+    /// Share could not prove the image source of a retained private reading.
+    ReadingSourceUnverified,
     Internal,
 }
 
@@ -235,6 +237,7 @@ impl Code {
             Self::CorruptState => "corrupt_state",
             Self::BlobChecksumMismatch => "blob_checksum_mismatch",
             Self::CrdtRejected => "crdt_rejected",
+            Self::ReadingSourceUnverified => "reading_source_unverified",
             Self::Internal => "internal",
         }
     }
@@ -298,6 +301,7 @@ impl Code {
         Self::CorruptState,
         Self::BlobChecksumMismatch,
         Self::CrdtRejected,
+        Self::ReadingSourceUnverified,
         Self::Internal,
     ];
 
@@ -321,7 +325,8 @@ impl Code {
             | Self::ApiVersionUnsupported
             | Self::VersionUnavailable
             | Self::BundleFormatUnsupported
-            | Self::CrdtRejected => Class::Invalid,
+            | Self::CrdtRejected
+            | Self::ReadingSourceUnverified => Class::Invalid,
 
             Self::ProfileUnitScopeMismatch => Class::Invalid,
 

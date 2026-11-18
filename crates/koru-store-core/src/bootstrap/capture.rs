@@ -253,6 +253,10 @@ pub fn capture_repository_snapshot<R: WorkspaceRepo>(
                 // largest key), not in a bootstrap rule: neither recorded_at nor
                 // the id has a local validity rule a bootstrap could enforce.
                 let mut before = None;
+                if application_kind.as_deref() == Some(crate::shared_blobs::READING_KIND) {
+                    entries.push(entry);
+                    continue;
+                }
                 loop {
                     let markers = repo.history_entries(id, before, 128)?;
                     if markers.is_empty() {

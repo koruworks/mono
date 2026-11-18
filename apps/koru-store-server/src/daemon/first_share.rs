@@ -599,12 +599,10 @@ fn inspect(state: &AppState, local: &LocalAuthority, workspace: WorkspaceId) -> 
         return Ok(result);
     }
     let entries = store.documents(workspace)?;
-    if entries.iter().any(|entry| {
-        !matches!(
-            entry.kind.as_str(),
-            "page" | "file" | "note" | "canvas" | "task-list" | "koru-system"
-        )
-    }) {
+    if entries
+        .iter()
+        .any(|entry| !koru_store_core::bootstrap::is_shared_kind(&entry.kind))
+    {
         result.status.eligibility = Eligibility::UnsupportedContent;
         return Ok(result);
     }

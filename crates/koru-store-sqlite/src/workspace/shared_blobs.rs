@@ -109,6 +109,20 @@ pub(super) fn check_initial(
     }
     let mut positions = expected;
     positions.insert(cut.manifest);
+    let mut replaced = std::collections::BTreeSet::new();
+    for seed in sealed.reading_seeds() {
+        let target = seed.batch().document;
+        if target == cut.manifest
+            || !positions.remove(&target)
+            || !positions.insert(seed.source())
+            || !replaced.insert(target)
+            || !cut.resources.iter().any(|item| {
+                item.resource == target && &item.version == seed.version() && item.hashes.is_empty()
+            })
+        {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
+    }
     if sealed.positions().len() != positions.len()
         || sealed
             .positions()

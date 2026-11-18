@@ -164,3 +164,67 @@ fn wrong_and_conflicting_root_types_refuse_before_tolerant_adoption() {
         }
     }
 }
+
+#[test]
+fn historical_attachment_proof_can_read_a_concurrent_branch() {
+    let mut ws = source();
+    ws.doc.set_peer_id(10).unwrap();
+    let other = ws.doc.fork();
+    other.set_peer_id(11).unwrap();
+    let id = image(&mut ws);
+    let expected = ws.strict_attachment_references().unwrap();
+    other.get_map(C_META).insert("unrelated", "branch").unwrap();
+    other.commit();
+    ws.doc
+        .import(&other.export(loro::ExportMode::Snapshot).unwrap())
+        .unwrap();
+    ws.delete(id).unwrap();
+    assert!(ws.strict_attachment_references().unwrap().is_empty());
+    assert!(WorkspaceDoc::proves_historical_attachment_references(
+        ws.doc,
+        expected.into_iter().collect(),
+    ));
+}
+
+#[test]
+fn historical_attachment_proof_refuses_a_dormant_blob_locator() {
+    let mut ws = source();
+    let id = ws
+        .insert(
+            Parent::Root,
+            Node::paragraph("This is not a picture").unwrap(),
+        )
+        .unwrap();
+    let hash = format!("b3:{}", "ab".repeat(32));
+    let meta = ws.nodes().get_meta(ws.tree_id(id).unwrap()).unwrap();
+    meta.insert(K_EMBED, NodeId::new().to_storage()).unwrap();
+    meta.insert(K_BLOB, hash.as_str()).unwrap();
+    ws.doc.commit();
+    assert!(ws.strict_attachment_references().unwrap().is_empty());
+    assert!(!WorkspaceDoc::proves_historical_attachment_references(
+        ws.doc,
+        [hash].into_iter().collect(),
+    ));
+}
+
+#[test]
+fn historical_attachment_proof_finds_a_picture_inside_one_merged_change() {
+    let mut ws = source();
+    // Match Loro's normal 1000-second merge interval without a clock dependency.
+    ws.doc.set_record_timestamp(false);
+    ws.doc.set_change_merge_interval(1000);
+    let id = image(&mut ws);
+    let expected = ws.strict_attachment_references().unwrap();
+    let changes = ws.doc.len_changes();
+    ws.delete(id).unwrap();
+    assert_eq!(
+        ws.doc.len_changes(),
+        changes,
+        "both edits went into one change"
+    );
+    assert!(ws.strict_attachment_references().unwrap().is_empty());
+    assert!(WorkspaceDoc::proves_historical_attachment_references(
+        ws.doc,
+        expected.into_iter().collect(),
+    ));
+}

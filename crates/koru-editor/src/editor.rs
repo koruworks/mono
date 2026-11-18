@@ -7707,6 +7707,11 @@ pub trait Editing {
         let cursor = Cursor::from_byte_index(&row.layout, trigger.start, Affinity::Downstream);
         let geo = cursor.geometry(&row.layout, 1.0);
         let (w, h) = self.view().overlay.panel_size();
+        let w = if matches!(&self.view().overlay, Overlay::Command(_)) {
+            w.min((vw - 16.0).max(0.0))
+        } else {
+            w
+        };
 
         // A composer's mention picker belongs above the whole input, including
         // a draft that wraps to several lines. Caret-relative placement can

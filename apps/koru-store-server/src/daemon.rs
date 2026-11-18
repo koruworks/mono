@@ -1175,13 +1175,11 @@ async fn run(
         // to refuse somebody their store.
         tracing::warn!(%error, "could not sweep blob staging");
     }
-    if claim.is_some()
-        && let Err(error) = SqliteBackend::new(&root)
+    let allow_attachment_receives = shared_attachment_receives_allowed(claim.is_some(), || {
+        SqliteBackend::new(&root)
             .objects()
             .sweep_abandoned_shared_attachments()
-    {
-        tracing::warn!(%error, "could not sweep abandoned shared attachment stages");
-    }
+    });
     let started_at = Timestamp::now().millis();
 
     // The local collaboration fence is installed with the state, before any
@@ -1196,6 +1194,7 @@ async fn run(
         session_ttl,
         creation,
         store_client.clone(),
+        allow_attachment_receives,
     );
     // Only this explicit disk-root opening path installs the physical medium.
     // Generic compose_state is also used by memory fixtures and must never
@@ -1642,6 +1641,20 @@ async fn run(
     Ok(())
 }
 
+fn shared_attachment_receives_allowed(
+    owns_root: bool,
+    sweep: impl FnOnce() -> Result<usize>,
+) -> bool {
+    owns_root
+        && match sweep() {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!(%error, "could not sweep abandoned shared attachment stages; downloads disabled");
+                false
+            }
+        }
+}
+
 /// The served state and its local collaboration fence, composed together so
 /// the fence sync control revokes is, by construction, the one the Store
 /// consults. `None` only if another collaboration authority was installed
@@ -1655,6 +1668,7 @@ fn compose_state(
     session_ttl: SessionTtl,
     creation: koru_store_api::creation::Composition,
     client: StoreWorkerClient,
+    allow_attachment_receives: bool,
 ) -> (Arc<AppState>, Option<Arc<local_authority::LocalAuthority>>) {
     let state = Arc::new(
         AppState::with_session_ttl(store, root, channel, started_at, session_ttl)
@@ -1664,7 +1678,13 @@ fn compose_state(
     assert!(state.set_scoped_blob_service(Arc::new(client.clone())));
     if let Some(local) = &local {
         let admission = first_share::install(&state, client.clone(), local.clone());
-        invitations::install(&state, client, local.clone(), admission);
+        invitations::install_host(
+            &state,
+            client,
+            local.clone(),
+            admission,
+            allow_attachment_receives,
+        );
     }
     (state, local)
 }
