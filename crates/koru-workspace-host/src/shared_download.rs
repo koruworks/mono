@@ -24,22 +24,19 @@ impl Staged {
     }
 
     pub(crate) fn publish(mut self, to: &Path, require_mark: bool) -> Result<Saved> {
-        let mark_available = mark_downloaded(&self.path).is_ok();
-        if require_mark && !mark_available {
-            return Err(Error::bare(Code::Forbidden));
-        }
+        let saved = apply_mark_policy(mark_downloaded(&self.path), require_mark)?;
         crate::export::replace(&self.path, to).map_err(storage_failed)?;
         self.path.clear();
-        Ok(Saved { mark_available })
+        Ok(saved)
     }
 
     pub(crate) fn publish_unique(self, directory: &Path, name: &str) -> Result<Saved> {
-        let mark_available = mark_downloaded(&self.path).is_ok();
+        let saved = apply_mark_policy(mark_downloaded(&self.path), false)?;
         for _ in 0..8 {
             let to = koru_export::unique_path(directory, name);
             match crate::export::publish_new(&self.path, &to) {
                 Ok(()) => {
-                    return Ok(Saved { mark_available });
+                    return Ok(saved);
                 }
                 Err(_) if to.exists() => {}
                 Err(error) => return Err(storage_failed(error)),
@@ -85,6 +82,14 @@ pub(crate) fn save(blobs: &StoreBlobs, scope: &AttachmentScope, to: &Path) -> Re
     stage(blobs, scope, to)?.publish(to, false)
 }
 
+fn apply_mark_policy(mark: std::io::Result<()>, require_mark: bool) -> Result<Saved> {
+    let mark_available = mark.is_ok();
+    if require_mark && !mark_available {
+        return Err(Error::bare(Code::Forbidden));
+    }
+    Ok(Saved { mark_available })
+}
+
 fn storage_failed(_: std::io::Error) -> Error {
     Error::bare(Code::StorageFailed)
 }
@@ -100,3 +105,6 @@ fn mark_downloaded(path: &Path) -> std::io::Result<()> {
 fn mark_downloaded(_: &Path) -> std::io::Result<()> {
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
