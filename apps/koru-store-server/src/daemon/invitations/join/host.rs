@@ -545,10 +545,11 @@ impl JoinService for Host {
                 .await
                 .map_err(|_| refused())??
             };
-            if !matches!(
+            if matches!(job.phase, Phase::Complete { .. }) {
+                transfer::cleanup_completed_rejoin(state.clone(), job).await;
+            } else if !matches!(
                 job.phase,
-                Phase::Complete { .. }
-                    | Phase::Closed { .. }
+                Phase::Closed { .. }
                     | Phase::Cancelled
                     | Phase::Superseded { .. }
                     | Phase::Retiring { .. }

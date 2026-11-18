@@ -226,3 +226,42 @@ fn native_unreceipted_stage_is_retained_and_new_nonce_can_retry() {
     drop(stage);
     assert_eq!(std::fs::read(orphan.join("retained")).unwrap(), b"unowned");
 }
+
+#[cfg(windows)]
+#[test]
+fn completed_rejoin_cleanup_accepts_only_known_ordinary_stage_entries() {
+    use std::ffi::OsStr;
+
+    assert_eq!(
+        completed_rejoin_stage_entry(OsStr::new(ADOPTION_RECEIPT), true),
+        Some(CompletedStageEntry::Receipt)
+    );
+    for known in [
+        WORKSPACE_FILE,
+        ADOPTION_INDEX,
+        "workspace.db-wal",
+        "workspace.db-shm",
+        "workspace.db-journal",
+    ] {
+        assert_eq!(
+            completed_rejoin_stage_entry(OsStr::new(known), true),
+            Some(CompletedStageEntry::Data)
+        );
+        assert_eq!(completed_rejoin_stage_entry(OsStr::new(known), false), None);
+    }
+    for unexpected in [
+        "workspace.db.bak",
+        "child",
+        "workspace.db:stream",
+        "../workspace.db",
+    ] {
+        assert_eq!(
+            completed_rejoin_stage_entry(OsStr::new(unexpected), true),
+            None
+        );
+    }
+    assert_eq!(
+        completed_rejoin_stage_entry(OsStr::new(ADOPTION_RECEIPT), false),
+        None
+    );
+}

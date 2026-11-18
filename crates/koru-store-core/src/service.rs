@@ -291,6 +291,14 @@ pub trait Backend {
         Err(Error::bare(Code::SharedWorkspaceUnsupported))
     }
 
+    /// Prepare off-lock cleanup for a completed rejoin only.
+    fn prepare_completed_rejoin_cleanup(
+        &self,
+        _job: &crate::adoption::Job,
+    ) -> Result<Option<crate::adoption::CompletedRejoinCleanup>> {
+        Ok(None)
+    }
+
     /// Open (or create) one workspace's storage.
     fn open_workspace(&self, id: WorkspaceId) -> Result<Self::Workspace>;
 

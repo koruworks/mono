@@ -109,6 +109,55 @@ pub(super) fn retirement(
     }
 }
 
+pub(super) fn prepare_completed_rejoin_cleanup(
+    backend: &SqliteBackend,
+    job: &Job,
+) -> Result<Option<koru_store_core::adoption::CompletedRejoinCleanup>> {
+    if backend.is_memory() {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    {
+        native::prepare_completed_rejoin_cleanup(backend, job).map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = job;
+        Ok(None)
+    }
+}
+
+#[cfg(windows)]
+#[derive(Debug, PartialEq, Eq)]
+enum CompletedStageEntry {
+    Receipt,
+    Data,
+}
+
+#[cfg(windows)]
+fn completed_rejoin_stage_entry(
+    name: &std::ffi::OsStr,
+    ordinary_file: bool,
+) -> Option<CompletedStageEntry> {
+    if !ordinary_file {
+        return None;
+    }
+    match name.to_str()? {
+        ADOPTION_RECEIPT => Some(CompletedStageEntry::Receipt),
+        ADOPTION_INDEX
+        | WORKSPACE_FILE
+        | "workspace.db-shm"
+        | "workspace.db-wal"
+        | "workspace.db-journal" => Some(CompletedStageEntry::Data),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+const ADOPTION_RECEIPT: &str = "adoption-owner.v1";
+#[cfg(windows)]
+const ADOPTION_INDEX: &str = "bootstrap-index.v1";
+
 #[cfg(windows)]
 mod native {
     use super::*;
@@ -126,8 +175,7 @@ mod native {
     };
     use windows_sys::Win32::System::IO::OVERLAPPED;
 
-    const RECEIPT: &str = "adoption-owner.v1";
-    const INDEX: &str = "bootstrap-index.v1";
+    use super::{ADOPTION_INDEX as INDEX, ADOPTION_RECEIPT as RECEIPT};
     const STAGES: &str = ".adoption";
     pub(super) fn prepare_display(
         backend: &SqliteBackend,
@@ -480,6 +528,107 @@ mod native {
             destination,
             _lease: lease,
         })))
+    }
+
+    pub(super) fn prepare_completed_rejoin_cleanup(
+        backend: &SqliteBackend,
+        job: &Job,
+    ) -> Result<koru_store_core::adoption::CompletedRejoinCleanup> {
+        if !matches!(job.phase, Phase::Complete { .. }) {
+            return Err(conflict());
+        }
+        let receipt = AllocationReceipt::for_job(job)?;
+        receipt.check_job(job)?;
+        let root = backend.root.clone();
+        Ok(Box::new(move || retire_completed_rejoin(root, receipt)))
+    }
+
+    fn retire_completed_rejoin(root: PathBuf, receipt: AllocationReceipt) -> Result<()> {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        let backend = SqliteBackend::new(root);
+        let directory = source(&backend, &receipt);
+        let Some(stage) = optional_metadata(&directory)? else {
+            return Ok(());
+        };
+        let parent = directory.parent().ok_or_else(conflict)?;
+        let workspaces = parent.parent().ok_or_else(conflict)?;
+        let dirs = [
+            stage,
+            std::fs::symlink_metadata(parent).map_err(storage)?,
+            std::fs::symlink_metadata(workspaces).map_err(storage)?,
+        ];
+        for meta in dirs {
+            if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(conflict());
+            }
+        }
+
+        let lease_parent = workspaces.join(".adoption-leases");
+        if let Some(meta) = optional_metadata(&lease_parent)?
+            && (!meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+        {
+            return Err(conflict());
+        }
+        let lease_path = lease_parent.join(directory.file_name().ok_or_else(conflict)?);
+        if let Some(meta) = optional_metadata(&lease_path)?
+            && (!meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+        {
+            return Err(conflict());
+        }
+        let _lease = lease(&backend, &receipt)?;
+
+        // Re-read under the lease and use only the resolved owned directory.
+        let Some(meta) = optional_metadata(&directory)? else {
+            return Ok(());
+        };
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(conflict());
+        }
+        for ancestor in [workspaces, parent] {
+            let meta = std::fs::symlink_metadata(ancestor).map_err(storage)?;
+            if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(conflict());
+            }
+        }
+        let directory = directory.canonicalize().map_err(storage)?;
+        let parent = parent.canonicalize().map_err(storage)?;
+        if directory.parent() != Some(parent.as_path()) {
+            return Err(conflict());
+        }
+
+        let mut files = Vec::new();
+        let mut saw_receipt = false;
+        for item in std::fs::read_dir(&directory).map_err(storage)? {
+            let item = item.map_err(storage)?;
+            let name = item.file_name();
+            let meta = std::fs::symlink_metadata(item.path()).map_err(storage)?;
+            let ordinary =
+                meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0;
+            match completed_rejoin_stage_entry(&name, ordinary).ok_or_else(conflict)? {
+                CompletedStageEntry::Receipt => saw_receipt = true,
+                CompletedStageEntry::Data => files.push(item.path()),
+            }
+        }
+        if !saw_receipt {
+            return Err(conflict());
+        }
+        let receipt_path = directory.join(RECEIPT);
+        check_receipt(&receipt_path, &receipt, false)?;
+        for file in files {
+            std::fs::remove_file(file).map_err(storage)?;
+        }
+        std::fs::remove_file(receipt_path).map_err(storage)?;
+        std::fs::remove_dir(&directory).map_err(storage)
+    }
+
+    fn optional_metadata(path: &Path) -> Result<Option<std::fs::Metadata>> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => Ok(Some(meta)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(storage(error)),
+        }
     }
 
     fn move_no_replace(source: &Path, destination: &Path) -> Result<()> {

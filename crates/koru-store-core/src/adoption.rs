@@ -697,6 +697,9 @@ impl Publication {
     }
 }
 
+/// Detached cleanup of the exact staging allocation for a durable rejoin.
+pub type CompletedRejoinCleanup = Box<dyn FnOnce() -> Result<()> + Send>;
+
 /// Private backend ownership evidence. This never grants membership or makes
 /// an unrecognized directory adoptable. A backend checks its exact bytes under
 /// an exclusive allocation lease before returning a stage handle.
