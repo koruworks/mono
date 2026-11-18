@@ -53,6 +53,8 @@ pub mod attributes;
 pub mod local_pending;
 pub use local_pending::*;
 pub mod scoped_blobs;
+mod shared_attachments;
+pub use shared_attachments::*;
 pub use scoped_blobs::{ScopedBlobMode, ScopedBlobQuery, SharedBlobPresence};
 mod availability;
 pub use availability::*;
