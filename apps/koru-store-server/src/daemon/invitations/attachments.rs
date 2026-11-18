@@ -5,7 +5,9 @@
 
 mod budget;
 mod jobs;
-pub(super) use jobs::{Jobs, authorize, authorize_with};
+mod stream;
+pub(super) use jobs::{Jobs, STATUS_WAIT, authorize, authorize_with};
+pub(super) use stream::open as open_stream;
 
 use koru_store_core::ports::BLOB_UPLOAD_BODY_LIMIT;
 use koru_store_core::shared_blobs::canonical_hash;
@@ -227,7 +229,7 @@ impl Pulse {
 
 const TRANSFER: u64 = 1; // one flight per authenticated stream
 const IDLE: std::time::Duration = std::time::Duration::from_secs(30);
-const TOTAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+const TOTAL: std::time::Duration = koru_store_wire::ATTACHMENT_TRANSFER_LIFETIME;
 const PACE: std::time::Duration = std::time::Duration::from_millis(5);
 
 #[derive(Clone, Copy)]
@@ -240,16 +242,22 @@ enum SendPart {
 pub(super) async fn serve(
     state: std::sync::Arc<koru_store_api::AppState>,
     mut ready: super::live::session::AttachmentReady,
-) {
+) -> bool {
     let result = tokio::time::timeout(TOTAL, serve_one(&state, &mut ready)).await;
     if !matches!(result, Ok(Ok(()))) {
         ready.lifetime.cancel();
-        return;
+        return false;
     }
     ready.transport.finish();
-    match tokio::time::timeout(IDLE, ready.transport.recv_frame()).await {
-        Ok(Ok(None)) => ready.lifetime.close(),
-        _ => ready.lifetime.cancel(),
+    if matches!(
+        tokio::time::timeout(IDLE, ready.transport.recv_frame()).await,
+        Ok(Ok(None))
+    ) {
+        ready.lifetime.close();
+        true
+    } else {
+        ready.lifetime.cancel();
+        false
     }
 }
 

@@ -130,6 +130,7 @@ pub(super) fn install_host(
     if !allow_attachment_receives {
         live.attachment_jobs.disable_receives();
     }
+    let offline = live.offline.clone();
     let host = Arc::new(Host {
         state: Arc::downgrade(state),
         local,
@@ -142,7 +143,7 @@ pub(super) fn install_host(
         joins: join::Queue::new(),
         live: Arc::new(live),
         live_work: live::session::Queue::new(),
-        offline: Offline::default(),
+        offline,
     });
     assert!(state.set_invitation_service(host.clone()));
     assert!(state.set_join_service(host.clone()));
@@ -621,9 +622,7 @@ impl Host {
     }
     /// Whether this device was told to work offline in `workspace`.
     fn is_offline(&self, workspace: WorkspaceId) -> bool {
-        self.offline
-            .lock()
-            .is_ok_and(|held| held.contains(&workspace))
+        self.live.working_offline(workspace)
     }
     /// Ask the session owner for a Live session to `peer`. Internal builds
     /// only; nothing in production asks yet.
@@ -658,6 +657,75 @@ impl Host {
     }
 }
 impl InvitationService for Host {
+    fn begin_attachment_upload(
+        &self,
+        target: koru_store_wire::AttachmentTarget,
+    ) -> InvitationFuture<'_, koru_store_core::shared_blobs::AttachmentUpload> {
+        Box::pin(async move {
+            let state = self.state()?;
+            tokio::task::spawn_blocking(move || {
+                let plan = state
+                    .store
+                    .lock()
+                    .map_err(|_| refused())?
+                    .local_client()
+                    .prepare_local_attachment_upload(target.into())?;
+                plan.start()
+            })
+            .await
+            .map_err(|_| refused())?
+        })
+    }
+
+    fn finish_attachment_upload(
+        &self,
+        receipt: koru_store_core::shared_blobs::VerifiedAttachmentUpload,
+        mime: String,
+        filename: Option<String>,
+    ) -> InvitationFuture<'_, koru_store_core::Blob> {
+        Box::pin(async move {
+            let state = self.state()?;
+            let supplied = tokio::task::spawn_blocking(move || {
+                state
+                    .store
+                    .lock()
+                    .map_err(|_| refused())?
+                    .local_client()
+                    .commit_local_attachment_upload(
+                        receipt,
+                        &mime,
+                        filename.as_deref(),
+                        Timestamp::now(),
+                    )
+            })
+            .await
+            .map_err(|_| refused())??;
+            if supplied.became_available {
+                self.live.attachment_jobs.supplied(
+                    koru_store_wire::AttachmentScope {
+                        workspace: supplied.target.workspace,
+                        document: supplied.target.resource,
+                        genesis: supplied.target.genesis,
+                        hash: supplied.blob.hash.clone(),
+                    },
+                    supplied.blob.size,
+                );
+            }
+            Ok(supplied.blob)
+        })
+    }
+
+    fn stream_attachment(
+        &self,
+        scope: koru_store_wire::AttachmentScope,
+    ) -> InvitationFuture<'_, koru_store_api::routes::workspaces::invitations::AttachmentStream>
+    {
+        Box::pin(async move {
+            attachments::open_stream(self.state()?, self.local.clone(), self.live.clone(), scope)
+                .await
+        })
+    }
+
     fn request_attachment(
         &self,
         request: koru_store_wire::RequestAttachment,
@@ -666,7 +734,6 @@ impl InvitationService for Host {
             use koru_store_wire::{AttachmentDemand, AttachmentStatus};
             let state = self.state()?;
             let scope = request.scope;
-            let offline = self.is_offline(scope.workspace);
             let live = self.live.clone();
             let update = attachments::authorize_with(
                 state.clone(),
@@ -680,8 +747,8 @@ impl InvitationService for Host {
                     if let Some(size) = size {
                         return Ok(jobs.update(scope, AttachmentStatus::Available { size }));
                     }
-                    if offline {
-                        return Ok(jobs.update(scope, AttachmentStatus::Unavailable));
+                    if live.working_offline(scope.workspace) {
+                        return jobs.remember_offline(scope, request.demand, permit);
                     }
                     jobs.remember(scope, request.demand, Some(permit), true)
                 },
@@ -720,6 +787,42 @@ impl InvitationService for Host {
                 }
             })
             .await
+        })
+    }
+
+    fn wait_attachment_status_batch(
+        &self,
+        requests: Vec<koru_store_wire::WaitAttachmentStatus>,
+    ) -> InvitationFuture<'_, Vec<koru_store_wire::AttachmentStatusUpdate>> {
+        Box::pin(async move {
+            use koru_store_wire::AttachmentStatus;
+            let deadline = tokio::time::Instant::now() + attachments::STATUS_WAIT;
+            let state = self.state()?;
+            let changes = self.live.attachment_jobs.wait_batch(requests).await?;
+            let mut authorized = Vec::new();
+            for (mut update, original) in changes {
+                let answer = attachments::authorize_with(
+                    state.clone(),
+                    update.scope.clone(),
+                    Some(original),
+                    move |_, size, _| {
+                        if let Some(size) = size {
+                            update.status = AttachmentStatus::Available { size };
+                        } else if matches!(update.status, AttachmentStatus::Available { .. }) {
+                            update.status = AttachmentStatus::Unavailable;
+                        }
+                        update
+                    },
+                )
+                .await;
+                if let Ok(update) = answer {
+                    authorized.push(update);
+                }
+            }
+            if authorized.is_empty() {
+                tokio::time::sleep_until(deadline).await;
+            }
+            Ok(authorized)
         })
     }
 
@@ -843,6 +946,12 @@ impl InvitationService for Host {
                 } else {
                     held.remove(&workspace);
                 }
+            }
+            self.live.attachment_jobs.working_mode_changed();
+            if !offline && !live.attachment_holders(workspace).is_empty() {
+                live.attachment_jobs.retry_missing(workspace);
+                live.attachment_jobs
+                    .pump(state.clone(), self.local.clone(), live.clone());
             }
             // The runtime's next scan, now rather than at the next tick:
             // sessions end (or are dialed again) within a turn.

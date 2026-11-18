@@ -91,37 +91,30 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             created_at: at,
             attributes: Default::default(),
         };
-        let mut inserted = None;
-        context.fence.with_current(|| {
-            admitted
-                .authority
-                .with_current(target.workspace, &context.actor, &mut || {
-                    inserted = Some(self.with_original_local_read(
-                        &permit,
-                        |repo, catalog, local, observation| {
-                            repo.commit_supplied_attachment(
-                                local,
-                                &check,
-                                &blob,
-                                SuppliedFrom::Upload,
-                                &mut |commit| {
-                                    catalog.publish_local_read(observation, &mut || {
-                                        admitted
-                                            .authority
-                                            .check_current(target.workspace, &context.actor)?;
-                                        commit()
-                                    })
-                                },
-                            )
-                        },
-                    )?);
-                    Ok(())
-                })
+        // This original permit already holds the single local binding
+        // barrier. The final check below reads it without reacquiring it.
+        let inserted = context.fence.with_current(|| {
+            self.with_original_local_read(&permit, |repo, catalog, local, observation| {
+                repo.commit_supplied_attachment(
+                    local,
+                    &check,
+                    &blob,
+                    SuppliedFrom::Upload,
+                    &mut |commit| {
+                        catalog.publish_local_read(observation, &mut || {
+                            admitted
+                                .authority
+                                .check_current(target.workspace, &context.actor)?;
+                            commit()
+                        })
+                    },
+                )
+            })
         })?;
         Ok(SuppliedAttachment {
-            workspace: target.workspace,
+            target,
             blob,
-            became_available: inserted.ok_or_else(|| Error::bare(Code::Internal))? || materialized,
+            became_available: inserted || materialized,
         })
     }
 }

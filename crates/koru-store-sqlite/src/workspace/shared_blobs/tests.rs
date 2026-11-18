@@ -11,7 +11,7 @@ use koru_store_core::{Locale, WorkspaceId};
 struct Memory(koru_sqlite::MemoryName);
 impl Backend for Memory {
     type Workspace = SqliteWorkspace;
-    type Blobs = crate::blobs::SqliteBlobs;
+    type Blobs = UploadObjects;
     fn open_workspace(&self, _: WorkspaceId) -> Result<SqliteWorkspace> {
         SqliteWorkspace::in_named_memory(&self.0)
     }
@@ -22,9 +22,49 @@ impl Backend for Memory {
         panic!("no disk")
     }
     fn objects(&self) -> Result<Self::Blobs> {
-        panic!("no objects in SQL fixtures")
+        Ok(UploadObjects)
     }
 }
+struct UploadObjects;
+struct UploadBytes(Vec<u8>);
+impl koru_store_core::ports::PendingBlobUpload for UploadBytes {
+    fn write_chunk(&mut self, bytes: &[u8]) -> Result<()> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+    fn finish(self: Box<Self>) -> Result<koru_store_core::ports::CompletedBlobUpload> {
+        Ok(koru_store_core::ports::CompletedBlobUpload {
+            hash: BlobHash::from_digest("b3", blake3::hash(&self.0).to_hex().as_str())?,
+            size: self.0.len() as u64,
+        })
+    }
+}
+impl koru_store_core::ports::BlobStore for UploadObjects {
+    fn begin(&self) -> Result<Box<dyn koru_store_core::ports::PendingBlobUpload>> {
+        Ok(Box::new(UploadBytes(Vec::new())))
+    }
+    fn begin_scoped_attachment_upload(
+        &self,
+    ) -> Result<Box<dyn koru_store_core::ports::PendingBlobUpload>> {
+        self.begin()
+    }
+    fn get(&self, _: &BlobHash) -> Result<Vec<u8>> {
+        Err(Error::bare(Code::BlobNotFound))
+    }
+    fn has(&self, _: &BlobHash) -> Result<bool> {
+        Ok(false)
+    }
+    fn verify(&self, _: &BlobHash) -> Result<bool> {
+        Ok(false)
+    }
+    fn release(&self, _: &BlobHash) -> Result<()> {
+        panic!("the SQL fixture has no filesystem")
+    }
+    fn quarantine(&self, _: &BlobHash) -> Result<String> {
+        panic!("the SQL fixture has no filesystem")
+    }
+}
+
 struct Evidence;
 fn signature(bytes: &[u8]) -> Vec<u8> {
     blake3::hash(bytes).as_bytes().repeat(2)
@@ -1190,4 +1230,151 @@ fn queued_shared_attachment_cannot_adopt_a_restored_local_access_epoch() {
             .unwrap(),
         size
     );
+}
+
+#[test]
+fn original_attachment_stream_cannot_publish_eof_after_local_revocation() {
+    let (mut f, active) = local_fixture();
+    let target = koru_store_core::scoped_content::Target {
+        workspace: f.basis.workspace,
+        resource: f.document,
+        genesis: f.repo.shared_activation().unwrap().unwrap().genesis_id,
+    };
+    let mut client = f.store.local_client();
+    let original = client
+        .prepare_local_read_publication(target.workspace, target.resource)
+        .unwrap();
+    let terminal = client
+        .prepare_original_local_shared_blob(
+            &original,
+            target,
+            fixture_hash(),
+            BlobRequest::Presence,
+        )
+        .unwrap()
+        .read(&Objects(true), &Extract);
+    active.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        client
+            .publish_local_shared_blob::<()>(terminal, |_| {
+                panic!("the original stream must not emit its terminal marker");
+            })
+            .is_err()
+    );
+}
+
+#[test]
+fn shared_attachment_writer_reserves_one_original_binding_barrier() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct NonRecursive {
+        active: LocalAuthority,
+        entered: AtomicBool,
+    }
+    impl Authority for NonRecursive {
+        fn verify_history(
+            &self,
+            w: WorkspaceId,
+            a: &Actor,
+            bytes: &[u8],
+            sig: &[u8],
+        ) -> Result<()> {
+            self.active.verify_history(w, a, bytes, sig)
+        }
+        fn check_current(&self, w: WorkspaceId, a: &Actor) -> Result<()> {
+            self.active.check_current(w, a)
+        }
+        fn check_activation(&self, basis: &ActivationBasis) -> Result<()> {
+            self.active.check_activation(basis)
+        }
+        fn with_current(
+            &self,
+            w: WorkspaceId,
+            a: &Actor,
+            effect: &mut dyn FnMut() -> Result<()>,
+        ) -> Result<()> {
+            if self.entered.swap(true, Ordering::SeqCst) {
+                return Err(Error::bare(Code::Internal));
+            }
+            let answer = self.active.with_current(w, a, effect);
+            self.entered.store(false, Ordering::SeqCst);
+            answer
+        }
+    }
+
+    let (mut f, active) = local_fixture();
+    let receipt = f.repo.shared_activation().unwrap().unwrap();
+    let target = koru_store_core::scoped_content::Target {
+        workspace: f.basis.workspace,
+        resource: f.document,
+        genesis: receipt.genesis_id,
+    };
+    f.store
+        .set_local_access(koru_store_core::shared_local::LocalAccess {
+            authority: Arc::new(NonRecursive {
+                active: LocalAuthority(active),
+                entered: AtomicBool::new(false),
+            }),
+            member: Arc::new(LocalActor(f.basis.actor.clone())),
+        });
+    let plan = f
+        .store
+        .local_client()
+        .prepare_local_attachment_upload(target)
+        .unwrap();
+    let receipt = plan
+        .start()
+        .unwrap()
+        .write(b"new shared bytes")
+        .unwrap()
+        .finish()
+        .unwrap();
+    let supplied = f
+        .store
+        .local_client()
+        .commit_local_attachment_upload(receipt, "image/png", None, at())
+        .unwrap();
+    assert!(supplied.became_available);
+    assert_eq!(supplied.target.resource, f.document);
+    assert_eq!(count(&f, "shared_attachment_local"), 2);
+}
+
+#[test]
+fn shared_attachment_upload_cannot_publish_after_its_target_manifest_moves() {
+    let (mut f, _) = local_fixture();
+    let receipt = f.repo.shared_activation().unwrap().unwrap();
+    let target = koru_store_core::scoped_content::Target {
+        workspace: f.basis.workspace,
+        resource: f.document,
+        genesis: receipt.genesis_id,
+    };
+    let plan = f
+        .store
+        .local_client()
+        .prepare_local_attachment_upload(target)
+        .unwrap();
+    let upload = plan
+        .start()
+        .unwrap()
+        .write(b"a later upload")
+        .unwrap()
+        .finish()
+        .unwrap();
+    f.store
+        .local_client()
+        .rename_document_entry(target.workspace, target.resource, "Changed", at())
+        .unwrap();
+    assert_eq!(
+        f.store
+            .local_client()
+            .commit_local_attachment_upload(upload, "image/png", None, at())
+            .err()
+            .unwrap()
+            .code(),
+        Code::IdempotencyConflict
+    );
+    assert_eq!(count(&f, "shared_attachment_local"), 1);
 }

@@ -205,7 +205,11 @@ pub(in crate::daemon) async fn handle(
     };
     let first = match first {
         First::Attachment(begin) => {
-            let _permit = owner.try_serve_attachment()?;
+            let live::protocol::Frame::Begin { workspace, .. } = &begin else {
+                return None;
+            };
+            let workspace = *workspace;
+            let _permit = owner.try_serve_attachment(workspace)?;
             if let Ok(ready) = live::session::respond(
                 state.clone(),
                 local,
@@ -217,7 +221,14 @@ pub(in crate::daemon) async fn handle(
             )
             .await
             {
-                super::attachments::serve(state, ready.into_attachment()).await;
+                let clean = tokio::select! {
+                    biased;
+                    _ = owner.attachment_went_offline(workspace) => false,
+                    clean = super::attachments::serve(state, ready.into_attachment()) => clean,
+                };
+                if clean {
+                    guard.0 = None;
+                }
             }
             return None;
         }

@@ -26,6 +26,7 @@ reqwest = { workspace = true }
 # So a retried upload re-sends the same buffer rather than copying it: a
 # `send_with_retry` closure is `FnMut`, and reqwest takes a `Bytes` body.
 bytes = { workspace = true }
+blake3 = { workspace = true }
 tungstenite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

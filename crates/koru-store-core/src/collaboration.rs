@@ -36,6 +36,21 @@ pub const SHARED_MANIFEST_FORMAT: i64 = 3;
 pub struct FactId(pub [u8; 32]);
 
 impl FactId {
+    pub fn parse_key(value: &str) -> Option<Self> {
+        if value.len() != 64
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return None;
+        }
+        let mut bytes = [0; 32];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).ok()?;
+        }
+        Some(Self(bytes))
+    }
+
     pub fn key(self) -> String {
         self.0.iter().map(|byte| format!("{byte:02x}")).collect()
     }

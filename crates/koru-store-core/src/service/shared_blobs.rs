@@ -40,11 +40,45 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         hash: BlobHash,
         request: crate::shared_blobs::BlobRequest,
     ) -> Result<crate::shared_blobs::PreparedLocalBlobRead> {
-        use crate::scoped_content::{AccessFence, Carrier, Ceiling, Context, Target};
         let permit = self.prepare_local_read_publication(workspace, resource)?;
+        self.prepare_local_blob_under(&permit, workspace, resource, None, hash, request)
+    }
+
+    /// Every range and the terminal stream observation reuse the original
+    /// read. Current content cuts may move, but the original authority cannot.
+    pub fn prepare_original_local_shared_blob(
+        &mut self,
+        permit: &super::LocalReadPublication,
+        target: crate::scoped_content::Target,
+        hash: BlobHash,
+        request: crate::shared_blobs::BlobRequest,
+    ) -> Result<crate::shared_blobs::PreparedLocalBlobRead> {
+        self.prepare_local_blob_under(
+            permit,
+            target.workspace,
+            target.resource,
+            Some(target.genesis),
+            hash,
+            request,
+        )
+    }
+
+    fn prepare_local_blob_under(
+        &mut self,
+        permit: &super::LocalReadPublication,
+        workspace: WorkspaceId,
+        resource: DocumentId,
+        genesis: Option<FactId>,
+        hash: BlobHash,
+        request: crate::shared_blobs::BlobRequest,
+    ) -> Result<crate::shared_blobs::PreparedLocalBlobRead> {
+        use crate::scoped_content::{AccessFence, Carrier, Ceiling, Context, Target};
         let admitted = self
             .ensure_member_open(workspace, shared_local::Access::Read)?
             .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        if genesis.is_some_and(|expected| expected != admitted.genesis) {
+            return Err(Error::bare(Code::Forbidden));
+        }
         let target = Target {
             workspace,
             resource,
@@ -61,7 +95,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let read =
             self.prepare_shared_blob(target, context, hash, request, admitted.authority.as_ref())?;
         permit.matches_blob(&read.check, &read.context)?;
-        Ok(crate::shared_blobs::PreparedLocalBlobRead { permit, read })
+        Ok(crate::shared_blobs::PreparedLocalBlobRead {
+            permit: permit.clone(),
+            read,
+        })
     }
 
     /// One original local read gate and one combined workspace writer. All

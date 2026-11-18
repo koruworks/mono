@@ -1339,6 +1339,7 @@ impl Scan {
 pub(in crate::daemon) struct Shared {
     sessions: Mutex<BTreeMap<Key, Entry>>,
     pub(in crate::daemon::invitations) attachment_jobs: super::super::attachments::Jobs,
+    pub(in crate::daemon::invitations) offline: super::super::Offline,
     rosters: Mutex<HashMap<WorkspaceId, Arc<Roster>>>,
     handshakes: Mutex<Handshakes>,
     signing: Arc<tokio::sync::Semaphore>,
@@ -1400,6 +1401,7 @@ impl Default for Shared {
         Self {
             sessions: Mutex::default(),
             attachment_jobs: Default::default(),
+            offline: Default::default(),
             rosters: Mutex::default(),
             handshakes: Mutex::default(),
             signing: Arc::new(tokio::sync::Semaphore::new(SIGNING)),
@@ -1436,8 +1438,22 @@ pub(in crate::daemon) struct Owner {
 impl Owner {
     pub(in crate::daemon::invitations) fn try_serve_attachment(
         &self,
+        workspace: WorkspaceId,
     ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        if self.shared.working_offline(workspace) {
+            return None;
+        }
         self.shared.attachment_jobs.try_serve()
+    }
+
+    pub(in crate::daemon::invitations) async fn attachment_went_offline(
+        &self,
+        workspace: WorkspaceId,
+    ) {
+        self.shared
+            .attachment_jobs
+            .until_offline(&self.shared, workspace)
+            .await;
     }
 
     pub(in crate::daemon) fn new(
@@ -2266,10 +2282,19 @@ impl Shared {
         wanted
     }
 
+    pub(in crate::daemon::invitations) fn working_offline(&self, workspace: WorkspaceId) -> bool {
+        self.offline
+            .lock()
+            .map_or(true, |held| held.contains(&workspace))
+    }
+
     pub(in crate::daemon::invitations) fn attachment_holders(
         &self,
         workspace: WorkspaceId,
     ) -> Vec<Initiate> {
+        if self.working_offline(workspace) {
+            return Vec::new();
+        }
         let Some(roster) = self.roster(workspace) else {
             return Vec::new();
         };

@@ -8,7 +8,8 @@ use koru_store_core::service::LocalReadPublication;
 use koru_store_core::shared_blobs::ReferenceExtractor;
 use koru_store_core::{BlobHash, Code, DocumentId, Error, ProfileId, Result, WorkspaceId};
 use koru_store_wire::{
-    AttachmentDemand, AttachmentRevision, AttachmentScope, AttachmentStatus, AttachmentStatusUpdate,
+    AttachmentDemand, AttachmentRevision, AttachmentScope, AttachmentStatus,
+    AttachmentStatusUpdate, MAX_ATTACHMENT_STATUS_BATCH, WaitAttachmentStatus,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,7 +22,7 @@ const MAX_TRACKED: usize = 512;
 const MAX_RUNNING: usize = 4;
 const MAX_PEERS: usize = 8;
 const MAX_SERVING: usize = 4;
-const STATUS_WAIT: Duration = Duration::from_secs(8);
+pub(in crate::daemon::invitations) const STATUS_WAIT: Duration = Duration::from_secs(8);
 
 struct Job {
     permit: Option<LocalReadPublication>,
@@ -75,6 +76,8 @@ pub(in crate::daemon::invitations) struct Jobs {
     scans: Mutex<HashSet<(WorkspaceId, Option<DocumentId>)>>,
     instance: uuid::Uuid,
     sequence: AtomicU64,
+    changes: watch::Sender<()>,
+    work_mode: watch::Sender<()>,
     budget: budget::Budget,
     serving: Arc<tokio::sync::Semaphore>,
     pulses: broadcast::Sender<WorkspaceId>,
@@ -88,6 +91,8 @@ impl Default for Jobs {
             scans: Default::default(),
             instance: uuid::Uuid::new_v4(),
             sequence: AtomicU64::new(0),
+            changes: watch::channel(()).0,
+            work_mode: watch::channel(()).0,
             budget: Default::default(),
             serving: Arc::new(tokio::sync::Semaphore::new(MAX_SERVING)),
             pulses: broadcast::channel(32).0,
@@ -109,6 +114,9 @@ impl Jobs {
         scope: AttachmentScope,
         status: AttachmentStatus,
     ) -> AttachmentStatusUpdate {
+        // Job mutations call this under the jobs lock and install the new
+        // value before unlocking, so a woken snapshot sees the change.
+        self.changes.send_replace(());
         AttachmentStatusUpdate {
             scope,
             revision: AttachmentRevision {
@@ -125,6 +133,18 @@ impl Jobs {
         self.serving.clone().try_acquire_owned().ok()
     }
 
+    pub(in crate::daemon::invitations) fn supplied(&self, scope: AttachmentScope, size: u64) {
+        let workspace = scope.workspace;
+        if let Ok(mut jobs) = self.jobs.lock()
+            && let Some(job) = jobs.get_mut(&scope)
+        {
+            job.retry_missing = false;
+            job.updates
+                .send_replace(self.update(scope, AttachmentStatus::Available { size }));
+        }
+        let _ = self.pulses.send(workspace);
+    }
+
     pub(in crate::daemon::invitations) fn pulses(&self) -> broadcast::Receiver<WorkspaceId> {
         self.pulses.subscribe()
     }
@@ -135,6 +155,39 @@ impl Jobs {
         demand: AttachmentDemand,
         permit: Option<LocalReadPublication>,
         visible: bool,
+    ) -> Result<AttachmentStatusUpdate> {
+        self.remember_demand(scope, demand, permit, visible, false)
+    }
+
+    pub(in crate::daemon::invitations) fn remember_offline(
+        &self,
+        scope: AttachmentScope,
+        demand: AttachmentDemand,
+        permit: LocalReadPublication,
+    ) -> Result<AttachmentStatusUpdate> {
+        self.remember_demand(scope, demand, Some(permit), true, true)
+    }
+
+    pub(in crate::daemon::invitations) fn working_mode_changed(&self) {
+        self.work_mode.send_replace(());
+    }
+
+    pub(in crate::daemon::invitations) async fn until_offline(
+        &self,
+        shared: &session::Shared,
+        workspace: WorkspaceId,
+    ) {
+        let mut mode = self.work_mode.subscribe();
+        while !shared.working_offline(workspace) && mode.changed().await.is_ok() {}
+    }
+
+    fn remember_demand(
+        &self,
+        scope: AttachmentScope,
+        demand: AttachmentDemand,
+        permit: Option<LocalReadPublication>,
+        visible: bool,
+        offline: bool,
     ) -> Result<AttachmentStatusUpdate> {
         if !self.receives_enabled {
             return Ok(self.update(scope, AttachmentStatus::Unavailable));
@@ -150,6 +203,15 @@ impl Jobs {
         }
         if let Some(job) = jobs.get_mut(&scope) {
             job.visible |= visible;
+            if offline {
+                job.demand = demand;
+                job.retry_missing = true;
+                if !job.running {
+                    job.updates
+                        .send_replace(self.update(scope, AttachmentStatus::Unavailable));
+                }
+                return Ok(job.updates.borrow().clone());
+            }
             if !job.running
                 && matches!(
                     job.updates.borrow().status,
@@ -196,7 +258,12 @@ impl Jobs {
             };
             jobs.remove(&evict);
         }
-        let update = self.update(scope.clone(), AttachmentStatus::Queued);
+        let status = if offline {
+            AttachmentStatus::Unavailable
+        } else {
+            AttachmentStatus::Queued
+        };
+        let update = self.update(scope.clone(), status);
         jobs.insert(
             scope,
             Job {
@@ -205,7 +272,7 @@ impl Jobs {
                 visible,
                 updates: watch::channel(update.clone()).0,
                 running: false,
-                retry_missing: false,
+                retry_missing: offline,
                 woke_during_round: false,
                 backoff: HashMap::new(),
             },
@@ -241,6 +308,69 @@ impl Jobs {
         Ok(current)
     }
 
+    pub(in crate::daemon::invitations) async fn wait_batch(
+        &self,
+        requests: Vec<WaitAttachmentStatus>,
+    ) -> Result<Vec<(AttachmentStatusUpdate, LocalReadPublication)>> {
+        if requests.len() > MAX_ATTACHMENT_STATUS_BATCH
+            || requests
+                .iter()
+                .map(|request| &request.scope)
+                .collect::<HashSet<_>>()
+                .len()
+                != requests.len()
+        {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
+        // Subscribe before capturing watches, so a change between these
+        // operations remains observable even if the publisher already left.
+        let mut changes = self.changes.subscribe();
+        let deadline = Instant::now() + STATUS_WAIT;
+        let requested: Vec<_> = {
+            let jobs = self.jobs.lock().map_err(|_| refused())?;
+            requests
+                .into_iter()
+                .filter_map(|request| {
+                    let permit = jobs.get(&request.scope)?.permit.as_ref()?.clone();
+                    Some((request, permit))
+                })
+                .collect()
+        };
+        if requested.is_empty() {
+            tokio::time::sleep_until(deadline).await;
+            return Ok(Vec::new());
+        }
+        loop {
+            changes.borrow_and_update();
+            let changed: Vec<_> = {
+                let jobs = self.jobs.lock().map_err(|_| refused())?;
+                requested
+                    .iter()
+                    .filter_map(|(request, permit)| {
+                        let job = jobs.get(&request.scope)?;
+                        if !job.matches(Some(permit)) {
+                            return None;
+                        }
+                        let update = job.updates.borrow();
+                        let revision = update.revision;
+                        (revision.instance != request.after.instance
+                            || revision.sequence > request.after.sequence)
+                            .then(|| (update.clone(), permit.clone()))
+                    })
+                    .collect()
+            };
+            if !changed.is_empty() {
+                return Ok(changed);
+            }
+            if !matches!(
+                tokio::time::timeout_at(deadline, changes.changed()).await,
+                Ok(Ok(()))
+            ) {
+                return Ok(Vec::new());
+            }
+        }
+    }
+
     pub(in crate::daemon::invitations) fn retry_missing(&self, workspace: WorkspaceId) {
         let Ok(mut jobs) = self.jobs.lock() else {
             return;
@@ -267,7 +397,7 @@ impl Jobs {
         workspace: WorkspaceId,
         document: Option<DocumentId>,
     ) {
-        if !self.receives_enabled {
+        if !self.receives_enabled || shared.working_offline(workspace) {
             return;
         }
         let key = (workspace, document);
@@ -389,7 +519,7 @@ impl Jobs {
                 break;
             }
             let count = by_workspace.entry(scope.workspace).or_default();
-            if *count >= 2 {
+            if *count >= 2 || shared.working_offline(scope.workspace) {
                 continue;
             }
             let Some(permit) = permit else {
@@ -536,17 +666,16 @@ async fn fetch(
     {
         let lifetime = authority::Lifetime::new();
         let deadline = Instant::now() + Duration::from_secs(25);
-        let ready = match session::initiate_attachment(
-            state.clone(),
-            local.clone(),
-            &shared,
-            &work,
-            deadline,
-            lifetime.clone(),
-            super::BEGIN,
-        )
-        .await
-        {
+        let ready = tokio::select! {
+            biased;
+            _ = shared.attachment_jobs.until_offline(&shared, scope.workspace) => {
+                lifetime.cancel();
+                return (AttachmentStatus::Unavailable, true, failed);
+            }
+            ready = session::initiate_attachment(state.clone(), local.clone(), &shared, &work,
+                deadline, lifetime.clone(), super::BEGIN) => ready,
+        };
+        let ready = match ready {
             Ok(ready) if ready.genesis == scope.genesis => ready,
             _ => {
                 lifetime.cancel();
@@ -565,15 +694,16 @@ async fn fetch(
             ready.lifetime.cancel();
             return (AttachmentStatus::Unavailable, false, failed);
         }
-        match super::receive_one(
-            state.clone(),
-            ready,
-            pair.clone(),
-            demand == AttachmentDemand::BackgroundPicture,
-            shared.attachment_jobs.budget.clone(),
-        )
-        .await
-        {
+        let result = tokio::select! {
+            biased;
+            _ = shared.attachment_jobs.until_offline(&shared, scope.workspace) => {
+                lifetime.cancel();
+                return (AttachmentStatus::Unavailable, true, failed);
+            }
+            result = super::receive_one(state.clone(), ready, pair.clone(),
+                demand == AttachmentDemand::BackgroundPicture, shared.attachment_jobs.budget.clone()) => result,
+        };
+        match result {
             Ok((_installed, size)) => {
                 // This path completed a full authenticated transfer. Bytes
                 // can have become available even when retained proof made
@@ -603,6 +733,50 @@ async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn unknown_batch_scope_waits_once_and_returns_no_inventory() {
+        let jobs = Jobs::default();
+        let now = Instant::now();
+        let request = WaitAttachmentStatus {
+            scope: scope(WorkspaceId::new(), 1),
+            after: AttachmentRevision {
+                instance: jobs.instance,
+                sequence: 0,
+            },
+        };
+        assert!(jobs.wait_batch(vec![request]).await.unwrap().is_empty());
+        assert_eq!(now.elapsed(), STATUS_WAIT);
+    }
+
+    #[tokio::test]
+    async fn batch_rejects_duplicate_scopes_and_the_129th_scope() {
+        let jobs = Jobs::default();
+        let workspace = WorkspaceId::new();
+        let request = |ordinal| WaitAttachmentStatus {
+            scope: scope(workspace, ordinal),
+            after: AttachmentRevision {
+                instance: jobs.instance,
+                sequence: 0,
+            },
+        };
+        assert_eq!(
+            jobs.wait_batch(vec![request(1), request(1)])
+                .await
+                .err()
+                .unwrap()
+                .code(),
+            Code::InvalidRequest
+        );
+        assert_eq!(
+            jobs.wait_batch((1..=129).map(request).collect())
+                .await
+                .err()
+                .unwrap()
+                .code(),
+            Code::InvalidRequest
+        );
+    }
 
     #[test]
     fn failed_owned_startup_cleanup_blocks_receives_while_serving_remains_available() {

@@ -107,7 +107,7 @@ impl AttachmentUpload {
 }
 
 pub struct SuppliedAttachment {
-    pub workspace: crate::WorkspaceId,
+    pub target: crate::scoped_content::Target,
     pub blob: Blob,
     pub became_available: bool,
 }
