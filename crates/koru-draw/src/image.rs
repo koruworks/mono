@@ -62,6 +62,14 @@ pub enum ImageViewScope {
         document: u128,
         genesis: [u8; 64],
     },
+    /// Distinct retained-copy permission. Neither member reads nor private
+    /// cache entries can satisfy this exact epoch.
+    OwnCopy {
+        workspace: Scope,
+        document: u128,
+        genesis: [u8; 64],
+        access_epoch: u64,
+    },
     Hidden,
 }
 
@@ -90,6 +98,12 @@ impl PictureTransferAction {
                 Self::Retry => Key::TryAgain,
             },
         )
+    }
+}
+
+impl ImageViewScope {
+    pub fn attachment_pixels(self) -> bool {
+        matches!(self, Self::Shared { .. } | Self::OwnCopy { .. })
     }
 }
 
@@ -311,7 +325,7 @@ impl ImageCache {
             .shared_holds
             .get(&scope)
             .and_then(|holds| holds.get(hash));
-        if matches!(scope, ImageViewScope::Shared { .. }) {
+        if scope.attachment_pixels() {
             let mut paint = self.preview_paint.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(window) = paint.current() {
                 if let Some(hold) = hold {
@@ -361,7 +375,7 @@ impl ImageCache {
 
     fn needs_preview_at(&self, scope: ImageViewScope, hash: &str, now: Instant) -> bool {
         match scope {
-            ImageViewScope::Shared { .. } => {
+            ImageViewScope::Shared { .. } | ImageViewScope::OwnCopy { .. } => {
                 (self.has_shared_hold(scope, hash) || self.memo_has_room())
                     && !self
                         .shared_pixels
@@ -483,7 +497,7 @@ impl ImageCache {
         brush: ImageBrush,
         mip: Option<ImageBrush>,
     ) -> bool {
-        if !matches!(scope, ImageViewScope::Shared { .. }) {
+        if !scope.attachment_pixels() {
             return false;
         }
         if self
@@ -642,7 +656,11 @@ impl ImageCache {
     }
 
     pub fn shared_picture_action(&self, hash: &str) -> Option<PictureTransferAction> {
-        if !matches!(self.view_scope(), ImageViewScope::Shared { .. }) {
+        if matches!(self.view_scope(), ImageViewScope::OwnCopy { .. }) {
+            return (self.hold(hash) == Some("shared_attachment_save"))
+                .then_some(PictureTransferAction::Save);
+        }
+        if !self.view_scope().attachment_pixels() {
             return None;
         }
         match self.hold(hash)? {
@@ -657,7 +675,7 @@ impl ImageCache {
 
     pub fn shared_picture_description(&self, lang: koru_i18n::Lang, hash: &str) -> Option<String> {
         use koru_i18n::{Key, fill, number::decimal, t};
-        if !matches!(self.view_scope(), ImageViewScope::Shared { .. }) {
+        if !self.view_scope().attachment_pixels() {
             return None;
         }
         let label = match self.hold(hash) {
@@ -711,7 +729,7 @@ impl ImageCache {
             ImageViewScope::Private(scope) => {
                 self.pixels.contains_key(hash) && self.authorized(scope, hash)
             }
-            ImageViewScope::Shared { .. } => self
+            ImageViewScope::Shared { .. } | ImageViewScope::OwnCopy { .. } => self
                 .shared_pixels
                 .get(&scope)
                 .is_some_and(|group| group.contains_key(hash)),
@@ -734,7 +752,7 @@ impl ImageCache {
                     None
                 }
             }
-            ImageViewScope::Shared { .. } => {
+            ImageViewScope::Shared { .. } | ImageViewScope::OwnCopy { .. } => {
                 let image = self
                     .shared_pixels
                     .get(&scope)
@@ -766,7 +784,7 @@ impl ImageCache {
         // Shared pixels are already bounded and scaled by the helper. Do not
         // do a new allocation-heavy resample on the window thread.
         let scope = self.view_scope();
-        if matches!(scope, ImageViewScope::Shared { .. }) {
+        if scope.attachment_pixels() {
             let mip = self
                 .shared_pixels
                 .get(&scope)
@@ -852,14 +870,12 @@ impl ImageCache {
     pub fn hold(&self, hash: &str) -> Option<&str> {
         let scope = self.view_scope();
         match scope {
-            ImageViewScope::Shared { .. } => self
+            ImageViewScope::Shared { .. } | ImageViewScope::OwnCopy { .. } => self
                 .shared_holds
                 .get(&scope)
                 .and_then(|group| group.get(hash))
                 .map(|hold| hold.reason)
-                .or_else(|| {
-                    (!self.memo_has_room()).then_some("shared_preview_unavailable")
-                }),
+                .or_else(|| (!self.memo_has_room()).then_some("shared_preview_unavailable")),
             ImageViewScope::Private(_) => self.holds.get(hash).map(String::as_str),
             ImageViewScope::Hidden => None,
         }
@@ -915,6 +931,45 @@ mod tests {
             document,
             genesis: [epoch; 64],
         }
+    }
+
+    #[test]
+    fn own_copy_pixels_require_their_own_authority_and_exact_epoch() {
+        let mut cache = ImageCache::for_workspace();
+        let member = shared_scope(10, 1);
+        let own = ImageViewScope::OwnCopy {
+            workspace: 4,
+            document: 10,
+            genesis: [1; 64],
+            access_epoch: 7,
+        };
+        let stale = ImageViewScope::OwnCopy {
+            workspace: 4,
+            document: 10,
+            genesis: [1; 64],
+            access_epoch: 6,
+        };
+        assert!(cache.insert_shared(member, "photo", brush(4, 4), None));
+        assert!(cache.insert_shared(stale, "photo", brush(3, 3), None));
+        assert!(cache.set_shared_transfer_hold(own, "oversize", "shared_attachment_save", None));
+        assert!(cache.set_shared_transfer_hold(
+            own,
+            "member-only",
+            "shared_attachment_show",
+            Some(32 * 1024 * 1024)
+        ));
+        {
+            let _scope = cache.in_view_scope(own);
+            assert!(!cache.contains("photo"));
+            assert_eq!(
+                cache.shared_picture_action("oversize"),
+                Some(PictureTransferAction::Save)
+            );
+            assert_eq!(cache.shared_picture_action("member-only"), None);
+        }
+        assert!(cache.insert_shared(own, "photo", brush(2, 2), None));
+        let _scope = cache.in_view_scope(own);
+        assert_eq!(cache.get("photo").unwrap().image.width, 2);
     }
 
     #[test]

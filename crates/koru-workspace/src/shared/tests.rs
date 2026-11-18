@@ -2866,3 +2866,130 @@ fn image_authority_requires_confirmation_and_changes_with_share() {
         "confirmed shared standing uses a different cache identity"
     );
 }
+
+#[test]
+fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoch() {
+    let workspace = WorkspaceId::new();
+    let doc = DocumentId::new();
+    let binding = DocumentId::new();
+    let genesis = FactId([44; 32]);
+    let home = koru_core::WorkspaceId::from_uuid(workspace.as_uuid());
+    let (session, _) = store::StoreSession::for_system_test(workspace, doc);
+    let mut window = Workspace::new(WorkspaceDoc::create(home, "image page").unwrap());
+    window.current = Some(home);
+    window.store = Some(("own-copy-authority-test".into(), None));
+    window.standings.insert(
+        workspace,
+        Standing::new(Known::Pending, session.client().clone()),
+    );
+    window.apply_statement(
+        workspace,
+        Ok(Some(standing(binding, genesis, false))),
+        false,
+    );
+    assert!(
+        window
+            .image_authority(explore::koru_document(doc))
+            .is_some()
+    );
+    window.apply_statement(workspace, Err(Error::bare(Code::Forbidden)), false);
+    assert!(
+        window.own_copy_identity(workspace).is_none(),
+        "generic denial did not authorize retained pixels"
+    );
+    let mut former = standing(binding, genesis, false);
+    former.ended = Some(MembershipEnded::Removed);
+    window.apply_statement(workspace, Ok(Some(former.clone())), false);
+    assert!(
+        window.own_copy_identity(workspace).is_none(),
+        "an ending without the Store basis grants no retained reads"
+    );
+    let original_basis = OwnCopyBasisV1::from_bytes([6; 32]);
+    former.own_copy_basis = Some(original_basis);
+    let expected = (binding, genesis.key());
+    let mut reply = LocalPendingProbeReply {
+        sharing: None,
+        branches: Vec::new(),
+        refusal: None,
+    };
+    let mut wrong = former.clone();
+    wrong.governance = DocumentId::new();
+    confirm_probe_former(
+        &mut reply,
+        &expected,
+        ManifestRef {
+            document: doc,
+            sharing: Some(wrong),
+        },
+    );
+    assert!(reply.sharing.is_none());
+    confirm_probe_former(
+        &mut reply,
+        &expected,
+        ManifestRef {
+            document: doc,
+            sharing: Some(former.clone()),
+        },
+    );
+    let (send, receive) = mpsc::channel();
+    {
+        let current = window.standings.get_mut(&workspace).unwrap();
+        current.notice = Some(1);
+        current.begin_probe(receive);
+    }
+    send.send(Ok(reply)).unwrap();
+    assert!(window.tick_standing(workspace));
+    assert!(window.standings[&workspace].notice.is_none());
+    let (actual_genesis, removed_epoch, actual_basis) =
+        window.own_copy_identity(workspace).unwrap();
+    assert_eq!(actual_basis, original_basis);
+    assert_eq!(actual_genesis.as_slice(), genesis.key().as_bytes());
+    assert!(
+        window
+            .image_authority(explore::koru_document(doc))
+            .is_none()
+    );
+
+    window.standings.get_mut(&workspace).unwrap().notice = Some(1);
+    assert!(window.own_copy_identity(workspace).is_none());
+    let (send, receive) = mpsc::channel();
+    window
+        .standings
+        .get_mut(&workspace)
+        .unwrap()
+        .begin_probe(receive);
+    send.send(Ok(LocalPendingProbeReply {
+        sharing: Some(former.clone()),
+        branches: Vec::new(),
+        refusal: None,
+    }))
+    .unwrap();
+    assert!(
+        window.tick_standing(workspace),
+        "settling visibility alone redraws"
+    );
+    assert_eq!(
+        window.own_copy_identity(workspace).unwrap().1,
+        removed_epoch
+    );
+    window.apply_statement(workspace, Ok(Some(standing(binding, genesis, false))), true);
+    assert!(window.own_copy_identity(workspace).is_none());
+
+    let newer_basis = OwnCopyBasisV1::from_bytes([7; 32]);
+    former.own_copy_basis = Some(newer_basis);
+    window.apply_statement(workspace, Ok(Some(former.clone())), true);
+    let (_, new_epoch, new_basis) = window.own_copy_identity(workspace).unwrap();
+    assert_ne!(new_epoch, removed_epoch);
+    assert_eq!(new_basis, newer_basis);
+    former.own_copy_basis = Some(OwnCopyBasisV1::from_bytes([8; 32]));
+    window.apply_statement(workspace, Ok(Some(former.clone())), true);
+    assert_ne!(
+        window.own_copy_identity(workspace).unwrap().1,
+        new_epoch,
+        "a different Store basis retires pixels even without an observed rejoin"
+    );
+
+    former.ended = Some(MembershipEnded::Unknown);
+    window.apply_statement(workspace, Ok(Some(former)), true);
+    assert!(window.own_copy_identity(workspace).is_none());
+}

@@ -2146,6 +2146,37 @@ impl StoreBlobs {
         })
     }
 
+    pub fn get_own_copy(
+        &self,
+        scope: &koru_api_client::AttachmentScope,
+        basis: &koru_store_core::local_read_publication::OwnCopyBasisV1,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, Error> {
+        if scope.workspace != self.workspace {
+            return Err(Error::bare(koru_store_core::Code::Forbidden));
+        }
+        read_whole_scoped(&scope.hash, max_bytes, |offset, length| {
+            self.client
+                .store()
+                .own_copy_blob_range(scope, basis, offset, length)?
+                .ok_or_else(|| Error::bare(koru_store_core::Code::BlobNotFound))
+        })
+    }
+
+    pub fn write_own_copy_attachment(
+        &self,
+        scope: &koru_api_client::AttachmentScope,
+        basis: &koru_store_core::local_read_publication::OwnCopyBasisV1,
+        output: &mut impl std::io::Write,
+    ) -> Result<u64, Error> {
+        if scope.workspace != self.workspace {
+            return Err(Error::bare(koru_store_core::Code::Forbidden));
+        }
+        self.client
+            .store()
+            .write_own_copy_attachment(scope, basis, output)
+    }
+
     /// Stream one exact attachment under the Store's captured read permit.
     pub fn write_shared_attachment(
         &self,

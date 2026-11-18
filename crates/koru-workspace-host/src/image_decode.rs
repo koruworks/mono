@@ -30,7 +30,15 @@ pub fn view_scope(
             genesis,
         },
         Some((workspace, None)) => ImageViewScope::Private(workspace.as_uuid().as_u128()),
-        None => ImageViewScope::Hidden,
+        None => workspace.own_copy_image_authority(document).map_or(
+            ImageViewScope::Hidden,
+            |(workspace, genesis, access_epoch, _)| ImageViewScope::OwnCopy {
+                workspace: workspace.as_uuid().as_u128(),
+                document: document.as_uuid().as_u128(),
+                genesis,
+                access_epoch,
+            },
+        ),
     }
 }
 

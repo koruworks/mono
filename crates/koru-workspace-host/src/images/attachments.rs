@@ -324,11 +324,33 @@ pub(crate) fn attachment_scope(key: &Key) -> Option<AttachmentScope> {
     else {
         return None;
     };
+    scoped_attachment(workspace, genesis, document, &key.1)
+}
+
+pub(crate) fn own_copy_attachment_scope(key: &Key) -> Option<AttachmentScope> {
+    let ImageViewScope::OwnCopy {
+        workspace,
+        genesis,
+        document,
+        ..
+    } = key.0
+    else {
+        return None;
+    };
+    scoped_attachment(workspace, genesis, document, &key.1)
+}
+
+fn scoped_attachment(
+    workspace: u128,
+    genesis: [u8; 64],
+    document: u128,
+    hash: &str,
+) -> Option<AttachmentScope> {
     Some(AttachmentScope {
         workspace: koru_store_core::WorkspaceId::from_uuid(uuid::Uuid::from_u128(workspace)),
         genesis: FactId::parse_key(std::str::from_utf8(&genesis).ok()?)?,
         document: koru_store_core::DocumentId::from_uuid(uuid::Uuid::from_u128(document)),
-        hash: canonical_hash(&key.1).ok()?,
+        hash: canonical_hash(hash).ok()?,
     })
 }
 

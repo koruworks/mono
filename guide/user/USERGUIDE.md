@@ -5486,6 +5486,8 @@ A Viewer can see authorized pictures and open or save standalone files. Page fil
 
 Choose **View extracted text** on a picture in a shared page or a standalone file to see words already supplied by a workspace member. Koru labels the words **Member-supplied text**. You can read them even when the picture or file is still arriving.
 
+After leaving or being removed, **Own copy** is read-only. You can view pictures and open or save standalone files whose complete bytes are verified on this computer. Missing attachments stay unavailable because the retained copy cannot fetch from other members. The workspace backup includes the complete files and pictures held here and omits missing attachment bytes. Koru replaces the destination only after the backup finishes and verifies.
+
 ### Sharing into Koru from another Mac app
 
 On macOS, Koru appears in the **share sheet** — the Share button in Safari,

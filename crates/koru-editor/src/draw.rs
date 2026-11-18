@@ -1067,12 +1067,9 @@ pub fn draw_image_row(
         // A blank rectangle reads as a rendering error. This is a remote blob
         // awaiting hydration, so make both the missing image and the recovery
         // path legible instead.
-        let is_shared = matches!(
-            images.view_scope(),
-            koru_draw::image::ImageViewScope::Shared { .. }
-        );
+        let scoped_picture = images.view_scope().attachment_pixels();
         let mut control = None;
-        if is_shared {
+        if scoped_picture {
             control = koru_ui::shared_picture_placeholder::paint(
                 scene,
                 root,

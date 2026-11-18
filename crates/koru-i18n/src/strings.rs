@@ -854,7 +854,9 @@ pub enum Key {
     MembersRefusedFull,
     SharingNoLongerShared,
     SharingExportCopy,
-    SharingExportNoAttachments,
+    SharingExportLocalAttachments,
+    SharingExportFailed,
+    SharingExportNothingWritten,
     /// The Share panel, a member who writes with a live session to another
     /// member: their changes go to the members connected now.
     SharingDeliveryConnected,
@@ -3776,7 +3778,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2677] = [
+    pub const ALL: [Key; 2679] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -4443,7 +4445,9 @@ impl Key {
         Key::MembersRefusedFull,
         Key::SharingNoLongerShared,
         Key::SharingExportCopy,
-        Key::SharingExportNoAttachments,
+        Key::SharingExportLocalAttachments,
+        Key::SharingExportFailed,
+        Key::SharingExportNothingWritten,
         Key::SharingDeliveryConnected,
         Key::SharingDeliveryReceiving,
         Key::SharingDeliveryWaiting,
@@ -11467,7 +11471,9 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::MembersRefusedFull, en: "The membership of this workspace can no longer change.", es: "Los miembros de este espacio de trabajo ya no pueden cambiar.", pt_br: "Os membros deste espaço de trabalho não podem mais mudar.", de: "Die Mitglieder dieses Arbeitsbereichs können nicht mehr geändert werden.", fr: "Les membres de cet espace de travail ne peuvent plus changer.", ar: "لم يعد من الممكن تغيير أعضاء مساحة العمل هذه.", zh_hans: "此工作区的成员无法再更改。", ja: "このワークスペースのメンバーはこれ以上変更できません。" },
     Row { key: Key::SharingNoLongerShared, en: "No longer shared with you. This copy is read-only and no longer receives changes.", es: "Ya no se comparte contigo. Esta copia es de solo lectura y ya no recibe cambios.", pt_br: "Não está mais compartilhado com você. Esta cópia é somente leitura e não recebe mais alterações.", de: "Nicht mehr mit dir geteilt. Diese Kopie ist schreibgeschützt und erhält keine Änderungen mehr.", fr: "N’est plus partagé avec vous. Cette copie est en lecture seule et ne reçoit plus de modifications.", ar: "لم تعد مشتركة معك. هذه النسخة للقراءة فقط ولا تتلقى تغييرات بعد الآن.", zh_hans: "已不再与您共享。此副本为只读，并且不再接收更改。", ja: "あなたとの共有は終了しました。このコピーは読み取り専用で、以後の変更は届きません。" },
     Row { key: Key::SharingExportCopy, en: "Export copy…", es: "Exportar copia…", pt_br: "Exportar cópia…", de: "Kopie exportieren…", fr: "Exporter la copie…", ar: "تصدير النسخة…", zh_hans: "导出副本…", ja: "コピーを書き出す…" },
-    Row { key: Key::SharingExportNoAttachments, en: "Exporting saves this copy as a workspace of your own that is not shared. Attachments are not included.", es: "Al exportar, esta copia se guarda como un espacio de trabajo propio que no se comparte. Los archivos adjuntos no se incluyen.", pt_br: "Ao exportar, esta cópia é salva como um espaço de trabalho seu, não compartilhado. Os anexos não são incluídos.", de: "Beim Exportieren wird diese Kopie als dein eigener, nicht geteilter Arbeitsbereich gespeichert. Anhänge sind nicht enthalten.", fr: "L’export enregistre cette copie comme un espace de travail à vous, non partagé. Les pièces jointes ne sont pas incluses.", ar: "يحفظ التصدير هذه النسخة كمساحة عمل خاصة بك غير مشتركة. المرفقات غير مضمّنة.", zh_hans: "导出会将此副本另存为您自己的、不共享的工作区。不包含附件。", ja: "書き出すと、このコピーを共有されていない自分のワークスペースとして保存します。添付ファイルは含まれません。" },
+    Row { key: Key::SharingExportLocalAttachments, en: "The backup creates a private workspace and includes complete attachments already saved on this computer.", es: "La copia de seguridad crea un espacio de trabajo privado e incluye los adjuntos completos ya guardados en este equipo.", pt_br: "O backup cria um espaço de trabalho privado e inclui os anexos completos já salvos neste computador.", de: "Die Sicherung erstellt einen privaten Arbeitsbereich und enthält die vollständigen Anhänge, die bereits auf diesem Computer gespeichert sind.", fr: "La sauvegarde crée un espace de travail privé et inclut les pièces jointes complètes déjà enregistrées sur cet ordinateur.", ar: "تنشئ النسخة الاحتياطية مساحة عمل خاصة وتتضمن المرفقات الكاملة المحفوظة على هذا الكمبيوتر.", zh_hans: "备份会创建一个私有工作区，并包含已完整保存在此电脑上的附件。", ja: "バックアップで非公開のワークスペースが作成され、このコンピューターに完全に保存されている添付ファイルが含まれます。" },
+    Row { key: Key::SharingExportFailed, en: "Couldn’t prepare the workspace backup.", es: "No se pudo preparar la copia de seguridad del espacio de trabajo.", pt_br: "Não foi possível preparar o backup do espaço de trabalho.", de: "Die Sicherung des Arbeitsbereichs konnte nicht vorbereitet werden.", fr: "Impossible de préparer la sauvegarde de l’espace de travail.", ar: "تعذّر إعداد النسخة الاحتياطية لمساحة العمل.", zh_hans: "无法准备工作区备份。", ja: "ワークスペースのバックアップを準備できませんでした。" },
+    Row { key: Key::SharingExportNothingWritten, en: "No backup was written.", es: "No se guardó ninguna copia de seguridad.", pt_br: "Nenhum backup foi salvo.", de: "Es wurde keine Sicherung gespeichert.", fr: "Aucune sauvegarde n’a été enregistrée.", ar: "لم تُحفَظ أي نسخة احتياطية.", zh_hans: "未写入备份。", ja: "バックアップは保存されていません。" },
     Row { key: Key::SharingDeliveryConnected, en: "Connected. Your changes reach the members connected to this device now.", es: "Conectado. Tus cambios llegan a los miembros conectados ahora a este dispositivo.", pt_br: "Conectado. Suas alterações chegam aos membros conectados a este dispositivo agora.", de: "Verbunden. Deine Änderungen erreichen die Mitglieder, die gerade mit diesem Gerät verbunden sind.", fr: "Connecté. Vos modifications parviennent aux membres connectés à cet appareil en ce moment.", ar: "متصل. تصل تغييراتك إلى الأعضاء المتصلين بهذا الجهاز الآن.", zh_hans: "已连接。您的更改会送达当前与此设备连接的成员。", ja: "接続済み。変更は今このデバイスに接続しているメンバーに届きます。" },
     Row { key: Key::SharingDeliveryReceiving, en: "Connected. Changes from members connected to this device now reach you as they are made.", es: "Conectado. Los cambios de los miembros conectados ahora a este dispositivo te llegan a medida que se hacen.", pt_br: "Conectado. As alterações dos membros conectados a este dispositivo agora chegam até você à medida que são feitas.", de: "Verbunden. Änderungen von Mitgliedern, die gerade mit diesem Gerät verbunden sind, kommen bei dir an, sobald sie gemacht werden.", fr: "Connecté. Les modifications des membres connectés à cet appareil en ce moment vous parviennent au fur et à mesure.", ar: "متصل. تصلك تغييرات الأعضاء المتصلين بهذا الجهاز الآن فور إجرائها.", zh_hans: "已连接。当前与此设备连接的成员所做的更改会实时送达您。", ja: "接続済み。今このデバイスに接続しているメンバーの変更は、行われるとすぐに届きます。" },
     Row { key: Key::SharingDeliveryWaiting, en: "Waiting. No other member is connected to this device now. Your changes stay here and are sent when one connects.", es: "En espera. Ningún otro miembro está conectado ahora a este dispositivo. Tus cambios se quedan aquí y se envían cuando alguno se conecte.", pt_br: "Aguardando. Nenhum outro membro está conectado a este dispositivo agora. Suas alterações ficam aqui e são enviadas quando algum se conectar.", de: "Wartet. Gerade ist kein anderes Mitglied mit diesem Gerät verbunden. Deine Änderungen bleiben hier und werden gesendet, sobald sich eines verbindet.", fr: "En attente. Aucun autre membre n’est connecté à cet appareil pour le moment. Vos modifications restent ici et seront envoyées dès que l’un d’eux se connectera.", ar: "في الانتظار. لا يوجد عضو آخر متصل بهذا الجهاز الآن. تبقى تغييراتك هنا وتُرسل عندما يتصل أحدهم.", zh_hans: "等待中。目前没有其他成员与此设备连接。您的更改会保留在这里，有成员连接时再发送。", ja: "待機中。今このデバイスに接続している他のメンバーはいません。変更はここに残り、誰かが接続すると送信されます。" },

@@ -509,7 +509,7 @@ impl SharePanel {
             }
             tree = tree
                 .child(
-                    text(words(Words::SharingExportNoAttachments))
+                    text(words(Words::SharingExportLocalAttachments))
                         .role(roles::HINT)
                         .wrap()
                         .id(key("export-copy-note")),
@@ -1171,7 +1171,7 @@ impl MainView {
         }
         if offers_former_copy(&draft, panel.membership_ended) {
             label.push(' ');
-            label.push_str(words(Words::SharingExportNoAttachments));
+            label.push_str(words(Words::SharingExportLocalAttachments));
         }
         if let Some(answer) = draft
             .change

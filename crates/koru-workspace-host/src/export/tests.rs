@@ -31,5 +31,21 @@ fn a_complete_bundle_replaces_the_destination_and_leaves_no_part() {
     write_bundle(&out, b"complete store bundle").unwrap();
 
     assert_eq!(fs::read(&out).unwrap(), b"complete store bundle");
-    assert!(!part_path(&out).exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+#[ignore = "explicit disposable file staging gate"]
+fn a_failed_stream_leaves_the_existing_backup_and_no_partial_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("Own copy.koru");
+    fs::write(&output, b"existing backup").unwrap();
+    let unfinished = write_bundle_from(&output, |file| {
+        file.write_all(b"incomplete stream")?;
+        Err(io::ErrorKind::UnexpectedEof.into())
+    })
+    .unwrap_err();
+    assert_eq!(unfinished.kind(), io::ErrorKind::UnexpectedEof);
+    assert_eq!(fs::read(&output).unwrap(), b"existing backup");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

@@ -63,14 +63,14 @@
 //! system document is reopened. A stated denial remains remembered through
 //! later transient probe errors; those cannot make denied work sendable.
 
+use koru_store_core::local_read_publication::OwnCopyBasisV1;
 use std::collections::HashSet;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-#[cfg(test)]
-use koru_api_client::ManifestRef;
 use koru_api_client::{
-    LocalPendingProbeReply, LocalPendingProbeRequest, MemberRole, SharedStanding,
+    LocalPendingProbeReply, LocalPendingProbeRequest, ManifestRef, MemberRole, MembershipEnded,
+    SharedStanding,
 };
 use koru_core::schema::WorkspaceDoc;
 use koru_store_core::errors::{Code, Error};
@@ -202,6 +202,21 @@ fn follows(standing: &Standing) -> bool {
     ) && standing.notice_settled()
 }
 
+/// A compare-only basis from an exact former Store statement.
+pub fn stated_own_copy_basis(stated: &SharedStanding) -> Option<OwnCopyBasisV1> {
+    let confirmed = !stated.may_write
+        && stated.publication_basis.is_none()
+        && matches!(
+            stated.ended,
+            Some(MembershipEnded::Left | MembershipEnded::Removed)
+        );
+    if confirmed {
+        stated.own_copy_basis
+    } else {
+        None
+    }
+}
+
 /// Whether a refusal states that this member's membership ended, as a
 /// typed standing rather than prose.
 fn ended_by(error: &Error) -> bool {
@@ -272,6 +287,7 @@ pub(crate) enum Known {
 pub(crate) struct Standing {
     pub(crate) known: Known,
     private_image_confirmed: bool,
+    own_copy_basis: Option<OwnCopyBasisV1>,
     attachment_epoch: u64,
     /// The identity the Store stated, compared with every later statement.
     identity: Option<(StoreDocumentId, String)>,
@@ -332,6 +348,7 @@ impl Standing {
         Self {
             known,
             private_image_confirmed: false,
+            own_copy_basis: None,
             attachment_epoch: 0,
             identity: None,
             basis: None,
@@ -565,6 +582,40 @@ impl Workspace {
         ))
     }
 
+    /// The Store positively stated this is the local former-member copy.
+    /// A membership denial on its own never authorizes retained pixels.
+    pub fn own_copy_identity(
+        &self,
+        workspace: StoreWorkspaceId,
+    ) -> Option<([u8; 64], u64, OwnCopyBasisV1)> {
+        let standing = self.standings.get(&workspace)?;
+        if standing.notice.is_some()
+            || !matches!(&standing.known, Known::Shared(shared) if matches!(shared.state, SharedState::Refused { ended: true, .. }))
+        {
+            return None;
+        }
+        let (_, genesis) = standing.identity.as_ref()?;
+        Some((
+            genesis.as_bytes().try_into().ok()?,
+            standing.attachment_epoch,
+            standing.own_copy_basis?,
+        ))
+    }
+
+    pub fn own_copy_image_authority(
+        &self,
+        document: koru_core::DocumentId,
+    ) -> Option<(koru_core::WorkspaceId, [u8; 64], u64, OwnCopyBasisV1)> {
+        let workspace = self.document_workspace(document)?;
+        let (genesis, epoch, basis) = self.own_copy_identity(workspace)?;
+        Some((
+            koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+            genesis,
+            epoch,
+            basis,
+        ))
+    }
+
     /// A changed membership statement or Store room notice invalidates
     /// queued preview replies, even when the genesis stays the same.
     pub fn attachment_access_epoch(&self, document: koru_core::DocumentId) -> Option<u64> {
@@ -778,6 +829,11 @@ impl Workspace {
             .entry(workspace)
             .or_insert_with(|| Standing::new(Known::Pending, client.clone()));
         standing.private_image_confirmed = shared.is_none() && stated.is_none();
+        let previous_former = standing.own_copy_basis;
+        standing.own_copy_basis = stated.and_then(stated_own_copy_basis);
+        if previous_former != standing.own_copy_basis {
+            standing.attachment_epoch = standing.attachment_epoch.wrapping_add(1);
+        }
         match (shared, stated) {
             (Some(shared), Some(stated)) => {
                 standing.discard_on_recovery |= matches!(
@@ -1016,6 +1072,7 @@ impl Workspace {
     }
 
     fn tick_standing(&mut self, workspace: StoreWorkspaceId) -> bool {
+        let previous_copy = self.own_copy_identity(workspace);
         // A private workspace with nothing in flight costs one lookup.
         if self.standings.get(&workspace).is_some_and(|s| {
             s.known == Known::Private && s.probe.is_none() && s.next_probe.is_none()
@@ -1121,7 +1178,7 @@ impl Workspace {
             let standing = self.standings.get_mut(&workspace).unwrap();
             start_probe(workspace, standing, branches, waker, prober);
         }
-        changed
+        changed || previous_copy != self.own_copy_identity(workspace)
     }
 
     /// The test's stand-in for asking the Store, if it installed one.
@@ -1295,6 +1352,7 @@ impl Workspace {
                     let state = standing_of(&stated);
                     standing.identity = Some((stated.governance, stated.genesis.clone()));
                     standing.basis = stated.publication_basis.clone();
+                    standing.own_copy_basis = stated_own_copy_basis(&stated);
                     standing.known = Known::Shared(Shared {
                         role: stated.role,
                         state: state.clone(),
@@ -1357,6 +1415,7 @@ impl Workspace {
         }
         let leaving = standing.shared().map(|s| s.state.clone());
         let previous_member = standing.basis.clone();
+        let previous_former = standing.own_copy_basis;
         let previous_role = standing.shared().map(|shared| shared.role);
         let next = match answer {
             Ok(sharing) => match (&standing.identity, sharing) {
@@ -1364,6 +1423,7 @@ impl Workspace {
                     let state = standing_of(&stated);
                     standing.identity = Some((stated.governance, stated.genesis.clone()));
                     standing.basis = stated.publication_basis.clone();
+                    standing.own_copy_basis = stated_own_copy_basis(&stated);
                     if let Known::Shared(shared) = &mut standing.known {
                         shared.role = stated.role;
                     }
@@ -1373,6 +1433,7 @@ impl Workspace {
                     if stated.governance == identity.0 && stated.genesis == identity.1 =>
                 {
                     standing.basis = stated.publication_basis.clone();
+                    standing.own_copy_basis = stated_own_copy_basis(&stated);
                     if let Known::Shared(shared) = &mut standing.known {
                         shared.role = stated.role;
                     }
@@ -1381,6 +1442,7 @@ impl Workspace {
                 _ => Some(SharedState::IdentityMismatch),
             },
             Err(error) if koru_store_core::local_pending::states_authoritative_denial(&error) => {
+                standing.own_copy_basis = None;
                 Some(SharedState::Refused {
                     reason: reason_of(&error),
                     ended: ended_by(&error),
@@ -1437,13 +1499,16 @@ impl Workspace {
         if settles {
             self.undefer(workspace);
         }
-        if let Some(standing) = self.standings.get_mut(&workspace)
-            && (leaving.as_ref() != Some(&next)
+        let authority_changed = self.standings.get_mut(&workspace).is_some_and(|standing| {
+            let changed = leaving.as_ref() != Some(&next)
                 || previous_member != standing.basis
-                || previous_role != standing.shared().map(|shared| shared.role))
-        {
-            standing.attachment_epoch = standing.attachment_epoch.wrapping_add(1);
-        }
+                || previous_former != standing.own_copy_basis
+                || previous_role != standing.shared().map(|shared| shared.role);
+            if changed {
+                standing.attachment_epoch = standing.attachment_epoch.wrapping_add(1);
+            }
+            changed
+        });
         if next.is_writable() {
             if let Some(standing) = self.standings.get_mut(&workspace) {
                 standing.retries = 0;
@@ -1453,7 +1518,7 @@ impl Workspace {
             // document. Start it once more; a second stop leaves it stopped.
             if matches!(leaving, Some(SharedState::Writable)) {
                 self.resume_stopped(workspace);
-                return false;
+                return authority_changed;
             }
             // Held only while unconfirmed: the Store never said this member
             // lost standing, so what waited is sent. Anything else the Store
@@ -1465,7 +1530,7 @@ impl Workspace {
                 || !matches!(leaving, Some(SharedState::Unconfirmed { .. }));
             return self.leave_for_writable(workspace, discard);
         }
-        self.enter(workspace, next)
+        self.enter(workspace, next) || authority_changed
     }
 
     /// Enter a state in which `workspace` is not written: hold every one of
@@ -1949,13 +2014,26 @@ fn start_probe(
     prober: Option<Prober>,
 ) {
     let client = standing.client.clone();
+    let identity = standing.identity.clone();
     let (send, receive) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("koru-shared-standing".into())
         .spawn(move || {
             let answer = match prober {
                 Some(prober) => prober(&client, workspace, branches),
-                None => probe_pending(&client, workspace, branches),
+                None => probe_pending(&client, workspace, branches).map(|mut reply| {
+                    if let Some(identity) = identity.as_ref()
+                        && reply.sharing.is_none()
+                        && reply
+                            .refusal
+                            .clone()
+                            .is_some_and(|refusal| ended_by(&refusal_error(refusal)))
+                        && let Ok(manifest) = client.manifest_ref(workspace)
+                    {
+                        confirm_probe_former(&mut reply, identity, manifest);
+                    }
+                    reply
+                }),
             };
             let _ = send.send(answer);
             if let Some(waker) = waker {
@@ -1968,6 +2046,24 @@ fn start_probe(
         standing.last_probe = Some(Instant::now());
         standing.next_probe = None;
     }
+}
+
+fn confirm_probe_former(
+    reply: &mut LocalPendingProbeReply,
+    expected: &(StoreDocumentId, String),
+    manifest: ManifestRef,
+) {
+    let Some(stated) = manifest.sharing.filter(|stated| {
+        stated_own_copy_basis(stated).is_some()
+            && stated.governance == expected.0
+            && stated.genesis == expected.1
+    }) else {
+        return;
+    };
+    // Branches were observed and held by the current-only probe. The
+    // retained manifest contributes display standing only.
+    reply.sharing = Some(stated);
+    reply.refusal = None;
 }
 
 fn refusal_error(failure: koru_api_client::Failure) -> Error {
