@@ -1208,6 +1208,11 @@ enum ImportMessage {
         destination: PathBuf,
         result: Result<(), String>,
     },
+    SharedAttachmentSaved {
+        name: String,
+        destination: PathBuf,
+        result: Result<crate::shared_download::Saved, String>,
+    },
     /// An item's reading was fetched for the debug-only *Save reading*: the
     /// suggested file name and the text, ready for the dialog.
     ReadingFetchedForSave {
@@ -2160,6 +2165,8 @@ struct Pane<V> {
     /// invalidation — is enforced here instead. A `Cell` because
     /// `request_redraw` takes `&self`.
     needs_frame: std::cell::Cell<bool>,
+    occluded: bool,
+    zero_size: bool,
     /// Whether this window still owes itself a `set_maximized(true)` when it
     /// is first revealed.
     ///
@@ -2750,6 +2757,7 @@ struct App<H: Host> {
     /// Off-loop image loading: worker pool, in-flight dedupe, and the bounded
     /// set of known misses retried when a device reconnects.
     image_loader: crate::images::ImageLoader,
+    shared_picture_save: Option<std::thread::JoinHandle<()>>,
     clipboard_image_tx: mpsc::Sender<ClipboardImageResult>,
     clipboard_image_rx: mpsc::Receiver<ClipboardImageResult>,
     clipboard_image_busy: bool,
@@ -6151,6 +6159,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             embedded_profile_restore_rx,
             selection_moves_in_flight: HashSet::new(),
             image_loader,
+            shared_picture_save: None,
             clipboard_image_tx,
             clipboard_image_rx,
             clipboard_image_busy: false,
@@ -7421,6 +7430,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 self.import_image(id, Some(node), path);
             }
         }
+        let picture_transfers: Vec<_> = self
+            .panes
+            .iter_mut()
+            .filter_map(|(_, pane)| pane.view.take_wants_picture_transfer())
+            .collect();
+        for transfer in picture_transfers {
+            use koru_draw::image::PictureTransferAction;
+            match transfer.action {
+                PictureTransferAction::Show | PictureTransferAction::Retry => {
+                    pasted |= self.image_loader.show_shared(
+                        &self.runtime.workspace,
+                        transfer.scope,
+                        transfer.hash,
+                        &mut self.images,
+                    );
+                }
+                PictureTransferAction::Save => self.save_shared_picture(transfer),
+            }
+        }
         // A Ctrl+C/X on an image puts it on the system clipboard by blob hash.
         // Cut defers deleting the row until after this write so OneNote and
         // friends see a real bitmap.
@@ -7706,6 +7734,67 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
         clip_dbg("read_rich_blocks: no RTF or CF_HTML");
         Vec::new()
+    }
+
+    fn save_shared_picture(&mut self, request: koru_draw::image::PictureTransferIntent) {
+        use koru_i18n::{Key, current, t};
+        let lang = current();
+        if self
+            .shared_picture_save
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+        {
+            self.notice(t(lang, Key::SharedAttachmentSaveBusy).to_owned());
+            return;
+        }
+        let Some(scope) = crate::images::attachment_scope(&(request.scope, request.hash)) else {
+            return;
+        };
+        let document = koru_core::DocumentId::from_uuid(scope.document.as_uuid());
+        let workspace = &self.runtime.workspace;
+        if crate::image_decode::view_scope(workspace, document) != request.scope {
+            return;
+        }
+        let Some(blobs) = workspace.image_blobs_for_document(document) else {
+            return;
+        };
+        let suggested = format!("{}.bin", t(lang, Key::SharedAttachmentPictureName));
+        let Some(destination) = crate::dialogs::pick_save_file(
+            t(lang, Key::ImageAttachmentSave),
+            &suggested,
+            &[],
+            self.runtime.settings.last_export_dir.as_deref(),
+            None,
+        ) else {
+            return;
+        };
+        let name = destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or(suggested);
+        let tx = self.import_tx.clone();
+        let proxy = self.wake_proxy.clone();
+        match std::thread::Builder::new()
+            .name("koru-save-shared-picture".into())
+            .spawn(move || {
+                let result = crate::shared_download::save(&blobs, &scope, &destination)
+                    .map_err(|error| error.to_string());
+                let _ = tx.send(ImportMessage::SharedAttachmentSaved {
+                    name,
+                    destination,
+                    result,
+                });
+                let _ = proxy.send_event(Wake::Import);
+            }) {
+            Ok(worker) => self.shared_picture_save = Some(worker),
+            Err(error) => self.report(
+                ErrorReport::new(
+                    t(lang, Key::SharedAttachmentSaveFailed),
+                    t(lang, Key::SharedAttachmentSaveDetail),
+                )
+                .with_details(error.to_string()),
+            ),
+        }
     }
 
     /// Copy decoded pixels for a blob hash to the system clipboard.
@@ -8126,6 +8215,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 press_origin: None,
                 // The first frame is always owed.
                 needs_frame: std::cell::Cell::new(true),
+                occluded: false,
+                zero_size: false,
                 maximize_on_reveal: std::cell::Cell::new(maximize_on_reveal),
                 focused_once: false,
                 focused: false,
@@ -11440,6 +11531,23 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         .with_details(error),
                 ),
             },
+            ImportMessage::SharedAttachmentSaved { name, destination, result } => {
+                use koru_i18n::{Key, current, fill, t};
+                match result {
+                    Ok(saved) => {
+                        let key = if saved.mark_available {
+                            Key::SharedAttachmentSaved
+                        } else {
+                            Key::SharedAttachmentSavedUnmarked
+                        };
+                        self.notice_reveal(fill(t(current(), key), &[&name]), destination);
+                    }
+                    Err(error) => self.report(ErrorReport::new(
+                        t(current(), Key::SharedAttachmentSaveFailed),
+                        t(current(), Key::SharedAttachmentSaveDetail),
+                    ).with_details(error)),
+                }
+            }
             ImportMessage::FileImageOpened { source, file, name, image } => {
                 if let Some(pane) = self.panes.get_mut(&source)
                     && pane.view.show_file_image(file, name, image)
@@ -15689,6 +15797,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.delegate_folder_check = None;
         }
         self.panes.remove(&id);
+        self.release_preview_window(id);
         if self.panes.is_empty() {
             self.runtime.settings.save_all(
                 &self.runtime.profile_dir,
@@ -17246,6 +17355,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
         result.consumed
     }
 
+    fn release_preview_window(&mut self, id: WindowId) {
+        if self.images.forget_preview_window(u64::from(id)) {
+            self.request_redraw_all();
+        }
+    }
+
     fn redraw(&mut self, id: WindowId) {
         // **Nothing asked for this frame, so do not draw one.**
         //
@@ -17264,6 +17379,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .get(&id)
             .is_some_and(|p| !p.needs_frame.replace(false))
         {
+            return;
+        }
+        if self.panes.get(&id).is_some_and(|pane| {
+            pane.occluded || pane.zero_size || pane.window.is_minimized() == Some(true)
+        }) {
+            self.release_preview_window(id);
             return;
         }
         let _stall = timing::Watch::start("redraw");
@@ -17327,6 +17448,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             });
         {
             let _phase = timing::Watch::start("redraw.draw");
+            self.images.begin_preview_frame(u64::from(id));
             pane.view.draw(
                 &mut self.scene,
                 &self.runtime.workspace,
@@ -18692,8 +18814,27 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.on_os_theme_changed(os_theme);
             }
 
+            WindowEvent::Occluded(occluded) => {
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.occluded = occluded;
+                }
+                if occluded {
+                    self.release_preview_window(id);
+                } else {
+                    self.request_redraw(id);
+                }
+            }
+
             WindowEvent::Resized(size) => {
-                if size.width > 0 && size.height > 0 {
+                let zero_size = size.width == 0 || size.height == 0;
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.zero_size = zero_size;
+                }
+                if zero_size {
+                    self.release_preview_window(id);
+                    return;
+                }
+                {
                     if let Some(pane) = self.panes.get_mut(&id) {
                         self.context
                             .resize_surface(&mut pane.surface, size.width, size.height);

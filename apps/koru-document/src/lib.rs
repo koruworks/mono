@@ -1173,6 +1173,13 @@ impl BuiltInDocument {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
+        if self.editor.view.read_only
+            && self.search.focused_field().is_none()
+            && !self.blockers().is_blocking()
+            && self.editor.picture_transfer_key(key, mods)
+        {
+            return true;
+        }
         if self.editor.view.read_only && !reading_key(key, text, mods) {
             koru_ui::keys::debug::write(format_args!(
                 "[Koru][input] document key refused=read-only"

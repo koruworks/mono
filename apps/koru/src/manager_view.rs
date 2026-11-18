@@ -529,6 +529,10 @@ impl View for DocumentPane {
         View::set_workspace(&mut self.doc, workspace)
     }
 
+    fn take_wants_picture_transfer(&mut self) -> Option<koru_draw::image::PictureTransferIntent> {
+        View::take_wants_picture_transfer(&mut self.doc)
+    }
+
     fn take_wants_copy_image(&mut self) -> Option<String> {
         View::take_wants_copy_image(&mut self.doc)
     }
@@ -2344,6 +2348,13 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.set_workspace(workspace),
             Self::Document(v) => v.set_workspace(workspace),
+        }
+    }
+
+    fn take_wants_picture_transfer(&mut self) -> Option<koru_draw::image::PictureTransferIntent> {
+        match self {
+            Self::Container(v) => v.take_wants_picture_transfer(),
+            Self::Document(v) => v.take_wants_picture_transfer(),
         }
     }
 

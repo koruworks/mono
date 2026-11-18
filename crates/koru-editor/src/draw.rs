@@ -146,6 +146,7 @@ pub fn draw_document(
     tags: &crate::chips::TagLookup,
     lists: &crate::chips::ListLookup,
     reminder_chips: &HashMap<NodeId, Vec<crate::reminders::InlineChip>>,
+    picture_controls: &mut HashMap<NodeId, koru_ui::shared_picture_placeholder::Control>,
 ) {
     // Hidden rows are not in `outline.rows` at all — the filtering happens when
     // rows are derived from the document, so drawing never has to know about it.
@@ -154,6 +155,7 @@ pub fn draw_document(
     // by the clip: a frame should cost what is on screen, not what is in the
     // document. The index is the *real* one, since a row's identity — focus,
     // hover — is its position in the body rather than its position in the loop.
+    picture_controls.clear();
     let visible = rowlayout::visible_range(outline, scroll, vh);
     // Callout boxes go down first, under everything the rows inside them draw.
     draw_callout_boxes(scene, root, outline, engine, scroll, vw, &visible);
@@ -177,7 +179,11 @@ pub fn draw_document(
             let selected = i == outline.focus && active;
             let on_row = hover.and_then(Hover::row) == Some(i);
             let dragging = image_resize.is_some_and(|n| n == row.id);
-            draw_image_row(scene, root, row, images, engine, vw, oy, selected, dragging);
+            if let Some(control) =
+                draw_image_row(scene, root, row, images, engine, vw, oy, selected, dragging)
+            {
+                picture_controls.insert(row.id, control);
+            }
             if search_flash
                 .as_ref()
                 .is_some_and(|(node, _)| *node == row.id)
@@ -1011,7 +1017,7 @@ pub fn draw_image_row(
     oy: f32,
     selected: bool,
     dragging: bool,
-) {
+) -> Option<koru_ui::shared_picture_placeholder::Control> {
     let img = row.image.as_ref().expect("an image row has an image");
     let (x, dw, dh) = rowlayout::image_display_box(img, row.align, vw);
     let _inspection = koru_draw::inspect::scope(
@@ -1061,7 +1067,21 @@ pub fn draw_image_row(
         // A blank rectangle reads as a rendering error. This is a remote blob
         // awaiting hydration, so make both the missing image and the recovery
         // path legible instead.
-        if dw >= 150.0 && dh >= 72.0 {
+        let is_shared = matches!(
+            images.view_scope(),
+            koru_draw::image::ImageViewScope::Shared { .. }
+        );
+        let mut control = None;
+        if is_shared {
+            control = koru_ui::shared_picture_placeholder::paint(
+                scene,
+                root,
+                engine,
+                koru_draw::geometry::Rect::new(x, oy, dw, dh),
+                images,
+                &img.hash.0,
+            );
+        } else if dw >= 150.0 && dh >= 72.0 {
             let p = theme::p();
             let image = engine.icon_layout(icons::IMAGE, 28.0);
             let cross = engine.icon_layout(icons::WINDOW_CLOSE, 12.0);
@@ -1134,7 +1154,7 @@ pub fn draw_image_row(
                 &rrect(x, oy, dw, dh, 6.0),
             );
         }
-        return;
+        return control;
     };
     let iw = brush.image.width.max(1) as f64;
     let ih = brush.image.height.max(1) as f64;
@@ -1149,6 +1169,7 @@ pub fn draw_image_row(
     if selected {
         image_chrome(scene, root, engine, x, oy, dw, dh, dragging);
     }
+    None
 }
 
 /// Paint the drawing of `prepared` where `layout` placed it, under the root
@@ -2045,6 +2066,7 @@ pub fn frame_with_content(
         tags,
         lists,
         reminder_chips,
+        &mut view.picture_controls,
     );
     draw_drag_feedback(scene, content_root, body, view);
     // Images still loading, in the room the rows were positioned around.

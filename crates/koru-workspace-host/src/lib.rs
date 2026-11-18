@@ -48,6 +48,7 @@ pub mod image_decode;
 mod image_import;
 pub mod images;
 mod inspector;
+mod shared_download;
 /// What the window actually received, on demand — `KORU_INPUT_DEBUG=1`.
 ///
 /// **Lives in `koru-ui`** as `keys::debug`, beside the `ctrl_letter` whose
@@ -1917,6 +1918,10 @@ pub trait View {
 
     /// Blob hash of an image the user copied or cut. The shell owns the decoded
     /// bytes and the system clipboard, so it performs the copy.
+    fn take_wants_picture_transfer(&mut self) -> Option<koru_draw::image::PictureTransferIntent> {
+        None
+    }
+
     fn take_wants_copy_image(&mut self) -> Option<String> {
         None
     }

@@ -66,7 +66,9 @@ impl CanvasSurface {
             .camera
             .to_canvas(self.viewport, (f64::from(x), f64::from(y)));
         match hit {
-            Hit::EmptyAdd | Hit::Button(..) => self.gesture = Gesture::Button { hit },
+            Hit::EmptyAdd | Hit::Button(..) | Hit::PictureTransfer(_) => {
+                self.gesture = Gesture::Button { hit }
+            }
             Hit::Connect(from) => self.gesture = Gesture::Connect { from },
             Hit::Resize(key) => {
                 if let Some(i) = self.key_index(key) {
@@ -234,9 +236,12 @@ impl CanvasSurface {
                 });
                 true
             }
-            Hit::EmptyAdd | Hit::Button(..) | Hit::Resize(_) | Hit::Connect(_) | Hit::Arrow(_) => {
-                false
-            }
+            Hit::EmptyAdd
+            | Hit::Button(..)
+            | Hit::PictureTransfer(_)
+            | Hit::Resize(_)
+            | Hit::Connect(_)
+            | Hit::Arrow(_) => false,
         }
     }
 
@@ -412,6 +417,11 @@ impl CanvasSurface {
                             to,
                         });
                     }
+                    return true;
+                }
+                if let Some(&key) = self.selection.last()
+                    && self.request_picture_transfer(key)
+                {
                     return true;
                 }
                 match self.selection.last() {
@@ -706,6 +716,9 @@ impl CanvasSurface {
                 });
             }
             Hit::Button(key, part) => self.emit(part.request(key)),
+            Hit::PictureTransfer(key) => {
+                self.request_picture_transfer(key);
+            }
             _ => {}
         }
     }
@@ -869,7 +882,7 @@ impl CanvasSurface {
         match self.hover {
             Hit::Object(_) | Hit::Connect(_) if self.connect_pick.is_none() => CursorIcon::Grab,
             Hit::Resize(key) if self.connect_pick.is_none() => resize(key),
-            Hit::Button(..) | Hit::EmptyAdd => koru_ui::cursor::PRESS,
+            Hit::Button(..) | Hit::EmptyAdd | Hit::PictureTransfer(_) => koru_ui::cursor::PRESS,
             _ => koru_ui::cursor::IDLE,
         }
     }

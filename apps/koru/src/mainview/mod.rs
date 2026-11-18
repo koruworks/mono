@@ -15443,6 +15443,14 @@ impl View for MainView {
         self.receive_file_image(file, name, image)
     }
 
+    fn take_wants_picture_transfer(&mut self) -> Option<koru_draw::image::PictureTransferIntent> {
+        if let TabView::Canvas(canvas) = self.active_view() {
+            return canvas.take_picture_transfer();
+        }
+        self.active_editing_leaf()
+            .and_then(|leaf| View::take_wants_picture_transfer(leaf))
+    }
+
     fn take_wants_copy_image(&mut self) -> Option<String> {
         self.active_editing_leaf()
             .and_then(|leaf| View::take_wants_copy_image(leaf))

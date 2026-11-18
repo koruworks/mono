@@ -1024,6 +1024,8 @@ pub struct ViewState {
     /// id: cut deletes the node before the shell runs, and the cache is keyed
     /// by hash.
     pub wants_copy_image: Option<String>,
+    pub picture_controls: HashMap<NodeId, koru_ui::shared_picture_placeholder::Control>,
+    pub wants_picture_transfer: Option<koru_draw::image::PictureTransferIntent>,
     /// A non-text clipboard the user pasted (Ctrl+V) — a screenshot, a browser
     /// "copy image", or image file(s) copied in Explorer. Holds the insertion
     /// anchor and selection roots to replace. Cleared by the shell, which is
@@ -1341,6 +1343,8 @@ impl Default for ViewState {
             wants_task_list: None,
             wants_remove_from_tasks: None,
             wants_copy_image: None,
+            picture_controls: HashMap::new(),
+            wants_picture_transfer: None,
             wants_paste_image: None,
             wants_paste_attachment: false,
             wants_paste_rich: None,
