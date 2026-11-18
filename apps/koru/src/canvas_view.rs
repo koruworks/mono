@@ -253,6 +253,10 @@ impl CanvasView {
 
     /// The surface, for what the container and the tests ask of it.
     #[cfg_attr(not(test), allow(dead_code))]
+    pub fn take_picture_transfer(&mut self) -> Option<koru_draw::image::PictureTransferIntent> {
+        self.surface.take_picture_transfer()
+    }
+
     pub fn surface(&self) -> &CanvasSurface {
         &self.surface
     }

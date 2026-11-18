@@ -272,6 +272,7 @@ pub(crate) enum Known {
 pub(crate) struct Standing {
     pub(crate) known: Known,
     private_image_confirmed: bool,
+    attachment_epoch: u64,
     /// The identity the Store stated, compared with every later statement.
     identity: Option<(StoreDocumentId, String)>,
     basis: Option<koru_store_core::local_pending::LocalPublicationBasisV1>,
@@ -331,6 +332,7 @@ impl Standing {
         Self {
             known,
             private_image_confirmed: false,
+            attachment_epoch: 0,
             identity: None,
             basis: None,
             discard_on_recovery: false,
@@ -561,6 +563,17 @@ impl Workspace {
             koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
             genesis,
         ))
+    }
+
+    /// A changed membership statement or Store room notice invalidates
+    /// queued preview replies, even when the genesis stays the same.
+    pub fn attachment_access_epoch(&self, document: koru_core::DocumentId) -> Option<u64> {
+        let (_, Some(_)) = self.image_authority(document)? else {
+            return None;
+        };
+        self.standings
+            .get(&self.document_workspace(document)?)
+            .map(|standing| standing.attachment_epoch)
     }
 
     pub fn image_blobs_for_document(
@@ -1162,6 +1175,7 @@ impl Workspace {
                     if covered && !reconnect && standing.writable() {
                         standing.followup = true;
                     } else {
+                        standing.attachment_epoch = standing.attachment_epoch.wrapping_add(1);
                         standing.notice = Some(standing.started + 1);
                         standing.reconnect_notice |= reconnect;
                         standing.ask_for_notice();
@@ -1321,6 +1335,8 @@ impl Workspace {
             }
         }
         let leaving = standing.shared().map(|s| s.state.clone());
+        let previous_member = standing.basis.clone();
+        let previous_role = standing.shared().map(|shared| shared.role);
         let next = match answer {
             Ok(sharing) => match (&standing.identity, sharing) {
                 (None, Some(stated)) => {
@@ -1399,6 +1415,13 @@ impl Workspace {
         // stay deferred until one asked after it arrives.
         if settles {
             self.undefer(workspace);
+        }
+        if let Some(standing) = self.standings.get_mut(&workspace)
+            && (leaving.as_ref() != Some(&next)
+                || previous_member != standing.basis
+                || previous_role != standing.shared().map(|shared| shared.role))
+        {
+            standing.attachment_epoch = standing.attachment_epoch.wrapping_add(1);
         }
         if next.is_writable() {
             if let Some(standing) = self.standings.get_mut(&workspace) {

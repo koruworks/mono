@@ -792,6 +792,10 @@ impl View for BuiltInDocument {
         Some(koru_workspace_host::CopyDiagram { prepared })
     }
 
+    fn take_wants_picture_transfer(&mut self) -> Option<koru_draw::image::PictureTransferIntent> {
+        self.editor.view.wants_picture_transfer.take()
+    }
+
     fn take_wants_copy_image(&mut self) -> Option<String> {
         self.editor.view.wants_copy_image.take()
     }

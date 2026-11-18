@@ -36,6 +36,19 @@ pub const SHARED_MANIFEST_FORMAT: i64 = 3;
 pub struct FactId(pub [u8; 32]);
 
 impl FactId {
+    /// The canonical lowercase hex spelling used by Store room statements.
+    pub fn from_key(key: &str) -> Result<Self> {
+        if key.len() != 64
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(Error::bare(Code::InvalidId));
+        }
+        let hash = blake3::Hash::from_hex(key).map_err(|_| Error::bare(Code::InvalidId))?;
+        Ok(Self(*hash.as_bytes()))
+    }
+
     pub fn key(self) -> String {
         self.0.iter().map(|byte| format!("{byte:02x}")).collect()
     }

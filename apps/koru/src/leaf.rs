@@ -1026,6 +1026,12 @@ impl View for Leaf {
         }
     }
 
+    fn take_wants_picture_transfer(&mut self) -> Option<koru_draw::image::PictureTransferIntent> {
+        match self {
+            Self::Document(d) => View::take_wants_picture_transfer(d),
+        }
+    }
+
     fn take_wants_copy_image(&mut self) -> Option<String> {
         match self {
             Self::Document(d) => View::take_wants_copy_image(d),

@@ -65,6 +65,32 @@ pub enum ImageViewScope {
     Hidden,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PictureTransferAction {
+    Show,
+    Save,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PictureTransferIntent {
+    pub scope: ImageViewScope,
+    pub hash: String,
+    pub action: PictureTransferAction,
+}
+
+impl PictureTransferAction {
+    pub fn label(self, lang: koru_i18n::Lang) -> &'static str {
+        use koru_i18n::Key;
+        koru_i18n::t(
+            lang,
+            match self {
+                Self::Show => Key::ImageAttachmentShow,
+                Self::Save => Key::ImageAttachmentSave,
+            },
+        )
+    }
+}
+
 impl Default for ImageViewScope {
     fn default() -> Self {
         Self::Private(ImageCache::UNSCOPED)
@@ -88,6 +114,7 @@ struct SharedImage {
 struct SharedHold {
     reason: &'static str,
     retry_cost: Option<usize>,
+    transfer_bytes: Option<u64>,
 }
 
 #[derive(Default)]
@@ -449,22 +476,97 @@ impl ImageCache {
         reason: &'static str,
         retry_cost: Option<usize>,
     ) -> bool {
+        self.set_shared_hold_details(scope, hash, reason, retry_cost, None)
+    }
+
+    pub fn set_shared_transfer_hold(
+        &mut self,
+        scope: ImageViewScope,
+        hash: &str,
+        reason: &'static str,
+        bytes: Option<u64>,
+    ) -> bool {
+        self.set_shared_hold_details(scope, hash, reason, None, bytes)
+    }
+
+    fn set_shared_hold_details(
+        &mut self,
+        scope: ImageViewScope,
+        hash: &str,
+        reason: &'static str,
+        retry_cost: Option<usize>,
+        transfer_bytes: Option<u64>,
+    ) -> bool {
         if self
             .shared_holds
             .get(&scope)
             .and_then(|group| group.get(hash))
-            .is_some_and(|hold| hold.reason == reason && hold.retry_cost == retry_cost)
+            .is_some_and(|hold| {
+                hold.reason == reason
+                    && hold.retry_cost == retry_cost
+                    && hold.transfer_bytes == transfer_bytes
+            })
         {
             return false;
         }
         if !self.has_memo_space(scope, hash) {
             return false;
         }
-        self.shared_holds
-            .entry(scope)
-            .or_default()
-            .insert(hash.to_owned(), SharedHold { reason, retry_cost });
+        self.shared_holds.entry(scope).or_default().insert(
+            hash.to_owned(),
+            SharedHold {
+                reason,
+                retry_cost,
+                transfer_bytes,
+            },
+        );
         true
+    }
+
+    pub fn has_shared_holds(&self, scope: ImageViewScope) -> bool {
+        self.shared_holds.contains_key(&scope)
+    }
+
+    pub fn shared_picture_action(&self, hash: &str) -> Option<PictureTransferAction> {
+        if !matches!(self.view_scope(), ImageViewScope::Shared { .. }) {
+            return None;
+        }
+        match self.hold(hash)? {
+            "shared_attachment_show" => Some(PictureTransferAction::Show),
+            "shared_attachment_save" => Some(PictureTransferAction::Save),
+            _ => None,
+        }
+    }
+
+    pub fn shared_picture_description(&self, lang: koru_i18n::Lang, hash: &str) -> Option<String> {
+        use koru_i18n::{Key, fill, number::decimal, t};
+        if !matches!(self.view_scope(), ImageViewScope::Shared { .. }) {
+            return None;
+        }
+        let label = match self.hold(hash) {
+            Some("shared_attachment_arriving") => Key::ImageAttachmentArriving,
+            Some("shared_attachment_show") => {
+                let bytes = self.shared_transfer_size(hash)?;
+                let mib = decimal(lang, bytes.div_ceil(1024 * 1024));
+                return Some(fill(t(lang, Key::ImageAttachmentLarge), &[&mib]));
+            }
+            Some("shared_attachment_save" | "shared_preview_too_large") => {
+                Key::ImagePreviewTooLarge
+            }
+            Some("shared_attachment_workspace_budget") => Key::ImageAttachmentWorkspaceBudget,
+            Some("shared_attachment_free_space") => Key::ImageAttachmentFreeSpace,
+            Some("shared_preview_budget") => Key::ImagePreviewBudget,
+            Some("shared_preview_unavailable") => Key::ImagePreviewUnavailable,
+            _ => Key::ImagePreviewNotHere,
+        };
+        Some(t(lang, label).to_owned())
+    }
+
+    fn shared_transfer_size(&self, hash: &str) -> Option<u64> {
+        self.shared_holds
+            .get(&self.view_scope())?
+            .get(hash)?
+            .transfer_bytes
     }
 
     /// Whether a read of this hash has been proved for `scope`.
@@ -1065,5 +1167,41 @@ mod tests {
             Arc::ptr_eq(&two_x, cache.get("h").expect("the master")),
             "2x wants 2048, which is above native 1500, so no mip is built"
         );
+    }
+    #[test]
+    fn shared_picture_status_cannot_turn_another_parent_into_a_show_action() {
+        let mut cache = ImageCache::new();
+        let a = ImageViewScope::Shared {
+            workspace: 1,
+            document: 2,
+            genesis: [b'a'; 64],
+        };
+        let b = ImageViewScope::Shared {
+            workspace: 1,
+            document: 3,
+            genesis: [b'a'; 64],
+        };
+        assert!(cache.set_shared_transfer_hold(
+            a,
+            "picture",
+            "shared_attachment_show",
+            Some(32 * 1024 * 1024)
+        ));
+        cache.set_view_scope(a);
+        assert_eq!(
+            cache.shared_picture_action("picture"),
+            Some(PictureTransferAction::Show)
+        );
+        assert!(
+            cache
+                .shared_picture_description(koru_i18n::Lang::En, "picture")
+                .unwrap()
+                .contains("32 MiB")
+        );
+        cache.set_view_scope(b);
+        assert_eq!(cache.shared_picture_action("picture"), None);
+        cache.set_view_scope(a);
+        assert!(cache.invalidate_shared_previews(a, Some("picture")));
+        assert_eq!(cache.shared_picture_action("picture"), None);
     }
 }

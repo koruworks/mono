@@ -306,6 +306,42 @@ impl CapturedDocument {
 
 pub const MAX_RANGE: usize = 1024 * 1024;
 
+/// Consume bounded scoped chunks, verifying the final fingerprint. A caller
+/// streaming to disk publishes the staged file only after this returns.
+pub fn stream_ranges(
+    hash: &crate::BlobHash,
+    limit: u64,
+    mut range: impl FnMut(u64, usize) -> Result<Vec<u8>>,
+    mut consume: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<u64> {
+    let mut total = 0u64;
+    let mut digest = blake3::Hasher::new();
+    loop {
+        let chunk = range(total, MAX_RANGE)?;
+        if chunk.len() > MAX_RANGE {
+            return Err(Error::bare(Code::CorruptState));
+        }
+        total = total
+            .checked_add(chunk.len() as u64)
+            .ok_or_else(|| Error::bare(Code::PayloadTooLarge))?;
+        if total > limit {
+            return Err(Error::bare(Code::PayloadTooLarge));
+        }
+        digest.update(&chunk);
+        consume(&chunk)?;
+        if chunk.len() < MAX_RANGE {
+            break;
+        }
+    }
+    if hash.algorithm() != "b3" || digest.finalize().to_hex().as_str() != hash.digest() {
+        return Err(Error::new(
+            Code::CorruptState,
+            "scoped blob bytes do not match their address",
+        ));
+    }
+    Ok(total)
+}
+
 /// Shared initial authority supports only the existing full BLAKE3 address.
 /// The permissive private parser remains unchanged for legacy storage.
 pub fn canonical_hash(value: &str) -> Result<crate::BlobHash> {

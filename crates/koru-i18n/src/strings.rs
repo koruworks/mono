@@ -2849,6 +2849,12 @@ pub enum Key {
     ImagePreviewTooLarge,
     ImagePreviewBudget,
     ImagePreviewNotHere,
+    ImageAttachmentArriving,
+    ImageAttachmentLarge,
+    ImageAttachmentWorkspaceBudget,
+    ImageAttachmentFreeSpace,
+    ImageAttachmentShow,
+    ImageAttachmentSave,
     ImageHeldUnknown,
     // Attaching a picture runs off the event loop: the placeholder's name for
     // a screen reader while it loads, and the report when it cannot be added.
@@ -3745,7 +3751,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2646] = [
+    pub const ALL: [Key; 2652] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5753,6 +5759,12 @@ impl Key {
         Key::ImagePreviewTooLarge,
         Key::ImagePreviewBudget,
         Key::ImagePreviewNotHere,
+        Key::ImageAttachmentArriving,
+        Key::ImageAttachmentLarge,
+        Key::ImageAttachmentWorkspaceBudget,
+        Key::ImageAttachmentFreeSpace,
+        Key::ImageAttachmentShow,
+        Key::ImageAttachmentSave,
         Key::ImageHeldUnknown,
         Key::ImageLoading,
         Key::ImageAddFailed,
@@ -17182,6 +17194,12 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::ImagePreviewTooLarge, en: "This picture is too large to preview.", es: "Esta imagen es demasiado grande para previsualizarla.", pt_br: "Esta imagem é grande demais para visualizar.", de: "Dieses Bild ist für die Vorschau zu groß.", fr: "Cette image est trop volumineuse pour être prévisualisée.", ar: "هذه الصورة أكبر من أن تتم معاينتها.", zh_hans: "此图片太大，无法预览。", ja: "この画像はプレビューするには大きすぎます。" },
     Row { key: Key::ImagePreviewBudget, en: "Scroll past other pictures to preview this one.", es: "Desplázate más allá de otras imágenes para previsualizar esta.", pt_br: "Passe pelas outras imagens para visualizar esta.", de: "Scrolle an anderen Bildern vorbei, um dieses als Vorschau zu sehen.", fr: "Faites défiler les autres images pour prévisualiser celle-ci.", ar: "مرّر متجاوزًا الصور الأخرى لمعاينة هذه الصورة.", zh_hans: "滚动离开其他图片即可预览此图片。", ja: "他の画像が画面外に移るまでスクロールすると、この画像をプレビューできます。" },
     Row { key: Key::ImagePreviewNotHere, en: "This picture is not available on this computer.", es: "Esta imagen no está disponible en este equipo.", pt_br: "Esta imagem não está disponível neste computador.", de: "Dieses Bild ist auf diesem Computer nicht verfügbar.", fr: "Cette image est indisponible sur cet ordinateur.", ar: "هذه الصورة غير متاحة على هذا الكمبيوتر.", zh_hans: "此图片在这台电脑上不可用。", ja: "この画像はこのコンピューターで利用できません。" },
+    Row { key: Key::ImageAttachmentArriving, en: "Arriving…", es: "Recibiendo…", pt_br: "Chegando…", de: "Wird geladen…", fr: "Réception…", ar: "جارٍ الاستلام…", zh_hans: "正在接收…", ja: "受信中…" },
+    Row { key: Key::ImageAttachmentLarge, en: "Large picture ({} MiB)", es: "Imagen grande ({} MiB)", pt_br: "Imagem grande ({} MiB)", de: "Großes Bild ({} MiB)", fr: "Grande image ({} Mio)", ar: "صورة كبيرة ({} ميبيبايت)", zh_hans: "大图片（{} MiB）", ja: "大きな画像（{} MiB）" },
+    Row { key: Key::ImageAttachmentWorkspaceBudget, en: "This workspace has reached its download limit.", es: "Este espacio ha alcanzado su límite de descargas.", pt_br: "Este espaço atingiu o limite de downloads.", de: "Dieser Arbeitsbereich hat sein Downloadlimit erreicht.", fr: "Cet espace a atteint sa limite de téléchargement.", ar: "بلغت مساحة العمل حد التنزيل.", zh_hans: "此工作区已达到下载上限。", ja: "このワークスペースはダウンロード上限に達しました。" },
+    Row { key: Key::ImageAttachmentFreeSpace, en: "Free up disk space to get this picture.", es: "Libera espacio en disco para obtener esta imagen.", pt_br: "Libere espaço em disco para obter esta imagem.", de: "Gib Speicherplatz frei, um dieses Bild zu laden.", fr: "Libérez de l’espace disque pour recevoir cette image.", ar: "حرّر مساحة على القرص لتنزيل هذه الصورة.", zh_hans: "请释放磁盘空间以获取此图片。", ja: "この画像を取得するには、ディスクの空き容量を増やしてください。" },
+    Row { key: Key::ImageAttachmentShow, en: "Show", es: "Mostrar", pt_br: "Mostrar", de: "Anzeigen", fr: "Afficher", ar: "عرض", zh_hans: "显示", ja: "表示" },
+    Row { key: Key::ImageAttachmentSave, en: "Save", es: "Guardar", pt_br: "Salvar", de: "Speichern", fr: "Enregistrer", ar: "حفظ", zh_hans: "保存", ja: "保存" },
     Row { key: Key::ImageHeldUnknown, en: "Not here yet: {}", es: "Todavía no está aquí: {}", pt_br: "Ainda não está aqui: {}", de: "Noch nicht hier: {}", fr: "Pas encore ici : {}", ar: "ليست هنا بعد: {}", zh_hans: "尚未到达：{}", ja: "まだここにありません: {}" },
     Row { key: Key::ImageLoading, en: "Loading image", es: "Cargando imagen", pt_br: "Carregando imagem", de: "Bild wird geladen", fr: "Chargement de l’image", ar: "جارٍ تحميل الصورة", zh_hans: "正在加载图片", ja: "画像を読み込み中" },
     Row { key: Key::ImageAddFailed, en: "Couldn’t add that image", es: "No se pudo añadir esa imagen", pt_br: "Não foi possível adicionar essa imagem", de: "Das Bild konnte nicht hinzugefügt werden", fr: "Impossible d’ajouter cette image", ar: "تعذّرت إضافة هذه الصورة", zh_hans: "无法添加该图片", ja: "その画像を追加できませんでした" },

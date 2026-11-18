@@ -90,6 +90,7 @@ impl CanvasSurface {
         scene::fill(scene, root, p.canvas, &pane);
         scene.push_clip_layer(Fill::NonZero, root, &pane);
         self.counters.objects_drawn = 0;
+        let previous_controls = std::mem::take(&mut self.picture_controls);
         self.spinning = false;
         let visible = self.visible();
         let device = device_scale(root);
@@ -97,6 +98,9 @@ impl CanvasSurface {
         self.draw_arrows(scene, root, visible);
         for i in 0..self.items.len() {
             self.draw_item(scene, root, images, i, visible, device);
+        }
+        if previous_controls != self.picture_controls {
+            self.revision = self.revision.wrapping_add(1);
         }
         self.draw_decorations(scene, root);
         self.draw_connecting(scene, root);
@@ -220,7 +224,23 @@ impl CanvasSurface {
                 None => {
                     scene::fill(scene, t, p.panel_bg, &body);
                     scene::stroke(scene, t, p.panel_border, hairline, &body);
-                    if let Some(mark) = &self.layouts[&key].placeholder {
+                    if let Some(image) = image
+                        && matches!(
+                            images.view_scope(),
+                            koru_draw::image::ImageViewScope::Shared { .. }
+                        )
+                    {
+                        if let Some(control) = koru_ui::shared_picture_placeholder::paint(
+                            scene,
+                            t,
+                            &mut self.engine,
+                            koru_draw::geometry::Rect::new(0.0, 0.0, w, h),
+                            images,
+                            &image.hash,
+                        ) {
+                            self.picture_controls.insert(key, control);
+                        }
+                    } else if let Some(mark) = &self.layouts[&key].placeholder {
                         scene::draw_layout(
                             scene,
                             t,

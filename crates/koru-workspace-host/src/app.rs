@@ -2750,6 +2750,7 @@ struct App<H: Host> {
     /// Off-loop image loading: worker pool, in-flight dedupe, and the bounded
     /// set of known misses retried when a device reconnects.
     image_loader: crate::images::ImageLoader,
+    shared_picture_save: Option<std::thread::JoinHandle<()>>,
     clipboard_image_tx: mpsc::Sender<ClipboardImageResult>,
     clipboard_image_rx: mpsc::Receiver<ClipboardImageResult>,
     clipboard_image_busy: bool,
@@ -6151,6 +6152,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             embedded_profile_restore_rx,
             selection_moves_in_flight: HashSet::new(),
             image_loader,
+            shared_picture_save: None,
             clipboard_image_tx,
             clipboard_image_rx,
             clipboard_image_busy: false,
@@ -7421,6 +7423,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 self.import_image(id, Some(node), path);
             }
         }
+        let picture_transfers: Vec<_> = self
+            .panes
+            .iter_mut()
+            .filter_map(|(_, pane)| pane.view.take_wants_picture_transfer())
+            .collect();
+        for transfer in picture_transfers {
+            use koru_draw::image::PictureTransferAction;
+            match transfer.action {
+                PictureTransferAction::Show => {
+                    pasted |= self.image_loader.show_shared(
+                        &self.runtime.workspace,
+                        transfer.scope,
+                        transfer.hash,
+                        &mut self.images,
+                    );
+                }
+                PictureTransferAction::Save => self.save_shared_picture(transfer),
+            }
+        }
         // A Ctrl+C/X on an image puts it on the system clipboard by blob hash.
         // Cut defers deleting the row until after this write so OneNote and
         // friends see a real bitmap.
@@ -7706,6 +7727,68 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
         clip_dbg("read_rich_blocks: no RTF or CF_HTML");
         Vec::new()
+    }
+
+    fn save_shared_picture(&mut self, request: koru_draw::image::PictureTransferIntent) {
+        if self
+            .shared_picture_save
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+        {
+            return;
+        }
+        let Some(scope) = crate::images::attachment_scope(&(request.scope, request.hash)) else {
+            return;
+        };
+        let document = koru_core::DocumentId::from_uuid(scope.document.as_uuid());
+        let workspace = &self.runtime.workspace;
+        if crate::image_decode::view_scope(workspace, document) != request.scope {
+            return;
+        }
+        let Some(blobs) = workspace.image_blobs_for_document(document) else {
+            return;
+        };
+        let Some(destination) = crate::dialogs::pick_save_file(
+            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::ImageAttachmentSave),
+            "picture",
+            &[],
+            self.runtime.settings.last_export_dir.as_deref(),
+            None,
+        ) else {
+            return;
+        };
+        let name = destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "picture".to_owned());
+        let tx = self.import_tx.clone();
+        let proxy = self.wake_proxy.clone();
+        match std::thread::Builder::new()
+            .name("koru-save-shared-picture".into())
+            .spawn(move || {
+                let result = crate::shared_download::save(
+                    &blobs,
+                    &scope,
+                    koru_store_wire::AttachmentDemand::ShowPicture,
+                    &destination,
+                )
+                .map_err(|error| error.to_string());
+                let _ = tx.send(ImportMessage::FileSaved {
+                    name,
+                    destination,
+                    result,
+                });
+                let _ = proxy.send_event(Wake::Import);
+            }) {
+            Ok(worker) => self.shared_picture_save = Some(worker),
+            Err(error) => self.report(
+                ErrorReport::new(
+                    "The file could not be saved",
+                    "The workspace was not changed.",
+                )
+                .with_details(error.to_string()),
+            ),
+        }
     }
 
     /// Copy decoded pixels for a blob hash to the system clipboard.

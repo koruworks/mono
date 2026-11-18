@@ -2124,6 +2124,62 @@ impl StoreBlobs {
         })
     }
 
+    /// Stream an already authorized attachment without retaining it in memory.
+    /// The caller publishes only after the verified hash and length return.
+    pub fn write_shared_attachment(
+        &self,
+        scope: &koru_store_wire::AttachmentScope,
+        limit: u64,
+        output: &mut impl std::io::Write,
+    ) -> Result<u64, Error> {
+        use koru_store_core::Code;
+        if scope.workspace != self.workspace {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        koru_store_core::shared_blobs::stream_ranges(
+            &scope.hash,
+            limit,
+            |offset, length| {
+                self.client.store().shared_blob_range(
+                    scope.workspace,
+                    scope.document,
+                    &scope.hash,
+                    offset,
+                    length,
+                )
+            },
+            |chunk| {
+                output
+                    .write_all(chunk)
+                    .map_err(|_| Error::bare(Code::StorageFailed))
+            },
+        )
+    }
+
+    /// Queue one generation- and parent-scoped attachment request.
+    pub fn request_attachment(
+        &self,
+        scope: &koru_store_wire::AttachmentScope,
+        demand: koru_store_wire::AttachmentDemand,
+    ) -> Result<koru_store_wire::AttachmentStatusUpdate, Error> {
+        if scope.workspace != self.workspace {
+            return Err(Error::bare(koru_store_core::Code::Forbidden));
+        }
+        self.client.store().request_attachment(scope, demand)
+    }
+
+    /// Wait off the UI thread for the scoped request to change.
+    pub fn wait_attachment_status(
+        &self,
+        scope: &koru_store_wire::AttachmentScope,
+        after: koru_store_wire::AttachmentRevision,
+    ) -> Result<koru_store_wire::AttachmentStatusUpdate, Error> {
+        if scope.workspace != self.workspace {
+            return Err(Error::bare(koru_store_core::Code::Forbidden));
+        }
+        self.client.store().wait_attachment_status(scope, after)
+    }
+
     /// Whether this workspace holds an address already.
     ///
     /// A `get` that throws its bytes away, deliberately: the store has no
@@ -2145,35 +2201,13 @@ impl StoreBlobs {
 pub(crate) fn read_whole_scoped(
     hash: &koru_store_core::model::BlobHash,
     max_bytes: usize,
-    mut range: impl FnMut(u64, usize) -> Result<Vec<u8>, Error>,
+    range: impl FnMut(u64, usize) -> Result<Vec<u8>, Error>,
 ) -> Result<Vec<u8>, Error> {
-    use koru_store_core::errors::Code;
-    let step = koru_store_core::shared_blobs::MAX_RANGE;
     let mut bytes = Vec::new();
-    loop {
-        let chunk = range(bytes.len() as u64, step)?;
-        if chunk.len() > step {
-            return Err(Error::bare(Code::CorruptState));
-        }
-        let last = chunk.len() < step;
-        if chunk.len() > max_bytes.saturating_sub(bytes.len()) {
-            return Err(Error::bare(Code::PayloadTooLarge));
-        }
-        bytes.extend_from_slice(&chunk);
-        if last {
-            break;
-        }
-    }
-    let actual = koru_store_core::model::BlobHash::from_digest(
-        "b3",
-        &koru_store_core::lifecycle::checksum(&bytes),
-    )?;
-    if actual != *hash {
-        return Err(Error::new(
-            Code::CorruptState,
-            "scoped blob bytes do not match their address",
-        ));
-    }
+    koru_store_core::shared_blobs::stream_ranges(hash, max_bytes as u64, range, |chunk| {
+        bytes.extend_from_slice(chunk);
+        Ok(())
+    })?;
     Ok(bytes)
 }
 

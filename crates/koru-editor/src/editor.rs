@@ -4589,6 +4589,10 @@ pub trait Editing {
             }
         }
 
+        if self.picture_transfer_key(key, mods) {
+            return true;
+        }
+
         // Escape is the one-way exit from a table's Markdown projection. The
         // shared toggle still validates, so malformed source remains visible
         // with its line-specific error instead of disappearing behind a grid
@@ -8662,6 +8666,42 @@ pub trait Editing {
         Some(Hover::Text(i))
     }
 
+    fn request_picture_transfer(&mut self, node: NodeId) -> bool {
+        let Some(control) = self.view().picture_controls.get(&node) else {
+            return false;
+        };
+        let Some(action) = control.action else {
+            return false;
+        };
+        let Some(image) = self.body().row(node).and_then(|row| row.image.as_ref()) else {
+            return false;
+        };
+        if image.hash.0 != control.hash {
+            return false;
+        }
+        self.view_mut().wants_picture_transfer = Some(koru_draw::image::PictureTransferIntent {
+            scope: control.scope,
+            action,
+            hash: image.hash.0.clone(),
+        });
+        true
+    }
+
+    fn picture_transfer_key(&mut self, key: &Key, mods: ModifiersState) -> bool {
+        if !matches!(key, Key::Named(NamedKey::Enter))
+            || !mods.is_empty()
+            || !self.view().active
+            || self.view().overlay.is_open()
+            || self.view().selected_pill.is_some()
+        {
+            return false;
+        }
+        self.body()
+            .focused()
+            .map(|row| row.id)
+            .is_some_and(|node| self.request_picture_transfer(node))
+    }
+
     /// Returns true if a redraw is needed.
     fn mouse_down(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
         let before = ws.version();
@@ -8726,6 +8766,21 @@ pub trait Editing {
                 }
                 return true;
             }
+        }
+
+        if self.view().content_clip().contains(x, y)
+            && let Some(node) = self
+                .view()
+                .picture_controls
+                .iter()
+                .find_map(|(node, control)| {
+                    control
+                        .bounds
+                        .is_some_and(|bounds| bounds.contains(cx, y))
+                        .then_some(*node)
+                })
+        {
+            return self.request_picture_transfer(node);
         }
 
         // A resize handle on the selected image claims the press before the rows

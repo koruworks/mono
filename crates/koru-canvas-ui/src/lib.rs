@@ -140,6 +140,7 @@ pub(crate) enum Hit {
     EmptyAdd,
     Object(ObjectKey),
     Button(ObjectKey, Part),
+    PictureTransfer(ObjectKey),
     /// A card's right edge or an image's bottom-right corner.
     Resize(ObjectKey),
     /// The small circle an arrow is drawn out of.
@@ -151,9 +152,11 @@ impl Hit {
     /// The object this hit is about, if it is about one.
     pub(crate) fn object(self) -> Option<ObjectKey> {
         match self {
-            Self::Object(key) | Self::Button(key, _) | Self::Resize(key) | Self::Connect(key) => {
-                Some(key)
-            }
+            Self::Object(key)
+            | Self::Button(key, _)
+            | Self::Resize(key)
+            | Self::Connect(key)
+            | Self::PictureTransfer(key) => Some(key),
             Self::Empty | Self::EmptyAdd | Self::Arrow(_) => None,
         }
     }
@@ -238,6 +241,7 @@ pub struct SemanticObject {
     /// Bounds of the visible response action, from the same cached layout
     /// used to paint and hit-test it. Absent when no question is pending.
     pub response_bounds: Option<ViewRect>,
+    pub picture_control: Option<(Option<ViewRect>, koru_draw::image::PictureTransferAction)>,
     pub key: ObjectKey,
     /// Localized: the kind, the first line, and the status when there is one.
     pub label: String,
@@ -270,6 +274,8 @@ pub struct CanvasSurface {
     menu: Option<OpenMenu>,
     connect_pick: Option<ConnectPick>,
     requests: Vec<CanvasRequest>,
+    picture_controls: HashMap<ObjectKey, koru_ui::shared_picture_placeholder::Control>,
+    wants_picture_transfer: Option<koru_draw::image::PictureTransferIntent>,
     counters: Counters,
     revision: u64,
     /// Where the running mark's turn is measured from.
@@ -305,6 +311,8 @@ impl CanvasSurface {
             menu: None,
             connect_pick: None,
             requests: Vec::new(),
+            picture_controls: HashMap::new(),
+            wants_picture_transfer: None,
             counters: Counters::default(),
             revision: 1,
             epoch: Instant::now(),
@@ -312,6 +320,34 @@ impl CanvasSurface {
             readout_until: None,
             workflows: true,
         }
+    }
+
+    pub fn take_picture_transfer(&mut self) -> Option<koru_draw::image::PictureTransferIntent> {
+        self.wants_picture_transfer.take()
+    }
+
+    pub fn request_picture_transfer(&mut self, key: ObjectKey) -> bool {
+        let Some(control) = self.picture_controls.get(&key) else {
+            return false;
+        };
+        let Some(action) = control.action else {
+            return false;
+        };
+        let Some(image) = self
+            .key_index(key)
+            .and_then(|i| self.items[i].object.image.as_ref())
+        else {
+            return false;
+        };
+        if image.hash != control.hash {
+            return false;
+        }
+        self.wants_picture_transfer = Some(koru_draw::image::PictureTransferIntent {
+            scope: control.scope,
+            action,
+            hash: image.hash.clone(),
+        });
+        true
     }
 
     // ------------------------------------------------------------- setters
@@ -786,6 +822,13 @@ impl CanvasSurface {
             if !rect.contains(point) {
                 continue;
             }
+            if self.picture_controls.get(&key).is_some_and(|control| {
+                control.bounds.is_some_and(|bounds| {
+                    bounds.contains((point.x - rect.x0) as f32, (point.y - rect.y0) as f32)
+                })
+            }) {
+                return Hit::PictureTransfer(key);
+            }
             return match self.part_at(i, rect, canvas) {
                 Some(part) => Hit::Button(key, part),
                 None => Hit::Object(key),
@@ -895,7 +938,32 @@ impl CanvasSurface {
             .map(|i| {
                 let object = &self.items[i].object;
                 let view = self.to_view_rect(self.bound(i));
+                let picture = self.picture_controls.get(&object.key);
+                let picture_control = picture.and_then(|control| {
+                    let action = control.action?;
+                    let bounds = control.bounds.map(|bounds| {
+                        let (x, y) = self.item_pos(i);
+                        let in_view = self.to_view_rect(Rect::new(
+                            f64::from(x) + f64::from(bounds.x),
+                            f64::from(y) + f64::from(bounds.y),
+                            f64::from(x) + f64::from(bounds.x + bounds.w),
+                            f64::from(y) + f64::from(bounds.y + bounds.h),
+                        ));
+                        ViewRect::new(
+                            in_view.x0 as f32,
+                            in_view.y0 as f32,
+                            in_view.width() as f32,
+                            in_view.height() as f32,
+                        )
+                    });
+                    Some((bounds, action))
+                });
+                let label = words::object_label(self.lang, object);
+                let label = picture.map_or(label.clone(), |control| {
+                    format!("{label}. {}", control.description)
+                });
                 SemanticObject {
+                    picture_control,
                     response_bounds: self
                         .layouts
                         .get(&object.key)
@@ -927,7 +995,7 @@ impl CanvasSurface {
                             )
                         }),
                     key: object.key,
-                    label: words::object_label(self.lang, object),
+                    label,
                     bounds: ViewRect::new(
                         view.x0 as f32,
                         view.y0 as f32,
