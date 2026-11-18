@@ -65,9 +65,9 @@ impl ReferenceExtractor for KoruReferences {
     }
 }
 
-/// **The pictures and files a private workspace names whose bytes are not on
-/// this device**: what the Share panel counts before sharing, and offers to
-/// fetch while the private read still can.
+/// **The pictures and files this private workspace could not read after
+/// sharing**: what the Share panel counts and offers to fetch while the
+/// private read still can.
 ///
 /// The references are the ones sharing would seal: the same captured read
 /// and the same [`KoruReferences`] extraction, one document per worker turn
@@ -135,27 +135,27 @@ pub(super) async fn absent_files(
         .filter_map(|hash| BlobHash::parse(hash).ok())
         .collect();
     let count = u32::try_from(hashes.len()).unwrap_or(u32::MAX);
-    let absent = client
-        .with_store_async(move |store| -> Result<Vec<BlobHash>> {
-            let mut absent = Vec::new();
-            for hash in hashes {
-                // Associated *and* present: what the scoped read after
-                // sharing and a later Join's capture both need. Bytes this
-                // Store cannot confirm (its object store will not answer)
-                // are bytes it could not serve after sharing either, so they
-                // count as absent; a shared workspace still refuses.
-                match store.workspace_has_blob(workspace, &hash) {
-                    Ok(true) => {}
-                    Err(error) if error.code() == Code::SharedWorkspaceUnsupported => {
-                        return Err(error);
-                    }
-                    Ok(false) | Err(_) => absent.push(hash),
-                }
-            }
-            Ok(absent)
-        })
+    // Keep metadata reads bounded per Store turn too. Legacy files are not
+    // in the object store used by shared reads, so offer to make them
+    // available through the panel's separate private fetch.
+    let mut absent = Vec::new();
+    for batch in hashes.chunks(32) {
+        let batch = batch.to_vec();
+        absent.extend(
+            client
+                .with_store_async(move |store| store.absent_private_blobs(workspace, batch))
+                .await
+                .map_err(gone)??,
+        );
+    }
+    // Even without any hashes, sharing may have committed during extraction.
+    if client
+        .with_store_async(move |store| store.has_shared_authority(workspace))
         .await
-        .map_err(gone)??;
+        .map_err(gone)??
+    {
+        return Err(koru_store_core::shared_local::Refused::Blobs.error());
+    }
     Ok(koru_store_wire::SharingAbsentFiles {
         referenced: count,
         absent,

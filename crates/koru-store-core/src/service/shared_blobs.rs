@@ -6,6 +6,29 @@ use crate::collaboration::{ActivationBasis, ActivationReceipt, Authority, Resour
 use crate::shared_blobs::{ActivationStart, CapturedDocument, SealedActivation};
 
 impl<C: Catalog, B: Backend> Store<C, B> {
+    /// Which references this workspace would be unable to read after sharing.
+    /// Require the workspace association before checking the object store used
+    /// by shared reads. A legacy file counts as absent until a private read
+    /// promotes it; this observation never reads or promotes its bytes.
+    pub fn absent_private_blobs(
+        &mut self,
+        workspace: WorkspaceId,
+        hashes: Vec<BlobHash>,
+    ) -> Result<Vec<BlobHash>> {
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
+        Ok(hashes
+            .into_iter()
+            .filter(|hash| {
+                let associated = self.open[&workspace]
+                    .repo
+                    .blob(hash)
+                    .is_ok_and(|row| row.is_some());
+                !associated || !self.object_present(hash).unwrap_or(false)
+            })
+            .collect())
+    }
+
     /// App-facing local read only. The host must take `local_client`; request
     /// fields supply target/hash/range, never an Actor or authority context.
     pub fn prepare_local_shared_blob(

@@ -29,13 +29,13 @@ pub struct ShareDraft {
     /// older than the question, a member no longer), and for a workspace not
     /// shared. Read apart from the status, so it never makes the panel busy.
     pub delivery: Option<WorkspaceDelivery>,
-    /// The pictures and files this private workspace names whose bytes are
-    /// not on this computer, as the Store last counted them, read with the
-    /// status before sharing. `None` until counted, from a Store older than
-    /// the question, and once the workspace is shared.
+    /// The pictures and files this private workspace could not read after
+    /// sharing, as the Store last counted them. Read with the sharing status.
+    /// `None` until counted, from a Store older than the question, and once
+    /// the workspace is shared.
     pub absent: Option<SharingAbsentFiles>,
-    /// The person asked for them to be fetched first and that has finished:
-    /// the panel then says what is still missing, or that nothing is.
+    /// The requested fetch finished. The panel shows what is still
+    /// unavailable, or confirms that everything counted is available.
     pub fetched: bool,
     /// They are being fetched now (the draft is busy meanwhile).
     pub fetching: bool,
@@ -176,8 +176,8 @@ pub enum DeliveryState {
     WorkingOffline,
 }
 
-/// What the Share panel says, before sharing, about the pictures and files
-/// the workspace names whose bytes are not on this computer.
+/// What the Share panel says about pictures and files that would be
+/// unavailable for shared reads on this computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AbsentLine {
     /// This many are not here; nothing has been fetched yet.
@@ -190,8 +190,8 @@ pub enum AbsentLine {
 }
 
 impl ShareDraft {
-    /// What the panel says about pictures and files not on this computer, or
-    /// nothing: while they are being fetched, outside a private workspace that
+    /// What the panel says about pictures and files unavailable for shared
+    /// reads. Shows nothing during a fetch, outside a private workspace that
     /// can be shared, before the Store has counted, and when none is missing
     /// and nothing was fetched.
     pub fn absent_line(&self) -> Option<AbsentLine> {

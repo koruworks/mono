@@ -121,6 +121,7 @@ impl BlobStore for SetupObjects {
 struct SetupBackend<'a> {
     sql: &'a SqliteBackend,
     objects: Arc<MemoryBlobStore>,
+    legacy: Option<(BlobHash, Vec<u8>)>,
 }
 impl Backend for SetupBackend<'_> {
     type Workspace = koru_store_sqlite::SqliteWorkspace;
@@ -136,6 +137,21 @@ impl Backend for SetupBackend<'_> {
     }
     fn objects(&self) -> Result<Self::Blobs> {
         Ok(SetupObjects(self.objects.clone()))
+    }
+    fn promote_legacy_object(
+        &self,
+        _: WorkspaceId,
+        hash: &BlobHash,
+    ) -> Result<koru_store_core::ports::LegacyPromotion> {
+        use koru_store_core::ports::LegacyPromotion;
+        if let Some((candidate, bytes)) = &self.legacy
+            && candidate == hash
+        {
+            assert_eq!(self.objects.insert(bytes), *hash);
+            Ok(LegacyPromotion::Installed)
+        } else {
+            Ok(LegacyPromotion::NoCandidate)
+        }
     }
 }
 struct Evidence {
@@ -316,6 +332,7 @@ fn fixture() -> Fixture {
         SetupBackend {
             sql: &backend,
             objects: objects.clone(),
+            legacy: None,
         },
     )
     .unwrap();

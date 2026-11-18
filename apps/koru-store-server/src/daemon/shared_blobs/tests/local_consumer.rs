@@ -318,10 +318,10 @@ async fn the_sharer_reads_a_sealed_picture_whole_and_a_later_fingerprint_is_refu
 
 /// **The Share panel's count before sharing** reads the references sharing
 /// seals, from content: the page, its Trash copy and the file's note all name
-/// one picture, counted once; the picture only the moved page names is the
-/// sibling's, though this workspace's `blobs` table still holds a row for
-/// it. This memory Store has no object store to confirm bytes, so each is
-/// absent. Once shared, the question is refused.
+/// one picture, counted once. The workspace still has a row for the moved
+/// picture, which counts only in the sibling once the moved page has a valid
+/// stored version. This memory Store has no object store, so the pictures
+/// count as absent. Once shared, the count is refused.
 #[tokio::test]
 async fn absent_files_counts_what_sharing_would_seal_and_is_refused_once_shared() {
     let f = fixture();
@@ -329,9 +329,24 @@ async fn absent_files_counts_what_sharing_would_seal_and_is_refused_once_shared(
     assert_eq!(before.referenced, 1);
     assert_eq!(before.absent, vec![f.hash.clone()]);
     assert_eq!(before.unread, 0);
+    // Transfer writes a snapshot with an empty version vector. The same
+    // strict capture used by sharing counts it as unread until opening
+    // the page repairs the missing position.
+    let sibling = absent_files(&f.client, f.sibling).await.unwrap();
+    assert_eq!(sibling.referenced, 0);
+    assert!(sibling.absent.is_empty());
+    assert_eq!(sibling.unread, 1);
+
+    let (workspace, moved) = (f.sibling, f.moved);
+    f.client
+        .with_store_async(move |store| store.snapshot(workspace, moved))
+        .await
+        .unwrap()
+        .unwrap();
     let sibling = absent_files(&f.client, f.sibling).await.unwrap();
     assert_eq!(sibling.referenced, 1);
     assert_eq!(sibling.absent, vec![f.private_hash.clone()]);
+    assert_eq!(sibling.unread, 0);
 
     activate(&f).await;
     assert_eq!(
@@ -340,5 +355,67 @@ async fn absent_files_counts_what_sharing_would_seal_and_is_refused_once_shared(
             .unwrap_err()
             .code(),
         Code::SharedWorkspaceUnsupported
+    );
+}
+
+#[test]
+fn absent_private_blobs_offers_legacy_objects_until_private_promotion() {
+    let objects = Arc::new(MemoryBlobStore::default());
+    let hash = objects.insert(b"legacy attachment");
+    BlobStore::release(objects.as_ref(), &hash).unwrap();
+    let catalog = koru_sqlite::MemoryName::fresh("private-blob-presence");
+    let backend = SqliteBackend::in_memory();
+    let mut store = koru_store_core::service::Store::open(
+        SqliteCatalog::in_named_memory(&catalog).unwrap(),
+        SetupBackend {
+            sql: &backend,
+            objects,
+            legacy: Some((hash.clone(), b"legacy attachment".to_vec())),
+        },
+    )
+    .unwrap();
+    let profile = store
+        .create_profile("Owner", None, None, Locale::default(), at())
+        .unwrap();
+    let workspace = store.create_workspace(profile.id, "A", at()).unwrap().id;
+    let bystander = store.create_workspace(profile.id, "B", at()).unwrap().id;
+    store
+        .finish_blob_upload(
+            workspace,
+            CompletedBlobUpload {
+                hash: hash.clone(),
+                size: 17,
+            },
+            "image/png",
+            None,
+            at(),
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(
+        store
+            .absent_private_blobs(workspace, vec![hash.clone()])
+            .unwrap(),
+        vec![hash.clone()],
+        "the shared read cannot serve a legacy file and the count does not promote it"
+    );
+    assert!(!store.object_present(&hash).unwrap());
+
+    // The private presence check uses the same promotion as get_blob, the
+    // fetch called by the Share panel.
+    assert!(store.workspace_has_blob(workspace, &hash).unwrap());
+    assert!(
+        store
+            .absent_private_blobs(workspace, vec![hash.clone()])
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .absent_private_blobs(bystander, vec![hash.clone()])
+            .unwrap(),
+        vec![hash.clone()],
+        "a confirmed object cannot stand in for a workspace's association"
     );
 }
