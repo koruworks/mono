@@ -327,5 +327,26 @@ pub fn reading_document_id(parent: DocumentId) -> DocumentId {
     ))
 }
 
+/// A reading in one activation has its own CRDT identity. The signed request
+/// distinguishes activations of the same workspace allocation.
+pub fn shared_reading_document_id(
+    basis: &crate::collaboration::ActivationBasis,
+    request: [u8; 16],
+    parent: DocumentId,
+) -> DocumentId {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"koru:shared-reading:v1\0");
+    hash.update(basis.workspace.as_uuid().as_bytes());
+    hash.update(&basis.authority_id);
+    hash.update(&request);
+    hash.update(parent.as_uuid().as_bytes());
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&hash.finalize().as_bytes()[..16]);
+    // RFC 9562 version 8 for a custom name-based construction.
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    DocumentId::from_uuid(Uuid::from_bytes(bytes))
+}
+
 #[cfg(test)]
 mod tests;

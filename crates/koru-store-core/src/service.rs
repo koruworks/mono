@@ -1042,7 +1042,7 @@ fn may_mint_identity<C: Catalog>(catalog: &C, id: ProfileId) -> Result<bool> {
 const KIND_FILE: &str = "file";
 const KIND_NOTE: &str = "note";
 const KIND_PAGE: &str = "page";
-const KIND_READING: &str = "koru-reading";
+const KIND_READING: &str = crate::shared_blobs::READING_KIND;
 
 /// The title a reading document is registered under: none.
 ///
@@ -2670,7 +2670,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             // A kind outside the shared table is not listed: nothing on this
             // device finds, opens or runs it (Q27).
             let mut entries = self.open[&workspace].manifest.entries();
-            entries.retain(|entry| crate::bootstrap::is_shared_kind(&entry.kind));
+            entries.retain(|entry| crate::bootstrap::is_locally_visible_shared_kind(&entry.kind));
             return Ok(entries);
         }
         self.open[&workspace].repo.entries()
@@ -3009,7 +3009,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         parent: DocumentId,
         at: Timestamp,
     ) -> Result<EnsuredReading> {
-        self.ensure_open(workspace)?;
+        // The durable private-open gate refuses after Share, including old queued OCR.
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         let open = self.open.get_mut(&workspace).expect("just opened");
         let id = crate::ids::reading_document_id(parent);
         if open.manifest.contains(id) {
@@ -3085,7 +3087,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         parents: &[DocumentId],
         at: Timestamp,
     ) -> Result<EnsuredReadings> {
-        self.ensure_open(workspace)?;
+        // The durable private-open gate refuses after Share, including old queued OCR.
+        self.ensure_open(workspace)
+            .map_err(|error| self.refused_if_shared(workspace, Refused::Blobs, error))?;
         let open = self.open.get_mut(&workspace).expect("just opened");
         let before = open.manifest.version();
         let mut readings = Vec::with_capacity(parents.len());
@@ -4818,7 +4822,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let mut private = Manifest::create(exported_workspace, &record.name, record.created_at)?;
         let mut listed = Vec::new();
         for entry in entries {
-            if !content.contains(&entry.id) || !crate::bootstrap::is_shared_kind(&entry.kind) {
+            if !content.contains(&entry.id)
+                || !crate::bootstrap::is_locally_visible_shared_kind(&entry.kind)
+            {
                 continue;
             }
             let id = DocumentId::new();

@@ -1165,6 +1165,25 @@ impl Manifest {
         Ok(removed)
     }
 
+    /// Re-identify one already validated hidden leaf in the staged private
+    /// manifest. Its place and any inherited Trash state are preserved.
+    pub(crate) fn replace_reading_for_activation(
+        &mut self,
+        old: DocumentId,
+        new: DocumentId,
+    ) -> Result<()> {
+        self.writable()?;
+        if self.resource_ids().contains(&new) {
+            return Err(Error::bare(Code::DocumentExists));
+        }
+        self.meta_of(old)?
+            .insert(K_DOC_ID, new.to_storage())
+            .map_err(loro_failed)?;
+        self.doc.commit();
+        self.reindex();
+        Ok(())
+    }
+
     pub fn contains(&self, id: DocumentId) -> bool {
         self.index.contains_key(&id)
     }

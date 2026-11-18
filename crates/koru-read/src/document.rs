@@ -65,6 +65,7 @@
 use std::collections::BTreeMap;
 
 mod corrections;
+mod share;
 pub use corrections::{CorrectionRevision, Corrections};
 
 use loro::{ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};

@@ -16,6 +16,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 mod local_consumer;
+mod reading;
 
 #[derive(Default)]
 struct MemoryBlobStore {
@@ -659,8 +660,7 @@ fn application_reference_dispatch_is_closed_and_rejects_mislabeled_system_marker
     }
 }
 
-/// The Store's shared table (the kinds a Join audits and a local client of a
-/// shared workspace is served) is exactly this auditor's dispatch: every kind
+/// The Store's shared table is exactly this auditor's dispatch: every kind
 /// in it reaches an audit, every kind outside it is refused at sharing.
 #[test]
 fn the_stores_shared_table_is_the_auditors_dispatch() {
@@ -674,7 +674,8 @@ fn the_stores_shared_table_is_the_auditors_dispatch() {
             KIND_FILE,
             KIND_NOTE,
             KIND_CANVAS,
-            KIND_TASK_LIST
+            KIND_TASK_LIST,
+            KIND_READING,
         ]
     );
     for kind in SHARED_KINDS {
@@ -687,7 +688,6 @@ fn the_stores_shared_table_is_the_auditors_dispatch() {
         KIND_SCHEDULE,
         KIND_SOCIAL_POST,
         KIND_SOCIAL_CHANNEL,
-        KIND_READING,
     ] {
         assert!(!koru_store_core::bootstrap::is_shared_kind(kind));
     }

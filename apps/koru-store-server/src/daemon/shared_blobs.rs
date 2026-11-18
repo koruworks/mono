@@ -26,11 +26,17 @@ impl ObjectReader for SqliteObjects {
     }
 }
 
+mod reading;
+
 pub struct KoruReferences;
 impl ReferenceExtractor for KoruReferences {
     fn extract(&self, kind: &str, doc: loro::LoroDoc) -> Result<Vec<String>> {
         if !koru_store_core::bootstrap::is_shared_kind(kind) {
             return Err(Error::bare(Code::ReadOnly));
+        }
+        if kind == READING_KIND {
+            reading::values(doc)?;
+            return Ok(Vec::new());
         }
         let references = if kind == koru_core::explore::KIND_SYSTEM {
             koru_core::system::SystemDoc::audit_attachment_document(doc)
@@ -173,6 +179,7 @@ pub(super) enum Command {
     Capture {
         basis: ActivationBasis,
         resource: DocumentId,
+        reading: Option<DocumentId>,
     },
     InitialSources {
         basis: ActivationBasis,
@@ -207,7 +214,7 @@ pub(super) enum Command {
 }
 pub(super) enum Reply {
     Start(ActivationStart),
-    Source(CapturedDocument),
+    Source(CapturedDocument, Option<CapturedDocument>),
     InitialSources(InitialAttachmentSources, Arc<dyn ObjectReader>),
     StageWork(ActivationWork),
     Activated(ActivationReceipt),
@@ -325,8 +332,16 @@ pub(super) fn run(state: &koru_store_api::AppState, command: Command) -> Result<
             authority.as_ref(),
             at,
         )?),
-        Command::Capture { basis, resource } => {
-            Reply::Source(store.capture_sealed_content(&basis, resource, authority.as_ref())?)
+        Command::Capture {
+            basis,
+            resource,
+            reading,
+        } => {
+            let parent = store.capture_sealed_content(&basis, resource, authority.as_ref())?;
+            let reading = reading
+                .map(|id| store.capture_sealed_content(&basis, id, authority.as_ref()))
+                .transpose()?;
+            Reply::Source(parent, reading)
         }
         Command::InitialSources { basis, hashes } => Reply::InitialSources(
             store.capture_initial_attachment_sources(&basis, &hashes, authority.as_ref())?,
@@ -493,19 +508,29 @@ impl StoreWorkerClient {
             Err(_) => return Ok(Err(Error::bare(Code::Internal))),
         };
         while let Some(resource) = preparation.next_resource() {
-            let source = match self
+            let (source, private_reading) = match self
                 .blob_command(Command::Capture {
                     basis: preparation.basis().clone(),
                     resource,
+                    reading: preparation.reading_for(resource),
                 })
                 .await?
             {
-                Ok(Reply::Source(value)) => value,
+                Ok(Reply::Source(parent, reading)) => (parent, reading),
                 Err(error) => return Ok(Err(error)),
                 _ => return Ok(Err(Error::bare(Code::Internal))),
             };
             preparation = match tokio::task::spawn_blocking(move || {
-                preparation.extract(source, &KoruReferences)?;
+                if let Some(private_reading) = private_reading {
+                    preparation.extract_with_reading(
+                        source,
+                        private_reading,
+                        &KoruReferences,
+                        &reading::KoruReadingSanitizer,
+                    )?;
+                } else {
+                    preparation.extract(source, &KoruReferences)?;
+                }
                 Ok(preparation)
             })
             .await

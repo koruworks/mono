@@ -410,6 +410,18 @@ Store's legacy `BlobHash::parse` also accepts shortened hex and unknown algorith
 tokens. Shared initial grants separately require `b3:` plus exactly 64 lowercase
 hex digits; private compatibility is unchanged.
 
+### Changes can combine several commits
+
+Loro can coalesce continuous commits by one peer into a single change. In
+Loro 1.13.9 the default interval is 1000 seconds (`set_change_merge_interval`
+in its `src/lib.rs`). A typed node can be inserted and removed inside that
+change, so neither its dependencies nor its last operation establishes whether
+the node was ever present. Share’s reading audit tries change endpoints first,
+then bounded causal prefixes ending at individual tree or map operations. Each
+candidate passes the same typed attachment audit: a dormant locator never
+counts as a reference. Exhausting the checkout or node-work budget refuses
+Share rather than guessing which readings are stale.
+
 ## Encoded version vectors are not canonical
 
 `VersionVector::encode()` preserves an internal peer ordering that can differ

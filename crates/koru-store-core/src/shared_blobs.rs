@@ -4,12 +4,13 @@
 //! foreign installation are enabled. The application owns reference extraction.
 use crate::collaboration::{ActivationBasis, FactId, GenesisBody};
 use crate::{Code, DocumentId, Error, Result};
-use loro::VersionVector;
+use loro::{LoroDoc, VersionVector};
 use serde::{Deserialize, Serialize};
 
 mod activation;
 pub use activation::{
     ActivationPreparation, ActivationStart, InitialAttachmentSources, SealedActivation,
+    reading_bindings,
 };
 mod local;
 mod read;
@@ -160,6 +161,20 @@ impl InitialCut {
 
 /// Trusted application adapter, never supplied as a wire hash list. Ownership
 /// transfers the immutable document so extraction needs no export/import copy.
+pub const READING_KIND: &str = "koru-reading";
+
+/// The host validates reading content; Store core knows only its resource
+/// identity, parent, and opaque fresh CRDT seed.
+pub trait ReadingSanitizer: Send + Sync {
+    fn fresh_reading(
+        &self,
+        parent: LoroDoc,
+        current_hashes: &[String],
+        private: LoroDoc,
+        seed_peer: u64,
+    ) -> Result<LoroDoc>;
+}
+
 pub trait ReferenceExtractor: Send + Sync {
     /// The kind comes from the captured authoritative manifest, including its
     /// exact version in the final activation CAS. It is never a wire claim.
@@ -192,8 +207,33 @@ pub struct SealedCommit {
     pub(crate) canonical: Vec<u8>,
     pub(crate) commitment: Commitment,
     pub(crate) initial_local: std::collections::BTreeMap<String, u64>,
+    pub(crate) reading_seeds: Vec<ReadingSeed>,
 }
+/// Trusted activation data. The source is the private row whose captured cut
+/// is compared during activation. Only the fresh batch is written.
+pub struct ReadingSeed {
+    pub(crate) source: DocumentId,
+    pub(crate) version: SemanticVersion,
+    pub(crate) batch: crate::ports::UpdateBatch,
+}
+
+impl ReadingSeed {
+    pub fn source(&self) -> DocumentId {
+        self.source
+    }
+    pub fn version(&self) -> &SemanticVersion {
+        &self.version
+    }
+    pub fn batch(&self) -> &crate::ports::UpdateBatch {
+        &self.batch
+    }
+}
+
 impl SealedCommit {
+    pub fn reading_seeds(&self) -> &[ReadingSeed] {
+        &self.reading_seeds
+    }
+
     pub fn initial_local_size(&self, hash: &str) -> Option<u64> {
         self.initial_local.get(hash).copied()
     }

@@ -60,14 +60,29 @@ fn invalid() -> Error {
 /// served to a local client of a shared workspace, so it stays inert on this
 /// device. This build never writes one into a shared workspace itself.
 ///
-/// The same literals as `koru_core::explore`'s `KIND_SYSTEM`, `KIND_DOCUMENT`,
-/// `KIND_FILE`, `KIND_NOTE`, `KIND_CANVAS` and `KIND_TASK_LIST`, which this
+/// Reading leaves are audited and replicated through their parent binding,
+/// with no generic local listing or opening.
+/// The Koru application literals live in `koru_core::explore`, which this
 /// crate cannot name (ADR-80); the Store server pins them equal by a test.
-pub const SHARED_KINDS: [&str; 6] = ["koru-system", "page", "file", "note", "canvas", "task-list"];
+pub const SHARED_KINDS: [&str; 7] = [
+    "koru-system",
+    "page",
+    "file",
+    "note",
+    "canvas",
+    "task-list",
+    crate::shared_blobs::READING_KIND,
+];
 
 /// Whether `kind` is in the shared table ([`SHARED_KINDS`]).
 pub fn is_shared_kind(kind: &str) -> bool {
     SHARED_KINDS.contains(&kind)
+}
+
+/// Shared readings have a parent-scoped consumer, not a generic document
+/// room or listing. Other locally supported kinds use the ordinary routes.
+pub fn is_locally_visible_shared_kind(kind: &str) -> bool {
+    is_shared_kind(kind) && kind != crate::shared_blobs::READING_KIND
 }
 
 /// A Join's audit of one content document: the application auditor for a
@@ -234,7 +249,15 @@ pub fn verify_own_manifest_snapshot(
     {
         return Err(invalid());
     }
-    crate::Manifest::from_bootstrap_doc(own_current(bytes, entry, ResourceKind::Manifest)?, receipt)
+    let manifest = crate::Manifest::from_bootstrap_doc(
+        own_current(bytes, entry, ResourceKind::Manifest)?,
+        receipt,
+    )?;
+    let body = &receipt.genesis.body;
+    crate::shared_blobs::reading_bindings(&manifest, |parent| {
+        crate::ids::shared_reading_document_id(&body.basis, body.request_id, parent)
+    })?;
+    Ok(manifest)
 }
 
 /// For a kind in the shared table the application auditor rejects unknown
@@ -361,6 +384,7 @@ impl Index {
                     .is_none_or(|d| d.kind != ResourceKind::Content)
                     || entry.descriptor != owner.descriptor
                     || entry.application_kind != owner.application_kind
+                    || entry.application_kind.as_deref() == Some(crate::shared_blobs::READING_KIND)
                 {
                     return Err(invalid());
                 }
