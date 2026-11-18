@@ -1296,6 +1296,16 @@ pub trait WorkspaceRepo {
     fn shared_downloaded_bytes(&self) -> Result<u64> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
+    fn publish_own_copy_export(
+        &mut self,
+        _basis: &crate::local_read_publication::RepositoryReadBasis,
+        _manifest: &crate::shared_blobs::StorageCut,
+        _resources: Option<&[(crate::shared_blobs::StorageCut, String)]>,
+        _blobs: &[&crate::shared_blobs::BlobCheck],
+        _publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
     fn local_attachment_pairs(
         &self,
         _genesis: crate::collaboration::FactId,

@@ -43,6 +43,7 @@ fn standing(governance: DocumentId, genesis: FactId, may_write: bool) -> SharedS
             MemberRole::Viewer
         },
         may_write,
+        own_copy_basis: None,
         publication_basis: None,
         ended: None,
     }
@@ -275,6 +276,7 @@ fn a_handshake_hold_before_any_socket_send_refreshes_standing_once() {
             genesis: basis.genesis.key(),
             role: MemberRole::Editor,
             may_write: true,
+            own_copy_basis: None,
             publication_basis: Some(basis),
             ended: None,
         };

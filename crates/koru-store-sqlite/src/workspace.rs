@@ -563,6 +563,23 @@ impl WorkspaceRepo for SqliteWorkspace {
             [], |row| row.get(0),
         ).map_err(sql_failed)
     }
+    fn publish_own_copy_export(
+        &mut self,
+        basis: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        manifest: &koru_store_core::shared_blobs::StorageCut,
+        resources: Option<&[(koru_store_core::shared_blobs::StorageCut, String)]>,
+        blobs: &[&koru_store_core::shared_blobs::BlobCheck],
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        read_publication::publish_own_copy_export(
+            &mut self.connection,
+            basis,
+            manifest,
+            resources,
+            blobs,
+            publish,
+        )
+    }
     fn local_attachment_pairs(
         &self,
         genesis: koru_store_core::collaboration::FactId,

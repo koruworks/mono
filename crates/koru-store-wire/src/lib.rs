@@ -54,8 +54,8 @@ pub mod local_pending;
 pub use local_pending::*;
 pub mod scoped_blobs;
 mod shared_attachments;
-pub use shared_attachments::*;
 pub use scoped_blobs::{ScopedBlobMode, ScopedBlobQuery, SharedBlobPresence};
+pub use shared_attachments::*;
 mod availability;
 pub use availability::*;
 mod replacement;
@@ -580,6 +580,9 @@ where
 /// receipt, never from the manifest's own content.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SharedStanding {
+    /// Exact former placement and ended membership for deferred own-copy reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_copy_basis: Option<koru_store_core::local_read_publication::OwnCopyBasisV1>,
     /// Exact local writer basis; absent means no retained shared publication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication_basis: Option<LocalPublicationBasisV1>,
@@ -635,6 +638,7 @@ impl SharedStanding {
     /// client treats the workspace as read-only.
     pub fn unreadable() -> Self {
         Self {
+            own_copy_basis: None,
             publication_basis: None,
             governance: DocumentId::new(),
             genesis: String::new(),
@@ -668,6 +672,7 @@ impl From<koru_store_core::shared_local::LocalSharing> for SharedStanding {
     fn from(sharing: koru_store_core::shared_local::LocalSharing) -> Self {
         use koru_store_core::collaboration::Role;
         Self {
+            own_copy_basis: sharing.own_copy_basis,
             publication_basis: sharing.publication_basis,
             governance: sharing.governance,
             genesis: sharing.genesis.key(),

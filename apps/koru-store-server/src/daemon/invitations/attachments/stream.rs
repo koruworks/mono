@@ -18,19 +18,26 @@ use tokio::time::Instant;
 const STREAM_CHUNK: usize = 256 * 1024;
 const IDLE: Duration = Duration::from_secs(30);
 
-struct Lifetime {
+pub(in crate::daemon) struct Lifetime {
     deadline: Instant,
     active: Mutex<bool>,
 }
 
 impl Lifetime {
-    fn cancel(&self) {
+    pub(in crate::daemon) fn new(deadline: Instant) -> Arc<Self> {
+        Arc::new(Self {
+            deadline,
+            active: Mutex::new(true),
+        })
+    }
+
+    pub(in crate::daemon) fn cancel(&self) {
         if let Ok(mut active) = self.active.lock() {
             *active = false;
         }
     }
 
-    fn publish(&self, until: Instant, publish: impl FnOnce()) -> Result<()> {
+    pub(in crate::daemon) fn publish(&self, until: Instant, publish: impl FnOnce()) -> Result<()> {
         let active = self.active.lock().map_err(|_| unavailable())?;
         if !*active || Instant::now() >= self.deadline.min(until) {
             return Err(unavailable());
@@ -56,10 +63,7 @@ pub(in crate::daemon::invitations) async fn open(
             .await
             .map_err(|_| unavailable())??;
     let (sender, pieces) = mpsc::channel(2);
-    let lifetime = Arc::new(Lifetime {
-        deadline,
-        active: Mutex::new(true),
-    });
+    let lifetime = Lifetime::new(deadline);
     tokio::spawn(async move {
         let result = tokio::select! {
             _ = sender.closed() => Err(unavailable()),

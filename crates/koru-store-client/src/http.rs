@@ -3,6 +3,7 @@
 //! Calling an explicitly configured internal Store transport.
 mod attachment_stream;
 mod attachment_supply;
+mod own_copy;
 mod scoped_blobs;
 
 use std::path::{Path, PathBuf};
@@ -1589,6 +1590,8 @@ impl Client {
     }
 
     /// Export one complete, import-compatible workspace bundle.
+    /// Buffer a private workspace bundle. Use `write_own_copy_bundle` to stage
+    /// a former member's guarded streaming export.
     pub fn export_workspace(&self, workspace: WorkspaceId) -> Result<Vec<u8>> {
         let response = self.send_with_retry(|discovery| {
             self.http
@@ -1600,6 +1603,15 @@ impl Client {
                 .bearer_auth(&discovery.token)
         })?;
         let response = self.check(response)?;
+        if response
+            .headers()
+            .contains_key(koru_store_wire::ATTACHMENT_AUTHORITY_HEADER)
+        {
+            return Err(Error::new(
+                Code::InvalidRequest,
+                "use the staged own-copy bundle writer",
+            ));
+        }
         response
             .bytes()
             .map(|bytes| bytes.to_vec())

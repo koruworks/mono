@@ -11,6 +11,7 @@ use koru_store_api::{
 use koru_store_core::admission::{Mode, Status, Target};
 use koru_store_core::collaboration::*;
 use koru_store_core::ids::AdmissionInvitationId;
+use koru_store_core::local_read_publication::OwnCopyBasisV1;
 use koru_store_core::{Code, Error, ProfileId, Result, Timestamp, WorkspaceId};
 use koru_store_wire::{
     CommitInvitation, InvitationMode, MemberRole, PrepareInvitation, PreparedInvitation,
@@ -676,6 +677,41 @@ impl Host {
     }
 }
 impl InvitationService for Host {
+    fn own_copy_range(
+        &self,
+        scope: koru_store_wire::AttachmentScope,
+        expected: Option<OwnCopyBasisV1>,
+        offset: u64,
+        length: usize,
+    ) -> InvitationFuture<'_, Result<koru_store_core::shared_blobs::BlobValue>> {
+        Box::pin(async move {
+            super::shared_blobs::own_copy::range(self.state()?, scope, expected, offset, length)
+                .await
+        })
+    }
+
+    fn own_copy_stream(
+        &self,
+        scope: koru_store_wire::AttachmentScope,
+        expected: Option<OwnCopyBasisV1>,
+    ) -> InvitationFuture<'_, koru_store_api::routes::workspaces::invitations::AttachmentStream>
+    {
+        Box::pin(async move {
+            super::shared_blobs::own_copy::attachment(self.state()?, scope, expected).await
+        })
+    }
+
+    fn own_copy_export(
+        &self,
+        workspace: WorkspaceId,
+        expected: Option<OwnCopyBasisV1>,
+    ) -> InvitationFuture<'_, koru_store_api::routes::workspaces::invitations::AttachmentStream>
+    {
+        Box::pin(async move {
+            super::shared_blobs::own_copy::bundle(self.state()?, workspace, expected).await
+        })
+    }
+
     fn shared_reading(
         &self,
         scope: koru_store_wire::AttachmentScope,

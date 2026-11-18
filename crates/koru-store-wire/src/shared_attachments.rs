@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 pub const MAX_ATTACHMENT_STATUS_BATCH: usize = 128;
 pub const ATTACHMENT_BASIS_HEADER: &str = "x-koru-attachment-basis";
 pub const MAX_ATTACHMENT_BASIS_HEADER: usize = 2048;
+pub const ATTACHMENT_AUTHORITY_HEADER: &str = "x-koru-attachment-authority";
+pub const OWN_COPY_AUTHORITY: &str = "own-copy-v1";
+pub const OWN_COPY_BASIS_HEADER: &str = "x-koru-own-copy-basis";
 pub const ATTACHMENT_SIZE_HEADER: &str = "x-koru-attachment-size";
 pub const ATTACHMENT_WORKSPACE_HEADER: &str = "x-koru-attachment-workspace";
 pub const ATTACHMENT_GENESIS_HEADER: &str = "x-koru-attachment-genesis";
@@ -30,6 +33,15 @@ impl From<AttachmentTarget> for koru_store_core::scoped_content::Target {
             genesis: target.genesis,
         }
     }
+}
+
+/// A bounded read from the local former-member copy.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OwnCopyBlobRange {
+    pub scope: AttachmentScope,
+    pub offset: u64,
+    pub length: usize,
 }
 
 /// Exact shared attachment identity, including the signed share generation.

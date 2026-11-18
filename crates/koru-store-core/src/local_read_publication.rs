@@ -33,3 +33,28 @@ pub struct SharedReadBasis {
     pub governance_version: Vec<u8>,
     pub descriptor: crate::collaboration::ResourceDescriptor,
 }
+
+/// Opaque expected former-copy admission captured before deferred UI work.
+/// Store compares it with fresh verified standing. The digest grants no access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct OwnCopyBasisV1([u8; 32]);
+
+impl OwnCopyBasisV1 {
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub fn key(&self) -> String {
+        crate::collaboration::FactId(self.0).key()
+    }
+
+    pub fn parse_key(text: &str) -> Option<Self> {
+        crate::collaboration::FactId::parse_key(text).map(|value| Self(value.0))
+    }
+}
