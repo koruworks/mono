@@ -128,3 +128,28 @@ fn ocr_refresh_keeps_draft_and_successful_save_exits_editing() {
     assert!(view.poll());
     assert!(!view.request_close());
 }
+
+#[test]
+fn shared_reading_revocation_clears_text_and_writer_settings() {
+    use koru_draw::image::ImageViewScope;
+    let mut view = opened("member words");
+    let scope = ImageViewScope::Shared {
+        workspace: 1,
+        document: 2,
+        genesis: [b'a'; 64],
+    };
+    let details = view.details.as_mut().unwrap();
+    details.shared = true;
+    details.member_supplied = true;
+    details.configure_reader = true;
+    details.authority = Some((scope, 7));
+    assert_eq!(view.actions(), [Action::Refresh, Action::ReaderSettings]);
+    view.activate(Action::ReaderSettings);
+    view.update_shared_reading_scope(Some((scope, 7)), false);
+    assert!(!view.take_reader_settings());
+    assert_eq!(view.actions(), [Action::Refresh]);
+    view.update_shared_reading_scope(Some((scope, 8)), false);
+    assert!(view.actions().is_empty());
+    assert!(view.document.is_none());
+    assert_eq!(view.notice, Some(Label::ReadingFetchFailed));
+}

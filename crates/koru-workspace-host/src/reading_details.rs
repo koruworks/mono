@@ -8,6 +8,10 @@ use koru_i18n::{Key, Lang, fill, t};
 #[derive(Debug)]
 pub struct ReadingDetails {
     pub name: String,
+    pub shared: bool,
+    pub member_supplied: bool,
+    pub configure_reader: bool,
+    pub authority: Option<(koru_draw::image::ImageViewScope, u64)>,
     pub text: String,
     pub extracted_text: String,
     pub target: Option<(
@@ -17,6 +21,41 @@ pub struct ReadingDetails {
     pub corrections: koru_store_wire::readings::ReadingCorrections,
     pub snapshot: Vec<u8>,
     pub lines: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InspectTarget {
+    File(koru_core::DocumentId),
+    Picture {
+        parent: koru_core::DocumentId,
+        hash: String,
+    },
+}
+
+impl InspectTarget {
+    pub fn parent(&self) -> koru_core::DocumentId {
+        match self {
+            Self::File(file) => *file,
+            Self::Picture { parent, .. } => *parent,
+        }
+    }
+}
+
+pub fn format_shared(
+    name: String,
+    answer: &koru_store_wire::readings::SharedReadingAnswer,
+    lang: Lang,
+) -> ReadingDetails {
+    let mut details = format(name, answer.reading.as_ref(), lang);
+    details.shared = true;
+    details.member_supplied = answer.member_supplied && answer.reading.is_some();
+    details.target = None;
+    if details.member_supplied {
+        let label = t(lang, Key::SharedReadingMemberSupplied);
+        details.text = format!("{label}\n\n{}", details.text);
+        details.lines.splice(..0, [label.to_owned(), String::new()]);
+    }
+    details
 }
 
 pub fn format(name: String, answer: Option<&ReadingAnswer>, lang: Lang) -> ReadingDetails {
@@ -138,6 +177,10 @@ pub fn format(name: String, answer: Option<&ReadingAnswer>, lang: Lang) -> Readi
     let snapshot = plain_snapshot(effective).unwrap_or_default();
     ReadingDetails {
         name,
+        shared: false,
+        member_supplied: false,
+        configure_reader: false,
+        authority: None,
         text,
         lines,
         extracted_text,

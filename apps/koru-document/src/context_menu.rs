@@ -133,6 +133,7 @@ pub enum Choice {
     /// names the picture's bytes; the fetch, the dialog and the write are the
     /// shell's (`koru_workspace_host::reading_file`).
     SaveReading,
+    ViewPictureText,
     /// *Read again* (OCR Plan 3.2, EXPERIENCE §4): read the picture's words
     /// once more. Shown once it has been read or reading it failed, where the
     /// Store says it would be accepted (`koru_workspace_host::reading_requests`);
@@ -333,7 +334,7 @@ pub enum BlockContext {
     /// `KORU_READ_DEBUG` shows ([`Choice::SaveReading`]), and *Read again*,
     /// shown when `read_again` — the Store's answer for these bytes (OCR Plan
     /// 3.2). With neither, the group is filtered away whole, rule and all.
-    Picture { read_again: bool },
+    Picture { read_again: bool, shared: bool },
 }
 
 /// The spelling rows' input: what the snapshot holds for the clicked word.
@@ -537,6 +538,7 @@ pub fn rows(
         table.is_some(),
         picture,
         read_again_offered(block),
+        matches!(block, Some(BlockContext::Picture { shared: true, .. })),
     )
     .into_iter()
     .map(|index| full[index].clone())
@@ -557,10 +559,17 @@ fn kept(
     has_table: bool,
     picture: bool,
     read_again: bool,
+    shared_picture: bool,
 ) -> Vec<usize> {
     let shown = |index: usize| {
         full_choice_at(index, pill, spell, has_table, picture).is_none_or(|choice| {
-            choice.shown_in_product() && (choice != Choice::ReadAgain || read_again)
+            choice.shown_in_product()
+                && match choice {
+                    Choice::ViewPictureText => shared_picture,
+                    Choice::SaveReading => !shared_picture,
+                    Choice::ReadAgain => read_again && !shared_picture,
+                    _ => true,
+                }
         })
     };
     if (0..full.len()).all(shown) {
@@ -946,6 +955,7 @@ fn full_rows(
                 lang,
             ))
             .with_icon(icons::ARROWS_CLOCKWISE),
+            menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::ReadingViewText)),
         ]);
     }
     if let Some(BlockContext::Diagram(diagram)) = block {
@@ -1015,6 +1025,7 @@ pub fn choice_at(
         has_table,
         picture,
         read_again_offered(block),
+        matches!(block, Some(BlockContext::Picture { shared: true, .. })),
     )
     .get(index)?;
     full_choice_at(full, pill, spell, has_table, picture)
@@ -1022,7 +1033,13 @@ pub fn choice_at(
 
 /// Whether the menu's block is a picture the Store offers *Read again* on.
 fn read_again_offered(block: Option<BlockContext>) -> bool {
-    matches!(block, Some(BlockContext::Picture { read_again: true }))
+    matches!(
+        block,
+        Some(BlockContext::Picture {
+            read_again: true,
+            ..
+        })
+    )
 }
 
 /// [`choice_at`] over the full, unfiltered list.
@@ -1172,6 +1189,7 @@ fn choice_at_edit(index: usize, has_table: bool, picture: bool) -> Option<Choice
             match index.checked_sub(start)? {
                 1 if picture => Some(Choice::SaveReading),
                 2 if picture => Some(Choice::ReadAgain),
+                3 if picture => Some(Choice::ViewPictureText),
                 _ if picture => None,
                 1 => Some(Choice::DiagramEditText),
                 2 => Some(Choice::DiagramOpen),
@@ -1256,7 +1274,10 @@ mod tests {
     /// it the group goes, rule and all, and the menu is the ordinary one.
     #[test]
     fn a_pictures_group_is_the_debug_reading_row() {
-        let picture = Some(BlockContext::Picture { read_again: false });
+        let picture = Some(BlockContext::Picture {
+            read_again: false,
+            shared: false,
+        });
         let full = super::full_rows(
             true,
             true,
@@ -1269,7 +1290,7 @@ mod tests {
             None,
             koru_i18n::Lang::En,
         );
-        assert_eq!(full.len(), 22);
+        assert_eq!(full.len(), 23);
         assert!(matches!(full[19], menu::Row::Divider));
         assert_eq!(
             label_of(&full[20]),
@@ -1286,8 +1307,8 @@ mod tests {
         );
         assert_eq!(
             super::full_choice_at(22, PillContext::None, None, false, true),
-            None,
-            "nothing of the diagram's group on a picture"
+            Some(Choice::ViewPictureText),
+            "the private rendering filters the shared-only row"
         );
         // Not offered: the full list without its Read again row.
         let full: Vec<menu::Row> = full[..21].to_vec();
@@ -1332,6 +1353,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shared_picture_menu_maps_extracted_text_without_private_reading_actions() {
+        let picture = Some(BlockContext::Picture {
+            read_again: true,
+            shared: true,
+        });
+        let drawn = super::rows(
+            true,
+            true,
+            false,
+            TaskContext::Open,
+            true,
+            None,
+            picture,
+            PillContext::None,
+            None,
+            koru_i18n::Lang::En,
+        );
+        let index = drawn.len() - 1;
+        assert_eq!(
+            label_of(&drawn[index]),
+            Some(koru_i18n::t(
+                koru_i18n::Lang::En,
+                koru_i18n::Key::ReadingViewText
+            ))
+        );
+        assert_eq!(
+            super::choice_at(index, PillContext::None, None, picture),
+            Some(Choice::ViewPictureText)
+        );
+        assert!(drawn.iter().all(|row| !matches!(
+            label_of(row),
+            Some("Read again") | Some(koru_workspace_host::reading_file::LABEL)
+        )));
+    }
+
     /// ***Read again* on a picture is shown exactly when the Store offers it**
     /// (OCR Plan 3.2, EXPERIENCE §4): last in the picture's group, mapped to
     /// [`Choice::ReadAgain`] whether or not the debug row above it is drawn,
@@ -1346,7 +1403,10 @@ mod tests {
                 TaskContext::Open,
                 true,
                 None,
-                Some(BlockContext::Picture { read_again }),
+                Some(BlockContext::Picture {
+                    read_again,
+                    shared: false,
+                }),
                 PillContext::None,
                 None,
                 koru_i18n::Lang::En,
@@ -1369,7 +1429,10 @@ mod tests {
                 last,
                 PillContext::None,
                 None,
-                Some(BlockContext::Picture { read_again: true })
+                Some(BlockContext::Picture {
+                    read_again: true,
+                    shared: false
+                })
             ),
             Some(Choice::ReadAgain)
         );
@@ -1399,7 +1462,10 @@ mod tests {
                 TaskContext::Open,
                 true,
                 None,
-                Some(BlockContext::Picture { read_again: true }),
+                Some(BlockContext::Picture {
+                    read_again: true,
+                    shared: false,
+                }),
                 PillContext::None,
                 None,
                 lang,

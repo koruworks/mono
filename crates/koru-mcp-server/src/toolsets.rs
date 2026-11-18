@@ -77,6 +77,7 @@ impl Toolset {
                 "list_documents",
                 "search_documents",
                 "read_document",
+                "read_attachment_text",
                 "create_document",
                 "edit_document",
                 "create_image_upload",
@@ -246,15 +247,13 @@ impl fmt::Display for Toolsets {
 }
 
 /// Each toolset's share of the `tools/list` reply, in bytes: the sum of its
-/// tools as each is published (compacted), plus one separator each. Set at
-/// the size measured on 2026-11-02 plus about 10% (measured: core 697, docs
-/// measured again when `create_image_upload` and `replace_image` joined `docs`
-/// (see MCP.md). Growth past one is a decision to record in MCP.md's table,
-/// not a number to bump.
+/// tools as each is published (compacted), plus one separator each. The
+/// ceiling for `docs` was remeasured when scoped attachment tools and fields
+/// joined it. See the budget decisions in MCP.md.
 #[cfg(test)]
 pub(crate) const BUDGETS: [(Toolset, usize); 6] = [
     (Toolset::Core, 770),
-    (Toolset::Docs, 15_010),
+    (Toolset::Docs, 16_500),
     (Toolset::Files, 2_500),
     (Toolset::Versions, 2_250),
     (Toolset::Tasks, 3_410),

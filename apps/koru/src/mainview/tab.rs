@@ -1421,6 +1421,18 @@ impl Tab {
         tab
     }
 
+    pub(super) fn picture_reading(
+        parent: koru_core::DocumentId,
+        workspace: Option<koru_core::WorkspaceId>,
+        hash: String,
+    ) -> Self {
+        let mut tab = Self::ocr(parent, workspace);
+        if let TabView::Ocr(view) = &mut tab.view {
+            view.picture = Some(hash);
+        }
+        tab
+    }
+
     /// The sample document. See [`PrivatePage::SampleDocument`].
     ///
     /// **Built by the Markdown importer, not pasted.** The paste path spells a

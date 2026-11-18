@@ -5484,6 +5484,8 @@ A Writer can insert pictures and import standalone files. To copy a picture from
 
 A Viewer can see authorized pictures and open or save standalone files. Page file chips and mixed rich-text pastes containing pictures remain unavailable in shared pages. Import a standalone file from the workspace instead.
 
+Choose **View extracted text** on a picture in a shared page or a standalone file to see words already supplied by a workspace member. Koru labels the words **Member-supplied text**. You can read them even when the picture or file is still arriving.
+
 ### Sharing into Koru from another Mac app
 
 On macOS, Koru appears in the **share sheet** — the Share button in Safari,

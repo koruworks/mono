@@ -800,6 +800,10 @@ impl View for BuiltInDocument {
         self.editor.view.wants_copy_image.take()
     }
 
+    fn take_wants_picture_reading(&mut self) -> Option<(koru_core::DocumentId, String)> {
+        self.wants_picture_reading.take()
+    }
+
     fn take_wants_save_reading(&mut self) -> Option<String> {
         self.wants_save_reading.take()
     }

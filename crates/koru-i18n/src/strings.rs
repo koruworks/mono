@@ -2878,6 +2878,8 @@ pub enum Key {
     SharedImageQueueFull,
     SharedImageNeedsWriter,
     SharedImageInvalid,
+    SharedReadingMemberSupplied,
+    SharedReadingBusy,
     ImageHeldUnknown,
     // Attaching a picture runs off the event loop: the placeholder's name for
     // a screen reader while it loads, and the report when it cannot be added.
@@ -3774,7 +3776,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 2675] = [
+    pub const ALL: [Key; 2677] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -5811,6 +5813,8 @@ impl Key {
         Key::SharedImageQueueFull,
         Key::SharedImageNeedsWriter,
         Key::SharedImageInvalid,
+        Key::SharedReadingMemberSupplied,
+        Key::SharedReadingBusy,
         Key::ImageHeldUnknown,
         Key::ImageLoading,
         Key::ImageAddFailed,
@@ -17269,6 +17273,8 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::SharedImageQueueFull, en: "Too many pictures are waiting to be added. Try again shortly.", es: "Hay demasiadas imágenes en espera. Inténtalo de nuevo en un momento.", pt_br: "Há imagens demais aguardando. Tente novamente em instantes.", de: "Zu viele Bilder warten. Versuche es gleich noch einmal.", fr: "Trop d’images sont en attente. Réessayez dans un instant.", ar: "هناك صور كثيرة قيد الانتظار. حاول مرة أخرى بعد قليل.", zh_hans: "等待添加的图片太多，请稍后重试。", ja: "追加待ちの画像が多すぎます。少し待ってから再試行してください。" },
     Row { key: Key::SharedImageNeedsWriter, en: "Adding pictures here requires current write access.", es: "Para añadir imágenes aquí se necesita acceso de escritura.", pt_br: "Adicionar imagens aqui exige acesso de escrita.", de: "Zum Hinzufügen von Bildern ist Schreibzugriff erforderlich.", fr: "L’ajout d’images nécessite un accès en écriture.", ar: "تتطلب إضافة الصور هنا صلاحية الكتابة الحالية.", zh_hans: "在此添加图片需要当前写入权限。", ja: "ここに画像を追加するには、現在の書き込み権限が必要です。" },
     Row { key: Key::SharedImageInvalid, en: "This picture could not be verified.", es: "No se pudo verificar esta imagen.", pt_br: "Não foi possível verificar esta imagem.", de: "Dieses Bild konnte nicht geprüft werden.", fr: "Cette image n’a pas pu être vérifiée.", ar: "تعذّر التحقق من هذه الصورة.", zh_hans: "无法验证这张图片。", ja: "この画像を検証できませんでした。" },
+    Row { key: Key::SharedReadingMemberSupplied, en: "Member-supplied text", es: "Texto aportado por un miembro", pt_br: "Texto fornecido por um membro", de: "Von einem Mitglied bereitgestellter Text", fr: "Texte fourni par un membre", ar: "نص قدّمه أحد الأعضاء", zh_hans: "成员提供的文本", ja: "メンバーが提供したテキスト" },
+    Row { key: Key::SharedReadingBusy, en: "Another shared text view is loading.", es: "Se está cargando otra vista de texto compartido.", pt_br: "Outra visualização de texto compartilhado está sendo carregada.", de: "Eine andere geteilte Textansicht wird geladen.", fr: "Un autre affichage de texte partagé est en cours de chargement.", ar: "يجري تحميل عرضٍ آخر لنصٍ مشترك.", zh_hans: "正在加载另一个共享文本视图。", ja: "別の共有テキストを読み込み中です。" },
     Row { key: Key::ImageHeldUnknown, en: "Not here yet: {}", es: "Todavía no está aquí: {}", pt_br: "Ainda não está aqui: {}", de: "Noch nicht hier: {}", fr: "Pas encore ici : {}", ar: "ليست هنا بعد: {}", zh_hans: "尚未到达：{}", ja: "まだここにありません: {}" },
     Row { key: Key::ImageLoading, en: "Loading image", es: "Cargando imagen", pt_br: "Carregando imagem", de: "Bild wird geladen", fr: "Chargement de l’image", ar: "جارٍ تحميل الصورة", zh_hans: "正在加载图片", ja: "画像を読み込み中" },
     Row { key: Key::ImageAddFailed, en: "Couldn’t add that image", es: "No se pudo añadir esa imagen", pt_br: "Não foi possível adicionar essa imagem", de: "Das Bild konnte nicht hinzugefügt werden", fr: "Impossible d’ajouter cette image", ar: "تعذّرت إضافة هذه الصورة", zh_hans: "无法添加该图片", ja: "その画像を追加できませんでした" },

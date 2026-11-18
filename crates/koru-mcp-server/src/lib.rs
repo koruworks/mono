@@ -951,6 +951,7 @@ fn tool_policy(name: &str) -> Option<ToolPolicy> {
         | "get_file"
         | "read_file"
         | "read_document"
+        | "read_attachment_text"
         | apps::READ_IMAGE
         | apps::WATCH_DOCUMENT
         | "list_document_versions"
@@ -2656,6 +2657,69 @@ impl LocalBackend {
         Ok(probe.sharing)
     }
 
+    fn read_attachment_text(&self, a: ReadAttachmentTextRequest) -> Result<Value, ToolError> {
+        let workspace = workspace(&a.workspace_id)?;
+        let document = document(&a.document_id)?;
+        let standing = self
+            .image_sharing(workspace)?
+            .filter(|standing| standing.ended.is_none())
+            .ok_or_else(|| {
+                ToolError::permission_denied("the attachment has no current shared reading scope")
+            })?;
+        let genesis = koru_store_core::collaboration::FactId::parse_key(&standing.genesis)
+            .ok_or_else(|| {
+                ToolError::permission_denied("the shared reading scope is not confirmed")
+            })?;
+        let entry = self
+            .documents(workspace)?
+            .into_iter()
+            .find(|entry| entry.id == document)
+            .ok_or_else(|| {
+                ToolError::invalid("document_id does not name a visible attachment parent")
+            })?;
+        let snapshot = self.store(|client| client.snapshot(workspace, document))?;
+        let doc = WorkspaceDoc::from_snapshot(&snapshot)?;
+        let item = if entry.kind == koru_core::explore::KIND_FILE {
+            if a.node_id.is_some() {
+                return Err(ToolError::invalid(
+                    "a standalone file does not take node_id",
+                ));
+            }
+            doc.children(Parent::Root)?
+                .into_iter()
+                .next()
+                .ok_or_else(|| ToolError::invalid("the file has no attachment root"))?
+        } else {
+            node(
+                a.node_id
+                    .as_deref()
+                    .ok_or_else(|| ToolError::invalid("node_id is required for a picture"))?,
+            )?
+        };
+        let value = doc.read(item)?;
+        let expected = if entry.kind == koru_core::explore::KIND_FILE {
+            Kind::File
+        } else {
+            Kind::Image
+        };
+        if value.kind != expected {
+            return Err(ToolError::invalid(
+                "the requested node has no matching attachment kind",
+            ));
+        }
+        let koru_core::Content::Blob { hash, .. } = value.content else {
+            return Err(ToolError::invalid("the requested item has no attachment"));
+        };
+        let scope = koru_store_wire::AttachmentScope {
+            workspace,
+            genesis,
+            document,
+            hash: koru_store_core::BlobHash::parse(&hash.0)?,
+        };
+        let answer = self.store(|client| client.store().shared_reading(&scope))?;
+        Ok(shared_reading_result(answer))
+    }
+
     fn image_upload_target(
         &self,
         workspace: StoreWorkspaceId,
@@ -3812,6 +3876,25 @@ impl ImageBlobStore for LocalBackend {
     }
 }
 
+fn shared_reading_result(answer: koru_store_wire::readings::SharedReadingAnswer) -> Value {
+    let member_supplied = answer.member_supplied && answer.reading.is_some();
+    let text = if member_supplied {
+        let pages = answer
+            .reading
+            .as_ref()
+            .unwrap()
+            .pages
+            .iter()
+            .map(|page| page.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        format!("Member-supplied text\n\n{pages}")
+    } else {
+        String::new()
+    };
+    json!({ "member_supplied": member_supplied, "reading": answer.reading, "text": text })
+}
+
 impl Backend for LocalBackend {
     fn invoke(
         &self,
@@ -4104,6 +4187,7 @@ impl Backend for LocalBackend {
                 let a: UpdateTaskRequest = from(arguments)?;
                 self.update_task(&call, a)
             }
+            "read_attachment_text" => self.read_attachment_text(from(arguments)?),
             "create_image_upload" => {
                 let a: CreateImageUploadRequest = from(arguments)?;
                 self.create_image_upload(context, a)
@@ -4598,6 +4682,17 @@ struct EditDocumentRequest {
 /// The most image bytes one upload accepts, decoded. The bytes travel on the
 /// upload `PUT`, not in a tool argument.
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReadAttachmentTextRequest {
+    workspace_id: String,
+    /// The standalone file or the document containing the picture.
+    document_id: String,
+    /// Required for a picture, absent for a standalone file.
+    #[serde(default)]
+    node_id: Option<String>,
+}
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -7548,6 +7643,22 @@ impl KoruMcp {
         self.call("create_image_upload", a)
     }
     #[tool(
+        title = "Read extracted text from a shared attachment",
+        description = "Read extracted words for a shared standalone file or picture. Pass workspace_id and document_id, plus the picture's node_id if reading a picture. Current workspace read access is required, but attachment bytes need not be on this device. Results label shared words member_supplied. No words may be available yet.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn read_attachment_text(
+        &self,
+        Parameters(a): Parameters<ReadAttachmentTextRequest>,
+    ) -> CallToolResult {
+        self.call("read_attachment_text", a)
+    }
+    #[tool(
         title = "Add an image to a document",
         description = "Insert a completed image upload as one block at base_revision from the latest read_document. upload_id comes from create_image_upload after the PUT; do not send bytes. node_id is a UUID you choose so a lost response is not a second image, or omit it. parent_id is the title node or a block; after_node_id is a sibling, null for first. caption sets metadata.name. Answers revision, node_id, hash, mime, width, height, size and caption. Read koru://docs/essentials before the first mutation.",
         annotations(
@@ -7981,6 +8092,32 @@ mod tests {
     }
 
     #[test]
+    fn shared_extracted_text_is_marked_in_structured_and_text_results() {
+        let mut reading: koru_store_wire::readings::ReadingAnswer = serde_json::from_value(json!({
+            "workspace": StoreWorkspaceId::new(), "document": StoreDocumentId::new(),
+            "hash": "b3:fixture", "generation": 1, "status": "read", "pages": []
+        }))
+        .unwrap();
+        reading.pages.push(koru_store_wire::readings::ReadingPage {
+            page: 1,
+            text: "Shared words".into(),
+        });
+        let value = shared_reading_result(koru_store_wire::readings::SharedReadingAnswer {
+            reading: Some(reading),
+            member_supplied: true,
+        });
+        assert_eq!(value["member_supplied"], true);
+        assert_eq!(value["text"], "Member-supplied text\n\nShared words");
+        assert_eq!(value["reading"]["pages"][0]["text"], "Shared words");
+        let absent = shared_reading_result(koru_store_wire::readings::SharedReadingAnswer {
+            reading: None,
+            member_supplied: false,
+        });
+        assert_eq!(absent["member_supplied"], false);
+        assert_eq!(absent["text"], "");
+    }
+
+    #[test]
     fn copy_image_checks_source_workspace_and_read_scope_before_backend() {
         let target = StoreWorkspaceId::new();
         let source = StoreWorkspaceId::new();
@@ -8160,9 +8297,9 @@ mod tests {
             .tool_router
             .list_all()
             .into_iter()
-            .map(|tool| tool.name.to_string())
+            .map(|tool| tool.name.into_owned())
             .collect();
-        for expected in [
+        let expected = [
             "get_documentation",
             "list_workspaces",
             "list_documents",
@@ -8174,6 +8311,7 @@ mod tests {
             "get_file",
             "read_file",
             "read_document",
+            "read_attachment_text",
             "create_document",
             "ensure_file_note",
             "edit_document",
@@ -8189,10 +8327,11 @@ mod tests {
             "list_chats",
             "search_chats",
             "read_chat",
-        ] {
-            assert!(names.contains(expected), "missing MCP tool {expected}");
-        }
-        assert_eq!(names.len(), 25);
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(names, expected);
     }
 
     fn an_arg(key: &str, op: &str, values: &[&str], kinds: &[&str]) -> AttrFilterArg {
@@ -8432,8 +8571,11 @@ mod tests {
             .expect("tools/list over stdio");
         server_task.abort();
 
-        // The router's 25 and the three view tools (`apps`).
-        assert_eq!(listed.tools.len(), 28);
+        // The complete router and the three view tools (`apps`).
+        assert_eq!(
+            listed.tools.len(),
+            KoruMcp::tool_router().list_all().len() + 3
+        );
         assert!(listed.next_cursor.is_none(), "one page when paging is off");
         let line = serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "result": &listed}))
             .expect("reply JSON");

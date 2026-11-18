@@ -270,7 +270,7 @@ line it reads from a stdio server — see the ADR for what was measured.
 ### Toolsets
 
 Every agent reads the whole reply into its context when a session starts,
-about 5,400 tokens, whether it then touches one document or none. So the
+about 7,000 tokens with every toolset on, whether it then touches one document or none. So the
 tools are grouped into **toolsets**, and a bridge started with
 `--toolsets docs,tasks` lists only those and `core`
 (`crates/koru-mcp-server/src/toolsets.rs`). **Without the flag every toolset
@@ -279,21 +279,23 @@ group (maintainers, 2026-11-02).
 
 | Toolset | Tools | Bytes | ~Tokens | Budget |
 | --- | --- | ---: | ---: | ---: |
-| `core` — always on | `get_documentation`, `list_workspaces` | 697 | 175 | 770 |
-| `docs` | `list_documents`, `search_documents`, `read_document`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `extract_to_document` | 13,641 | 3,411 | 15,010 |
-| `files` | `list_files`, `search_files`, `get_file`, `read_file`, `ensure_file_note` | 2,266 | 567 | 2,500 |
-| `versions` | `save_document_version`, `list_document_versions`, `compare_document_versions`, `restore_document_version` | 2,036 | 509 | 2,250 |
-| `tasks` | `list_tasks`, `update_task` | 3,099 | 775 | 3,410 |
-| `chat` | `list_chats`, `search_chats`, `read_chat` | 1,369 | 343 | 1,510 |
+| `core` — always on | `get_documentation`, `list_workspaces` | 735 | 184 | 770 |
+| `docs` | `list_documents`, `search_documents`, `read_document`, `read_attachment_text`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `copy_image`, `extract_to_document` | 16,440 | 4,110 | 16,500 |
+| `files` | `list_files`, `search_files`, `get_file`, `read_file`, `ensure_file_note` | 2,323 | 581 | 2,500 |
+| `versions` | `save_document_version`, `list_document_versions`, `compare_document_versions`, `restore_document_version` | 2,074 | 519 | 2,250 |
+| `tasks` | `list_tasks`, `update_task` | 3,350 | 838 | 3,410 |
+| `chat` | `list_chats`, `search_chats`, `read_chat` | 1,483 | 371 | 1,510 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,511 | 378 | 1,650 |
-| every toolset on | the whole reply, envelope included | 25,961 | 6,491 | 27,200 |
+| every toolset on | the whole reply, envelope included | 27,961 | 6,991 | 28,690 |
 
-A toolset's bytes are its tools as published, one separator each; the reply
-adds about 45 bytes of envelope. Tokens are bytes over four. Measured
-2026-11-02; each budget is that size plus about 10%, held by
-`each_toolset_is_within_its_budget`, and the total by
-`the_published_tool_list_is_compact_and_within_its_budget`. Raising one is a
-decision recorded here.
+A toolset's bytes are its tools as published, one separator each. The reply
+adds about 45 bytes of envelope. Tokens are estimated at one per four bytes.
+The six toolsets and total were measured again on 2026-11-18. Scoped
+`copy_image`, `read_attachment_text`, and typed upload fields put Docs
+1,430 bytes (~358 tokens) over its previous ceiling. The Docs ceiling is
+now 16,500 bytes, with 60 bytes of headroom.
+`each_toolset_is_within_its_budget` checks the individual ceilings and
+`the_published_tool_list_is_compact_and_within_its_budget` checks the total.
 
 **The view tools have a budget line of their own** (2026-11-11), and the
 total grew by it, from 25,550 to 27,200. They are in no router, so in no
@@ -301,8 +303,7 @@ toolset's budget; the first two were paid for out of the toolsets' headroom
 and had used all but 42 bytes of it, which made the next tool in *any*
 toolset a refusal about tools it did not add. The line is measured the way
 a toolset's is, and held by `the_view_tool_names_its_view_and_the_tool_it_runs_as`.
-The whole reply and the view tools' row were measured on that day; the six
-toolset rows are 2026-11-02's.
+The view tools' row retains the 2026-11-11 measurement.
 
 - **Every tool is in exactly one toolset**, and `core` is in every bridge:
   nothing else can be called without the documentation and a workspace id.
@@ -767,6 +768,12 @@ sent, so a request that left its ids out replays as itself, and the replay's
 ## Adding an image
 
 An image is two steps, and neither step puts the file in the model's context.
+
+To read extracted words, call `read_attachment_text` with the shared
+workspace and standalone file document, or with the picture’s parent
+document and `node_id`. This uses the exact shared attachment. A Viewer
+can read already supplied text without downloading the attachment.
+The result labels those words `member_supplied` in structured and text output.
 
 For a shared workspace, include `document_id` in `create_image_upload`.
 The grant belongs to that document and the current Writer membership.
