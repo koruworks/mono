@@ -952,6 +952,12 @@ mod tests {
         assert!(cache.insert_shared(member, "photo", brush(4, 4), None));
         assert!(cache.insert_shared(stale, "photo", brush(3, 3), None));
         assert!(cache.set_shared_transfer_hold(own, "oversize", "shared_attachment_save", None));
+        assert!(cache.set_shared_transfer_hold(
+            own,
+            "member-only",
+            "shared_attachment_show",
+            Some(32 * 1024 * 1024)
+        ));
         {
             let _scope = cache.in_view_scope(own);
             assert!(!cache.contains("photo"));
@@ -959,6 +965,7 @@ mod tests {
                 cache.shared_picture_action("oversize"),
                 Some(PictureTransferAction::Save)
             );
+            assert_eq!(cache.shared_picture_action("member-only"), None);
         }
         assert!(cache.insert_shared(own, "photo", brush(2, 2), None));
         let _scope = cache.in_view_scope(own);
