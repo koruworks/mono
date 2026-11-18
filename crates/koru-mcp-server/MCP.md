@@ -383,7 +383,7 @@ and as a test held them against real values. A failure is
 | `add_image` | the edit's `{ revision, history }` plus `{ node_id, created?, hash, mime, width, height, size }` |
 | `ensure_file_note` | `{ note_id, created }` |
 | `edit_document`, `restore_document_version` | `{ revision, history: entry }`, and `created?` from `edit_document`, an entry being `{ id, document, version, reason, recorded_at, label?, message?, boundary?, pinned }` |
-| `update_task` | the edit's `{ revision, history }` plus `task: { workspace_id, document_id, node_id, title, lifecycle, due?, priority?, list? }`, read from the document after the edit ([Changing a task](#changing-a-task)) |
+| `update_task` | the edit's `{ revision, history? }` plus `task: { workspace_id, document_id, node_id, title, lifecycle, due?, priority?, list? }`, read from the document after the edit ([Changing a task](#changing-a-task)) |
 | `extract_to_document` | `{ document_id, document_revision, source_revision, source_link_node_id, history: { document: entry, source: entry } }` |
 | `save_document_version` | an entry |
 | `list_document_versions` | `{ entries: [entry], next_before_at?, next_before_id? }` |
@@ -1242,13 +1242,13 @@ bridge serving the `tasks` toolset alone can complete what it lists:
  "list": "0193…000a"}                                        // null: no list
 ```
 
-- **It is `edit_document`, not a second door.** The changes become the
-  operations described above — `set_attribute` or `clear_attribute` of
-  `koru.due`, `koru.priority` and `koru.list`, then `set_done` — and run as one
-  atomic batch through the same validation, task commands, cascade, history
-  markers (`mcp_before`, `mcp_after`), durability wait and activity
-  attribution. `done` is therefore the lifecycle, with its cascade, and
-  clearing `due` keeps the task.
+- The same task commands apply in one atomic batch. `done` changes the
+  lifecycle with the usual cascade, and clearing `due` keeps the task.
+  Private edits include the usual history markers and activity attribution.
+- In a shared workspace, the current Writer publishes the batch under the
+  membership that admitted it. An existing list id can stay or be cleared
+  with `null`. Assigning a custom list is unavailable. The answer includes
+  the revision and task and omits private history.
 - **Each change is absent, `null` or a value**: absent leaves it, `null`
   clears it (`due`, `priority` and `list`; `done` is `true` or `false`), a
   value sets it. At least one is required. `due` takes the two shapes a
@@ -1273,10 +1273,9 @@ bridge serving the `tasks` toolset alone can complete what it lists:
   taken a moment after a change can still report the old title;
   `updating_workspaces` names a workspace that is behind. Every refusal writes
   nothing.
-- **It answers what changed**: the edit's `revision` and `history`, and
-  `task` — `workspace_id`, `document_id`, `node_id`, `title`, `lifecycle`,
-  `due`, `priority` and `list` in a row's names and shapes, read from the
-  document after the edit, since the read model has not caught up yet.
+- The answer contains the edit's `revision` and `task` (`workspace_id`,
+  `document_id`, `node_id`, `title`, `lifecycle`,
+  `due`, `priority` and `list`) as read from the document after the edit.
 - It requires `edit_documents`, like every mutation here.
 
 ### Two limits on tasks through this surface

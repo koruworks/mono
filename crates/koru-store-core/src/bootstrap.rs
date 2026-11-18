@@ -85,6 +85,11 @@ pub fn is_locally_visible_shared_kind(kind: &str) -> bool {
     is_shared_kind(kind) && kind != crate::shared_blobs::READING_KIND
 }
 
+/// Document kinds whose typed content can contribute tasks in a shared workspace.
+pub fn is_shared_task_content_kind(kind: &str) -> bool {
+    is_locally_visible_shared_kind(kind) && kind != "koru-system"
+}
+
 /// A Join's audit of one content document: the application auditor for a
 /// kind in the shared table, nothing for any other kind. A kind this build
 /// does not know is skipped, never refused: refusing it would make one

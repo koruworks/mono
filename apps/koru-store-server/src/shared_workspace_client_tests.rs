@@ -128,9 +128,15 @@ impl LocalMember for Members {
 /// The Store's routes and rooms on a loopback port, and a gateway rendezvous
 /// at `root` that greets a client with that port and a fresh session — what
 /// `koru_api_client::Client::open_at` and every `Workspace` session dial.
+type ManifestResponsePause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 pub(crate) struct Server {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    manifest_response_pause: Arc<Mutex<Option<ManifestResponsePause>>>,
     #[cfg(feature = "test-support")]
     block_manifest: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "test-support")]
@@ -161,6 +167,8 @@ impl Server {
         let manifest_gate = block_manifest.clone();
         let manifest_blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let entered_manifest_gate = manifest_blocked.clone();
+        let manifest_response_pause = Arc::new(Mutex::new(None::<ManifestResponsePause>));
+        let pause_manifest_response = manifest_response_pause.clone();
         let observed = Arc::new(Mutex::new(RequestLog::default()));
         let request_log = observed.clone();
         let refuse_seed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -225,6 +233,7 @@ impl Server {
                                 let refuse = seed_refusal.clone();
                                 let lose_reply = seed_reply_gate.clone();
                                 let committed = committed.clone();
+                                let pause_manifest_response = pause_manifest_response.clone();
                                 async move {
                                     log.lock()
                                         .unwrap()
@@ -297,7 +306,15 @@ impl Server {
                                             axum::http::StatusCode::SERVICE_UNAVAILABLE,
                                         );
                                     }
+                                    let manifest = request.uri().path().ends_with("/manifest");
                                     let response = next.run(request).await;
+                                    if manifest && response.status().is_success() {
+                                        let pause = pause_manifest_response.lock().unwrap().take();
+                                        if let Some((reached, proceed)) = pause {
+                                            let _ = reached.send(());
+                                            let _ = tokio::time::timeout(Duration::from_secs(10), proceed).await;
+                                        }
+                                    }
                                     if let Some((path, resource, offset, length)) = blob_range {
                                         log.lock().unwrap().blob_results.push((path, resource, offset, length, response.status().as_u16()));
                                     }
@@ -349,6 +366,7 @@ impl Server {
         Self {
             stop: Some(stop),
             thread: Some(thread),
+            manifest_response_pause,
             #[cfg(feature = "test-support")]
             block_manifest,
             #[cfg(feature = "test-support")]
@@ -362,6 +380,22 @@ impl Server {
             #[cfg(feature = "test-support")]
             seed_committed,
         }
+    }
+    pub(crate) fn pause_after_manifest(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached, wait) = tokio::sync::oneshot::channel();
+        let (resume, proceed) = tokio::sync::oneshot::channel();
+        let old = self
+            .manifest_response_pause
+            .lock()
+            .unwrap()
+            .replace((reached, proceed));
+        assert!(old.is_none(), "only one fixture request may be paused");
+        (wait, resume)
     }
 }
 
