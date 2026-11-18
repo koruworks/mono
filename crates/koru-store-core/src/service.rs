@@ -88,6 +88,11 @@ pub use collaborator_session::{
     CollaboratorIdentity, CollaboratorMember, CollaboratorRead, PresenceIdentity,
 };
 mod creation;
+mod duplicate_bundle;
+pub use duplicate_bundle::{
+    DuplicateBundleAttempt, DuplicateBundleIndex, DuplicateBundleInput, DuplicateBundleStage,
+    DuplicatePlacement, StagedDuplicateBundle,
+};
 mod local_pending;
 mod members;
 pub use inspection::{DetachedDocument, DocumentInspection, DocumentInspectionBudget};
@@ -701,6 +706,7 @@ pub struct Store<C: Catalog, B: Backend> {
     /// revision, which is exactly what a consumer wants, since it re-reads the
     /// state rather than replaying what it was told.
     committed: crate::commit_signal::Commits,
+    duplicate_placement: Option<std::sync::Arc<dyn DuplicatePlacement>>,
     /// Coalesced content-free profile reminder wakes waiting for the same
     /// post-durable consumer seam as document commits.
     reminder_committed: HashMap<(ProfileId, Option<ReminderId>, ReminderChange), ReminderCommitted>,
@@ -1182,6 +1188,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             unversioned: Vec::new(),
             recoveries: Vec::new(),
             committed: crate::commit_signal::Commits::default(),
+            duplicate_placement: None,
             reminder_committed: HashMap::new(),
             dictionary_committed,
             // Deliberately not seeded on restart, unlike the dictionary above:
@@ -5050,67 +5057,59 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         at: Timestamp,
     ) -> Result<ImportedWorkspace> {
         bundle.validate()?;
+        if mode == ImportMode::Duplicate {
+            let (attempt, stage) = self.prepare_bundle_duplicate(
+                DuplicateBundleIndex::checked(bundle.manifest.clone())?,
+                owner,
+            )?;
+            let result = stage
+                .stage(duplicate_bundle::BufferedBundle(bundle), at)
+                .and_then(|staged| self.finish_bundle_duplicate(&attempt, staged, at));
+            return match result {
+                Ok(workspace) => Ok(ImportedWorkspace {
+                    workspace: workspace.id,
+                    publication: ImportPublication::Fresh,
+                }),
+                Err(error) => {
+                    self.discard_bundle_duplicate(attempt);
+                    Err(error)
+                }
+            };
+        }
         if self.catalog.profile(owner)?.is_none() {
             return Err(Error::bare(Code::ProfileNotFound));
         }
         let scope = self.catalog.local_user_scope()?;
-
         let origin = bundle.manifest.workspace;
-        let (workspace, held_unit) = match mode {
-            ImportMode::Restore => {
-                let held = self.catalog.root_catalog_unit(
-                    scope,
-                    crate::root_catalog::CatalogUnitRef::Workspace { workspace: origin },
-                )?;
-                // The unit as this device reads it, private overlay included:
-                // a subject that may not be exported (a former member's copy,
-                // a Local-only workspace) keeps its deletion and purge
-                // evidence in the overlay, and the durable row alone would
-                // let an old bundle walk past both.
-                if let Some(unit) = self.effective_workspace_unit(origin)? {
-                    if unit.is_deleted() || !unit.purged().is_empty() {
-                        return Err(Error::new(
-                            Code::WorkspaceExists,
-                            "this workspace was deleted here and the deletion is still in force; \
-                             an exported bundle cannot bypass it. Restore it from the Trash, or \
-                             import it as a duplicate instead",
-                        ));
-                    }
-                }
-                if self.catalog.workspace(origin)?.is_some() {
-                    // Restoring over a workspace already here would merge two
-                    // histories under one id with no record of it. Refusing is
-                    // the only answer that cannot lose anything.
-                    return Err(Error::new(
-                        Code::WorkspaceExists,
-                        "this workspace is already in the store; import it as a duplicate instead",
-                    ));
-                }
-                (origin, held)
+        let workspace = origin;
+        let held_unit = self.catalog.root_catalog_unit(
+            scope,
+            crate::root_catalog::CatalogUnitRef::Workspace { workspace: origin },
+        )?;
+        // The unit as this device reads it, private overlay included:
+        // a subject that may not be exported (a former member's copy,
+        // a Local-only workspace) keeps its deletion and purge
+        // evidence in the overlay, and the durable row alone would
+        // let an old bundle walk past both.
+        if let Some(unit) = self.effective_workspace_unit(origin)? {
+            if unit.is_deleted() || !unit.purged().is_empty() {
+                return Err(Error::new(
+                    Code::WorkspaceExists,
+                    "this workspace was deleted here and the deletion is still in force; \
+                 an exported bundle cannot bypass it. Restore it from the Trash, or \
+                 import it as a duplicate instead",
+                ));
             }
-            ImportMode::Duplicate => (WorkspaceId::new(), None),
-        };
-
-        // Document ids are preserved on restore and re-minted on duplicate, so
-        // a duplicate cannot collide with its origin inside one store.
-        let mut remap: HashMap<DocumentId, DocumentId> = HashMap::new();
-        for document in &bundle.manifest.documents {
-            let id = match mode {
-                ImportMode::Restore => document.id,
-                ImportMode::Duplicate => DocumentId::new(),
-            };
-            remap.insert(document.id, id);
         }
-
-        // A manifest is itself a Loro document, and its rows contain the
-        // document ids. Importing its opaque source bytes after reminting the
-        // storage rows leaves a workspace whose catalog and manifest disagree.
-        // Rebuild just that one document from its public entries.
-        let duplicated_manifest = if mode == ImportMode::Duplicate {
-            Some(self.duplicate_manifest_snapshot(bundle, workspace, &remap)?)
-        } else {
-            None
-        };
+        if self.catalog.workspace(origin)?.is_some() {
+            // Restoring over a workspace already here would merge two
+            // histories under one id with no record of it. Refusing is
+            // the only answer that cannot lose anything.
+            return Err(Error::new(
+                Code::WorkspaceExists,
+                "this workspace is already in the store; import it as a duplicate instead",
+            ));
+        }
 
         let record = Workspace {
             id: workspace,
@@ -5130,8 +5129,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
 
         // The root unit, authored before any storage is claimed: a Loro
         // failure here owns no repository. A Restore whose origin the root
-        // already holds live moves that unit under its read revision; a
-        // Duplicate, and a Restore the root has never seen, get a fresh one.
+        // already holds live moves that unit under its read revision. A new
+        // replica the root has never seen gets a fresh unit.
         let unit_ref = crate::root_catalog::CatalogUnitRef::Workspace { workspace };
         let unit_commit = {
             let unit = match &held_unit {
@@ -5149,16 +5148,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 expected_revision: held_unit.as_ref().map(|row| row.revision),
             }
         };
-        // The receipt: a Duplicate records where it came from, as before; a
-        // Restore records that this replica of the origin arrived here by
-        // import at `at`, in the same journal rather than a new table.
+        // Remember when this replica of the origin arrived through import.
         let receipt = Lineage {
             workspace,
             derived_from: origin,
-            kind: match mode {
-                ImportMode::Restore => crate::model::LineageKind::Restore,
-                ImportMode::Duplicate => crate::model::LineageKind::Duplicate,
-            },
+            kind: crate::model::LineageKind::Restore,
             at,
         };
 
@@ -5170,9 +5164,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let (mut repo, staged_before, publication) = match self.backend.create_workspace(workspace)
         {
             Ok(repo) => (repo, HashMap::new(), ImportPublication::Fresh),
-            Err(refusal)
-                if refusal.code() == Code::WorkspaceExists && mode == ImportMode::Restore =>
-            {
+            Err(refusal) if refusal.code() == Code::WorkspaceExists => {
                 match self.adopt_staged_repository(bundle, workspace)? {
                     Some((repo, documents)) => (repo, documents, ImportPublication::Resumed),
                     None => return Err(refusal),
@@ -5183,13 +5175,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let staged = (|| -> Result<Vec<DocumentId>> {
             let mut locations = Vec::with_capacity(bundle.manifest.documents.len());
             for document in &bundle.manifest.documents {
-                let id = remap[&document.id];
-                let bytes = match &duplicated_manifest {
-                    Some((source, bytes)) if *source == document.id => bytes.as_slice(),
-                    _ => bundle.snapshot_of(document.id).ok_or_else(|| {
-                        Error::new(Code::InvalidRequest, "a snapshot went missing")
-                    })?,
-                };
+                let id = document.id;
+                let bytes = bundle
+                    .snapshot_of(id)
+                    .ok_or_else(|| Error::new(Code::InvalidRequest, "a snapshot went missing"))?;
 
                 // A resumed staging may hold the row already, with or without
                 // its one update (a crash between the two). Its kind was
@@ -5240,7 +5229,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 let snapshot = bundle.history_snapshot_of(source.id).ok_or_else(|| {
                     Error::new(Code::InvalidRequest, "a history snapshot went missing")
                 })?;
-                let document = remap[&entry.document];
+                let document = entry.document;
                 if publication == ImportPublication::Resumed
                     && history_marker_present(&repo, &mut markers, document, entry, source)?
                 {
@@ -5418,54 +5407,6 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 "the resumed staging is left in place for the next retry"
             ),
         }
-    }
-
-    fn duplicate_manifest_snapshot(
-        &self,
-        bundle: &Bundle,
-        workspace: WorkspaceId,
-        remap: &HashMap<DocumentId, DocumentId>,
-    ) -> Result<(DocumentId, Vec<u8>)> {
-        let source_id = bundle.manifest_document().ok_or_else(|| {
-            Error::new(Code::InvalidRequest, "the bundle has no manifest document")
-        })?;
-        let source_bytes = bundle
-            .snapshot_of(source_id)
-            .ok_or_else(|| Error::new(Code::InvalidRequest, "the manifest snapshot is missing"))?;
-        let source = Manifest::from_snapshot(source_bytes)?;
-        let mut target = Manifest::create(
-            workspace,
-            source.name().as_deref().unwrap_or(&bundle.manifest.name),
-            source.created_at().unwrap_or(bundle.manifest.created_at),
-        )?;
-        for entry in source.entries() {
-            let id = *remap.get(&entry.id).ok_or_else(|| {
-                Error::new(
-                    Code::InvalidRequest,
-                    "the manifest names an unknown document",
-                )
-            })?;
-            let parent = entry
-                .parent
-                .map(|parent| {
-                    remap.get(&parent).copied().ok_or_else(|| {
-                        Error::new(Code::InvalidRequest, "the manifest names an unknown parent")
-                    })
-                })
-                .transpose()?;
-            target.add_document_at_with_mime(
-                id,
-                &entry.title,
-                &entry.kind,
-                entry.mime.as_deref(),
-                parent,
-                None,
-            )?;
-            if let Some(at) = entry.trashed_at {
-                target.trash_document(id, at, entry.trashed_by.as_deref())?;
-            }
-        }
-        Ok((source_id, target.export_snapshot()?))
     }
 
     // ------------------------------------------------------------ diagnosis

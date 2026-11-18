@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::rejection::BytesRejection;
+use axum::body::Body;
 use axum::extract::{Extension, Path, Query, State};
 use axum::response::IntoResponse;
 use koru_store_core::bundle::{ImportMode, ImportPublication};
@@ -17,6 +17,8 @@ use koru_store_wire::ImportQuery;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
+
+mod stream;
 
 // Kept public for the route-level framing tests. The implementation lives in
 // the wire crate so clients and the server cannot drift.
@@ -67,7 +69,7 @@ pub async fn import(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
     Query(query): Query<ImportQuery>,
-    body: Result<axum::body::Bytes, BytesRejection>,
+    body: Body,
 ) -> ApiResult<Json<Workspace>> {
     caller.require(Scope::ManageWorkspaces)?;
     let mode = ImportMode::parse(&query.mode).ok_or_else(|| {
@@ -76,28 +78,31 @@ pub async fn import(
             "mode must be `restore` or `duplicate`; there is no default",
         )
     })?;
-    // Capture extractor failures so every failed API request keeps Koru's
-    // `{ code, message }` contract instead of leaking Axum's plain-text body
-    // through the client as an `internal` error.
-    let body = body.map_err(|error| {
-        ApiError::new(
-            Code::InvalidRequest,
-            format!("could not read the import body: {error}"),
-        )
-    })?;
-    let bundle = decode(&body)?;
+    let workspace = if mode == ImportMode::Duplicate {
+        stream::duplicate(state.clone(), query.owner, body).await?
+    } else {
+        let body = axum::body::to_bytes(body, usize::MAX)
+            .await
+            .map_err(|error| {
+                ApiError::new(
+                    Code::InvalidRequest,
+                    format!("could not read the import body: {error}"),
+                )
+            })?;
+        let bundle = decode(&body)?;
 
-    let workspace = {
-        let mut store = lock(&state)?;
-        let imported = store.import_workspace(&bundle, mode, query.owner, Timestamp::now())?;
-        // The wire answers the Workspace and nothing else, so the one fact the
-        // response cannot carry is said here: this Restore resumed the staging
-        // an interrupted one left behind rather than starting over.
-        if imported.publication == ImportPublication::Resumed {
-            tracing::info!(workspace = %imported.workspace,
+        {
+            let mut store = lock(&state)?;
+            let imported = store.import_workspace(&bundle, mode, query.owner, Timestamp::now())?;
+            // The wire answers the Workspace and nothing else, so the one fact the
+            // response cannot carry is said here: this Restore resumed the staging
+            // an interrupted one left behind rather than starting over.
+            if imported.publication == ImportPublication::Resumed {
+                tracing::info!(workspace = %imported.workspace,
                 "the import resumed the staged repository an interrupted Restore left behind");
+            }
+            store.workspace(imported.workspace)?
         }
-        store.workspace(imported.workspace)?
     };
     // After the commit, and named for what happened: a restored workspace keeps
     // the bundle's ids and is not a new one, which is why this is not

@@ -90,7 +90,7 @@ use crate::state::AppState;
 /// Imported document snapshots are JSON byte arrays, so their HTTP body is
 /// several times larger than the opaque Loro bytes they carry. Keep the route
 /// bounded while leaving ample room for a genuinely large imported page.
-const DOCUMENT_IMPORT_BODY_LIMIT: usize = 512 * 1024 * 1024;
+const DOCUMENT_IMPORT_BODY_LIMIT: usize = koru_store_wire::bundle::DOCUMENT_IMPORT_BODY_LIMIT;
 /// File and OneNote importers accept an individual file up to 2 GiB. The blob
 /// route carries those bytes directly rather than inflating them through JSON.
 const BLOB_UPLOAD_BODY_LIMIT: usize = koru_store_core::ports::BLOB_UPLOAD_BODY_LIMIT as usize;
@@ -1747,11 +1747,10 @@ pub const ROUTES: &[Route] = &[
         response: Some(|g| g.subschema_for::<Workspace>()),
         scope: Some(Scope::ManageWorkspaces),
         summary: "Take a .koru bundle in. ?mode=restore or ?mode=duplicate, and ?owner=<profile>",
-        returns: "the workspace. The complete bundle is buffered in memory, with no HTTP \
-                  size ceiling beyond the bundle format itself. There is no default mode, \
-                  deliberately: `restore` keeps the ids so the result can converge with its \
-                  origin, `duplicate` mints new ones so it never will, and guessing wrong is \
-                  quiet either way",
+        returns: "the workspace. `restore` buffers the complete archive and keeps its IDs. \
+                  `duplicate` streams attachment payloads, stages validated entries and \
+                  publishes a new private workspace with fresh IDs after clean EOF. \
+                  There is no default mode.",
     },
     Route {
         method: "POST",

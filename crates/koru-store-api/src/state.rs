@@ -266,6 +266,7 @@ pub struct AppState {
     /// gone. See `sessions.rs`.
     pub sessions: Sessions,
     pub store: Mutex<KoruStore>,
+    pub(crate) backup_import_slot: Arc<tokio::sync::Semaphore>,
     /// Where this store keeps its data. Reported as **one opaque string** on a
     /// debug route and never as anything a client can take apart — third
     /// parties do not need the physical layout, and telling them makes it a
@@ -466,6 +467,7 @@ impl AppState {
             workspace_admission: std::sync::OnceLock::new(),
             sessions: Sessions::with_ttl(session_ttl),
             store: Mutex::new(store),
+            backup_import_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             root,
             channel,
             started_at,

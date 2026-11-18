@@ -179,7 +179,7 @@ fn import_is_only_on_the_open_profiles_page() {
     let (mut view, personal, work) = manage(&[]);
     assert!(view.laid.placed(Control::ImportWorkspaces).is_some());
     assert!(press(&mut view, Control::ImportWorkspaces));
-    assert_eq!(requests(&mut view), [Request::ImportContent]);
+    assert_eq!(requests(&mut view), [Request::ImportContent(personal.id)]);
 
     view.show(Page::Profile(work.id));
     assert!(

@@ -4506,6 +4506,7 @@ impl MainView {
                         | MenuAction::ClearRecents
                         | MenuAction::ImportAs
                         | MenuAction::ImportFiles
+                        | MenuAction::ImportWorkspaceBackup(_)
                         | MenuAction::OcrSettings(_)
                         | MenuAction::RescanAllFiles
                 ),
@@ -4947,6 +4948,9 @@ impl MainView {
                 MenuAction::ImportFiles => self.ask_pane(PaneRequest::ImportFiles(
                     koru_workspace_host::ImportSourceSelection::Picker,
                 )),
+                MenuAction::ImportWorkspaceBackup(profile) => {
+                    self.ask_pane(PaneRequest::ImportWorkspaceBackup(profile))
+                }
                 MenuAction::OcrSettings(_) => self.open_reader_settings(),
                 MenuAction::RescanAllFiles => self.current_workspace().is_some_and(|workspace| {
                     self.ask_pane(PaneRequest::RescanWorkspaceFiles(workspace))
@@ -7186,7 +7190,9 @@ impl MainView {
                 crate::manage::Request::Rename(id) => self.start_profile_rename(id),
                 crate::manage::Request::ChangeIconAndColor(id) => self.start_profile_icon(id),
                 crate::manage::Request::NewWorkspace(profile) => self.new_workspace_for(profile),
-                crate::manage::Request::ImportContent => self.open_import_menu(),
+                crate::manage::Request::ImportContent(profile) => {
+                    self.open_import_menu_for(Some(profile))
+                }
                 crate::manage::Request::OpenWorkspace(id) => self.open_workspace(id),
                 // The button's corner, out of the tab's coordinates into the
                 // window's.
@@ -8027,16 +8033,19 @@ impl MainView {
     /// entry. It shares the NewTab subject because those are the same import
     /// actions; only the parent menu's New document row is omitted here.
     fn open_import_menu(&mut self) -> bool {
+        self.open_import_menu_for(None)
+    }
+
+    fn open_import_menu_for(&mut self, profile: Option<koru_core::ProfileId>) -> bool {
         let at = self
             .explore
             .workspace_import_anchor(self.explore_popover_area(), self.viewport)
             .unwrap_or(self.pointer);
-        let mut menu = ContextMenu::new(
-            &mut self.engine,
-            MenuSubject::NewTab,
-            at,
-            context_menu::import_menu_items(),
-        );
+        let mut items = context_menu::import_menu_items();
+        if let Some(profile) = profile {
+            items.insert(1, MenuAction::ImportWorkspaceBackup(profile));
+        }
+        let mut menu = ContextMenu::new(&mut self.engine, MenuSubject::NewTab, at, items);
         let enabled = self.enabled_items(&menu);
         menu.step(&enabled, 1);
         self.menu = Some(menu);

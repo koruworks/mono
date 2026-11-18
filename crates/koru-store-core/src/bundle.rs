@@ -169,6 +169,72 @@ impl ImportPublication {
     }
 }
 
+impl BundleManifest {
+    pub(crate) fn validate_index(&self) -> Result<()> {
+        if self.format_version > BUNDLE_FORMAT_VERSION {
+            return Err(Error::new(
+                Code::BundleFormatUnsupported,
+                format!(
+                    "this bundle is format {} and this build understands {BUNDLE_FORMAT_VERSION}",
+                    self.format_version
+                ),
+            ));
+        }
+        let mut documents = HashSet::new();
+        let mut manifests = 0;
+        for entry in &self.documents {
+            if entry.kind == DocumentKind::Governance {
+                return Err(Error::bare(Code::Forbidden));
+            }
+            if !documents.insert(entry.id) {
+                return Err(Error::new(
+                    Code::InvalidRequest,
+                    "the bundle lists a document twice",
+                ));
+            }
+            if entry.kind == DocumentKind::Manifest {
+                manifests += 1;
+            }
+        }
+        if manifests != 1 {
+            return Err(Error::new(
+                Code::InvalidRequest,
+                "the bundle must contain exactly one manifest",
+            ));
+        }
+        let mut versions = std::collections::HashMap::new();
+        for entry in &self.history_versions {
+            if !documents.contains(&entry.document)
+                || versions.insert(entry.id, entry.document).is_some()
+            {
+                return Err(Error::new(
+                    Code::InvalidRequest,
+                    "invalid history version index",
+                ));
+            }
+        }
+        let mut entries = HashSet::new();
+        for entry in &self.history_entries {
+            if !entries.insert(entry.id) || versions.get(&entry.version) != Some(&entry.document) {
+                return Err(Error::new(
+                    Code::InvalidRequest,
+                    "invalid history entry index",
+                ));
+            }
+        }
+        let mut blobs = HashSet::new();
+        for entry in &self.blobs {
+            if !blobs.insert(&entry.hash) {
+                return Err(Error::new(
+                    Code::InvalidRequest,
+                    "the bundle lists a blob twice",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Bundle {
     /// Check the bundle is internally consistent before anything is written.
     ///
@@ -176,35 +242,7 @@ impl Bundle {
     /// importing half a workspace and then discovering the rest is unreadable
     /// leaves a workspace that looks present and is not.
     pub fn validate(&self) -> Result<()> {
-        if self
-            .manifest
-            .documents
-            .iter()
-            .any(|document| document.kind == DocumentKind::Governance)
-        {
-            return Err(Error::bare(Code::Forbidden));
-        }
-        if self.manifest.format_version > BUNDLE_FORMAT_VERSION {
-            return Err(Error::new(
-                Code::BundleFormatUnsupported,
-                format!(
-                    "this bundle is format {} and this build understands {BUNDLE_FORMAT_VERSION}",
-                    self.manifest.format_version
-                ),
-            ));
-        }
-        if !self
-            .manifest
-            .documents
-            .iter()
-            .any(|d| d.kind == DocumentKind::Manifest)
-        {
-            return Err(Error::new(
-                Code::InvalidRequest,
-                "the bundle has no manifest document",
-            ));
-        }
-        let mut document_ids = HashSet::new();
+        self.manifest.validate_index()?;
         if self.snapshots.len() != self.manifest.documents.len() {
             return Err(Error::new(
                 Code::InvalidRequest,
@@ -212,12 +250,6 @@ impl Bundle {
             ));
         }
         for document in &self.manifest.documents {
-            if !document_ids.insert(document.id) {
-                return Err(Error::new(
-                    Code::InvalidRequest,
-                    "the bundle lists a document twice",
-                ));
-            }
             let Some((_, bytes)) = self.snapshots.iter().find(|(id, _)| *id == document.id) else {
                 return Err(Error::new(
                     Code::InvalidRequest,
@@ -239,26 +271,13 @@ impl Bundle {
             })?;
         }
 
-        let carried_documents: HashSet<_> = self
-            .manifest
-            .documents
-            .iter()
-            .map(|document| document.id)
-            .collect();
         if self.history_snapshots.len() != self.manifest.history_versions.len() {
             return Err(Error::new(
                 Code::InvalidRequest,
                 "the bundle has unindexed history snapshots",
             ));
         }
-        let mut version_ids = HashSet::new();
         for version in &self.manifest.history_versions {
-            if !version_ids.insert(version.id) || !carried_documents.contains(&version.document) {
-                return Err(Error::new(
-                    Code::InvalidRequest,
-                    "invalid history version index",
-                ));
-            }
             let Some((_, bytes)) = self
                 .history_snapshots
                 .iter()
@@ -282,24 +301,6 @@ impl Bundle {
                     format!("a history snapshot is unreadable: {e}"),
                 )
             })?;
-        }
-        let mut entry_ids = HashSet::new();
-        for entry in &self.manifest.history_entries {
-            if !entry_ids.insert(entry.id)
-                || !carried_documents.contains(&entry.document)
-                || !version_ids.contains(&entry.version)
-                || self
-                    .manifest
-                    .history_versions
-                    .iter()
-                    .find(|version| version.id == entry.version)
-                    .is_none_or(|version| version.document != entry.document)
-            {
-                return Err(Error::new(
-                    Code::InvalidRequest,
-                    "invalid history entry index",
-                ));
-            }
         }
         let manifest_id = self.manifest_document().expect("checked above");
         let manifest = crate::manifest::Manifest::from_snapshot(
@@ -330,7 +331,6 @@ impl Bundle {
             ));
         }
 
-        let mut blob_ids = HashSet::new();
         if self.blobs.len() != self.manifest.blobs.len() {
             return Err(Error::new(
                 Code::InvalidRequest,
@@ -338,12 +338,6 @@ impl Bundle {
             ));
         }
         for blob in &self.manifest.blobs {
-            if !blob_ids.insert(blob.hash.clone()) {
-                return Err(Error::new(
-                    Code::InvalidRequest,
-                    "the bundle lists a blob twice",
-                ));
-            }
             let Some((_, bytes)) = self.blobs.iter().find(|(hash, _)| *hash == blob.hash) else {
                 return Err(Error::new(
                     Code::InvalidRequest,

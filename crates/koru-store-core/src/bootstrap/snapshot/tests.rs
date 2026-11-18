@@ -709,3 +709,45 @@ fn the_gate_counts_every_operation_an_edit_imports_against_the_budget() {
 }
 
 mod big_document;
+
+#[test]
+fn duplicate_backup_accepts_a_locally_registered_empty_root() {
+    let source = LoroDoc::new();
+    source.get_map("name").insert("x", "content").unwrap();
+    assert!(source.get_tree("empty tree").get_nodes(false).is_empty());
+    source.commit();
+    let bytes = source.export(ExportMode::Snapshot).unwrap();
+    assert_eq!(
+        admit_received(&bytes).err().unwrap().message(),
+        STATE_DISAGREES
+    );
+    let admitted = admit_private_backup(&bytes).unwrap();
+    assert_eq!(admitted.doc.oplog_vv(), source.oplog_vv());
+    assert_eq!(
+        admitted.doc.get_map("name").get_value(),
+        source.get_map("name").get_value()
+    );
+}
+
+#[test]
+fn duplicate_backup_comparison_retains_nonempty_root_state() {
+    let left = LoroDoc::new();
+    let right = LoroDoc::new();
+    left.get_map("content").insert("title", "left").unwrap();
+    right.get_map("content").insert("title", "right").unwrap();
+    assert_ne!(
+        state_with_empty_roots(&left, &LIMITS, true).ok().unwrap(),
+        state_with_empty_roots(&right, &LIMITS, true).ok().unwrap()
+    );
+}
+
+#[test]
+fn duplicate_backup_refuses_a_truncated_snapshot() {
+    let source = working_document(10, 1);
+    let mut bytes = source.export(ExportMode::Snapshot).unwrap();
+    bytes.truncate(bytes.len() / 2);
+    assert_eq!(
+        admit_private_backup(&bytes).err().unwrap().code(),
+        Code::CrdtRejected
+    );
+}

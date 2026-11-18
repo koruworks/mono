@@ -125,3 +125,20 @@ fn the_frame_is_self_identifying() {
     let framed = encode(&a_bundle(false)).unwrap();
     assert_eq!(&framed[..4], MAGIC);
 }
+
+#[test]
+fn the_streaming_duplicate_reads_existing_koru_framing_and_refuses_trailing_data() {
+    let bundle = a_bundle(false);
+    let mut bytes = encode(&bundle).unwrap();
+    let read = |bytes: &[u8]| {
+        use koru_store_core::service::DuplicateBundleInput;
+        let (mut input, index) = koru_store_wire::bundle::stream::Reader::open(bytes)?;
+        assert_eq!(index, bundle.manifest);
+        let snapshot = input.snapshot(&index.documents[0])?;
+        assert_eq!(snapshot.as_slice(), bundle.snapshots[0].1.as_slice());
+        input.finish()
+    };
+    read(&bytes).unwrap();
+    bytes.push(0);
+    assert_eq!(read(&bytes).unwrap_err().code(), Code::InvalidRequest);
+}

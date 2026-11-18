@@ -1240,6 +1240,7 @@ enum ImportMessage {
     },
     Inspected(Result<InspectedImport, String>),
     Imported(Result<koru_store_core::model::Workspace, String>),
+    BackupImported(Result<koru_store_core::model::Workspace, String>),
     ContentImported(Result<ContentImportSummary, koru_import::ImportError>),
     /// The Store answered an answer on the line in an import's summary, or a
     /// download it started moved on (OCR Plan 3.3). `Err` is the code of a
@@ -10965,6 +10966,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             PaneRequest::RenameWorkspace(id, name) => self.rename_workspace(id, &name),
             PaneRequest::RefreshWorkspaceStats => self.push_workspace_stats(),
             PaneRequest::ImportWorkspace => self.import_workspace(source),
+            PaneRequest::ImportWorkspaceBackup(profile) => {
+                self.import_workspace_backup(source, profile)
+            }
             PaneRequest::FinishWorkspaceImport(choice) => {
                 self.finish_workspace_import(source, choice)
             }
@@ -11715,6 +11719,49 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
     }
 
+    fn import_workspace_backup(&mut self, source: WindowId, profile: koru_core::ProfileId) {
+        if self.import_busy {
+            return;
+        }
+        let lang = koru_i18n::current();
+        let Some(path) = crate::dialogs::pick_open_file(
+            koru_i18n::t(lang, koru_i18n::Key::WorkspaceBackupImport),
+            &[crate::dialogs::FileFilter {
+                name: koru_i18n::t(lang, koru_i18n::Key::WorkspaceBackupFileType),
+                extensions: &["koru"],
+            }],
+            None,
+            self.panes.get(&source).map(|pane| pane.window.as_ref()),
+        ) else {
+            return;
+        };
+        self.import_busy = true;
+        self.notice(koru_i18n::t(lang, koru_i18n::Key::WorkspaceBackupImporting).to_owned());
+        let completions = self.import_tx.clone();
+        let wake = self.wake_proxy.clone();
+        let root = self.gateway_root.clone();
+        let segment = koru_workspace::fromstore::segment().to_owned();
+        let owner = koru_store_core::ProfileId::from_uuid(profile.as_uuid());
+        if let Err(error) = std::thread::Builder::new()
+            .name("koru-import-workspace-backup".into())
+            .spawn(move || {
+                let result = (|| {
+                    let backup = std::fs::File::open(path).map_err(|error| error.to_string())?;
+                    let client = client_at_segment(&segment, root.as_deref())
+                        .map_err(|error| error.to_string())?;
+                    client
+                        .store()
+                        .import_workspace_backup(backup, owner)
+                        .map_err(|error| error.to_string())
+                })();
+                let _ = completions.send(ImportMessage::BackupImported(result));
+                let _ = wake.send_event(Wake::Import);
+            })
+        {
+            self.handle_import_message(ImportMessage::BackupImported(Err(error.to_string())));
+        }
+    }
+
     /// Inspect and convert an older single-document workspace without blocking
     /// the event loop or modifying the selected folder.
     fn import_workspace(&mut self, source: WindowId) {
@@ -11794,6 +11841,20 @@ Nothing was written. The store starts on demand, so this usually means it could 
             }
             ImportMessage::Inspected(Ok(inspected)) => self.confirm_import(inspected),
             ImportMessage::ReaderAnswered(result) => self.reader_answered(result),
+            ImportMessage::BackupImported(result) => {
+                self.import_busy = false;
+                let lang = koru_i18n::current();
+                match result {
+                    Ok(_) => {
+                        self.runtime.request_catalog_refresh();
+                        self.notice(koru_i18n::t(lang, koru_i18n::Key::WorkspaceBackupImported).to_owned());
+                    }
+                    Err(error) => self.report(ErrorReport::new(
+                        koru_i18n::t(lang, koru_i18n::Key::WorkspaceBackupImportUnconfirmed),
+                        koru_i18n::t(lang, koru_i18n::Key::WorkspaceBackupImportCheckManage),
+                    ).with_details(error)),
+                }
+            }
             ImportMessage::Imported(Err(error)) => {
                 self.import_busy = false;
                 self.import_source = None;

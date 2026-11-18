@@ -314,6 +314,7 @@ pub enum MenuAction {
     /// *Import files…* — the file picker, files kept as files. The first
     /// row of the New… launcher's Import list, above the content formats.
     ImportFiles,
+    ImportWorkspaceBackup(koru_core::ProfileId),
     OcrSettings(Option<bool>),
     RescanAllFiles,
     /// **One of a run's results**, by its position in the snapshot the menu
@@ -1308,6 +1309,9 @@ impl MenuAction {
             MenuAction::ClearRecents => "Clear recents",
             MenuAction::ImportAs => "Import\u{2026}",
             MenuAction::ImportFiles => "Import files\u{2026}",
+            MenuAction::ImportWorkspaceBackup(_) => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::WorkspaceBackupImport)
+            }
             MenuAction::OcrSettings(enabled) => koru_i18n::t(
                 crate::format::lang(),
                 match enabled {
@@ -1621,7 +1625,9 @@ impl MenuAction {
                 Some(crate::panes::explore::rail::bucket_glyph(bucket))
             }
             MenuAction::NewTaskIn(_) => Some(koru_draw::icons::LIST),
-            MenuAction::ImportAs | MenuAction::ImportFiles => Some(koru_draw::icons::IMPORT),
+            MenuAction::ImportAs
+            | MenuAction::ImportFiles
+            | MenuAction::ImportWorkspaceBackup(_) => Some(koru_draw::icons::IMPORT),
             // The Agents identity glyph, the same one the slash row and
             // the document's row wear: four gestures, one mark.
             MenuAction::Delegate | MenuAction::TaskDelegate => Some(koru_draw::icons::ROBOT),

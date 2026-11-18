@@ -5,12 +5,18 @@
 //! The Store API and every client use this one codec.  The bundle's manifest
 //! is the index; document snapshots and blobs follow it in manifest order.
 
+pub mod stream;
+
 use koru_store_core::bundle::{Bundle, BundleManifest};
 use koru_store_core::errors::{Code, Error, Result};
 use koru_store_core::model::BlobHash;
 
 /// Self-identifying prefix for a framed Koru workspace bundle.
 pub const MAGIC: &[u8; 4] = b"KORU";
+
+/// Maximum encoded bytes of a single imported document. Attachment payloads
+/// are separately bounded and streamed.
+pub const DOCUMENT_IMPORT_BODY_LIMIT: usize = 512 * 1024 * 1024;
 
 pub fn encode(bundle: &Bundle) -> Result<Vec<u8>> {
     bundle.validate()?;

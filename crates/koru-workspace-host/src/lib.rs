@@ -3179,6 +3179,8 @@ pub enum PaneRequest {
     /// when it is free, or asks the Store to import a fully reminted copy; an
     /// identity that is already present can only take the copy path.
     ImportWorkspace,
+    /// Import an existing KORU backup as a new private workspace in this Profile.
+    ImportWorkspaceBackup(koru_core::ProfileId),
     /// The answer to the legacy import preview. `Cancel` performs no write.
     FinishWorkspaceImport(ImportChoice),
     /// Measure every workspace and push the answers back through
@@ -3354,6 +3356,7 @@ impl PaneRequest {
             Self::RenameFile(..) => "request.rename_file",
             Self::DownloadFile(..) => "request.download_file",
             Self::ImportWorkspace => "request.import_workspace",
+            Self::ImportWorkspaceBackup(_) => "request.import_workspace_backup",
             // The second half of an import, after the preview has been
             // answered: the conversion and the Store call, which is the
             // expensive one and therefore the one worth naming.
