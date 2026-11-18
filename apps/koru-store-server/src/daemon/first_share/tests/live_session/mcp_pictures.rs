@@ -52,6 +52,7 @@ async fn mcp_writer_adds_and_copies_images_through_original_scoped_store_publica
     let state = node.fixture.state.clone();
     tokio::task::spawn_blocking(move || {
         let _server = crate::shared_workspace_client_tests::Server::start(state, &rendezvous);
+        let client = koru_api_client::Client::open_at(koru_channel::segment(), &rendezvous).unwrap();
         let backend = LocalBackend::with_client_factory(std::sync::Arc::new(move || {
             koru_api_client::Client::open_at(koru_channel::segment(), &rendezvous)
         }))
@@ -87,13 +88,42 @@ async fn mcp_writer_adds_and_copies_images_through_original_scoped_store_publica
             "after_node_id": null,
         })).unwrap();
         assert_eq!(added["hash"], completed.hash);
+        let replacement_grant = invoke("create_image_upload", json!({
+            "workspace_id": workspace_id, "document_id": source_id,
+        })).unwrap();
+        let replacement_id = replacement_grant["upload_id"].as_str().unwrap();
+        let replacement_token = replacement_grant["upload"]["headers"]["authorization"]
+            .as_str().unwrap().strip_prefix("Upload ").unwrap();
+        let mut replacement_bytes = bytes.to_vec();
+        replacement_bytes.push(1);
+        let replacement = backend.uploads().complete(
+            replacement_id, replacement_token, &replacement_bytes,
+            koru_store_core::model::Timestamp::now().millis(), &backend,
+        ).unwrap();
+        assert_ne!(replacement.hash, completed.hash);
+        let replaced = invoke("replace_image", json!({
+            "workspace_id": workspace_id, "document_id": source_id, "base_revision": revision(&source_id),
+            "upload_id": replacement_id, "node_id": image_id,
+        })).unwrap();
+        assert_eq!(replaced["hash"], replacement.hash);
+        let current_source = WorkspaceDoc::from_snapshot(&client.snapshot(workspace, source).unwrap()).unwrap();
+        let source_id_typed = koru_core::NodeId::parse(&image_id).unwrap();
+        let koru_core::Content::Blob { hash, .. } = current_source.read(source_id_typed).unwrap().content else {
+            panic!("the previously added picture did not remain in place");
+        };
+        assert_eq!(hash.0, replacement.hash);
+
         let copied = invoke("copy_image", json!({
             "source_workspace_id": workspace_id, "source_document_id": source_id, "source_node_id": image_id,
             "workspace_id": workspace_id, "document_id": target_id, "base_revision": revision(&target_id),
             "parent_id": target_root.to_string(), "after_node_id": null,
         })).unwrap();
-        assert_eq!(copied["hash"], completed.hash);
-        let fresh = invoke("read_document", json!({"workspace_id": workspace_id, "document_id": target_id})).unwrap();
-        assert!(fresh.to_string().contains(copied["node_id"].as_str().unwrap()));
+        assert_eq!(copied["hash"], replacement.hash);
+        let current_target = WorkspaceDoc::from_snapshot(&client.snapshot(workspace, target).unwrap()).unwrap();
+        let target_id_typed = koru_core::NodeId::parse(copied["node_id"].as_str().unwrap()).unwrap();
+        let koru_core::Content::Blob { hash, .. } = current_target.read(target_id_typed).unwrap().content else {
+            panic!("copy was acknowledged without a durable picture node");
+        };
+        assert_eq!(hash.0, replacement.hash);
     }).await.unwrap();
 }

@@ -13184,12 +13184,10 @@ impl View for MainView {
     }
 
     fn image_placement_document(&self) -> Option<koru_core::DocumentId> {
-        match self.active_view() {
+        let tab = self.tabs().active_tab();
+        match &tab.view {
             TabView::Tasks(tasks) => tasks.page_document(),
-            _ => self
-                .tabs()
-                .get(self.tabs().active())
-                .and_then(|tab| tab.document),
+            _ => tab.document,
         }
     }
 
