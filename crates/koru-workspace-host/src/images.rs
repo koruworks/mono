@@ -20,7 +20,7 @@ use crate::app::Wake;
 use crate::image_decode::{self, view_scope};
 
 mod attachments;
-pub(crate) use attachments::attachment_scope;
+pub(crate) use attachments::{attachment_scope, own_copy_attachment_scope};
 
 const IMAGE_RETRY_EVERY: Duration = Duration::from_secs(3);
 const MAX_DEMAND: usize = 128;
@@ -67,6 +67,15 @@ fn read_and_decode(request: &ImageLoadRequest) -> Result<Option<Decoded>, Error>
                 return Ok(None);
             }
             let bytes = blobs.get_shared(document_id(*document), &hash, INPUT_LIMIT)?;
+            contained_decode(&bytes)
+        }
+        (ImageViewScope::OwnCopy { .. }, Blobs::Store(blobs)) => {
+            if !koru_agent_worker::contained_pipe::AVAILABLE {
+                return Ok(None);
+            }
+            let scope = own_copy_attachment_scope(&request.key)
+                .ok_or_else(|| Error::bare(Code::Forbidden))?;
+            let bytes = blobs.get_own_copy(&scope, INPUT_LIMIT)?;
             contained_decode(&bytes)
         }
         (ImageViewScope::Private(_), Blobs::Store(blobs)) => {
@@ -282,6 +291,12 @@ impl ImageLoader {
                             self.receive_shared(result, workspace, images)
                         }
                     }
+                    ImageViewScope::OwnCopy { .. }
+                        if result.access_epoch.is_some()
+                            && scope_epoch(workspace, result.key.0) == result.access_epoch =>
+                    {
+                        self.receive_own_copy(result, images)
+                    }
                     ImageViewScope::Private(scope) => self.receive_private(
                         workspace_id(scope),
                         result.key.1,
@@ -334,6 +349,7 @@ impl ImageLoader {
             }
             let blobs = match scope {
                 ImageViewScope::Shared { document, .. }
+                | ImageViewScope::OwnCopy { document, .. }
                     if view_scope(workspace, document_id(document)) == scope =>
                 {
                     workspace
@@ -345,7 +361,7 @@ impl ImageLoader {
             };
             let access_epoch = scope_epoch(workspace, scope);
             if let Some(blobs) = blobs
-                && (!matches!(scope, ImageViewScope::Shared { .. }) || access_epoch.is_some())
+                && (!scope.attachment_pixels() || access_epoch.is_some())
                 && let Some(tx) = &self.tx
                 && tx
                     .try_send(ImageLoadRequest {
@@ -500,6 +516,24 @@ impl ImageLoader {
         images.invalidate_shared_previews(key.0, Some(&key.1));
         self.prioritize(key);
         true
+    }
+
+    fn receive_own_copy(&mut self, result: ImageLoadResult, images: &mut ImageCache) -> bool {
+        let (scope, hash) = result.key;
+        match result.decoded {
+            Ok(Some(decoded)) => images.insert_shared(scope, &hash, decoded.brush, decoded.mip),
+            Ok(None) => images.set_shared_hold(scope, &hash, "shared_preview_unavailable", None),
+            Err(error) if error.code() == Code::PayloadTooLarge => {
+                images.set_shared_transfer_hold(scope, &hash, "shared_attachment_save", None)
+            }
+            Err(error) => {
+                if !scoped_refusal_is_final(error.code()) && self.shared_retry.len() < MAX_DEMAND {
+                    self.shared_retry
+                        .insert((scope, hash.clone()), Instant::now() + IMAGE_RETRY_EVERY);
+                }
+                images.set_shared_hold(scope, &hash, "shared_preview_missing", None)
+            }
+        }
     }
 
     fn receive_shared(
@@ -710,14 +744,19 @@ fn preview_feedback(
 }
 
 fn scope_epoch(workspace: &Workspace, scope: ImageViewScope) -> Option<u64> {
-    let ImageViewScope::Shared { document, .. } = scope else {
-        return None;
+    let document = match scope {
+        ImageViewScope::Shared { document, .. } | ImageViewScope::OwnCopy { document, .. } => {
+            document_id(document)
+        }
+        _ => return None,
     };
-    let document = document_id(document);
     if view_scope(workspace, document) != scope {
         return None;
     }
-    workspace.attachment_access_epoch(document)
+    match scope {
+        ImageViewScope::OwnCopy { access_epoch, .. } => Some(access_epoch),
+        _ => workspace.attachment_access_epoch(document),
+    }
 }
 
 /// Whether a scoped read's refusal stands however often it is asked: every

@@ -138,3 +138,22 @@ fn one_batch_waits_for_the_last_visible_picture_without_waiting_for_earlier_pair
         after
     ));
 }
+
+#[test]
+fn own_copy_never_converts_to_a_current_member_transfer_request() {
+    let hash = format!("b3:{}", "ef".repeat(32));
+    let own = ImageViewScope::OwnCopy {
+        workspace: 1,
+        document: 2,
+        genesis: [b'a'; 64],
+        access_epoch: 4,
+    };
+    let old_member = ImageViewScope::Shared {
+        workspace: 1,
+        document: 2,
+        genesis: [b'a'; 64],
+    };
+    assert!(attachment_scope(&(own, hash.clone())).is_none());
+    assert!(own_copy_attachment_scope(&(old_member, hash.clone())).is_none());
+    assert!(own_copy_attachment_scope(&(own, hash)).is_some());
+}

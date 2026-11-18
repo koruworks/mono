@@ -31,5 +31,5 @@ fn a_complete_bundle_replaces_the_destination_and_leaves_no_part() {
     write_bundle(&out, b"complete store bundle").unwrap();
 
     assert_eq!(fs::read(&out).unwrap(), b"complete store bundle");
-    assert!(!part_path(&out).exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

@@ -4,7 +4,7 @@
 //!
 //! The Store owns the bundle bytes: manifest, every document snapshot and
 //! every blob. The shell owns only the destination picker and the last durable
-//! filesystem step. Bytes go through a sibling, process-named `.part`; only a
+//! filesystem step. Bytes go through a unique sibling `.part`; only a
 //! complete, flushed bundle replaces the chosen path.
 
 use std::fs;
@@ -32,27 +32,44 @@ pub fn suggested_name(workspace: &str, stamp: &str) -> String {
     format!("{safe} {stamp}.koru")
 }
 
-/// Durably write `bytes`, then atomically replace `to` with the completed file.
+/// Durably write bytes and atomically replace the destination.
 pub fn write_bundle(to: &Path, bytes: &[u8]) -> io::Result<()> {
-    let part = part_path(to);
-    let result = (|| {
-        let mut file = fs::File::create(&part)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        replace(&part, to)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&part);
-    }
-    result
+    write_bundle_from(to, |file| file.write_all(bytes))
 }
 
-fn part_path(to: &Path) -> PathBuf {
-    let name = to
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("workspace.koru");
-    to.with_file_name(format!("{name}.{}.part", std::process::id()))
+pub(crate) fn write_bundle_from(
+    to: &Path,
+    fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let (stage, mut file) = StagingPath::create(to)?;
+    fill(&mut file)?;
+    file.sync_all()?;
+    drop(file);
+    replace(stage.path(), to)
+}
+
+/// A unique sibling shared by attachment saves and backup exports.
+pub(crate) struct StagingPath(PathBuf);
+
+impl StagingPath {
+    pub(crate) fn create(beside: &Path) -> io::Result<(Self, fs::File)> {
+        let path = beside.with_file_name(format!(".koru-stage-{}.part", uuid::Uuid::new_v4()));
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok((Self(path), file))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for StagingPath {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 pub(crate) fn replace(from: &Path, to: &Path) -> io::Result<()> {

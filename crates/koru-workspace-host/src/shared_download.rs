@@ -1,32 +1,49 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Materialize exactly one shared attachment to a user-selected destination.
+use crate::export::StagingPath;
 use koru_store_core::{Code, Error, Result};
 use koru_store_wire::AttachmentScope;
 use koru_workspace::store::StoreBlobs;
-use std::{
-    fs::{self, OpenOptions},
-    path::{Path, PathBuf},
-};
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AttachmentRead {
+    Member,
+    OwnCopy,
+}
+
+impl AttachmentRead {
+    pub(crate) fn write(
+        self,
+        blobs: &StoreBlobs,
+        scope: &AttachmentScope,
+        output: &mut impl std::io::Write,
+    ) -> Result<u64> {
+        match self {
+            Self::Member => blobs.write_shared_attachment(scope, output),
+            Self::OwnCopy => blobs.write_own_copy_attachment(scope, output),
+        }
+    }
+}
 
 pub(crate) struct Saved {
     pub(crate) mark_available: bool,
 }
 
 pub(crate) struct Staged {
-    path: PathBuf,
+    stage: StagingPath,
     pub(crate) size: u64,
 }
 
 impl Staged {
     pub(crate) fn path(&self) -> &Path {
-        &self.path
+        self.stage.path()
     }
 
-    pub(crate) fn publish(mut self, to: &Path, require_mark: bool) -> Result<Saved> {
-        let saved = apply_mark_policy(mark_downloaded(&self.path), require_mark)?;
-        crate::export::replace(&self.path, to).map_err(storage_failed)?;
-        self.path.clear();
+    pub(crate) fn publish(self, to: &Path, require_mark: bool) -> Result<Saved> {
+        let saved = apply_mark_policy(mark_downloaded(self.path()), require_mark)?;
+        crate::export::replace(self.path(), to).map_err(storage_failed)?;
         Ok(saved)
     }
 
@@ -34,7 +51,7 @@ impl Staged {
         let saved = apply_mark_policy(mark_downloaded(&self.path), false)?;
         for _ in 0..8 {
             let to = koru_export::unique_path(directory, name);
-            match crate::export::publish_new(&self.path, &to) {
+            match crate::export::publish_new(self.path(), &to) {
                 Ok(()) => {
                     return Ok(saved);
                 }
@@ -46,40 +63,27 @@ impl Staged {
     }
 }
 
-impl Drop for Staged {
-    fn drop(&mut self) {
-        if !self.path.as_os_str().is_empty() {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
-pub(crate) fn stage(blobs: &StoreBlobs, scope: &AttachmentScope, beside: &Path) -> Result<Staged> {
-    let part = beside.with_file_name(format!(".koru-attachment-{}.part", uuid::Uuid::new_v4()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&part)
-        .map_err(storage_failed)?;
-    let result = (|| {
-        // Store owns fetching and streaming under the same captured permit.
-        // It verifies the guarded EOF before this staged file may be published.
-        let size = blobs.write_shared_attachment(scope, &mut file)?;
-        file.sync_all().map_err(storage_failed)?;
-        Ok(size)
-    })();
+pub(crate) fn stage(
+    blobs: &StoreBlobs,
+    scope: &AttachmentScope,
+    beside: &Path,
+    read: AttachmentRead,
+) -> Result<Staged> {
+    let (stage, mut file) = StagingPath::create(beside).map_err(storage_failed)?;
+    // The Store owns its captured read permit and the EOF guard.
+    let size = read.write(blobs, scope, &mut file)?;
+    file.sync_all().map_err(storage_failed)?;
     drop(file);
-    match result {
-        Ok(size) => Ok(Staged { path: part, size }),
-        Err(error) => {
-            let _ = fs::remove_file(part);
-            Err(error)
-        }
-    }
+    Ok(Staged { stage, size })
 }
 
-pub(crate) fn save(blobs: &StoreBlobs, scope: &AttachmentScope, to: &Path) -> Result<Saved> {
-    stage(blobs, scope, to)?.publish(to, false)
+pub(crate) fn save(
+    blobs: &StoreBlobs,
+    scope: &AttachmentScope,
+    to: &Path,
+    read: AttachmentRead,
+) -> Result<Saved> {
+    stage(blobs, scope, to, read)?.publish(to, false)
 }
 
 fn apply_mark_policy(mark: std::io::Result<()>, require_mark: bool) -> Result<Saved> {

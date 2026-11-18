@@ -53,6 +53,7 @@ use crate::settings::{
     PreIdentityPreferences, PreIdentitySettings, Settings, Written, restorable_position,
     usable_window_position,
 };
+use crate::shared_download::AttachmentRead;
 
 use crate::startup;
 use crate::{
@@ -1178,6 +1179,7 @@ impl Drop for FileActionPermit {
 enum FileActionMode {
     Private,
     Shared,
+    OwnCopy,
     Unknown,
 }
 
@@ -1185,18 +1187,22 @@ impl FileActionMode {
     fn reserve(self, busy: &Arc<AtomicBool>) -> Result<Option<FileActionPermit>, ()> {
         match self {
             Self::Private => Ok(None),
-            Self::Shared | Self::Unknown => FileActionPermit::acquire(busy).map(Some).ok_or(()),
+            Self::Shared | Self::OwnCopy | Self::Unknown => {
+                FileActionPermit::acquire(busy).map(Some).ok_or(())
+            }
         }
     }
 
-    fn check_scope(self, shared: bool) -> Result<(), String> {
-        if matches!(
-            (self, shared),
-            (Self::Private, true) | (Self::Shared, false)
-        ) {
-            return Err(koru_store_core::Error::bare(koru_store_core::Code::Forbidden).to_string());
-        }
-        Ok(())
+    fn check_scope(self, actual: Option<AttachmentRead>) -> Result<(), String> {
+        let valid = match self {
+            Self::Private => actual.is_none(),
+            Self::Shared => actual == Some(AttachmentRead::Member),
+            Self::OwnCopy => actual == Some(AttachmentRead::OwnCopy),
+            Self::Unknown => actual != Some(AttachmentRead::OwnCopy),
+        };
+        valid.then_some(()).ok_or_else(|| {
+            koru_store_core::Error::bare(koru_store_core::Code::Forbidden).to_string()
+        })
     }
 }
 
@@ -1307,6 +1313,7 @@ enum ImportMessage {
         result: Result<(), String>,
     },
     SharedFileImageOpened {
+        read: AttachmentRead,
         source: WindowId,
         file: koru_core::DocumentId,
         name: String,
@@ -2182,6 +2189,14 @@ fn workspace_remote_files(
             },
         )
         .map_err(|error| error.to_string())?;
+    if standing
+        .sharing
+        .as_ref()
+        .is_some_and(|sharing| sharing.ended.is_some())
+    {
+        // An Own copy never presents a remote fetch, even for missing files.
+        return Ok(Vec::new());
+    }
     if standing.refusal.is_some() {
         return Err(koru_store_core::Error::bare(koru_store_core::Code::Forbidden).to_string());
     }
@@ -6842,7 +6857,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             ImageViewScope::Hidden if workspace.store_client().is_none() => {
                 ImageWriteScope::Private(ImageViewScope::Hidden)
             }
-            ImageViewScope::Hidden => ImageWriteScope::Refused,
+            ImageViewScope::Hidden | ImageViewScope::OwnCopy { .. } => ImageWriteScope::Refused,
         }
     }
 
@@ -7702,13 +7717,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
         &self,
         scope: &koru_store_wire::AttachmentScope,
         access_epoch: u64,
+        read: AttachmentRead,
     ) -> bool {
+        use koru_draw::image::ImageViewScope;
         let file = koru_core::DocumentId::from_uuid(scope.document.as_uuid());
         let workspace = &self.runtime.workspace;
         let current = crate::image_decode::view_scope(workspace, file);
-        let exact = crate::images::attachment_scope(&(current, scope.hash.to_string()));
+        let key = (current, scope.hash.to_string());
+        let exact = match read {
+            AttachmentRead::Member
+                if workspace.attachment_access_epoch(file) == Some(access_epoch) =>
+            {
+                crate::images::attachment_scope(&key)
+            }
+            AttachmentRead::OwnCopy if matches!(current, ImageViewScope::OwnCopy { access_epoch: epoch, .. } if epoch == access_epoch) => {
+                crate::images::own_copy_attachment_scope(&key)
+            }
+            _ => None,
+        };
         exact.as_ref() == Some(scope)
-            && workspace.attachment_access_epoch(file) == Some(access_epoch)
     }
 
     fn service_images(&mut self) -> bool {
@@ -8267,7 +8294,22 @@ Nothing was written. The store starts on demand, so this usually means it could 
     fn save_shared_picture(&mut self, request: koru_draw::image::PictureTransferIntent) {
         use koru_i18n::{Key, current, t};
         let lang = current();
-        let Some(scope) = crate::images::attachment_scope(&(request.scope, request.hash)) else {
+        let key = (request.scope, request.hash);
+        let (read, exact) = if matches!(
+            request.scope,
+            koru_draw::image::ImageViewScope::OwnCopy { .. }
+        ) {
+            (
+                AttachmentRead::OwnCopy,
+                crate::images::own_copy_attachment_scope(&key),
+            )
+        } else {
+            (
+                AttachmentRead::Member,
+                crate::images::attachment_scope(&key),
+            )
+        };
+        let Some(scope) = exact else {
             return;
         };
         let document = koru_core::DocumentId::from_uuid(scope.document.as_uuid());
@@ -8279,13 +8321,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return;
         };
         let suggested = format!("{}.bin", t(lang, Key::SharedAttachmentPictureName));
-        self.save_shared_attachment(blobs, scope, suggested);
+        self.save_shared_attachment(blobs, scope, suggested, read);
     }
 
     fn file_action_mode(&self, document: koru_core::DocumentId) -> FileActionMode {
         match crate::image_decode::view_scope(&self.runtime.workspace, document) {
             koru_draw::image::ImageViewScope::Private(_) => FileActionMode::Private,
             koru_draw::image::ImageViewScope::Shared { .. } => FileActionMode::Shared,
+            koru_draw::image::ImageViewScope::OwnCopy { .. } => FileActionMode::OwnCopy,
             koru_draw::image::ImageViewScope::Hidden => FileActionMode::Unknown,
         }
     }
@@ -8309,10 +8352,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
         blobs: koru_workspace::store::StoreBlobs,
         scope: koru_store_wire::AttachmentScope,
         suggested: String,
+        read: AttachmentRead,
     ) {
         use koru_i18n::{Key, current, t};
         let lang = current();
-        let Some(action) = self.begin_file_action(FileActionMode::Shared) else {
+        let mode = match read {
+            AttachmentRead::Member => FileActionMode::Shared,
+            AttachmentRead::OwnCopy => FileActionMode::OwnCopy,
+        };
+        let Some(action) = self.begin_file_action(mode) else {
             return;
         };
         let Some(destination) = crate::dialogs::pick_save_file(
@@ -8331,7 +8379,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if let Err(error) = std::thread::Builder::new()
             .name("koru-save-shared-picture".into())
             .spawn(move || {
-                let result = crate::shared_download::save(&blobs, &scope, &destination)
+                let result = crate::shared_download::save(&blobs, &scope, &destination, read)
                     .map_err(|error| error.to_string());
                 action.finish(ImportMessage::SharedAttachmentSaved {
                     name,
@@ -8352,7 +8400,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     /// Copy decoded pixels for a blob hash to the system clipboard.
     fn copy_image_hash(&self, hash: &str) {
-        if !self.images.contains(hash) {
+        if !self.images.contains(hash)
+            || matches!(
+                self.images.view_scope(),
+                koru_draw::image::ImageViewScope::OwnCopy { .. }
+            )
+        {
             return;
         }
         let Some(brush) = self.images.get(hash) else {
@@ -12078,6 +12131,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     shared.blobs,
                     shared.scope,
                     crate::shared_attachment_file::safe_filename(&entry.title, entry.mime.as_deref()),
+                    shared.read,
                 ),
                 Ok((workspace, entry, None)) => self.save_located_file(id, workspace, entry.title),
                 Err(error) => self.report(ErrorReport::new("File not found", "It may have been removed in another window.").with_details(error)),
@@ -12164,13 +12218,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     ).with_details(error)),
                 }
             }
-            ImportMessage::SharedFileImageOpened { source, file, name, scope, access_epoch, image } => {
+            ImportMessage::SharedFileImageOpened { read, source, file, name, scope, access_epoch, image } => {
                 let Some(access_epoch) = access_epoch else {
                     return;
                 };
                 // The worker checked the typed Store snapshot after decode.
                 // If the file is open locally, also check its newer mirror.
-                if !self.shared_file_view_is_current(&scope, access_epoch)
+                if !self.shared_file_view_is_current(&scope, access_epoch, read)
                     || self.runtime.workspace.document(file).is_some_and(|doc| typed_file_hash(doc).as_ref() != Ok(&scope.hash))
                 {
                     return;
@@ -12339,7 +12393,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     let client = client_at_segment(&segment, root.as_deref())
                         .map_err(|error| error.to_string())?;
                     let shared = shared_workspace_file(&client, workspace, store_id)?;
-                    action.mode.check_scope(shared.is_some())?;
+                    action
+                        .mode
+                        .check_scope(shared.as_ref().map(|file| file.read))?;
                     Ok((workspace, entry, shared))
                 })();
                 action.finish(ImportMessage::FileLocatedForSave { id, result });
@@ -12390,7 +12446,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     let client = client_at_segment(&segment, root.as_deref())
                         .map_err(|error| error.to_string())?;
                     let shared = shared_workspace_file(&client, store_ws, store_id)?;
-                    action.mode.check_scope(shared.is_some())?;
+                    action
+                        .mode
+                        .check_scope(shared.as_ref().map(|file| file.read))?;
                     let bytes =
                         workspace_file_bytes(&segment, root.as_deref(), store_ws, store_id)?;
                     std::fs::write(&worker_destination, bytes).map_err(|error| error.to_string())
@@ -12868,7 +12926,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         let client = client_at_segment(&segment, root.as_deref())
                             .map_err(|error| error.to_string())?;
                         let shared = shared_workspace_file(&client, store_ws, store_id)?;
-                        action.mode.check_scope(shared.is_some())?;
+                        action
+                            .mode
+                            .check_scope(shared.as_ref().map(|file| file.read))?;
                         if let Some(shared) = shared {
                             let saved = shared
                                 .save_unique(&worker_destination, &name, mime.as_deref())
@@ -12933,7 +12993,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 .panes
                 .get_mut(&source)
                 .is_some_and(|pane| pane.view.begin_file_image_open(id));
-        let access_epoch = self.runtime.workspace.attachment_access_epoch(id);
+        let access_epoch = self
+            .runtime
+            .workspace
+            .attachment_access_epoch(id)
+            .or_else(|| {
+                self.runtime
+                    .workspace
+                    .own_copy_image_authority(id)
+                    .map(|(_, _, epoch)| epoch)
+            });
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
         let store_id = koru_store_core::ids::DocumentId::from_uuid(id.as_uuid());
@@ -12948,7 +13017,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     let client = client_at_segment(&segment, root.as_deref())
                         .map_err(|error| error.to_string())?;
                     let shared = shared_workspace_file(&client, workspace, store_id)?;
-                    action.mode.check_scope(shared.is_some())?;
+                    action
+                        .mode
+                        .check_scope(shared.as_ref().map(|file| file.read))?;
                     if let Some(shared) = shared {
                         use crate::shared_attachment_file::PreparedOpen;
                         use koru_store_core::Code;
@@ -12968,6 +13039,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                         });
                                     }
                                     return Ok(ImportMessage::SharedFileImageOpened {
+                                        read: shared.read,
                                         source,
                                         file: id,
                                         name: name.clone(),
@@ -13099,7 +13171,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     let client = client_at_segment(&segment, root.as_deref())
                         .map_err(|error| error.to_string())?;
                     let shared = shared_workspace_file(&client, store_ws, store_id)?;
-                    action.mode.check_scope(shared.is_some())?;
+                    action
+                        .mode
+                        .check_scope(shared.as_ref().map(|file| file.read))?;
                     if let Some(shared) = shared {
                         shared.download().map_err(|error| error.to_string())
                     } else {
@@ -13247,7 +13321,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         let client = client_at_segment(&segment, root.as_deref())
                             .map_err(|error| error.to_string())?;
                         let shared = shared_workspace_file(&client, store_ws, store_id)?;
-                        action.mode.check_scope(shared.is_some())?;
+                        action
+                            .mode
+                            .check_scope(shared.as_ref().map(|file| file.read))?;
                         if let Some(shared) = shared {
                             use crate::shared_attachment_file::PreparedOpen;
                             let PreparedOpen::External(path) = shared
@@ -15130,6 +15206,20 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// Ask the Store for one complete workspace bundle and write it away from
     /// the event-loop thread.
     fn export_workspace(&mut self, id: WorkspaceId) {
+        let workspace = koru_store_core::WorkspaceId::from_uuid(id.as_uuid());
+        let former = self
+            .runtime
+            .workspace
+            .own_copy_identity(workspace)
+            .is_some();
+        let action = if former {
+            let Some(action) = self.begin_file_action(FileActionMode::OwnCopy) else {
+                return;
+            };
+            Some(action)
+        } else {
+            None
+        };
         let name = self.runtime.workspace_name(id);
         let suggested = export::suggested_name(&name, &koru_docstore::backup::stamp_now());
         let Some(to) = crate::dialogs::pick_save_file(
@@ -15156,20 +15246,32 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 let result = (|| {
                     let client =
                         client_at_segment(&segment, root.as_deref()).map_err(|e| e.to_string())?;
+                    if former {
+                        return export::write_bundle_from(&thread_to, |file| {
+                            client
+                                .store()
+                                .write_own_copy_bundle(workspace, file)
+                                .map_err(std::io::Error::other)
+                        })
+                        .map_err(|error| error.to_string());
+                    }
                     let bytes = client
-                        .export_workspace(koru_store_core::ids::WorkspaceId::from_uuid(
-                            id.as_uuid(),
-                        ))
+                        .export_workspace(workspace)
                         .map_err(|error| error.to_string())?;
                     export::write_bundle(&thread_to, &bytes).map_err(|error| error.to_string())
                 })();
-                let _ = tx.send(ImportMessage::Exported {
+                let completion = ImportMessage::Exported {
                     id,
                     name: thread_name,
                     destination: thread_to,
                     result,
-                });
-                let _ = proxy.send_event(Wake::Import);
+                };
+                if let Some(action) = action {
+                    action.finish(completion);
+                } else {
+                    let _ = tx.send(completion);
+                    let _ = proxy.send_event(Wake::Import);
+                }
             })
         {
             self.report(
@@ -21985,9 +22087,23 @@ mod tests {
         let shared = FileActionMode::Shared.reserve(&busy).unwrap();
         assert!(shared.is_some());
         assert!(FileActionMode::Unknown.reserve(&busy).is_err());
-        assert!(FileActionMode::Private.check_scope(false).is_ok());
-        assert!(FileActionMode::Private.check_scope(true).is_err());
-        assert!(FileActionMode::Shared.check_scope(false).is_err());
+        assert!(FileActionMode::Private.check_scope(None).is_ok());
+        assert!(
+            FileActionMode::Private
+                .check_scope(Some(super::AttachmentRead::Member))
+                .is_err()
+        );
+        assert!(FileActionMode::Shared.check_scope(None).is_err());
+        assert!(
+            FileActionMode::OwnCopy
+                .check_scope(Some(super::AttachmentRead::Member))
+                .is_err()
+        );
+        assert!(
+            FileActionMode::Shared
+                .check_scope(Some(super::AttachmentRead::OwnCopy))
+                .is_err()
+        );
     }
 
     #[test]

@@ -2209,7 +2209,13 @@ fn paste_rows<E: Editing + ?Sized>(
         row.image
             .as_ref()
             .and_then(|image| image.origin)
-            .is_some_and(|(_, scope)| scope == koru_draw::image::ImageViewScope::Hidden)
+            .is_some_and(|(_, scope)| {
+                matches!(
+                    scope,
+                    koru_draw::image::ImageViewScope::Hidden
+                        | koru_draw::image::ImageViewScope::OwnCopy { .. }
+                )
+            })
     }) {
         e.view_mut().wants_toast = Some(shared_images_not_pasted().into());
         return true;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! File-type and filename policy for bytes received in a shared workspace.
+use crate::shared_download::AttachmentRead;
 use koru_ui::media_viewer::ViewerImage;
 pub(crate) const HEADER_BYTES: usize = 16;
 const MAX_STEM_BYTES: usize = 120;
@@ -158,6 +159,7 @@ use std::{
 pub(crate) struct SharedFile {
     pub(crate) blobs: StoreBlobs,
     pub(crate) scope: AttachmentScope,
+    pub(crate) read: AttachmentRead,
 }
 
 pub(crate) enum PreparedOpen {
@@ -179,11 +181,18 @@ pub(crate) fn locate(
             branches: Vec::new(),
         },
     )?;
-    if probe.refusal.is_some() {
-        return Err(Error::bare(Code::Forbidden));
-    }
     let Some(sharing) = probe.sharing else {
+        if probe.refusal.is_some() {
+            return Err(Error::bare(Code::Forbidden));
+        }
         return Ok(None);
+    };
+    let read = if sharing.ended.is_some() {
+        AttachmentRead::OwnCopy
+    } else if probe.refusal.is_some() {
+        return Err(Error::bare(Code::Forbidden));
+    } else {
+        AttachmentRead::Member
     };
     let scope = AttachmentScope {
         workspace,
@@ -194,6 +203,7 @@ pub(crate) fn locate(
     Ok(Some(SharedFile {
         blobs: StoreBlobs::new(client.clone(), workspace),
         scope,
+        read,
     }))
 }
 
@@ -205,15 +215,15 @@ impl SharedFile {
         mime: Option<&str>,
     ) -> Result<crate::shared_download::Saved> {
         let name = safe_filename(title, mime);
-        crate::shared_download::stage(&self.blobs, &self.scope, &directory.join(&name))?
+        crate::shared_download::stage(&self.blobs, &self.scope, &directory.join(&name), self.read)?
             .publish_unique(directory, &name)
     }
 
     /// Download into the Store. The guarded stream is consumed without
     /// retaining the byte body or creating a second local file.
     pub(crate) fn download(&self) -> Result<()> {
-        self.blobs
-            .write_shared_attachment(&self.scope, &mut std::io::sink())?;
+        self.read
+            .write(&self.blobs, &self.scope, &mut std::io::sink())?;
         Ok(())
     }
 
@@ -234,7 +244,8 @@ impl SharedFile {
             .map_err(|_| storage_failed())?;
         fs::create_dir(directory).map_err(|_| storage_failed())?;
         let result = (|| {
-            let staged = crate::shared_download::stage(&self.blobs, &self.scope, &candidate)?;
+            let staged =
+                crate::shared_download::stage(&self.blobs, &self.scope, &candidate, self.read)?;
             let mut header = Vec::with_capacity(HEADER_BYTES);
             fs::File::open(staged.path())
                 .map_err(|_| storage_failed())?

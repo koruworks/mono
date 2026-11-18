@@ -5486,6 +5486,8 @@ A Viewer can see authorized pictures and open or save standalone files. Page fil
 
 Choose **View extracted text** on a picture in a shared page or a standalone file to see words already supplied by a workspace member. Koru labels the words **Member-supplied text**. You can read them even when the picture or file is still arriving.
 
+After leaving or being removed, **Own copy** shows the files and pictures still held on this computer. Open or save a held file, or export the workspace backup. Missing attachments cannot be fetched from other members through the retained copy.
+
 ### Sharing into Koru from another Mac app
 
 On macOS, Koru appears in the **share sheet** — the Share button in Safari,
