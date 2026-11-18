@@ -1179,7 +1179,7 @@ impl Drop for FileActionPermit {
 enum FileActionMode {
     Private,
     Shared,
-    OwnCopy,
+    OwnCopy(koru_store_core::local_read_publication::OwnCopyBasisV1),
     Unknown,
 }
 
@@ -1187,7 +1187,7 @@ impl FileActionMode {
     fn reserve(self, busy: &Arc<AtomicBool>) -> Result<Option<FileActionPermit>, ()> {
         match self {
             Self::Private => Ok(None),
-            Self::Shared | Self::OwnCopy | Self::Unknown => {
+            Self::Shared | Self::OwnCopy(_) | Self::Unknown => {
                 FileActionPermit::acquire(busy).map(Some).ok_or(())
             }
         }
@@ -1197,8 +1197,8 @@ impl FileActionMode {
         let valid = match self {
             Self::Private => actual.is_none(),
             Self::Shared => actual == Some(AttachmentRead::Member),
-            Self::OwnCopy => actual == Some(AttachmentRead::OwnCopy),
-            Self::Unknown => actual != Some(AttachmentRead::OwnCopy),
+            Self::OwnCopy(basis) => actual == Some(AttachmentRead::OwnCopy(basis)),
+            Self::Unknown => !matches!(actual, Some(AttachmentRead::OwnCopy(_))),
         };
         valid.then_some(()).ok_or_else(|| {
             koru_store_core::Error::bare(koru_store_core::Code::Forbidden).to_string()
@@ -7710,7 +7710,6 @@ Nothing was written. The store starts on demand, so this usually means it could 
         access_epoch: u64,
         read: AttachmentRead,
     ) -> bool {
-        use koru_draw::image::ImageViewScope;
         let file = koru_core::DocumentId::from_uuid(scope.document.as_uuid());
         let workspace = &self.runtime.workspace;
         let current = crate::image_decode::view_scope(workspace, file);
@@ -7721,7 +7720,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
             {
                 crate::images::attachment_scope(&key)
             }
-            AttachmentRead::OwnCopy if matches!(current, ImageViewScope::OwnCopy { access_epoch: epoch, .. } if epoch == access_epoch) => {
+            AttachmentRead::OwnCopy(basis)
+                if workspace.own_copy_image_authority(file).is_some_and(
+                    |(_, _, epoch, current_basis)| epoch == access_epoch && current_basis == basis,
+                ) =>
+            {
                 crate::images::own_copy_attachment_scope(&key)
             }
             _ => None,
@@ -8286,12 +8289,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
         use koru_i18n::{Key, current, t};
         let lang = current();
         let key = (request.scope, request.hash);
-        let (read, exact) = if matches!(
-            request.scope,
-            koru_draw::image::ImageViewScope::OwnCopy { .. }
-        ) {
+        let (read, exact) = if let koru_draw::image::ImageViewScope::OwnCopy { document, .. } =
+            request.scope
+        {
+            let document = koru_core::DocumentId::from_uuid(uuid::Uuid::from_u128(document));
+            let Some((_, _, _, basis)) = self.runtime.workspace.own_copy_image_authority(document)
+            else {
+                return;
+            };
             (
-                AttachmentRead::OwnCopy,
+                AttachmentRead::OwnCopy(basis),
                 crate::images::own_copy_attachment_scope(&key),
             )
         } else {
@@ -8319,7 +8326,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
         match crate::image_decode::view_scope(&self.runtime.workspace, document) {
             koru_draw::image::ImageViewScope::Private(_) => FileActionMode::Private,
             koru_draw::image::ImageViewScope::Shared { .. } => FileActionMode::Shared,
-            koru_draw::image::ImageViewScope::OwnCopy { .. } => FileActionMode::OwnCopy,
+            koru_draw::image::ImageViewScope::OwnCopy { .. } => self
+                .runtime
+                .workspace
+                .own_copy_image_authority(document)
+                .map_or(FileActionMode::Unknown, |(_, _, _, basis)| {
+                    FileActionMode::OwnCopy(basis)
+                }),
             koru_draw::image::ImageViewScope::Hidden => FileActionMode::Unknown,
         }
     }
@@ -8349,7 +8362,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let lang = current();
         let mode = match read {
             AttachmentRead::Member => FileActionMode::Shared,
-            AttachmentRead::OwnCopy => FileActionMode::OwnCopy,
+            AttachmentRead::OwnCopy(basis) => FileActionMode::OwnCopy(basis),
         };
         let Some(action) = self.begin_file_action(mode) else {
             return;
@@ -12993,7 +13006,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 self.runtime
                     .workspace
                     .own_copy_image_authority(id)
-                    .map(|(_, _, epoch)| epoch)
+                    .map(|(_, _, epoch, _)| epoch)
             });
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
@@ -15203,9 +15216,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .runtime
             .workspace
             .own_copy_identity(workspace)
-            .is_some();
-        let action = if former {
-            let Some(action) = self.begin_file_action(FileActionMode::OwnCopy) else {
+            .map(|(_, _, basis)| basis);
+        let action = if let Some(basis) = former {
+            let Some(action) = self.begin_file_action(FileActionMode::OwnCopy(basis)) else {
                 return;
             };
             Some(action)
@@ -15238,11 +15251,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 let result = (|| {
                     let client =
                         client_at_segment(&segment, root.as_deref()).map_err(|e| e.to_string())?;
-                    if former {
+                    if let Some(basis) = former {
                         return export::write_bundle_from(&thread_to, |file| {
                             client
                                 .store()
-                                .write_own_copy_bundle(workspace, file)
+                                .write_own_copy_bundle(workspace, &basis, file)
                                 .map_err(std::io::Error::other)
                         })
                         .map_err(|error| error.to_string());
@@ -22086,14 +22099,26 @@ mod tests {
                 .is_err()
         );
         assert!(FileActionMode::Shared.check_scope(None).is_err());
+        let basis = koru_store_core::local_read_publication::OwnCopyBasisV1::from_bytes([1; 32]);
+        let newer = koru_store_core::local_read_publication::OwnCopyBasisV1::from_bytes([2; 32]);
         assert!(
-            FileActionMode::OwnCopy
+            FileActionMode::OwnCopy(basis)
+                .check_scope(Some(super::AttachmentRead::OwnCopy(basis)))
+                .is_ok()
+        );
+        assert!(
+            FileActionMode::OwnCopy(basis)
+                .check_scope(Some(super::AttachmentRead::OwnCopy(newer)))
+                .is_err()
+        );
+        assert!(
+            FileActionMode::OwnCopy(basis)
                 .check_scope(Some(super::AttachmentRead::Member))
                 .is_err()
         );
         assert!(
             FileActionMode::Shared
-                .check_scope(Some(super::AttachmentRead::OwnCopy))
+                .check_scope(Some(super::AttachmentRead::OwnCopy(basis)))
                 .is_err()
         );
     }

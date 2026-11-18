@@ -2899,6 +2899,13 @@ fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoc
     );
     let mut former = standing(binding, genesis, false);
     former.ended = Some(koru_store_wire::MembershipEnded::Removed);
+    window.apply_statement(workspace, Ok(Some(former.clone())), false);
+    assert!(
+        window.own_copy_identity(workspace).is_none(),
+        "an ending without the Store basis grants no retained reads"
+    );
+    let original_basis = OwnCopyBasisV1::from_bytes([6; 32]);
+    former.own_copy_basis = Some(original_basis);
     let expected = (binding, genesis.key());
     let mut reply = LocalPendingProbeReply {
         sharing: None,
@@ -2933,7 +2940,9 @@ fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoc
     send.send(Ok(reply)).unwrap();
     assert!(window.tick_standing(workspace));
     assert!(window.standings[&workspace].notice.is_none());
-    let (actual_genesis, removed_epoch) = window.own_copy_identity(workspace).unwrap();
+    let (actual_genesis, removed_epoch, actual_basis) =
+        window.own_copy_identity(workspace).unwrap();
+    assert_eq!(actual_basis, original_basis);
     assert_eq!(actual_genesis.as_slice(), genesis.key().as_bytes());
     assert!(
         window
@@ -2947,10 +2956,18 @@ fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoc
     window.apply_statement(workspace, Ok(Some(standing(binding, genesis, false))), true);
     assert!(window.own_copy_identity(workspace).is_none());
 
+    let newer_basis = OwnCopyBasisV1::from_bytes([7; 32]);
+    former.own_copy_basis = Some(newer_basis);
+    window.apply_statement(workspace, Ok(Some(former.clone())), true);
+    let (_, new_epoch, new_basis) = window.own_copy_identity(workspace).unwrap();
+    assert_ne!(new_epoch, removed_epoch);
+    assert_eq!(new_basis, newer_basis);
+    former.own_copy_basis = Some(OwnCopyBasisV1::from_bytes([8; 32]));
     window.apply_statement(workspace, Ok(Some(former.clone())), true);
     assert_ne!(
         window.own_copy_identity(workspace).unwrap().1,
-        removed_epoch
+        new_epoch,
+        "a different Store basis retires pixels even without an observed rejoin"
     );
 
     former.ended = Some(koru_store_wire::MembershipEnded::Unknown);

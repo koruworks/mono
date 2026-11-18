@@ -182,7 +182,11 @@ pub(crate) fn locate(
     let read = match sharing.ended {
         Some(
             koru_store_wire::MembershipEnded::Left | koru_store_wire::MembershipEnded::Removed,
-        ) if !sharing.may_write && sharing.publication_basis.is_none() => AttachmentRead::OwnCopy,
+        ) if !sharing.may_write && sharing.publication_basis.is_none() => AttachmentRead::OwnCopy(
+            sharing
+                .own_copy_basis
+                .ok_or_else(|| Error::bare(Code::Forbidden))?,
+        ),
         None => AttachmentRead::Member,
         _ => return Err(Error::bare(Code::Forbidden)),
     };

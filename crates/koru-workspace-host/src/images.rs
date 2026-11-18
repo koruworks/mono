@@ -33,6 +33,7 @@ struct ImageLoadRequest {
     epoch: u64,
     access_epoch: Option<u64>,
     after_arrival: bool,
+    own_copy_basis: Option<koru_store_core::local_read_publication::OwnCopyBasisV1>,
     blobs: Blobs,
 }
 
@@ -75,7 +76,11 @@ fn read_and_decode(request: &ImageLoadRequest) -> Result<Option<Decoded>, Error>
             }
             let scope = own_copy_attachment_scope(&request.key)
                 .ok_or_else(|| Error::bare(Code::Forbidden))?;
-            let bytes = blobs.get_own_copy(&scope, INPUT_LIMIT)?;
+            let basis = request
+                .own_copy_basis
+                .as_ref()
+                .ok_or_else(|| Error::bare(Code::Forbidden))?;
+            let bytes = blobs.get_own_copy(&scope, basis, INPUT_LIMIT)?;
             contained_decode(&bytes)
         }
         (ImageViewScope::Private(_), Blobs::Store(blobs)) => {
@@ -360,6 +365,12 @@ impl ImageLoader {
                 _ => None,
             };
             let access_epoch = scope_epoch(workspace, scope);
+            let own_copy_basis = match scope {
+                ImageViewScope::OwnCopy { document, .. } => workspace
+                    .own_copy_image_authority(document_id(document))
+                    .map(|(_, _, _, basis)| basis),
+                _ => None,
+            };
             if let Some(blobs) = blobs
                 && (!scope.attachment_pixels() || access_epoch.is_some())
                 && let Some(tx) = &self.tx
@@ -369,6 +380,7 @@ impl ImageLoader {
                         epoch: self.epoch,
                         access_epoch,
                         after_arrival: self.landed.contains(&key),
+                        own_copy_basis,
                         blobs,
                     })
                     .is_ok()

@@ -63,6 +63,7 @@
 //! system document is reopened. A stated denial remains remembered through
 //! later transient probe errors; those cannot make denied work sendable.
 
+use koru_store_core::local_read_publication::OwnCopyBasisV1;
 use std::collections::HashSet;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -202,15 +203,20 @@ fn follows(standing: &Standing) -> bool {
     ) && standing.notice_settled()
 }
 
-fn confirms_own_copy(stated: &SharedStanding) -> bool {
-    !stated.may_write
+fn stated_own_copy_basis(stated: &SharedStanding) -> Option<OwnCopyBasisV1> {
+    let confirmed = !stated.may_write
         && stated.publication_basis.is_none()
         && matches!(
             stated.ended,
             Some(
                 koru_store_wire::MembershipEnded::Left | koru_store_wire::MembershipEnded::Removed
             )
-        )
+        );
+    if confirmed {
+        stated.own_copy_basis
+    } else {
+        None
+    }
 }
 
 /// Whether a refusal states that this member's membership ended, as a
@@ -283,7 +289,7 @@ pub(crate) enum Known {
 pub(crate) struct Standing {
     pub(crate) known: Known,
     private_image_confirmed: bool,
-    former_image_confirmed: bool,
+    own_copy_basis: Option<OwnCopyBasisV1>,
     attachment_epoch: u64,
     /// The identity the Store stated, compared with every later statement.
     identity: Option<(StoreDocumentId, String)>,
@@ -344,7 +350,7 @@ impl Standing {
         Self {
             known,
             private_image_confirmed: false,
-            former_image_confirmed: false,
+            own_copy_basis: None,
             attachment_epoch: 0,
             identity: None,
             basis: None,
@@ -580,10 +586,12 @@ impl Workspace {
 
     /// The Store positively stated this is the local former-member copy.
     /// A membership denial on its own never authorizes retained pixels.
-    pub fn own_copy_identity(&self, workspace: StoreWorkspaceId) -> Option<([u8; 64], u64)> {
+    pub fn own_copy_identity(
+        &self,
+        workspace: StoreWorkspaceId,
+    ) -> Option<([u8; 64], u64, OwnCopyBasisV1)> {
         let standing = self.standings.get(&workspace)?;
         if standing.notice.is_some()
-            || !standing.former_image_confirmed
             || !matches!(&standing.known, Known::Shared(shared) if matches!(shared.state, SharedState::Refused { ended: true, .. }))
         {
             return None;
@@ -592,19 +600,21 @@ impl Workspace {
         Some((
             genesis.as_bytes().try_into().ok()?,
             standing.attachment_epoch,
+            standing.own_copy_basis?,
         ))
     }
 
     pub fn own_copy_image_authority(
         &self,
         document: koru_core::DocumentId,
-    ) -> Option<(koru_core::WorkspaceId, [u8; 64], u64)> {
+    ) -> Option<(koru_core::WorkspaceId, [u8; 64], u64, OwnCopyBasisV1)> {
         let workspace = self.document_workspace(document)?;
-        let (genesis, epoch) = self.own_copy_identity(workspace)?;
+        let (genesis, epoch, basis) = self.own_copy_identity(workspace)?;
         Some((
             koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
             genesis,
             epoch,
+            basis,
         ))
     }
 
@@ -821,9 +831,9 @@ impl Workspace {
             .entry(workspace)
             .or_insert_with(|| Standing::new(Known::Pending, client.clone()));
         standing.private_image_confirmed = shared.is_none() && stated.is_none();
-        let was_former = standing.former_image_confirmed;
-        standing.former_image_confirmed = stated.is_some_and(confirms_own_copy);
-        if was_former != standing.former_image_confirmed {
+        let previous_former = standing.own_copy_basis;
+        standing.own_copy_basis = stated.and_then(stated_own_copy_basis);
+        if previous_former != standing.own_copy_basis {
             standing.attachment_epoch = standing.attachment_epoch.wrapping_add(1);
         }
         match (shared, stated) {
@@ -1343,7 +1353,7 @@ impl Workspace {
                     let state = standing_of(&stated);
                     standing.identity = Some((stated.governance, stated.genesis.clone()));
                     standing.basis = stated.publication_basis.clone();
-                    standing.former_image_confirmed = confirms_own_copy(&stated);
+                    standing.own_copy_basis = stated_own_copy_basis(&stated);
                     standing.known = Known::Shared(Shared {
                         role: stated.role,
                         state: state.clone(),
@@ -1406,7 +1416,7 @@ impl Workspace {
         }
         let leaving = standing.shared().map(|s| s.state.clone());
         let previous_member = standing.basis.clone();
-        let previous_former = standing.former_image_confirmed;
+        let previous_former = standing.own_copy_basis;
         let previous_role = standing.shared().map(|shared| shared.role);
         let next = match answer {
             Ok(sharing) => match (&standing.identity, sharing) {
@@ -1414,7 +1424,7 @@ impl Workspace {
                     let state = standing_of(&stated);
                     standing.identity = Some((stated.governance, stated.genesis.clone()));
                     standing.basis = stated.publication_basis.clone();
-                    standing.former_image_confirmed = confirms_own_copy(&stated);
+                    standing.own_copy_basis = stated_own_copy_basis(&stated);
                     if let Known::Shared(shared) = &mut standing.known {
                         shared.role = stated.role;
                     }
@@ -1424,7 +1434,7 @@ impl Workspace {
                     if stated.governance == identity.0 && stated.genesis == identity.1 =>
                 {
                     standing.basis = stated.publication_basis.clone();
-                    standing.former_image_confirmed = confirms_own_copy(&stated);
+                    standing.own_copy_basis = stated_own_copy_basis(&stated);
                     if let Known::Shared(shared) = &mut standing.known {
                         shared.role = stated.role;
                     }
@@ -1433,7 +1443,7 @@ impl Workspace {
                 _ => Some(SharedState::IdentityMismatch),
             },
             Err(error) if koru_store_core::local_pending::states_authoritative_denial(&error) => {
-                standing.former_image_confirmed = false;
+                standing.own_copy_basis = None;
                 Some(SharedState::Refused {
                     reason: reason_of(&error),
                     ended: ended_by(&error),
@@ -1493,7 +1503,7 @@ impl Workspace {
         if let Some(standing) = self.standings.get_mut(&workspace)
             && (leaving.as_ref() != Some(&next)
                 || previous_member != standing.basis
-                || previous_former != standing.former_image_confirmed
+                || previous_former != standing.own_copy_basis
                 || previous_role != standing.shared().map(|shared| shared.role))
         {
             standing.attachment_epoch = standing.attachment_epoch.wrapping_add(1);
@@ -2043,7 +2053,9 @@ fn confirm_probe_former(
     manifest: ManifestRef,
 ) {
     let Some(stated) = manifest.sharing.filter(|stated| {
-        confirms_own_copy(stated) && stated.governance == expected.0 && stated.genesis == expected.1
+        stated_own_copy_basis(stated).is_some()
+            && stated.governance == expected.0
+            && stated.genesis == expected.1
     }) else {
         return;
     };

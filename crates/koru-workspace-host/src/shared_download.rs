@@ -2,7 +2,7 @@
 
 //! Materialize exactly one shared attachment to a user-selected destination.
 use crate::export::StagingPath;
-use koru_store_core::{Code, Error, Result};
+use koru_store_core::{Code, Error, Result, local_read_publication::OwnCopyBasisV1};
 use koru_store_wire::AttachmentScope;
 use koru_workspace::store::StoreBlobs;
 use std::path::Path;
@@ -10,7 +10,7 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AttachmentRead {
     Member,
-    OwnCopy,
+    OwnCopy(OwnCopyBasisV1),
 }
 
 impl AttachmentRead {
@@ -22,7 +22,7 @@ impl AttachmentRead {
     ) -> Result<u64> {
         match self {
             Self::Member => blobs.write_shared_attachment(scope, output),
-            Self::OwnCopy => blobs.write_own_copy_attachment(scope, output),
+            Self::OwnCopy(basis) => blobs.write_own_copy_attachment(scope, &basis, output),
         }
     }
 }
