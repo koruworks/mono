@@ -14,11 +14,13 @@ pub use activation::{
 };
 mod local;
 mod read;
+mod receive;
 pub use local::{PreparedLocalBlobPublication, PreparedLocalBlobRead};
 pub(crate) use read::{AttachmentReferenceCache, ReferenceInput};
 pub use read::{
     BlobCheck, BlobRequest, BlobValue, ObjectReader, PreparedBlobPublication, PreparedBlobRead,
 };
+pub use receive::{AttachmentReceive, CheckedAttachmentInterest, PreparedAttachmentReceive, ReceivedAttachment};
 
 /// One canonical semantic VV. Zero entries are omitted; peers strictly ascend.
 /// Loro's encoded HashMap bytes are not a canonical signing representation.

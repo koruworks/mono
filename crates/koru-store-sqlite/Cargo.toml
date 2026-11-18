@@ -16,6 +16,7 @@ disk-tests = []
 # embeds alongside core.
 [dependencies]
 koru-store-core = { path = "../koru-store-core" }
+koru-free-space = { path = "../koru-free-space" }
 # Opening and versioning the file: the one policy every Koru database shares.
 koru-sqlite = { path = "../koru-sqlite" }
 rusqlite = { workspace = true }

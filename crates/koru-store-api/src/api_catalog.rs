@@ -392,6 +392,28 @@ pub const ROUTES: &[Route] = &[
         returns: "how many distinct pictures and files the documents name (what sharing would seal), the addresses of those this workspace cannot read on this device, and how many documents could not be read for references. A read: nothing is fetched, stored or sealed. A shared workspace is refused",
     },
     Route {
+        method: "POST",
+        audience: Audience::Internal,
+        path: "/v1/shared-attachments/request",
+        handler: || post(routes::workspaces::invitations::request_attachment),
+        request: Some(|g| g.subschema_for::<koru_store_wire::RequestAttachment>()),
+        response: Some(|g| g.subschema_for::<koru_store_wire::AttachmentStatusUpdate>()),
+        scope: Some(Scope::ReadDocuments),
+        summary: "Request an attachment for an accepted shared document",
+        returns: "the local status for this exact shared attachment scope",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Internal,
+        path: "/v1/shared-attachments/status",
+        handler: || post(routes::workspaces::invitations::wait_attachment_status),
+        request: Some(|g| g.subschema_for::<koru_store_wire::WaitAttachmentStatus>()),
+        response: Some(|g| g.subschema_for::<koru_store_wire::AttachmentStatusUpdate>()),
+        scope: Some(Scope::ReadDocuments),
+        summary: "Wait for a scoped attachment state change",
+        returns: "the latest authorized status and scope-bound Store revision, including on timeout",
+    },
+    Route {
         method: "PUT",
         // The hand test's switch for one copy of the app (W14): internal,
         // in memory, and no promise about its shape.

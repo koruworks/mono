@@ -146,6 +146,10 @@ pub struct CollaboratorRead {
     role: Role,
 }
 impl CollaboratorRead {
+    pub(super) fn manifest_permit(&self) -> &LocalReadPublication {
+        &self.identity.manifest
+    }
+
     pub fn actor(&self) -> &Actor {
         &self.actor
     }

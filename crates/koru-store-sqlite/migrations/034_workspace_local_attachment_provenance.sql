@@ -21,3 +21,7 @@ WHEN NEW.source='initial_local' AND (
   OR NOT EXISTS(SELECT 1 FROM shared_attachment_grants g WHERE g.resource_id=NEW.resource_id AND g.hash=NEW.hash)
 )
 BEGIN SELECT RAISE(ABORT, 'original evidence requires a local initial grant'); END;
+CREATE TRIGGER shared_attachment_local_no_replace BEFORE INSERT ON shared_attachment_local
+WHEN EXISTS(SELECT 1 FROM shared_attachment_local p
+  WHERE p.genesis=NEW.genesis AND p.resource_id=NEW.resource_id AND p.hash=NEW.hash)
+BEGIN SELECT RAISE(ABORT, 'immutable local attachment evidence'); END;

@@ -171,6 +171,7 @@ pub(in crate::daemon) async fn handle(
         Invitation(Message),
         Bootstrap(protocol::bootstrap::Frame),
         Live(live::protocol::Frame),
+        Attachment(live::protocol::Frame),
     }
     let first = tokio::time::timeout_at(deadline, async {
         let bytes = Zeroizing::new(
@@ -182,7 +183,11 @@ pub(in crate::daemon) async fn handle(
         );
         // A strict Begin is the only way into a Live session, and only in an
         // internal build; anything else in that family refuses here.
-        if bytes.get(..live::session::BEGIN.len()) == Some(&live::session::BEGIN[..]) {
+        if bytes.starts_with(&super::attachments::BEGIN) {
+            let mut begin = bytes;
+            begin[..live::session::BEGIN.len()].copy_from_slice(&live::session::BEGIN);
+            Ok::<_, Error>(First::Attachment(live::session::begin(&begin)?))
+        } else if bytes.get(..live::session::BEGIN.len()) == Some(&live::session::BEGIN[..]) {
             Ok::<_, Error>(First::Live(live::session::begin(&bytes)?))
         } else if bytes.get(1) == Some(&10) {
             Ok(First::Bootstrap(protocol::bootstrap::Frame::decode_for(
@@ -199,6 +204,23 @@ pub(in crate::daemon) async fn handle(
         _ => return None,
     };
     let first = match first {
+        First::Attachment(begin) => {
+            let _permit = owner.try_serve_attachment()?;
+            if let Ok(ready) = live::session::respond(
+                state.clone(),
+                local,
+                &owner,
+                transport,
+                begin,
+                deadline,
+                lifetime.clone(),
+            )
+            .await
+            {
+                super::attachments::serve(state, ready.into_attachment()).await;
+            }
+            return None;
+        }
         First::Live(begin) => {
             match live::session::respond(
                 state,

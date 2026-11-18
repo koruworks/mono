@@ -1377,6 +1377,7 @@ fn the_daemon_hands_sync_control_the_fence_it_installed() {
             koru_store_api::sessions::SessionTtl::DEFAULT,
             required(&issuer),
             crate::daemon::test_store_client(),
+            false,
         )
     });
     let local = local.expect("the daemon installs its fence");

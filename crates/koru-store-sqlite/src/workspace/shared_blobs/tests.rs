@@ -1110,3 +1110,85 @@ fn v19_migration_preserves_existing_seal_and_never_backfills_provenance() {
     );
     assert_eq!(result.err().unwrap().code(), Code::Forbidden);
 }
+
+#[test]
+fn shared_attachment_status_cannot_publish_after_original_actor_loses_authority() {
+    use std::sync::atomic::Ordering;
+
+    let (mut f, active) = local_fixture();
+    let genesis = f.repo.shared_activation().unwrap().unwrap().genesis_id;
+    let target = koru_store_core::scoped_content::Target {
+        workspace: f.basis.workspace,
+        resource: f.document,
+        genesis,
+    };
+    let mut client = f.store.local_client();
+    let permit = client
+        .prepare_local_read_publication(target.workspace, target.resource)
+        .unwrap();
+    let (prepared, size) = client
+        .prepare_local_attachment_interest(target, fixture_hash())
+        .unwrap();
+    let checked = prepared.check_interest(&Extract).unwrap();
+    active.store(false, Ordering::SeqCst);
+    assert!(
+        client
+            .publish_local_attachment_interest::<()>(&permit, checked, size, |_, _| {
+                panic!("revoked actor must receive no status");
+            })
+            .is_err()
+    );
+}
+
+#[test]
+fn queued_shared_attachment_cannot_adopt_a_restored_local_access_epoch() {
+    let (mut f, active) = local_fixture();
+    let genesis = f.repo.shared_activation().unwrap().unwrap().genesis_id;
+    let target = koru_store_core::scoped_content::Target {
+        workspace: f.basis.workspace,
+        resource: f.document,
+        genesis,
+    };
+    let original = f
+        .store
+        .local_client()
+        .prepare_local_read_publication(target.workspace, target.resource)
+        .unwrap();
+
+    active.store(false, std::sync::atomic::Ordering::SeqCst);
+    f.store
+        .set_local_access(koru_store_core::shared_local::LocalAccess {
+            authority: std::sync::Arc::new(LocalAuthority(std::sync::Arc::new(
+                std::sync::atomic::AtomicBool::new(true),
+            ))),
+            member: std::sync::Arc::new(LocalActor(f.basis.actor.clone())),
+        });
+    let mut client = f.store.local_client();
+    let restored = client
+        .prepare_local_read_publication(target.workspace, target.resource)
+        .unwrap();
+    assert!(original.same_reader(&restored));
+    assert!(!original.same_original_shared_reader(&restored));
+
+    let (fresh, size) = client
+        .prepare_local_attachment_interest(target, fixture_hash())
+        .unwrap();
+    let fresh = fresh.check_interest(&Extract).unwrap();
+    assert!(
+        client
+            .publish_local_attachment_interest::<()>(&original, fresh, size, |_, _| {
+                panic!("queued work must not borrow the restored access epoch");
+            })
+            .is_err()
+    );
+    let (fresh, size) = client
+        .prepare_local_attachment_interest(target, fixture_hash())
+        .unwrap();
+    let fresh = fresh.check_interest(&Extract).unwrap();
+    assert_eq!(
+        client
+            .publish_local_attachment_interest(&restored, fresh, size, |_, size| size)
+            .unwrap(),
+        size
+    );
+}

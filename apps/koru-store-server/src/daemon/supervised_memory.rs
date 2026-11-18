@@ -66,6 +66,7 @@ impl SupervisedMemoryStore {
             koru_store_api::sessions::SessionTtl::DEFAULT,
             creation,
             client.clone(),
+            false,
         );
         let local = local.ok_or_else(|| {
             koru_store_core::Error::new(

@@ -7727,6 +7727,7 @@ dependencies = [
  "koru-delegate-document",
  "koru-delegate-schedule",
  "koru-device",
+ "koru-free-space",
  "koru-recurrence",
  "koru-replication",
  "koru-sqlite",

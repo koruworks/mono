@@ -876,6 +876,32 @@ pub(in crate::daemon) async fn initiate(
     deadline: Instant,
     lifetime: Arc<authority::Lifetime>,
 ) -> std::result::Result<Ready, Failure> {
+    initiate_in(state, local, shared, work, deadline, lifetime, None).await
+}
+
+pub(in crate::daemon) async fn initiate_attachment(
+    state: Arc<AppState>,
+    local: Arc<LocalAuthority>,
+    shared: &Arc<Shared>,
+    work: &Initiate,
+    deadline: Instant,
+    lifetime: Arc<authority::Lifetime>,
+    marker: [u8; 4],
+) -> std::result::Result<AttachmentReady, Failure> {
+    initiate_in(state, local, shared, work, deadline, lifetime, Some(marker))
+        .await
+        .map(Ready::into_attachment)
+}
+
+async fn initiate_in(
+    state: Arc<AppState>,
+    local: Arc<LocalAuthority>,
+    shared: &Arc<Shared>,
+    work: &Initiate,
+    deadline: Instant,
+    lifetime: Arc<authority::Lifetime>,
+    marker: Option<[u8; 4]>,
+) -> std::result::Result<Ready, Failure> {
     let refused = |_| Failure::Refused;
     join::require_internal_foreign_governance().map_err(refused)?;
     let workspace = work.workspace;
@@ -917,24 +943,21 @@ pub(in crate::daemon) async fn initiate(
         let sender = transport.frame_sender();
         let control = transport.control();
         let opener_nonce = nonce().map_err(refused)?;
-        publish_identity(
-            &state,
-            &own.identity,
-            &sender,
-            &control,
-            &lifetime,
-            &Frame::Begin {
-                workspace,
-                genesis: own.identity.genesis,
-                generation: own.identity.generation,
-                reference: own.reference.clone(),
-                nonce: opener_nonce,
-            }
-            .encode()
-            .map_err(refused)?,
-        )
-        .await
+        let mut start = Frame::Begin {
+            workspace,
+            genesis: own.identity.genesis,
+            generation: own.identity.generation,
+            reference: own.reference.clone(),
+            nonce: opener_nonce,
+        }
+        .encode()
         .map_err(refused)?;
+        if let Some(marker) = marker {
+            start[..BEGIN.len()].copy_from_slice(&marker);
+        }
+        publish_identity(&state, &own.identity, &sender, &control, &lifetime, &start)
+            .await
+            .map_err(refused)?;
         let Frame::Challenge {
             initiator,
             provider,
@@ -1085,10 +1108,51 @@ impl Ready {
     fn key(&self) -> Key {
         (self.workspace, self.peer.profile)
     }
+
+    pub(in crate::daemon) fn into_attachment(self) -> AttachmentReady {
+        AttachmentReady {
+            workspace: self.workspace,
+            genesis: self.own.identity.genesis,
+            peer_endpoint: self.peer_endpoint,
+            transport: self.transport,
+            lifetime: self.lifetime,
+            authority: self.authority,
+            read: self.read,
+        }
+    }
     /// Close without handing over: nothing was published after Ready.
     fn close(self) {
         self.lifetime.cancel();
         self.transport.cancel();
+    }
+}
+
+/// Scope-2 authentication and original permit, without a second Live loop.
+pub(in crate::daemon) struct AttachmentReady {
+    pub(in crate::daemon) workspace: WorkspaceId,
+    pub(in crate::daemon) genesis: FactId,
+    pub(in crate::daemon) peer_endpoint: [u8; 32],
+    pub(in crate::daemon) transport: CollaboratorSession,
+    pub(in crate::daemon) lifetime: Arc<authority::Lifetime>,
+    pub(in crate::daemon) authority: Arc<PeerAuthority>,
+    pub(in crate::daemon) read: Arc<CollaboratorRead>,
+}
+
+impl AttachmentReady {
+    pub(in crate::daemon) async fn send_attachment_control(
+        &self,
+        state: &Arc<AppState>,
+        bytes: &[u8],
+    ) -> Result<()> {
+        publish_read(
+            state,
+            &self.read,
+            &self.authority,
+            &self.transport.frame_sender(),
+            &self.transport.control(),
+            Some(bytes),
+        )
+        .await
     }
 }
 
@@ -1160,6 +1224,7 @@ struct Slot {
     recheck: tokio::sync::watch::Sender<Option<Update>>,
     /// The peer's role at the cut last checked (at Ready, then each recheck).
     role: Role,
+    attachment_capable: bool,
     #[cfg(test)]
     connection: u64,
 }
@@ -1273,6 +1338,7 @@ impl Scan {
 /// rosters, the handshake and signing places.
 pub(in crate::daemon) struct Shared {
     sessions: Mutex<BTreeMap<Key, Entry>>,
+    pub(in crate::daemon::invitations) attachment_jobs: super::super::attachments::Jobs,
     rosters: Mutex<HashMap<WorkspaceId, Arc<Roster>>>,
     handshakes: Mutex<Handshakes>,
     signing: Arc<tokio::sync::Semaphore>,
@@ -1333,6 +1399,7 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             sessions: Mutex::default(),
+            attachment_jobs: Default::default(),
             rosters: Mutex::default(),
             handshakes: Mutex::default(),
             signing: Arc::new(tokio::sync::Semaphore::new(SIGNING)),
@@ -1367,6 +1434,12 @@ pub(in crate::daemon) struct Owner {
 }
 
 impl Owner {
+    pub(in crate::daemon::invitations) fn try_serve_attachment(
+        &self,
+    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.shared.attachment_jobs.try_serve()
+    }
+
     pub(in crate::daemon) fn new(
         shared: Arc<Shared>,
     ) -> (Self, tokio::sync::mpsc::Receiver<Ready>) {
@@ -1861,6 +1934,7 @@ impl Shared {
             stop: Some(stop),
             recheck,
             role: ready.role,
+            attachment_capable: false,
             #[cfg(test)]
             connection: ready.transport.connection_id(),
         };
@@ -2190,6 +2264,49 @@ impl Shared {
             }
         }
         wanted
+    }
+
+    pub(in crate::daemon::invitations) fn attachment_holders(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Vec<Initiate> {
+        let Some(roster) = self.roster(workspace) else {
+            return Vec::new();
+        };
+        let Ok(sessions) = self.sessions.lock() else {
+            return Vec::new();
+        };
+        sessions
+            .iter()
+            .filter_map(|((id, peer), entry)| {
+                if *id != workspace
+                    || !entry.main.attachment_capable
+                    || entry.main.lifetime.check().is_err()
+                {
+                    return None;
+                }
+                let endpoint = roster.members.get(peer)?.reference.actor().endpoint;
+                Some(Initiate {
+                    workspace,
+                    peer: *peer,
+                    address: self.address_of(endpoint),
+                })
+            })
+            .collect()
+    }
+
+    fn attach_capable(&self, key: Key, serial: u64) -> bool {
+        let Ok(mut sessions) = self.sessions.lock() else {
+            return false;
+        };
+        let Some(entry) = sessions.get_mut(&key) else {
+            return false;
+        };
+        if entry.main.serial != serial || entry.main.attachment_capable {
+            return false;
+        }
+        entry.main.attachment_capable = true;
+        true
     }
 
     /// The route to a member's device: its pinned endpoint id alone, which
@@ -3482,6 +3599,21 @@ async fn hold(
     let mut beating: Option<Pending<Result<()>>> = None;
     let mut checking: Option<Pending<Recheck>> = None;
     let mut outbox: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let attachment_capability =
+        koru_store_core::DocumentId::from_uuid(uuid::Uuid::from_u128(0x0d01));
+    let attachment_pulse = koru_store_core::DocumentId::from_uuid(uuid::Uuid::from_u128(0x0d02));
+    let mut attachment_pulses = shared.attachment_jobs.pulses();
+    let mut outgoing_pulse = super::super::attachments::Pulse::default();
+    let mut incoming_pulse = super::super::attachments::Pulse::default();
+    let mut peer_attachment_capable = false;
+    if let Ok(statement) = (Frame::ResourceHave {
+        document: attachment_capability,
+        version: None,
+    })
+    .encode()
+    {
+        outbox.push_back(statement);
+    }
     let mut replying: Option<Pending<Result<()>>> = None;
     // The reply in flight, kept so a refusal that passes holds it, and when
     // held replies are tried again.
@@ -3942,6 +4074,26 @@ async fn hold(
                 (document, outgoing)
             }));
         }
+        if peer_attachment_capable
+            && incoming_pulse.take_due(Instant::now())
+            && let Some(state) = state.upgrade()
+        {
+            shared.attachment_jobs.retry_missing(workspace);
+            shared
+                .attachment_jobs
+                .pump(state, local.clone(), shared.clone());
+        }
+        if peer_attachment_capable
+            && outgoing_pulse.take_due(Instant::now())
+            && let Ok(statement) = (Frame::ResourceHave {
+                document: attachment_pulse,
+                version: None,
+            })
+            .encode()
+            && !outbox.contains(&statement)
+        {
+            outbox.push_back(statement);
+        }
         if replying.is_none()
             && replies_after.is_none_or(|after| Instant::now() >= after)
             && let Some(state) = state.upgrade()
@@ -3966,6 +4118,13 @@ async fn hold(
         }
         tokio::select! {
             _ = &mut stopped => break End::Stopped,
+            pulse = attachment_pulses.recv() => {
+                outgoing_pulse.local_notice(workspace, pulse);
+            },
+            _ = async { tokio::time::sleep_until(outgoing_pulse.deadline().expect("guarded")).await },
+                if peer_attachment_capable && outgoing_pulse.deadline().is_some() => {},
+            _ = async { tokio::time::sleep_until(incoming_pulse.deadline().expect("guarded")).await },
+                if peer_attachment_capable && incoming_pulse.deadline().is_some() => {},
             frame = tokio::time::timeout_at(quiet_until, transport.recv_frame()) => match frame {
                 Err(_) => break End::Silent,
                 Ok(Ok(Some(bytes))) => {
@@ -4142,6 +4301,19 @@ async fn hold(
                         // A peer's clock for a document: what to send it.
                         Frame::ResourceHave { document, version } => {
                             quiet_until = Instant::now() + silence;
+                            if document == attachment_capability && version.is_none() {
+                                peer_attachment_capable = true;
+                                if shared.attach_capable(key, serial) && let Some(state) = state.upgrade() {
+                                    shared.attachment_jobs.retry_missing(workspace);
+                                    shared.attachment_jobs.pump(state.clone(), local.clone(), shared.clone());
+                                    shared.attachment_jobs.scan_initial(state, local.clone(), shared.clone(), workspace, None);
+                                }
+                                continue;
+                            }
+                            if document == attachment_pulse && version.is_none() {
+                                if peer_attachment_capable { incoming_pulse.notice(); }
+                                continue;
+                            }
                             // The first Have after an acknowledged transfer
                             // settles it, as for governance.
                             if let Some((acknowledged, source)) = content_unconfirmed.take() {
@@ -4600,6 +4772,11 @@ async fn hold(
                 match changed {
                     Ok(document) => {
                         dirty.insert(document);
+                        if peer_attachment_capable && documents.contains_key(&document)
+                            && let Some(state) = state.upgrade()
+                        {
+                            shared.attachment_jobs.scan_initial(state, local.clone(), shared.clone(), workspace, Some(document));
+                        }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         dirty.extend(documents.keys().copied());
