@@ -8,12 +8,21 @@ use koru_store_core::service::{Backend, Store};
 use koru_store_core::shared_blobs::*;
 use koru_store_core::{Locale, WorkspaceId};
 
-struct Memory(koru_sqlite::MemoryName);
+struct Memory {
+    first: koru_sqlite::MemoryName,
+    names: std::sync::Mutex<std::collections::BTreeMap<WorkspaceId, koru_sqlite::MemoryName>>,
+}
 impl Backend for Memory {
     type Workspace = SqliteWorkspace;
     type Blobs = UploadObjects;
-    fn open_workspace(&self, _: WorkspaceId) -> Result<SqliteWorkspace> {
-        SqliteWorkspace::in_named_memory(&self.0)
+    fn open_workspace(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
+        let mut names = self.names.lock().unwrap();
+        let name = if names.is_empty() {
+            self.first.clone()
+        } else {
+            koru_sqlite::MemoryName::fresh("attachment-copy-target")
+        };
+        SqliteWorkspace::in_named_memory(names.entry(id).or_insert(name))
     }
     fn create_workspace(&self, id: WorkspaceId) -> Result<SqliteWorkspace> {
         self.open_workspace(id)
@@ -48,14 +57,18 @@ impl koru_store_core::ports::BlobStore for UploadObjects {
     ) -> Result<Box<dyn koru_store_core::ports::PendingBlobUpload>> {
         self.begin()
     }
-    fn get(&self, _: &BlobHash) -> Result<Vec<u8>> {
-        Err(Error::bare(Code::BlobNotFound))
+    fn get(&self, hash: &BlobHash) -> Result<Vec<u8>> {
+        if hash == &fixture_hash() {
+            Ok(b"range".to_vec())
+        } else {
+            Err(Error::bare(Code::BlobNotFound))
+        }
     }
-    fn has(&self, _: &BlobHash) -> Result<bool> {
-        Ok(false)
+    fn has(&self, hash: &BlobHash) -> Result<bool> {
+        Ok(hash == &fixture_hash())
     }
-    fn verify(&self, _: &BlobHash) -> Result<bool> {
-        Ok(false)
+    fn verify(&self, hash: &BlobHash) -> Result<bool> {
+        self.has(hash)
     }
     fn release(&self, _: &BlobHash) -> Result<()> {
         panic!("the SQL fixture has no filesystem")
@@ -122,7 +135,10 @@ fn fixture() -> Fixture {
     let mut repo = SqliteWorkspace::in_named_memory(&name).unwrap();
     let mut store = Store::open(
         crate::SqliteCatalog::in_memory().unwrap(),
-        Memory(name.clone()),
+        Memory {
+            first: name.clone(),
+            names: Default::default(),
+        },
     )
     .unwrap();
     let profile = store
@@ -1377,4 +1393,305 @@ fn shared_attachment_upload_cannot_publish_after_its_target_manifest_moves() {
         Code::IdempotencyConflict
     );
     assert_eq!(count(&f, "shared_attachment_local"), 1);
+}
+
+#[test]
+fn shared_attachment_copy_requires_the_exact_current_source_reference_and_scope() {
+    let (mut f, _) = local_fixture();
+    let workspace = f.basis.workspace;
+    let genesis = f.repo.shared_activation().unwrap().unwrap().genesis_id;
+    let document = f
+        .store
+        .local_client()
+        .documents(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.id != f.document && entry.kind == "page")
+        .unwrap()
+        .id;
+    let source = AttachmentCopyLocation {
+        workspace,
+        document: f.document,
+        genesis: Some(genesis),
+    };
+    let destination = AttachmentCopyLocation {
+        workspace,
+        document,
+        genesis: Some(genesis),
+    };
+    let mut claimed_private = source;
+    claimed_private.genesis = None;
+    assert_eq!(
+        f.store
+            .local_client()
+            .prepare_local_attachment_copy(claimed_private, destination, fixture_hash())
+            .err()
+            .unwrap()
+            .code(),
+        Code::Forbidden
+    );
+
+    let plan = f
+        .store
+        .local_client()
+        .prepare_local_attachment_copy(source, destination, fixture_hash())
+        .unwrap();
+    let copy = plan.verify(&Extract).unwrap();
+    let result = f
+        .store
+        .local_client()
+        .commit_local_attachment_copy(copy, at())
+        .unwrap();
+    assert!(result.became_available);
+    assert_eq!(result.target.unwrap().resource, document);
+    assert_eq!(count(&f, "shared_attachment_local"), 2);
+    let proof: String = f
+        .repo
+        .connection
+        .query_row(
+            "SELECT source FROM shared_attachment_local WHERE resource_id=?1 AND hash=?2",
+            params![document.to_storage(), fixture_hash().as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(proof, "copied");
+
+    let stale = f
+        .store
+        .local_client()
+        .prepare_local_attachment_copy(source, destination, fixture_hash())
+        .unwrap()
+        .verify(&Extract)
+        .unwrap();
+    let before = f.source.oplog_vv();
+    let text = f.source.get_text("body");
+    text.delete(0, text.len_unicode()).unwrap();
+    super::super::collaboration::append(
+        &f.repo.connection,
+        &koru_store_core::ports::UpdateBatch {
+            document: f.document,
+            updates: vec![f.source.export(loro::ExportMode::updates(&before)).unwrap()],
+            version_vector: f.source.oplog_vv().encode(),
+            frontiers: f.source.oplog_frontiers().encode(),
+            received_at: at(),
+            origins: vec![UpdateOrigin::Store],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        f.store
+            .local_client()
+            .commit_local_attachment_copy(stale, at())
+            .err()
+            .unwrap()
+            .code(),
+        Code::IdempotencyConflict
+    );
+    assert_eq!(count(&f, "shared_attachment_local"), 2);
+}
+
+#[test]
+fn shared_attachment_file_creation_rolls_back_the_complete_file_and_replays_idempotently() {
+    use super::super::shared_local::{FAIL_LOCAL_COMMIT, FailPoint};
+
+    struct FileSeed;
+    impl ReferenceExtractor for FileSeed {
+        fn extract(&self, _: &str, doc: loro::LoroDoc) -> Result<Vec<String>> {
+            Ok(vec![doc.get_text("file").to_string()])
+        }
+    }
+
+    let (mut f, active) = local_fixture();
+    let workspace = f.basis.workspace;
+    let genesis = f.repo.shared_activation().unwrap().unwrap().genesis_id;
+    let prepare = |fixture: &mut Fixture, key: &str, bytes: &[u8], wrong: bool| {
+        let intent = AttachmentFileIntent {
+            name: "report.pdf".into(),
+            mime: "application/pdf".into(),
+            parent: None,
+            index: None,
+            idempotency_key: key.into(),
+        };
+        let plan = fixture
+            .store
+            .local_client()
+            .prepare_local_attachment_file(workspace, genesis, intent)
+            .unwrap();
+        let upload = plan
+            .start()
+            .unwrap()
+            .write(bytes)
+            .unwrap()
+            .finish()
+            .unwrap();
+        let (_, _, hash) = upload.file_seed().unwrap();
+        let seed = loro::LoroDoc::new();
+        seed.get_text("file")
+            .insert(
+                0,
+                if wrong {
+                    "different hash"
+                } else {
+                    hash.as_str()
+                },
+            )
+            .unwrap();
+        upload.validate_file_seed(
+            seed.export(loro::ExportMode::all_updates()).unwrap(),
+            &FileSeed,
+        )
+    };
+
+    let rows = |f: &Fixture| {
+        [
+            count(f, "loro_documents"),
+            count(f, "resource_descriptors"),
+            count(f, "blobs"),
+            count(f, "shared_attachment_local"),
+            count(f, "document_creations"),
+        ]
+    };
+    let before = rows(&f);
+    assert_eq!(
+        prepare(&mut f, "wrong seed", b"file contents", true)
+            .err()
+            .unwrap()
+            .code(),
+        Code::CrdtRejected
+    );
+    assert_eq!(rows(&f), before);
+
+    let complete = prepare(&mut f, "same request", b"file contents", false).unwrap();
+    FAIL_LOCAL_COMMIT.with(|slot| slot.set(Some(FailPoint::AfterDescriptors)));
+    let aborted = f
+        .store
+        .local_client()
+        .commit_local_attachment_file(complete, at());
+    FAIL_LOCAL_COMMIT.with(|slot| slot.set(None));
+    assert_eq!(aborted.err().unwrap().code(), Code::StorageFailed);
+    assert_eq!(rows(&f), before);
+    assert!(
+        f.store
+            .local_client()
+            .documents(workspace)
+            .unwrap()
+            .iter()
+            .all(|entry| entry.title != "report.pdf")
+    );
+
+    let complete = prepare(&mut f, "same request", b"file contents", false).unwrap();
+    let first = f
+        .store
+        .local_client()
+        .commit_local_attachment_file(complete, at())
+        .unwrap();
+    assert!(!first.creation.replayed);
+    let committed = rows(&f);
+    let repeat = prepare(&mut f, "same request", b"file contents", false).unwrap();
+    let replay = f
+        .store
+        .local_client()
+        .commit_local_attachment_file(repeat, at())
+        .unwrap();
+    assert!(replay.creation.replayed);
+    assert_eq!(replay.creation.document, first.creation.document);
+    assert_eq!(replay.blob.hash, first.blob.hash);
+    let entries = f.store.local_client().documents(workspace).unwrap();
+    let entry = entries
+        .iter()
+        .find(|entry| entry.id == replay.creation.document)
+        .unwrap();
+    assert_eq!(entry.mime.as_deref(), Some("application/pdf"));
+    assert_eq!(rows(&f), committed);
+
+    let conflict = prepare(&mut f, "same request", b"other contents", false).unwrap();
+    assert_eq!(
+        f.store
+            .local_client()
+            .commit_local_attachment_file(conflict, at())
+            .err()
+            .unwrap()
+            .code(),
+        Code::IdempotencyConflict
+    );
+    let stale = prepare(&mut f, "new after move", b"file contents", false).unwrap();
+    f.store
+        .local_client()
+        .rename_document_entry(workspace, f.document, "Renamed while staging", at())
+        .unwrap();
+    assert_eq!(
+        f.store
+            .local_client()
+            .commit_local_attachment_file(stale, at())
+            .err()
+            .unwrap()
+            .code(),
+        Code::IdempotencyConflict
+    );
+    let revoked = prepare(&mut f, "new after revoke", b"file contents", false).unwrap();
+    active.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        f.store
+            .local_client()
+            .commit_local_attachment_file(revoked, at())
+            .is_err()
+    );
+    assert_eq!(rows(&f), committed);
+}
+
+#[test]
+fn shared_attachment_cross_workspace_copy_requires_original_source_authority_and_proof() {
+    let (mut f, active) = local_fixture();
+    let workspace = f.basis.workspace;
+    let genesis = f.repo.shared_activation().unwrap().unwrap().genesis_id;
+    let source = AttachmentCopyLocation {
+        workspace,
+        document: f.document,
+        genesis: Some(genesis),
+    };
+    let other = f
+        .store
+        .create_workspace(f.basis.actor.profile, "Private target", at())
+        .unwrap()
+        .id;
+    let document = f
+        .store
+        .create_document(other, "Target", "page", None, None, at())
+        .unwrap()
+        .0;
+    let target = AttachmentCopyLocation {
+        workspace: other,
+        document,
+        genesis: None,
+    };
+    let copy = f
+        .store
+        .local_client()
+        .prepare_local_attachment_copy(source, target, fixture_hash())
+        .unwrap()
+        .verify(&Extract)
+        .unwrap();
+    active.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        f.store
+            .local_client()
+            .commit_local_attachment_copy(copy, at())
+            .is_err()
+    );
+    active.store(true, std::sync::atomic::Ordering::SeqCst);
+    f.repo
+        .connection
+        .execute("DELETE FROM shared_attachment_local", [])
+        .unwrap();
+    assert!(koru_store_core::ports::BlobStore::has(&UploadObjects, &fixture_hash()).unwrap());
+    assert!(f.repo.blob(&fixture_hash()).unwrap().is_some());
+    assert_eq!(
+        f.store
+            .local_client()
+            .prepare_local_attachment_copy(source, target, fixture_hash())
+            .err()
+            .unwrap()
+            .code(),
+        Code::Forbidden
+    );
 }

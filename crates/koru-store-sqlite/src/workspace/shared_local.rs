@@ -183,6 +183,20 @@ impl SqliteWorkspace {
                     }));
                 }
             }
+            if let Some(attachment) = &new.attachment {
+                if commit.kind != ResourceKind::Manifest
+                    || commit.publication.is_some()
+                    || new.initial.is_none()
+                    || new.creation.is_none()
+                    || attachment.genesis != receipt.genesis_id
+                    || attachment.governance_version != commit.governance_version
+                {
+                    return Err(Error::bare(Code::Forbidden));
+                }
+                if super::shared_blobs::position(&tx, body.manifest)? != attachment.manifest_cut {
+                    return Err(Error::bare(Code::IdempotencyConflict));
+                }
+            }
             let (version_vector, frontiers) = new
                 .initial
                 .as_ref()
@@ -292,6 +306,21 @@ impl SqliteWorkspace {
                 ],
             )
             .map_err(sql_failed)?;
+        }
+        if let Some(new) = &commit.create
+            && let Some(attachment) = &new.attachment
+        {
+            let descriptor = commit
+                .descriptors
+                .iter()
+                .find(|descriptor| descriptor.resource == new.id)
+                .ok_or_else(|| Error::bare(Code::InvalidRequest))?;
+            super::shared_blobs::record_local_attachment(
+                &tx,
+                descriptor,
+                &attachment.blob,
+                "uploaded",
+            )?;
         }
         #[cfg(test)]
         fail_at(FailPoint::AfterDescriptors)?;

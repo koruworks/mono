@@ -99,3 +99,38 @@ pub struct AttachmentStatusUpdate {
     pub revision: AttachmentRevision,
     pub status: AttachmentStatus,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentCopyEndpoint {
+    pub workspace: WorkspaceId,
+    pub document: DocumentId,
+    /// None only denotes a private workspace; Store verifies the declaration.
+    pub genesis: Option<FactId>,
+}
+
+impl From<AttachmentCopyEndpoint> for koru_store_core::shared_blobs::AttachmentCopyLocation {
+    fn from(endpoint: AttachmentCopyEndpoint) -> Self {
+        Self {
+            workspace: endpoint.workspace,
+            document: endpoint.document,
+            genesis: endpoint.genesis,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CopyAttachment {
+    pub source: AttachmentCopyEndpoint,
+    pub target: AttachmentCopyEndpoint,
+    pub hash: BlobHash,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreatedAttachmentFile {
+    pub document: DocumentId,
+    pub blob: koru_store_core::Blob,
+    pub replayed: bool,
+}

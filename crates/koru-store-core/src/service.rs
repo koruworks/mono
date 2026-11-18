@@ -2803,6 +2803,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     id,
                     initial: None,
                     creation: None,
+                    attachment: None,
                 }),
             )?;
             self.catalog.record_location(id, workspace)?;
@@ -3746,6 +3747,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 validation,
                 initial_update,
                 attribution,
+                None,
                 at,
             );
         }

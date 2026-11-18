@@ -335,20 +335,43 @@ pub(super) fn position(connection: &Connection, id: DocumentId) -> Result<Storag
     })
 }
 
-fn record_local_attachment(
+pub(super) fn check_copy_source(
     connection: &Connection,
-    descriptor: &koru_store_core::collaboration::ResourceDescriptor,
-    blob: &Blob,
-    source: &str,
-) -> Result<bool> {
-    let previous = connection.query_row(
-        "SELECT size FROM shared_attachment_local WHERE genesis=?1 AND resource_id=?2 AND hash=?3",
-        params![descriptor.genesis.0.as_slice(), descriptor.resource.to_storage(), blob.hash.as_str()],
-        |row| row.get::<_, u64>(0),
-    ).optional().map_err(sql_failed)?;
-    if previous.is_some_and(|previous| previous != blob.size) {
-        return Err(Error::bare(Code::CorruptState));
+    source: &koru_store_core::local_read_publication::RepositoryReadBasis,
+    check: &koru_store_core::shared_blobs::AttachmentCopyCheck,
+) -> Result<()> {
+    super::read_publication::check(connection, source)?;
+    if source.document != check.reference_cut.resource
+        || position(connection, source.document)? != check.reference_cut
+        || position(connection, check.manifest_cut.resource)? != check.manifest_cut
+    {
+        return Err(Error::bare(Code::IdempotencyConflict));
     }
+    let size = connection
+        .query_row(
+            "SELECT size FROM blobs WHERE hash=?1",
+            [check.hash.as_str()],
+            |row| row.get::<_, u64>(0),
+        )
+        .optional()
+        .map_err(sql_failed)?;
+    if size != Some(check.size) {
+        return Err(Error::bare(Code::Forbidden));
+    }
+    if let Some(shared) = &source.shared {
+        let proven = connection.query_row(
+            "SELECT size FROM shared_attachment_local WHERE genesis=?1 AND resource_id=?2 AND hash=?3",
+            params![shared.genesis.0.as_slice(), source.document.to_storage(), check.hash.as_str()],
+            |row| row.get::<_, u64>(0),
+        ).optional().map_err(sql_failed)?;
+        if proven != Some(check.size) {
+            return Err(Error::bare(Code::Forbidden));
+        }
+    }
+    Ok(())
+}
+
+fn record_attachment_blob(connection: &Connection, blob: &Blob) -> Result<()> {
     connection.execute(
         "INSERT INTO blobs (hash, size, mime, filename, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(hash) DO NOTHING",
         params![blob.hash.as_str(), blob.size, blob.mime, blob.filename, blob.created_at.millis()],
@@ -363,6 +386,24 @@ fn record_local_attachment(
     if association_size != blob.size {
         return Err(Error::bare(Code::BlobChecksumMismatch));
     }
+    Ok(())
+}
+
+pub(super) fn record_local_attachment(
+    connection: &Connection,
+    descriptor: &koru_store_core::collaboration::ResourceDescriptor,
+    blob: &Blob,
+    source: &str,
+) -> Result<bool> {
+    let previous = connection.query_row(
+        "SELECT size FROM shared_attachment_local WHERE genesis=?1 AND resource_id=?2 AND hash=?3",
+        params![descriptor.genesis.0.as_slice(), descriptor.resource.to_storage(), blob.hash.as_str()],
+        |row| row.get::<_, u64>(0),
+    ).optional().map_err(sql_failed)?;
+    if previous.is_some_and(|previous| previous != blob.size) {
+        return Err(Error::bare(Code::CorruptState));
+    }
+    record_attachment_blob(connection, blob)?;
     if previous.is_some() {
         return Ok(false);
     }
@@ -382,28 +423,76 @@ impl SqliteWorkspace {
         source: koru_store_core::shared_blobs::SuppliedFrom,
         reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
     ) -> Result<bool> {
+        self.install_local_attachment(local, Some(check), None, blob, source.as_str(), reserve)
+    }
+
+    pub(super) fn install_attachment_copy(
+        &mut self,
+        target: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        shared: Option<&koru_store_core::shared_blobs::AttachmentWriteCheck>,
+        same_repository: Option<(
+            &koru_store_core::local_read_publication::RepositoryReadBasis,
+            &koru_store_core::shared_blobs::AttachmentCopyCheck,
+        )>,
+        blob: &Blob,
+        reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<bool> {
+        self.install_local_attachment(target, shared, same_repository, blob, "copied", reserve)
+    }
+
+    fn install_local_attachment(
+        &mut self,
+        target: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        shared: Option<&koru_store_core::shared_blobs::AttachmentWriteCheck>,
+        same_repository: Option<(
+            &koru_store_core::local_read_publication::RepositoryReadBasis,
+            &koru_store_core::shared_blobs::AttachmentCopyCheck,
+        )>,
+        blob: &Blob,
+        provenance: &str,
+        reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<bool> {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(sql_failed)?;
-        super::read_publication::check(&tx, local)?;
-        check_attachment_authority(
-            &tx,
-            &check.descriptor,
-            check.governance,
-            &check.governance_version,
-            &check.manifest_cut,
-        )?;
+        super::read_publication::check(&tx, target)?;
+        if target.shared.is_some() != shared.is_some() {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        if let Some(shared) = shared {
+            if shared.descriptor.resource != target.document
+                || shared.descriptor.workspace != target.workspace
+            {
+                return Err(Error::bare(Code::Forbidden));
+            }
+            check_attachment_authority(
+                &tx,
+                &shared.descriptor,
+                shared.governance,
+                &shared.governance_version,
+                &shared.manifest_cut,
+            )?;
+        }
+        if let Some((source, check)) = same_repository {
+            if source.workspace != target.workspace
+                || check.hash != blob.hash
+                || check.size != blob.size
+            {
+                return Err(Error::bare(Code::Forbidden));
+            }
+            check_copy_source(&tx, source, check)?;
+        }
         let mut tx = Some(tx);
         let mut installed = None;
         reserve(&mut || {
             let tx = tx.take().ok_or_else(|| Error::bare(Code::Internal))?;
-            installed = Some(record_local_attachment(
-                &tx,
-                &check.descriptor,
-                blob,
-                source.as_str(),
-            )?);
+            installed = Some(if let Some(shared) = shared {
+                record_local_attachment(&tx, &shared.descriptor, blob, provenance)?
+            } else {
+                record_attachment_blob(&tx, blob)?;
+                false
+            });
             tx.commit().map_err(sql_failed)
         })?;
         installed.ok_or_else(|| Error::bare(Code::Internal))

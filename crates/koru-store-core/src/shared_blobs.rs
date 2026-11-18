@@ -12,10 +12,16 @@ pub use activation::{
     ActivationPreparation, ActivationStart, InitialAttachmentSources, SealedActivation,
     reading_bindings,
 };
+mod copy;
 mod local;
 mod read;
 mod receive;
 mod write;
+pub(crate) use copy::CopyDestination;
+pub use copy::{
+    AttachmentCopyCheck, AttachmentCopyLocation, AttachmentCopyPlan, CopiedAttachment,
+    VerifiedAttachmentCopy,
+};
 pub use local::{PreparedLocalBlobPublication, PreparedLocalBlobRead};
 pub(crate) use read::{AttachmentReferenceCache, ReferenceInput};
 pub use read::{
@@ -24,11 +30,12 @@ pub use read::{
 pub use receive::{
     AttachmentReceive, CheckedAttachmentInterest, PreparedAttachmentReceive, ReceivedAttachment,
 };
-pub(crate) use write::PreparedAttachmentUpload;
 pub use write::{
-    AttachmentUpload, AttachmentUploadPlan, AttachmentWriteCheck, SuppliedAttachment, SuppliedFrom,
+    AttachmentFileIntent, AttachmentUpload, AttachmentUploadPlan, AttachmentWriteCheck,
+    SuppliedAttachment, SuppliedAttachmentFile, SuppliedFrom, VerifiedAttachmentFile,
     VerifiedAttachmentUpload,
 };
+pub(crate) use write::{FileCreation, PreparedAttachmentUpload};
 
 /// One canonical semantic VV. Zero entries are omitted; peers strictly ascend.
 /// Loro's encoded HashMap bytes are not a canonical signing representation.

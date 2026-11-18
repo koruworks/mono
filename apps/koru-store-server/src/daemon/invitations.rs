@@ -620,6 +620,22 @@ impl Host {
     fn state(&self) -> Result<Arc<AppState>> {
         self.state.upgrade().ok_or_else(refused)
     }
+    fn announce_attachment_supply(
+        &self,
+        target: koru_store_core::scoped_content::Target,
+        blob: &koru_store_core::Blob,
+    ) {
+        self.live.attachment_jobs.supplied(
+            koru_store_wire::AttachmentScope {
+                workspace: target.workspace,
+                document: target.resource,
+                genesis: target.genesis,
+                hash: blob.hash.clone(),
+            },
+            blob.size,
+        );
+    }
+
     /// Whether this device was told to work offline in `workspace`.
     fn is_offline(&self, workspace: WorkspaceId) -> bool {
         self.live.working_offline(workspace)
@@ -657,6 +673,121 @@ impl Host {
     }
 }
 impl InvitationService for Host {
+    fn begin_attachment_file(
+        &self,
+        workspace: WorkspaceId,
+        genesis: koru_store_core::collaboration::FactId,
+        intent: koru_store_core::shared_blobs::AttachmentFileIntent,
+    ) -> InvitationFuture<'_, koru_store_core::shared_blobs::AttachmentUpload> {
+        Box::pin(async move {
+            let state = self.state()?;
+            tokio::task::spawn_blocking(move || {
+                let plan = state
+                    .store
+                    .lock()
+                    .map_err(|_| refused())?
+                    .local_client()
+                    .prepare_local_attachment_file(workspace, genesis, intent)?;
+                plan.start()
+            })
+            .await
+            .map_err(|_| refused())?
+        })
+    }
+
+    fn finish_attachment_file(
+        &self,
+        receipt: koru_store_core::shared_blobs::VerifiedAttachmentUpload,
+    ) -> InvitationFuture<'_, koru_store_wire::CreatedAttachmentFile> {
+        Box::pin(async move {
+            use koru_core::schema::{Parent, WorkspaceDoc};
+            let state = self.state()?;
+            let worker = state.clone();
+            let file = tokio::task::spawn_blocking(move || {
+                let (candidate, intent, hash) = receipt.file_seed().ok_or_else(refused)?;
+                let seed = koru_store_core::LiveDocument::empty(candidate).export_snapshot()?;
+                let mut content = WorkspaceDoc::from_snapshot(&seed).map_err(|_| refused())?;
+                let before = content.doc().oplog_vv();
+                let mut node = koru_core::node::Node::file(
+                    &intent.name,
+                    koru_core::node::BlobHash(hash.to_string()),
+                    &intent.mime,
+                )
+                .map_err(|_| refused())?;
+                node.id = koru_core::ids::NodeId::from_uuid(candidate.as_uuid());
+                content.insert(Parent::Root, node).map_err(|_| refused())?;
+                let update = content
+                    .export_updates_since(&before)
+                    .map_err(|_| refused())?;
+                let file = receipt
+                    .validate_file_seed(update, &crate::daemon::shared_blobs::KoruReferences)?;
+                worker
+                    .store
+                    .lock()
+                    .map_err(|_| refused())?
+                    .local_client()
+                    .commit_local_attachment_file(file, Timestamp::now())
+            })
+            .await
+            .map_err(|_| refused())??;
+            if let Some(delta) = file.creation.manifest_delta {
+                state.broadcast_manifest(file.workspace, delta);
+                state.notify_replication();
+            }
+            if file.became_available {
+                self.announce_attachment_supply(
+                    koru_store_core::scoped_content::Target {
+                        workspace: file.workspace,
+                        resource: file.creation.document,
+                        genesis: file.genesis,
+                    },
+                    &file.blob,
+                );
+            }
+            Ok(koru_store_wire::CreatedAttachmentFile {
+                document: file.creation.document,
+                blob: file.blob,
+                replayed: file.creation.replayed,
+            })
+        })
+    }
+
+    fn copy_attachment(
+        &self,
+        request: koru_store_wire::CopyAttachment,
+    ) -> InvitationFuture<'_, koru_store_core::Blob> {
+        Box::pin(async move {
+            let state = self.state()?;
+            let copied = tokio::task::spawn_blocking(move || {
+                let plan = state
+                    .store
+                    .lock()
+                    .map_err(|_| refused())?
+                    .local_client()
+                    .prepare_local_attachment_copy(
+                        request.source.into(),
+                        request.target.into(),
+                        request.hash,
+                    )?;
+                let copy = plan.verify(&crate::daemon::shared_blobs::KoruReferences)?;
+                state
+                    .store
+                    .lock()
+                    .map_err(|_| refused())?
+                    .local_client()
+                    .commit_local_attachment_copy(copy, Timestamp::now())
+            })
+            .await
+            .map_err(|_| refused())??;
+            if copied.became_available
+                && let Some(target) = copied.target
+            {
+                self.announce_attachment_supply(target, &copied.blob);
+            }
+            Ok(copied.blob)
+        })
+    }
+
     fn begin_attachment_upload(
         &self,
         target: koru_store_wire::AttachmentTarget,
@@ -701,15 +832,7 @@ impl InvitationService for Host {
             .await
             .map_err(|_| refused())??;
             if supplied.became_available {
-                self.live.attachment_jobs.supplied(
-                    koru_store_wire::AttachmentScope {
-                        workspace: supplied.target.workspace,
-                        document: supplied.target.resource,
-                        genesis: supplied.target.genesis,
-                        hash: supplied.blob.hash.clone(),
-                    },
-                    supplied.blob.size,
-                );
+                self.announce_attachment_supply(supplied.target, &supplied.blob);
             }
             Ok(supplied.blob)
         })

@@ -1407,3 +1407,148 @@ async fn shared_attachment_late_writer_supply_reaches_an_offline_view_without_re
     b.stop().await;
     a.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable native standalone file and late-Viewer Join gate"]
+async fn shared_attachment_new_file_is_created_with_its_proof_and_reaches_a_late_viewer() {
+    use koru_store_api::routes::workspaces::invitations::AttachmentStreamPiece;
+    use koru_store_core::shared_blobs::AttachmentFileIntent;
+    use koru_store_wire::{AttachmentCopyEndpoint, AttachmentScope, CopyAttachment};
+
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = LiveNode::create(root_a.path(), 81).await;
+    let b = LiveNode::create(root_b.path(), 82).await;
+    let workspace = a.fixture.workspace;
+    a.fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    let genesis = unit_of(&a, workspace).0.genesis_id;
+    let writer = a.fixture.state.invitation_service().unwrap();
+    let intent = || AttachmentFileIntent {
+        name: "report.pdf".into(),
+        mime: "application/pdf".into(),
+        parent: None,
+        index: None,
+        idempotency_key: "one native file".into(),
+    };
+    let bytes = b"%PDF-1.7 some opaque file contents";
+    let upload = writer
+        .begin_attachment_file(workspace, genesis, intent())
+        .await
+        .unwrap();
+    let created = writer
+        .finish_attachment_file(upload.write(bytes).unwrap().finish().unwrap())
+        .await
+        .unwrap();
+    assert!(!created.replayed);
+    assert_eq!(blob_rows(root_a.path(), workspace), 1);
+    assert!(grants(root_a.path(), workspace).is_empty());
+
+    join(&a, &b, MemberRole::Viewer).await;
+    let viewer = b.fixture.state.invitation_service().unwrap();
+    let shared = AttachmentCopyEndpoint {
+        workspace,
+        document: created.document,
+        genesis: Some(genesis),
+    };
+    let private = {
+        let mut store = b.fixture.state.store.lock().unwrap();
+        let workspace = b.fixture.workspace;
+        let document = page_with_picture(
+            &mut store,
+            workspace,
+            "Private destination",
+            &created.blob.hash,
+        );
+        AttachmentCopyEndpoint {
+            workspace,
+            document,
+            genesis: None,
+        }
+    };
+    let listed = b
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .documents(workspace)
+        .unwrap();
+    let entry = listed
+        .iter()
+        .find(|entry| entry.id == created.document)
+        .unwrap();
+    assert_eq!(entry.mime.as_deref(), Some("application/pdf"));
+    assert_eq!(
+        viewer
+            .begin_attachment_file(workspace, genesis, intent())
+            .await
+            .err()
+            .unwrap()
+            .code(),
+        Code::Forbidden
+    );
+    let snapshot = b
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .local_client()
+        .snapshot(workspace, created.document)
+        .unwrap();
+    let content = koru_core::schema::WorkspaceDoc::from_snapshot(&snapshot).unwrap();
+    let node = content
+        .read(koru_core::ids::NodeId::from_uuid(
+            created.document.as_uuid(),
+        ))
+        .unwrap();
+    assert_eq!(node.kind, koru_core::node::Kind::File);
+    assert_eq!(blob_rows(root_b.path(), workspace), 0);
+
+    a.host
+        .start_live(workspace, b.profile(), b.address().await)
+        .unwrap();
+    one_session(&a, &b).await;
+    eventually(|| b.host.has_attachment_holder(workspace, a.profile())).await;
+    let scope = AttachmentScope {
+        workspace,
+        genesis,
+        document: created.document,
+        hash: created.blob.hash.clone(),
+    };
+    let mut stream = viewer.stream_attachment(scope).await.unwrap();
+    let mut received = Vec::new();
+    loop {
+        match stream.pieces.recv().await.unwrap().unwrap() {
+            AttachmentStreamPiece::Bytes(bytes) => received.extend(bytes),
+            AttachmentStreamPiece::End => break,
+        }
+    }
+    assert_eq!(received, bytes);
+    assert_eq!(blob_rows(root_b.path(), workspace), 1);
+    let request = CopyAttachment {
+        source: shared,
+        target: private,
+        hash: created.blob.hash.clone(),
+    };
+    assert_eq!(
+        viewer.copy_attachment(request).await.unwrap().hash,
+        created.blob.hash
+    );
+    let reverse = CopyAttachment {
+        source: private,
+        target: shared,
+        hash: created.blob.hash,
+    };
+    assert_eq!(
+        viewer.copy_attachment(reverse).await.unwrap_err().code(),
+        Code::Forbidden
+    );
+    drop(writer);
+    drop(viewer);
+    b.stop().await;
+    a.stop().await;
+}

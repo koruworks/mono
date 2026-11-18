@@ -37,6 +37,73 @@ pub(crate) struct PreparedAttachmentUpload {
     pub(crate) permit: LocalReadPublication,
     pub(crate) check: AttachmentWriteCheck,
     pub(crate) context: Context,
+    pub(crate) file: Option<FileCreation>,
+}
+
+/// Metadata for a Store-owned standalone file. Captured with the original
+/// Manifest Writer; no caller supplies or rebinds its candidate resource.
+pub struct AttachmentFileIntent {
+    pub name: String,
+    pub mime: String,
+    pub parent: Option<DocumentId>,
+    pub index: Option<usize>,
+    pub idempotency_key: String,
+}
+
+pub(crate) struct FileCreation {
+    pub(crate) document: DocumentId,
+    pub(crate) intent: AttachmentFileIntent,
+}
+
+impl VerifiedAttachmentUpload {
+    pub fn file_seed(&self) -> Option<(DocumentId, &AttachmentFileIntent, &BlobHash)> {
+        self.prepared
+            .file
+            .as_ref()
+            .map(|file| (file.document, &file.intent, &self.hash))
+    }
+}
+
+pub struct VerifiedAttachmentFile {
+    pub(crate) upload: VerifiedAttachmentUpload,
+    pub(crate) initial: Vec<u8>,
+    pub(crate) validation: crate::LiveDocument,
+}
+
+impl VerifiedAttachmentUpload {
+    /// The daemon creates the root File at the allocated candidate ID. Check
+    /// the complete update and exact attachment address before the SQL turn.
+    pub fn validate_file_seed(
+        self,
+        initial: Vec<u8>,
+        extractor: &dyn super::ReferenceExtractor,
+    ) -> Result<VerifiedAttachmentFile> {
+        let (document, _, hash) = self
+            .file_seed()
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        let mut validation = crate::LiveDocument::empty(document);
+        if validation.import_reporting_pending(&initial)?
+            || extractor
+                .extract("file", validation.doc().clone())?
+                .as_slice()
+                != [hash.to_string()]
+        {
+            return Err(Error::bare(Code::CrdtRejected));
+        }
+        Ok(VerifiedAttachmentFile {
+            upload: self,
+            initial,
+            validation,
+        })
+    }
+}
+
+pub struct SuppliedAttachmentFile {
+    pub workspace: crate::WorkspaceId,
+    pub creation: crate::service::SeededCreation,
+    pub blob: Blob,
+    pub genesis: crate::collaboration::FactId,
+    pub became_available: bool,
 }
 
 /// Incremental, target-bound stage. The HTTP request cannot supply the

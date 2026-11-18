@@ -35,7 +35,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if manifest_cut.version.version()? != open.manifest.version() {
             return Err(Error::bare(Code::IdempotencyConflict));
         }
-        self.attachment_application_kind(target)?;
+        self.attachment_application_kind(target.workspace, target.resource)?;
         Ok(AttachmentUploadPlan {
             prepared: PreparedAttachmentUpload {
                 permit,
@@ -46,6 +46,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                     manifest_cut,
                 },
                 context,
+                file: None,
             },
             objects: self.backend.objects()?,
         })
@@ -70,18 +71,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             permit,
             check,
             context,
-        } = prepared;
-        let target = context.target;
-        let admitted = self
-            .ensure_member_open(target.workspace, shared_local::Access::Write)?
-            .ok_or_else(|| Error::bare(Code::Forbidden))?;
-        if admitted.actor != context.actor
-            || admitted.generation != context.generation
-            || admitted.genesis != target.genesis
-            || admitted.governance_version != check.governance_version
-        {
+            file: None,
+        } = prepared
+        else {
             return Err(Error::bare(Code::Forbidden));
-        }
+        };
+        let target = context.target;
+        let admitted = self.confirm_attachment_writer(&context, &check)?;
         self.refresh_local_read_publication(&permit)?;
         let blob = Blob {
             hash,
@@ -116,5 +112,24 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             blob,
             became_available: inserted || materialized,
         })
+    }
+
+    pub(super) fn confirm_attachment_writer(
+        &mut self,
+        context: &Context,
+        check: &AttachmentWriteCheck,
+    ) -> Result<shared_local::Admitted> {
+        let target = context.target;
+        let admitted = self
+            .ensure_member_open(target.workspace, shared_local::Access::Write)?
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        if admitted.actor != context.actor
+            || admitted.generation != context.generation
+            || admitted.genesis != target.genesis
+            || admitted.governance_version != check.governance_version
+        {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        Ok(admitted)
     }
 }

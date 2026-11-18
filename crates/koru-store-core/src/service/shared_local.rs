@@ -1113,6 +1113,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         // claims bytes the journal does not hold.
         self.flush_local(workspace, manifest_id, at)?;
         let admitted = self.admit_local(workspace, Access::Write)?;
+        if let Some(attachment) = create.as_ref().and_then(|new| new.attachment.as_ref())
+            && (attachment.actor != admitted.actor
+                || attachment.generation != admitted.generation
+                || attachment.genesis != admitted.genesis
+                || attachment.governance_version != admitted.governance_version)
+        {
+            return Err(Error::bare(Code::Forbidden));
+        }
         let (staged, delta) = {
             let open = &self.open[&workspace];
             let before = open.manifest.version();
@@ -1131,6 +1139,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let origin = local_origin(&admitted, &UpdateOrigin::Store)?;
         let publication = if let Some(new) = &create
             && new.initial.is_some()
+            && new.attachment.is_none()
         {
             Some(self.require_local_publication(
                 workspace,
@@ -1193,21 +1202,26 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         validation: LiveDocument,
         initial_update: Vec<u8>,
         attribution: Option<&str>,
+        attachment: Option<crate::shared_local::NewFileAttachment>,
         at: Timestamp,
     ) -> Result<SeededCreation> {
         if !crate::bootstrap::is_locally_visible_shared_kind(kind) {
             return Err(Refused::DocumentKind.error());
         }
-        self.require_local_publication(
-            workspace,
-            document,
-            crate::local_pending::LocalPendingResourceKind::Content,
-        )?;
-        if LiveDocument::empty(document).import_reporting_pending(&initial_update)? {
-            return Err(Error::new(
-                Code::CrdtRejected,
-                "the initial content has missing causal ancestors",
-            ));
+        if attachment.is_none() {
+            self.require_local_publication(
+                workspace,
+                document,
+                crate::local_pending::LocalPendingResourceKind::Content,
+            )?;
+            if LiveDocument::empty(document).import_reporting_pending(&initial_update)? {
+                return Err(Error::new(
+                    Code::CrdtRejected,
+                    "the initial content has missing causal ancestors",
+                ));
+            }
+        } else if kind != "file" {
+            return Err(Error::bare(Code::Forbidden));
         }
         if recover_candidate && self.open[&workspace].repo.document(document)?.is_some() {
             if first_update(&self.open[&workspace].repo, document)? != initial_update {
@@ -1220,6 +1234,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             // were committed together, so the entry is there too.
             return self.replay_local_seed(workspace, document, kind);
         }
+        let mime = attachment.as_ref().map(|file| file.blob.mime.clone());
         let new = NewDocument {
             id: document,
             initial: Some(crate::shared_local::InitialContent {
@@ -1229,13 +1244,24 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 origin: local_origin(&admitted, &UpdateOrigin::Store)?,
             }),
             creation: Some(creation),
+            attachment,
         };
         let (delta, done) = self.edit_local_manifest(
             workspace,
             at,
             |manifest| {
                 let _attributed = attribution.map(|message| manifest.attribute_commits(message));
-                manifest.add_document_at(document, title, kind, parent, index)
+                match mime.as_deref() {
+                    Some(mime) => manifest.add_document_at_with_mime(
+                        document,
+                        title,
+                        kind,
+                        Some(mime),
+                        parent,
+                        index,
+                    ),
+                    None => manifest.add_document_at(document, title, kind, parent, index),
+                }
             },
             Some(new),
         )?;

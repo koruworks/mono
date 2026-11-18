@@ -535,6 +535,28 @@ impl WorkspaceRepo for SqliteWorkspace {
         self.install_supplied_attachment(local, check, blob, source, reserve)
     }
 
+    fn check_attachment_copy_source(
+        &self,
+        local: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        check: &koru_store_core::shared_blobs::AttachmentCopyCheck,
+    ) -> Result<()> {
+        shared_blobs::check_copy_source(&self.connection, local, check)
+    }
+
+    fn commit_attachment_copy(
+        &mut self,
+        target: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        shared: Option<&koru_store_core::shared_blobs::AttachmentWriteCheck>,
+        same_repository: Option<(
+            &koru_store_core::local_read_publication::RepositoryReadBasis,
+            &koru_store_core::shared_blobs::AttachmentCopyCheck,
+        )>,
+        blob: &Blob,
+        reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<bool> {
+        self.install_attachment_copy(target, shared, same_repository, blob, reserve)
+    }
+
     fn shared_downloaded_bytes(&self) -> Result<u64> {
         self.connection.query_row(
             "SELECT COALESCE(SUM(size), 0) FROM (SELECT MAX(size) AS size FROM shared_attachment_local WHERE source='received' GROUP BY hash)",
