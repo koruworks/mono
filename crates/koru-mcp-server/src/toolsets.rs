@@ -247,10 +247,9 @@ impl fmt::Display for Toolsets {
 }
 
 /// Each toolset's share of the `tools/list` reply, in bytes: the sum of its
-/// tools as each is published (compacted), plus one separator each. Set at
-/// the size measured on 2026-11-02 plus about 10% (measured: core 697, docs
-/// measured again when scoped attachment tools and fields joined `docs`;
-/// see the budget decisions in MCP.md.
+/// tools as each is published (compacted), plus one separator each. The
+/// ceiling for `docs` was remeasured when scoped attachment tools and fields
+/// joined it. See the budget decisions in MCP.md.
 #[cfg(test)]
 pub(crate) const BUDGETS: [(Toolset, usize); 6] = [
     (Toolset::Core, 770),
