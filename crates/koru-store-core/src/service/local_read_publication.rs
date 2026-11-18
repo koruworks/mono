@@ -60,6 +60,15 @@ fn stale() -> Error {
 }
 
 impl LocalReadPublication {
+    /// Exact authority captured for work that may wait before starting.
+    pub fn same_original_shared_reader(&self, other: &Self) -> bool {
+        self.0.repository.shared.is_some()
+            && self.same_reader(other)
+            && self.0.repository == other.0.repository
+            && self.0.placement == other.0.placement
+            && self.0.epoch == other.0.epoch
+    }
+
     pub fn workspace(&self) -> WorkspaceId {
         self.0.repository.workspace
     }

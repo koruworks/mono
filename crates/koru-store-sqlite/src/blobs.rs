@@ -92,6 +92,7 @@ struct SqlitePendingUpload {
     size: u64,
     limit: u64,
     published: bool,
+    expected_shared: Option<BlobHash>,
 }
 
 /// What a sweep of the staging directory did.
@@ -146,8 +147,11 @@ impl SqliteBlobs {
     }
 
     fn stage(&self, prefix: &str) -> Result<(PathBuf, std::fs::File)> {
-        let staging = self.staging_dir();
-        std::fs::create_dir_all(&staging)
+        self.stage_in(&self.staging_dir(), prefix)
+    }
+
+    fn stage_in(&self, staging: &Path, prefix: &str) -> Result<(PathBuf, std::fs::File)> {
+        std::fs::create_dir_all(staging)
             .map_err(|e| Error::new(Code::StorageFailed, format!("blob staging directory: {e}")))?;
         std::fs::create_dir_all(self.objects_dir())
             .map_err(|e| Error::new(Code::StorageFailed, format!("blob directory: {e}")))?;
@@ -181,7 +185,77 @@ impl SqliteBlobs {
             size: 0,
             limit,
             published: false,
+            expected_shared: None,
         }))
+    }
+
+    /// A unique private stage for one authenticated attachment attempt. No
+    /// generic downloader or other workspace can resume from this file.
+    pub fn begin_shared_attachment(
+        &self,
+        workspace: koru_store_core::WorkspaceId,
+        document: koru_store_core::DocumentId,
+        expected: BlobHash,
+        size: u64,
+    ) -> Result<Box<dyn PendingBlobUpload>> {
+        let expected = koru_store_core::shared_blobs::canonical_hash(expected.as_str())?;
+        if size > BLOB_UPLOAD_BODY_LIMIT {
+            return Err(Error::bare(Code::PayloadTooLarge));
+        }
+        let prefix = format!(
+            ".stage.{}.{}.{}",
+            workspace.to_storage(),
+            document.to_storage(),
+            expected.file_name()
+        );
+        let (staging, file) = self.stage_in(&self.shared_attachment_staging(), &prefix)?;
+        Ok(Box::new(SqlitePendingUpload {
+            objects: self.objects_dir(),
+            staging,
+            file: Some(file),
+            hasher: blake3::Hasher::new(),
+            size: 0,
+            limit: size,
+            published: false,
+            expected_shared: Some(expected),
+        }))
+    }
+
+    fn shared_attachment_staging(&self) -> PathBuf {
+        self.root.join("shared-attachment-staging")
+    }
+
+    /// Clear abandoned shared receives once the daemon owns the exclusive
+    /// root claim and before the attachment listener can open. These parts
+    /// cannot be resumed, and only exact stage names are owned by this path.
+    pub fn sweep_abandoned_shared_attachments(&self) -> Result<usize> {
+        let dir = self.shared_attachment_staging();
+        let storage_error = |error| {
+            Error::new(
+                Code::StorageFailed,
+                format!("shared attachment staging: {error}"),
+            )
+        };
+        match std::fs::symlink_metadata(&dir) {
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            Ok(_) => return Err(Error::bare(Code::StorageFailed)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(storage_error(error)),
+        }
+        let mut removed = 0;
+        for entry in std::fs::read_dir(dir).map_err(storage_error)? {
+            let entry = entry.map_err(storage_error)?;
+            if entry.file_type().map_err(storage_error)?.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(pending::is_shared_stage)
+            {
+                std::fs::remove_file(entry.path()).map_err(storage_error)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 
     /// Copy a candidate file into the object store under the name it claims.
@@ -327,7 +401,7 @@ impl SqliteBlobs {
                         if std::fs::remove_file(&path).is_ok() {
                             swept.removed += 1;
                         }
-                    } else if self.hash_file(&path).is_ok_and(|found| found == hash)
+                    } else if Self::hash_file(&path).is_ok_and(|found| found == hash)
                         && self.install(&path, &hash).is_ok()
                     {
                         swept.recovered += 1;
@@ -357,7 +431,7 @@ impl SqliteBlobs {
     }
 
     /// The hash of a file on disk, read in bounded chunks.
-    fn hash_file(&self, path: &Path) -> Result<BlobHash> {
+    fn hash_file(path: &Path) -> Result<BlobHash> {
         let mut file = std::fs::File::open(path).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Error::bare(Code::BlobNotFound),
             _ => Error::new(Code::StorageFailed, format!("read blob: {e}")),
@@ -418,6 +492,31 @@ mod pending {
         format!("{PROMOTE_PREFIX}.{}", hash.file_name())
     }
 
+    pub fn is_shared_stage(name: &str) -> bool {
+        use koru_store_core::{DocumentId, WorkspaceId};
+        let fields: Vec<_> = name.split('.').collect();
+        let [
+            "",
+            "stage",
+            workspace,
+            document,
+            object,
+            pid,
+            sequence,
+            "part",
+        ] = fields.as_slice()
+        else {
+            return false;
+        };
+        WorkspaceId::parse(workspace).is_some_and(|id| id.to_storage() == *workspace)
+            && DocumentId::parse(document).is_some_and(|id| id.to_storage() == *document)
+            && object.strip_prefix("b3-").is_some_and(|digest| {
+                koru_store_core::shared_blobs::canonical_hash(&format!("b3:{digest}")).is_ok()
+            })
+            && pid.parse::<u32>().is_ok_and(|pid| pid > 0)
+            && sequence.parse::<u64>().is_ok()
+    }
+
     pub fn classify(name: &str) -> Option<Pending> {
         if name.len() > MAX_NAME || !name.is_ascii() || !name.ends_with(SUFFIX) {
             return None;
@@ -455,6 +554,18 @@ impl PendingBlobUpload for SqlitePendingUpload {
             .expect("unfinished upload owns its file")
             .write_all(bytes)
             .map_err(|e| Error::new(Code::StorageFailed, format!("write blob: {e}")))?;
+        if self.expected_shared.is_some() {
+            self.file
+                .as_ref()
+                .expect("unfinished upload owns its file")
+                .sync_data()
+                .map_err(|error| {
+                    Error::new(
+                        Code::StorageFailed,
+                        format!("sync attachment stage: {error}"),
+                    )
+                })?;
+        }
         self.hasher.update(bytes);
         self.size = next;
         Ok(())
@@ -464,6 +575,11 @@ impl PendingBlobUpload for SqlitePendingUpload {
         let mut file = self.file.take().expect("unfinished upload owns its file");
         file.flush()
             .map_err(|e| Error::new(Code::StorageFailed, format!("flush blob: {e}")))?;
+        if self.expected_shared.is_some() {
+            file.sync_data().map_err(|error| {
+                Error::new(Code::StorageFailed, format!("sync attachment: {error}"))
+            })?;
+        }
         drop(file);
 
         let hash = BlobHash::from_digest(
@@ -471,12 +587,28 @@ impl PendingBlobUpload for SqlitePendingUpload {
             &self.hasher.finalize().to_hex().to_string(),
         )
         .expect("blake3 produces hex");
+        if self
+            .expected_shared
+            .as_ref()
+            .is_some_and(|expected| expected != &hash || self.size != self.limit)
+        {
+            return Err(Error::bare(Code::BlobChecksumMismatch));
+        }
         let destination = self.objects.join(hash.file_name());
         match std::fs::rename(&self.staging, &destination) {
             Ok(()) => {}
             Err(error)
                 if error.kind() == std::io::ErrorKind::AlreadyExists || destination.exists() =>
             {
+                if self.expected_shared.is_some()
+                    && (std::fs::metadata(&destination)
+                        .map(|metadata| metadata.len())
+                        .ok()
+                        != Some(self.size)
+                        || SqliteBlobs::hash_file(&destination)? != hash)
+                {
+                    return Err(Error::bare(Code::BlobChecksumMismatch));
+                }
                 std::fs::remove_file(&self.staging).map_err(|remove| {
                     Error::new(
                         Code::StorageFailed,
@@ -508,6 +640,30 @@ impl Drop for SqlitePendingUpload {
 }
 
 impl BlobStore for SqliteBlobs {
+    fn available_attachment_space(&self) -> Result<u64> {
+        let volume = if self.root.is_dir() {
+            &self.root
+        } else {
+            self.root.parent().unwrap_or(&self.root)
+        };
+        koru_free_space::available(volume).map_err(|error| {
+            Error::new(
+                Code::StorageFailed,
+                format!("attachment free space: {error}"),
+            )
+        })
+    }
+
+    fn stage_shared_attachment(
+        &self,
+        workspace: koru_store_core::WorkspaceId,
+        document: koru_store_core::DocumentId,
+        hash: BlobHash,
+        size: u64,
+    ) -> Result<Box<dyn PendingBlobUpload>> {
+        self.begin_shared_attachment(workspace, document, hash, size)
+    }
+
     fn begin(&self) -> Result<Box<dyn PendingBlobUpload>> {
         self.begin_with_limit(BLOB_UPLOAD_BODY_LIMIT)
     }
@@ -559,7 +715,7 @@ impl BlobStore for SqliteBlobs {
         // **Streamed, not read.** A streaming caller verifies once before it
         // starts; materialising 2 GiB to answer a question about 32 bytes is
         // the memory event `open` exists to avoid.
-        Ok(self.hash_file(&self.path_of(hash))? == *hash)
+        Ok(Self::hash_file(&self.path_of(hash))? == *hash)
     }
 
     fn release(&self, hash: &BlobHash) -> Result<()> {

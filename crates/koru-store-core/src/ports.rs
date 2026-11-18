@@ -1229,6 +1229,28 @@ pub trait WorkspaceRepo {
     fn check_shared_blob(&self, _check: &crate::shared_blobs::BlobCheck) -> Result<()> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
+    fn check_shared_attachment_receive(
+        &self,
+        _check: &crate::shared_blobs::BlobCheck,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    fn commit_received_attachment(
+        &mut self,
+        _local: &crate::local_read_publication::RepositoryReadBasis,
+        _check: &crate::shared_blobs::BlobCheck,
+        _size: u64,
+        _at: Timestamp,
+        _reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<bool> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    fn shared_downloaded_bytes(&self) -> Result<u64> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+    fn shared_attachment_size(&self, _check: &crate::shared_blobs::BlobCheck) -> Result<u64> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
     fn publish_shared_blob(
         &mut self,
         _check: &crate::shared_blobs::BlobCheck,
@@ -1247,6 +1269,16 @@ pub trait WorkspaceRepo {
     ) -> Result<()> {
         Err(crate::Error::bare(crate::Code::Forbidden))
     }
+    fn publish_local_attachment_interest(
+        &mut self,
+        _basis: &crate::local_read_publication::RepositoryReadBasis,
+        _check: &crate::shared_blobs::BlobCheck,
+        _size: Option<u64>,
+        _publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+
     /// Metadata-only comparison for an already audited attachment reference cut.
     fn attachment_position(&self, id: DocumentId) -> Result<crate::shared_blobs::StorageCut> {
         Ok(self.capture_activation_document(id)?.position().clone())
@@ -1790,6 +1822,20 @@ pub trait PendingBlobUpload: Send {
 pub const BLOB_UPLOAD_BODY_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 
 pub trait BlobStore {
+    fn available_attachment_space(&self) -> Result<u64> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+
+    fn stage_shared_attachment(
+        &self,
+        _workspace: WorkspaceId,
+        _document: DocumentId,
+        _hash: BlobHash,
+        _size: u64,
+    ) -> Result<Box<dyn PendingBlobUpload>> {
+        Err(crate::Error::bare(crate::Code::Forbidden))
+    }
+
     /// Start an owned upload. The returned value may outlive the Store lock.
     fn begin(&self) -> Result<Box<dyn PendingBlobUpload>>;
 

@@ -61,6 +61,7 @@ pub struct PreparedBlobRead {
     pub(crate) check: BlobCheck,
     pub(crate) context: Context,
     pub(crate) request: BlobRequest,
+    pub(crate) verified_size: u64,
     pub(crate) references: ReferenceInput,
     pub(crate) cache: AttachmentReferenceCache,
     pub(crate) application_kind: String,
@@ -69,8 +70,48 @@ pub struct PreparedBlobPublication {
     pub(crate) check: BlobCheck,
     pub(crate) context: Context,
     pub(crate) value: Result<BlobValue>,
+    pub(crate) verified_size: u64,
 }
+impl PreparedBlobPublication {
+    /// Trusted carrier composition only. This can fill a transport reservation;
+    /// publishing that reservation still requires the original Store fence.
+    pub fn encode_attachment_frame<T>(
+        &self,
+        encode: impl FnOnce(u64, &BlobValue) -> Result<T>,
+    ) -> Result<T> {
+        encode(
+            self.verified_size,
+            self.value.as_ref().map_err(Clone::clone)?,
+        )
+    }
+}
+
 impl PreparedBlobRead {
+    pub(crate) fn audit(
+        references: ReferenceInput,
+        cache: &AttachmentReferenceCache,
+        check: &BlobCheck,
+        kind: &str,
+        extractor: &dyn ReferenceExtractor,
+    ) -> Result<()> {
+        let names = match references {
+            ReferenceInput::Cached(names) => names,
+            ReferenceInput::Capture(source) => {
+                let (cut, document) = source.decode()?;
+                if cut != check.reference_cut {
+                    return Err(Error::bare(Code::IdempotencyConflict));
+                }
+                let names = Arc::new(extractor.extract(kind, document)?.into_iter().collect());
+                cache.record(check, kind, Arc::clone(&names));
+                names
+            }
+        };
+        if !names.contains(check.hash.as_str()) {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        Ok(())
+    }
+
     /// Owned work between worker turns. No handle to an unfenced stream or raw
     /// reply bytes escapes; only final current-fenced publication unwraps value.
     pub fn read(
@@ -81,27 +122,13 @@ impl PreparedBlobRead {
         // Object-dependent errors are observations too: retain them behind the
         // exact same final current-publication gate as bytes and presence.
         let value = (|| -> Result<BlobValue> {
-            let names = match self.references {
-                ReferenceInput::Cached(names) => names,
-                ReferenceInput::Capture(source) => {
-                    let (cut, document) = source.decode()?;
-                    if cut != self.check.reference_cut {
-                        return Err(Error::bare(Code::IdempotencyConflict));
-                    }
-                    let names = Arc::new(
-                        extractor
-                            .extract(&self.application_kind, document)?
-                            .into_iter()
-                            .collect(),
-                    );
-                    self.cache
-                        .record(&self.check, &self.application_kind, Arc::clone(&names));
-                    names
-                }
-            };
-            if !names.contains(self.check.hash.as_str()) {
-                return Err(Error::bare(Code::Forbidden));
-            }
+            Self::audit(
+                self.references,
+                &self.cache,
+                &self.check,
+                &self.application_kind,
+                extractor,
+            )?;
             let available = objects.has(&self.check.hash)?;
             let value = match self.request {
                 BlobRequest::Presence => BlobValue::Presence {
@@ -134,6 +161,7 @@ impl PreparedBlobRead {
             check: self.check,
             context: self.context,
             value,
+            verified_size: self.verified_size,
         }
     }
 }

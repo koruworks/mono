@@ -1175,6 +1175,13 @@ async fn run(
         // to refuse somebody their store.
         tracing::warn!(%error, "could not sweep blob staging");
     }
+    if claim.is_some()
+        && let Err(error) = SqliteBackend::new(&root)
+            .objects()
+            .sweep_abandoned_shared_attachments()
+    {
+        tracing::warn!(%error, "could not sweep abandoned shared attachment stages");
+    }
     let started_at = Timestamp::now().millis();
 
     // The local collaboration fence is installed with the state, before any

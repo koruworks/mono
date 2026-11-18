@@ -651,3 +651,416 @@ async fn a_join_installs_kinds_it_does_not_run_and_they_stay_inert() {
     b.stop().await;
     a.stop().await;
 }
+
+/// Three independent Store roots over native loopback. The only serving
+/// member for C is the Viewer that previously received the complete object.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable three-native-Store attachment forwarding gate"]
+async fn shared_attachment_viewer_relays_complete_file_with_owner_offline() {
+    use koru_store_wire::{
+        AttachmentDemand, AttachmentScope, AttachmentStatus, RequestAttachment,
+        WaitAttachmentStatus,
+    };
+
+    let roots = [
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    ];
+    let a = LiveNode::create(roots[0].path(), 81).await;
+    let b = LiveNode::create(roots[1].path(), 82).await;
+    let c = LiveNode::create(roots[2].path(), 83).await;
+    let workspace = a.fixture.workspace;
+    let bytes: Vec<u8> = (0..180_000).map(|index| (index % 251) as u8).collect();
+    let (document, hash) = {
+        let mut store = a.fixture.state.store.lock().unwrap();
+        let hash = store
+            .put_blob(
+                workspace,
+                &bytes,
+                "application/pdf",
+                Some("shared.pdf"),
+                at(),
+                None,
+            )
+            .unwrap()
+            .hash;
+        let document = file_document(&mut store, workspace, "shared.pdf", &hash);
+        (document, hash)
+    };
+    a.fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    join(&a, &b, MemberRole::Viewer).await;
+    join(&a, &c, MemberRole::Viewer).await;
+    let (receipt, _) = unit_of(&a, workspace);
+    let scope = AttachmentScope {
+        workspace,
+        genesis: receipt.genesis_id,
+        document,
+        hash: hash.clone(),
+    };
+
+    a.host
+        .start_live(workspace, b.profile(), b.address().await)
+        .unwrap();
+    one_session(&a, &b).await;
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let (_, known) = unit_of(&b, workspace);
+            let authority = b.fixture.state.collaboration_authority().unwrap();
+            if known
+                .project(authority.as_ref())
+                .unwrap()
+                .members
+                .contains_key(&c.profile())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("B should receive the Owner's grant for C before opening B-C Live");
+    eventually(|| b.host.has_attachment_holder(workspace, a.profile())).await;
+    assert!(!holds_object(roots[1].path(), &hash));
+    assert!(!holds_object(roots[2].path(), &hash));
+
+    async fn download(node: &LiveNode, scope: AttachmentScope, expected: u64) {
+        let service = node.fixture.state.invitation_service().unwrap();
+        let mut update = service
+            .request_attachment(RequestAttachment {
+                scope: scope.clone(),
+                demand: AttachmentDemand::DownloadFile,
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                if let AttachmentStatus::Available { size } = update.status {
+                    assert_eq!(size, expected);
+                    return;
+                }
+                assert!(!matches!(
+                    update.status,
+                    AttachmentStatus::FreeSpace | AttachmentStatus::WorkspaceBudget
+                ));
+                update = service
+                    .wait_attachment_status(WaitAttachmentStatus {
+                        scope: scope.clone(),
+                        after: update.revision,
+                    })
+                    .await
+                    .unwrap();
+            }
+        })
+        .await
+        .expect("attachment did not complete");
+    }
+
+    download(&b, scope.clone(), bytes.len() as u64).await;
+    assert_eq!(blob_rows(roots[1].path(), workspace), 1);
+    assert!(holds_object(roots[1].path(), &hash));
+
+    // A full resupply also announces when B already holds the immutable
+    // proof but its object is gone. C has only a Live link to B.
+    let b_objects = SqliteBackend::new(roots[1].path()).objects();
+    std::fs::remove_file(b_objects.objects_dir().join(hash.file_name())).unwrap();
+    b.host
+        .start_live(workspace, c.profile(), c.address().await)
+        .unwrap();
+    eventually(|| c.host.has_attachment_holder(workspace, b.profile())).await;
+    assert!(!c.host.has_attachment_holder(workspace, a.profile()));
+    let service = c.fixture.state.invitation_service().unwrap();
+    let mut update = service
+        .request_attachment(RequestAttachment {
+            scope: scope.clone(),
+            demand: AttachmentDemand::DownloadFile,
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while update.status != AttachmentStatus::Unavailable {
+            update = service
+                .wait_attachment_status(WaitAttachmentStatus {
+                    scope: scope.clone(),
+                    after: update.revision,
+                })
+                .await
+                .unwrap();
+        }
+    })
+    .await
+    .expect("C should find the holder without its object");
+    assert!(!holds_object(roots[2].path(), &hash));
+
+    download(&b, scope.clone(), bytes.len() as u64).await;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while update.status
+            != (AttachmentStatus::Available {
+                size: bytes.len() as u64,
+            })
+        {
+            update = service
+                .wait_attachment_status(WaitAttachmentStatus {
+                    scope: scope.clone(),
+                    after: update.revision,
+                })
+                .await
+                .unwrap();
+        }
+    })
+    .await
+    .expect("C should retry on B's availability hint without another request");
+
+    drop(service);
+    a.stop().await;
+    one_session(&b, &c).await;
+    let objects = SqliteBackend::new(roots[2].path()).objects();
+    std::fs::remove_file(objects.objects_dir().join(hash.file_name())).unwrap();
+    download(&c, scope, bytes.len() as u64).await;
+    assert_eq!(blob_rows(roots[2].path(), workspace), 1);
+    assert_eq!(
+        koru_store_core::ports::BlobStore::get(&objects, &hash).unwrap(),
+        bytes
+    );
+
+    c.stop().await;
+    b.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable two-native-Store attachment corruption gate"]
+async fn shared_attachment_corrupt_holder_cannot_install_receiver_bytes_or_proof() {
+    use koru_store_wire::{
+        AttachmentDemand, AttachmentScope, AttachmentStatus, RequestAttachment,
+        WaitAttachmentStatus,
+    };
+
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = LiveNode::create(root_a.path(), 81).await;
+    let b = LiveNode::create(root_b.path(), 82).await;
+    let workspace = a.fixture.workspace;
+    let original = vec![0x6a; 140_000];
+    let (document, hash) = {
+        let mut store = a.fixture.state.store.lock().unwrap();
+        let hash = store
+            .put_blob(workspace, &original, "application/pdf", None, at(), None)
+            .unwrap()
+            .hash;
+        (
+            file_document(&mut store, workspace, "corrupt.pdf", &hash),
+            hash,
+        )
+    };
+    a.fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    join(&a, &b, MemberRole::Viewer).await;
+    let (receipt, _) = unit_of(&a, workspace);
+
+    // Corrupt A's formerly verified object in the disposable fixture. Its
+    // stored receipt and exact-length range reads still describe the same
+    // pair. Only B's complete on-receive hash detects the change.
+    let objects = SqliteBackend::new(root_a.path()).objects();
+    std::fs::write(
+        objects.objects_dir().join(hash.file_name()),
+        vec![0x5a; original.len()],
+    )
+    .unwrap();
+    a.host
+        .start_live(workspace, b.profile(), b.address().await)
+        .unwrap();
+    one_session(&a, &b).await;
+    eventually(|| b.host.has_attachment_holder(workspace, a.profile())).await;
+    let service = b.fixture.state.invitation_service().unwrap();
+    let scope = AttachmentScope {
+        workspace,
+        genesis: receipt.genesis_id,
+        document,
+        hash: hash.clone(),
+    };
+    let mut update = service
+        .request_attachment(RequestAttachment {
+            scope: scope.clone(),
+            demand: AttachmentDemand::DownloadFile,
+        })
+        .await
+        .unwrap();
+    assert_eq!(update.status, AttachmentStatus::Queued);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while update.status != AttachmentStatus::Unavailable {
+            assert!(matches!(
+                update.status,
+                AttachmentStatus::Queued | AttachmentStatus::Arriving
+            ));
+            update = service
+                .wait_attachment_status(WaitAttachmentStatus {
+                    scope: scope.clone(),
+                    after: update.revision,
+                })
+                .await
+                .unwrap();
+        }
+    })
+    .await
+    .expect("corrupt transfer never became unavailable");
+    assert!(!holds_object(root_b.path(), &hash));
+    assert_eq!(blob_rows(root_b.path(), workspace), 0);
+    let mut store = b.fixture.state.store.lock().unwrap();
+    assert!(
+        store
+            .local_client()
+            .prepare_local_shared_blob(
+                workspace,
+                document,
+                hash,
+                koru_store_core::shared_blobs::BlobRequest::Presence,
+            )
+            .is_err()
+    );
+    drop(store);
+
+    b.stop().await;
+    a.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit disposable native membership fixture for receipt publication"]
+async fn shared_attachment_cancel_after_admission_prevents_receipt_publication() {
+    use koru_store_core::collaboration::{ActivationBasis, Authority};
+    use koru_store_core::ports::BlobStore;
+    use koru_store_core::scoped_content::{Carrier, Ceiling, Context, Target};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Expiring(SessionPeer, AtomicUsize);
+    impl Authority for Expiring {
+        fn verify_history(
+            &self,
+            scope: WorkspaceId,
+            actor: &Actor,
+            data: &[u8],
+            sig: &[u8],
+        ) -> Result<()> {
+            self.0.verify_history(scope, actor, data, sig)
+        }
+        fn check_current(&self, scope: WorkspaceId, actor: &Actor) -> Result<()> {
+            self.0.check_current(scope, actor)?;
+            // Refuse only the check inside the repository/catalog reservation.
+            if self.1.fetch_add(1, Ordering::SeqCst) >= 2 {
+                return Err(Error::bare(Code::Forbidden));
+            }
+            Ok(())
+        }
+        fn check_activation(&self, basis: &ActivationBasis) -> Result<()> {
+            self.0.check_activation(basis)
+        }
+        fn with_current(
+            &self,
+            scope: WorkspaceId,
+            actor: &Actor,
+            effect: &mut dyn FnMut() -> Result<()>,
+        ) -> Result<()> {
+            self.check_current(scope, actor)?;
+            effect()
+        }
+    }
+
+    let (root_a, root_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = LiveNode::create(root_a.path(), 81).await;
+    let b = LiveNode::create(root_b.path(), 82).await;
+    let workspace = a.fixture.workspace;
+    let bytes = b"verified transfer";
+    let hash = BlobHash::from_digest("b3", blake3::hash(bytes).to_hex().as_str()).unwrap();
+    let document = page_with_picture(
+        &mut a.fixture.state.store.lock().unwrap(),
+        workspace,
+        "Missing picture",
+        &hash,
+    );
+    a.fixture
+        .share(ShareWorkspace::fresh(a.profile()))
+        .await
+        .unwrap();
+    join(&a, &b, MemberRole::Viewer).await;
+    let (activation, governance) = unit_of(&a, workspace);
+    let authority = a.fixture.state.collaboration_authority().unwrap();
+    let generation = governance.project(authority.as_ref()).unwrap().members[&b.profile()].0;
+    let peer = SessionPeer {
+        workspace,
+        actor: actor_of_persona(&b.persona),
+    };
+    let target = Target {
+        workspace,
+        genesis: activation.genesis_id,
+        resource: document,
+    };
+    let (read, prepared) = {
+        let mut store = a.fixture.state.store.lock().unwrap();
+        let local = std::sync::Arc::new(store.prepare_collaborator_identity(workspace).unwrap());
+        let read = store
+            .prepare_collaborator_read(local, peer.actor.clone(), generation, &peer)
+            .unwrap();
+        let context = Context {
+            target,
+            actor: peer.actor.clone(),
+            generation,
+            ceiling: Ceiling::Read,
+            carrier: Carrier::Collaborator {
+                endpoint_id: b.endpoint(),
+            },
+            fence: Default::default(),
+        };
+        let prepared = store
+            .prepare_attachment_receive(target, context, hash.clone(), &peer)
+            .unwrap();
+        (read, prepared)
+    };
+    let objects = SqliteBackend::new(root_a.path()).objects();
+    let stage = objects
+        .stage_shared_attachment(workspace, document, hash.clone(), bytes.len() as u64)
+        .unwrap();
+    let receipt = prepared
+        .start_attachment_receive(
+            bytes.len() as u64,
+            stage,
+            &crate::daemon::shared_blobs::KoruReferences,
+        )
+        .unwrap()
+        .write(0, bytes)
+        .unwrap()
+        .finish()
+        .unwrap();
+    let expiring = Expiring(peer, AtomicUsize::new(0));
+    let refused = a
+        .fixture
+        .state
+        .store
+        .lock()
+        .unwrap()
+        .commit_received_attachment(&read, &receipt, &expiring, at())
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::Forbidden);
+    assert_eq!(expiring.1.load(Ordering::SeqCst), 3);
+    assert_eq!(blob_rows(root_a.path(), workspace), 0);
+    assert!(
+        a.fixture
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .local_client()
+            .prepare_local_shared_blob(
+                workspace,
+                document,
+                hash,
+                koru_store_core::shared_blobs::BlobRequest::Presence,
+            )
+            .is_err()
+    );
+
+    b.stop().await;
+    a.stop().await;
+}

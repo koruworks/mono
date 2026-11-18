@@ -2,7 +2,7 @@
 
 use super::collaboration::activation_lifecycle;
 use super::*;
-use crate::collaboration::{ActivationBasis, ActivationReceipt, Authority, ResourceKind};
+use crate::collaboration::{ActivationBasis, ActivationReceipt, Authority, FactId, ResourceKind};
 use crate::shared_blobs::{ActivationStart, CapturedDocument, SealedActivation};
 
 impl<C: Catalog, B: Backend> Store<C, B> {
@@ -99,6 +99,115 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         request: crate::shared_blobs::BlobRequest,
         authority: &dyn Authority,
     ) -> Result<crate::shared_blobs::PreparedBlobRead> {
+        self.prepare_attachment(target, context, hash, request, authority, false)
+    }
+
+    pub fn prepare_local_attachment_interest(
+        &mut self,
+        target: crate::scoped_content::Target,
+        hash: BlobHash,
+    ) -> Result<(crate::shared_blobs::PreparedAttachmentReceive, Option<u64>)> {
+        use crate::scoped_content::{AccessFence, Carrier, Ceiling, Context};
+        let admitted = self
+            .ensure_member_open(target.workspace, shared_local::Access::Read)?
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        if admitted.genesis != target.genesis {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        let context = Context {
+            target,
+            actor: admitted.actor,
+            generation: admitted.generation,
+            ceiling: Ceiling::Read,
+            carrier: Carrier::Store {},
+            fence: AccessFence::default(),
+        };
+        let prepared =
+            self.prepare_attachment_receive(target, context, hash, admitted.authority.as_ref())?;
+        let local_size = match self.open[&target.workspace]
+            .repo
+            .shared_attachment_size(&prepared.0.check)
+        {
+            Ok(size) => Some(size),
+            Err(error) if error.code() == Code::Forbidden => None,
+            Err(error) => return Err(error),
+        };
+        Ok((prepared, local_size))
+    }
+
+    pub fn publish_local_attachment_interest<T>(
+        &mut self,
+        permit: &super::LocalReadPublication,
+        checked: crate::shared_blobs::CheckedAttachmentInterest,
+        available_size: Option<u64>,
+        publish: impl FnOnce(String, Option<u64>) -> T,
+    ) -> Result<T> {
+        permit.matches_blob(&checked.check, &checked.context)?;
+        self.refresh_local_read_publication(permit)?;
+        let mut value = Some((publish, checked.kind));
+        let mut result = None;
+        self.with_original_local_read(permit, |repo, catalog, repository, observation| {
+            repo.publish_local_attachment_interest(
+                repository,
+                &checked.check,
+                available_size,
+                &mut || {
+                    catalog.publish_local_read(observation, &mut || {
+                        let (publish, kind) =
+                            value.take().ok_or_else(|| Error::bare(Code::Internal))?;
+                        result = Some(publish(kind, available_size));
+                        Ok(())
+                    })
+                },
+            )
+        })?;
+        result.ok_or_else(|| Error::bare(Code::Internal))
+    }
+
+    pub fn local_attachment_initial_cut(
+        &mut self,
+        workspace: WorkspaceId,
+    ) -> Result<(FactId, Vec<u8>)> {
+        let admitted = self
+            .ensure_member_open(workspace, shared_local::Access::Read)?
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        let repo = &self.open[&workspace].repo;
+        let receipt = repo
+            .shared_activation()?
+            .ok_or_else(|| Error::bare(Code::Forbidden))?;
+        if receipt.genesis_id != admitted.genesis {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        Ok((admitted.genesis, repo.initial_attachment_cut(&receipt)?))
+    }
+
+    pub fn prepare_attachment_receive(
+        &mut self,
+        target: crate::scoped_content::Target,
+        context: crate::scoped_content::Context,
+        hash: BlobHash,
+        authority: &dyn Authority,
+    ) -> Result<crate::shared_blobs::PreparedAttachmentReceive> {
+        self.prepare_attachment(
+            target,
+            context,
+            hash,
+            crate::shared_blobs::BlobRequest::Presence,
+            authority,
+            true,
+        )
+        .map(crate::shared_blobs::PreparedAttachmentReceive)
+    }
+
+    fn prepare_attachment(
+        &mut self,
+        target: crate::scoped_content::Target,
+        context: crate::scoped_content::Context,
+        hash: BlobHash,
+        request: crate::shared_blobs::BlobRequest,
+        authority: &dyn Authority,
+        receiving: bool,
+    ) -> Result<crate::shared_blobs::PreparedBlobRead> {
         use crate::shared_blobs::*;
         canonical_hash(hash.as_str())?;
         request.validate()?;
@@ -140,7 +249,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             reference_cut: open.repo.attachment_position(target.resource)?,
             hash,
         };
-        open.repo.check_shared_blob(&check)?;
+        let verified_size = if receiving {
+            open.repo.check_shared_attachment_receive(&check)?;
+            0
+        } else {
+            open.repo.check_shared_blob(&check)?;
+            open.repo.shared_attachment_size(&check)?
+        };
         let references = match self.attachment_references.lookup(&check, &application_kind) {
             Some(names) => ReferenceInput::Cached(names),
             None => {
@@ -151,6 +266,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             check,
             context,
             request,
+            verified_size,
             references,
             cache: self.attachment_references.clone(),
             application_kind,
@@ -194,6 +310,100 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         })?;
         result.ok_or_else(|| Error::bare(Code::Internal))
     }
+    /// Publish an already reserved attachment frame against both original
+    /// participants and the audited resource in one workspace reservation.
+    pub fn publish_peer_attachment(
+        &mut self,
+        read: &super::CollaboratorRead,
+        prepared: crate::shared_blobs::PreparedBlobPublication,
+        authority: &dyn Authority,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let check = prepared.check;
+        let context = prepared.context;
+        prepared.value?;
+        let permit = read.manifest_permit();
+        if permit.workspace() != check.descriptor.workspace
+            || read.actor() != &context.actor
+            || read.generation() != context.generation
+            || read.governance().version() != check.governance_version
+        {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        self.refresh_local_read_publication(permit)?;
+        context.fence.with_current(|| {
+            authority.with_current(permit.workspace(), read.actor(), &mut || {
+                authority.check_current(permit.workspace(), read.actor())?;
+                self.publish_local_blob_checked(permit, &check, &mut || {
+                    authority.check_current(permit.workspace(), read.actor())?;
+                    publish()
+                })
+            })
+        })
+    }
+
+    /// Bounded durable accounting plus an owned object handle. The backend
+    /// operations run on the caller’s I/O worker after the Store turn.
+    pub fn attachment_receive_objects(&self, workspace: WorkspaceId) -> Result<B::Blobs> {
+        if !self.open.contains_key(&workspace) {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        self.backend.objects()
+    }
+
+    pub fn attachment_downloaded_bytes(&self, workspace: WorkspaceId) -> Result<u64> {
+        self.open
+            .get(&workspace)
+            .ok_or_else(|| Error::bare(Code::Forbidden))?
+            .repo
+            .shared_downloaded_bytes()
+    }
+
+    pub fn commit_received_attachment(
+        &mut self,
+        read: &super::CollaboratorRead,
+        receipt: &crate::shared_blobs::ReceivedAttachment,
+        authority: &dyn Authority,
+        at: Timestamp,
+    ) -> Result<bool> {
+        let check = &receipt.check;
+        let context = &receipt.context;
+        let permit = read.manifest_permit();
+        if permit.workspace() != check.descriptor.workspace
+            || read.actor() != &context.actor
+            || read.generation() != context.generation
+            || read.governance().version() != check.governance_version
+        {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        self.refresh_local_read_publication(permit)?;
+        let mut installed = None;
+        context.fence.with_current(|| {
+            authority.with_current(permit.workspace(), read.actor(), &mut || {
+                authority.check_current(permit.workspace(), read.actor())?;
+                installed = Some(self.with_original_local_read(
+                    permit,
+                    |repo, catalog, repository, observation| {
+                        repo.commit_received_attachment(
+                            repository,
+                            check,
+                            receipt.size,
+                            at,
+                            &mut |commit| {
+                                catalog.publish_local_read(observation, &mut || {
+                                    authority.check_current(permit.workspace(), read.actor())?;
+                                    commit()
+                                })
+                            },
+                        )
+                    },
+                )?);
+                Ok(())
+            })
+        })?;
+        installed.ok_or_else(|| Error::bare(Code::Internal))
+    }
+
     /// Capture manifest input, never a caller-provided reference set. Subsequent
     /// reconstruction/extraction happens outside Store, one Content resource at
     /// a time, and every captured position is compared at the final transaction.

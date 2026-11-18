@@ -17,6 +17,7 @@ use koru_store_wire::{
     WorkspaceInvitation,
 };
 use std::sync::{Arc, Weak};
+pub(in crate::daemon) mod attachments;
 pub(in crate::daemon) mod authority;
 pub(in crate::daemon) mod bootstrap;
 pub(in crate::daemon) mod channel;
@@ -634,11 +635,88 @@ impl Host {
         })
     }
     #[cfg(test)]
+    pub(in crate::daemon) fn has_attachment_holder(
+        &self,
+        workspace: WorkspaceId,
+        peer: ProfileId,
+    ) -> bool {
+        self.live
+            .attachment_holders(workspace)
+            .iter()
+            .any(|holder| holder.peer == peer)
+    }
+
+    #[cfg(test)]
     pub(in crate::daemon) fn live(&self) -> &live::session::Shared {
         &self.live
     }
 }
 impl InvitationService for Host {
+    fn request_attachment(
+        &self,
+        request: koru_store_wire::RequestAttachment,
+    ) -> InvitationFuture<'_, koru_store_wire::AttachmentStatusUpdate> {
+        Box::pin(async move {
+            use koru_store_wire::{AttachmentDemand, AttachmentStatus};
+            let state = self.state()?;
+            let scope = request.scope;
+            let offline = self.is_offline(scope.workspace);
+            let live = self.live.clone();
+            let update = attachments::authorize_with(
+                state.clone(),
+                scope.clone(),
+                None,
+                move |kind, size, permit| {
+                    if (kind == "file") != (request.demand == AttachmentDemand::DownloadFile) {
+                        return Err(refused());
+                    }
+                    let jobs = &live.attachment_jobs;
+                    if let Some(size) = size {
+                        return Ok(jobs.update(scope, AttachmentStatus::Available { size }));
+                    }
+                    if offline {
+                        return Ok(jobs.update(scope, AttachmentStatus::Unavailable));
+                    }
+                    jobs.remember(scope, request.demand, Some(permit), true)
+                },
+            )
+            .await??;
+            self.live
+                .attachment_jobs
+                .pump(state, self.local.clone(), self.live.clone());
+            Ok(update)
+        })
+    }
+
+    fn wait_attachment_status(
+        &self,
+        request: koru_store_wire::WaitAttachmentStatus,
+    ) -> InvitationFuture<'_, koru_store_wire::AttachmentStatusUpdate> {
+        Box::pin(async move {
+            use koru_store_wire::AttachmentStatus;
+            let state = self.state()?;
+            let scope = request.scope;
+            let (_, _, permit) = attachments::authorize(state.clone(), scope.clone()).await?;
+            let live = self.live.clone();
+            let update = live
+                .attachment_jobs
+                .wait(scope.clone(), request.after, &permit)
+                .await?;
+            attachments::authorize_with(state, scope.clone(), Some(permit), move |_, size, _| {
+                let jobs = &live.attachment_jobs;
+                match (size, update.status) {
+                    (Some(_), AttachmentStatus::Available { .. }) => update,
+                    (Some(size), _) => jobs.update(scope, AttachmentStatus::Available { size }),
+                    (None, AttachmentStatus::Available { .. }) => {
+                        jobs.update(scope, AttachmentStatus::Unavailable)
+                    }
+                    (None, _) => update,
+                }
+            })
+            .await
+        })
+    }
+
     fn start_listener(&self) -> Option<tokio::task::JoinHandle<()>> {
         if self.started.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return None;

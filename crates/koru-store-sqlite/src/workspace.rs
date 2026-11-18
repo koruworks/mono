@@ -508,6 +508,34 @@ impl WorkspaceRepo for SqliteWorkspace {
     fn check_shared_blob(&self, check: &koru_store_core::shared_blobs::BlobCheck) -> Result<()> {
         shared_blobs::check_read(&self.connection, check)
     }
+    fn check_shared_attachment_receive(
+        &self,
+        check: &koru_store_core::shared_blobs::BlobCheck,
+    ) -> Result<()> {
+        shared_blobs::check_receive(&self.connection, check)
+    }
+    fn commit_received_attachment(
+        &mut self,
+        local: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        check: &koru_store_core::shared_blobs::BlobCheck,
+        size: u64,
+        at: Timestamp,
+        reserve: &mut dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+    ) -> Result<bool> {
+        self.install_received_attachment(local, check, size, at, reserve)
+    }
+    fn shared_downloaded_bytes(&self) -> Result<u64> {
+        self.connection.query_row(
+            "SELECT COALESCE(SUM(size), 0) FROM (SELECT MAX(size) AS size FROM shared_attachment_local WHERE source='received' GROUP BY hash)",
+            [], |row| row.get(0),
+        ).map_err(sql_failed)
+    }
+    fn shared_attachment_size(
+        &self,
+        check: &koru_store_core::shared_blobs::BlobCheck,
+    ) -> Result<u64> {
+        shared_blobs::local_attachment_size(&self.connection, check)
+    }
     fn publish_shared_blob(
         &mut self,
         check: &koru_store_core::shared_blobs::BlobCheck,
@@ -530,6 +558,28 @@ impl WorkspaceRepo for SqliteWorkspace {
         publish()?;
         tx.rollback().map_err(sql_failed)
     }
+    fn publish_local_attachment_interest(
+        &mut self,
+        basis: &koru_store_core::local_read_publication::RepositoryReadBasis,
+        check: &koru_store_core::shared_blobs::BlobCheck,
+        size: Option<u64>,
+        publish: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_failed)?;
+        read_publication::check(&tx, basis)?;
+        shared_blobs::check_receive(&tx, check)?;
+        if let Some(size) = size
+            && shared_blobs::local_attachment_size(&tx, check)? != size
+        {
+            return Err(Error::bare(Code::Forbidden));
+        }
+        publish()?;
+        tx.rollback().map_err(sql_failed)
+    }
+
     fn attachment_position(
         &self,
         id: DocumentId,

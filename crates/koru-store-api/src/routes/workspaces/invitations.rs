@@ -15,6 +15,18 @@ pub trait InvitationService: Send + Sync {
         None
     }
     fn stop_listener(&self) {}
+    fn request_attachment(
+        &self,
+        _: koru_store_wire::RequestAttachment,
+    ) -> InvitationFuture<'_, koru_store_wire::AttachmentStatusUpdate> {
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
+    fn wait_attachment_status(
+        &self,
+        _: koru_store_wire::WaitAttachmentStatus,
+    ) -> InvitationFuture<'_, koru_store_wire::AttachmentStatusUpdate> {
+        Box::pin(async { Err(Error::bare(Code::Forbidden)) })
+    }
     fn prepare(
         &self,
         workspace: WorkspaceId,
@@ -98,3 +110,27 @@ pub async fn read(
 
 #[cfg(test)]
 mod tests;
+
+pub async fn request_attachment(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Json(request): Json<koru_store_wire::RequestAttachment>,
+) -> ApiResult<Json<koru_store_wire::AttachmentStatusUpdate>> {
+    caller.require(Scope::ReadDocuments)?;
+    let service = state
+        .invitation_service()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    Ok(Json(service.request_attachment(request).await?))
+}
+
+pub async fn wait_attachment_status(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Json(request): Json<koru_store_wire::WaitAttachmentStatus>,
+) -> ApiResult<Json<koru_store_wire::AttachmentStatusUpdate>> {
+    caller.require(Scope::ReadDocuments)?;
+    let service = state
+        .invitation_service()
+        .ok_or_else(|| Error::bare(Code::Forbidden))?;
+    Ok(Json(service.wait_attachment_status(request).await?))
+}

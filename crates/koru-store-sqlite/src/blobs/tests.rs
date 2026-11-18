@@ -2,6 +2,7 @@
 
 use super::*;
 use koru_store_core::fixtures::{BIDI_LINE, SAMPLES, UNICODE_FILENAME};
+use koru_store_core::{DocumentId, WorkspaceId};
 
 fn store() -> (tempfile::TempDir, SqliteBlobs) {
     let dir = tempfile::tempdir().unwrap();
@@ -550,4 +551,90 @@ fn released_bytes_can_be_stored_again() {
     assert!(blobs.has(&hash).unwrap());
     assert_eq!(blobs.get(&hash).unwrap(), bytes);
     assert!(blobs.verify(&hash).unwrap());
+}
+
+#[test]
+fn shared_stage_never_finishes_corrupt_existing_canonical_bytes() {
+    let (_dir, blobs) = store();
+    let expected = b"verified";
+    let hash = blobs.put(expected).unwrap();
+    std::fs::write(blobs.objects_dir().join(hash.file_name()), b"corrupt!").unwrap();
+
+    let workspace = WorkspaceId::new();
+    let document = DocumentId::new();
+    let mut failed = blobs
+        .stage_shared_attachment(workspace, document, hash.clone(), 8)
+        .unwrap();
+    failed.write_chunk(b"not real").unwrap();
+    assert_eq!(
+        failed.finish().unwrap_err().code(),
+        Code::BlobChecksumMismatch
+    );
+    assert_eq!(blobs.get(&hash).unwrap(), b"corrupt!");
+
+    let mut verified = blobs
+        .stage_shared_attachment(workspace, document, hash.clone(), 8)
+        .unwrap();
+    verified.write_chunk(&expected[..4]).unwrap();
+    verified.write_chunk(&expected[4..]).unwrap();
+    match verified.finish() {
+        Ok(complete) => {
+            assert_eq!(complete.hash, hash);
+            assert_eq!(blobs.get(&hash).unwrap(), expected);
+        }
+        Err(error) => assert_eq!(error.code(), Code::BlobChecksumMismatch),
+    }
+}
+
+#[test]
+fn shared_stage_requires_exact_length_and_allows_empty_verified_bytes() {
+    let (_dir, blobs) = store();
+    let hash = BlobHash::from_digest("b3", blake3::hash(b"").to_hex().as_str()).unwrap();
+    let workspace = WorkspaceId::new();
+    let document = DocumentId::new();
+    let wrong_length = blobs
+        .stage_shared_attachment(workspace, document, hash.clone(), 1)
+        .unwrap();
+    assert_eq!(
+        wrong_length.finish().unwrap_err().code(),
+        Code::BlobChecksumMismatch
+    );
+    assert!(!blobs.has(&hash).unwrap());
+    let empty = blobs
+        .stage_shared_attachment(workspace, document, hash.clone(), 0)
+        .unwrap();
+    assert_eq!(
+        empty.finish().unwrap(),
+        CompletedBlobUpload {
+            hash: hash.clone(),
+            size: 0
+        }
+    );
+    assert_eq!(blobs.get(&hash).unwrap(), b"");
+}
+
+#[test]
+fn claimed_startup_sweeps_owned_shared_parts_and_preserves_other_files() {
+    let (_dir, blobs) = store();
+    let hash = blobs.put(b"complete").unwrap();
+    let private = blobs.shared_attachment_staging();
+    let prefix = format!(
+        ".stage.{}.{}.{}",
+        WorkspaceId::new().to_storage(),
+        DocumentId::new().to_storage(),
+        hash.file_name()
+    );
+    let (orphan, file) = blobs.stage_in(&private, &prefix).unwrap();
+    drop(file);
+    std::fs::write(&orphan, b"abandoned").unwrap();
+    let unrelated = private.join(".stage.somebody-elses-file.part");
+    std::fs::write(&unrelated, b"unrelated").unwrap();
+    let directory = private.join(format!("{prefix}.1.2.part"));
+    std::fs::create_dir(&directory).unwrap();
+
+    assert_eq!(blobs.sweep_abandoned_shared_attachments().unwrap(), 1);
+    assert!(!orphan.exists());
+    assert_eq!(std::fs::read(unrelated).unwrap(), b"unrelated");
+    assert!(directory.is_dir());
+    assert_eq!(blobs.get(&hash).unwrap(), b"complete");
 }
