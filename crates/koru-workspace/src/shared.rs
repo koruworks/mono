@@ -1071,6 +1071,7 @@ impl Workspace {
     }
 
     fn tick_standing(&mut self, workspace: StoreWorkspaceId) -> bool {
+        let previous_copy = self.own_copy_identity(workspace);
         // A private workspace with nothing in flight costs one lookup.
         if self.standings.get(&workspace).is_some_and(|s| {
             s.known == Known::Private && s.probe.is_none() && s.next_probe.is_none()
@@ -1176,7 +1177,7 @@ impl Workspace {
             let standing = self.standings.get_mut(&workspace).unwrap();
             start_probe(workspace, standing, branches, waker, prober);
         }
-        changed
+        changed || previous_copy != self.own_copy_identity(workspace)
     }
 
     /// The test's stand-in for asking the Store, if it installed one.
@@ -1497,14 +1498,16 @@ impl Workspace {
         if settles {
             self.undefer(workspace);
         }
-        if let Some(standing) = self.standings.get_mut(&workspace)
-            && (leaving.as_ref() != Some(&next)
+        let authority_changed = self.standings.get_mut(&workspace).is_some_and(|standing| {
+            let changed = leaving.as_ref() != Some(&next)
                 || previous_member != standing.basis
                 || previous_former != standing.own_copy_basis
-                || previous_role != standing.shared().map(|shared| shared.role))
-        {
-            standing.attachment_epoch = standing.attachment_epoch.wrapping_add(1);
-        }
+                || previous_role != standing.shared().map(|shared| shared.role);
+            if changed {
+                standing.attachment_epoch = standing.attachment_epoch.wrapping_add(1);
+            }
+            changed
+        });
         if next.is_writable() {
             if let Some(standing) = self.standings.get_mut(&workspace) {
                 standing.retries = 0;
@@ -1514,7 +1517,7 @@ impl Workspace {
             // document. Start it once more; a second stop leaves it stopped.
             if matches!(leaving, Some(SharedState::Writable)) {
                 self.resume_stopped(workspace);
-                return false;
+                return authority_changed;
             }
             // Held only while unconfirmed: the Store never said this member
             // lost standing, so what waited is sent. Anything else the Store
@@ -1526,7 +1529,7 @@ impl Workspace {
                 || !matches!(leaving, Some(SharedState::Unconfirmed { .. }));
             return self.leave_for_writable(workspace, discard);
         }
-        self.enter(workspace, next)
+        self.enter(workspace, next) || authority_changed
     }
 
     /// Enter a state in which `workspace` is not written: hold every one of
