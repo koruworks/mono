@@ -877,8 +877,8 @@ echo              KORU_JANK) and logs Koru's output for a stall summary on exit
 echo              run, run-all and root with no .env.production start with Koru Cloud not configured
 echo   stop-all   stop this worktree's Koru, Agent and services
 echo   jank       ...with the stall watch on, logging to koru-jank.log
-echo   root       build and start Agent + API Gateway + Koru on one isolated root;
-echo              its interactive Agent registers real global shortcuts
+echo   root       build and open an isolated root, or reuse binaries already running;
+echo              never stops processes; its Agent registers real global shortcuts
 echo   root-open  open an isolated root using built binaries, without rebuilding
 echo   root-stop  stop that root's Agent and services (close windows first)
 echo   build-root-signed  build/register a signed rooted Windows notification test

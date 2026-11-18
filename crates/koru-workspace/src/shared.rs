@@ -560,7 +560,13 @@ impl Workspace {
         &self,
         document: koru_core::DocumentId,
     ) -> Option<(koru_core::WorkspaceId, Option<[u8; 64]>)> {
-        let workspace = self.document_workspace(document)?;
+        self.image_authority_in(self.document_workspace(document)?)
+    }
+
+    fn image_authority_in(
+        &self,
+        workspace: StoreWorkspaceId,
+    ) -> Option<(koru_core::WorkspaceId, Option<[u8; 64]>)> {
         let genesis = match self.standings.get(&workspace) {
             Some(standing) if standing.notice.is_some() => return None,
             Some(standing) => match &standing.known {
@@ -1072,7 +1078,12 @@ impl Workspace {
     }
 
     fn tick_standing(&mut self, workspace: StoreWorkspaceId) -> bool {
-        let previous_copy = self.own_copy_identity(workspace);
+        // Notice settlement changes pixel visibility even when the same member
+        // keeps the same role. A local reply must repaint without a peer event.
+        let previous_images = (
+            self.image_authority_in(workspace),
+            self.own_copy_identity(workspace),
+        );
         // A private workspace with nothing in flight costs one lookup.
         if self.standings.get(&workspace).is_some_and(|s| {
             s.known == Known::Private && s.probe.is_none() && s.next_probe.is_none()
@@ -1178,7 +1189,12 @@ impl Workspace {
             let standing = self.standings.get_mut(&workspace).unwrap();
             start_probe(workspace, standing, branches, waker, prober);
         }
-        changed || previous_copy != self.own_copy_identity(workspace)
+        changed
+            || previous_images
+                != (
+                    self.image_authority_in(workspace),
+                    self.own_copy_identity(workspace),
+                )
     }
 
     /// The test's stand-in for asking the Store, if it installed one.

@@ -12,11 +12,13 @@ setup, and launching a development build. Rust is pinned in
 version is declared in [`Cargo.toml`](../../Cargo.toml).
 
 On Windows, `koru.bat root` builds and starts an isolated development root at
-`.dev-data\root-mode`. Rebuilding stops this checkout's debug windows and services
-across all roots so Windows can replace the shared executables. To run a second
-root alongside it, use `koru.bat root-open .dev-data\root-b`: this uses the built
-binaries and leaves other roots running. An explicit path may be supplied to
-either command. `koru.bat root-stop <path>` stops only that root's services.
+`.dev-data\root-mode`. If this checkout's debug app, Agent or reader is running,
+it opens the requested root using the existing binaries and says the build was
+skipped. It never stops a process to rebuild. Close this checkout's copies and
+services yourself before running it to apply code changes. You can use
+`koru.bat root .dev-data\root-b` to open a second root alongside the first;
+`koru.bat root-open <path>` always uses existing binaries without rebuilding.
+`koru.bat root-stop <path>` explicitly stops only that root's services.
 
 The OCR-enabled read worker links the pinned ONNX Runtime static library. On
 Windows x64, use a Visual Studio 2022 C++ developer environment; MSVC 14.44.35207

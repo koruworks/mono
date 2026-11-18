@@ -118,7 +118,7 @@ function Get-AgentStatus([string] $Executable, [string] $RootPath) {
 
 function Invoke-NativeBestEffort([string] $Executable, [string[]] $Arguments) {
     # Exact-root stop is idempotent: an Agent that is not running answers
-    # "not running" and succeeds, so this is safe to call before a start.
+    # "not running" and succeeds. Only the explicit Stop action calls this.
     $previous = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
@@ -129,6 +129,47 @@ function Invoke-NativeBestEffort([string] $Executable, [string[]] $Arguments) {
         $ErrorActionPreference = $previous
     }
 }
+# Opening another root must not terminate the copies already using these files.
+# Match executable paths, because installed builds and other worktrees coexist.
+function Test-RootBinariesInUse([string[]] $Executables) {
+    foreach ($executable in $Executables) {
+        $target = [System.IO.Path]::GetFullPath($executable)
+        $name = [System.IO.Path]::GetFileNameWithoutExtension($target)
+        foreach ($process in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
+            try {
+                $candidate = $process.Path
+                # An inaccessible same-name image cannot be proved safe to replace.
+                if ([string]::IsNullOrWhiteSpace($candidate)) { return $true }
+                if ([string]::Equals([System.IO.Path]::GetFullPath($candidate), $target,
+                    [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+            } catch { return $true }
+        }
+    }
+    return $false
+}
+
+function Build-RootBinaries([string] $Repo, [string[]] $Executables) {
+    if (Test-RootBinariesInUse $Executables) {
+        foreach ($executable in $Executables) {
+            if (-not (Test-Path -LiteralPath $executable)) {
+                throw "Koru is running but a required binary is missing: $executable. Close the copies using this checkout before rebuilding. No process was stopped."
+            }
+        }
+        Write-Host "[Koru] using existing debug binaries; running Koru processes are left alone"
+        Write-Host "[Koru] to apply code changes, close this checkout's copies and run root again"
+        return
+    }
+    # A plain test build can replace the reader with one without recognition.
+    # koru.bat has verified and extracted the pinned shared ONNX Runtime archive.
+    if (-not $env:ORT_LIB_PATH) {
+        $env:ORT_LIB_PATH = Join-Path $Repo "third-party\sherpa-onnx\1.13.6\sherpa-onnx-v1.13.6-win-x64-static-MT-Release-no-tts-lib\lib"
+    }
+    & cargo build -p koru-agent -p koru -p koru-read-worker --features koru-read-worker/recognition
+    if ($LASTEXITCODE -ne 0) {
+        throw "the root stack did not build. If a copy started during the build, close it before retrying, or use root-open with the existing binaries. No process was stopped."
+    }
+}
+
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
 Push-Location -LiteralPath $repo
@@ -160,7 +201,7 @@ try {
     }
 
     if ($Action -eq "Open") {
-        if (-not (Test-Path -LiteralPath $agent) -or -not (Test-Path -LiteralPath $app)) {
+        if (-not (Test-Path -LiteralPath $agent) -or -not (Test-Path -LiteralPath $app) -or -not (Test-Path -LiteralPath $reader)) {
             throw "Koru is not built; run koru.bat root `"$Root`" first"
         }
         $status = Get-AgentStatus $agent $Root
@@ -171,8 +212,7 @@ try {
             }
             exit 0
         }
-        # A rebuild must stop every root sharing this executable. Reopen a
-        # stopped root with the built binaries, without stopping its peers.
+        # Start a root not yet running from these same built binaries.
     }
 
     if ($Action -eq "Stop") {
@@ -223,32 +263,15 @@ try {
     Use-SharedDevelopmentDictionaries $repo
     Write-Host "[Koru] isolated root: $Root"
     if ($Action -eq "Start") {
-        # A window keeps the Gateway endpoint it discovered at launch. Leaving one
-        # alive while restarting Agent can make the newly spawned Koru hand its
-        # activation to that stale window; the new child then exits, Agent sees no
-        # owned window, and its supervised Gateway shuts down. Stop this worktree's
-        # debug Koru image before the services so the replacement window must
-        # discover the replacement Gateway. Other worktrees and installed builds
-        # have different executable paths and remain untouched.
-        & (Join-Path $PSScriptRoot "stop-exact-exe.ps1") -ExecutablePath @($app)
-        Stop-RootServices
-        # Every root in this checkout shares these images. Stopping only $Root
-        # leaves other Agents, their Gateway/session roles and readers holding
-        # Windows executable locks. The exact-path helper waits for all of them
-        # to exit; installed Koru and other worktrees are outside its target set.
-        Write-Host "[Koru] stopping shared debug binaries across this checkout's roots before rebuilding"
-        & (Join-Path $PSScriptRoot "stop-exact-exe.ps1") -ExecutablePath @($app, $agent, $reader)
-
-        # Agent hosts the gateway and session roles, but the Store's reader is a
-        # separate executable. Build it here too: a plain test build can have
-        # replaced it with one that cannot recognize pictures or scanned pages.
-        # koru.bat has verified and extracted the shared ONNX Runtime archive.
-        if (-not $env:ORT_LIB_PATH) {
-            $env:ORT_LIB_PATH = Join-Path $repo "third-party\sherpa-onnx\1.13.6\sherpa-onnx-v1.13.6-win-x64-static-MT-Release-no-tts-lib\lib"
-        }
-        & cargo build -p koru-agent -p koru -p koru-read-worker --features koru-read-worker/recognition
-        if ($LASTEXITCODE -ne 0) {
-            throw "the root stack did not build (close any Koru window using this debug binary and retry)"
+        Build-RootBinaries $repo @($app, $agent, $reader)
+        # Reuse the Agent for this exact root as well as its on-disk binaries.
+        $status = Get-AgentStatus $agent $Root
+        if ($status -match '(?m)^running, version ') {
+            & $agent --root $Root open
+            if ($LASTEXITCODE -ne 0) {
+                throw "Koru Agent could not open the workspace window (exit $LASTEXITCODE)"
+            }
+            exit 0
         }
     }
 

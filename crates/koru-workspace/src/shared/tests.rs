@@ -2868,6 +2868,46 @@ fn image_authority_requires_confirmation_and_changes_with_share() {
 }
 
 #[test]
+fn a_local_standing_reply_redraws_member_images_without_a_peer_event() {
+    for may_write in [false, true] {
+        let workspace = WorkspaceId::new();
+        let document = DocumentId::new();
+        let id = explore::koru_document(document);
+        let home = koru_core::WorkspaceId::from_uuid(workspace.as_uuid());
+        let (session, _link) = store::StoreSession::for_system_test(workspace, document);
+        let mut window = Workspace::new(WorkspaceDoc::create(home, "local picture").unwrap());
+        window.current = Some(home);
+        window.store = Some(("local-image-redraw-test".into(), None));
+        window.standings.insert(
+            workspace,
+            Standing::new(Known::Pending, session.client().clone()),
+        );
+        let stated = standing(DocumentId::new(), FactId([72; 32]), may_write);
+        window.apply_statement(workspace, Ok(Some(stated.clone())), false);
+        let original = window.image_authority(id).unwrap();
+
+        let (send, receive) = mpsc::channel();
+        let current = window.standings.get_mut(&workspace).unwrap();
+        current.notice = Some(current.started + 1);
+        current.begin_probe(receive);
+        assert!(window.image_authority(id).is_none());
+        send.send(Ok(LocalPendingProbeReply {
+            sharing: Some(stated),
+            branches: Vec::new(),
+            refusal: None,
+        }))
+        .unwrap();
+
+        assert!(
+            window.tick_standing(workspace),
+            "the local reply must redraw without any remote edit or presence event"
+        );
+        assert_eq!(window.image_authority(id), Some(original));
+        assert!(!window.tick_standing(workspace), "an idle turn stays quiet");
+    }
+}
+
+#[test]
 fn only_a_positive_former_statement_enables_own_copy_and_rejoin_retires_its_epoch() {
     let workspace = WorkspaceId::new();
     let doc = DocumentId::new();
